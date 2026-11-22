@@ -66,6 +66,11 @@ A Vellum release tag is signed by CI, never by a person or an agent's host key.
    Any other push tags nothing: the bump merge itself, a reconcile whose cursor predates the bump, or a reconcile
    that landed behind other changes. A later reconcile then tags the release. The job's pre-tag checks
    (`scripts/pretag_checks.py`) then run the tag pipeline's content checks before any tag exists.
+
+   A mirror-promotion waiver must be in the tree being tagged. If the waiver lands after the bump's
+   first reconcile, the receiver can reconcile the same untagged version again. Land that evidence
+   on the main tip it scanned. A product change that lands ahead of it requires fresh evidence.
+   A manual dry run searches back for a reconciled commit and can still exercise the older policy.
 4. The `sign-release-tag` job runs only for a selected commit, in the `release` environment. It decides again and
    requires the same answer, then `scripts/release_request.py check` refuses unless all of these hold for the project
    version at that commit:
