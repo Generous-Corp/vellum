@@ -76,14 +76,8 @@ MAIN_REFS = "main refs only"
 
 # Jobs that read the key but do not declare the environment yet, with the refs
 # each can run on. The change that adds `environment: app-key` to a job removes
-# its entry here.
-#
-# version-at-land.yml is a release workflow: check_release_policy.py's
-# RUN_ALLOWLIST pins its job settings and the base branch's copy judges a pull
-# request, so its environment line lands after the allowlist variant does.
-PENDING = {
-    ("version-at-land.yml", "push"): ANY_REF,
-}
+# its entry here. Every reader declares it now, so nothing is pending.
+PENDING: dict[tuple[str, str], str] = {}
 
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 
