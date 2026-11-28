@@ -428,5 +428,66 @@ class ParallelSplitTest(unittest.TestCase):
             self.assertIn("ctest exited", out + err)
 
 
+
+class CheapLaneParallelTest(unittest.TestCase):
+    """The pr-fast step runs ctest in parallel only for the level `on`."""
+
+    def run_step(self, setting: str, exit_status: int = 0, mutate=None) -> tuple[int, list[str]]:
+        step = workflow_step(CHEAP_STEP)
+        if mutate is not None:
+            step = mutate(step)
+        lines: list[str] = []
+        for line in step.split("        run: |\n", 1)[1].splitlines():
+            if line.strip() and not line.startswith(" " * 10):
+                break  # a comment or key at step indentation ends the block
+            lines.append(line[10:])
+        script = "\n".join(lines)
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-cheap-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        record = tmp / "ctest-args"
+        stub = tmp / "bin" / "ctest"
+        stub.parent.mkdir()
+        stub.write_text(f'#!/bin/sh\nprintf \'%s\\n\' "$@" > "{record}"\nexit {exit_status}\n')
+        stub.chmod(0o755)
+        env = {**os.environ, "CTEST_PARALLEL_SETTING": setting, "PATH": f"{stub.parent}{os.pathsep}{os.environ['PATH']}"}
+        result = subprocess.run(["bash", "-e", "-c", script], cwd=tmp, capture_output=True, text=True, env=env)
+        return result.returncode, record.read_text(encoding="utf-8").split() if record.exists() else []
+
+    def test_only_the_level_on_runs_four_jobs(self) -> None:
+        code, args = self.run_step("on")
+        self.assertEqual(code, 0)
+        # Control: the step really invoked the stub, and with the lane's own selection.
+        self.assertEqual(args[:5], ["--test-dir", "build-cheap", "-L", "pr-fast", "--no-tests=error"])
+        self.assertIn("--output-on-failure", args)
+        self.assertIn("-j4", args)
+        self.assertEqual(args.count("-j4"), 1)
+
+    def test_every_other_setting_stays_serial(self) -> None:
+        for setting in ("split", "off", "", "bogus", "ON", "yes"):
+            with self.subTest(setting=setting):
+                code, args = self.run_step(setting)
+                self.assertEqual(code, 0)
+                self.assertIn("pr-fast", args)  # control: ctest ran
+                self.assertFalse([a for a in args if a.startswith("-j")], args)
+
+    def test_a_failing_ctest_fails_the_step_for_every_setting(self) -> None:
+        for setting in ("on", "off", "split", ""):
+            with self.subTest(setting=setting):
+                code, args = self.run_step(setting, exit_status=3)
+                self.assertNotEqual(code, 0)
+                self.assertIn("pr-fast", args)
+
+    def test_a_step_that_always_or_never_parallelizes_is_caught(self) -> None:
+        # Negative controls: the same runs against a step with -j4 for every
+        # setting, and against one that never passes it.
+        always = lambda step: step.replace("${parallel:+-j4}", "-j4")  # noqa: E731
+        never = lambda step: step.replace("${parallel:+-j4}", "")  # noqa: E731
+        self.assertNotEqual(workflow_step(CHEAP_STEP), always(workflow_step(CHEAP_STEP)))
+        _, off_args = self.run_step("off", mutate=always)
+        self.assertIn("-j4", off_args)
+        _, on_args = self.run_step("on", mutate=never)
+        self.assertNotIn("-j4", on_args)
+
+
 if __name__ == "__main__":
     unittest.main()
