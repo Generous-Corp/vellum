@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -57,11 +58,118 @@ def job_block(text: str, job: str) -> str | None:
     return match.group(0) if match else None
 
 
+SHELL_OPERATORS = {"|", "||", "&&", "&", ";", ";;", ">", ">>", "<", "<<", "<<<", "(", ")", "{", "}", "!"}
+# A line that starts with one of these can end the run block, or skip the command
+# after it, before the covering command executes.
+CONTROL_WORDS = {"exit", "return", "trap", "if", "then", "else", "elif", "fi", "case", "esac",
+                 "for", "while", "until", "do", "done", ":", "true", "false", "break", "continue"}
+INTERPRETER_FLAGS = {"-I", "-u", "-B", "-E", "-s", "-S"}
+
+
+def step_key(step: str, key: str) -> str | None:
+    """The value of a step-level `key:` (first line of the step, or at step indent)."""
+    found = re.search(rf"(?m)^(?: {{8}}|){re.escape(key)}:[ \t]*(.*)$", step)
+    return found.group(1).strip() if found else None
+
+
+def run_lines(step: str) -> list[str] | None:
+    """The command lines of the step's `run:`, or None for a form this does not read."""
+    found = re.search(r"(?m)^(?: {8}|)run:[ \t]*(.*)$", step)
+    if found is None:
+        return None
+    rest = found.group(1).strip()
+    if rest in ("|", "|-", "|+"):
+        lines: list[str] = []
+        for line in step[found.end():].splitlines()[1:]:
+            if line.strip() and len(line) - len(line.lstrip()) <= 8:
+                break
+            lines.append(line.strip())
+        return lines
+    if not rest or rest[0] in ">|&*!{[%@`":
+        return None
+    return [rest]
+
+
+def runs_command(step: str, needle: str) -> bool:
+    """True when the step's `run:` executes `needle` as a plain python command.
+
+    The command must be a whole simple command: environment assignments, a
+    python interpreter with only known flags, then exactly the needle's words.
+    A name, a comment, an echo of the text, a pipeline, `|| true`, a command
+    list, or a line that can leave the block early does not count.
+    """
+    shell = step_key(step, "shell")
+    lines = run_lines(step)
+    if lines is None or shell not in (None, "bash"):
+        return False
+    wanted = shlex.split(needle)
+    found = False
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:
+            return False
+        if not words:
+            continue
+        if any(word in SHELL_OPERATORS for word in words) or words[-1].endswith("\\"):
+            return False
+        while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
+            words = words[1:]
+        if not words or words[0] in CONTROL_WORDS:
+            return False
+        if words[0] == "set":
+            if any(word.startswith("+") for word in words[1:]):
+                return False
+            continue
+        if PurePosixPath(words[0]).name in ("python3", "python"):
+            index = 1
+            while index < len(words) and words[index] in INTERPRETER_FLAGS:
+                index += 1
+            if words[index:] == wanted:
+                found = True
+    return found
+
+
+def failure_suppressed(text: str) -> bool:
+    """True for a `continue-on-error` that is not a literal false."""
+    return text.strip().strip("'\"").lower() != "false"
+
+
 def unconditional_step(block: str, needle: str) -> str | None:
-    """The step of a job whose text holds `needle`, when it has no `if:` of its own."""
+    """The step of a job that runs `needle` as a command, with no `if:` of its own.
+
+    A step that can fail without failing its job (`continue-on-error`) does not
+    count: a Linux test could fail while its required check, and so the claim
+    that lets the Mac lane skip its copy, still passes.
+    """
     for step in re.split(r"(?m)^      - ", block)[1:]:
-        if needle in step:
-            return None if re.search(r"(?m)^(?: {8}|)if:", step) else step
+        if not runs_command(step, needle):
+            continue
+        if re.search(r"(?m)^(?: {8}|)if:", step):
+            return None
+        suppression = step_key(step, "continue-on-error")
+        if suppression is not None and failure_suppressed(suppression):
+            return None
+        return step
+    return None
+
+
+def job_skip_problem(block: str) -> str | None:
+    """Why a job could be skipped or have its failure ignored, or None.
+
+    A job that needs another job is skipped when that job is skipped, unless
+    its own `if:` uses a status function, so it must say `${{ !cancelled() }}`.
+    """
+    suppression = re.search(r"(?m)^    continue-on-error:[ \t]*(.*)$", block)
+    if suppression and failure_suppressed(suppression.group(1)):
+        return f"continue-on-error: {suppression.group(1).strip()}"
+    condition = re.search(r"(?m)^    if:(.*)$", block)
+    if condition and condition.group(1).strip() != "${{ !cancelled() }}":
+        return f"conditional: {condition.group(1).strip()}"
+    if re.search(r"(?m)^    needs:", block) and condition is None:
+        return "it needs another job and has no `if: ${{ !cancelled() }}`, so a skipped prerequisite skips it"
     return None
 
 
@@ -123,9 +231,9 @@ def linux_claim_problems(manifest: dict, root: Path = ROOT) -> list[str]:
                 problems.append(f"{label}: job `{job}` does not report as `{job}`")
             if "VELLUM_LINUX_RUNS_ON_JSON" not in block:
                 problems.append(f"{label}: job `{job}` does not run on a Linux runner")
-            condition = re.search(r"(?m)^    if:(.*)$", block)
-            if condition and condition.group(1).strip() != "${{ !cancelled() }}":
-                problems.append(f"{label}: job `{job}` is conditional: {condition.group(1).strip()}")
+            skip = job_skip_problem(block)
+            if skip:
+                problems.append(f"{label}: job `{job}` can pass without running the test: {skip}")
             if unconditional_step(block, needle) is None:
                 problems.append(f"{label}: job `{job}` has no unconditional step running `{needle}`")
     return problems
@@ -273,6 +381,81 @@ class CiLaneTests(unittest.TestCase):
                 (root / workflow).write_text(broken, encoding="utf-8")
                 problems = linux_claim_problems(manifest, root)
                 self.assertTrue(any("no unconditional step" in p and needle in p for p in problems), problems)
+
+    def claim_problems_after(self, workflow: str, transform) -> list[str]:
+        """linux_claim_problems over copies of the claim workflows, one of them transformed."""
+        manifest = json.loads(json.dumps(self.manifest))
+        names = set(LANE_WORKFLOWS.values()) | {".github/workflows/provenance.yml"}
+        self.assertIn(workflow, names)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in names:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                text = (ROOT / name).read_text(encoding="utf-8")
+                (root / name).write_text(transform(text) if name == workflow else text, encoding="utf-8")
+            return linux_claim_problems(manifest, root)
+
+    def test_a_covering_step_must_execute_the_command(self) -> None:
+        quality = LANE_WORKFLOWS["product-quality"]
+        command = "python3 -I scripts/run_ci_lane.py --lane product-quality"
+        original = (ROOT / quality).read_text(encoding="utf-8")
+        self.assertIn(command, original)  # control: the real command is what is replaced
+        self.assertEqual(self.claim_problems_after(quality, lambda text: text), [])  # control: it passes
+        for label, replacement in (
+                ("echo only", f'echo "{command}"'),
+                ("echo of the words", f"echo {command}"),
+                ("comment only", f"# {command}"),
+                ("ignored failure", f"{command} || true"),
+                ("followed by a list", f"{command}; true"),
+                ("piped", f"{command} | cat"),
+                ("skipped by an early exit", f"exit 0\n          {command}"),
+                ("errors switched off", f"set +e\n          {command}"),
+                ("another lane", "python3 -I scripts/run_ci_lane.py --lane release-policy"),
+                ("extra argument", f"{command} --event push")):
+            with self.subTest(label):
+                problems = self.claim_problems_after(quality, lambda text: text.replace(command, replacement))
+                self.assertTrue(any("no unconditional step" in p for p in problems), problems)
+        # A step whose name carries the command, running something else, is not a match.
+        named = original.replace(
+            "      - name: Verify CLI, installer, artifact, and agent contracts\n        run: |\n"
+            f"          {command}\n",
+            f"      - name: {command}\n        run: |\n          echo skipped\n")
+        self.assertNotEqual(named, original)
+        problems = self.claim_problems_after(quality, lambda text: named)
+        self.assertTrue(any("no unconditional step" in p for p in problems), problems)
+
+    def test_a_covering_step_or_job_may_not_ignore_failure(self) -> None:
+        quality = LANE_WORKFLOWS["product-quality"]
+        step = "      - name: Verify CLI, installer, artifact, and agent contracts\n"
+        for label, transform, expected in (
+                ("step continue-on-error", lambda t: t.replace(step, step + "        continue-on-error: true\n"),
+                 "no unconditional step"),
+                ("step continue-on-error expression",
+                 lambda t: t.replace(step, step + "        continue-on-error: ${{ github.event_name == 'push' }}\n"),
+                 "no unconditional step"),
+                ("job continue-on-error",
+                 lambda t: t.replace("    name: product-quality\n", "    name: product-quality\n    continue-on-error: true\n"),
+                 "continue-on-error"),
+                ("custom shell", lambda t: t.replace(step, step + "        shell: true {0}\n"),
+                 "no unconditional step")):
+            with self.subTest(label):
+                problems = self.claim_problems_after(quality, transform)
+                self.assertTrue(any(expected in p for p in problems), problems)
+        # Control: an explicit literal false is what the workflow means by "fails the job".
+        self.assertEqual(self.claim_problems_after(
+            quality, lambda t: t.replace(step, step + "        continue-on-error: false\n")), [])
+
+    def test_a_job_that_needs_another_job_must_not_inherit_its_skip(self) -> None:
+        provenance = ".github/workflows/provenance.yml"
+        needs = "    needs: observatory-verify\n    if: ${{ !cancelled() }}\n"
+        text = (ROOT / provenance).read_text(encoding="utf-8")
+        self.assertIn(needs, text)  # control: the real job names its status condition
+        self.assertEqual(self.claim_problems_after(provenance, lambda t: t), [])
+        problems = self.claim_problems_after(provenance, lambda t: t.replace(needs, "    needs: observatory-verify\n"))
+        self.assertTrue(any("a skipped prerequisite skips it" in p for p in problems), problems)
+        problems = self.claim_problems_after(
+            provenance, lambda t: t.replace(needs, "    needs: observatory-verify\n    if: ${{ success() }}\n"))
+        self.assertTrue(any("conditional" in p for p in problems), problems)
 
     def test_a_claim_fails_when_the_linux_workflow_stops_running_on_an_event(self) -> None:
         manifest = json.loads(json.dumps(self.manifest))
