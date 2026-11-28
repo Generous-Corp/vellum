@@ -34,12 +34,12 @@ SCHEMA_VERSION = "vellum.source-contracts.v1"
 DEFAULT_WARN_DAYS = 7
 CADENCE_CODES = {"source-contract-recheck-due", "stale-source-contract"}
 
-KINDS = {"screen-export", "system-tokens", "static-only"}
-TRUST_LEVELS = {"official", "observed", "absent"}
-DISPATCH_KINDS = {"design-source-label", "explicit-runtime-parser", "static-only"}
-COMPAT_MODES = {"foreign-key", "not-applicable"}
-REFERENCE_STATUSES = {"present", "pending", "not-applicable"}
-OPEN_CHECKS = {"tests", "fixtures", "journey", "render_reference", "upstream", "parser"}
+KINDS = ("screen-export", "system-tokens", "static-only",)
+TRUST_LEVELS = ("official", "observed", "absent",)
+DISPATCH_KINDS = ("design-source-label", "explicit-runtime-parser", "static-only",)
+COMPAT_MODES = ("foreign-key", "not-applicable",)
+REFERENCE_STATUSES = ("present", "pending", "not-applicable",)
+OPEN_CHECKS = ("tests", "fixtures", "journey", "render_reference", "upstream", "parser",)
 SURFACE_OWNERS = ("framework/", "packages/", "product/")
 VERSION = re.compile(r"\d+\.\d+\.\d+")
 PULL_REQUEST = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
@@ -66,6 +66,10 @@ def load_registry(path: Path = DEFAULT_REGISTRY) -> dict[str, Any]:
 
 def _as_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
+
+
+def _as_object(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
 
 
 def _source(entry: dict[str, Any]) -> str:
@@ -95,14 +99,14 @@ def _check_entry_shape(findings: list[Finding], entry: dict[str, Any]) -> None:
         _add(findings, "invalid-kind", source, f"invalid kind: {entry.get('kind')!r}")
     if entry.get("trust") not in TRUST_LEVELS:
         _add(findings, "invalid-trust", source, f"invalid trust: {entry.get('trust')!r}")
-    compat = entry.get("compat") or {}
+    compat = _as_object(entry.get("compat"))
     if compat.get("mode") not in COMPAT_MODES:
         _add(findings, "invalid-compat-mode", source, f"invalid compat.mode: {compat.get('mode')!r}")
-    dispatch = entry.get("dispatch") or {}
+    dispatch = _as_object(entry.get("dispatch"))
     if dispatch.get("kind") not in DISPATCH_KINDS:
         _add(findings, "invalid-dispatch-kind", source,
              f"invalid dispatch.kind: {dispatch.get('kind')!r}")
-    ref = (entry.get("validation") or {}).get("render_reference") or {}
+    ref = _as_object(_as_object(entry.get("validation")).get("render_reference"))
     if ref.get("status") not in REFERENCE_STATUSES:
         _add(findings, "invalid-reference-status", source,
              f"invalid render_reference.status: {ref.get('status')!r}")
@@ -162,7 +166,7 @@ def _check_nested_shape(findings: list[Finding], entry: dict[str, Any]) -> None:
             for problem in _shape_problems(entry[key], shape, f"contract.{key}"):
                 _add(findings, "invalid-field", source, problem)
     dispatch = entry.get("dispatch")
-    if isinstance(dispatch, dict):
+    if isinstance(dispatch, dict) and isinstance(dispatch.get("kind"), str):
         needed = {"design-source-label": "label", "explicit-runtime-parser": "parser"}.get(
             dispatch.get("kind"))
         if needed and not (isinstance(dispatch.get(needed), str) and dispatch[needed].strip()):
@@ -211,9 +215,9 @@ def _check_open_items(findings: list[Finding], entry: dict[str, Any]) -> None:
                  f"deferred items need a known check and a reason of at least 20 characters: {item!r}")
     if not isinstance(entry.get("deferred"), list) and "deferred" in entry:
         _add(findings, "invalid-deferred-item", source, "deferred must be a list")
-    ref = (entry.get("validation") or {}).get("render_reference") or {}
+    ref = _as_object(_as_object(entry.get("validation")).get("render_reference"))
     deferred_checks = {item.get("check") for item in _as_list(entry.get("deferred"))
-                       if isinstance(item, dict)}
+                       if isinstance(item, dict) and isinstance(item.get("check"), str)}
     if ref.get("status") == "pending" and "render_reference" not in deferred_checks and not any(
             isinstance(item, dict) and item.get("check") == "render_reference"
             for item in _as_list(entry.get("pending"))):
@@ -224,7 +228,7 @@ def _check_open_items(findings: list[Finding], entry: dict[str, Any]) -> None:
 def _detection_imports(root: Path) -> dict[str, dict[str, Any]]:
     path = root / DETECTION_MANIFEST
     try:
-        imports = json.loads(path.read_text(encoding="utf-8")).get("imports") or {}
+        imports = _as_object(_as_object(json.loads(path.read_text(encoding="utf-8"))).get("imports"))
     except (OSError, json.JSONDecodeError):
         return {}
     return {key: value for key, value in imports.items() if isinstance(value, dict)}
@@ -233,7 +237,7 @@ def _detection_imports(root: Path) -> dict[str, dict[str, Any]]:
 def _check_compat(findings: list[Finding], imports: dict[str, dict[str, Any]],
                   entry: dict[str, Any]) -> None:
     source = _source(entry)
-    compat = entry.get("compat") or {}
+    compat = _as_object(entry.get("compat"))
     if compat.get("mode") != "foreign-key":
         return
     compat_source = compat.get("source")
@@ -243,7 +247,7 @@ def _check_compat(findings: list[Finding], imports: dict[str, dict[str, Any]],
         return
     detected = {item.get("format-version")
                 for item in _as_list(imports[compat_source].get("detected-formats"))
-                if isinstance(item, dict)}
+                if isinstance(item, dict) and isinstance(item.get("format-version"), str)}
     for version in _as_list(entry.get("format_versions")):
         name = version.get("version") if isinstance(version, dict) else None
         if isinstance(name, str) and name not in detected:
@@ -254,7 +258,7 @@ def _check_compat(findings: list[Finding], imports: dict[str, dict[str, Any]],
 
 def _check_surface_refs(findings: list[Finding], root: Path, entry: dict[str, Any]) -> None:
     source = _source(entry)
-    reqs = entry.get("runtime_requirements") or {}
+    reqs = _as_object(entry.get("runtime_requirements"))
     if not isinstance(reqs.get("sdk_min"), str) or not VERSION.fullmatch(reqs["sdk_min"]):
         _add(findings, "missing-sdk-min", source,
              "runtime_requirements.sdk_min must be a Vellum release version such as 0.2.3")
@@ -318,7 +322,7 @@ def open_items(registry: dict[str, Any]) -> tuple[list[tuple[str, dict]], list[t
     """Every (source, item) under pending and under deferred."""
     pending: list[tuple[str, dict]] = []
     deferred: list[tuple[str, dict]] = []
-    for entry in _as_list(registry.get("contracts")):
+    for entry in _as_list(_as_object(registry).get("contracts")):
         if not isinstance(entry, dict):
             continue
         for item in _as_list(entry.get("pending")):
@@ -337,13 +341,22 @@ def compute_findings(root: Path = REPO_ROOT, registry_path: Path = DEFAULT_REGIS
     registry = load_registry(registry_path)
     findings: list[Finding] = []
     today = today or _dt.date.today()
+    if not isinstance(registry, dict):
+        _add(findings, "invalid-registry", "<registry>", "registry must be an object")
+        return findings
     _check_schema(findings, registry)
     contracts = _as_list(registry.get("contracts"))
     entries = [entry for entry in contracts if isinstance(entry, dict)]
     if len(entries) != len(contracts):
         _add(findings, "invalid-contract-entry", "<registry>", "all contracts entries must be objects")
     imports = _detection_imports(root)
+    sources: set[str] = set()
     for entry in entries:
+        source = entry.get("source")
+        if isinstance(source, str):
+            if source in sources:
+                _add(findings, "duplicate-source", source, "source must identify exactly one contract")
+            sources.add(source)
         _check_entry_shape(findings, entry)
         _check_nested_shape(findings, entry)
         _check_open_items(findings, entry)
