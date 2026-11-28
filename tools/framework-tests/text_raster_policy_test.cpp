@@ -13,6 +13,7 @@
 // 77 (skipped) when there is no Dawn adapter.
 
 #include "framework_test.hpp"
+#include "gpu_required.hpp"
 
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <gpu_runtime/gpu_surface.hpp>
@@ -266,16 +267,14 @@ FRAMEWORK_TEST(changing_a_skia_surfaces_policy_is_reported_back) {
 int main() {
     // The selection and tuple cases are pure; the rest need a device.
     std::string bootstrap_error;
-    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error)) {
-        std::printf("SKIP Dawn bootstrap unavailable: %s\n", bootstrap_error.c_str());
-        return 77;
-    }
+    if (framework_test::gpu_forced_unavailable())
+        return framework_test::gpu_unavailable("forced by the required-GPU negative control");
+    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
+        return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     std::string err;
     auto probe = HeadlessSurface::create(headless_config(TextRasterPolicy::legacy), &err);
-    if (!probe) {
-        std::printf("SKIP no headless GPU surface: %s\n", err.c_str());
-        return 77;
-    }
+    if (!probe)
+        return framework_test::gpu_unavailable("no headless GPU surface", err.c_str());
     probe.reset();
     return framework_test::run_all();
 }

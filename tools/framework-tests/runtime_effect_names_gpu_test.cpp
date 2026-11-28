@@ -18,6 +18,7 @@
 // Dawn adapter or the adapter composites no shader output.
 
 #include "framework_test.hpp"
+#include "gpu_required.hpp"
 
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <gpu_runtime/gpu_surface.hpp>
@@ -209,19 +210,15 @@ FRAMEWORK_TEST(runtime_effect_locals_named_like_graphites_parameters_render_as_w
 
 int main() {
     std::string bootstrap_error;
-    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error)) {
-        std::printf("SKIP Dawn bootstrap unavailable: %s\n", bootstrap_error.c_str());
-        return 77;
-    }
+    if (framework_test::gpu_forced_unavailable())
+        return framework_test::gpu_unavailable("forced by the required-GPU negative control");
+    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
+        return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     auto probe = make_fixture(static_cast<uint32_t>(kCell), kCell);
-    if (!probe.gpu || !probe.skia || !probe.skia->is_available()) {
-        std::printf("SKIP Dawn/Graphite unavailable on this host\n");
-        return 77;
-    }
-    if (probe.gpu->adapter_info().backend_type == "Null") {
-        std::printf("SKIP the Null backend composites no shader output\n");
-        return 77;
-    }
+    if (!probe.gpu || !probe.skia || !probe.skia->is_available())
+        return framework_test::gpu_unavailable("Dawn/Graphite unavailable on this host");
+    if (probe.gpu->adapter_info().backend_type == "Null")
+        return framework_test::gpu_unavailable("the Null backend composites no shader output");
     probe = {};
     return framework_test::run_all();
 }

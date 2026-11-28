@@ -7,6 +7,7 @@
 // there is no Dawn adapter.
 
 #include "framework_test.hpp"
+#include "gpu_required.hpp"
 
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <vellum/canvas/canvas.hpp>
@@ -262,19 +263,17 @@ FRAMEWORK_TEST(a_gradient_stroked_svg_path_paints_the_gradient_not_the_solid) {
 
 int main() {
     std::string bootstrap_error;
-    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error)) {
-        std::printf("SKIP Dawn bootstrap unavailable: %s\n", bootstrap_error.c_str());
-        return 77;
-    }
+    if (framework_test::gpu_forced_unavailable())
+        return framework_test::gpu_unavailable("forced by the required-GPU negative control");
+    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
+        return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     HeadlessSurface::Config cfg;
     cfg.width = 16;
     cfg.height = 16;
     std::string err;
     auto probe = HeadlessSurface::create(cfg, &err);
-    if (!probe) {
-        std::printf("SKIP no headless GPU surface: %s\n", err.c_str());
-        return 77;
-    }
+    if (!probe)
+        return framework_test::gpu_unavailable("no headless GPU surface", err.c_str());
     probe.reset();
     return framework_test::run_all();
 }

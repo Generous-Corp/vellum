@@ -250,20 +250,39 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     else()
         set_tests_properties(vellum.framework.headless-surface-gpu PROPERTIES SKIP_RETURN_CODE 77)
     endif()
+    # A GPU probe skips (exit 77) without a device, except in the GPU lane
+    # (VELLUM_REQUIRE_GPU=ON), where the same condition fails and a negative
+    # control forces it to prove the probe reports a failure, not a skip.
+    function(vellum_framework_gpu_probe name)
+        set(_target "vellum-framework-${name}-test")
+        if(VELLUM_REQUIRE_GPU)
+            target_compile_definitions(${_target} PRIVATE VELLUM_REQUIRE_GPU_DEVICE=1)
+            add_test(NAME vellum.framework.${name}-required-failure
+                COMMAND "${CMAKE_COMMAND}"
+                    -DTEST_EXECUTABLE=$<TARGET_FILE:${_target}>
+                    -DTEST_ENVIRONMENT=VELLUM_TEST_FORCE_GPU_UNAVAILABLE=1
+                    -DEXPECTED_OUTPUT=FAIL
+                    -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+            set_tests_properties(vellum.framework.${name}-required-failure
+                PROPERTIES LABELS framework)
+        else()
+            set_tests_properties(vellum.framework.${name} PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
+    endfunction()
     # SkiaSurface frames, retained layers, the persistent scene and readback.
     vellum_add_framework_test(skia-surface-frames
         SOURCES skia_surface_frames_test.cpp
         UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
     target_include_directories(vellum-framework-skia-surface-frames-test PRIVATE
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
-    set_tests_properties(vellum.framework.skia-surface-frames PROPERTIES SKIP_RETURN_CODE 77)
+    vellum_framework_gpu_probe(skia-surface-frames)
     # Canvas path fills and strokes rasterized on the device and read back.
     vellum_add_framework_test(canvas-path-raster
         SOURCES canvas_path_raster_test.cpp
         UNITS Vellum::MirrorRender_2d Vellum::MirrorView_core Vellum::DawnHeaders Vellum::Gpu)
     target_include_directories(vellum-framework-canvas-path-raster-test PRIVATE
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
-    set_tests_properties(vellum.framework.canvas-path-raster PROPERTIES SKIP_RETURN_CODE 77)
+    vellum_framework_gpu_probe(canvas-path-raster)
     # The glyph preblend every surface is created with, and that text agrees
     # across the surface, its retained layers and its scene target.
     vellum_add_framework_test(text-raster-policy
@@ -273,14 +292,14 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     target_compile_definitions(vellum-framework-text-raster-policy-test PRIVATE
         VELLUM_TEST_FONT_PATH="${PROJECT_SOURCE_DIR}/framework/external/fonts/JetBrainsMono-Regular.ttf")
-    set_tests_properties(vellum.framework.text-raster-policy PROPERTIES SKIP_RETURN_CODE 77)
+    vellum_framework_gpu_probe(text-raster-policy)
     # Caller-supplied SkSL whose names match Graphite's own runtime-effect names.
     vellum_add_framework_test(runtime-effect-names-gpu
         SOURCES runtime_effect_names_gpu_test.cpp
         UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
     target_include_directories(vellum-framework-runtime-effect-names-gpu-test PRIVATE
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
-    set_tests_properties(vellum.framework.runtime-effect-names-gpu PROPERTIES SKIP_RETURN_CODE 77)
+    vellum_framework_gpu_probe(runtime-effect-names-gpu)
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         # A presentable surface on a CAMetalLayer no window hosts: swapchain
         # configuration, the acquired texture's size, and fractional-scale readback.
@@ -291,8 +310,8 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
         target_link_libraries(vellum-framework-gpu-surface-swapchain-macos-test PRIVATE
             "-framework QuartzCore")
-        set_tests_properties(vellum.framework.gpu-surface-swapchain-macos PROPERTIES
-            SKIP_RETURN_CODE 77 TIMEOUT 120)
+        set_tests_properties(vellum.framework.gpu-surface-swapchain-macos PROPERTIES TIMEOUT 120)
+        vellum_framework_gpu_probe(gpu-surface-swapchain-macos)
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
             "gpu_surface_swapchain_macos_test.mm")

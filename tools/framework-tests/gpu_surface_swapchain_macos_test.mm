@@ -6,6 +6,7 @@
 // layer.
 
 #include "framework_test.hpp"
+#include "gpu_required.hpp"
 
 #include <TargetConditionals.h>
 
@@ -346,16 +347,14 @@ FRAMEWORK_TEST(the_persistent_scene_matches_a_fractional_dpi_swapchains_size) {
 
 int main() {
     std::string bootstrap_error;
-    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error)) {
-        std::printf("SKIP Dawn bootstrap unavailable: %s\n", bootstrap_error.c_str());
-        return 77;
-    }
+    if (framework_test::gpu_forced_unavailable())
+        return framework_test::gpu_unavailable("forced by the required-GPU negative control");
+    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
+        return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     @autoreleasepool {
         LayerSurface probe;
-        if (!probe.open(64, 64)) {
-            std::printf("SKIP GpuSurface would not initialize on a CAMetalLayer\n");
-            return 77;
-        }
+        if (!probe.open(64, 64))
+            return framework_test::gpu_unavailable("GpuSurface would not initialize on a CAMetalLayer");
     }
     return framework_test::run_all();
 }

@@ -6,6 +6,7 @@
 #pragma once
 
 #include "framework_test.hpp"
+#include "gpu_required.hpp"
 
 #include <gpu_runtime/gpu_surface.hpp>
 
@@ -113,19 +114,25 @@ inline bool read_drawable(gpu_runtime::GpuSurface& gpu, wgpu::Texture& texture,
     wgpu::CommandBuffer commands = encoder.Finish();
     queue->Submit(1, &commands);
 
-    bool done = false;
-    bool ok = false;
+    // The callback owns its state: if the wait below times out, the mapping
+    // can still complete later (during cleanup or event processing) without
+    // touching this frame's stack.
+    struct MapState {
+        std::atomic<bool> done{false};
+        std::atomic<bool> ok{false};
+    };
+    auto map_state = std::make_shared<MapState>();
     staging.MapAsync(wgpu::MapMode::Read, 0, buffer_desc.size, wgpu::CallbackMode::AllowProcessEvents,
-                     [&](wgpu::MapAsyncStatus status, wgpu::StringView) {
-                         done = true;
-                         ok = status == wgpu::MapAsyncStatus::Success;
+                     [map_state](wgpu::MapAsyncStatus status, wgpu::StringView) {
+                         map_state->ok = status == wgpu::MapAsyncStatus::Success;
+                         map_state->done = true;
                      });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (!done && std::chrono::steady_clock::now() < deadline) {
+    while (!map_state->done && std::chrono::steady_clock::now() < deadline) {
         instance->ProcessEvents();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    if (!done || !ok)
+    if (!map_state->done || !map_state->ok)
         return false;
     const auto* mapped = static_cast<const uint8_t*>(staging.GetConstMappedRange(0, buffer_desc.size));
     out.resize(static_cast<size_t>(w) * h * 4u);

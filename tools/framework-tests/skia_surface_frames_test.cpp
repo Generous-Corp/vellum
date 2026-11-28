@@ -24,7 +24,9 @@ namespace {
 
 using skia_surface_test::TextureDrawableGpu;
 using skia_surface_test::make_drawable_texture;
+#if !defined(_WIN32)
 using skia_surface_test::StderrCapture;
+#endif
 using skia_surface_test::pixel_is;
 using skia_surface_test::read_drawable;
 using vellum::render::GpuSurface;
@@ -428,27 +430,21 @@ FRAMEWORK_TEST(resize_keeps_frames_working) {
 
 int main() {
     std::string bootstrap_error;
-    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error)) {
-        std::printf("SKIP Dawn bootstrap unavailable: %s\n", bootstrap_error.c_str());
-        return 77;
-    }
+    if (framework_test::gpu_forced_unavailable())
+        return framework_test::gpu_unavailable("forced by the required-GPU negative control");
+    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
+        return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     auto probe = GpuSurface::create_dawn();
     GpuSurface::Config config{};
     config.width = 16;
     config.height = 16;
-    if (!probe || !probe->initialize(config)) {
-        std::printf("SKIP no Dawn adapter\n");
-        return 77;
-    }
-    if (probe->adapter_info().backend_type == "Null") {
-        std::printf("SKIP the Null backend cannot produce raster output\n");
-        return 77;
-    }
+    if (!probe || !probe->initialize(config))
+        return framework_test::gpu_unavailable("no Dawn adapter");
+    if (probe->adapter_info().backend_type == "Null")
+        return framework_test::gpu_unavailable("the Null backend cannot produce raster output");
     auto skia = SkiaSurface::create(*probe, {.width = 16, .height = 16});
-    if (!skia || !skia->is_available()) {
-        std::printf("SKIP Skia Graphite surface unavailable\n");
-        return 77;
-    }
+    if (!skia || !skia->is_available())
+        return framework_test::gpu_unavailable("Skia Graphite surface unavailable");
     skia.reset();
     probe.reset();
     return framework_test::run_all();
