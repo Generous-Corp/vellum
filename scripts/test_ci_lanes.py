@@ -278,16 +278,19 @@ class CiLaneTests(unittest.TestCase):
     def test_every_linux_covered_claim_is_backed_by_a_required_linux_check(self) -> None:
         claims = [(name, entry) for name, lane in self.manifest["lanes"].items()
                   for entry in lane if "linux_covered" in entry]
-        self.assertGreaterEqual(len(claims), 30)  # control: the claims are being read
+        self.assertGreaterEqual(len(claims), 29)  # control: the claims are being read
         self.assertEqual(linux_claim_problems(self.manifest), [])
 
     def test_mac_only_entries_are_never_skipped(self) -> None:
-        # The mirror toolchain and iOS tests need macOS; they run on every event.
+        # CLI discovery includes native macOS toolchain tests. Keep that suite,
+        # the mirror toolchain and iOS tests on macOS on every event.
         for entry in self.manifest["lanes"]["release-source"]:
-            if (entry.get("discover") == "tools/mirror"
+            if (entry.get("discover") in ("cli/tests", "tools/mirror")
                     or "metal_ios" in entry.get("script", "")
                     or entry.get("script", "").startswith("scripts/test_select_exact_provenance")):
                 self.assertNotIn("linux_covered", entry, entry)
+                for event in ("pull_request", "merge_group"):
+                    self.assertFalse(lanes.skipped_on(entry, event), entry)
 
     def test_a_claim_with_its_linux_twin_removed_is_reported(self) -> None:
         # Negative control: drop one covered entry from product-quality only.

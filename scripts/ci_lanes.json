@@ -85,14 +85,7 @@
       },
       {
         "discover": "cli/tests",
-        "pattern": "test_*.py",
-        "linux_covered": {
-          "events": [
-            "pull_request",
-            "merge_group"
-          ],
-          "lane": "product-quality"
-        }
+        "pattern": "test_*.py"
       },
       {
         "script": "cli/tests/test_illustrator_cli.py"
