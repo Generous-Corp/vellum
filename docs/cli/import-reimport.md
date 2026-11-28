@@ -80,6 +80,15 @@ vellum import designmd ./DESIGN.md
 vellum reimport --source ./DESIGN.md
 ```
 
+For DESIGN.md, the SDK also exposes token exporters next to the importer
+(`export_tailwind_v3_json`, `export_tailwind_v4_css` and `export_css_vars`).
+`export_css_vars(parsed, prefix)` writes a `:root { ... }` block of custom
+properties named `--<prefix>-<group>-<name>`, for example `--ds-color-primary`,
+`--ds-spacing-base` and `--ds-typography-body-fontFamily`. Output is sorted by
+name, and characters outside `[A-Za-z0-9_-]` in a token name become `-`. No CLI
+command calls the exporters yet. The color lint flags a `color-mix()` whose
+weight is not an explicit percentage, as DESIGN.md 0.4.0 does.
+
 The v0 route uses the static JSX parser for host elements, inline styles and
 supported Tailwind layout classes. It preserves class strings and reports
 partial capture for dynamic JSX. Pass a local TSX export.
@@ -102,11 +111,15 @@ vellum import --source-type design-ir ./panel.ir.json --mode baked --emit cpp --
   file remain references to resources supplied by the consumer at runtime.
 - **SwiftUI** writes `<Name>.swift`, `<Name>Theme.swift` and
   `<Name>.bindings.json`. The default is `ImportedPulpView.swift`.
-- Sources are `design-ir`, `figma` (JSON, not a local `.fig`), `figma-plugin`,
+- Sources are `design-ir`, `figma` (JSON), `figma-plugin`, `fig`,
   `pencil` and `v0`. A
   DESIGN.md file is a token spec and is refused with exit 2. A JSX source is refused:
   its `--emit ir-json` output is a source wrapper, not a DesignIR. A `design-ir`
   file without a root node is refused too.
+- A local `.fig` file (`--source-type fig`, or `figma` with a `.fig` path) needs
+  `--frame <guid|name>` and takes `--page` to narrow a name. It decodes that one
+  frame with Node, then emits it as a Figma plugin envelope. Merging several
+  frames into one multi-state view is not supported.
 - `--emit cpp|swiftui` without `--mode baked` exits 2.
 - `--dry-run` validates assets and previews the same localized source without
   creating output files or asset directories; with `--json` each
