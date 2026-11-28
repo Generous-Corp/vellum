@@ -1802,11 +1802,6 @@ DESIGN_TOOL_VERBS = {
 }
 
 
-# The native verbs that define --json for themselves. The other verbs reject it,
-# so a global --json is handled here instead of being forwarded.
-DESIGN_TOOL_NATIVE_JSON_VERBS = frozenset({"compile", "record"})
-
-
 def design_tool_path() -> Path | None:
     """The native design tool: $VELLUM_DESIGN_TOOL, else the installed SDK's."""
     explicit = os.environ.get("VELLUM_DESIGN_TOOL")
@@ -1823,13 +1818,10 @@ def design_tool_path() -> Path | None:
 def design_tool_command(verb: str, arguments: list[str], *, global_json: bool = False) -> int:
     """Run one offline design verb in the native tool and return its exit code.
 
-    Arguments pass through unchanged, so a verb's own --json output is the
-    result. A global --json is forwarded only to the verbs that define it; for
-    the others the tool's output becomes the data of one CLI result object.
+    Arguments pass through unchanged: native --json can select artifacts
+    rather than the output format. Global --json captures every verb's streams
+    in one CLI result object without changing those native options.
     """
-    if global_json and verb in DESIGN_TOOL_NATIVE_JSON_VERBS and "--json" not in arguments:
-        arguments = [*arguments, "--json"]
-    wrap = global_json and verb not in DESIGN_TOOL_NATIVE_JSON_VERBS
     tool = design_tool_path()
     if tool is None:
         emit(result(
@@ -1839,9 +1831,9 @@ def design_tool_command(verb: str, arguments: list[str], *, global_json: bool = 
         return EXIT_UNAVAILABLE
     try:
         completed = subprocess.run([str(tool), verb, *arguments], check=False,
-                                   capture_output=wrap, text=True, encoding="utf-8",
+                                   capture_output=global_json, text=True, encoding="utf-8",
                                    errors="replace")
-        if not wrap:
+        if not global_json:
             return completed.returncode
         ok = completed.returncode == 0
         emit(result(

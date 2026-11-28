@@ -69,12 +69,13 @@ class DesignToolCliTests(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return path
 
-    def design(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def design(self, *args: str, global_json: bool = False) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         if PREFIX:
             env.pop("VELLUM_DESIGN_TOOL", None)
         return subprocess.run(
-            [*command(), "design", *args], cwd=self.root, env=env,
+            [*command(), *(["--json"] if global_json else []), "design", *args],
+            cwd=self.root, env=env,
             text=True, capture_output=True, check=False, encoding="utf-8",
         )
 
@@ -120,6 +121,38 @@ class DesignToolCliTests(unittest.TestCase):
         rejected = self.design("compile", "--design-md", str(invalid), "--stdout", "--json")
         self.assert_parse_error(rejected)
         self.assertNotIn('"manifest_version"', rejected.stdout)
+
+    def test_global_json_compile_preserves_artifacts_and_prompt(self) -> None:
+        self.write("DESIGN.md", VALID_DESIGN_MD)
+        for flags, expected in (
+            ([], {"design-manifest.json", "design-binding-prompt.md"}),
+            (["--prompt"], {"design-binding-prompt.md"}),
+            (["--json"], {"design-manifest.json"}),
+        ):
+            with self.subTest(flags=flags):
+                out = "out-" + str(len(flags)) + "-" + (flags[-1] if flags else "both")
+                completed = self.design("compile", "--out-dir", out, *flags, global_json=True)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                payload = json.loads(completed.stdout)
+                self.assertTrue(payload["ok"])
+                self.assertEqual(payload["data"]["exit_code"], 0)
+                self.assertIn("Wrote ", payload["data"]["stdout"])
+                self.assertEqual({p.name for p in (self.root / out).iterdir()}, expected)
+        streamed = self.design("compile", "--stdout", "--json", global_json=True)
+        self.assertEqual(streamed.returncode, 0, streamed.stderr)
+        self.assertIn("manifest_version", json.loads(json.loads(streamed.stdout)["data"]["stdout"]))
+
+    def test_global_json_record_captures_text_and_list_json(self) -> None:
+        self.write("ui.js", "export const el = 1;\n")
+        recorded = self.design("record", "--name", "panel", "--asset", "ui.js", global_json=True)
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        payload = json.loads(recorded.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertIn("Recorded panel@", payload["data"]["stdout"])
+        listed = self.design("record", "--list", "--json", global_json=True)
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        assets = json.loads(json.loads(listed.stdout)["data"]["stdout"])["assets"]
+        self.assertEqual([a["name"] for a in assets], ["panel"])
 
     @unittest.skipIf(os.name == "nt", "symlink pre-creation is POSIX-only")
     def test_write_does_not_follow_predictable_temp_symlink(self) -> None:
@@ -218,37 +251,55 @@ class DesignToolDiscoveryTests(unittest.TestCase):
         self.assertEqual(json.loads(completed.stdout)["status"], "capability_unavailable")
 
     @unittest.skipIf(os.name == "nt", "POSIX file modes")
-    def test_global_json_forwards_only_supported_flags(self) -> None:
+    def test_global_json_preserves_native_arguments_and_captures_every_verb(self) -> None:
         tmp = tempfile.TemporaryDirectory(prefix="vellum-fake-tool-")
         self.addCleanup(tmp.cleanup)
         tool = Path(tmp.name) / "fake-design-tool"
+        # This protocol probe reports argv without assuming that a native --json
+        # flag selects JSON stdout. Native artifact behavior is tested above.
         tool.write_text(
             f"#!{sys.executable}\n"
-            "import sys\n"
-            "verb, rest = sys.argv[1], sys.argv[2:]\n"
-            "native = verb in ('compile', 'record')\n"
-            "if '--json' in rest and not native:\n"
-            "    sys.stderr.write('unknown option --json\\n'); sys.exit(2)\n"
-            "print('{\"native\": true}' if '--json' in rest else 'plain output')\n",
+            "import json, sys\n"
+            "print(json.dumps(sys.argv[1:]))\n"
+            "print('native diagnostic', file=sys.stderr)\n"
+            "sys.exit(3 if '--fail' in sys.argv else 0)\n",
             encoding="utf-8")
         tool.chmod(0o755)
-        env = {k: v for k, v in os.environ.items() if k not in {"VELLUM_SDK_ROOT"}}
+        env = {k: v for k, v in os.environ.items() if k != "VELLUM_SDK_ROOT"}
         env["VELLUM_DESIGN_TOOL"] = str(tool)
-
-        def run(*args: str) -> subprocess.CompletedProcess[str]:
-            return subprocess.run([sys.executable, str(CLI), *args], env=env,
-                                  text=True, capture_output=True, check=False)
-
-        for verb in ("export-tokens", "lint-adherence", "md-lint", "md-diff"):
-            completed = run("--json", "design", verb, "--dry-run")
-            self.assertEqual(completed.returncode, 0, (verb, completed.stderr))
-            payload = json.loads(completed.stdout)
-            self.assertTrue(payload["ok"], verb)
-            self.assertEqual(payload["data"]["stdout"].strip(), "plain output")
-        for verb in ("compile", "record"):
-            completed = run("--json", "design", verb)
-            self.assertEqual(completed.returncode, 0, (verb, completed.stderr))
-            self.assertEqual(json.loads(completed.stdout), {"native": True})
+        cases = (
+            ("md-lint", "DESIGN.md"),
+            ("md-diff", "before.md", "after.md"),
+            ("lint-adherence", "ui.js"),
+            ("export-tokens", "--dry-run"),
+            ("compile", "--out-dir", "out"),
+            ("compile", "--out-dir", "out", "--prompt"),
+            ("compile", "--stdout", "--json"),
+            ("record", "--name", "panel", "--asset", "ui.js"),
+            ("record", "--list", "--json"),
+            ("compile", "--fail"),
+            ("record", "--fail"),
+        )
+        for args in cases:
+            for global_json in (False, True):
+                with self.subTest(args=args, global_json=global_json):
+                    completed = subprocess.run(
+                        [sys.executable, str(CLI), *(["--json"] if global_json else []),
+                         "design", *args], env=env, text=True, capture_output=True, check=False,
+                    )
+                    expected_code = 3 if "--fail" in args else 0
+                    self.assertEqual(completed.returncode, expected_code, completed.stderr)
+                    if global_json:
+                        payload = json.loads(completed.stdout)
+                        self.assertEqual(payload["ok"], expected_code == 0)
+                        self.assertEqual(payload["data"]["exit_code"], expected_code)
+                        self.assertEqual(payload["status"], "ok" if expected_code == 0 else "backend_failed")
+                        self.assertEqual(json.loads(payload["data"]["stdout"]), list(args))
+                        self.assertEqual(payload["data"]["stderr"], "native diagnostic\n")
+                        self.assertEqual(completed.stderr, "")
+                    else:
+                        self.assertEqual(json.loads(completed.stdout), list(args))
+                        self.assertEqual(completed.stderr, "native diagnostic\n")
 
     def test_help_lists_every_design_verb(self) -> None:
         completed = subprocess.run(
