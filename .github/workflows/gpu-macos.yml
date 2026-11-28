@@ -786,7 +786,7 @@ jobs:
           second="$RUNNER_TEMP/sdk-second"
           # Building the SDK twice and comparing the bytes is the
           # reproducibility proof. A pull request or queue run builds it once
-          # unless a changed path can alter the link or toolchain inputs
+          # only when every changed path is known documentation
           # (scripts/sdk_repro_inputs.py, read from the base, never from the
           # change). Pushes to main, release tags, the nightly run and
           # dispatches always build twice, and so does any doubt: no base, an
@@ -801,12 +801,10 @@ jobs:
                  git show "$base:scripts/sdk_repro_inputs.py" > "$decider" 2>/dev/null &&
                  git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
                    > "$RUNNER_TEMP/sdk-repro-paths" &&
-                 repro_verdict="$(python3 -I "$decider" --files0-from "$RUNNER_TEMP/sdk-repro-paths")"; then
-                :
-              fi
-              if [ "$repro_verdict" = not-required ]; then
+                 repro_verdict="$(python3 -I "$decider" --files0-from "$RUNNER_TEMP/sdk-repro-paths")" &&
+                 [ "$repro_verdict" = not-required ]; then
                 single_build=true
-                echo "::notice::No changed path can alter the SDK link inputs; building the SDK once"
+                echo "::notice::Only known documentation changed; building the SDK once"
               else
                 echo "::notice::Building the SDK twice (verdict: ${repro_verdict:-unavailable})"
               fi

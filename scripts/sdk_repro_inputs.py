@@ -7,13 +7,12 @@
 Prints `required` or `not-required` and exits 0; exit 2 means it was invoked
 wrongly, and a caller treats anything but `not-required` as `required`.
 
-A pull request or queue run builds the SDK once unless a changed path can
-change the bytes two builds would disagree on: the CMake and toolchain files,
-the Skia/Dawn provider and the renderer lock, the SDK builder and comparer,
-the mirror packaging, and the workflow. An empty or unreadable list is
-`required`, as is any path this file does not recognise as safe by being
-absent from these rules. Every push to main, release tag, nightly and
-dispatch builds twice whatever this says.
+A pull request or queue run builds the SDK once only for changes to the
+root README or Markdown documentation under docs/. These are not SDK build
+inputs or packaged payloads. Every other path, including new build files,
+source, headers and package documentation, requires both builds. An empty
+or unreadable list also requires both builds. Every push to main, release
+tag, nightly and dispatch builds twice whatever this says.
 
 The workflow runs the copy in the base (the merge ref's first parent, or a
 queue entry's `merge_group.base_sha`), never the change's own, so a change
@@ -28,7 +27,7 @@ import sys
 from pathlib import Path
 
 REQUIRED = (
-    re.compile(r"CMakeLists\.txt"),
+    re.compile(r"(?:.*/)?CMakeLists\.txt"),
     re.compile(r".*\.cmake"),
     re.compile(r"cmake/.*"),
     re.compile(r"gpu-runtime/.*"),
@@ -41,6 +40,13 @@ REQUIRED = (
 )
 
 
+# Package READMEs are shipped in the SDK, so only the root README is exempt.
+DOCUMENTATION = (
+    re.compile(r"README\.md"),
+    re.compile(r"docs/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.md"),
+)
+
+
 def required(paths: list[str]) -> tuple[bool, str]:
     """Return (required, reason)."""
     if not paths:
@@ -50,7 +56,9 @@ def required(paths: list[str]) -> tuple[bool, str]:
             return True, f"unrecognised path {path!r}"
         if any(pattern.fullmatch(path) for pattern in REQUIRED):
             return True, f"{path} can change the link or toolchain inputs"
-    return False, "no changed path can change the link or toolchain inputs"
+        if not any(pattern.fullmatch(path) for pattern in DOCUMENTATION):
+            return True, f"{path} is not a known documentation-only input"
+    return False, "only documentation outside the SDK inputs changed"
 
 
 def main(argv: list[str] | None = None) -> int:

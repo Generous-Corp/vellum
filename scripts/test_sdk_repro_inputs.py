@@ -36,7 +36,16 @@ class SdkReproInputsTests(unittest.TestCase):
 
     def test_a_change_that_cannot_reach_the_link_builds_once(self) -> None:
         self.assertFalse(verdict("docs/guide.md"))
-        self.assertFalse(verdict("scripts/test_docs_sync.py", "cli/vellum_cli.py"))
+        self.assertFalse(verdict("docs/guide.md", "README.md"))
+
+    def test_unknown_build_source_and_payload_paths_require_both_builds(self) -> None:
+        for path in ("framework/core/CMakeLists.txt", "new/CMakeLists.txt",
+                     "framework/core/new.cpp", "framework/include/new.hpp",
+                     "scripts/new_builder.py", "cli/vellum_cli.py", "new/input.dat",
+                     "packages/ui/README.md", "docs/new.cpp", "docs/CMakeLists.txt"):
+            with self.subTest(path=path):
+                self.assertTrue(verdict(path))
+                self.assertTrue(verdict("docs/guide.md", path))
 
     def test_one_matching_path_among_many_requires_both_builds(self) -> None:
         self.assertTrue(verdict("docs/a.md", "cli/b.py", "cmake/VellumSkiaDawn.cmake"))
@@ -50,7 +59,7 @@ class SdkReproInputsTests(unittest.TestCase):
         script = str(ROOT / "scripts/sdk_repro_inputs.py")
         with tempfile.TemporaryDirectory() as temporary:
             listing = Path(temporary) / "paths"
-            listing.write_bytes(b"docs/a.md\0cli/b.py\0")
+            listing.write_bytes(b"docs/a.md\0README.md\0")
             quiet = subprocess.run([sys.executable, "-I", script, "--files0-from", str(listing)],
                                    capture_output=True, text=True, check=True)
             self.assertEqual(quiet.stdout.strip(), "not-required")
@@ -88,7 +97,7 @@ class SdkReproInputsTests(unittest.TestCase):
 
 
     def decide(self, event: str, changed: str, *, base_has_decider: bool = True,
-               queue_base: str = "") -> str:
+               queue_base: str = "", decider_source: str | None = None) -> str:
         """Run the workflow's own decision block against a throwaway repository."""
         text = WORKFLOW.read_text(encoding="utf-8")
         step = text.split("      - name: Prove the installed SDK artifact is reproducible\n", 1)[1]
@@ -102,7 +111,10 @@ class SdkReproInputsTests(unittest.TestCase):
             subprocess.run([*git[:3], "init", "-q"], check=True)
             (repo / "README.md").write_text("x\n", encoding="utf-8")
             if base_has_decider:
-                shutil.copy(ROOT / "scripts/sdk_repro_inputs.py", repo / "scripts/sdk_repro_inputs.py")
+                if decider_source is None:
+                    shutil.copy(ROOT / "scripts/sdk_repro_inputs.py", repo / "scripts/sdk_repro_inputs.py")
+                else:
+                    (repo / "scripts/sdk_repro_inputs.py").write_text(decider_source, encoding="utf-8")
             subprocess.run([*git, "add", "-A"], check=True)
             subprocess.run([*git, "commit", "-q", "-m", "base"], check=True)
             target = repo / changed
@@ -121,6 +133,17 @@ class SdkReproInputsTests(unittest.TestCase):
     def test_decision_block_builds_once_only_for_unrelated_pull_requests(self) -> None:
         self.assertEqual(self.decide("pull_request", "docs/a.md"), "single=true")
         self.assertEqual(self.decide("pull_request", "cmake/VellumSkiaDawn.cmake"), "single=false")
+
+    def test_decider_output_cannot_override_failure(self) -> None:
+        for ending in ("raise SystemExit(1)",
+                       "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"):
+            for event in ("pull_request", "merge_group"):
+                with self.subTest(ending=ending, event=event):
+                    source = 'print("not-required", flush=True)\n' + ending + '\n'
+                    self.assertEqual(self.decide(event, "docs/a.md", queue_base="HEAD^",
+                                                 decider_source=source), "single=false")
+        self.assertEqual(self.decide("pull_request", "docs/a.md",
+                                    decider_source='print("not-required")\n'), "single=true")
 
     def test_decision_block_fails_closed(self) -> None:
         # Every one of these must build twice even though the diff is harmless.
