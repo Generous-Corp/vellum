@@ -34,7 +34,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -60,7 +59,9 @@ constexpr float kMinSimilarity = 0.998f;
 std::string read_file(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in.good()) throw std::runtime_error("cannot read " + path);
-    return std::string(std::istreambuf_iterator<char>(in), {});
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
 }
 
 std::string fixture_path() {
