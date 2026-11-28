@@ -155,6 +155,19 @@ vellum_add_framework_test(runtime-import-parsers
 target_compile_definitions(vellum-framework-runtime-import-parsers-test PRIVATE
     VELLUM_REPO_ROOT="${PROJECT_SOURCE_DIR}")
 
+# Stitch transport-bar parity gate: normalized layout IR and a headless Skia
+# raster against references produced by the same pipeline. The raster backend
+# is Apple-only in this lane, like the other raster proofs above.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    vellum_add_framework_test(stitch-transport-bar-parity
+        SOURCES stitch_transport_bar_parity_test.cpp
+        UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
+    target_compile_definitions(vellum-framework-stitch-transport-bar-parity-test PRIVATE
+        VELLUM_REPO_ROOT="${PROJECT_SOURCE_DIR}")
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES stitch_transport_bar_parity_test.cpp)
+endif()
+
 vellum_add_framework_test(design-import-designmd
     SOURCES design_import_designmd_test.cpp
     UNITS Vellum::MirrorDesign_import)
