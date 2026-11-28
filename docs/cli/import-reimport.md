@@ -111,10 +111,14 @@ vellum import --source-type design-ir ./panel.ir.json --mode baked --emit cpp --
   file remain references to resources supplied by the consumer at runtime.
 - **SwiftUI** writes `<Name>.swift`, `<Name>Theme.swift` and
   `<Name>.bindings.json`. The default is `ImportedPulpView.swift`.
-- Sources are `design-ir`, `figma` (JSON, not a local `.fig`), `figma-plugin`,
+- Sources are `design-ir`, `figma` (JSON), `figma-plugin`, `fig`,
   `pencil` and `v0`. A
   DESIGN.md file is a token spec and is refused with exit 2. For JSX, import with
   `--mode baked --emit ir-json` first and emit that file as `design-ir`.
+- A local `.fig` file (`--source-type fig`, or `figma` with a `.fig` path) needs
+  `--frame <guid|name>` and takes `--page` to narrow a name. It decodes that one
+  frame with Node, then emits it as a Figma plugin envelope. Merging several
+  frames into one multi-state view is not supported.
 - `--emit cpp|swiftui` without `--mode baked` exits 2.
 - `--dry-run` validates assets and previews the same localized source without
   creating output files or asset directories; with `--json` each
@@ -142,6 +146,27 @@ file. DESIGN.md produces tokens and parser diagnostics without generating a
 screen. A reference to an unknown token stops the import before project files
 change. These routes keep the original input as a revision snapshot for
 reimport and `vellum design check`.
+
+## Detecting a source without importing
+
+`vellum import --detect-only SOURCE` reports which design tool produced a
+file or directory, its format version, and the parser version that reads it,
+without importing anything or needing a project. `--report-new-format` prints
+a draft detection entry for an export the manifest does not recognize, naming
+the tokens it has not seen.
+
+```sh
+vellum import --detect-only ./stitch-export
+vellum import --report-new-format ./stitch-export
+```
+
+The detection manifest is `--compat PATH` when given; otherwise the nearest
+`compat.json` above the source, or above the working directory; otherwise the
+installed SDK's `sdk/share/vellum/source-detection.json`. With `--json` the result carries
+the source, versions, matched and unmatched clause kinds, confidence, and the
+manifest used. A source that matches nothing exits 3 with status
+`no_detected_source`. Detection reads the files only; it does not launch a
+browser.
 
 `.pulp.zip` is unpacked by the installed Python dispatcher with no external
 unzip dependency. Before any member is written, the dispatcher rejects path
