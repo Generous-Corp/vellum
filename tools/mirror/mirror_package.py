@@ -918,7 +918,20 @@ CLOSURE_RENDERER_HEADERS = "tools/mirror/closure_renderer_headers.json"
 CLOSURE_RENDERER_HEADERS_SCHEMA = "vellum.mirror-closure-renderer-headers.v1"
 
 
-def header_tree_digest(root: Path) -> tuple[str, int]:
+def refuse_symlinked_ancestors(anchor: Path, relative: str) -> None:
+    """Refuse when anchor/relative, or any directory between them, is a symlink.
+
+    A symlinked ancestor such as build -> /elsewhere lets a header root that
+    looks like it lies inside the extracted archive resolve to files outside it.
+    """
+    current = anchor
+    for part in [p for p in relative.split("/") if p]:
+        current = current / part
+        if current.is_symlink():
+            raise PlanError(f"{current} is a symlink, so {relative} could resolve outside {anchor}")
+
+
+def header_tree_digest(root: Path, anchor: Path | None = None) -> tuple[str, int]:
     """The digest third-party-lock.json's headers.digest_command gives for root.
 
     That command is, from root, `find . -type f -print0 | LC_ALL=C sort -z |
@@ -926,8 +939,11 @@ def header_tree_digest(root: Path) -> tuple[str, int]:
     "<sha256>  ./<path>" line per file, in byte order of "./<path>". A symlink,
     or any entry that is neither a directory nor a regular file, is refused
     rather than skipped, since find would skip it while the compiler could
-    still read through it. So is a name shasum would escape.
+    still read through it. So is a name shasum would escape. With an anchor,
+    a symlink anywhere between the anchor and root is refused too.
     """
+    if anchor is not None:
+        refuse_symlinked_ancestors(anchor, root.relative_to(anchor).as_posix())
     if not root.is_dir() or root.is_symlink():
         raise PlanError(f"renderer header tree {root} is not a directory")
     paths: list[str] = []
@@ -1068,6 +1084,7 @@ def check_skia_include_roots(skia_dir: Path, header_root: str, allowed: dict[str
     is refused.
     """
     header_prefix = header_root.rstrip("/") + "/"
+    refuse_symlinked_ancestors(skia_dir, header_root)
     for relative in sorted(include_roots):
         if relative == header_root or relative.startswith(header_prefix):
             continue
@@ -1154,7 +1171,7 @@ def archive_mismatch(name: str, entry: dict[str, Any], skia_asset_sha256: str,
                 f"{recorded['header_tree_sha256']} ({recorded['file_count']} files)"), {}
     if skia_dir is None:
         return f"{refusal}, and no extracted archive was given to check its header tree", {}
-    digest, count = header_tree_digest(skia_dir / attested["header_root"])
+    digest, count = header_tree_digest(skia_dir / attested["header_root"], skia_dir)
     if (digest, count) != (recorded["header_tree_sha256"], recorded["file_count"]):
         return (f"{refusal}, and the extracted {attested['header_root']} tree is {digest} ({count} files), "
                 f"not the closure archive's {recorded['header_tree_sha256']} ({recorded['file_count']} files)"), {}
@@ -1193,7 +1210,7 @@ def prepare_dependencies(deps: dict[str, dict[str, Any]], deps_dir: Path, skia_d
                 # digest, so an unpinned header there could shadow a pinned
                 # one. When the lock records the archive's header tree, the
                 # extract must hold exactly that tree.
-                digest, count = header_tree_digest(skia_dir / locked["root"])
+                digest, count = header_tree_digest(skia_dir / locked["root"], skia_dir)
                 if (digest, count) != (locked["sha256"], locked["file_count"]):
                     raise PlanError(
                         f"the extracted {locked['root']} tree is {digest} ({count} files), not the "

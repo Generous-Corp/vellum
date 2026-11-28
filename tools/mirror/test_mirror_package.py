@@ -2759,6 +2759,34 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
                     self.assertRaisesRegex(mp.PlanError, "cannot enumerate renderer header tree"):
                 mp.header_tree_digest(root)
 
+    def test_a_symlinked_ancestor_of_the_header_root_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            skia_dir = Path(tmp) / "skia"
+            outside = Path(tmp) / "outside"
+            (outside / "include").mkdir(parents=True)
+            (outside / "include/a.h").write_bytes(b"a")
+            skia_dir.mkdir()
+            (skia_dir / "build").symlink_to(outside)
+            # Control: the same tree reached without the symlink digests fine.
+            self.assertEqual(mp.header_tree_digest(outside / "include")[1], 1)
+            with self.assertRaisesRegex(mp.PlanError, "is a symlink"):
+                mp.header_tree_digest(skia_dir / "build/include", skia_dir)
+            with self.assertRaisesRegex(mp.PlanError, "is a symlink"):
+                mp.check_skia_include_roots(skia_dir, "build/include", {}, {"build/include"})
+
+    def test_a_plan_whose_build_directory_is_a_symlink_is_refused_on_both_paths(self) -> None:
+        for label, locked_asset in (("content-equivalent", "d" * 64), ("exact", "c" * 64)):
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                entry, skia_dir, repo, tree = self.content_fixture(Path(tmp))
+                self.write_renderer_records(repo, locked_asset, tree)
+                # Control: the unmodified extract is accepted on this path.
+                mp.prepare_dependencies({"skia": entry}, Path(tmp), skia_dir, locked_asset, repo, [])
+                outside = Path(tmp) / "outside"
+                (skia_dir / "build").rename(outside)
+                (skia_dir / "build").symlink_to(outside)
+                with self.assertRaisesRegex(mp.PlanError, "is a symlink"):
+                    mp.prepare_dependencies({"skia": entry}, Path(tmp), skia_dir, locked_asset, repo, [])
+
     def test_a_skia_include_root_walk_error_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             skia_dir = Path(tmp) / "skia"
