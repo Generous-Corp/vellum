@@ -17,6 +17,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import run_ci_lane as lanes  # noqa: E402
+import check_release_policy as policy  # noqa: E402
 
 # Each workflow step that runs a lane, by the lane it runs.
 LANE_WORKFLOWS = {
@@ -32,144 +33,74 @@ LANE_WORKFLOWS = {
 REQUIRED_LINUX_CHECKS = ("product-quality", "provenance-verify", "forbidden-deps")
 
 
-def workflow_events(text: str) -> dict[str, str]:
-    """The `on:` block of a workflow: each event mapped to its nested lines."""
-    match = re.search(r"^on:\n((?:[ \t]+.*\n|\s*\n)+)", text, re.MULTILINE)
-    if match is None:
-        return {}
-    events: dict[str, str] = {}
-    current = None
-    for line in match.group(1).splitlines():
-        header = re.fullmatch(r"  ([a-z_]+):\s*", line)
-        if header:
-            current = header.group(1)
-            events[current] = ""
-        elif current is not None and line.strip() and not line.lstrip().startswith("#"):
-            events[current] += line + "\n"
-    return events
+def workflow_document(text: str) -> dict:
+    """Use the release policy's strict YAML subset, including shell defaults.
 
-
-def job_block(text: str, job: str) -> str | None:
-    jobs = re.search(r"^jobs:\n", text, re.MULTILINE)
-    if jobs is None:
-        return None
-    body = text[jobs.end():]
-    match = re.search(rf"^  {re.escape(job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", body, re.MULTILINE | re.DOTALL)
-    return match.group(0) if match else None
-
-
-SHELL_OPERATORS = {"|", "||", "&&", "&", ";", ";;", ">", ">>", "<", "<<", "<<<", "(", ")", "{", "}", "!"}
-# A line that starts with one of these can end the run block, or skip the command
-# after it, before the covering command executes.
-CONTROL_WORDS = {"exit", "return", "trap", "if", "then", "else", "elif", "fi", "case", "esac",
-                 "for", "while", "until", "do", "done", ":", "true", "false", "break", "continue"}
-INTERPRETER_FLAGS = {"-I", "-u", "-B", "-E", "-s", "-S"}
-
-
-def step_key(step: str, key: str) -> str | None:
-    """The value of a step-level `key:` (first line of the step, or at step indent)."""
-    found = re.search(rf"(?m)^(?: {{8}}|){re.escape(key)}:[ \t]*(.*)$", step)
-    return found.group(1).strip() if found else None
-
-
-def run_lines(step: str) -> list[str] | None:
-    """The command lines of the step's `run:`, or None for a form this does not read."""
-    found = re.search(r"(?m)^(?: {8}|)run:[ \t]*(.*)$", step)
-    if found is None:
-        return None
-    rest = found.group(1).strip()
-    if rest in ("|", "|-", "|+"):
-        lines: list[str] = []
-        for line in step[found.end():].splitlines()[1:]:
-            if line.strip() and len(line) - len(line.lstrip()) <= 8:
-                break
-            lines.append(line.strip())
-        return lines
-    if not rest or rest[0] in ">|&*!{[%@`":
-        return None
-    return [rest]
-
-
-def runs_command(step: str, needle: str) -> bool:
-    """True when the step's `run:` executes `needle` as a plain python command.
-
-    The command must be a whole simple command: environment assignments, a
-    python interpreter with only known flags, then exactly the needle's words.
-    A name, a comment, an echo of the text, a pipeline, `|| true`, a command
-    list, or a line that can leave the block early does not count.
+    Its node validation rejects aliases, duplicate and non-plain keys before
+    loading strings. Both callers run in the pinned release-policy environment.
     """
-    shell = step_key(step, "shell")
-    lines = run_lines(step)
-    if lines is None or shell not in (None, "bash"):
+    policy.parse_workflow(text)
+    return policy.yaml.load(text, Loader=policy.yaml.BaseLoader)
+
+
+def workflow_events(text: str) -> dict:
+    return workflow_document(text).get("on", {})
+
+
+def job_block(text: str, job: str) -> dict | None:
+    return workflow_document(text)["jobs"].get(job)
+
+
+LINUX_RUNNER = "${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '[\"ubuntu-latest\"]') }}"
+# Coverage only supports literal Python script invocations. Shell setup, command
+# substitutions, environment assignments and other interpreters need a separate
+# step so they cannot disable or bypass the covering command.
+PYTHON_SCRIPT = re.compile(r"python3(?: -I)? [A-Za-z0-9_./-]+\.py(?: [A-Za-z0-9_./=-]+)*")
+
+
+def runs_command(step: dict, needle: str, isolated: bool = True) -> bool:
+    run = step.get("run")
+    if not isinstance(run, str) or step.get("shell", "bash") != "bash":
         return False
-    wanted = shlex.split(needle)
+    if "working-directory" in step:
+        return False
+    wanted = ["python3", *(["-I"] if isolated else []), *shlex.split(needle)]
     found = False
-    for line in lines:
+    for line in run.splitlines():
+        line = line.strip()
         if not line or line.startswith("#"):
             continue
-        try:
-            words = shlex.split(line, comments=True)
-        except ValueError:
+        if PYTHON_SCRIPT.fullmatch(line) is None:
             return False
-        if not words:
-            continue
-        if any(word in SHELL_OPERATORS for word in words) or words[-1].endswith("\\"):
-            return False
-        while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
-            words = words[1:]
-        if not words or words[0] in CONTROL_WORDS:
-            return False
-        if words[0] == "set":
-            if any(word.startswith("+") for word in words[1:]):
-                return False
-            continue
-        if PurePosixPath(words[0]).name in ("python3", "python"):
-            index = 1
-            while index < len(words) and words[index] in INTERPRETER_FLAGS:
-                index += 1
-            if words[index:] == wanted:
-                found = True
+        if shlex.split(line) == wanted:
+            found = True
     return found
 
 
-def failure_suppressed(text: str) -> bool:
-    """True for a `continue-on-error` that is not a literal false."""
-    return text.strip().strip("'\"").lower() != "false"
+def failure_suppressed(value: str) -> bool:
+    return value.lower() != "false"
 
 
-def unconditional_step(block: str, needle: str) -> str | None:
-    """The step of a job that runs `needle` as a command, with no `if:` of its own.
-
-    A step that can fail without failing its job (`continue-on-error`) does not
-    count: a Linux test could fail while its required check, and so the claim
-    that lets the Mac lane skip its copy, still passes.
-    """
-    for step in re.split(r"(?m)^      - ", block)[1:]:
-        if not runs_command(step, needle):
-            continue
-        if re.search(r"(?m)^(?: {8}|)if:", step):
-            return None
-        suppression = step_key(step, "continue-on-error")
-        if suppression is not None and failure_suppressed(suppression):
-            return None
-        return step
+def unconditional_step(block: dict, needle: str, isolated: bool = True) -> dict | None:
+    for step in block.get("steps", []):
+        if ("if" not in step
+                and not failure_suppressed(step.get("continue-on-error", "false"))
+                and runs_command(step, needle, isolated)):
+            return step
     return None
 
 
-def job_skip_problem(block: str) -> str | None:
-    """Why a job could be skipped or have its failure ignored, or None.
-
-    A job that needs another job is skipped when that job is skipped, unless
-    its own `if:` uses a status function, so it must say `${{ !cancelled() }}`.
-    """
-    suppression = re.search(r"(?m)^    continue-on-error:[ \t]*(.*)$", block)
-    if suppression and failure_suppressed(suppression.group(1)):
-        return f"continue-on-error: {suppression.group(1).strip()}"
-    condition = re.search(r"(?m)^    if:(.*)$", block)
-    if condition and condition.group(1).strip() != "${{ !cancelled() }}":
-        return f"conditional: {condition.group(1).strip()}"
-    if re.search(r"(?m)^    needs:", block) and condition is None:
+def job_skip_problem(block: dict) -> str | None:
+    suppression = block.get("continue-on-error", "false")
+    if failure_suppressed(suppression):
+        return f"continue-on-error: {suppression}"
+    condition = block.get("if")
+    if condition is not None and condition != "${{ !cancelled() }}":
+        return f"conditional: {condition}"
+    if "needs" in block and condition is None:
         return "it needs another job and has no `if: ${{ !cancelled() }}`, so a skipped prerequisite skips it"
+    if any(key in block for key in ("strategy", "container", "services", "uses")):
+        return "unsupported job execution settings"
     return None
 
 
@@ -181,12 +112,14 @@ def linux_claim_problems(manifest: dict, root: Path = ROOT) -> list[str]:
     line per claim that is not provably backed; empty means every claim holds.
     """
     problems: list[str] = []
+    documents: dict[str, dict | str] = {}
     for lane_name, entries in manifest["lanes"].items():
         for entry in entries:
             claim = entry.get("linux_covered")
             if claim is None:
                 continue
             label = f"{lane_name}: {json.dumps(entry, sort_keys=True)}"
+            isolated = True
             if "lane" in claim:
                 backing_lane = claim["lane"]
                 workflow = LANE_WORKFLOWS.get(backing_lane)
@@ -205,36 +138,49 @@ def linux_claim_problems(manifest: dict, root: Path = ROOT) -> list[str]:
             else:
                 workflow, job = claim["workflow"], claim["job"]
                 needle = entry.get("script", "")
+                # Arguments can expand environment variables in the lane runner.
+                # Workflow claims support only the bare script, with exact isolation.
+                if entry.get("args"):
+                    problems.append(f"{label}: workflow claims do not support arguments")
+                    continue
+                isolated = entry.get("isolated", False)
                 if not needle:
                     problems.append(f"{label}: a workflow claim needs a `script` entry")
                     continue
             if job not in REQUIRED_LINUX_CHECKS:
                 problems.append(f"{label}: job `{job}` is not a required Linux check")
-            try:
-                text = (root / workflow).read_text(encoding="utf-8")
-            except OSError:
-                problems.append(f"{label}: {workflow} is unreadable")
+            if workflow not in documents:
+                try:
+                    documents[workflow] = workflow_document((root / workflow).read_text(encoding="utf-8"))
+                except (OSError, policy.PolicyError) as error:
+                    documents[workflow] = str(error)
+            document = documents[workflow]
+            if isinstance(document, str):
+                problems.append(f"{label}: {workflow}: {document}")
                 continue
-            events = workflow_events(text)
+            events = document.get("on", {})
             for event in claim["events"]:
-                if event not in events:
+                if not isinstance(events, dict) or event not in events:
                     problems.append(f"{label}: {workflow} does not run on {event}")
-                elif event == "pull_request" and events[event].strip():
+                elif event == "pull_request" and events[event] not in (None, "", {}):
                     problems.append(f"{label}: {workflow} filters pull_request runs")
-                elif event == "merge_group" and events[event].split() not in ([], ["branches:", "[main]"]):
+                elif event == "merge_group" and events[event] not in (None, "", {}, {"branches": ["main"]}):
                     problems.append(f"{label}: {workflow} filters merge_group runs")
-            block = job_block(text, job)
+            block = document["jobs"].get(job)
             if block is None:
                 problems.append(f"{label}: {workflow} has no job `{job}`")
                 continue
-            if not re.search(rf"(?m)^    name: {re.escape(job)}$", block):
+            if block.get("name") != job:
                 problems.append(f"{label}: job `{job}` does not report as `{job}`")
-            if "VELLUM_LINUX_RUNS_ON_JSON" not in block:
+            if block.get("runs-on") != LINUX_RUNNER:
                 problems.append(f"{label}: job `{job}` does not run on a Linux runner")
             skip = job_skip_problem(block)
             if skip:
                 problems.append(f"{label}: job `{job}` can pass without running the test: {skip}")
-            if unconditional_step(block, needle) is None:
+            for scope in (document, block):
+                if "working-directory" in scope.get("defaults", {}).get("run", {}):
+                    problems.append(f"{label}: unsupported default working-directory")
+            if unconditional_step(block, needle, isolated) is None:
                 problems.append(f"{label}: job `{job}` has no unconditional step running `{needle}`")
     return problems
 
@@ -440,7 +386,7 @@ class CiLaneTests(unittest.TestCase):
                  "no unconditional step")):
             with self.subTest(label):
                 problems = self.claim_problems_after(quality, transform)
-                self.assertTrue(any(expected in p for p in problems), problems)
+                self.assertTrue(any(expected in p or "unsupported construct" in p for p in problems), problems)
         # Control: an explicit literal false is what the workflow means by "fails the job".
         self.assertEqual(self.claim_problems_after(
             quality, lambda t: t.replace(step, step + "        continue-on-error: false\n")), [])
@@ -456,6 +402,60 @@ class CiLaneTests(unittest.TestCase):
         problems = self.claim_problems_after(
             provenance, lambda t: t.replace(needs, "    needs: observatory-verify\n    if: ${{ success() }}\n"))
         self.assertTrue(any("conditional" in p for p in problems), problems)
+
+    def test_unreachable_covering_commands_are_rejected(self) -> None:
+        quality = LANE_WORKFLOWS["product-quality"]
+        command = "python3 -I scripts/run_ci_lane.py --lane product-quality"
+        self.assertEqual(self.claim_problems_after(quality, lambda t: t), [])
+        for prefix in ("exec true", "set -n", "set -o noexec", "unknown_command",
+                       "python3 -c 'raise SystemExit(0)'", "IFS=/", "cd other"):
+            with self.subTest(prefix=prefix):
+                self.assertTrue(self.claim_problems_after(
+                    quality, lambda t: t.replace(command, prefix + "\n          " + command)))
+
+    def test_encoded_suppression_and_inherited_shells_are_rejected(self) -> None:
+        quality = LANE_WORKFLOWS["product-quality"]
+        step = "      - name: Verify CLI, installer, artifact, and agent contracts\n"
+        for transform in (
+                lambda t: t.replace(step, step + '        "continue-on-error": true\n'),
+                lambda t: t.replace("    name: product-quality\n",
+                                    '    name: product-quality\n    "continue-on-error": true\n'),
+                lambda t: t.replace(step, step + '        "if": false\n'),
+                lambda t: t.replace("jobs:\n", "defaults:\n  run:\n    shell: bash {0}\njobs:\n"),
+                lambda t: t.replace("    steps:\n", "    defaults:\n      run:\n        shell: bash {0}\n    steps:\n"),
+                lambda t: t.replace("    steps:\n", "    defaults:\n      run:\n        working-directory: other\n    steps:\n"),
+                lambda t: t.replace(step, step + "        working-directory: other\n")):
+            with self.subTest(transform=transform):
+                self.assertTrue(self.claim_problems_after(quality, transform))
+
+    def test_quoted_dependency_keys_cannot_hide_skipped_prerequisites(self) -> None:
+        provenance = ".github/workflows/provenance.yml"
+        for key in ('"needs"', "'needs'"):
+            with self.subTest(key=key):
+                self.assertTrue(self.claim_problems_after(provenance, lambda t: t.replace(
+                    "    needs: observatory-verify\n    if: ${{ !cancelled() }}\n",
+                    f"    {key}: observatory-verify\n")))
+
+    def test_workflow_claim_checks_arguments_and_isolation(self) -> None:
+        self.assertEqual(linux_claim_problems(self.manifest), [])
+        for options in ({"args": ["--different"]}, {"isolated": False},
+                        {"args": ["$UNPROVEN_ARGUMENT"]}):
+            manifest = json.loads(json.dumps(self.manifest))
+            entry = next(e for e in manifest["lanes"]["release-source"]
+                         if "workflow" in e.get("linux_covered", {}))
+            entry.update(options)
+            with self.subTest(options=options):
+                self.assertTrue(linux_claim_problems(manifest))
+
+    def test_runner_claim_reads_the_actual_property(self) -> None:
+        quality = LANE_WORKFLOWS["product-quality"]
+        runner = "${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '[\"ubuntu-latest\"]') }}"
+        self.assertIn("    runs-on: " + runner, (ROOT / quality).read_text())
+        for replacement in ("windows-latest", "macos-latest", "${{ matrix.runner }}"):
+            with self.subTest(runner=replacement):
+                self.assertTrue(self.claim_problems_after(quality, lambda t: t.replace(
+                    "    runs-on: " + runner,
+                    "    # VELLUM_LINUX_RUNS_ON_JSON\n    runs-on: " + replacement)))
 
     def test_a_claim_fails_when_the_linux_workflow_stops_running_on_an_event(self) -> None:
         manifest = json.loads(json.dumps(self.manifest))

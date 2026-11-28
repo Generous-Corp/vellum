@@ -390,6 +390,7 @@
       },
       {
         "script": "tools/provenance/test_verify_extraction.py",
+        "isolated": true,
         "linux_covered": {
           "events": [
             "pull_request",
