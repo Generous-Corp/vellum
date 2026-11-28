@@ -87,6 +87,19 @@ std::string read_text_file(const fs::path& p) {
     return ss.str();
 }
 
+bool read_text_file_checked(const fs::path& p, std::string& out) {
+    out.clear();
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec) || ec) return false;
+    std::ifstream f(p, std::ios::binary);
+    if (!f.is_open()) return false;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    if (f.bad()) return false;
+    out = ss.str();
+    return true;
+}
+
 // Atomic write: a full write to a sibling temp file, verified, then a rename
 // over the destination: so a crash or full disk mid-write leaves the previous
 // file intact rather than truncated. Matters most for the ledger sidecar, whose
@@ -438,7 +451,11 @@ int run_lint_adherence(const std::vector<std::string>& rest) {
         std::cerr << "Error: cannot read " << js_file << "\n";
         return 1;
     }
-    const std::string js = read_text_file(js_file);
+    std::string js;
+    if (!read_text_file_checked(js_file, js)) {
+        std::cerr << "Error: cannot read " << js_file << "\n";
+        return 1;
+    }
 
     vellum::design::DesignManifest manifest;
     if (!manifest_file.empty()) {
@@ -555,7 +572,12 @@ int run_record(const std::vector<std::string>& rest) {
     // the recorded history on the next write.
     vellum::design::DesignLedger ledger;
     if (fs::exists(ledger_path)) {
-        const std::string raw = read_text_file(ledger_path);
+        std::string raw;
+        if (!read_text_file_checked(ledger_path, raw)) {
+            std::cerr << "Error: cannot read ledger " << ledger_path.string()
+                      << "; refusing to touch it.\n";
+            return 1;
+        }
         const bool blank = raw.find_first_not_of(" \t\r\n") == std::string::npos;
         if (!blank) {
             bool valid = false;

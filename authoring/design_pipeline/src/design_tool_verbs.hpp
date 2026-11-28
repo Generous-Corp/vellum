@@ -10,6 +10,10 @@ namespace vellum::design_tool {
 
 // Whole-file text read; empty when the file cannot be read.
 std::string read_text_file(const std::filesystem::path& p);
+// Whole-file text read that reports failure: false when the path is not a
+// regular file, cannot be opened, or the read does not complete. A successful
+// read of an empty file returns true with `out` empty.
+bool read_text_file_checked(const std::filesystem::path& p, std::string& out);
 // Atomic write through a sibling temporary file and a rename.
 bool write_text_file(const std::filesystem::path& p, const std::string& content);
 

@@ -177,6 +177,27 @@ class DesignToolCliTests(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(ledger.read_text(encoding="utf-8"), '{"assets":"corrupt"}')
 
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads any file")
+    def test_record_refuses_unreadable_ledger(self) -> None:
+        self.write("ui.js", "export const el = 1;\n")
+        ledger = self.write(".pulp-design-meta.json", '{"assets":[]}')
+        ledger.chmod(0)
+        self.addCleanup(ledger.chmod, 0o644)
+        refused = self.design("record", "--name", "new", "--asset", "ui.js")
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        self.assertIn("cannot read ledger", refused.stderr)
+        ledger.chmod(0o644)
+        self.assertEqual(ledger.read_text(encoding="utf-8"), '{"assets":[]}')
+        listed = self.design("record", "--list", "--json")
+        self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+
+    def test_record_refuses_directory_ledger(self) -> None:
+        self.write("ui.js", "export const el = 1;\n")
+        (self.root / ".pulp-design-meta.json").mkdir()
+        refused = self.design("record", "--name", "new", "--asset", "ui.js")
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        self.assertTrue((self.root / ".pulp-design-meta.json").is_dir())
+
     def test_export_tokens_rejects_malformed_theme_json(self) -> None:
         bad = self.write("bad.json", "{not json")
         completed = self.design("export-tokens", "--file", str(bad), "--dry-run")
@@ -193,6 +214,22 @@ class DesignToolCliTests(unittest.TestCase):
         self.assertIn("[error] raw-color at raw.js:1:", flagged.stdout)
         invalid = self.write("bad.md", COLLISION_DESIGN_MD)
         self.assert_parse_error(self.design("lint-adherence", str(clean), "--design-md", str(invalid)))
+
+    def test_lint_adherence_refuses_unreadable_input(self) -> None:
+        clean = self.write("ui.js", "export const el = 1;\n")
+        self.assertEqual(self.design("lint-adherence", str(clean)).returncode, 0)
+        (self.root / "dir.js").mkdir()
+        as_dir = self.design("lint-adherence", str(self.root / "dir.js"))
+        self.assertEqual(as_dir.returncode, 1, as_dir.stdout + as_dir.stderr)
+        self.assertIn("cannot read", as_dir.stderr)
+        self.assertNotIn("Adherence:", as_dir.stdout)
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
+            hidden = self.write("hidden.js", 'el.style.color = "#ff0000";\n')
+            hidden.chmod(0)
+            self.addCleanup(hidden.chmod, 0o644)
+            denied = self.design("lint-adherence", str(hidden))
+            self.assertEqual(denied.returncode, 1, denied.stdout + denied.stderr)
+            self.assertNotIn("Adherence:", denied.stdout)
 
     def test_record(self) -> None:
         self.write("ui.js", "export const el = 1;\n")
