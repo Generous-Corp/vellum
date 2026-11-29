@@ -231,6 +231,9 @@
         "module": "tools.agent_instructions.test_verify"
       },
       {
+        "script": "scripts/test_check_source_contracts.py"
+      },
+      {
         "script": "tools/fidelity/test_montage.py"
       },
       {

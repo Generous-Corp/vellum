@@ -126,6 +126,45 @@ TEST_CASE("detect picks the highest-confidence format", "[import-detect]") {
     }
 }
 
+TEST_CASE("shipped manifest detects Claude script attributes with HTML whitespace", "[import-detect]") {
+    auto manifest = det::parse_compat_json(slurp(locate_compat_json()));
+    REQUIRE(manifest.has_value());
+    auto dir = import_detect_test::make_unique_temp_dir("vellum-detect-spaced-attributes");
+    auto input = dir / "export.html";
+    for (const std::string& attribute : {
+             "type=\"__bundler/template\"", "type =\"__bundler/template\"",
+             "type= \"__bundler/template\"", "type \t\r\n\f= \t\r\n\f'__bundler/template'"}) {
+        INFO(attribute);
+        { std::ofstream file(input); file << "<script " << attribute << "></script>"; }
+        auto result = det::detect(*manifest, det::snapshot_input(input));
+        CHECK(result.ok);
+        CHECK(result.source == "claude");
+        CHECK(result.confidence_pct == 100);
+    }
+    fs::remove_all(dir);
+}
+
+TEST_CASE("shipped manifest ignores commented Claude scripts but detects active scripts", "[import-detect]") {
+    auto manifest = det::parse_compat_json(slurp(locate_compat_json()));
+    REQUIRE(manifest.has_value());
+    auto dir = import_detect_test::make_unique_temp_dir("vellum-detect-commented-script");
+    auto input = dir / "export.html";
+    const std::string script = "<script type=\"__bundler/template\"></script>";
+    for (const std::string& html : {"<!-- " + script + " -->", "<!-- " + script}) {
+        { std::ofstream file(input); file << html; }
+        auto result = det::detect(*manifest, det::snapshot_input(input));
+        CHECK(result.ok);
+        CHECK(result.source.empty());
+        CHECK(result.matched_clauses == 0);
+    }
+    { std::ofstream file(input); file << "<!-- " << script << " -->" << script; }
+    auto result = det::detect(*manifest, det::snapshot_input(input));
+    CHECK(result.ok);
+    CHECK(result.source == "claude");
+    CHECK(result.confidence_pct == 100);
+    fs::remove_all(dir);
+}
+
 TEST_CASE("clause matcher covers frontmatter any-of keys",
           "[import-detect]") {
     det::InputSnapshot snap;
