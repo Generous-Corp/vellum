@@ -589,6 +589,17 @@ class CliTests(unittest.TestCase):
             self.assertEqual(text.returncode, 3)
             self.assertNotIn("--json", json.loads((root / "argv.json").read_text()))
 
+    def test_detect_only_rejects_malformed_json_result(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "export"
+            source.mkdir()
+            adapter = self.stub_adapter(root, 0, "{}")
+            completed = invoke("import", "--detect-only", str(source), "--json", cwd=root,
+                               env={"VELLUM_SOURCE_ADAPTER": str(adapter)})
+            self.assertEqual(completed.returncode, 3, completed.stdout)
+            self.assertEqual(json.loads(completed.stdout)["status"], "detect_failed")
+
     def test_report_new_format_implies_detection(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -611,6 +622,17 @@ class CliTests(unittest.TestCase):
             with_frame = invoke("import", "--detect-only", str(root), "--frame", "A", "--json",
                                 cwd=root)
             self.assertEqual(with_frame.returncode, 2)
+            for option in (("--emit", "cpp"), ("--source-type", "figma"),
+                           ("--project", "project"), ("--output", "out"),
+                           ("--as", "alternate")):
+                with self.subTest(option=option[0]):
+                    with_import_option = invoke(
+                        "import", "--detect-only", str(root), *option, "--json", cwd=root,
+                    )
+                    self.assertEqual(with_import_option.returncode, 2)
+                    self.assertEqual(
+                        json.loads(with_import_option.stdout)["status"], "invalid_arguments",
+                    )
             env = {"VELLUM_SOURCE_ADAPTER": "", "VELLUM_SDK_ROOT": ""}
             missing = invoke("import", "--detect-only", str(root), "--json", cwd=root, env=env)
             self.assertEqual(missing.returncode, 4)
@@ -620,7 +642,6 @@ class CliTests(unittest.TestCase):
                             env={"VELLUM_SOURCE_ADAPTER": str(failing)})
             self.assertEqual(failed.returncode, 3)
             self.assertEqual(json.loads(failed.stdout)["status"], "detect_failed")
-
     def recording_backend(self, root: Path) -> Path:
         backend = root / "vellum-backend"
         backend.write_text(

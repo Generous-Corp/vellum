@@ -79,6 +79,39 @@ class SourceContractsTest(unittest.TestCase):
         }
         self.assertEqual(warning_pairs, set(), [str(f) for f in findings])
 
+    def test_duplicate_source_is_rejected_by_strict_cli(self) -> None:
+        registry = _load_registry()
+        registry["contracts"].append(copy.deepcopy(registry["contracts"][0]))
+        self.assert_has_code(registry, "duplicate-source")
+        with tempfile.TemporaryDirectory() as td:
+            path = _write_registry(Path(td), registry)
+            completed = subprocess.run(
+                [sys.executable, str(CHECKER_PATH), "--registry", str(path),
+                 "--root", str(ROOT), "--strict", "--today", "2026-08-12"],
+                text=True, capture_output=True,
+            )
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertIn("duplicate-source", completed.stdout)
+        self.assertNotIn("Traceback", completed.stderr)
+
+    def test_malformed_nested_values_report_findings_without_crashing(self) -> None:
+        paths = ["compat", "dispatch", "validation", "validation.render_reference",
+                 "runtime_requirements", "parser", "kind", "trust", "compat.mode",
+                 "dispatch.kind", "validation.render_reference.status",
+                 "pending.0.check", "deferred.0.check"]
+        for path in paths:
+            for bad in (None, False, 42, "invalid", [], ["invalid"], {}):
+                with self.subTest(path=path, bad=bad):
+                    registry, entry = self.mutate("jsx")
+                    target = entry
+                    keys = path.split(".")
+                    for key in keys[:-1]:
+                        target = target[int(key)] if isinstance(target, list) else target[key]
+                    target[keys[-1]] = bad
+                    with tempfile.TemporaryDirectory() as td:
+                        findings = _findings(registry, Path(td))
+                    self.assertTrue(any(f.severity == "warning" for f in findings))
+
     def test_schema_version_is_required(self) -> None:
         registry = _load_registry()
         registry.pop("registry-schema-version")

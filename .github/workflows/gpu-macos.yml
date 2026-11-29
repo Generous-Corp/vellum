@@ -8,6 +8,12 @@ on:
         required: false
         default: '0'
   pull_request:
+  # The nightly run is the reproducibility backstop: a pull request or queue
+  # run whose changed paths cannot alter the SDK link builds it once, and
+  # merge-queue proofs are reused by the push to main, so this run builds the
+  # SDK twice on main's tip when nothing else did.
+  schedule:
+    - cron: '23 9 * * *'
   # Merge-queue builds: the queue merges main's tip with the PR head on a
   # gh-readonly-queue/* ref and needs every required check on that commit.
   merge_group:
@@ -704,6 +710,171 @@ jobs:
             --fixture phase3 \
             > "$RUNNER_TEMP/phase3-browser-evidence.json"
 
+      # Runs before the long ctest pass: it reads only the pinned Skia archive,
+      # the web payload above, and the mirror dependencies the GPU build fetched,
+      # and nothing ctest produces, so a reproducibility failure now ends the run
+      # before the serial test pass instead of after it. Later steps read the
+      # archive, checksums and installer copies it leaves in RUNNER_TEMP.
+      - name: Prove the installed SDK artifact is reproducible
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        shell: bash
+        env:
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          first="$RUNNER_TEMP/sdk-first"
+          second="$RUNNER_TEMP/sdk-second"
+          # Building the SDK twice and comparing the bytes is the
+          # reproducibility proof. A pull request or queue run builds it once
+          # only when every changed path is known documentation
+          # (scripts/sdk_repro_inputs.py, read from the base, never from the
+          # change). Pushes to main, release tags, the nightly run and
+          # dispatches always build twice, and so does any doubt: no base, an
+          # unreadable diff, an unexpected answer.
+          single_build=false
+          case "$GITHUB_EVENT_NAME" in
+            pull_request|merge_group)
+              base="${QUEUE_BASE:-$GITHUB_SHA^1}"
+              decider="$RUNNER_TEMP/base-sdk-repro-inputs.py"
+              repro_verdict=""
+              if { [ "$GITHUB_EVENT_NAME" != merge_group ] || [ -n "$QUEUE_BASE" ]; } &&
+                 git show "$base:scripts/sdk_repro_inputs.py" > "$decider" 2>/dev/null &&
+                 git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
+                   > "$RUNNER_TEMP/sdk-repro-paths" &&
+                 repro_verdict="$(python3 -I "$decider" --files0-from "$RUNNER_TEMP/sdk-repro-paths")" &&
+                 [ "$repro_verdict" = not-required ]; then
+                single_build=true
+                echo "::notice::Only known documentation changed; building the SDK once"
+              else
+                echo "::notice::Building the SDK twice (verdict: ${repro_verdict:-unavailable})"
+              fi
+              ;;
+          esac
+          node_binary="$(command -v node)"
+          node_version="$(node -p 'process.versions.node')"
+          node_platform="$(node -p 'process.platform')"
+          node_arch="$(node -p 'process.arch')"
+          node_dist="node-v${node_version}-${node_platform}-${node_arch}.tar.gz"
+          node_url="https://nodejs.org/dist/v${node_version}/${node_dist}"
+          node_dist_sha="$(curl -fsSL "https://nodejs.org/dist/v${node_version}/SHASUMS256.txt" | awk -v name="$node_dist" '$2 == name { print $1 }')"
+          test -n "$node_dist_sha"
+          node_license="$(node -p "require('path').join(require('path').dirname(require('path').dirname(process.execPath)), 'LICENSE')")"
+          test -s "$node_license"
+          NODE_BINARY="$node_binary" NODE_LICENSE="$node_license" NODE_VERSION="$node_version" \
+            NODE_URL="$node_url" NODE_DIST_SHA="$node_dist_sha" python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          digest = lambda path: hashlib.sha256(Path(path).read_bytes()).hexdigest()
+          record = {
+              "schema": "vellum.node-runtime-provenance.v1",
+              "name": "Node.js",
+              "version": os.environ["NODE_VERSION"],
+              "target": "darwin-arm64",
+              "source_url": os.environ["NODE_URL"],
+              "distribution_sha256": os.environ["NODE_DIST_SHA"],
+              "binary_sha256": digest(os.environ["NODE_BINARY"]),
+              "license_file": "LICENSE",
+              "license_sha256": digest(os.environ["NODE_LICENSE"]),
+          }
+          Path(os.environ["RUNNER_TEMP"], "node-provenance.json").write_text(
+              json.dumps(record, indent=2, sort_keys=True) + "\n"
+          )
+          PY
+          build_sdk() {
+            local label="$1" output="$2" json="$3" deps="$4" jobs="$5"
+            VELLUM_MIRROR_DEPS_DIR="$deps" \
+            CMAKE_BUILD_PARALLEL_LEVEL="$jobs" \
+            python3 scripts/build_sdk_artifact.py \
+              --skia-archive "$VELLUM_SKIA_ARCHIVE" \
+              --web-payload "$RUNNER_TEMP/web-payload" \
+              --node-binary "$node_binary" \
+              --node-license "$node_license" \
+              --node-provenance "$RUNNER_TEMP/node-provenance.json" \
+              --output-dir "$output" --json > "$json" \
+              2> >(sed "s/^/[$label] /" >&2)
+          }
+          # On a pull request or queue run with at least 4 jobs, the two
+          # independent builds run side by side with half the jobs each, so
+          # their configure, install and packaging phases overlap. Each gets
+          # its own copy-on-write clone of the mirror's dependency checkouts
+          # (the GPU build fetched them; object paths are prefix-mapped), so
+          # nothing they write is shared. Pushes to main and release tags keep
+          # building serially, minutes apart, so a wall-clock byte two
+          # simultaneous builds would share still fails the comparison before
+          # any release.
+          if [ "$single_build" = true ]; then
+            build_sdk first "$first" "$RUNNER_TEMP/sdk-first.json" \
+              "$VELLUM_MIRROR_DEPS_DIR" "$VELLUM_BUILD_JOBS"
+          elif [ "$VELLUM_BUILD_JOBS" -ge 4 ] && {
+            [ "$GITHUB_EVENT_NAME" = pull_request ] ||
+            [ "$GITHUB_EVENT_NAME" = merge_group ] ||
+            [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]
+          }; then
+            half=$(( VELLUM_BUILD_JOBS / 2 ))
+            for side in first second; do
+              cp -cRp "$VELLUM_MIRROR_DEPS_DIR" "$RUNNER_TEMP/mirror-deps-$side"
+            done
+            ( while :; do
+                printf '%s free_pages=%s swap=%s\n' "$(date -u +%H:%M:%S)" \
+                  "$(sysctl -n vm.page_free_count)" "$(sysctl -n vm.swapusage | tr -s ' ')"
+                sleep 5
+              done ) > "$RUNNER_TEMP/sdk-build-memory.log" 2>&1 &
+            sampler_pid=$!
+            build_sdk first "$first" "$RUNNER_TEMP/sdk-first.json" \
+              "$RUNNER_TEMP/mirror-deps-first" "$half" &
+            first_pid=$!
+            build_sdk second "$second" "$RUNNER_TEMP/sdk-second.json" \
+              "$RUNNER_TEMP/mirror-deps-second" "$half" &
+            second_pid=$!
+            first_status=0
+            second_status=0
+            wait "$first_pid" || first_status=$?
+            wait "$second_pid" || second_status=$?
+            kill "$sampler_pid" 2>/dev/null || true
+            page_size="$(sysctl -n hw.pagesize)"
+            min_free="$(awk '{sub("free_pages=","",$2); if (min == "" || $2 < min) min = $2} END {print min}' "$RUNNER_TEMP/sdk-build-memory.log")"
+            echo "Concurrent SDK builds: minimum free memory $(( ${min_free:-0} * page_size / 1024 / 1024 )) MiB; final $(tail -n 1 "$RUNNER_TEMP/sdk-build-memory.log")"
+            if [ "$first_status" -ne 0 ] || [ "$second_status" -ne 0 ]; then
+              echo "::error::SDK builds exited $first_status and $second_status"
+              exit 1
+            fi
+          else
+            build_sdk first "$first" "$RUNNER_TEMP/sdk-first.json" \
+              "$VELLUM_MIRROR_DEPS_DIR" "$VELLUM_BUILD_JOBS"
+            build_sdk second "$second" "$RUNNER_TEMP/sdk-second.json" \
+              "$VELLUM_MIRROR_DEPS_DIR" "$VELLUM_BUILD_JOBS"
+          fi
+          test "$(python3 cli/vellum_cli.py --version)" = \
+            "vellum $VELLUM_RELEASE_VERSION"
+          archive="$VELLUM_RELEASE_ARCHIVE"
+          test "$archive" = \
+            "vellum-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz"
+          if [ "$single_build" != true ]; then
+            python3 scripts/compare_sdk_archives.py "$first/$archive" "$second/$archive"
+            cmp "$first/SHA256SUMS" "$second/SHA256SUMS"
+          fi
+          (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
+          shasum -a 256 "$first/$archive" > "$RUNNER_TEMP/vellum-sdk.sha256"
+          cp "$first/$archive" "$RUNNER_TEMP/$archive"
+          cp scripts/install.sh "$RUNNER_TEMP/install.sh"
+          cp scripts/install_core.py "$RUNNER_TEMP/install_core.py"
+          (
+            cd "$RUNNER_TEMP"
+            shasum -a 256 \
+              "$archive" \
+              install.sh \
+              install_core.py \
+              | LC_ALL=C sort > SHA256SUMS
+            shasum -a 256 -c SHA256SUMS
+          )
+          python3 scripts/verify_sdk_artifact.py \
+            --archive "$RUNNER_TEMP/$archive" \
+            --checksums "$RUNNER_TEMP/SHA256SUMS" --json \
+            > "$RUNNER_TEMP/sdk-verification.json"
+          python3 scripts/build_sterile_acceptance_bundle.py \
+            --output "$RUNNER_TEMP/vellum-sterile-acceptance.tar.gz" \
+            --json > "$RUNNER_TEMP/sterile-acceptance-bundle.json"
+
       - name: Verify renderer provenance and byte identity
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         run: |
@@ -768,133 +939,6 @@ jobs:
           path: ${{ runner.temp }}/vellum-parity-proof-execution.json
           if-no-files-found: error
           retention-days: 14
-
-      - name: Prove the installed SDK artifact is reproducible
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          first="$RUNNER_TEMP/sdk-first"
-          second="$RUNNER_TEMP/sdk-second"
-          node_binary="$(command -v node)"
-          node_version="$(node -p 'process.versions.node')"
-          node_platform="$(node -p 'process.platform')"
-          node_arch="$(node -p 'process.arch')"
-          node_dist="node-v${node_version}-${node_platform}-${node_arch}.tar.gz"
-          node_url="https://nodejs.org/dist/v${node_version}/${node_dist}"
-          node_dist_sha="$(curl -fsSL "https://nodejs.org/dist/v${node_version}/SHASUMS256.txt" | awk -v name="$node_dist" '$2 == name { print $1 }')"
-          test -n "$node_dist_sha"
-          node_license="$(node -p "require('path').join(require('path').dirname(require('path').dirname(process.execPath)), 'LICENSE')")"
-          test -s "$node_license"
-          NODE_BINARY="$node_binary" NODE_LICENSE="$node_license" NODE_VERSION="$node_version" \
-            NODE_URL="$node_url" NODE_DIST_SHA="$node_dist_sha" python3 - <<'PY'
-          import hashlib, json, os
-          from pathlib import Path
-          digest = lambda path: hashlib.sha256(Path(path).read_bytes()).hexdigest()
-          record = {
-              "schema": "vellum.node-runtime-provenance.v1",
-              "name": "Node.js",
-              "version": os.environ["NODE_VERSION"],
-              "target": "darwin-arm64",
-              "source_url": os.environ["NODE_URL"],
-              "distribution_sha256": os.environ["NODE_DIST_SHA"],
-              "binary_sha256": digest(os.environ["NODE_BINARY"]),
-              "license_file": "LICENSE",
-              "license_sha256": digest(os.environ["NODE_LICENSE"]),
-          }
-          Path(os.environ["RUNNER_TEMP"], "node-provenance.json").write_text(
-              json.dumps(record, indent=2, sort_keys=True) + "\n"
-          )
-          PY
-          build_sdk() {
-            local label="$1" output="$2" json="$3" deps="$4" jobs="$5"
-            VELLUM_MIRROR_DEPS_DIR="$deps" \
-            CMAKE_BUILD_PARALLEL_LEVEL="$jobs" \
-            python3 scripts/build_sdk_artifact.py \
-              --skia-archive "$VELLUM_SKIA_ARCHIVE" \
-              --web-payload "$RUNNER_TEMP/web-payload" \
-              --node-binary "$node_binary" \
-              --node-license "$node_license" \
-              --node-provenance "$RUNNER_TEMP/node-provenance.json" \
-              --output-dir "$output" --json > "$json" \
-              2> >(sed "s/^/[$label] /" >&2)
-          }
-          # On a pull request or queue run with at least 4 jobs, the two
-          # independent builds run side by side with half the jobs each, so
-          # their configure, install and packaging phases overlap. Each gets
-          # its own copy-on-write clone of the mirror's dependency checkouts
-          # (the GPU build fetched them; object paths are prefix-mapped), so
-          # nothing they write is shared. Pushes to main and release tags keep
-          # building serially, minutes apart, so a wall-clock byte two
-          # simultaneous builds would share still fails the comparison before
-          # any release.
-          if [ "$VELLUM_BUILD_JOBS" -ge 4 ] && {
-            [ "$GITHUB_EVENT_NAME" = pull_request ] ||
-            [ "$GITHUB_EVENT_NAME" = merge_group ] ||
-            [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]
-          }; then
-            half=$(( VELLUM_BUILD_JOBS / 2 ))
-            for side in first second; do
-              cp -cRp "$VELLUM_MIRROR_DEPS_DIR" "$RUNNER_TEMP/mirror-deps-$side"
-            done
-            ( while :; do
-                printf '%s free_pages=%s swap=%s\n' "$(date -u +%H:%M:%S)" \
-                  "$(sysctl -n vm.page_free_count)" "$(sysctl -n vm.swapusage | tr -s ' ')"
-                sleep 5
-              done ) > "$RUNNER_TEMP/sdk-build-memory.log" 2>&1 &
-            sampler_pid=$!
-            build_sdk first "$first" "$RUNNER_TEMP/sdk-first.json" \
-              "$RUNNER_TEMP/mirror-deps-first" "$half" &
-            first_pid=$!
-            build_sdk second "$second" "$RUNNER_TEMP/sdk-second.json" \
-              "$RUNNER_TEMP/mirror-deps-second" "$half" &
-            second_pid=$!
-            first_status=0
-            second_status=0
-            wait "$first_pid" || first_status=$?
-            wait "$second_pid" || second_status=$?
-            kill "$sampler_pid" 2>/dev/null || true
-            page_size="$(sysctl -n hw.pagesize)"
-            min_free="$(awk '{sub("free_pages=","",$2); if (min == "" || $2 < min) min = $2} END {print min}' "$RUNNER_TEMP/sdk-build-memory.log")"
-            echo "Concurrent SDK builds: minimum free memory $(( ${min_free:-0} * page_size / 1024 / 1024 )) MiB; final $(tail -n 1 "$RUNNER_TEMP/sdk-build-memory.log")"
-            if [ "$first_status" -ne 0 ] || [ "$second_status" -ne 0 ]; then
-              echo "::error::SDK builds exited $first_status and $second_status"
-              exit 1
-            fi
-          else
-            build_sdk first "$first" "$RUNNER_TEMP/sdk-first.json" \
-              "$VELLUM_MIRROR_DEPS_DIR" "$VELLUM_BUILD_JOBS"
-            build_sdk second "$second" "$RUNNER_TEMP/sdk-second.json" \
-              "$VELLUM_MIRROR_DEPS_DIR" "$VELLUM_BUILD_JOBS"
-          fi
-          test "$(python3 cli/vellum_cli.py --version)" = \
-            "vellum $VELLUM_RELEASE_VERSION"
-          archive="$VELLUM_RELEASE_ARCHIVE"
-          test "$archive" = \
-            "vellum-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz"
-          python3 scripts/compare_sdk_archives.py "$first/$archive" "$second/$archive"
-          cmp "$first/SHA256SUMS" "$second/SHA256SUMS"
-          (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
-          shasum -a 256 "$first/$archive" > "$RUNNER_TEMP/vellum-sdk.sha256"
-          cp "$first/$archive" "$RUNNER_TEMP/$archive"
-          cp scripts/install.sh "$RUNNER_TEMP/install.sh"
-          cp scripts/install_core.py "$RUNNER_TEMP/install_core.py"
-          (
-            cd "$RUNNER_TEMP"
-            shasum -a 256 \
-              "$archive" \
-              install.sh \
-              install_core.py \
-              | LC_ALL=C sort > SHA256SUMS
-            shasum -a 256 -c SHA256SUMS
-          )
-          python3 scripts/verify_sdk_artifact.py \
-            --archive "$RUNNER_TEMP/$archive" \
-            --checksums "$RUNNER_TEMP/SHA256SUMS" --json \
-            > "$RUNNER_TEMP/sdk-verification.json"
-          python3 scripts/build_sterile_acceptance_bundle.py \
-            --output "$RUNNER_TEMP/vellum-sterile-acceptance.tar.gz" \
-            --json > "$RUNNER_TEMP/sterile-acceptance-bundle.json"
 
       - name: Prove the RmlUi SDK archive is reproducible and consumable
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''

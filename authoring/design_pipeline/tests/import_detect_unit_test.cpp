@@ -212,7 +212,7 @@ TEST_CASE("snapshot_input scrapes script attributes and frontmatter edge cases",
 <!doctype html>
 <SCRIPT SRC='/assets/app.js' TYPE='module'></SCRIPT>
 <script data-src="/ignored.js" src=/assets/inline.js></script>
-<script src = "/spaced-equals-ignored.js"></script>
+<script src = "/spaced-equals.js"></script>
 <scriptish src="/not-a-script.js"></scriptish>
 <script type=text/babel></script>
 <script>
@@ -226,9 +226,10 @@ TEST_CASE("snapshot_input scrapes script attributes and frontmatter edge cases",
     auto html = det::snapshot_input(scratch.path / "case.html");
     REQUIRE_FALSE(html.is_directory);
     REQUIRE(html.filename == "case.html");
-    REQUIRE(html.script_srcs.size() == 2);
+    REQUIRE(html.script_srcs.size() == 3);
     REQUIRE(html.script_srcs[0] == "/assets/app.js");
     REQUIRE(html.script_srcs[1] == "/assets/inline.js");
+    REQUIRE(html.script_srcs[2] == "/spaced-equals.js");
     REQUIRE(html.script_types.size() == 2);
     REQUIRE(html.script_types[0] == "module");
     REQUIRE(html.script_types[1] == "text/babel");
@@ -481,6 +482,72 @@ TEST_CASE("json-key-equals follows dotted paths like the figma-plugin clauses",
     empty.path.clear();
     snap.html_text = R"({"provenance": {"adapter": "figma-plugin"}})";
     CHECK_FALSE(det::match_clause(empty, snap));
+}
+
+TEST_CASE("tailwind tokens come only from a live Tailwind config script",
+          "[import-detect]") {
+    ScratchDir scratch("tailwind-scope");
+    auto has = [](const det::InputSnapshot& snap, const char* token) {
+        return std::find(snap.tailwind_tokens.begin(), snap.tailwind_tokens.end(),
+                         token) != snap.tailwind_tokens.end();
+    };
+
+    // Plain JSON carries the same key shape but is not a Tailwind config.
+    write_text(scratch.path / "plain.json", R"JSON({"on-primary": "#fff"})JSON");
+    REQUIRE(det::snapshot_input(scratch.path / "plain.json").tailwind_tokens.empty());
+
+    // Keys in an unrelated script, an HTML comment or a commented-out
+    // config are not configuration either.
+    write_text(scratch.path / "inert.html", R"HTML(
+<!-- tailwind.config = { "surface-container": "#fff" } -->
+<script>const data = { "on-primary": 1 };</script>
+<script>
+  // tailwind.config = { theme: { colors: { "primary": "#000" } } };
+  /* tailwind.config = { "surface": "#111" }; */
+</script>
+)HTML");
+    REQUIRE(det::snapshot_input(scratch.path / "inert.html").tailwind_tokens.empty());
+
+    // A live config still yields its keys, a string value holding "//" does
+    // not hide the keys after it, and comments inside it are skipped.
+    write_text(scratch.path / "live.html", R"HTML(
+<script id="tailwind-config">
+  tailwind.config = { theme: { extend: { colors: {
+    "logo": "https://example.com/a.svg", "on-primary": "#fff",
+    // "commented-token": "#000",
+    "surface-container": "#eee"
+  }}}};
+</script>
+)HTML");
+    auto live = det::snapshot_input(scratch.path / "live.html");
+    REQUIRE(has(live, "on-primary"));
+    REQUIRE(has(live, "surface-container"));
+    REQUIRE_FALSE(has(live, "commented-token"));
+
+    // JavaScript also allows single-quoted property names.
+    write_text(scratch.path / "single.html",
+               "<script>tailwind.config = {theme: {extend: {colors: "
+               "{'surface-container': '#fff', 'on-primary': '#000'}}}};</script>");
+    auto single = det::snapshot_input(scratch.path / "single.html");
+    REQUIRE(has(single, "surface-container"));
+    REQUIRE(has(single, "on-primary"));
+}
+
+TEST_CASE("script attributes are read outside other attributes' quoted values",
+          "[import-detect]") {
+    ScratchDir scratch("script-attr-quotes");
+    write_text(scratch.path / "quoted.html", R"HTML(
+<script data-example=' type="__bundler/template" src="/fake.js"'></script>
+<script data-gt="a > b" type="module" src='/real.js'></script>
+<script type="text/plain" type="__bundler/template"></script>
+<script>const example = '<script type="__bundler/template" src="/in-js.js">';</script>
+<div data-example='<script type="__bundler/template"></script>'></div>
+<style>.x::after { content: "<script type='__bundler/template'>"; }</style>
+<textarea><script src="/in-textarea.js"></script></textarea>
+)HTML");
+    auto snap = det::snapshot_input(scratch.path / "quoted.html");
+    REQUIRE(snap.script_types == std::vector<std::string>{"module", "text/plain"});
+    REQUIRE(snap.script_srcs == std::vector<std::string>{"/real.js"});
 }
 
 int main() { return import_detect_test::run_all(); }
