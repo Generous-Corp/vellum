@@ -348,6 +348,29 @@ class WorkflowStepTests(StepHarness):
         _, output = self.run_step(CLASSIFY_STEP, tip, event="merge_group", origin_main=group_a)
         self.assertEqual(output, "unaffected=true\n")
 
+    def test_a_main_tip_beside_the_queue_commit_is_no_base(self) -> None:
+        # Both commits differ from each other by evidence only, so the
+        # classifier alone would allow the skip. main's tip is a sibling of the
+        # queue commit, not below it, and that is what refuses.
+        main = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "-b", "entry", main)
+        self.write(CURSOR, '{"v": 7}\n')
+        self.commit("evidence entry")
+        tip = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "-b", "sibling", main)
+        self.write(EVENT, "{}\n")
+        self.commit("main moved to other evidence")
+        sibling = self.git("rev-parse", "HEAD")
+        result, output = self.run_step(CLASSIFY_STEP, tip, event="merge_group", origin_main=sibling)
+        self.assertEqual(output, "", result.stdout + result.stderr)
+        guard, _ = self.run_step(self.guard_step, tip, event="merge_group", origin_main=sibling)
+        self.assertNotEqual(guard.returncode, 0)
+        # Control: with main's tip below it, the same commit skips.
+        _, output = self.run_step(CLASSIFY_STEP, tip, event="merge_group", origin_main=main)
+        self.assertEqual(output, "unaffected=true\n")
+        guard, _ = self.run_step(self.guard_step, tip, event="merge_group", origin_main=main)
+        self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
+
     def test_no_skip_step_reads_the_merge_group_event_base(self) -> None:
         for name in (CLASSIFY_STEP, self.guard_step):
             header = self.text.split(f"      - name: {name}\n", 1)[1].split("        run: |\n", 1)[0]
