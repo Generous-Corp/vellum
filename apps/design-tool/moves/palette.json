@@ -1,0 +1,17 @@
+{
+  "schema": "vellum.design-tool-verbatim-move.v1",
+  "source_repository": "Generous-Corp/pulp",
+  "source_commit": "581f79e9f1b49204d0af0e98a991d372e5828388",
+  "files": [
+    {
+      "path": "apps/design-tool/design-tool-palette.js",
+      "source_path": "examples/design-tool/design-tool-palette.js",
+      "source_blob": "1dbbecae94b257eda04d9074a37de282b7f54c1d"
+    },
+    {
+      "path": "apps/design-tool/test-harness.js",
+      "source_path": "examples/design-tool/test-harness.js",
+      "source_blob": "90c327d5259f52c36140083ad326b177fd2af7a4"
+    }
+  ]
+}
