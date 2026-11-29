@@ -254,10 +254,23 @@ class QueueBaseStepTests(unittest.TestCase):
         _, env = self.run_step()
         self.assertEqual(env, f"VELLUM_GIT_BASE={self.group_a}\n")
 
-    def test_without_main_the_step_fails_and_sets_nothing(self) -> None:
-        done, env = self.run_step()
-        self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(env, "")
+    def test_without_main_strictly_below_the_step_fails_and_sets_nothing(self) -> None:
+        self.git("checkout", "-q", "-b", "elsewhere", self.main)
+        (self.root / "c.txt").write_text("main moved elsewhere\n")
+        self.git("add", "-A")
+        elsewhere = self.commit("main moved elsewhere")
+        self.git("checkout", "-q", "queue")
+        for case, tip in (("no origin/main", None), ("main is the commit", self.group_b),
+                          ("main is beside the commit", elsewhere)):
+            with self.subTest(case=case):
+                if tip is None:
+                    subprocess.run(["git", "-C", str(self.root), "update-ref", "-d", "refs/remotes/origin/main"],
+                                   capture_output=True)
+                else:
+                    self.git("update-ref", "refs/remotes/origin/main", tip)
+                done, env = self.run_step()
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(env, "")
 
 
 class ObservatoryTests(unittest.TestCase):

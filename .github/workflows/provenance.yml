@@ -206,14 +206,16 @@ jobs:
 
       # A queue entry is judged against main's tip. The event's base_sha can
       # be the group of an entry ahead that has not landed, and judging only
-      # what this entry adds to it would let that entry land unjudged. No tip,
-      # no base: the job fails rather than judge a narrower change.
+      # what this entry adds to it would let that entry land unjudged. Unless
+      # main's tip is strictly below this commit, the job fails rather than
+      # judge a narrower change.
       - name: Judge a queue entry against main's tip
         if: github.event_name == 'merge_group'
         run: |
           set -euo pipefail
-          base="$(git merge-base refs/remotes/origin/main HEAD)"
-          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
+          base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')"
+          [ "$base" != "$(git rev-parse 'HEAD^{commit}')" ]
+          git merge-base --is-ancestor "$base" HEAD
           echo "VELLUM_GIT_BASE=$base" >> "$GITHUB_ENV"
 
       - name: Resolve landed mirror export receipts
@@ -1035,14 +1037,16 @@ jobs:
 
       # A queue entry is judged against main's tip. The event's base_sha can
       # be the group of an entry ahead that has not landed, and judging only
-      # what this entry adds to it would let that entry land unjudged. No tip,
-      # no base: the job fails rather than judge a narrower change.
+      # what this entry adds to it would let that entry land unjudged. Unless
+      # main's tip is strictly below this commit, the job fails rather than
+      # judge a narrower change.
       - name: Judge a queue entry against main's tip
         if: github.event_name == 'merge_group'
         run: |
           set -euo pipefail
-          base="$(git merge-base refs/remotes/origin/main HEAD)"
-          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
+          base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')"
+          [ "$base" != "$(git rev-parse 'HEAD^{commit}')" ]
+          git merge-base --is-ancestor "$base" HEAD
           echo "VELLUM_GIT_BASE=$base" >> "$GITHUB_ENV"
 
       - name: Resolve the authority-start commit for an authority tag
