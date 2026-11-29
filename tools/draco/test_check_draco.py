@@ -140,6 +140,15 @@ class SourceChecks(unittest.TestCase):
         self.assertTrue(cd.is_draco_encoder_symbol("__ZN5draco11MeshEncoderC2Ev"))
         self.assertFalse(cd.is_draco_encoder_symbol("__ZN5draco7Decoder18DecodeMeshFromBufferEv"))
 
+    def test_a_decoder_closure_method_taking_an_encoder_buffer_is_not_an_encoder(self) -> None:
+        # The decoder links these transform methods; EncoderBuffer is only a parameter.
+        for symbol in (
+            "__ZNK5draco28AttributeOctahedronTransform16EncodeParametersEPNS_13EncoderBufferE",
+            "__ZNK5draco30AttributeQuantizationTransform16EncodeParametersEPNS_13EncoderBufferE",
+        ):
+            self.assertTrue(cd.is_draco_symbol(symbol))
+            self.assertFalse(cd.is_draco_encoder_symbol(symbol))
+
 
 
 class SymbolChecks(unittest.TestCase):

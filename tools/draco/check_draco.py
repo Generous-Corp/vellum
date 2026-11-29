@@ -150,8 +150,27 @@ def is_draco_symbol(symbol: str) -> bool:
 
 
 def is_draco_encoder_symbol(symbol: str) -> bool:
-    """A Draco class whose name says it encodes (Itanium: N5draco<len>...Encoder...)."""
-    return is_draco_symbol(symbol) and re.search(r"5draco\d+\w*Encoder", symbol) is not None
+    """A symbol whose qualified name inside `draco::` names an encoder.
+
+    Only the length-prefixed identifiers of the name itself count (Itanium:
+    N5draco<len><ident><len><ident>...). A decoder-side method that merely takes
+    an encoder in its parameter list, such as
+    AttributeQuantizationTransform::EncodeParameters(EncoderBuffer*), is not an
+    encoder and must not be reported.
+    """
+    at = symbol.find("5draco")
+    if at < 0:
+        return False
+    rest = symbol[at + len("5draco"):]
+    while True:
+        match = re.match(r"(\d+)", rest)
+        if not match:
+            return False
+        length = int(match.group(1))
+        ident = rest[match.end():match.end() + length]
+        if "Encoder" in ident:
+            return True
+        rest = rest[match.end() + length:]
 
 
 def build_errors(build: Path, expect: str) -> list[str]:
