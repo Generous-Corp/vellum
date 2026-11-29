@@ -203,7 +203,7 @@ class SourceContractReferenceTests(unittest.TestCase):
             self.assertFalse(checker.journey_resolves(root, "journey.py::run"))
             self.assertFalse(checker.journey_resolves(root, "journey.py::run[lane]"))
             (root / "journey.py").write_text(
-                'def run(x):\n    return "lane"\n\n\ndef main():\n    run(1)\n', encoding="utf-8")
+                'def run(x):\n    return "lane"\n\n\ndef validate():\n    run(1)\n', encoding="utf-8")
             self.assertTrue(checker.journey_resolves(root, "journey.py::run[lane]"))
 
     def test_a_parser_symbol_needs_a_definition(self) -> None:

@@ -427,7 +427,7 @@ def cmake_graph(root: Path) -> list[Path]:
         if not cmake.is_file() or cmake in seen:
             continue
         seen.append(cmake)
-        text = _strip_cmake_comments(cmake.read_text(encoding="utf-8", errors="replace"))
+        text = _configured_cmake(_strip_cmake_comments(cmake.read_text(encoding="utf-8", errors="replace")))
         for name in re.findall(r"(?m)^\s*add_subdirectory\(\s*\"?([A-Za-z0-9_./-]+)\"?", text):
             child = (directory / name).resolve()
             try:
@@ -552,21 +552,26 @@ def journey_resolves(root: Path, reference: str) -> bool:
     if tree is None or not any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                                and node.name == function for node in tree.body):
         return False
-    if function != "validate" and not _journey_reachable(tree, function):
+    reachable = _reachable_functions(tree)
+    if function != "validate" and function not in reachable:
         return False
     if not match["lane"]:
         return True
-    return _function_handles_lane(text, function, match["lane"])
+    return _function_handles_lane(text, function, match["lane"], reachable=reachable)
 
 
 def _journey_reachable(tree: ast.Module, target: str) -> bool:
     """Require a journey function to be reachable from the validator entry point."""
+    return target in _reachable_functions(tree)
+
+
+def _reachable_functions(tree: ast.Module) -> set[str]:
     functions = {
         node.name: node for node in tree.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
-    if target not in functions or "validate" not in functions:
-        return False
+    if "validate" not in functions:
+        return set()
     seen: set[str] = set()
     pending = ["validate"]
     while pending:
@@ -581,13 +586,12 @@ def _journey_reachable(tree: ast.Module, target: str) -> bool:
             _called_name(call) for call in ast.walk(node)
             if isinstance(call, ast.Call) and _called_name(call)
         }
-        if target in called:
-            return True
         pending.extend(called & functions.keys())
-    return False
+    return seen
 
 
-def _function_handles_lane(text: str, function: str, lane: str) -> bool:
+def _function_handles_lane(text: str, function: str, lane: str, *,
+                           reachable: set[str] | None = None) -> bool:
     """True when the named top-level function's own body uses the lane as a
     string literal, or a call to the function passes it as a literal argument.
     A lane named elsewhere in the file, in a comment or for another function,
@@ -599,15 +603,24 @@ def _function_handles_lane(text: str, function: str, lane: str) -> bool:
     def is_lane(node: ast.AST) -> bool:
         return isinstance(node, ast.Constant) and node.value == lane
 
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function:
-            if any(is_lane(child) for stmt in node.body for child in ast.walk(stmt)):
-                return True
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and _called_name(node) == function:
-            arguments = list(node.args) + [keyword.value for keyword in node.keywords]
-            if any(is_lane(child) for argument in arguments for child in ast.walk(argument)):
-                return True
+    functions = {
+        node.name: node for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    allowed = set(functions) if reachable is None else reachable
+    node = functions.get(function)
+    if function in allowed and node is not None:
+        if any(is_lane(child) for stmt in node.body for child in ast.walk(stmt)):
+            return True
+    for owner in allowed:
+        owner_node = functions.get(owner)
+        if owner_node is None:
+            continue
+        for node in ast.walk(owner_node):
+            if isinstance(node, ast.Call) and _called_name(node) == function:
+                arguments = list(node.args) + [keyword.value for keyword in node.keywords]
+                if any(is_lane(child) for argument in arguments for child in ast.walk(argument)):
+                    return True
     return False
 
 
