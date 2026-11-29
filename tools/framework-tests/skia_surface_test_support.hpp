@@ -84,6 +84,33 @@ inline wgpu::Texture make_drawable_texture(gpu_runtime::GpuSurface& gpu, uint32_
     return device->CreateTexture(&desc);
 }
 
+// Completion state of a staging-buffer mapping. The completion handler owns a
+// share of it, so a mapping that finishes after the waiter gave up (and the
+// waiter's stack frame is gone) still has valid state to write to.
+struct MapState {
+    std::atomic<bool> done{false};
+    std::atomic<bool> ok{false};
+};
+
+inline auto make_map_completion(std::shared_ptr<MapState> state) {
+    return [state = std::move(state)](wgpu::MapAsyncStatus status, wgpu::StringView) {
+        state->ok = status == wgpu::MapAsyncStatus::Success;
+        state->done = true;
+    };
+}
+
+// Runs `pump` until the mapping completes or `timeout` passes; true only for a
+// mapping that completed successfully.
+template <typename Pump>
+bool wait_for_map(const MapState& state, Pump&& pump, std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!state.done && std::chrono::steady_clock::now() < deadline) {
+        pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return state.done && state.ok;
+}
+
 // Reads a drawable texture back to tightly packed RGBA8 through a staging
 // buffer. The texture must be RGBA8Unorm with CopySrc usage.
 inline bool read_drawable(gpu_runtime::GpuSurface& gpu, wgpu::Texture& texture,
@@ -114,25 +141,10 @@ inline bool read_drawable(gpu_runtime::GpuSurface& gpu, wgpu::Texture& texture,
     wgpu::CommandBuffer commands = encoder.Finish();
     queue->Submit(1, &commands);
 
-    // The callback owns its state: if the wait below times out, the mapping
-    // can still complete later (during cleanup or event processing) without
-    // touching this frame's stack.
-    struct MapState {
-        std::atomic<bool> done{false};
-        std::atomic<bool> ok{false};
-    };
     auto map_state = std::make_shared<MapState>();
     staging.MapAsync(wgpu::MapMode::Read, 0, buffer_desc.size, wgpu::CallbackMode::AllowProcessEvents,
-                     [map_state](wgpu::MapAsyncStatus status, wgpu::StringView) {
-                         map_state->ok = status == wgpu::MapAsyncStatus::Success;
-                         map_state->done = true;
-                     });
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (!map_state->done && std::chrono::steady_clock::now() < deadline) {
-        instance->ProcessEvents();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    if (!map_state->done || !map_state->ok)
+                     make_map_completion(map_state));
+    if (!wait_for_map(*map_state, [&] { instance->ProcessEvents(); }, std::chrono::seconds(5)))
         return false;
     const auto* mapped = static_cast<const uint8_t*>(staging.GetConstMappedRange(0, buffer_desc.size));
     out.resize(static_cast<size_t>(w) * h * 4u);

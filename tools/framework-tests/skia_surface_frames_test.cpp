@@ -400,6 +400,29 @@ FRAMEWORK_TEST(the_readback_fallback_keeps_the_scene_blit_free_of_snapshot_warni
     CHECK(pixel_is(shown, kSize, 48, 32, 255, 0, 0));
 }
 
+FRAMEWORK_TEST(a_mapping_that_completes_after_the_wait_timed_out_still_has_its_state) {
+    // The waiter's frame is gone by the time a late mapping completes; the
+    // completion handler must own its state rather than point into that frame.
+    auto state = std::make_shared<skia_surface_test::MapState>();
+    std::weak_ptr<skia_surface_test::MapState> watcher = state;
+    auto completion = skia_surface_test::make_map_completion(state);
+
+    // The mapping never completes inside the wait, so the wait times out.
+    CHECK_FALSE(skia_surface_test::wait_for_map(*state, [] {}, std::chrono::milliseconds(5)));
+    state.reset();  // the waiter's reference goes away, as when read_drawable returns
+
+    auto owned = watcher.lock();
+    REQUIRE(owned != nullptr);  // only the completion handler can be keeping it alive
+    owned.reset();
+    completion(wgpu::MapAsyncStatus::Success, wgpu::StringView{});  // the late completion
+    owned = watcher.lock();
+    REQUIRE(owned != nullptr);
+    CHECK(owned->done);
+    CHECK(owned->ok);
+    // A completed mapping is what the wait reports as success.
+    CHECK(skia_surface_test::wait_for_map(*owned, [] {}, std::chrono::milliseconds(5)));
+}
+
 FRAMEWORK_TEST(resize_keeps_frames_working) {
     auto gpu = GpuSurface::create_dawn();
     REQUIRE(!(!gpu));
