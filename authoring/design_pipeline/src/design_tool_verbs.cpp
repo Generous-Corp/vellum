@@ -593,7 +593,7 @@ int run_record(const std::vector<std::string>& rest) {
                 // prefix, so trailing content would be dropped on the next write.
                 const auto doc = vellum::authoring::strict_json::parse_document(raw);
                 valid = doc.has_value() && doc->isObject();
-                const choc::value::Value probe = valid ? *doc : choc::value::Value();
+                choc::value::Value probe = valid ? *doc : choc::value::Value();
                 // parse_ledger silently drops malformed assets, so a ledger
                 // whose "assets" is not an array of objects must be refused
                 // here rather than rewritten as empty.
