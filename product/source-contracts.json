@@ -77,15 +77,12 @@
         {"version": "2025.04", "fixture_paths": ["fixtures/source-detection/stitch/2025.04/code.html", "fixtures/source-detection/stitch/2025.04/DESIGN.md"], "expected_paths": ["fixtures/source-detection/stitch/2025.04/expected.json"]}
       ],
       "validation": {
-        "tests": ["ctest:vellum.design-pipeline", "ctest:vellum.import-detect-data", "ctest:vellum.source-adapter-detect"],
-        "fixtures": ["fixtures/source-detection/stitch/2025.04/code.html"],
-        "journey": null,
+        "tests": ["ctest:vellum.design-pipeline", "ctest:vellum.import-detect-data", "ctest:vellum.source-adapter-detect", "ctest:vellum.framework.runtime-import-parsers"],
+        "fixtures": ["fixtures/source-detection/stitch/2025.04/code.html", "fixtures/runtime-import/stitch/transport-bar.tsx"],
+        "journey": "scripts/validate_installed_sdk.py::validate_installed_stitch_import",
         "render_reference": {"status": "pending", "path": null}
       },
       "pending": [
-        {"check": "tests", "item": "ctest:vellum.framework.runtime-import-parsers", "reason": "the Stitch runtime parser and bridge dispatch tests are open", "pr": "https://github.com/Generous-Corp/vellum/pull/787"},
-        {"check": "fixtures", "item": "fixtures/runtime-import/stitch/transport-bar.tsx", "reason": "the runtime-import fixture arrives with its tests", "pr": "https://github.com/Generous-Corp/vellum/pull/787"},
-        {"check": "journey", "item": "scripts/validate_installed_sdk.py::validate_installed_stitch_import", "reason": "the vellum import stitch route and its installed journey are open", "pr": "https://github.com/Generous-Corp/vellum/pull/781"},
         {"check": "render_reference", "item": "a synthetic public reference render", "reason": "Pulp's reference render lives in its private planning repository and is not published; a public synthetic one has not been made", "pr": null}
       ],
       "deferred": []
@@ -233,11 +230,10 @@
       "validation": {
         "tests": ["lane:cli/tests/test_import_backend.py"],
         "fixtures": [],
-        "journey": null,
+        "journey": "scripts/validate_installed_sdk.py::validate_installed_asset_imports[preconverted-svg]",
         "render_reference": {"status": "not-applicable", "path": null}
       },
       "pending": [
-        {"check": "journey", "item": "scripts/validate_installed_sdk.py::validate_installed_asset_imports[preconverted-svg]", "reason": "the installed asset journey is open", "pr": "https://github.com/Generous-Corp/vellum/pull/785"}
       ],
       "deferred": []
     },
@@ -293,14 +289,12 @@
       "parser": {"file": "framework/core/view/src/design_import.cpp", "runtime_file": "framework/core/view/src/claude_bundle_sources.cpp", "runtime": "parse_react_native_export", "static": null},
       "format_versions": [],
       "validation": {
-        "tests": [],
-        "fixtures": [],
+        "tests": ["ctest:vellum.framework.runtime-import-parsers"],
+        "fixtures": ["fixtures/runtime-import/rn/gain-stage.tsx"],
         "journey": null,
         "render_reference": {"status": "pending", "path": null}
       },
       "pending": [
-        {"check": "tests", "item": "ctest:vellum.framework.runtime-import-parsers", "reason": "the React Native runtime parser and bridge dispatch tests are open", "pr": "https://github.com/Generous-Corp/vellum/pull/787"},
-        {"check": "fixtures", "item": "fixtures/runtime-import/rn/gain-stage.tsx", "reason": "the runtime-import fixture arrives with its tests", "pr": "https://github.com/Generous-Corp/vellum/pull/787"},
         {"check": "render_reference", "item": "a synthetic public reference render", "reason": "Pulp's reference render lives in its private planning repository and is not published; a public synthetic one has not been made", "pr": null}
       ],
       "deferred": [
@@ -328,11 +322,10 @@
       "validation": {
         "tests": ["ctest:vellum.framework.design-import-jsx-runtime", "ctest:vellum.framework.react-materialization", "lane:cli/tests/test_import_backend.py"],
         "fixtures": [],
-        "journey": null,
+        "journey": "scripts/validate_installed_sdk.py::validate_installed_asset_imports[jsx]",
         "render_reference": {"status": "pending", "path": null}
       },
       "pending": [
-        {"check": "journey", "item": "scripts/validate_installed_sdk.py::validate_installed_asset_imports[jsx]", "reason": "the installed asset journey is open", "pr": "https://github.com/Generous-Corp/vellum/pull/785"},
         {"check": "render_reference", "item": "a synthetic public reference render", "reason": "Pulp's reference render lives in its private planning repository and is not published; a public synthetic one has not been made", "pr": null}
       ],
       "deferred": [

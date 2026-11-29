@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import fnmatch
+import functools
 import datetime as _dt
 import json
 import os
@@ -341,8 +342,73 @@ def _design_source_labels(root: Path) -> set[str]:
     return set(re.findall(r'name\s*==\s*"([^"]+)"', match.group("body"))) if match else set()
 
 
+@functools.lru_cache(maxsize=64)
+def _strip_code_comments(text: str, rel_file: str) -> str:
+    """The source text with comments blanked, so a symbol named only in a comment
+    never counts as defined. String literals are kept intact."""
+    python = rel_file.endswith(".py")
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in "\"'":
+            j = i + 1
+            while j < n and text[j] != c and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif python and c == "#" or not python and text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+        elif not python and text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            out.append("\n" * text.count("\n", i, end))
+            i = end
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
 def _symbol_exists(root: Path, rel_file: str, symbol: str) -> bool:
-    return re.search(rf"\b{re.escape(symbol)}\b", _read(root, rel_file)) is not None
+    """True when `rel_file` defines `symbol`: a Python `def`, or a C/C++ function
+    with a body. A call site or a mention in a comment is not a definition."""
+    text = _strip_code_comments(_read(root, rel_file), rel_file)
+    name = re.escape(symbol)
+    if rel_file.endswith(".py"):
+        return re.search(rf"(?m)^[ \t]*(?:async[ \t]+)?def[ \t]+{name}[ \t]*\(", text) is not None
+    definition = (rf"(?m)^[ \t]*(?:[A-Za-z_][\w:<>,]*[ \t*&]+)*(?:\w+::)*{name}[ \t]*"
+                  rf"\([^;{{}}]*\)[^;{{}}=]*\{{")
+    return re.search(definition, text) is not None
+
+
+@functools.lru_cache(maxsize=64)
+def _strip_cmake_comments(text: str) -> str:
+    """CMake source with bracket and line comments removed, keeping quoted strings."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif c == "#":
+            bracket = re.match(r"#\[(=*)\[", text[i:])
+            if bracket:
+                close = "]" + bracket.group(1) + "]"
+                end = text.find(close, i + bracket.end())
+                i = n if end < 0 else end + len(close)
+            else:
+                while i < n and text[i] != "\n":
+                    i += 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
 
 
 def cmake_graph(root: Path) -> list[Path]:
@@ -374,7 +440,7 @@ def ctest_names(root: Path) -> set[str]:
     """Every test name the configured CMake graph registers."""
     names: set[str] = set()
     for path in cmake_graph(root):
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = _strip_cmake_comments(path.read_text(encoding="utf-8", errors="replace"))
         names |= set(re.findall(r"add_test\(\s*NAME\s+\"?([A-Za-z0-9_.-]+)", text))
         names |= {f"vellum.framework.{name}"
                   for name in re.findall(r"vellum_add_framework_test\(\s*([A-Za-z0-9_-]+)", text)}
@@ -435,7 +501,33 @@ def journey_resolves(root: Path, reference: str) -> bool:
         return False
     if function != "validate" and len(re.findall(rf"\b{function}\(", text)) < 2:
         return False
-    return not match["lane"] or f'"{match["lane"]}"' in text
+    if not match["lane"]:
+        return True
+    return _function_handles_lane(text, function, match["lane"])
+
+
+def _function_handles_lane(text: str, function: str, lane: str) -> bool:
+    """True when the named function's own body names the lane, or a call to the
+    function passes the lane as a literal argument. A lane named elsewhere in
+    the file, for another function, does not count."""
+    literal = f'"{lane}"'
+    start = re.search(rf"(?m)^def {function}\(", text)
+    if start is None:
+        return False
+    following = re.search(r"(?m)^(?:def |class |@|if __name__)", text[start.end():])
+    body = text[start.end():start.end() + following.start()] if following else text[start.end():]
+    if literal in body:
+        return True
+    for call in re.finditer(rf"\b{function}\(", text):
+        if call.start() == start.start() + len("def "):
+            continue
+        depth, j = 1, call.end()
+        while j < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[j], 0)
+            j += 1
+        if literal in text[call.end():j]:
+            return True
+    return False
 
 
 def _manifest_journeys(root: Path) -> dict[str, str]:
@@ -463,9 +555,14 @@ def _check_references(findings: list[Finding], root: Path, entry: dict[str, Any]
         if path is None or not path.is_file():
             _add(findings, "missing-parser-file", source, f"{label} does not exist: {rel!r}", path=rel)
     dispatch = _as_object(entry.get("dispatch"))
-    if dispatch.get("kind") == "design-source-label" and dispatch.get("label") not in labels:
-        _add(findings, "missing-design-source-label", source,
-             f"dispatch label is not present in parse_design_source(): {dispatch.get('label')!r}")
+    label = dispatch.get("label")
+    if dispatch.get("kind") == "design-source-label":
+        if not isinstance(label, str) or label not in labels:
+            _add(findings, "missing-design-source-label", source,
+                 f"dispatch label is not present in parse_design_source(): {label!r}")
+        elif label != source:
+            _add(findings, "dispatch-label-mismatch", source,
+                 f"dispatch label {label!r} does not identify this row's source {source!r}")
     if dispatch.get("kind") == "explicit-runtime-parser" and (
             not isinstance(runtime_file, str) or not isinstance(dispatch.get("parser"), str)
             or not _symbol_exists(root, runtime_file, dispatch["parser"])):

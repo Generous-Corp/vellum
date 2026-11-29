@@ -47,7 +47,7 @@ class SourceContractReferenceTests(unittest.TestCase):
 
     def test_real_registry_references_resolve(self) -> None:
         found = codes(REGISTRY)
-        self.assertEqual(found - {"source-contract-recheck-due", "pending-item-landed"}, set())
+        self.assertEqual(found - {"source-contract-recheck-due"}, set())
 
     def test_parser_files_symbols_and_labels_must_resolve(self) -> None:
         registry, entry = self.mutate("stitch")
@@ -170,6 +170,58 @@ class SourceContractReferenceTests(unittest.TestCase):
         registry, entry = self.mutate("claude")
         entry["validation"]["journey_required"] = "yes"
         self.assert_code(registry, "invalid-field")
+
+    def test_dispatch_label_must_name_its_own_source(self) -> None:
+        registry, entry = self.mutate("stitch")
+        entry["dispatch"]["label"] = "pencil"
+        self.assert_code(registry, "dispatch-label-mismatch")
+        for bad in (["stitch"], {"label": "stitch"}, 7):
+            with self.subTest(label=bad):
+                registry, entry = self.mutate("stitch")
+                entry["dispatch"]["label"] = bad
+                self.assert_code(registry, "missing-design-source-label")
+
+    def test_journey_lane_must_belong_to_the_named_function(self) -> None:
+        registry, entry = self.mutate("v0")
+        entry["validation"]["journey"] = (
+            "scripts/validate_installed_sdk.py::validate_installed_source_imports[v0]")
+        self.assert_code(registry, "missing-journey")
+        text = ('def a(x):\n    return "one"\n\n\ndef b(x, lane):\n    return x\n\n\n'
+                'def main():\n    a(1)\n    b(1, "two")\n    b(2, lane)\n    print("three")\n')
+        self.assertTrue(checker._function_handles_lane(text, "a", "one"))
+        self.assertTrue(checker._function_handles_lane(text, "b", "two"))
+        self.assertFalse(checker._function_handles_lane(text, "a", "two"))
+        self.assertFalse(checker._function_handles_lane(text, "b", "three"))
+
+    def test_a_parser_symbol_needs_a_definition(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "only_mentions.cpp").write_text(
+                "// parse_widget reads a widget\n/* parse_widget(x) { */\n"
+                "int use() {\n    if (parse_widget(1)) { return 1; }\n    return parse_widget(2);\n}\n",
+                encoding="utf-8")
+            (root / "defines.cpp").write_text(
+                "static std::optional<Widget>\nparse_widget(const std::string& s) {\n    return {};\n}\n",
+                encoding="utf-8")
+            (root / "mentions.py").write_text("# def run_capture(x):\nrun_capture(1)\n", encoding="utf-8")
+            (root / "defines.py").write_text("async def run_capture(x):\n    pass\n", encoding="utf-8")
+            self.assertFalse(checker._symbol_exists(root, "only_mentions.cpp", "parse_widget"))
+            self.assertTrue(checker._symbol_exists(root, "defines.cpp", "parse_widget"))
+            self.assertFalse(checker._symbol_exists(root, "mentions.py", "run_capture"))
+            self.assertTrue(checker._symbol_exists(root, "defines.py", "run_capture"))
+
+    def test_commented_out_cmake_registrations_do_not_count(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "CMakeLists.txt").write_text(
+                "add_test(NAME t.live COMMAND x)\n"
+                "# add_test(NAME t.line COMMAND x)\n"
+                "#[[\nadd_test(NAME t.bracket COMMAND x)\n]]\n"
+                "#[==[ vellum_add_framework_test(hidden) ]==]\n"
+                "message(\"# not a comment\") # vellum_add_framework_test(trailing)\n",
+                encoding="utf-8")
+            self.assertEqual(checker.ctest_names(root), {"t.live"})
+
 
 if __name__ == "__main__":
     unittest.main()
