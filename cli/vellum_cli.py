@@ -1413,6 +1413,277 @@ def illustrator_command(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def source_adapter_path() -> Path | None:
+    override = os.environ.get("VELLUM_SOURCE_ADAPTER")
+    if override:
+        return Path(override).expanduser()
+    sdk_root = os.environ.get("VELLUM_SDK_ROOT")
+    if sdk_root:
+        candidate = Path(sdk_root).expanduser() / "sdk/bin/vellum-source-adapter"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def detect_command(args: argparse.Namespace) -> dict[str, Any]:
+    """Report the source of an export without importing it."""
+    adapter = source_adapter_path()
+    if adapter is None:
+        raise CliFailure(
+            "--detect-only requires the native SDK source adapter.",
+            status="capability_unavailable", exit_code=EXIT_UNAVAILABLE,
+        )
+    source = Path(args.source).expanduser()
+    arguments = [str(adapter), "detect"]
+    if args.compat:
+        arguments += ["--compat", str(Path(args.compat).expanduser())]
+    sdk_root = os.environ.get("VELLUM_SDK_ROOT")
+    if sdk_root:
+        default = Path(sdk_root).expanduser() / "sdk/share/vellum/source-detection.json"
+        if default.is_file():
+            arguments += ["--default-compat", str(default)]
+    if args.report_new_format:
+        arguments.append("--report-new-format")
+    elif args.json:
+        arguments.append("--json")
+    arguments.append(str(source))
+    try:
+        completed = subprocess.run(arguments, text=True, capture_output=True, check=False)
+    except OSError as error:
+        raise CliFailure(
+            f"The source adapter could not start: {error}",
+            status="capability_unavailable", exit_code=EXIT_UNAVAILABLE,
+        ) from error
+    if completed.returncode not in (0, 2):
+        raise CliFailure(
+            completed.stderr.strip() or "Source detection failed.",
+            status="detect_failed", exit_code=EXIT_PROJECT,
+        )
+    text = completed.stdout
+    if args.report_new_format:
+        try:
+            report = json.loads(text)
+        except json.JSONDecodeError as error:
+            raise CliFailure("The source adapter wrote a malformed report.",
+                             status="detect_failed", exit_code=EXIT_PROJECT) from error
+        return result("import", ok=True, status="new_format_report", message=text.rstrip(),
+                      data=report)
+    detected = completed.returncode == 0
+    data: dict[str, Any] = {}
+    message = text.rstrip()
+    if args.json:
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError as error:
+            raise CliFailure("The source adapter wrote a malformed detection result.",
+                             status="detect_failed", exit_code=EXIT_PROJECT) from error
+        if not isinstance(payload, dict) or not isinstance(payload.get("source"), str):
+            raise CliFailure("The source adapter wrote a malformed detection result.",
+                             status="detect_failed", exit_code=EXIT_PROJECT)
+        data = payload
+        message = (f"detected source: {data['source']}" if detected
+                   else f"no detected source for {source}")
+    return result("import", ok=detected,
+                  status="detected" if detected else "no_detected_source",
+                  message=message, data=data)
+
+BAKED_EMITS = ("cpp", "swiftui")
+BAKED_EMIT_SOURCES = ("design-ir", "figma", "figma-plugin", "pencil", "v0", "designmd", "fig")
+DESIGN_EMIT_NAME = "vellum-design-emit.exe" if os.name == "nt" else "vellum-design-emit"
+
+
+def design_emit_path() -> Path | None:
+    """The native baked emitter: $VELLUM_DESIGN_EMIT, else the installed SDK's."""
+    explicit = os.environ.get("VELLUM_DESIGN_EMIT")
+    if explicit:
+        path = Path(explicit).expanduser()
+        return path.resolve() if path.is_file() else None
+    sdk_root = os.environ.get("VELLUM_SDK_ROOT")
+    if not sdk_root:
+        return None
+    path = Path(sdk_root).expanduser() / "sdk" / "bin" / DESIGN_EMIT_NAME
+    return path.resolve() if path.is_file() else None
+
+
+def validate_baked_emit(args: argparse.Namespace) -> None:
+    """Refuse a baked C++ or SwiftUI emit the native emitter cannot serve."""
+    if args.mode != "baked":
+        raise CliFailure(
+            f"--emit {args.emit} requires --mode baked.",
+            status="invalid_arguments", exit_code=EXIT_USAGE,
+        )
+    if args.source == "illustrator" or args.source_type not in BAKED_EMIT_SOURCES:
+        hint = ""
+        if args.source_type == "jsx":
+            hint = (" Import it with --mode baked --emit ir-json first, then emit that"
+                    " file with --source-type design-ir.")
+        raise CliFailure(
+            f"--emit {args.emit} supports --source-type {', '.join(BAKED_EMIT_SOURCES)}.{hint}",
+            status="invalid_arguments", exit_code=EXIT_USAGE,
+        )
+    is_fig = is_local_fig(args)
+    if is_fig and args.frame is None:
+        raise CliFailure(
+            f"--emit {args.emit} from a local .fig file needs --frame <guid|name>"
+            " (list them with `vellum import --outline`); --page narrows a name.",
+            status="invalid_fig_frame", exit_code=EXIT_USAGE,
+        )
+    if not is_fig and args.page is not None:
+        raise CliFailure(
+            "--page applies only to a local .fig file.",
+            status="invalid_arguments", exit_code=EXIT_USAGE,
+        )
+    if args.strict_fidelity and args.emit != "swiftui":
+        raise CliFailure(
+            "--strict-fidelity gates only --emit swiftui; the baked C++ lane reports losses without failing.",
+            status="invalid_arguments", exit_code=EXIT_USAGE,
+        )
+    inapplicable = [
+        flag for flag, used in (
+            ("--file", bool(args.file)), ("--frame", args.frame is not None and not is_fig),
+            ("--outline", args.outline),
+            ("--manifest", args.manifest is not None), ("--source-out", args.source_out is not None),
+            ("--validate-only", args.validate_only), ("--provenance", args.provenance is not None),
+            ("--project", args.project is not None), ("--interaction-plan", args.interaction_plan is not None),
+        ) if used
+    ]
+    if inapplicable:
+        raise CliFailure(
+            f"{', '.join(inapplicable)} do not apply to --emit {args.emit}.",
+            status="invalid_arguments", exit_code=EXIT_USAGE,
+        )
+
+
+def is_local_fig(args: argparse.Namespace) -> bool:
+    return args.source_type == "fig" or (
+        args.source_type == "figma" and Path(args.source).suffix.casefold() == ".fig")
+
+
+def fig_decoder() -> tuple[str, Path]:
+    """The Node runtime and fig_decode.mjs: the installed SDK's, else this checkout's."""
+    sdk_root = os.environ.get("VELLUM_SDK_ROOT")
+    roots = ([Path(sdk_root).expanduser()] if sdk_root else [])
+    script = next((root / "design-ir/src/fig-file/fig_decode.mjs" for root in roots
+                   if (root / "design-ir/src/fig-file/fig_decode.mjs").is_file()), None)
+    if script is None:
+        checkout = Path(__file__).resolve().parents[1] / "packages/vellum-design-ir/src/fig-file/fig_decode.mjs"
+        script = checkout if checkout.is_file() else None
+    node = next((str(root / "node/bin/node") for root in roots if (root / "node/bin/node").is_file()),
+                shutil.which("node"))
+    if script is None or node is None:
+        raise CliFailure(
+            "This SDK cannot decode a local .fig file: it has no Node runtime or fig decoder.",
+            status="capability_unavailable", exit_code=EXIT_UNAVAILABLE,
+        )
+    return node, script
+
+
+def decode_fig_frame(source: Path, args: argparse.Namespace, scratch: Path) -> Path:
+    """Decode one .fig frame into a figma-plugin envelope; returns the envelope path."""
+    node, script = fig_decoder()
+    command = [node, str(script), "emit", str(source), "--frame", args.frame, "--out", str(scratch)]
+    if args.page is not None:
+        command.extend(["--page", args.page])
+    completed = subprocess.run(command, check=False, text=True, capture_output=True)
+    if completed.returncode != 0:
+        raise CliFailure(
+            f"Cannot decode {source.name}: {completed.stderr.strip()}",
+            status="fig_decode_failed",
+            exit_code=EXIT_USAGE if completed.returncode == 2 else EXIT_BACKEND,
+        )
+    return scratch / "scene.vellum.json"
+
+
+def baked_emit_import(args: argparse.Namespace) -> dict[str, Any]:
+    """Lower a design to a baked C++ or SwiftUI view without a project."""
+    tool = design_emit_path()
+    if tool is None:
+        raise CliFailure(
+            f"This SDK does not provide 'import --emit {args.emit}'.",
+            status="capability_unavailable", exit_code=EXIT_UNAVAILABLE,
+        )
+    source = Path(args.source).expanduser().resolve()
+    if not source.is_file():
+        raise CliFailure(
+            f"Import source does not exist: {source}",
+            status="source_not_found", exit_code=EXIT_PROJECT,
+        )
+    with tempfile.TemporaryDirectory(prefix="vellum-fig-") as scratch:
+        if is_local_fig(args):
+            emit_source_type = "figma-plugin"
+            emit_input = decode_fig_frame(source, args, Path(scratch))
+        else:
+            emit_source_type, emit_input = args.source_type, source
+        return run_baked_emitter(args, tool, emit_source_type, emit_input)
+
+
+def run_baked_emitter(args: argparse.Namespace, tool: Path, source_type: str, source: Path) -> dict[str, Any]:
+    command = [str(tool), "--source-type", source_type, "--input", str(source),
+               "--emit", args.emit, "--json"]
+    if args.output:
+        command.extend(["--output", args.output])
+    if args.dry_run:
+        command.append("--dry-run")
+    if args.strict_fidelity:
+        command.append("--strict-fidelity")
+    try:
+        completed = subprocess.run(command, check=False, text=True, capture_output=True)
+    except OSError as error:
+        raise CliFailure(
+            f"The baked emitter could not execute: {error}",
+            status="emit_failed", exit_code=EXIT_BACKEND,
+        ) from error
+    try:
+        receipt = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        receipt = None
+    if not isinstance(receipt, dict):
+        raise CliFailure(
+            f"The baked emitter returned no result (exit {completed.returncode}): {completed.stderr.strip()}",
+            status="emit_failed", exit_code=EXIT_BACKEND,
+        )
+    diagnostics = [
+        {"level": "warning", "code": "fidelity" if line.startswith("fidelity:") else "emitter",
+         "message": line}
+        for line in completed.stderr.splitlines() if line.strip()
+    ]
+    code = baked_emit_exit_code(completed.returncode)
+    if code == EXIT_USAGE:
+        raise CliFailure(str(receipt.get("message")), status=str(receipt.get("status")),
+                         exit_code=EXIT_USAGE, diagnostics=diagnostics)
+    message = str(receipt.get("message", ""))
+    files = receipt.get("files", [])
+    if args.dry_run and not args.json and code == 0:
+        message = "\n".join(
+            f"=== {item.get('role')} ({item.get('path')}) ===\n\n{item.get('content', '')}"
+            for item in files
+        )
+    # A failed emit returns ok=false; main() reports it with the backend exit.
+    return result(
+        f"import {args.emit}", ok=code == 0,
+        status=str(receipt.get("status", "emitted" if code == 0 else "emit_failed")),
+        message=message or f"The baked emitter failed (exit {completed.returncode}).",
+        data={"files": files, "losses": receipt.get("losses", [])},
+        diagnostics=diagnostics,
+    )
+
+
+def baked_emit_exit_code(tool_exit: int) -> int:
+    """Map a vellum-design-emit exit status onto the CLI contract.
+
+    The tool exits 0 (written or printed), 1 (input, asset or write failure),
+    2 (usage or refused source) or 4 (strict fidelity failed). The CLI's 4 means
+    an unavailable capability, so a fidelity failure, like any other failed
+    emit, is a backend failure (5); only usage keeps its own status. main()
+    applies the 5 to any result that is not ok.
+    """
+    if tool_exit == 0:
+        return 0
+    if tool_exit == EXIT_USAGE:
+        return EXIT_USAGE
+    return EXIT_BACKEND
+
+
 def standalone_asset_import(args: argparse.Namespace) -> dict[str, Any]:
     from vellum_import_assets import AssetImportError, import_jsx, validate_preconverted_svg
 
@@ -1582,6 +1853,9 @@ def parser() -> argparse.ArgumentParser:
         "import": [
             ("source", {"nargs": "*"}),
             ("--file", {"action": "append", "help": "add an ordered Figma plugin JSON export"}),
+            ("--detect-only", {"action": "store_true", "help": "report the detected source without importing"}),
+            ("--report-new-format", {"action": "store_true", "help": "print a draft detection entry for an unrecognized export"}),
+            ("--compat", {"help": "detection manifest for --detect-only"}),
             ("--source-type", {"choices": ["fig", "figma", "figma-plugin", "design-ir", "html", "claude-design", "pencil", "designmd", "v0", "stitch", "jsx", "preconverted-svg"], "default": "figma"}),
             ("--as", {"dest": "source_key", "default": "main"}),
             ("--interaction-plan", {}),
@@ -1591,7 +1865,9 @@ def parser() -> argparse.ArgumentParser:
             ("--provenance", {}),
             ("--manifest", {"help": "control-map sidecar for preconverted SVG"}),
             ("--validate-only", {"action": "store_true", "help": "validate an import without generating files"}),
-            ("--emit", {"choices": ["js", "ir-json", "materialized-runtime"], "default": "js"}),
+            ("--emit", {"choices": ["js", "ir-json", "materialized-runtime", *BAKED_EMITS], "default": "js"}),
+            ("--dry-run", {"action": "store_true", "help": "print a baked emit instead of writing it"}),
+            ("--strict-fidelity", {"action": "store_true", "help": "fail a baked SwiftUI emit that reports fidelity losses"}),
             ("--mode", {"choices": ["live", "baked"], "default": "live"}),
             ("--source-out", {"help": "output directory for materialized runtime source"}),
             ("--page", {"help": "Figma page name for frame lookup, or Illustrator page number"}),
@@ -1633,7 +1909,8 @@ def forwarded_arguments(args: argparse.Namespace) -> list[str]:
     ignored = {"json", "command", "project"}
     if args.command == "import":
         ignored.update({"output", "provenance", "timeout", "illustrator_input", "manifest",
-                        "validate_only", "emit", "mode", "source_out"})
+                        "validate_only", "emit", "mode", "source_out", "dry_run",
+                        "strict_fidelity", "detect_only", "report_new_format", "compat"})
     forwarded: list[str] = []
     for key, value in vars(args).items():
         if key in ignored or value is None or value is False:
@@ -1727,7 +2004,40 @@ def main(argv: Iterable[str] | None = None) -> int:
                     status="invalid_arguments", exit_code=EXIT_USAGE,
                 )
         if args.command == "import":
-            if args.source_type in {"jsx", "preconverted-svg"}:
+            detecting = args.detect_only or args.report_new_format
+            if args.compat is not None and not detecting:
+                raise CliFailure(
+                    "--compat applies only to --detect-only or --report-new-format.",
+                    status="invalid_arguments", exit_code=EXIT_USAGE,
+                )
+            if detecting:
+                detection_forbidden = {
+                    "--as", "--emit", "--file", "--frame", "--interaction-plan",
+                    "--manifest", "--mode", "--out", "--output", "--page",
+                    "--project", "--provenance", "--source-out", "--source-type",
+                    "--strict-fidelity", "--timeout", "--validate-only", "--dry-run",
+                }
+                explicit_forbidden = [
+                    token for token in raw
+                    if token in detection_forbidden or any(
+                        token.startswith(option + "=") for option in detection_forbidden
+                    )
+                ]
+                if (not isinstance(args.source, str) or args.file or args.frame
+                        or args.outline or args.page is not None or explicit_forbidden
+                        or args.project is not None):
+                    raise CliFailure(
+                        "--detect-only takes one file or directory and no import options.",
+                        status="invalid_arguments", exit_code=EXIT_USAGE,
+                    )
+            elif args.emit not in BAKED_EMITS and (args.dry_run or args.strict_fidelity):
+                raise CliFailure(
+                    "--dry-run and --strict-fidelity apply only to --emit cpp or swiftui.",
+                    status="invalid_arguments", exit_code=EXIT_USAGE,
+                )
+            elif args.emit in BAKED_EMITS:
+                validate_baked_emit(args)
+            elif args.source_type in {"jsx", "preconverted-svg"}:
                 if args.source_type == "preconverted-svg" and args.validate_only is False:
                     raise CliFailure(
                         "preconverted-svg requires --validate-only",
@@ -1829,6 +2139,10 @@ def main(argv: Iterable[str] | None = None) -> int:
             payload = design_command(args)
         elif args.command == "compare":
             payload = compare_command(args)
+        elif args.command == "import" and (args.detect_only or args.report_new_format):
+            payload = detect_command(args)
+        elif args.command == "import" and args.emit in BAKED_EMITS:
+            payload = baked_emit_import(args)
         elif args.command == "import" and args.source_type in {"jsx", "preconverted-svg"}:
             payload = standalone_asset_import(args)
         elif args.command == "import" and is_illustrator:
@@ -1860,6 +2174,8 @@ def main(argv: Iterable[str] | None = None) -> int:
             return 0
         if payload["status"] == "capability_unavailable":
             return EXIT_UNAVAILABLE
+        if payload["status"] == "no_detected_source":
+            return EXIT_PROJECT
         return EXIT_PROJECT if args.command == "doctor" else EXIT_BACKEND
     except CliFailure as error:
         emit(result(command, ok=False, status=error.status, message=str(error), diagnostics=error.diagnostics), json_output=json_output)

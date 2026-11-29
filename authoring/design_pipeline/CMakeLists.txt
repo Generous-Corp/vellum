@@ -31,14 +31,17 @@ set_target_properties(vellum-import-detect PROPERTIES
     OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
 
-add_executable(vellum-source-adapter src/source_adapter_main.cpp)
+add_executable(vellum-source-adapter src/source_adapter_main.cpp src/source_detect_cli.cpp)
 target_compile_features(vellum-source-adapter PRIVATE cxx_std_20)
-target_link_libraries(vellum-source-adapter PRIVATE Vellum::DesignPipeline)
+target_link_libraries(vellum-source-adapter PRIVATE Vellum::DesignPipeline vellum-import-detect)
 set_target_properties(vellum-source-adapter PROPERTIES
     OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     INSTALL_RPATH "@loader_path/../mirror/${CMAKE_INSTALL_LIBDIR};@loader_path/../${CMAKE_INSTALL_LIBDIR}")
 install(TARGETS vellum-source-adapter RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+# The detection manifest `vellum-source-adapter detect` falls back to.
+install(FILES "${PROJECT_SOURCE_DIR}/product/source-detection.json"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/vellum")
 
 # Scores a rendered panel against the design it was meant to realize. Kept a
 # tool rather than a test: it is pointed at whichever pair is being compared.
@@ -78,6 +81,28 @@ if(VELLUM_BUILD_TESTS)
         OSX_ARCHITECTURES arm64
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
     add_test(NAME vellum.import-detect-report COMMAND vellum-import-detect-report-test)
+
+    add_executable(vellum-import-detect-data-test tests/import_detect_data_test.cpp)
+    target_link_libraries(vellum-import-detect-data-test PRIVATE vellum-import-detect)
+    target_include_directories(vellum-import-detect-data-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src" "${VELLUM_MIRROR_CHOC_ROOT}")
+    target_compile_definitions(vellum-import-detect-data-test PRIVATE
+        VELLUM_SOURCE_DETECTION_JSON="${PROJECT_SOURCE_DIR}/product/source-detection.json"
+        VELLUM_SOURCE_DETECTION_FIXTURES="${PROJECT_SOURCE_DIR}/fixtures/source-detection")
+    set_target_properties(vellum-import-detect-data-test PROPERTIES
+        OSX_ARCHITECTURES arm64
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
+    add_test(NAME vellum.import-detect-data COMMAND vellum-import-detect-data-test)
+
+    add_executable(vellum-import-detect-behavior-test tests/import_detect_behavior_test.cpp)
+    target_link_libraries(vellum-import-detect-behavior-test PRIVATE vellum-import-detect)
+    target_compile_definitions(vellum-import-detect-behavior-test PRIVATE
+        VELLUM_SOURCE_DETECTION_JSON="${PROJECT_SOURCE_DIR}/product/source-detection.json"
+        VELLUM_SOURCE_DETECTION_FIXTURES="${PROJECT_SOURCE_DIR}/fixtures/source-detection")
+    set_target_properties(vellum-import-detect-behavior-test PROPERTIES
+        OSX_ARCHITECTURES arm64
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
+    add_test(NAME vellum.import-detect-behavior COMMAND vellum-import-detect-behavior-test)
 
     # The tweak sidecar store needs only CHOC, so its test links the library
     # without the design importer's runtime.
@@ -154,6 +179,55 @@ if(VELLUM_BUILD_TESTS)
         COMMAND vellum-design-emitter-conformance)
 endif()
 
+# `vellum import --mode baked --emit cpp|swiftui` runs this tool.
+add_executable(vellum-design-emit src/design_emit_main.cpp src/design_emit_assets.cpp)
+target_compile_features(vellum-design-emit PRIVATE cxx_std_20)
+# Use the importer's document containment boundary when planning asset copies.
+target_include_directories(vellum-design-emit PRIVATE "${PROJECT_SOURCE_DIR}/framework/core/view/src")
+target_link_libraries(vellum-design-emit PRIVATE Vellum::DesignPipeline)
+set_target_properties(vellum-design-emit PROPERTIES
+    OSX_ARCHITECTURES arm64
+    MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
+    INSTALL_RPATH "@loader_path/../mirror/${CMAKE_INSTALL_LIBDIR};@loader_path/../${CMAKE_INSTALL_LIBDIR}")
+install(TARGETS vellum-design-emit RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+if(VELLUM_BUILD_TESTS)
+    # The CLI emit path, through the checkout CLI and the built emitter.
+    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME vellum.cli-design-emit
+        COMMAND "${Python3_EXECUTABLE}" cli/tests/test_design_emit.py
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(vellum.cli-design-emit PROPERTIES
+        ENVIRONMENT "VELLUM_DESIGN_EMIT=$<TARGET_FILE:vellum-design-emit>")
+
+    # Compile and run what the emitter writes for a Figma plugin export, so a
+    # generated pair that no longer builds against the framework fails here.
+    set(_vellum_emit_check_dir "${CMAKE_CURRENT_BINARY_DIR}/design_emit_check")
+    set(_vellum_emit_check_input
+        "${PROJECT_SOURCE_DIR}/fixtures/emitter-conformance/fidelity-scene-no-display.pulp.json")
+    add_custom_command(
+        OUTPUT "${_vellum_emit_check_dir}/emitted_ui.cpp" "${_vellum_emit_check_dir}/emitted_ui.hpp"
+        COMMAND vellum-design-emit --source-type figma-plugin --input "${_vellum_emit_check_input}"
+                --emit cpp --output "${_vellum_emit_check_dir}/emitted_ui.cpp"
+        DEPENDS vellum-design-emit "${_vellum_emit_check_input}"
+        COMMENT "Emitting baked C++ through vellum-design-emit"
+        VERBATIM)
+    add_executable(vellum-design-emit-compile-test
+        tests/design_emit_compile_test.cpp "${_vellum_emit_check_dir}/emitted_ui.cpp")
+    target_include_directories(vellum-design-emit-compile-test PRIVATE
+        "${_vellum_emit_check_dir}"
+        ${_vellum_mirror_public_includes}
+        "${VELLUM_MIRROR_BUILD_INFO_DIR}"
+        "${VELLUM_MIRROR_CHOC_ROOT}")
+    target_link_libraries(vellum-design-emit-compile-test PRIVATE Vellum::MirrorDesign_import)
+    set_target_properties(vellum-design-emit-compile-test PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        OSX_ARCHITECTURES arm64
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
+        BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
+    add_test(NAME vellum.design-emit-compile COMMAND vellum-design-emit-compile-test)
+endif()
 # `vellum design-debug`, kept inside this folder because it consumes the mirrored
 # view, script and state units the way the pipeline does.
 add_subdirectory(design_debug)

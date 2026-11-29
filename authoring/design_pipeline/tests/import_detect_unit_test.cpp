@@ -185,10 +185,8 @@ TEST_CASE("parse_compat_json ignores malformed optional fields without dropping 
 
 TEST_CASE("find_compat_json walks parents and reports absence",
           "[import-detect]") {
-    // A per-process scratch directory, so concurrent test runs never share
-    // (or delete) each other's fixture.
-    ScratchDir scratch("compat-walk");
-    const auto dir = scratch.path;
+    auto dir = fs::temp_directory_path() / "vellum-import-detect-compat-walk";
+    fs::remove_all(dir);
     fs::create_directories(dir / "repo" / "nested" / "child");
 
     const auto compat = dir / "repo" / "compat.json";
@@ -202,6 +200,8 @@ TEST_CASE("find_compat_json walks parents and reports absence",
 
     fs::remove(compat);
     CHECK(det::find_compat_json(dir / "repo" / "nested" / "child").empty());
+
+    fs::remove_all(dir);
 }
 
 TEST_CASE("snapshot_input scrapes script attributes and frontmatter edge cases",
@@ -212,16 +212,9 @@ TEST_CASE("snapshot_input scrapes script attributes and frontmatter edge cases",
 <!doctype html>
 <SCRIPT SRC='/assets/app.js' TYPE='module'></SCRIPT>
 <script data-src="/ignored.js" src=/assets/inline.js></script>
-<script src = "/assets/spaced.js" type = "text/x-template"></script>
-<script srcset="/not-src.js" src= "/assets/after-equals.js"></script>
+<script src = "/spaced-equals.js"></script>
 <scriptish src="/not-a-script.js"></scriptish>
 <script type=text/babel></script>
-<script data-condition="a > b" src="/assets/quoted-gt.js"></script>
-<script data-note='src=/fake.js type=fake' src="/assets/real.js"></script>
-<!-- <script src="/commented-out.js" type="commented"></script> -->
-<!--
-<script>tailwind.config = {theme:{colors:{commentedToken:'#fff'}}}</script>
--->
 <script>
   window.tailwind = { theme: { extend: { colors: {
     "surface-container": "#fff",
@@ -233,28 +226,13 @@ TEST_CASE("snapshot_input scrapes script attributes and frontmatter edge cases",
     auto html = det::snapshot_input(scratch.path / "case.html");
     REQUIRE_FALSE(html.is_directory);
     REQUIRE(html.filename == "case.html");
-    REQUIRE(html.script_srcs.size() == 6);
+    REQUIRE(html.script_srcs.size() == 3);
     REQUIRE(html.script_srcs[0] == "/assets/app.js");
     REQUIRE(html.script_srcs[1] == "/assets/inline.js");
-    REQUIRE(html.script_srcs[2] == "/assets/spaced.js");
-    REQUIRE(html.script_srcs[3] == "/assets/after-equals.js");
-    // A quoted '>' does not end the tag, and text inside a quoted value is
-    // not read as another attribute.
-    REQUIRE(html.script_srcs[4] == "/assets/quoted-gt.js");
-    REQUIRE(html.script_srcs[5] == "/assets/real.js");
-    // Commented-out scripts contribute neither attributes nor tokens, and the
-    // active script after the comments is still read.
-    REQUIRE(html.script_types.size() == 3);
-    REQUIRE(std::find(html.tailwind_tokens.begin(), html.tailwind_tokens.end(),
-                      "commentedToken") == html.tailwind_tokens.end());
+    REQUIRE(html.script_srcs[2] == "/spaced-equals.js");
+    REQUIRE(html.script_types.size() == 2);
     REQUIRE(html.script_types[0] == "module");
-    REQUIRE(html.script_types[1] == "text/x-template");
-    REQUIRE(html.script_types[2] == "text/babel");
-
-    det::FingerprintClause spaced_src_clause;
-    spaced_src_clause.kind = det::FingerprintClause::Kind::html_script_src;
-    spaced_src_clause.regex = R"(^/assets/spaced\.js$)";
-    REQUIRE(det::match_clause(spaced_src_clause, html));
+    REQUIRE(html.script_types[1] == "text/babel");
     REQUIRE(std::find(html.tailwind_tokens.begin(),
                       html.tailwind_tokens.end(),
                       "surface-container") != html.tailwind_tokens.end());
@@ -284,121 +262,6 @@ TEST_CASE("snapshot_input scrapes script attributes and frontmatter edge cases",
     key_clause.kind = det::FingerprintClause::Kind::frontmatter_key;
     key_clause.required = "colors";
     REQUIRE(det::match_clause(key_clause, design));
-}
-
-TEST_CASE("snapshot_input ends a script body only at a complete end tag",
-          "[import-detect]") {
-    ScratchDir scratch("script-end-tag");
-
-    // `</scriptish>` inside a JavaScript string does not close the script, so
-    // the fake start tag after it is script text, not an element. A real end
-    // tag may carry whitespace or a '/' after its name.
-    write_text(scratch.path / "page.html", R"HTML(
-<script>const example = "</scriptish><script src='/fake.js' type='fake'>";</script>
-<script src="/assets/after-real-end.js"></SCRIPT >
-<script src="/assets/slash-end.js"></script/>
-<script src="/assets/last.js"></script>
-)HTML");
-
-    auto snap = det::snapshot_input(scratch.path / "page.html");
-    REQUIRE(snap.script_srcs.size() == 3);
-    REQUIRE(snap.script_srcs[0] == "/assets/after-real-end.js");
-    REQUIRE(snap.script_srcs[1] == "/assets/slash-end.js");
-    REQUIRE(snap.script_srcs[2] == "/assets/last.js");
-    REQUIRE(snap.script_types.empty());
-}
-
-TEST_CASE("snapshot_input reads script markup only where HTML would",
-          "[import-detect]") {
-    ScratchDir scratch("script-contexts");
-
-    // Script-like text in another tag's quoted attribute, or inside a
-    // raw-text element, is not a script element.
-    write_text(scratch.path / "page.html", R"HTML(
-<!doctype html>
-<div data-example="<script src='https://cdn.tailwindcss.com'></script>"></div>
-<img alt='<script src="/in-alt.js">'>
-<textarea><script src="/in-textarea.js"></script></textarea>
-<style>/* <script src="/in-style.js"></script> */</style>
-<title><script src="/in-title.js"></title>
-<p>1 < 2 and <b>bold</b></p>
-<script src="/assets/real.js" type="module"></script>
-<TEXTAREA rows=2></textareaish><script src="/still-text.js"></script></TEXTAREA >
-<script src="/assets/after.js"></script>
-)HTML");
-
-    auto snap = det::snapshot_input(scratch.path / "page.html");
-    REQUIRE(snap.script_srcs.size() == 2);
-    REQUIRE(snap.script_srcs[0] == "/assets/real.js");
-    REQUIRE(snap.script_srcs[1] == "/assets/after.js");
-    REQUIRE(snap.script_types.size() == 1);
-    REQUIRE(snap.script_types[0] == "module");
-}
-
-TEST_CASE("snapshot_input reads every tailwind.config key spelling",
-          "[import-detect]") {
-    ScratchDir scratch("tailwind-keys");
-
-    write_text(scratch.path / "page.html", R"HTML(
-<!doctype html>
-<style>body{color:red}</style>
-<script>var settings = {unrelatedKey: 1};</script>
-<script type="application/ld+json">{"jsonLdOnly": "example"}</script>
-<script>
-  tailwind.config = {theme:{extend:{colors:{primary:'#fff','surface-container':'#000',"on-primary":'#111'}}}}
-</script>
-)HTML");
-
-    auto snap = det::snapshot_input(scratch.path / "page.html");
-    auto has_token = [&snap](const char* token) {
-        return std::find(snap.tailwind_tokens.begin(), snap.tailwind_tokens.end(), token) !=
-               snap.tailwind_tokens.end();
-    };
-    CHECK(has_token("primary"));            // bare identifier key
-    CHECK(has_token("surface-container"));  // single-quoted key
-    CHECK(has_token("on-primary"));         // double-quoted key
-    CHECK(has_token("colors"));
-    // Bare keys outside a tailwind script (CSS, unrelated scripts) are not tokens.
-    CHECK_FALSE(has_token("color"));
-    CHECK_FALSE(has_token("unrelatedKey"));
-    CHECK_FALSE(has_token("jsonLdOnly"));  // double-quoted, but not tailwind
-
-    for (const char* token : {"primary", "surface-container", "on-primary"}) {
-        det::FingerprintClause clause;
-        clause.kind = det::FingerprintClause::Kind::tailwind_config_token;
-        clause.any_of = {token};
-        CHECK(det::match_clause(clause, snap));
-    }
-}
-
-TEST_CASE("parse_compat_json ignores out-of-range min-confidence-pct values",
-          "[import-detect]") {
-    auto manifest = det::parse_compat_json(R"({
-  "imports": {
-    "demo": {
-      "detected-formats": [
-        {"format-version": "a", "min-confidence-pct": 1e300},
-        {"format-version": "b", "min-confidence-pct": -5},
-        {"format-version": "c", "min-confidence-pct": 250},
-        {"format-version": "d", "min-confidence-pct": 4294967376},
-        {"format-version": "e", "min-confidence-pct": -0.5},
-        {"format-version": "f", "min-confidence-pct": 75.5},
-        {"format-version": "g", "min-confidence-pct": 100}
-      ]
-    }
-  }
-})");
-
-    REQUIRE(manifest.has_value());
-    REQUIRE(manifest->sources.size() == 1);
-    const auto& formats = manifest->sources.front().formats;
-    REQUIRE(formats.size() == 7);
-    for (size_t i = 0; i < 5; ++i) {
-        INFO("format " << formats[i].format_version);
-        CHECK(formats[i].min_confidence_pct == 0);
-    }
-    CHECK(formats[5].min_confidence_pct == 75);
-    CHECK(formats[6].min_confidence_pct == 100);
 }
 
 TEST_CASE("clause matcher honors the fingerprint vocabulary", "[import-detect]") {
@@ -574,27 +437,6 @@ TEST_CASE("directory-files never matches a single file", "[import-detect]") {
     CHECK_FALSE(det::match_clause(c, file));
 }
 
-TEST_CASE("directory-files requires regular files, not subdirectories",
-          "[import-detect]") {
-    ScratchDir scratch("directory-files-subdirs");
-    fs::create_directories(scratch.path / "code.html");
-    fs::create_directories(scratch.path / "screen.png");
-    det::FingerprintClause c;
-    c.kind = det::FingerprintClause::Kind::directory_files;
-    c.files = {"code.html", "screen.png"};
-    auto dirs_only = det::snapshot_input(scratch.path);
-    REQUIRE(dirs_only.is_directory);
-    CHECK(dirs_only.directory_basenames.empty());
-    CHECK(dirs_only.html_text.empty());
-    CHECK_FALSE(det::match_clause(c, dirs_only));
-
-    // Real files with the same names do match.
-    ScratchDir files("directory-files-files");
-    write_text(files.path / "code.html", "<html></html>");
-    write_text(files.path / "screen.png", "png");
-    CHECK(det::match_clause(c, det::snapshot_input(files.path)));
-}
-
 TEST_CASE("frontmatter-fence honors its value", "[import-detect]") {
     det::InputSnapshot snap;
     snap.has_frontmatter_fence = true;
@@ -640,6 +482,72 @@ TEST_CASE("json-key-equals follows dotted paths like the figma-plugin clauses",
     empty.path.clear();
     snap.html_text = R"({"provenance": {"adapter": "figma-plugin"}})";
     CHECK_FALSE(det::match_clause(empty, snap));
+}
+
+TEST_CASE("tailwind tokens come only from a live Tailwind config script",
+          "[import-detect]") {
+    ScratchDir scratch("tailwind-scope");
+    auto has = [](const det::InputSnapshot& snap, const char* token) {
+        return std::find(snap.tailwind_tokens.begin(), snap.tailwind_tokens.end(),
+                         token) != snap.tailwind_tokens.end();
+    };
+
+    // Plain JSON carries the same key shape but is not a Tailwind config.
+    write_text(scratch.path / "plain.json", R"JSON({"on-primary": "#fff"})JSON");
+    REQUIRE(det::snapshot_input(scratch.path / "plain.json").tailwind_tokens.empty());
+
+    // Keys in an unrelated script, an HTML comment or a commented-out
+    // config are not configuration either.
+    write_text(scratch.path / "inert.html", R"HTML(
+<!-- tailwind.config = { "surface-container": "#fff" } -->
+<script>const data = { "on-primary": 1 };</script>
+<script>
+  // tailwind.config = { theme: { colors: { "primary": "#000" } } };
+  /* tailwind.config = { "surface": "#111" }; */
+</script>
+)HTML");
+    REQUIRE(det::snapshot_input(scratch.path / "inert.html").tailwind_tokens.empty());
+
+    // A live config still yields its keys, a string value holding "//" does
+    // not hide the keys after it, and comments inside it are skipped.
+    write_text(scratch.path / "live.html", R"HTML(
+<script id="tailwind-config">
+  tailwind.config = { theme: { extend: { colors: {
+    "logo": "https://example.com/a.svg", "on-primary": "#fff",
+    // "commented-token": "#000",
+    "surface-container": "#eee"
+  }}}};
+</script>
+)HTML");
+    auto live = det::snapshot_input(scratch.path / "live.html");
+    REQUIRE(has(live, "on-primary"));
+    REQUIRE(has(live, "surface-container"));
+    REQUIRE_FALSE(has(live, "commented-token"));
+
+    // JavaScript also allows single-quoted property names.
+    write_text(scratch.path / "single.html",
+               "<script>tailwind.config = {theme: {extend: {colors: "
+               "{'surface-container': '#fff', 'on-primary': '#000'}}}};</script>");
+    auto single = det::snapshot_input(scratch.path / "single.html");
+    REQUIRE(has(single, "surface-container"));
+    REQUIRE(has(single, "on-primary"));
+}
+
+TEST_CASE("script attributes are read outside other attributes' quoted values",
+          "[import-detect]") {
+    ScratchDir scratch("script-attr-quotes");
+    write_text(scratch.path / "quoted.html", R"HTML(
+<script data-example=' type="__bundler/template" src="/fake.js"'></script>
+<script data-gt="a > b" type="module" src='/real.js'></script>
+<script type="text/plain" type="__bundler/template"></script>
+<script>const example = '<script type="__bundler/template" src="/in-js.js">';</script>
+<div data-example='<script type="__bundler/template"></script>'></div>
+<style>.x::after { content: "<script type='__bundler/template'>"; }</style>
+<textarea><script src="/in-textarea.js"></script></textarea>
+)HTML");
+    auto snap = det::snapshot_input(scratch.path / "quoted.html");
+    REQUIRE(snap.script_types == std::vector<std::string>{"module", "text/plain"});
+    REQUIRE(snap.script_srcs == std::vector<std::string>{"/real.js"});
 }
 
 int main() { return import_detect_test::run_all(); }

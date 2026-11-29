@@ -8,13 +8,11 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cmath>
 #include <fstream>
 #include <regex>
 #include <set>
 #include <sstream>
 #include <string_view>
-#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -102,198 +100,192 @@ std::string lower_trim(std::string s) {
     return s;
 }
 
-// One <script> element: its attributes (lowercased names, first occurrence
-// wins as in HTML) and the byte range of its body.
-struct ScriptElement {
-    std::vector<std::pair<std::string, std::string>> attrs;
-    size_t body_begin = 0;
-    size_t body_end = 0;
+// The attributes of one opening tag, read with HTML's quoting rules so text
+// inside one attribute's quoted value never counts as another attribute.
+// `name_end` is the index just past the tag name. `end` is the index just
+// past the closing '>', or npos when the tag never closes.
+struct OpenTag {
+    std::vector<std::pair<std::string, std::string>> attrs;  // lowercase name, raw value
+    size_t end = std::string::npos;
+    bool self_closing = false;  // the tag ends in "/>"
 };
 
-bool is_html_space(char ch) {
-    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f';
-}
-
-std::string ascii_lower(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
-// Finds the end tag `</name` that closes a raw-text element body starting at
-// `from`. Only a complete end-tag name counts: it must be followed by
-// whitespace, '/', '>' or the end of input, so HTML keeps `</scriptish>`
-// inside a script. Returns npos when the body runs to the end of input.
-size_t find_end_tag(const std::string& html, const std::string& html_lower,
-                    const std::string& name, size_t from) {
-    const std::string needle = "</" + name;
-    const size_t n = html.size();
-    while (true) {
-        auto at = html_lower.find(needle, from);
-        if (at == std::string::npos) return std::string::npos;
-        const size_t after = at + needle.size();
-        if (after >= n || html[after] == '>' || html[after] == '/' ||
-            is_html_space(html[after]))
-            return at;
-        from = after;
-    }
-}
-
-// Parses the attributes of a start tag whose name ends at `p`, up to and
-// including its closing '>'. Follows the attribute syntax: optional whitespace
-// around '=', quoted values may contain '>' or text that looks like another
-// attribute, and unquoted values end at whitespace or '>'. Names are
-// lowercased and the first occurrence wins, as in HTML. Returns the index
-// after '>', or npos for an unterminated tag.
-size_t parse_start_tag_attrs(const std::string& html, const std::string& html_lower, size_t p,
-                             std::vector<std::pair<std::string, std::string>>& attrs) {
-    const size_t n = html.size();
-    while (p < n) {
-        while (p < n && (is_html_space(html[p]) || html[p] == '/')) ++p;
-        if (p >= n) break;
-        if (html[p] == '>') return p + 1;
-        const size_t name_begin = p;
-        while (p < n && !is_html_space(html[p]) && html[p] != '=' && html[p] != '>' &&
-               html[p] != '/')
-            ++p;
-        if (p == name_begin) {  // a stray '=': skip it
-            ++p;
+OpenTag parse_open_tag(const std::string& html, size_t name_end) {
+    OpenTag tag;
+    auto is_space = [](char c) {
+        return std::isspace(static_cast<unsigned char>(c)) != 0;
+    };
+    size_t i = name_end;
+    while (i < html.size()) {
+        bool slash = false;
+        while (i < html.size() && (is_space(html[i]) || html[i] == '/')) {
+            slash = html[i] == '/';
+            ++i;
+        }
+        if (i >= html.size()) break;
+        if (html[i] == '>') {
+            tag.end = i + 1;
+            tag.self_closing = slash;
+            return tag;
+        }
+        size_t name_start = i;
+        while (i < html.size() && !is_space(html[i]) && html[i] != '=' &&
+               html[i] != '>' && html[i] != '/')
+            ++i;
+        if (i == name_start) {  // a stray '=' with no name
+            ++i;
             continue;
         }
-        std::string name = html_lower.substr(name_begin, p - name_begin);
-        size_t q = p;
-        while (q < n && is_html_space(html[q])) ++q;
-        if (q >= n || html[q] != '=') {
-            // A value-less attribute (`async`); it carries no value.
+        std::string name = lower_trim(html.substr(name_start, i - name_start));
+        size_t after_name = i;
+        while (i < html.size() && is_space(html[i])) ++i;
+        if (i >= html.size() || html[i] != '=') {
+            i = after_name;  // a bare attribute has no value
             continue;
         }
-        p = q + 1;
-        while (p < n && is_html_space(html[p])) ++p;
+        ++i;
+        while (i < html.size() && is_space(html[i])) ++i;
+        if (i >= html.size()) break;
         std::string value;
-        if (p < n && (html[p] == '"' || html[p] == '\'')) {
-            const char quote = html[p++];
-            auto end = html.find(quote, p);
-            if (end == std::string::npos) end = n;
-            value = html.substr(p, end - p);
-            p = end == n ? n : end + 1;
+        if (html[i] == '"' || html[i] == '\'') {
+            char q = html[i++];
+            auto close = html.find(q, i);
+            if (close == std::string::npos) return tag;  // unterminated value
+            value = html.substr(i, close - i);
+            i = close + 1;
         } else {
-            const size_t value_begin = p;
-            while (p < n && !is_html_space(html[p]) && html[p] != '>') ++p;
-            value = html.substr(value_begin, p - value_begin);
-            if (value.empty()) continue;  // `src= >`: no value
+            size_t v = i;
+            while (i < html.size() && !is_space(html[i]) && html[i] != '>') ++i;
+            value = html.substr(v, i - v);
         }
-        bool seen = false;
-        for (const auto& kv : attrs) seen = seen || kv.first == name;
-        if (!seen) attrs.emplace_back(std::move(name), std::move(value));
+        tag.attrs.emplace_back(std::move(name), std::move(value));
     }
-    return std::string::npos;
+    return tag;
 }
 
-// Tokenizes every <script> element in `html`. Hand-rolled to avoid pulling a
-// full HTML parser into the CLI build, but it walks the document tag by tag
-// rather than searching for "<script", so markup-like text is read as markup
-// only where HTML would read it:
-//  - HTML comments are skipped (an unterminated comment runs to the end);
-//  - every other tag's attributes are parsed, so `<script` inside a quoted
-//    attribute value of another tag is not a start tag;
-//  - script bodies and the other raw-text or escapable-raw-text elements
-//    (style, textarea, title, xmp, iframe, noembed, noframes, plaintext) run
-//    to their complete end tag, so markup inside them is text.
-std::vector<ScriptElement> scan_script_elements(const std::string& html) {
-    static const std::set<std::string> raw_text_elements = {
-        "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "plaintext"};
-    std::vector<ScriptElement> out;
-    const std::string html_lower = ascii_lower(html);
-    const size_t n = html.size();
+// Visit each <script> element, passing its opening tag and its body. Every
+// tag is read with its quoting rules and comments and raw-text elements are
+// skipped, so script-shaped text inside another tag's attribute, a comment,
+// a <style>/<textarea>/<title> or a script body is never taken for a script.
+// Hand-rolled to keep a full HTML parser out of the CLI build.
+template <typename Visit>
+void for_each_script(const std::string& html, Visit&& visit) {
+    std::string lower = html;
+    for (auto& c : lower)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    auto is_alpha = [](char c) { return std::isalpha(static_cast<unsigned char>(c)) != 0; };
     size_t i = 0;
-    while (i < n) {
-        auto lt = html.find('<', i);
-        if (lt == std::string::npos) break;
-        if (html_lower.compare(lt, 4, "<!--") == 0) {
-            auto comment_end = html_lower.find("-->", lt + 4);
+    while (true) {
+        auto lt = lower.find('<', i);
+        if (lt == std::string::npos || lt + 1 >= lower.size()) break;
+        if (lower.compare(lt, 4, "<!--") == 0) {
+            auto comment_end = lower.find("-->", lt + 4);
             if (comment_end == std::string::npos) break;
             i = comment_end + 3;
             continue;
         }
-        size_t p = lt + 1;
-        const bool end_tag = p < n && html[p] == '/';
-        if (end_tag) ++p;
-        if (p >= n || !std::isalpha(static_cast<unsigned char>(html[p]))) {
-            // `<!doctype>`, `<?...>` or a bare '<' in text: skip to '>'.
-            if (p < n && (html[p] == '!' || html[p] == '?')) {
-                auto gt = html.find('>', p);
-                if (gt == std::string::npos) break;
-                i = gt + 1;
-            } else {
-                i = lt + 1;
-            }
+        if (!is_alpha(lower[lt + 1])) {
+            // A closing tag, doctype or stray '<': not an element start.
+            i = lt + 1;
             continue;
         }
-        const size_t name_begin = p;
-        while (p < n && !is_html_space(html[p]) && html[p] != '/' && html[p] != '>') ++p;
-        const std::string name = html_lower.substr(name_begin, p - name_begin);
-        std::vector<std::pair<std::string, std::string>> attrs;
-        const size_t after = parse_start_tag_attrs(html, html_lower, p, attrs);
-        if (after == std::string::npos) break;  // unterminated tag
-        i = after;
-        if (end_tag) continue;
-        if (name == "script") {
-            ScriptElement el;
-            el.attrs = std::move(attrs);
-            el.body_begin = after;
-            auto body_end = find_end_tag(html, html_lower, "script", after);
-            el.body_end = body_end == std::string::npos ? n : body_end;
-            i = el.body_end;
-            out.push_back(std::move(el));
-        } else if (raw_text_elements.count(name)) {
-            auto body_end = find_end_tag(html, html_lower, name, after);
-            if (body_end == std::string::npos) break;
-            i = body_end;
+        size_t name_end = lt + 1;
+        while (name_end < lower.size() &&
+               (std::isalnum(static_cast<unsigned char>(lower[name_end])) ||
+                lower[name_end] == '-'))
+            ++name_end;
+        const std::string name = lower.substr(lt + 1, name_end - lt - 1);
+        auto tag = parse_open_tag(html, name_end);
+        if (tag.end == std::string::npos) break;
+        const bool script = name == "script";
+        const bool raw_text = script || name == "style" || name == "textarea" ||
+                              name == "title" || name == "xmp";
+        if (!raw_text || (script && tag.self_closing)) {
+            // `<script/>` is written as an empty element; its "body" would
+            // otherwise swallow the next script.
+            if (script) visit(tag, std::string_view{});
+            i = tag.end;
+            continue;
         }
+        auto body_end = lower.find("</" + name, tag.end);
+        if (body_end == std::string::npos) body_end = html.size();
+        if (script)
+            visit(tag, std::string_view(html).substr(tag.end, body_end - tag.end));
+        i = body_end;
     }
-    return out;
 }
 
-// Extract all <script ...> attribute values for `attr` from `html`.
-std::vector<std::string> scrape_script_attr(const std::vector<ScriptElement>& scripts,
-                                            const std::string& attr) {
+// Extract the value of `attr` from every <script> element in `html`.
+std::vector<std::string> scrape_script_attr(const std::string& html, const std::string& attr) {
     std::vector<std::string> out;
-    const std::string needle = ascii_lower(attr);
-    for (const auto& el : scripts)
-        for (const auto& kv : el.attrs)
-            if (kv.first == needle) {
-                out.push_back(kv.second);
+    const std::string needle = lower_trim(attr);
+    for_each_script(html, [&](const OpenTag& tag, std::string_view) {
+        for (const auto& [name, value] : tag.attrs) {
+            if (name == needle) {  // HTML keeps the first of duplicate attributes
+                out.push_back(value);
                 break;
             }
+        }
+    });
     return out;
 }
 
-// Greedy scrape of identifiers from a tailwind.config inline script. The
-// detector matches against any-of clauses, so this just needs to surface
-// representative tokens; we don't reconstruct a real tree.
-//
-// Only inline scripts that mention tailwind are read, so CSS (`{color:red}`),
-// JSON-LD and other scripts do not contribute tokens. A tailwind.config object
-// is JavaScript, so a key may be double-quoted, single-quoted (Material 3
-// hyphenated tokens like 'surface-container') or a bare identifier; a bare key
-// must follow '{' or ',' (object-literal position).
-std::vector<std::string> scrape_tailwind_tokens(const std::string& html,
-                                                const std::vector<ScriptElement>& scripts) {
-    std::set<std::string> seen;
-    static const std::regex double_quoted_re(
-        R"REX("([a-zA-Z][a-zA-Z0-9_-]{1,40})"\s*:)REX", std::regex::ECMAScript);
-    static const std::regex single_quoted_re(
-        R"REX('([a-zA-Z][a-zA-Z0-9_-]{1,40})'\s*:)REX", std::regex::ECMAScript);
-    static const std::regex bare_key_re(
-        R"REX([{,]\s*([a-zA-Z_$][a-zA-Z0-9_$]{1,40})\s*:)REX", std::regex::ECMAScript);
-    for (const auto& el : scripts) {
-        const std::string body = html.substr(el.body_begin, el.body_end - el.body_begin);
-        if (ascii_lower(body).find("tailwind") == std::string::npos) continue;
-        for (const auto* re : {&double_quoted_re, &single_quoted_re, &bare_key_re}) {
-            auto begin = std::sregex_iterator(body.begin(), body.end(), *re);
-            for (auto it = begin; it != std::sregex_iterator{}; ++it)
-                seen.insert((*it)[1].str());
+// Remove `//` and `/* */` comments from script text, leaving string and
+// template literals intact so a value such as "https://..." does not hide
+// the keys that follow it on the same line.
+std::string strip_js_comments(const std::string& code) {
+    std::string out;
+    out.reserve(code.size());
+    for (size_t i = 0; i < code.size();) {
+        char c = code[i];
+        if (c == '"' || c == '\'' || c == '`') {
+            size_t j = i + 1;
+            while (j < code.size() && code[j] != c) {
+                if (code[j] == '\\' && j + 1 < code.size()) ++j;
+                ++j;
+            }
+            j = std::min(j + 1, code.size());
+            out.append(code, i, j - i);
+            i = j;
+        } else if (c == '/' && i + 1 < code.size() && code[i + 1] == '/') {
+            i = code.find('\n', i);
+            if (i == std::string::npos) break;
+        } else if (c == '/' && i + 1 < code.size() && code[i + 1] == '*') {
+            auto close = code.find("*/", i + 2);
+            if (close == std::string::npos) break;
+            out.push_back(' ');
+            i = close + 2;
+        } else {
+            out.push_back(c);
+            ++i;
         }
     }
+    return out;
+}
+
+// Scrape identifiers from the inline scripts that assign a Tailwind config
+// (`tailwind.config = {...}` or `window.tailwind = {...}`). Only those
+// script bodies count, with HTML and JS comments removed: plain JSON,
+// unrelated scripts and commented-out configs carry the same key shape but
+// are not a Tailwind fingerprint. The detector matches against any-of
+// clauses, so this surfaces representative keys; it does not rebuild a tree.
+std::vector<std::string> scrape_tailwind_tokens(const std::string& html) {
+    std::set<std::string> seen;
+    // Match quoted identifier-like keys ("<ident>": or '<ident>':), loose
+    // enough to handle Material 3 hyphenated tokens like "surface-container".
+    static const std::regex token_re(
+        R"REX((["'])([a-zA-Z][a-zA-Z0-9_-]{1,40})\1\s*:)REX",
+        std::regex::ECMAScript);
+    static const std::regex config_re(
+        R"REX((^|[^A-Za-z0-9_$])tailwind(\.config)?\s*=[^=])REX",
+        std::regex::ECMAScript);
+    for_each_script(html, [&](const OpenTag&, std::string_view raw) {
+        auto body = strip_js_comments(std::string(raw));
+        if (!std::regex_search(body, config_re)) return;
+        auto begin = std::sregex_iterator(body.begin(), body.end(), token_re);
+        for (auto it = begin; it != std::sregex_iterator{}; ++it)
+            seen.insert((*it)[2].str());
+    });
     return {seen.begin(), seen.end()};
 }
 
@@ -333,18 +325,8 @@ std::optional<ImportsManifest> parse_compat_json(const std::string& text) {
                 if (auto nv = member_string(f, "notes")) e.notes = *nv;
                 if (auto mv = member_string(f, "match")) e.match = *mv;
                 if (auto cv = member(f, "min-confidence-pct")) {
-                    // A percentage outside [0, 100] (or a non-finite float)
-                    // is malformed: ignore it like a non-numeric value rather
-                    // than narrowing it, which is undefined for out-of-range
-                    // floats and silently wraps large integers.
-                    if (cv->isInt()) {
-                        const auto v = cv->getInt64();
-                        if (v >= 0 && v <= 100) e.min_confidence_pct = static_cast<int>(v);
-                    } else if (cv->isFloat()) {
-                        const double v = cv->getFloat64();
-                        if (std::isfinite(v) && v >= 0.0 && v <= 100.0)
-                            e.min_confidence_pct = static_cast<int>(v);
-                    }
+                    if (cv->isInt()) e.min_confidence_pct = static_cast<int>(cv->getInt64());
+                    else if (cv->isFloat()) e.min_confidence_pct = static_cast<int>(cv->getFloat64());
                 }
                 auto fp = member(f, "fingerprint");
                 if (fp && fp->isArray()) {
@@ -363,7 +345,8 @@ fs::path find_compat_json(const fs::path& start_dir) {
     fs::path cur = fs::absolute(start_dir);
     for (int i = 0; i < 32; ++i) {
         auto candidate = cur / "compat.json";
-        if (fs::exists(candidate)) return candidate;
+        std::error_code ec;
+        if (fs::exists(candidate, ec) && !ec) return candidate;
         if (!cur.has_parent_path() || cur.parent_path() == cur) break;
         cur = cur.parent_path();
     }
@@ -375,23 +358,27 @@ fs::path find_compat_json(const fs::path& start_dir) {
 InputSnapshot snapshot_input(const fs::path& input) {
     InputSnapshot snap;
     snap.root = input;
-    if (!fs::exists(input)) return snap;
+    std::error_code input_ec;
+    if (!fs::exists(input, input_ec) || input_ec) return snap;
 
-    if (fs::is_directory(input)) {
+    const bool input_is_directory = fs::is_directory(input, input_ec);
+    if (input_ec) return snap;
+    if (input_is_directory) {
         snap.is_directory = true;
         std::error_code ec;
         std::vector<fs::path> html_candidates;
+        std::vector<fs::path> markdown_candidates;
         for (auto& entry : fs::directory_iterator(input, ec)) {
             if (ec) break;
             auto path = entry.path();
-            // directory-files names files, so a subdirectory that happens to
-            // be called code.html does not count as one.
+            snap.directory_basenames.push_back(path.filename().string());
             std::error_code file_ec;
             if (entry.is_regular_file(file_ec)) {
-                snap.directory_basenames.push_back(path.filename().string());
                 auto ext = lower_trim(path.extension().string());
                 if (ext == ".html" || ext == ".htm")
                     html_candidates.push_back(path);
+                else if (lower_trim(path.filename().string()) == "design.md")
+                    markdown_candidates.push_back(path);
             }
         }
         std::sort(snap.directory_basenames.begin(), snap.directory_basenames.end());
@@ -401,13 +388,21 @@ InputSnapshot snapshot_input(const fs::path& input) {
         for (auto candidate : {"code.html", "index.html"}) {
             auto p = input / candidate;
             std::error_code candidate_ec;
-            if (fs::is_regular_file(p, candidate_ec)) {
+            if (fs::exists(p, candidate_ec) && !candidate_ec) {
                 snap.html_text = read_text_file(p);
                 break;
             }
         }
         if (snap.html_text.empty() && !html_candidates.empty())
             snap.html_text = read_text_file(html_candidates.front());
+        // A DESIGN.md-only export has no HTML primary. Promote its Markdown
+        // member to the primary text so filename and frontmatter fingerprints
+        // can detect the directory just like a direct DESIGN.md input.
+        if (snap.html_text.empty() && !markdown_candidates.empty()) {
+            std::sort(markdown_candidates.begin(), markdown_candidates.end());
+            snap.filename = markdown_candidates.front().filename().string();
+            snap.html_text = read_text_file(markdown_candidates.front());
+        }
     } else {
         snap.filename = input.filename().string();
         snap.directory_basenames.push_back(snap.filename);
@@ -415,10 +410,9 @@ InputSnapshot snapshot_input(const fs::path& input) {
     }
 
     if (!snap.html_text.empty()) {
-        const auto scripts = scan_script_elements(snap.html_text);
-        snap.script_srcs = scrape_script_attr(scripts, "src");
-        snap.script_types = scrape_script_attr(scripts, "type");
-        snap.tailwind_tokens = scrape_tailwind_tokens(snap.html_text, scripts);
+        snap.script_srcs = scrape_script_attr(snap.html_text, "src");
+        snap.script_types = scrape_script_attr(snap.html_text, "type");
+        snap.tailwind_tokens = scrape_tailwind_tokens(snap.html_text);
     }
 
     // ── DESIGN.md frontmatter probe ────────────────────────────────────
