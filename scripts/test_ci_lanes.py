@@ -76,7 +76,9 @@ def runs_command(step: dict, needle: str, isolated: bool = True) -> bool:
             continue
         if PYTHON_SCRIPT.fullmatch(line) is None:
             return False
-        if shlex.split(line) == wanted:
+        if not found:
+            if shlex.split(line) != wanted:
+                return False
             found = True
     return found
 
@@ -477,6 +479,11 @@ class CiLaneTests(unittest.TestCase):
                     anchor, "      - run: " + command + "\n" + anchor)))
         self.assertTrue(self.claim_problems_after(quality, lambda text: text.replace(
             anchor, "      - uses: other/mutate-source@v1\n" + anchor)))
+        command = "python3 -I scripts/run_ci_lane.py --lane product-quality"
+        for prefix in ("python3 scripts/prepare.py", "python3 -I scripts/reset_source.py"):
+            with self.subTest(prefix=prefix):
+                self.assertTrue(self.claim_problems_after(quality, lambda text: text.replace(
+                    command, prefix + "\n          " + command)))
 
     def test_execution_environment_cannot_bypass_coverage(self) -> None:
         quality = LANE_WORKFLOWS["product-quality"]
