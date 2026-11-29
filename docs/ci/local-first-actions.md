@@ -80,7 +80,8 @@ job completes. That bounded exposure is recorded in the fleet evidence.
 When the proof job reports a reused or uncovered proof, `sterile-consumer`
 only prints a notice and runs on a hosted `ubuntu-24.04` runner. On
 `merge_group` runs, the hosted `cancel-destroyed-groups` job cancels the
-proofs of merge groups that the queue has destroyed (see
+proofs of merge groups that the queue has destroyed, and on the push to main
+it cancels the proofs of groups that have since merged (see
 `decisions/0008-merge-commits-are-load-bearing.md`).
 
 `VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON` is optional. When it is set,
