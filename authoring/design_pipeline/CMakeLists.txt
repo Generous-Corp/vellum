@@ -116,6 +116,15 @@ if(VELLUM_BUILD_TESTS)
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
     add_test(NAME vellum.import-detect-behavior COMMAND vellum-import-detect-behavior-test)
 
+    # The checked read behind lint-adherence and record: fault-injected, no
+    # design importer needed.
+    add_executable(vellum-design-tool-io-test tests/design_tool_io_test.cpp)
+    target_compile_features(vellum-design-tool-io-test PRIVATE cxx_std_20)
+    set_target_properties(vellum-design-tool-io-test PROPERTIES
+        OSX_ARCHITECTURES arm64
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
+    add_test(NAME vellum.design-tool-io COMMAND vellum-design-tool-io-test)
+
     # One CLI test per offline design verb, through the checkout CLI and the
     # built design tool.
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)

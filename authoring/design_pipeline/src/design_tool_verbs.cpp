@@ -4,6 +4,7 @@
 // opens a window.
 
 #include "design_tool_verbs.hpp"
+#include "design_tool_io.hpp"
 
 #include <vellum/design/design_adherence.hpp>
 #include <vellum/design/design_ledger.hpp>
@@ -91,13 +92,18 @@ bool read_text_file_checked(const fs::path& p, std::string& out) {
     out.clear();
     std::error_code ec;
     if (!fs::is_regular_file(p, ec) || ec) return false;
-    std::ifstream f(p, std::ios::binary);
-    if (!f.is_open()) return false;
-    std::stringstream ss;
-    ss << f.rdbuf();
-    if (f.bad()) return false;
-    out = ss.str();
-    return true;
+    // Read through the C stream so a read error is observable (ferror) and a
+    // stop before EOF is a failure; `ss << f.rdbuf()` records errors on the
+    // destination stream, never on the input, so it cannot detect them.
+#if defined(_WIN32)
+    std::FILE* fp = _wfopen(p.c_str(), L"rb");
+#else
+    std::FILE* fp = std::fopen(p.c_str(), "rb");
+#endif
+    if (!fp) return false;
+    const bool ok = read_stream_checked(fp, out);
+    std::fclose(fp);
+    return ok;
 }
 
 // Atomic write: a full write to a sibling temp file, verified, then a rename
