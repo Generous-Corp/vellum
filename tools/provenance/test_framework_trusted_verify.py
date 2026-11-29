@@ -516,7 +516,7 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         # Every verdict post outside the trap.
         posts = [i for i, line in enumerate(lines) if re.search(r"\bpost_status (success|failure) ", line)
                  and "did not finish" not in line]
-        self.assertEqual(len(posts), 7)  # control: guard failure and two refusals before the judge, four verdicts after
+        self.assertEqual(len(posts), 8)  # control: guard failure and three refusals before the judge, four verdicts after
         finishes = [i for i, line in enumerate(lines) if line.strip() == "finished=1"]
         self.assertGreater(max(finishes), max(posts))
         # Every verdict the step posts itself is marked finished before the
@@ -578,6 +578,11 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         self.assertLess(run.index("clone --quiet --no-checkout"), run.index(self.MAIN_TIP))
         self.assertLess(run.index(self.MAIN_TIP), run.index('checkout --quiet --detach "$TRUSTED_SHA"'))
         self.assertRegex(run, r'if \[ -z "\$TRUSTED_SHA" \]; then\n[^\n]*\n\s+exit 2\n')
+        # The head must sit strictly above main's tip, checked once the head is fetched.
+        strict = run.index('merge-base --is-ancestor "$TRUSTED_SHA" refs/framework-verify/head')
+        self.assertLess(run.index("refs/framework-verify/head)\" = \"$HEAD_SHA\""), strict)
+        self.assertLess(strict, run.index("python3 -I tools/provenance"))
+        self.assertIn('[ "$TRUSTED_SHA" = "$HEAD_SHA" ]', run)
 
     def test_the_change_is_judged_from_where_it_meets_the_rules_never_the_payload_base(self):
         # The payload's base sha is a snapshot from the pull request's last
@@ -609,7 +614,7 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
                       "            python3 -I tools/provenance/framework_trusted_verify.py", runs)
         self.assertIn('--dest-parent "$RUNNER_TEMP"', runs)
         git_lines = [line.strip() for line in runs.splitlines() if '"${safe_git[@]}"' in line]
-        self.assertEqual(len(git_lines), 7)
+        self.assertEqual(len(git_lines), 8)
         self.assertIn("-c fetch.fsckObjects=true -c transfer.fsckObjects=true)", runs)
         self.assertIn("-c core.hooksPath=/dev/null", runs)
         self.assertIn('checkout --quiet --detach "$TRUSTED_SHA"', runs)
@@ -722,9 +727,19 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         git(work, "push", "-q", "-f", str(self.server / "Generous-Corp/vellum.git"), f"{legacy}:refs/heads/main")
         return legacy
 
+    def queue_head(self, main: str) -> str:
+        """The queue commit for the unrelated change: main, then the change."""
+        work = self.top / "work-repo"
+        git(work, "checkout", "-q", "-B", f"queue-{main[:8]}", main)
+        git(work, "merge", "-q", "--no-ff", "--no-edit", self.head)
+        queue = git(work, "rev-parse", "HEAD")
+        git(work, "push", "-q", "-f", str(self.server / "Generous-Corp/vellum.git"),
+            f"{queue}:refs/heads/gh-readonly-queue/main/pr-7-{main[:8]}")
+        return queue
+
     def merge_group_environment(self, trusted: str) -> dict[str, str]:
         env = self.environment(trusted)
-        env.update(EVENT_NAME="merge_group", PR_NUMBER="")
+        env.update(EVENT_NAME="merge_group", PR_NUMBER="", HEAD_SHA=self.queue_head(trusted))
         return env
 
     def test_a_merge_group_run_on_a_base_without_the_guard_still_judges(self):
@@ -755,8 +770,7 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         for event, trusted in (("pull_request_target", self.new_main), ("merge_group", self.new_main)):
             with self.subTest(event=event):
                 self.posts.unlink(missing_ok=True)
-                env = self.environment(trusted)
-                env.update(EVENT_NAME=event)
+                env = self.environment(trusted) if event != "merge_group" else self.merge_group_environment(trusted)
                 done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)), env=env,
                                       capture_output=True, text=True, timeout=300)
                 self.assertNotEqual(done.returncode, 0)
@@ -978,6 +992,16 @@ def verify_framework(root, *args, **kwargs):
         self.assertEqual(done.returncode, 0, done.stdout[-1500:] + done.stderr[-1500:])
         self.assertEqual(self.judged_against(done), group_a)
         self.assertEqual(self.states()[-1], ("success", "Passed the base rules"))
+
+    def test_a_queue_head_not_strictly_above_main_is_refused(self):
+        group_a, group_b = self.stacked_queue()
+        bare = self.server / "Generous-Corp/vellum.git"
+        for case, tip in (("main is the head", group_b), ("main is beside the head", self.criss_rules)):
+            with self.subTest(case=case):
+                git(self.repo.root, "push", "-q", "-f", str(bare), f"{tip}:refs/heads/main")
+                done = self.run_step(head=group_b, trusted=group_a, event="merge_group")
+                self.assertEqual(done.returncode, 2, done.stdout[-1500:] + done.stderr[-1500:])
+                self.assertEqual(self.states()[-1], ("failure", "Main's tip is not strictly below the queue commit"))
 
     def test_a_queue_run_without_main_judges_nothing(self):
         _, group_b = self.stacked_queue()

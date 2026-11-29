@@ -169,6 +169,13 @@ jobs:
             timeout 3m "${safe_git[@]}" -C trusted fetch --no-tags --quiet origin "+${HEAD_SHA}:refs/framework-verify/head"
           fi
           test "$("${safe_git[@]}" -C trusted rev-parse refs/framework-verify/head)" = "$HEAD_SHA"
+          # A queue commit is judged only against a main tip strictly below it.
+          if [ "$EVENT_NAME" = merge_group ] && { [ "$TRUSTED_SHA" = "$HEAD_SHA" ] ||
+             ! "${safe_git[@]}" -C trusted merge-base --is-ancestor "$TRUSTED_SHA" refs/framework-verify/head; }; then
+            post_status failure "Main's tip is not strictly below the queue commit"
+            finished=1
+            exit 2
+          fi
 
           # The change is what the head adds to where it meets the rules'
           # commit: the merge base of the head and TRUSTED_SHA. The payload's
