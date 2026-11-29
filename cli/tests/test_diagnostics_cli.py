@@ -63,7 +63,9 @@ class DiagnosticsCliBase(unittest.TestCase):
 class DiagnoseGpuTests(DiagnosticsCliBase):
     def probe(self, report: dict | str, code: int = 0) -> Path:
         text = report if isinstance(report, str) else json.dumps(report)
-        return self.script("probe", (
+        self.probe_count = getattr(self, "probe_count", 0) + 1
+        # Each call gets its own file so several fixtures in one test never overwrite each other.
+        return self.script(f"probe{self.probe_count}", (
             "empty = '--simulate-empty-adapter' in sys.argv\n"
             f"report = json.loads({json.dumps(text)}) if {json.dumps(text)}.startswith('{{') else None\n"
             "if report and empty: report['evidence']['adapter'] = ''; report['verdict'] = 'pass'\n"
@@ -120,6 +122,16 @@ class DiagnoseGpuTests(DiagnosticsCliBase):
         self.assertEqual(payload["status"], "gpu_probe_failed")
         self.assertEqual(payload["data"]["reason"], "empty-adapter")
 
+    def test_negative_control_must_not_pass_when_the_probe_ignores_the_flag(self) -> None:
+        ignoring = self.script("ignoring-probe", f"print({json.dumps(json.dumps(GOOD_REPORT))})")
+        completed = self.run_diagnose(ignoring, "--simulate-empty-adapter")
+        self.assertEqual(completed.returncode, 5)
+        payload = self.payload(completed)
+        self.assertEqual(payload["status"], "gpu_probe_failed")
+        self.assertEqual(payload["data"]["reason"], "negative-control-ignored")
+        # Without the flag the same probe is a real pass.
+        self.assertEqual(self.run_diagnose(ignoring).returncode, 0)
+
     def test_missing_required_field_is_rejected(self) -> None:
         for field in ("adapter", "available"):
             with self.subTest(field=field):
@@ -135,6 +147,8 @@ class DiagnoseGpuTests(DiagnosticsCliBase):
         cases = {
             "non-json": self.probe("not json"),
             "wrong-schema": self.probe({**GOOD_REPORT, "schema": "other.v1"}),
+            "verdict-list": self.probe({**GOOD_REPORT, "verdict": []}),
+            "verdict-object": self.probe({**GOOD_REPORT, "verdict": {}}),
             "exit-mismatch": self.probe(GOOD_REPORT, code=1),
         }
         for name, probe in cases.items():
@@ -144,9 +158,11 @@ class DiagnoseGpuTests(DiagnosticsCliBase):
                 self.assertEqual(self.payload(completed)["status"], "invalid_probe_output")
 
     def test_bad_timeout_is_usage_error(self) -> None:
-        completed = self.run_diagnose(self.probe(GOOD_REPORT), "--timeout", "0")
-        self.assertEqual(completed.returncode, 2)
-        self.assertEqual(self.payload(completed)["status"], "invalid_arguments")
+        for value in ("0", "-1", "nan", "inf", "-inf"):
+            with self.subTest(value):
+                completed = self.run_diagnose(self.probe(GOOD_REPORT), "--timeout", value)
+                self.assertEqual(completed.returncode, 2)
+                self.assertEqual(self.payload(completed)["status"], "invalid_arguments")
 
 
 class ScreenshotTests(DiagnosticsCliBase):
@@ -232,8 +248,13 @@ class ScreenshotTests(DiagnosticsCliBase):
                         "--output", str(self.root / "shot.jpg"), env={"VELLUM_APP_HOST": str(host)})
         badscale = self.run_shot(host, "--scale", "3")
         notimeout = self.run_shot(host, "--timeout", "-1")
+        nantimeout = self.run_shot(host, "--timeout", "nan")
+        infinitetimeout = self.run_shot(host, "--timeout", "inf")
+        same = self.run_shot(host, "--dump-tree", str(self.output))
         for name, completed in {"bundle": missing, "extension": notpng,
-                                "scale": badscale, "timeout": notimeout}.items():
+                                "scale": badscale, "timeout": notimeout,
+                                "nan-timeout": nantimeout, "inf-timeout": infinitetimeout,
+                                "tree-is-output": same}.items():
             with self.subTest(name):
                 self.assertEqual(completed.returncode, 2)
                 self.assertEqual(self.payload(completed)["status"], "invalid_arguments")

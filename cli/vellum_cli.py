@@ -1987,7 +1987,7 @@ def parse_gpu_probe_report(stdout: str) -> dict[str, Any]:
     evidence = report.get("evidence") if isinstance(report, dict) else None
     if (
         not isinstance(report, dict) or report.get("schema") != GPU_PROBE_SCHEMA
-        or report.get("verdict") not in GPU_PROBE_EXIT
+        or not isinstance(report.get("verdict"), str) or report["verdict"] not in GPU_PROBE_EXIT
         or not isinstance(report.get("reason"), str) or not isinstance(evidence, dict)
         or any(not isinstance(evidence.get(key), bool) for key in GPU_PROBE_BOOLS)
         or any(not isinstance(evidence.get(key), str) for key in GPU_PROBE_STRINGS)
@@ -1999,7 +1999,7 @@ def parse_gpu_probe_report(stdout: str) -> dict[str, Any]:
 
 
 def diagnose_gpu_command(args: argparse.Namespace) -> dict[str, Any]:
-    if args.timeout <= 0:
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
         raise CliFailure("--timeout must be positive.", status="invalid_arguments", exit_code=EXIT_USAGE)
     probe = gpu_probe_path(args.probe)
     if probe is None:
@@ -2041,6 +2041,9 @@ def diagnose_gpu_command(args: argparse.Namespace) -> dict[str, Any]:
             reason = "empty-renderer"
         elif report["swatches_checked"] < 1 or report["swatches_mismatched"] != 0:
             reason = "oracle-mismatch"
+        elif args.simulate_empty_adapter:
+            # The control forces an empty adapter; a pass that still names one ignored the flag.
+            reason = "negative-control-ignored"
         else:
             reason = ""
         if reason:
@@ -2069,8 +2072,11 @@ def screenshot_command(args: argparse.Namespace) -> dict[str, Any]:
         raise CliFailure(f"Bundle does not exist: {bundle}", status="invalid_arguments", exit_code=EXIT_USAGE)
     if output.suffix.lower() != ".png":
         raise CliFailure("--output must end in .png.", status="invalid_arguments", exit_code=EXIT_USAGE)
-    if args.timeout <= 0:
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
         raise CliFailure("--timeout must be positive.", status="invalid_arguments", exit_code=EXIT_USAGE)
+    if args.dump_tree and Path(args.dump_tree).expanduser().resolve() == output:
+        raise CliFailure("--dump-tree must not be the same file as --output.",
+                         status="invalid_arguments", exit_code=EXIT_USAGE)
     host = app_host_path()
     if host is None:
         return result("screenshot", ok=False, status="capability_unavailable",
