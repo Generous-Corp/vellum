@@ -86,6 +86,7 @@
       "vellum.framework.render-surface-logic",
       "vellum.framework.runtime-import-parsers",
       "vellum.framework.scripted-ui-param-model",
+      "vellum.framework.stitch-transport-bar-parity",
       "vellum.framework.text-button-measure",
       "vellum.framework.web-compat-react-shims",
       "vellum.framework.web-view",
