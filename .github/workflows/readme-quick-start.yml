@@ -44,12 +44,15 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          # A queue entry is judged against main's tip. Its first parent, like the
+          # base the merge_group event names, can be an unlanded entry's group.
+          # Unless main's tip is strictly below this commit, the base stays empty
+          # and nothing is skipped.
           base="$GITHUB_SHA^1"
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-            # A queue entry's first parent, and the event's base_sha, are the
-            # entry ahead of it in a batch. Judge it against main's tip, read
-            # from git, so every batched change is classified; no tip, no skip.
-            base="$(git merge-base refs/remotes/origin/main "$GITHUB_SHA" 2>/dev/null)" || base=""
+            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
           fi
           classifier="$RUNNER_TEMP/base-classify-gpu-proof.py"
           verdict=""
@@ -101,12 +104,18 @@ jobs:
           case "$GITHUB_EVENT_NAME" in pull_request|merge_group) ;; *)
             echo "::error::a $GITHUB_EVENT_NAME run may not skip this job"; exit 1 ;;
           esac
+          # A queue entry is judged against main's tip. Its first parent, like the
+          # base the merge_group event names, can be an unlanded entry's group.
+          # Unless main's tip is strictly below this commit, the base stays empty
+          # and nothing is skipped.
           base="$GITHUB_SHA^1"
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-            base="$(git merge-base refs/remotes/origin/main "$GITHUB_SHA" 2>/dev/null)" || base=""
-            if [ -z "$base" ]; then
-              echo "::error::a queue run that cannot find main's tip may not skip this job"; exit 1
-            fi
+            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+          fi
+          if [ -z "$base" ]; then
+            echo "::error::a queue run without main's tip below it may not skip this job"; exit 1
           fi
           guard="$RUNNER_TEMP/guard-classify-gpu-proof.py"
           git show "$base:scripts/classify_gpu_proof.py" > "$guard"
@@ -116,4 +125,5 @@ jobs:
             echo "::error::the job was skipped, but the base's classifier says: $verdict"
             exit 1
           fi
+          printf '%s\n' "$base" > "$RUNNER_TEMP/guard-base"
           tr '\0' '\n' < "$RUNNER_TEMP/guard-paths"

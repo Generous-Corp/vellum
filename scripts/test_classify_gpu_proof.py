@@ -161,6 +161,16 @@ def step_script(text: str, name: str) -> str:
 
 
 CLASSIFY_STEP = "Classify the change against the base's rules"
+# Every step that may skip work on a queue run derives its base this way, at
+# this indentation inside the step's script.
+QUEUE_MAIN_BASE = """\
+base="$GITHUB_SHA^1"
+if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+  base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+    [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+    git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+fi
+"""
 GUARD_STEP = "Prove a skipped proof was allowed"
 SKIP_GUARD_STEP = "Prove a skipped job was allowed"
 
@@ -213,21 +223,18 @@ class StepHarness(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def run_step(self, name: str, sha: str, event: str = "pull_request", queue_base: str = "",
-                 event_base: str | None = None):
-        """`queue_base` is main's tip as the checkout fetched it (no tip when
-        empty). `event_base` is what the event reports as merge_group.base_sha,
-        which for a stacked group is the entry ahead, not main's tip."""
+                 origin_main: str | None = None):
+        """Run one step. ``origin_main`` sets refs/remotes/origin/main (None leaves it
+        unset); ``queue_base`` is the event's base, which no step may read."""
+        if origin_main is None:
+            subprocess.run(["git", "-C", str(self.root), "update-ref", "-d", "refs/remotes/origin/main"],
+                           capture_output=True)
+        else:
+            self.git("update-ref", "refs/remotes/origin/main", origin_main)
         temp = Path(self.directory.name) / f"runner-{name[:8]}"
         temp.mkdir(exist_ok=True)
         output = temp / "github_output"
         output.write_text("")
-        if queue_base:
-            self.git("update-ref", "refs/remotes/origin/main", queue_base)
-        else:
-            subprocess.run(["git", "-C", str(self.root), "update-ref", "-d",
-                            "refs/remotes/origin/main"], check=True, capture_output=True)
-        if event_base is not None:
-            queue_base = event_base
         result = subprocess.run(
             ["bash", "-e", "-c", step_script(self.text, name)],
             cwd=self.root, capture_output=True, text=True,
@@ -285,72 +292,93 @@ class WorkflowStepTests(StepHarness):
                 guard, _ = self.run_step(self.guard_step, evidence, event=event)
                 self.assertNotEqual(guard.returncode, 0)
 
-    def test_a_queue_batch_is_judged_against_main_not_the_entry_ahead(self) -> None:
-        # Entry A changes SDK code; entry B, queued behind it, changes only
-        # evidence. B's queue commit's first parent is A's, so judging B
-        # against its first parent would let A land unproven.
+    def stacked_queue(self) -> tuple[str, str, str]:
+        """main, then entry A (SDK code, not landed), then entry B (evidence only).
+
+        GitHub builds B's group on A's group, so the event's base for B is A's
+        group commit, not main's tip.
+        """
         main = self.git("rev-parse", "HEAD")
         self.git("checkout", "-q", "-b", "queue")
         self.write(SDK, "int a;\n")
         self.commit("entry A")
+        group_a = self.git("rev-parse", "HEAD")
         self.write(CURSOR, '{"v": 5}\n')
         self.commit("entry B")
-        tip = self.git("rev-parse", "HEAD")
-        _, output = self.run_step(CLASSIFY_STEP, tip, event="merge_group", queue_base=main)
-        self.assertEqual(output, "")
-        # The control: the same tip judged against its first parent only.
-        _, control = self.run_step(CLASSIFY_STEP, tip, event="pull_request")
-        self.assertEqual(control, "unaffected=true\n")
-        guard, _ = self.run_step(self.guard_step, tip, event="merge_group", queue_base=main)
-        self.assertNotEqual(guard.returncode, 0)
-        # A queue run without its base never skips.
-        _, missing = self.run_step(CLASSIFY_STEP, tip, event="merge_group")
-        self.assertEqual(missing, "")
-        guard, _ = self.run_step(self.guard_step, tip, event="merge_group")
-        self.assertNotEqual(guard.returncode, 0)
+        return main, group_a, self.git("rev-parse", "HEAD")
 
-    def test_a_stacked_queue_group_is_judged_against_mains_tip_from_git(self) -> None:
-        # What GitHub sends: the group of entry B, stacked on entry A, reports
-        # A's group commit as merge_group.base_sha. Under HEADGREEN B's green
-        # lands A, so a skip judged against base_sha lands A unproven.
-        main = self.git("rev-parse", "HEAD")
-        self.git("checkout", "-q", "-b", "queue")
-        self.write(SDK, "int a;\n")
-        self.commit("entry A")
-        ahead = self.git("rev-parse", "HEAD")
-        self.write(CURSOR, '{"v": 6}\n')
-        self.commit("entry B")
-        tip = self.git("rev-parse", "HEAD")
+    def test_a_queue_batch_is_judged_against_main_not_the_entry_ahead(self) -> None:
+        # The event names A's group as B's base. Judged against it, B is
+        # evidence only and A would land unproven.
+        main, group_a, tip = self.stacked_queue()
         result, output = self.run_step(CLASSIFY_STEP, tip, event="merge_group",
-                                       queue_base=main, event_base=ahead)
+                                       queue_base=group_a, origin_main=main)
         self.assertEqual(output, "", result.stdout + result.stderr)
         guard, _ = self.run_step(self.guard_step, tip, event="merge_group",
-                                 queue_base=main, event_base=ahead)
+                                 queue_base=group_a, origin_main=main)
         self.assertNotEqual(guard.returncode, 0)
-        # The control: once entry A has landed, main's tip is A and B alone is
-        # evidence, so the same commit may skip.
-        _, control = self.run_step(CLASSIFY_STEP, tip, event="merge_group",
-                                   queue_base=ahead, event_base=ahead)
-        self.assertEqual(control, "unaffected=true\n")
+        self.assertIn("the base's classifier says: required", guard.stdout + guard.stderr)
+        # The control: once A is main's tip, the same commit is evidence only.
+        result, control = self.run_step(CLASSIFY_STEP, tip, event="merge_group",
+                                        queue_base=group_a, origin_main=group_a)
+        self.assertEqual(control, "unaffected=true\n", result.stdout + result.stderr)
         guard, _ = self.run_step(self.guard_step, tip, event="merge_group",
-                                 queue_base=ahead, event_base=ahead)
-        self.assertEqual(guard.returncode, 0, guard.stderr)
-        # No fetched main: the event's base alone never authorizes a skip.
-        _, missing = self.run_step(CLASSIFY_STEP, tip, event="merge_group", event_base=ahead)
-        self.assertEqual(missing, "")
-        guard, _ = self.run_step(self.guard_step, tip, event="merge_group", event_base=ahead)
-        self.assertNotEqual(guard.returncode, 0)
+                                 queue_base=group_a, origin_main=group_a)
+        self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
 
-    def test_the_gpu_workflow_never_reads_the_events_queue_base(self) -> None:
-        text = WORKFLOW.read_text(encoding="utf-8")
-        self.assertNotIn("merge_group.base_sha", text)
-        self.assertNotIn("QUEUE_BASE:", text)
-        self.assertEqual(text.count('git merge-base refs/remotes/origin/main "$GITHUB_SHA"'), 5)
-        # The two Linux jobs that skip on the same verdict.
-        for name in ("provenance.yml", "readme-quick-start.yml"):
-            other = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
-            self.assertNotIn("QUEUE_BASE", other, name)
-            self.assertEqual(other.count('git merge-base refs/remotes/origin/main "$GITHUB_SHA"'), 2, name)
+    def test_a_queue_run_without_main_strictly_below_it_never_skips(self) -> None:
+        main, group_a, tip = self.stacked_queue()
+        self.git("checkout", "-q", "main")
+        self.write(CURSOR, '{"v": 6}\n')
+        self.commit("main moved elsewhere")
+        elsewhere = self.git("rev-parse", "HEAD")
+        for name, origin_main in (("no origin/main", None), ("main is the commit itself", tip),
+                                  ("main is not below the commit", elsewhere),
+                                  ("origin/main is not a commit", "refs/remotes/origin/missing")):
+            with self.subTest(case=name):
+                if origin_main == "refs/remotes/origin/missing":
+                    origin_main = self.git("rev-parse", f"{tip}:{CURSOR}")
+                result, output = self.run_step(CLASSIFY_STEP, tip, event="merge_group",
+                                               queue_base=group_a, origin_main=origin_main)
+                self.assertEqual(output, "", result.stdout + result.stderr)
+                guard, _ = self.run_step(self.guard_step, tip, event="merge_group",
+                                         queue_base=group_a, origin_main=origin_main)
+                self.assertNotEqual(guard.returncode, 0)
+        # Control: the same evidence-only commit with main's tip below it skips.
+        _, output = self.run_step(CLASSIFY_STEP, tip, event="merge_group", origin_main=group_a)
+        self.assertEqual(output, "unaffected=true\n")
+
+    def test_a_main_tip_beside_the_queue_commit_is_no_base(self) -> None:
+        # Both commits differ from each other by evidence only, so the
+        # classifier alone would allow the skip. main's tip is a sibling of the
+        # queue commit, not below it, and that is what refuses.
+        main = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "-b", "entry", main)
+        self.write(CURSOR, '{"v": 7}\n')
+        self.commit("evidence entry")
+        tip = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "-b", "sibling", main)
+        self.write(EVENT, "{}\n")
+        self.commit("main moved to other evidence")
+        sibling = self.git("rev-parse", "HEAD")
+        result, output = self.run_step(CLASSIFY_STEP, tip, event="merge_group", origin_main=sibling)
+        self.assertEqual(output, "", result.stdout + result.stderr)
+        guard, _ = self.run_step(self.guard_step, tip, event="merge_group", origin_main=sibling)
+        self.assertNotEqual(guard.returncode, 0)
+        # Control: with main's tip below it, the same commit skips.
+        _, output = self.run_step(CLASSIFY_STEP, tip, event="merge_group", origin_main=main)
+        self.assertEqual(output, "unaffected=true\n")
+        guard, _ = self.run_step(self.guard_step, tip, event="merge_group", origin_main=main)
+        self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
+
+    def test_no_skip_step_reads_the_merge_group_event_base(self) -> None:
+        for name in (CLASSIFY_STEP, self.guard_step):
+            header = self.text.split(f"      - name: {name}\n", 1)[1].split("        run: |\n", 1)[0]
+            block = header + step_script(self.text, name)
+            with self.subTest(step=name):
+                self.assertNotIn("base_sha", block)
+                self.assertNotIn("QUEUE_BASE", block)
+                self.assertIn(QUEUE_MAIN_BASE, step_script(self.text, name))
 
     def test_moving_sdk_code_into_the_allowlist_needs_the_proof(self) -> None:
         self.git("checkout", "-q", "-b", "topic")

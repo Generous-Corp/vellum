@@ -497,15 +497,16 @@ class WorkflowTests(unittest.TestCase):
 
     def test_the_receipt_the_workflow_writes_passes_the_selector_check(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
-        block = text.split(
-            "      - name: Record the classifier-skip equivalence receipt\n", 1)[1]
-        body = block.split("        run: |\n", 1)[1]
-        lines = []
-        for line in body.splitlines():
-            if line and not line.startswith("          "):
-                break
-            lines.append(line[10:])
-        script = "\n".join(lines) + "\n"
+
+        def step(name: str) -> str:
+            block = text.split(f"      - name: {name}\n", 1)[1]
+            body = block.split("        run: |\n", 1)[1]
+            lines = []
+            for line in body.splitlines():
+                if line and not line.startswith("          "):
+                    break
+                lines.append(line[10:])
+            return "\n".join(lines) + "\n"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "repo"
             temp = Path(directory) / "temp"
@@ -515,22 +516,23 @@ class WorkflowTests(unittest.TestCase):
             before = commit_files(root, {
                 selector.CLASSIFIER_PATH: CLASSIFIER_SOURCE, EVIDENCE_PATH: b"{}\n"}, "base")
             sha = commit_files(root, {EVIDENCE_PATH: b'{"n": 1}\n'}, "evidence")
-            changed = subprocess.run(
-                ["git", "-C", str(root), "diff", "--name-only", "-z", "--no-renames", before, sha],
-                check=True, capture_output=True).stdout
-            (temp / "guard-paths").write_bytes(changed)
+            # The guard derives the base from main's tip and hands it to the
+            # receipt; the event's base, here a stale value, is never read.
             run_git(root, "update-ref", "refs/remotes/origin/main", before)
             environment = dict(
-                os.environ, QUEUE_BASE="0" * 40, GITHUB_SHA=sha, GITHUB_EVENT_NAME="merge_group",
+                os.environ, QUEUE_BASE=sha, GITHUB_SHA=sha, GITHUB_EVENT_NAME="merge_group",
                 GITHUB_REPOSITORY=REPO, GITHUB_RUN_ID=str(RUN_ID),
                 GITHUB_RUN_ATTEMPT=str(ATTEMPT), RUNNER_TEMP=str(temp),
                 GITHUB_STEP_SUMMARY=str(temp / "summary.md"),
             )
-            completed = subprocess.run(
-                ["bash", "-e", "-c", script], cwd=root, env=environment,
-                capture_output=True, text=True)
-            self.assertEqual(completed.returncode, 0, completed.stderr)
+            for name in ("Prove a skipped proof was allowed",
+                         "Record the classifier-skip equivalence receipt"):
+                completed = subprocess.run(
+                    ["bash", "-e", "-c", step(name)], cwd=root, env=environment,
+                    capture_output=True, text=True)
+                self.assertEqual(completed.returncode, 0, name + completed.stderr)
             receipt_path = temp / "gpu-classifier-skip" / selector.SKIP_RECEIPT_FILE
+            self.assertEqual(json.loads(receipt_path.read_text())["base_sha"], before)
             buffer = io.BytesIO()
             with zipfile.ZipFile(buffer, "w") as bundle:
                 bundle.writestr(selector.SKIP_RECEIPT_FILE, receipt_path.read_text())

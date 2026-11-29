@@ -14,8 +14,8 @@ source, headers and package documentation, requires both builds. An empty
 or unreadable list also requires both builds. Every push to main, release
 tag, nightly and dispatch builds twice whatever this says.
 
-The workflow runs the copy in the base (the merge ref's first parent, or a
-queue entry's merge base with origin/main), never the change's own, so a change
+The workflow runs the copy in the base (the merge ref's first parent, or
+main's tip below a queue entry), never the change's own, so a change
 cannot narrow the rules that judge it.
 """
 

@@ -84,12 +84,15 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          # A queue entry is judged against main's tip. Its first parent, like the
+          # base the merge_group event names, can be an unlanded entry's group.
+          # Unless main's tip is strictly below this commit, the base stays empty
+          # and nothing is skipped.
           base="$GITHUB_SHA^1"
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-            # A queue entry's first parent, and the event's base_sha, are the
-            # entry ahead of it in a batch. Judge it against main's tip, read
-            # from git, so every batched change is classified; no tip, no skip.
-            base="$(git merge-base refs/remotes/origin/main "$GITHUB_SHA" 2>/dev/null)" || base=""
+            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
           fi
           classifier="$RUNNER_TEMP/base-classify-gpu-proof.py"
           verdict=""
@@ -216,12 +219,15 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          # A queue entry is judged against main's tip. Its first parent, like the
+          # base the merge_group event names, can be an unlanded entry's group.
+          # Unless main's tip is strictly below this commit, the base stays empty
+          # and nothing is skipped.
           base="$GITHUB_SHA^1"
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-            # A queue entry's first parent, and the event's base_sha, are the
-            # entry ahead of it in a batch. Judge it against main's tip, read
-            # from git, so every batched change is classified; no tip, no skip.
-            base="$(git merge-base refs/remotes/origin/main "$GITHUB_SHA" 2>/dev/null)" || base=""
+            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
           fi
           classifier="$RUNNER_TEMP/base-classify-gpu-proof.py"
           verdict=""
@@ -736,11 +742,15 @@ jobs:
           single_build=false
           case "$GITHUB_EVENT_NAME" in
             pull_request|merge_group)
+              # A queue entry is judged against main's tip. Its first parent, like the
+              # base the merge_group event names, can be an unlanded entry's group.
+              # Unless main's tip is strictly below this commit, the base stays empty
+              # and nothing is skipped.
               base="$GITHUB_SHA^1"
               if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-                # Main's tip from git: the event's base_sha is the entry ahead
-                # in a batch, whose changes must be judged too.
-                base="$(git merge-base refs/remotes/origin/main "$GITHUB_SHA" 2>/dev/null)" || base=""
+                base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+                  [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+                  git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
               fi
               decider="$RUNNER_TEMP/base-sdk-repro-inputs.py"
               repro_verdict=""
@@ -1301,12 +1311,18 @@ jobs:
           case "$GITHUB_EVENT_NAME" in pull_request|merge_group) ;; *)
             echo "::error::a $GITHUB_EVENT_NAME run may not skip the proof"; exit 1 ;;
           esac
+          # A queue entry is judged against main's tip. Its first parent, like the
+          # base the merge_group event names, can be an unlanded entry's group.
+          # Unless main's tip is strictly below this commit, the base stays empty
+          # and nothing is skipped.
           base="$GITHUB_SHA^1"
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-            base="$(git merge-base refs/remotes/origin/main "$GITHUB_SHA" 2>/dev/null)" || base=""
-            if [ -z "$base" ]; then
-              echo "::error::a queue run that cannot find main's tip may not skip the proof"; exit 1
-            fi
+            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+          fi
+          if [ -z "$base" ]; then
+            echo "::error::a queue run without main's tip below it may not skip the proof"; exit 1
           fi
           guard="$RUNNER_TEMP/guard-classify-gpu-proof.py"
           git show "$base:scripts/classify_gpu_proof.py" > "$guard"
@@ -1316,6 +1332,7 @@ jobs:
             echo "::error::the proof was skipped, but the base's classifier says: $verdict"
             exit 1
           fi
+          printf '%s\n' "$base" > "$RUNNER_TEMP/guard-base"
           tr '\0' '\n' < "$RUNNER_TEMP/guard-paths"
 
       # What a later push to main needs to prove it may report this skipped
@@ -1330,15 +1347,13 @@ jobs:
         run: |
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/gpu-classifier-skip"
-          # The base the skip was judged against: main's tip, as the guard read it.
-          QUEUE_BASE="$(git merge-base refs/remotes/origin/main "$GITHUB_SHA" 2>/dev/null)" || QUEUE_BASE=""
-          export QUEUE_BASE
-          if [ -n "$QUEUE_BASE" ] && python3 -I - "$RUNNER_TEMP/gpu-classifier-skip/gpu-classifier-skip.json" <<'PY'
+          if python3 -I - "$RUNNER_TEMP/gpu-classifier-skip/gpu-classifier-skip.json" <<'PY'
           import hashlib, json, os, subprocess, sys
           def git(*args):
               return subprocess.run(["git", *args], check=True, text=True,
                                     capture_output=True).stdout.strip()
-          base, sha = os.environ["QUEUE_BASE"], os.environ["GITHUB_SHA"]
+          sha = os.environ["GITHUB_SHA"]
+          base = open(os.path.join(os.environ["RUNNER_TEMP"], "guard-base")).read().strip()
           paths = open(os.path.join(os.environ["RUNNER_TEMP"], "guard-paths"), "rb").read()
           receipt = {
               "schema": "vellum.gpu-classifier-skip.v1",
