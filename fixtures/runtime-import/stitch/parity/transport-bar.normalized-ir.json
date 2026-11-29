@@ -1,0 +1,1063 @@
+{
+  "schema_version": "visual-layout-snapshot-v1",
+  "surface": "stitch-runtime-import",
+  "fixture": "transport-bar",
+  "viewport": {
+    "w": 480,
+    "h": 340
+  },
+  "nodes": [
+    {
+      "id": "",
+      "kind": "View",
+      "type": "View",
+      "rect": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 480,
+        "h": 340
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 0,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 480,
+            "h": 340
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_1__",
+      "kind": "View",
+      "type": "View",
+      "rect": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 420,
+        "h": 340
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 1,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 420,
+            "h": 340
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_2__",
+      "kind": "View",
+      "type": "View",
+      "rect": {
+        "x": 19,
+        "y": 19,
+        "w": 382,
+        "h": 46
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 2,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 19,
+            "y": 19,
+            "w": 382,
+            "h": 46
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_3__",
+      "kind": "View",
+      "type": "View",
+      "rect": {
+        "x": 19,
+        "y": 19,
+        "w": 128,
+        "h": 46
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 3,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 19,
+            "y": 19,
+            "w": 128,
+            "h": 46
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_4__",
+      "kind": "Label",
+      "type": "Label",
+      "rect": {
+        "x": 19,
+        "y": 19,
+        "w": 128,
+        "h": 20
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 4,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 19,
+            "y": 19,
+            "w": 128,
+            "h": 20
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_5__",
+      "kind": "Label",
+      "type": "Label",
+      "rect": {
+        "x": 19,
+        "y": 19,
+        "w": 128,
+        "h": 21
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 5,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [
+        {
+          "text": "Transport",
+          "rect": {
+            "x": 19,
+            "y": 19,
+            "w": 65,
+            "h": 20.08300018310547
+          }
+        }
+      ],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 19,
+            "y": 19,
+            "w": 128,
+            "h": 21
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_6__",
+      "kind": "Label",
+      "type": "Label",
+      "rect": {
+        "x": 19,
+        "y": 45,
+        "w": 128,
+        "h": 20
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 6,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 19,
+            "y": 45,
+            "w": 128,
+            "h": 20
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_7__",
+      "kind": "Label",
+      "type": "Label",
+      "rect": {
+        "x": 19,
+        "y": 45,
+        "w": 128,
+        "h": 21
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 7,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [
+        {
+          "text": "Level and playback",
+          "rect": {
+            "x": 19,
+            "y": 45,
+            "w": 128,
+            "h": 20.08300018310547
+          }
+        }
+      ],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 19,
+            "y": 45,
+            "w": 128,
+            "h": 21
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_8__",
+      "kind": "View",
+      "type": "View",
+      "rect": {
+        "x": 245,
+        "y": 26,
+        "w": 156,
+        "h": 32
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 8,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 245,
+            "y": 26,
+            "w": 156,
+            "h": 32
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_9__",
+      "kind": "View",
+      "type": "View",
+      "rect": {
+        "x": 245,
+        "y": 26,
+        "w": 72,
+        "h": 32
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 9,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 245,
+            "y": 26,
+            "w": 72,
+            "h": 32
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_10__",
+      "kind": "Label",
+      "type": "Label",
+      "rect": {
+        "x": 267,
+        "y": 31,
+        "w": 28,
+        "h": 21
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 10,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [
+        {
+          "text": "Play",
+          "rect": {
+            "x": 267,
+            "y": 31,
+            "w": 28,
+            "h": 20.08300018310547
+          }
+        }
+      ],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 267,
+            "y": 31,
+            "w": 28,
+            "h": 21
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_11__",
+      "kind": "View",
+      "type": "View",
+      "rect": {
+        "x": 329,
+        "y": 26,
+        "w": 72,
+        "h": 32
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 11,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 329,
+            "y": 26,
+            "w": 72,
+            "h": 32
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_12__",
+      "kind": "Label",
+      "type": "Label",
+      "rect": {
+        "x": 349,
+        "y": 31,
+        "w": 31,
+        "h": 21
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 12,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [
+        {
+          "text": "Stop",
+          "rect": {
+            "x": 349,
+            "y": 31,
+            "w": 31,
+            "h": 20.08300018310547
+          }
+        }
+      ],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 349,
+            "y": 31,
+            "w": 31,
+            "h": 21
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_13__",
+      "kind": "View",
+      "type": "View",
+      "rect": {
+        "x": 19,
+        "y": 81,
+        "w": 382,
+        "h": 112
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 13,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 19,
+            "y": 81,
+            "w": 382,
+            "h": 112
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_14__",
+      "kind": "View",
+      "type": "View",
+      "rect": {
+        "x": 19,
+        "y": 209,
+        "w": 382,
+        "h": 79
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 14,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 19,
+            "y": 209,
+            "w": 382,
+            "h": 79
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_15__",
+      "kind": "View",
+      "type": "View",
+      "rect": {
+        "x": 19,
+        "y": 209,
+        "w": 185,
+        "h": 79
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 15,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 19,
+            "y": 209,
+            "w": 185,
+            "h": 79
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_16__",
+      "kind": "Label",
+      "type": "Label",
+      "rect": {
+        "x": 19,
+        "y": 209,
+        "w": 185,
+        "h": 20
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 16,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 19,
+            "y": 209,
+            "w": 185,
+            "h": 20
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_17__",
+      "kind": "Label",
+      "type": "Label",
+      "rect": {
+        "x": 19,
+        "y": 209,
+        "w": 185,
+        "h": 21
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 17,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [
+        {
+          "text": "Position",
+          "rect": {
+            "x": 19,
+            "y": 209,
+            "w": 53,
+            "h": 20.08300018310547
+          }
+        }
+      ],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 19,
+            "y": 209,
+            "w": 185,
+            "h": 21
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_18__",
+      "kind": "TextEditor",
+      "type": "TextEditor",
+      "rect": {
+        "x": 19,
+        "y": 235,
+        "w": 185,
+        "h": 27
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 18,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 19,
+            "y": 235,
+            "w": 185,
+            "h": 27
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_19__",
+      "kind": "Label",
+      "type": "Label",
+      "rect": {
+        "x": 19,
+        "y": 268,
+        "w": 185,
+        "h": 20
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 19,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 19,
+            "y": 268,
+            "w": 185,
+            "h": 20
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_20__",
+      "kind": "Label",
+      "type": "Label",
+      "rect": {
+        "x": 19,
+        "y": 268,
+        "w": 185,
+        "h": 21
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 20,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [
+        {
+          "text": "55%",
+          "rect": {
+            "x": 19,
+            "y": 268,
+            "w": 31,
+            "h": 20.08300018310547
+          }
+        }
+      ],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 19,
+            "y": 268,
+            "w": 185,
+            "h": 21
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_21__",
+      "kind": "View",
+      "type": "View",
+      "rect": {
+        "x": 216,
+        "y": 209,
+        "w": 185,
+        "h": 79
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 21,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 216,
+            "y": 209,
+            "w": 185,
+            "h": 79
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_22__",
+      "kind": "Label",
+      "type": "Label",
+      "rect": {
+        "x": 216,
+        "y": 209,
+        "w": 185,
+        "h": 20
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 22,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 216,
+            "y": 209,
+            "w": 185,
+            "h": 20
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_23__",
+      "kind": "Label",
+      "type": "Label",
+      "rect": {
+        "x": 216,
+        "y": 209,
+        "w": 185,
+        "h": 21
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 23,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [
+        {
+          "text": "Gain",
+          "rect": {
+            "x": 216,
+            "y": 209,
+            "w": 30,
+            "h": 20.08300018310547
+          }
+        }
+      ],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 216,
+            "y": 209,
+            "w": 185,
+            "h": 21
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_24__",
+      "kind": "TextEditor",
+      "type": "TextEditor",
+      "rect": {
+        "x": 216,
+        "y": 235,
+        "w": 185,
+        "h": 27
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 24,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 216,
+            "y": 235,
+            "w": 185,
+            "h": 27
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_25__",
+      "kind": "Label",
+      "type": "Label",
+      "rect": {
+        "x": 216,
+        "y": 268,
+        "w": 185,
+        "h": 20
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 25,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 216,
+            "y": 268,
+            "w": 185,
+            "h": 20
+          }
+        }
+      ]
+    },
+    {
+      "id": "__el_26__",
+      "kind": "Label",
+      "type": "Label",
+      "rect": {
+        "x": 216,
+        "y": 268,
+        "w": 185,
+        "h": 21
+      },
+      "visible": true,
+      "overflow": "visible",
+      "z_order": {
+        "paint": 26,
+        "z_index": 0
+      },
+      "clipping": {
+        "rect": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 480,
+          "h": 340
+        }
+      },
+      "measured_text_boxes": [
+        {
+          "text": "55%",
+          "rect": {
+            "x": 216,
+            "y": 268,
+            "w": 31,
+            "h": 20.08300018310547
+          }
+        }
+      ],
+      "hit_regions": [
+        {
+          "rect": {
+            "x": 216,
+            "y": 268,
+            "w": 185,
+            "h": 21
+          }
+        }
+      ]
+    }
+  ]
+}
