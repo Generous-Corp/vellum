@@ -103,7 +103,7 @@ sources:
     provider_access: none
     reimport: supported
     requires: macOS native SDK
-    journey: scripts/validate_installed_sdk.py::validate_installed_frame_import[v0]
+    journey: scripts/validate_installed_sdk.py::validate_installed_v0_import
   pencil:
     channel: experimental
     accepted_artifact: Pencil or OpenPencil node-tree JSON or .pen

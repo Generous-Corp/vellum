@@ -179,6 +179,7 @@
       "vellum.service-bridge",
       "vellum.skia-dawn-platform-selection",
       "vellum.source-adapter-detect",
+      "vellum.source-contracts",
       "vellum.source-support-manifest",
       "vellum.swift-host-proof-unit",
       "vellum.text-layout",
