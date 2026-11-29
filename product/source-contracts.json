@@ -258,7 +258,7 @@
       "validation": {
         "tests": ["lane:cli/tests/test_cli.py", "ctest:vellum.framework.design-import-react-runtime"],
         "fixtures": ["fixtures/react-runtime/v0-dev_audio-control-panel.tsx", "fixtures/react-runtime/v0-dev_settings-strip.tsx", "fixtures/react-runtime/v0-dev_transport-meter.tsx"],
-        "journey": "scripts/validate_installed_sdk.py::validate_installed_frame_import[v0]",
+        "journey": "scripts/validate_installed_sdk.py::validate_installed_v0_import",
         "render_reference": {"status": "pending", "path": null}
       },
       "pending": [
