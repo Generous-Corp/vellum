@@ -63,13 +63,13 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
-          # The rules come from the commit this workflow definition came from:
-          # the base branch's tip (the event's own sha) on pull_request_target,
-          # never the pull request's base sha in the event payload, which can
-          # predate the judge; and the queue's base on merge_group, where the
-          # event's sha is the queue commit that holds the pull request's own
-          # changes.
-          TRUSTED_SHA: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.sha }}
+          # The rules come from the base branch's tip. On pull_request_target
+          # that is the event's own sha, never the pull request's base sha in
+          # the event payload, which can predate the judge. On merge_group the
+          # event's sha is the queue commit itself, and the event's base_sha
+          # can be the group of an entry ahead that has not landed, so the step
+          # reads main's tip from its own clone instead.
+          TRUSTED_SHA: ${{ github.event_name == 'pull_request_target' && github.sha || '' }}
           GIT_LFS_SKIP_SMUDGE: '1'
         run: |
           set -euo pipefail
@@ -113,13 +113,20 @@ jobs:
           safe_git=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false
                     -c fetch.fsckObjects=true -c transfer.fsckObjects=true)
           timeout 6m "${safe_git[@]}" clone --quiet --no-checkout "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" trusted
+          if [ "$EVENT_NAME" = merge_group ]; then
+            TRUSTED_SHA="$("${safe_git[@]}" -C trusted rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" || TRUSTED_SHA=""
+          fi
+          if [ -z "$TRUSTED_SHA" ]; then
+            echo "framework-trusted-verify: no base branch tip to take the rules from" >&2
+            exit 2
+          fi
           "${safe_git[@]}" -C trusted checkout --quiet --detach "$TRUSTED_SHA"
 
           # Only the newest run for this head may post. A rerun of an older run
           # keeps its run id, so it would re-post a status naming that older
           # run and the admission steward would refuse the newer one's verdict.
-          # The rules come from TRUSTED_SHA, and on merge_group that is the
-          # queue's base: a base that predates the guard has no `newest-run`
+          # The rules come from TRUSTED_SHA, and on merge_group that is main's
+          # tip: a base that predates the guard has no `newest-run`
           # command, so the guard is skipped there rather than run with the
           # judge's arguments missing. Once the guard is decided to apply, a
           # failure to run it posts a failure status: a required status is
@@ -168,8 +175,9 @@ jobs:
           # base sha is a snapshot from when the pull request was opened or
           # last synchronized; once the head merges a newer main, diffing
           # against that snapshot would count main's merged-in changes as the
-          # pull request's. On merge_group this is the queue's base. No merge
-          # base, or more than one, is refused rather than guessed.
+          # pull request's. On merge_group this is main's tip, so every entry
+          # of a stacked batch is judged. No merge base, or more than one, is
+          # refused rather than guessed.
           merge_bases="$("${safe_git[@]}" -C trusted merge-base --all refs/framework-verify/head "$TRUSTED_SHA")" || merge_bases=""
           if [ -z "$merge_bases" ]; then
             post_status failure "The change shares no history with the base rules"

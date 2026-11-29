@@ -32,6 +32,11 @@ SPEC = importlib.util.spec_from_file_location("vellum_observatory", MODULE_PATH)
 assert SPEC and SPEC.loader
 observatory = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(observatory)
+MIRROR_SPEC = importlib.util.spec_from_file_location(
+    "vellum_verify_mirror_export", Path(__file__).with_name("verify_mirror_export.py"))
+assert MIRROR_SPEC and MIRROR_SPEC.loader
+verify_mirror_export = importlib.util.module_from_spec(MIRROR_SPEC)
+MIRROR_SPEC.loader.exec_module(verify_mirror_export)
 
 
 def run(repo: Path, *args: str) -> str:
@@ -183,6 +188,78 @@ observatory:
     write(root / observatory.REPORT_MD_PATH, observatory.render_markdown(initial))
 
 
+class QueueBaseStepTests(unittest.TestCase):
+    """provenance.yml's queue-base step, run for real against a stacked queue."""
+
+    STEP = "Judge a queue entry against main's tip"
+    WORKFLOW = observatory.ROOT / ".github/workflows/provenance.yml"
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name) / "repo"
+        self.root.mkdir()
+        self.git("init", "-q", "-b", "main")
+        (self.root / "a.txt").write_text("main\n")
+        self.git("add", "-A")
+        self.main = self.commit("main")
+        # Entry A has not landed; GitHub builds entry B's group on A's group.
+        self.git("checkout", "-q", "-b", "queue")
+        (self.root / "a.txt").write_text("entry A\n")
+        self.git("add", "-A")
+        self.group_a = self.commit("entry A")
+        (self.root / "b.txt").write_text("entry B\n")
+        self.git("add", "-A")
+        self.group_b = self.commit("entry B")
+
+    def git(self, *arguments: str) -> str:
+        return subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t",
+                               "-c", "commit.gpgsign=false", *arguments],
+                              check=True, text=True, capture_output=True).stdout.strip()
+
+    def commit(self, message: str) -> str:
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def script(self) -> str:
+        text = self.WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(text.count(f"      - name: {self.STEP}\n"), 2)
+        block = text.split(f"      - name: {self.STEP}\n", 1)[1]
+        self.assertIn("        if: github.event_name == 'merge_group'\n", block.split("run: |", 1)[0])
+        lines = []
+        for line in block.split("        run: |\n", 1)[1].splitlines():
+            if line and not line.startswith("          "):
+                break
+            lines.append(line[10:])
+        return "\n".join(lines) + "\n"
+
+    def run_step(self) -> tuple[subprocess.CompletedProcess, str]:
+        env_file = Path(self.directory.name) / "github_env"
+        env_file.write_text("")
+        done = subprocess.run(["bash", "-c", self.script()], cwd=self.root, capture_output=True, text=True,
+                              env=dict(os.environ, GITHUB_ENV=str(env_file), VELLUM_GIT_BASE=self.group_a))
+        return done, env_file.read_text()
+
+    def test_a_stacked_entry_is_judged_against_main_not_the_group_ahead(self) -> None:
+        self.git("update-ref", "refs/remotes/origin/main", self.main)
+        done, env = self.run_step()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(env, f"VELLUM_GIT_BASE={self.main}\n")
+        # The append-only judges then compare against main, so entry A's change is in view.
+        with mock.patch.dict(os.environ, {"VELLUM_GIT_BASE": self.main}):
+            base, error = verify_mirror_export.history_base(self.root)
+        self.assertEqual((base, error), (self.main, None))
+        # Control: once A is main's tip, the base is A.
+        self.git("update-ref", "refs/remotes/origin/main", self.group_a)
+        _, env = self.run_step()
+        self.assertEqual(env, f"VELLUM_GIT_BASE={self.group_a}\n")
+
+    def test_without_main_the_step_fails_and_sets_nothing(self) -> None:
+        done, env = self.run_step()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(env, "")
+
+
 class ObservatoryTests(unittest.TestCase):
     def test_markdown_surfaces_release_blockers(self) -> None:
         report = {
@@ -263,12 +340,13 @@ class ObservatoryTests(unittest.TestCase):
         self.assertIn("VELLUM_TARGET_SHA: ${{ github.sha }}", workflow)
         self.assertNotIn("github.event.pull_request.head.sha", workflow)
         # A merge-queue run verifies the queue's merge commit (github.sha) against
-        # the queue base; a push run falls back to the pre-push ref.
+        # main's tip, set by a step; a push run falls back to the pre-push ref.
         self.assertIn(
             "VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || "
-            "github.event.merge_group.base_sha || github.event.before }}",
+            "github.event.before }}",
             workflow,
         )
+        self.assertNotIn("merge_group.base_sha", workflow)
         self.assertIn("  merge_group:\n    branches: [main]\n", workflow)
         self.assertIn(
             'observatory_vellum_target="$VELLUM_TARGET_SHA"', workflow

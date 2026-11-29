@@ -548,14 +548,15 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         for body in self.runs:
             self.assertNotIn("${{", body)
 
-    TRUSTED_SHA = ("TRUSTED_SHA: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha"
-                   " || github.sha }}")
+    TRUSTED_SHA = "TRUSTED_SHA: ${{ github.event_name == 'pull_request_target' && github.sha || '' }}"
+    MAIN_TIP = ('TRUSTED_SHA="$("${safe_git[@]}" -C trusted rev-parse -q --verify'
+                ' \'refs/remotes/origin/main^{commit}\')" || TRUSTED_SHA=""')
     MERGE_BASE = ('merge_bases="$("${safe_git[@]}" -C trusted merge-base --all refs/framework-verify/head'
                   ' "$TRUSTED_SHA")" || merge_bases=""')
 
     def test_no_pull_request_controlled_text_is_used_anywhere(self):
         # github.sha is the base tip on pull_request_target, and is read only
-        # in TRUSTED_SHA, where merge_group uses merge_group.base_sha instead.
+        # in TRUSTED_SHA, which merge_group leaves empty.
         text = self.text.replace(self.TRUSTED_SHA, "")
         self.assertIsNone(self.FORBIDDEN_CONTEXT.search(text), self.FORBIDDEN_CONTEXT.search(text))
 
@@ -565,6 +566,18 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         run = self.runs[0]
         self.assertIn('checkout --quiet --detach "$TRUSTED_SHA"', run)
         self.assertEqual(run.count(" checkout "), 1)
+
+    def test_a_queue_run_takes_the_rules_from_main_s_tip_never_the_event_s_base(self):
+        # A stacked group's base_sha is the group of the entry ahead, which may
+        # never land: its rules and its diff would judge this entry alone.
+        self.assertNotIn("merge_group.base_sha", self.text)
+        run = self.runs[0]
+        self.assertEqual(run.count(self.MAIN_TIP), 1)
+        # main's tip is read after the clone and before the only checkout, and
+        # with no tip there is no checkout and no verdict.
+        self.assertLess(run.index("clone --quiet --no-checkout"), run.index(self.MAIN_TIP))
+        self.assertLess(run.index(self.MAIN_TIP), run.index('checkout --quiet --detach "$TRUSTED_SHA"'))
+        self.assertRegex(run, r'if \[ -z "\$TRUSTED_SHA" \]; then\n[^\n]*\n\s+exit 2\n')
 
     def test_the_change_is_judged_from_where_it_meets_the_rules_never_the_payload_base(self):
         # The payload's base sha is a snapshot from the pull request's last
@@ -596,7 +609,7 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
                       "            python3 -I tools/provenance/framework_trusted_verify.py", runs)
         self.assertIn('--dest-parent "$RUNNER_TEMP"', runs)
         git_lines = [line.strip() for line in runs.splitlines() if '"${safe_git[@]}"' in line]
-        self.assertEqual(len(git_lines), 6)
+        self.assertEqual(len(git_lines), 7)
         self.assertIn("-c fetch.fsckObjects=true -c transfer.fsckObjects=true)", runs)
         self.assertIn("-c core.hooksPath=/dev/null", runs)
         self.assertIn('checkout --quiet --detach "$TRUSTED_SHA"', runs)
@@ -705,7 +718,8 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         script.write_text(text.replace("newest_run_main", "legacy_main").replace('["newest-run"]', '["legacy"]'),
                           encoding="utf-8")
         legacy = commit_all(work, "main before the newest-run guard")
-        git(work, "push", "-q", str(self.server / "Generous-Corp/vellum.git"), f"{legacy}:refs/heads/legacy")
+        # A queue run reads its rules from main's tip, so main is the legacy commit.
+        git(work, "push", "-q", "-f", str(self.server / "Generous-Corp/vellum.git"), f"{legacy}:refs/heads/main")
         return legacy
 
     def merge_group_environment(self, trusted: str) -> dict[str, str]:
@@ -936,6 +950,42 @@ def verify_framework(root, *args, **kwargs):
         self.assertEqual(done.returncode, 0, done.stdout[-1500:] + done.stderr[-1500:])
         self.assertEqual(self.judged_against(done), self.main_m)
         self.assertEqual(self.states()[-1], ("success", "Passed the base rules"))
+
+    def stacked_queue(self) -> tuple[str, str]:
+        """Entry A, which main's rules refuse, then evidence-only entry B queued on A's group."""
+        work = self.repo.root
+        git(work, "checkout", "-q", "-b", "entry-a", self.queue)
+        git(work, "rm", "-q", "docs/later-rule.md")
+        group_a = commit_all(work, "entry A: the introduction without what main's later rule asks for")
+        self.repo.write("docs/entry-b.md", b"an evidence-only entry\n")
+        group_b = commit_all(work, "entry B")
+        git(work, "push", "-q", str(self.server / "Generous-Corp/vellum.git"),
+            f"{group_a}:refs/heads/gh-readonly-queue/main/pr-11", f"{group_b}:refs/heads/gh-readonly-queue/main/pr-12")
+        return group_a, group_b
+
+    def test_a_stacked_queue_entry_is_judged_with_main_s_rules_from_main_s_tip(self):
+        group_a, group_b = self.stacked_queue()
+        # The event names A's group as B's base; judged from there, B is a no-op.
+        done = self.run_step(head=group_b, trusted=group_a, event="merge_group")
+        self.assertEqual(done.returncode, 1, done.stdout[-1500:] + done.stderr[-1500:])
+        self.assertEqual(self.judged_against(done), self.main_m)
+        self.assertIn("a later rule on main: docs/later-rule.md is missing", done.stderr)
+        self.assertEqual(self.states()[-1], ("failure", "Refused by the base rules"))
+        # Control: once A is main's tip, the same head is judged from A and passes.
+        bare = self.server / "Generous-Corp/vellum.git"
+        git(self.repo.root, "push", "-q", "-f", str(bare), f"{group_a}:refs/heads/main")
+        done = self.run_step(head=group_b, trusted=self.main_m, event="merge_group")
+        self.assertEqual(done.returncode, 0, done.stdout[-1500:] + done.stderr[-1500:])
+        self.assertEqual(self.judged_against(done), group_a)
+        self.assertEqual(self.states()[-1], ("success", "Passed the base rules"))
+
+    def test_a_queue_run_without_main_judges_nothing(self):
+        _, group_b = self.stacked_queue()
+        git(self.server / "Generous-Corp/vellum.git", "update-ref", "-d", "refs/heads/main")
+        done = self.run_step(head=group_b, trusted=self.main_m, event="merge_group")
+        self.assertEqual(done.returncode, 2, done.stdout[-1500:] + done.stderr[-1500:])
+        self.assertIn("no base branch tip to take the rules from", done.stderr)
+        self.assertEqual(self.states(), [])
 
     def test_more_than_one_merge_base_is_refused(self):
         done = self.run_step(head=self.criss_head, trusted=self.criss_rules, pr="9")
