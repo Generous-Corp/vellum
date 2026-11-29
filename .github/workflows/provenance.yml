@@ -47,14 +47,18 @@ jobs:
         id: classify
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         shell: bash
-        env:
-          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -uo pipefail
-          base="${QUEUE_BASE:-$GITHUB_SHA^1}"
+          base="$GITHUB_SHA^1"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            # A queue entry's first parent, and the event's base_sha, are the
+            # entry ahead of it in a batch. Judge it against main's tip, read
+            # from git, so every batched change is classified; no tip, no skip.
+            base="$(git merge-base refs/remotes/origin/main "$GITHUB_SHA" 2>/dev/null)" || base=""
+          fi
           classifier="$RUNNER_TEMP/base-classify-gpu-proof.py"
           verdict=""
-          if { [ "$GITHUB_EVENT_NAME" != merge_group ] || [ -n "$QUEUE_BASE" ]; } &&
+          if [ -n "$base" ] &&
              git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
              git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
                > "$RUNNER_TEMP/changed-paths" &&
@@ -147,17 +151,18 @@ jobs:
       - name: Prove a skipped job was allowed
         if: always() && steps.classify.outputs.unaffected == 'true'
         shell: bash
-        env:
-          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           case "$GITHUB_EVENT_NAME" in pull_request|merge_group) ;; *)
             echo "::error::a $GITHUB_EVENT_NAME run may not skip this job"; exit 1 ;;
           esac
-          if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -z "$QUEUE_BASE" ]; then
-            echo "::error::a queue run without merge_group.base_sha may not skip this job"; exit 1
+          base="$GITHUB_SHA^1"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base="$(git merge-base refs/remotes/origin/main "$GITHUB_SHA" 2>/dev/null)" || base=""
+            if [ -z "$base" ]; then
+              echo "::error::a queue run that cannot find main's tip may not skip this job"; exit 1
+            fi
           fi
-          base="${QUEUE_BASE:-$GITHUB_SHA^1}"
           guard="$RUNNER_TEMP/guard-classify-gpu-proof.py"
           git show "$base:scripts/classify_gpu_proof.py" > "$guard"
           git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/guard-paths"

@@ -212,11 +212,22 @@ class StepHarness(unittest.TestCase):
         self.git("merge", "-q", "--no-ff", "-m", "merge", "topic")
         return self.git("rev-parse", "HEAD")
 
-    def run_step(self, name: str, sha: str, event: str = "pull_request", queue_base: str = ""):
+    def run_step(self, name: str, sha: str, event: str = "pull_request", queue_base: str = "",
+                 event_base: str | None = None):
+        """`queue_base` is main's tip as the checkout fetched it (no tip when
+        empty). `event_base` is what the event reports as merge_group.base_sha,
+        which for a stacked group is the entry ahead, not main's tip."""
         temp = Path(self.directory.name) / f"runner-{name[:8]}"
         temp.mkdir(exist_ok=True)
         output = temp / "github_output"
         output.write_text("")
+        if queue_base:
+            self.git("update-ref", "refs/remotes/origin/main", queue_base)
+        else:
+            subprocess.run(["git", "-C", str(self.root), "update-ref", "-d",
+                            "refs/remotes/origin/main"], check=True, capture_output=True)
+        if event_base is not None:
+            queue_base = event_base
         result = subprocess.run(
             ["bash", "-e", "-c", step_script(self.text, name)],
             cwd=self.root, capture_output=True, text=True,
@@ -297,6 +308,49 @@ class WorkflowStepTests(StepHarness):
         self.assertEqual(missing, "")
         guard, _ = self.run_step(self.guard_step, tip, event="merge_group")
         self.assertNotEqual(guard.returncode, 0)
+
+    def test_a_stacked_queue_group_is_judged_against_mains_tip_from_git(self) -> None:
+        # What GitHub sends: the group of entry B, stacked on entry A, reports
+        # A's group commit as merge_group.base_sha. Under HEADGREEN B's green
+        # lands A, so a skip judged against base_sha lands A unproven.
+        main = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "-b", "queue")
+        self.write(SDK, "int a;\n")
+        self.commit("entry A")
+        ahead = self.git("rev-parse", "HEAD")
+        self.write(CURSOR, '{"v": 6}\n')
+        self.commit("entry B")
+        tip = self.git("rev-parse", "HEAD")
+        result, output = self.run_step(CLASSIFY_STEP, tip, event="merge_group",
+                                       queue_base=main, event_base=ahead)
+        self.assertEqual(output, "", result.stdout + result.stderr)
+        guard, _ = self.run_step(self.guard_step, tip, event="merge_group",
+                                 queue_base=main, event_base=ahead)
+        self.assertNotEqual(guard.returncode, 0)
+        # The control: once entry A has landed, main's tip is A and B alone is
+        # evidence, so the same commit may skip.
+        _, control = self.run_step(CLASSIFY_STEP, tip, event="merge_group",
+                                   queue_base=ahead, event_base=ahead)
+        self.assertEqual(control, "unaffected=true\n")
+        guard, _ = self.run_step(self.guard_step, tip, event="merge_group",
+                                 queue_base=ahead, event_base=ahead)
+        self.assertEqual(guard.returncode, 0, guard.stderr)
+        # No fetched main: the event's base alone never authorizes a skip.
+        _, missing = self.run_step(CLASSIFY_STEP, tip, event="merge_group", event_base=ahead)
+        self.assertEqual(missing, "")
+        guard, _ = self.run_step(self.guard_step, tip, event="merge_group", event_base=ahead)
+        self.assertNotEqual(guard.returncode, 0)
+
+    def test_the_gpu_workflow_never_reads_the_events_queue_base(self) -> None:
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertNotIn("merge_group.base_sha", text)
+        self.assertNotIn("QUEUE_BASE:", text)
+        self.assertEqual(text.count('git merge-base refs/remotes/origin/main "$GITHUB_SHA"'), 5)
+        # The two Linux jobs that skip on the same verdict.
+        for name in ("provenance.yml", "readme-quick-start.yml"):
+            other = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+            self.assertNotIn("QUEUE_BASE", other, name)
+            self.assertEqual(other.count('git merge-base refs/remotes/origin/main "$GITHUB_SHA"'), 2, name)
 
     def test_moving_sdk_code_into_the_allowlist_needs_the_proof(self) -> None:
         self.git("checkout", "-q", "-b", "topic")

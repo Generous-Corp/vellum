@@ -19,8 +19,9 @@ pull requests change only these. The proof reads provenance.lock from that
 directory, so the allowlist names files, not the directory.
 
 The workflow runs this file as it exists in the base (a pull request's merge
-ref's first parent; a merge-queue entry's `merge_group.base_sha`, so every
-entry of a batch is judged, not only the last), never the change's own copy,
+ref's first parent; for a merge-queue entry main's tip, the merge base of
+origin/main and the queue commit, so every entry of a batch is judged, not
+only the last), never the change's own copy,
 so a change cannot widen the allowlist or rewrite the rules that judge it. Any change to this file or to
 a workflow is required by rule, and an empty change list is required too.
 """

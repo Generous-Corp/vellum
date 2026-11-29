@@ -15,7 +15,7 @@ or unreadable list also requires both builds. Every push to main, release
 tag, nightly and dispatch builds twice whatever this says.
 
 The workflow runs the copy in the base (the merge ref's first parent, or a
-queue entry's `merge_group.base_sha`), never the change's own, so a change
+queue entry's merge base with origin/main), never the change's own, so a change
 cannot narrow the rules that judge it.
 """
 

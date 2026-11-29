@@ -124,6 +124,9 @@ class SdkReproInputsTests(unittest.TestCase):
             subprocess.run([*git, "commit", "-q", "-m", "change"], check=True)
             head = subprocess.run([*git[:3], "rev-parse", "HEAD"], check=True, capture_output=True,
                                   text=True).stdout.strip()
+            if queue_base:
+                # Main's tip as the checkout fetched it; the block reads it from git.
+                subprocess.run([*git[:3], "update-ref", "refs/remotes/origin/main", queue_base], check=True)
             environment = {**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_SHA": head,
                            "RUNNER_TEMP": temporary, "QUEUE_BASE": queue_base}
             result = subprocess.run(["bash", "-c", f"set -euo pipefail\n{block}\necho single=$single_build"],

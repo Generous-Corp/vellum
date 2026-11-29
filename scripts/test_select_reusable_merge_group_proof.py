@@ -519,8 +519,9 @@ class WorkflowTests(unittest.TestCase):
                 ["git", "-C", str(root), "diff", "--name-only", "-z", "--no-renames", before, sha],
                 check=True, capture_output=True).stdout
             (temp / "guard-paths").write_bytes(changed)
+            run_git(root, "update-ref", "refs/remotes/origin/main", before)
             environment = dict(
-                os.environ, QUEUE_BASE=before, GITHUB_SHA=sha, GITHUB_EVENT_NAME="merge_group",
+                os.environ, QUEUE_BASE="0" * 40, GITHUB_SHA=sha, GITHUB_EVENT_NAME="merge_group",
                 GITHUB_REPOSITORY=REPO, GITHUB_RUN_ID=str(RUN_ID),
                 GITHUB_RUN_ATTEMPT=str(ATTEMPT), RUNNER_TEMP=str(temp),
                 GITHUB_STEP_SUMMARY=str(temp / "summary.md"),
