@@ -500,7 +500,9 @@ jobs:
           # A pull request or merge group skips the entries a required Linux
           # check (product-quality, provenance-verify) runs on the same event
           # (`linux_covered` in scripts/ci_lanes.json, proved by
-          # scripts/test_ci_lanes.py). Pushes, tags and dispatches run them all.
+          # scripts/test_ci_lanes.py). When this step runs, pushes, tags and
+          # dispatches run every entry. A main push that reuses a queue proof
+          # keeps the existing reuse path above and does not execute this step.
           python3 -I scripts/run_ci_lane.py --lane release-source --event "$GITHUB_EVENT_NAME"
           npm run check --prefix packages/vellum-design-ir
 
