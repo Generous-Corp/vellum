@@ -177,6 +177,14 @@ class DesignToolCliTests(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(ledger.read_text(encoding="utf-8"), '{"assets":"corrupt"}')
 
+    def test_record_refuses_ledger_with_trailing_content(self) -> None:
+        self.write("ui.js", "export const el = 1;\n")
+        body = '{"assets":[]} trailing'
+        ledger = self.write(".pulp-design-meta.json", body)
+        refused = self.design("record", "--name", "new", "--asset", "ui.js")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(ledger.read_text(encoding="utf-8"), body)
+
     def test_record_refuses_ledger_with_nameless_asset(self) -> None:
         self.write("ui.js", "export const el = 1;\n")
         body = '{"assets":[{"version":"1"}]}'

@@ -5,6 +5,7 @@
 
 #include "design_tool_verbs.hpp"
 #include "design_tool_io.hpp"
+#include "strict_json.hpp"
 
 #include <vellum/design/design_adherence.hpp>
 #include <vellum/design/design_ledger.hpp>
@@ -588,8 +589,11 @@ int run_record(const std::vector<std::string>& rest) {
         if (!blank) {
             bool valid = false;
             try {
-                auto probe = choc::json::parse(raw);
-                valid = probe.isObject();
+                // Whole-document parse: choc::json::parse accepts a valid
+                // prefix, so trailing content would be dropped on the next write.
+                const auto doc = vellum::authoring::strict_json::parse_document(raw);
+                valid = doc.has_value() && doc->isObject();
+                const choc::value::Value probe = valid ? *doc : choc::value::Value();
                 // parse_ledger silently drops malformed assets, so a ledger
                 // whose "assets" is not an array of objects must be refused
                 // here rather than rewritten as empty.
@@ -644,12 +648,21 @@ int run_record(const std::vector<std::string>& rest) {
         // so `--reconcile` from any cwd does not wrongly delete valid entries.
         const fs::path ledger_dir = ledger_path.has_parent_path() ? ledger_path.parent_path()
                                                                   : fs::path(".");
+        bool probe_failed = false;
         auto removed = vellum::design::reconcile(ledger, [&](const std::string& p) {
             fs::path fp(p);
             if (fp.is_relative()) fp = ledger_dir / fp;
             std::error_code ec;
-            return fs::exists(fp, ec);
+            const bool present = fs::exists(fp, ec);
+            // An inspection error is not proof the asset is gone: abort
+            // rather than drop it from the recorded history.
+            if (ec) probe_failed = true;
+            return present || ec.value() != 0;
         });
+        if (probe_failed) {
+            std::cerr << "Error: cannot inspect an asset path; ledger left unchanged.\n";
+            return 1;
+        }
         if (!write_text_file(ledger_path, vellum::design::ledger_to_json(ledger))) {
             std::cerr << "Error: cannot write " << ledger_path.string() << "\n";
             return 1;
