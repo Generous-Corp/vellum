@@ -3,8 +3,7 @@
 // parse_stitch_react, mounted through the runtime-import bridge on a fixed
 // clock, laid out at a fixed viewport, and compared with the committed
 // references under fixtures/runtime-import/stitch/parity/. Both references
-// were produced by this same pipeline (VELLUM_STITCH_PARITY_WRITE_DIR writes
-// them), so a drift in the parser, the bridge, layout or the raster backend
+// were produced by this same pipeline, so a drift in the parser, the bridge, layout or the raster backend
 // shows up as a difference rather than being absorbed.
 //
 //   normalized IR  the laid-out view tree as dump_layout_tree JSON (node kind,
@@ -64,8 +63,8 @@ std::string read_file(const std::string& path) {
     return ss.str();
 }
 
-std::string fixture_path() {
-    return std::string(VELLUM_REPO_ROOT) + "/fixtures/runtime-import/stitch/transport-bar.tsx";
+std::string fixture_path(const std::string& repo_root = VELLUM_REPO_ROOT) {
+    return repo_root + "/fixtures/runtime-import/stitch/transport-bar.tsx";
 }
 
 std::string reference_dir() {
@@ -219,16 +218,16 @@ bool layout_matches(const std::string& actual, const std::string& expected, Layo
                                             {.numeric_bounds_px = kBoundsTolerancePx}, diff);
 }
 
-// VELLUM_STITCH_PARITY_WRITE_DIR=<dir> regenerates both references from the
-// pipeline instead of comparing; the committed files are then replaced by hand.
-bool write_references(const Observation& obs) {
-    const char* dir = std::getenv("VELLUM_STITCH_PARITY_WRITE_DIR");
-    if (!dir || !*dir) return false;
-    std::filesystem::create_directories(dir);
-    std::ofstream(std::string(dir) + "/transport-bar.normalized-ir.json", std::ios::binary) << obs.layout_json;
-    std::ofstream png(std::string(dir) + "/transport-bar.reference.png", std::ios::binary);
-    png.write(reinterpret_cast<const char*>(obs.png.data()), static_cast<std::streamsize>(obs.png.size()));
-    std::printf("wrote Stitch transport-bar parity references to %s\n", dir);
+// This verifier never writes references. A generation override left in the
+// environment of a CI run would otherwise let a mismatched or invalid reference
+// pass unchecked, so its presence fails both verdicts below.
+constexpr const char* kGenerationOverride = "VELLUM_STITCH_PARITY_WRITE_DIR";
+
+bool generation_override_set() {
+    const char* value = std::getenv(kGenerationOverride);
+    if (!value || !*value) return false;
+    std::fprintf(stderr, "  %s is set; the parity verifier does not generate references and fails closed\n",
+                 kGenerationOverride);
     return true;
 }
 
@@ -237,45 +236,72 @@ std::vector<uint8_t> read_png(const std::string& path) {
     return std::vector<uint8_t>(bytes.begin(), bytes.end());
 }
 
-} // namespace
-
-FRAMEWORK_TEST(stitch_transport_bar_normalized_ir_matches_the_reference) {
-    const auto obs = observe(read_file(fixture_path()), true);
-    if (write_references(obs)) return;
+// The normalized-IR verdict: true only when the laid-out tree matches the
+// committed reference and is not a vacuous snapshot.
+bool ir_verdict(const Observation& obs) {
+    if (generation_override_set()) return false;
     const std::string expected = read_file(reference_dir() + "transport-bar.normalized-ir.json");
     LayoutTreeDiff diff;
     const bool same = layout_matches(obs.layout_json, expected, &diff);
     for (const auto& message : diff.messages) std::fprintf(stderr, "  ir: %s\n", message.c_str());
-    CHECK(same);
     // A snapshot of an empty or one-node tree would pass vacuously.
     std::size_t nodes = 0;
     for (auto at = obs.layout_json.find("\"kind\""); at != std::string::npos;
          at = obs.layout_json.find("\"kind\"", at + 1)) ++nodes;
-    CHECK(nodes >= 10);
+    return same && nodes >= 10;
+}
+
+// The screenshot verdict: both frames show content and the render is within
+// threshold of the reference.
+bool screenshot_verdict(const Observation& obs) {
+    if (generation_override_set()) return false;
+    if (obs.png.empty()) return false;
+    const auto reference = read_png(reference_dir() + "transport-bar.reference.png");
+    // The reference must show something: a blank frame matches a blank frame.
+    const auto stats = analyze_screenshot_content(reference);
+    if (!stats.valid || !stats.passes_content_floor()) return false;
+    if (!analyze_screenshot_content(obs.png).passes_content_floor()) return false;
+    const auto cmp = compare_screenshots(reference, obs.png, kChannelTolerance);
+    if (!cmp.valid) return false;
+    std::fprintf(stderr, "  screenshot similarity %.5f (%u of %u pixels differ)\n",
+                 static_cast<double>(cmp.similarity), cmp.diff_pixels, cmp.total_pixels);
+    return cmp.similarity >= kMinSimilarity;
+}
+
+} // namespace
+
+FRAMEWORK_TEST(stitch_transport_bar_normalized_ir_matches_the_reference) {
+    const auto obs = observe(read_file(fixture_path()), true);
+    CHECK(ir_verdict(obs));
 }
 
 FRAMEWORK_TEST(stitch_transport_bar_screenshot_matches_the_reference) {
     const auto obs = observe(read_file(fixture_path()), true);
     require(!obs.png.empty());
-    if (write_references(obs)) return;
-    const auto reference = read_png(reference_dir() + "transport-bar.reference.png");
-
-    // The reference must show something: a blank frame matches a blank frame.
-    const auto stats = analyze_screenshot_content(reference);
-    require(stats.valid);
-    CHECK(stats.passes_content_floor());
-    const auto render_stats = analyze_screenshot_content(obs.png);
-    CHECK(render_stats.passes_content_floor());
-
-    const auto cmp = compare_screenshots(reference, obs.png, kChannelTolerance);
-    require(cmp.valid);
-    std::fprintf(stderr, "  screenshot similarity %.5f (%u of %u pixels differ)\n",
-                 static_cast<double>(cmp.similarity), cmp.diff_pixels, cmp.total_pixels);
-    CHECK(cmp.similarity >= kMinSimilarity);
+    CHECK(screenshot_verdict(obs));
 
     // The same pipeline twice on the same fixture is byte-stable.
     const auto again = observe(read_file(fixture_path()), true);
     CHECK(again.png == obs.png);
+}
+
+FRAMEWORK_TEST(stitch_transport_bar_gate_fails_closed_on_a_generation_override) {
+    const auto obs = observe(read_file(fixture_path()), true);
+    const char* previous = std::getenv(kGenerationOverride);
+    const std::string saved = previous ? previous : "";
+    unsetenv(kGenerationOverride);
+    // Without the override the same observation passes both verdicts ...
+    CHECK(ir_verdict(obs));
+    CHECK(screenshot_verdict(obs));
+    // ... and with it set, both fail and nothing is written.
+    const auto scratch = std::filesystem::temp_directory_path() / "vellum-stitch-parity-override-control";
+    std::filesystem::remove_all(scratch);
+    setenv(kGenerationOverride, scratch.c_str(), 1);
+    CHECK(!ir_verdict(obs));
+    CHECK(!screenshot_verdict(obs));
+    CHECK(!std::filesystem::exists(scratch));
+    if (previous) setenv(kGenerationOverride, saved.c_str(), 1);
+    else unsetenv(kGenerationOverride);
 }
 
 FRAMEWORK_TEST(stitch_transport_bar_gate_rejects_a_removed_or_altered_fixture) {
@@ -283,10 +309,11 @@ FRAMEWORK_TEST(stitch_transport_bar_gate_rejects_a_removed_or_altered_fixture) {
     const std::string expected_ir = read_file(reference_dir() + "transport-bar.normalized-ir.json");
     const auto reference = read_png(reference_dir() + "transport-bar.reference.png");
 
-    // Removed: the gate cannot be satisfied by an absent fixture.
+    // Removed: fixture_path() on a checkout without the fixture is refused,
+    // the same read the gate performs, so a removed fixture cannot pass.
     bool refused = false;
     try {
-        (void)read_file(reference_dir() + "no-such-fixture.tsx");
+        (void)read_file(fixture_path(std::string(VELLUM_REPO_ROOT) + "/no-such-checkout"));
     } catch (const std::runtime_error&) {
         refused = true;
     }
