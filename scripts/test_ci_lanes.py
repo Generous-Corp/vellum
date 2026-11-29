@@ -111,27 +111,45 @@ def job_skip_problem(block: dict) -> str | None:
 CHECKOUT_ACTION = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 
 
-def checkout_problem(block: dict, covering_step: dict) -> str | None:
-    """Require an unconditional checkout of the event commit at the workspace root.
+SETUP_NODE_ACTION = "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020"
+COVERAGE_ENV = {
+    "VELLUM_UNLISTED_TEST_POLICY": "${{ github.event_name == 'pull_request' && 'fail' || 'gpu' }}",
+    "VELLUM_TARGET_SHA": "${{ github.sha }}",
+    "VELLUM_GIT_BASE": "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}",
+}
 
-    The pinned checkout action defaults to the event repository and commit.
-    Auxiliary mirror checkouts must stay in their separate, literal directory.
-    Unsupported inputs fail closed rather than guessing their effect on source.
+
+def coverage_environment_problem(scope: dict) -> bool:
+    environment = scope.get("env", {})
+    return (not isinstance(environment, dict)
+            or any(key not in COVERAGE_ENV or value != COVERAGE_ENV[key]
+                   for key, value in environment.items()))
+
+
+def checkout_problem(block: dict, covering_step: dict) -> str | None:
+    """Prove the prefix cannot replace the event checkout or bypass the command.
+
+    Only pinned checkout and Node setup actions may precede the test. Shell
+    commands and other actions can mutate source or write execution settings
+    through GITHUB_ENV, so their effects cannot establish coverage here.
     """
     source_seen = False
     for step in block.get("steps", []):
+        if coverage_environment_problem(step):
+            return "unsupported coverage execution environment"
         if step is covering_step:
             break
         uses = step.get("uses", "")
-        if not uses.lower().startswith("actions/checkout@"):
+        inputs = step.get("with", {})
+        if uses == SETUP_NODE_ACTION:
+            if set(inputs) - {"node-version", "cache", "cache-dependency-path"}:
+                return "unsupported Node setup before covering command"
+            if inputs.get("node-version") != "20" or inputs.get("cache", "npm") != "npm":
+                return "unsupported Node setup before covering command"
             continue
         if uses != CHECKOUT_ACTION:
-            return "checkout action is not the supported pin"
-        inputs = step.get("with", {})
-        path = inputs.get("path", ".")
-        if path == ".mirror-pulp":
-            continue
-        if path != ".":
+            return "unsupported step before covering command; event checkout is not proved"
+        if inputs.get("path", ".") != ".":
             return "checkout must use the expected workspace"
         if ("if" in step or failure_suppressed(step.get("continue-on-error", "false"))):
             return "source checkout can be skipped or fail without failing the job"
@@ -230,6 +248,8 @@ def linux_claim_problems(manifest: dict, root: Path = ROOT) -> list[str]:
             if skip:
                 problems.append(f"{label}: job `{job}` can pass without running the test: {skip}")
             for scope in (document, block):
+                if coverage_environment_problem(scope):
+                    problems.append(f"{label}: unsupported coverage execution environment")
                 if "working-directory" in scope.get("defaults", {}).get("run", {}):
                     problems.append(f"{label}: unsupported default working-directory")
             covering_step = unconditional_step(block, needle, isolated)
@@ -446,6 +466,29 @@ class CiLaneTests(unittest.TestCase):
                     self.assertTrue(check(transform))
             self.assertEqual(check(lambda t: t.replace(
                 "          fetch-depth: 0", "          ref: ${{ github.sha }}\n          fetch-depth: 0", 1)), [])
+
+    def test_source_mutation_before_coverage_is_rejected(self) -> None:
+        quality = LANE_WORKFLOWS["product-quality"]
+        anchor = "      - name: Verify CLI, installer, artifact, and agent contracts\n"
+        for command in ("git checkout main", "git reset --hard HEAD^", "git apply change.patch",
+                        "echo BASH_ENV=skip.sh >> $GITHUB_ENV"):
+            with self.subTest(command=command):
+                self.assertTrue(self.claim_problems_after(quality, lambda text: text.replace(
+                    anchor, "      - run: " + command + "\n" + anchor)))
+        self.assertTrue(self.claim_problems_after(quality, lambda text: text.replace(
+            anchor, "      - uses: other/mutate-source@v1\n" + anchor)))
+
+    def test_execution_environment_cannot_bypass_coverage(self) -> None:
+        quality = LANE_WORKFLOWS["product-quality"]
+        anchor = "      - name: Verify CLI, installer, artifact, and agent contracts\n"
+        for key in ("BASH_ENV", "ENV", "PATH", "PYTHONHOME", "SHELLOPTS", "LD_PRELOAD"):
+            for transform in (
+                    lambda t: t.replace(anchor, anchor + f"        env:\n          {key}: skip.sh\n"),
+                    lambda t: t.replace("    steps:\n", f"    env:\n      {key}: skip.sh\n    steps:\n"),
+                    lambda t: t.replace("env:\n", f"env:\n  {key}: skip.sh\n", 1)):
+                with self.subTest(key=key, transform=transform):
+                    problems = self.claim_problems_after(quality, transform)
+                    self.assertTrue(any("execution environment" in p for p in problems), problems)
 
     def test_release_events_cannot_be_exempted(self) -> None:
         for event in ("push", "release", "workflow_dispatch", "pull_request_target"):
