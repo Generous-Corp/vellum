@@ -125,6 +125,9 @@ class SourceContractsTest(unittest.TestCase):
             codes = _codes(_findings(registry, Path(td)))
         self.assertIn("invalid-kind", codes)
         self.assertIn("invalid-dispatch-kind", codes)
+        registry, entry = self.mutate("stitch")
+        entry["dispatch"] = {"kind": "explicit-runtime-parser", "parser": "parse_stitch_react"}
+        self.assert_has_code(registry, "dispatch-kind-mismatch")
 
     def test_design_source_labels_ignore_commented_out_branches(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -139,6 +142,27 @@ class SourceContractsTest(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(checker._design_source_labels(root), {"figma"})
+
+    def test_journey_must_be_reachable_from_validate(self) -> None:
+        text = (
+            "def unused():\n    validate_installed_v0_import()\n\n"
+            "def validate_installed_v0_import():\n    pass\n\n"
+            "def validate():\n    pass\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "journeys.py"
+            path.write_text(text, encoding="utf-8")
+            self.assertFalse(checker.journey_resolves(root, "journeys.py::validate_installed_v0_import"))
+
+    def test_false_cmake_blocks_do_not_register_ctests(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "CMakeLists.txt").write_text(
+                "if(FALSE)\n  add_test(NAME hidden)\nendif()\nadd_test(NAME visible)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(checker.ctest_names(root), {"visible"})
 
     def test_stale_source_contract_warns(self) -> None:
         registry, entry = self.mutate("stitch")

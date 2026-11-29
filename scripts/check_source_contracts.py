@@ -438,11 +438,35 @@ def cmake_graph(root: Path) -> list[Path]:
     return seen
 
 
+def _configured_cmake(text: str) -> str:
+    """Remove commands inside literal false CMake conditionals."""
+    active = True
+    stack: list[bool] = []
+    out: list[str] = []
+    for line in text.splitlines(keepends=True):
+        directive = re.match(r"\s*(if|elseif|else|endif)\s*\((.*?)\)", line, flags=re.I)
+        if directive:
+            kind, condition = directive.group(1).lower(), directive.group(2).strip().upper()
+            if kind == "if":
+                stack.append(active)
+                active = active and condition not in {"FALSE", "0", "OFF", "NO"}
+            elif kind == "endif" and stack:
+                active = stack.pop()
+            elif kind == "else" and stack:
+                active = stack[-1] and not active
+            elif kind == "elseif" and stack:
+                active = stack[-1] and condition not in {"FALSE", "0", "OFF", "NO"}
+            out.append("\n" if line.endswith("\n") else "")
+            continue
+        out.append(line if active else ("\n" if line.endswith("\n") else ""))
+    return "".join(out)
+
+
 def ctest_names(root: Path) -> set[str]:
     """Every test name the configured CMake graph registers."""
     names: set[str] = set()
     for path in cmake_graph(root):
-        text = _strip_cmake_comments(path.read_text(encoding="utf-8", errors="replace"))
+        text = _configured_cmake(_strip_cmake_comments(path.read_text(encoding="utf-8", errors="replace")))
         names |= set(re.findall(r"add_test\(\s*NAME\s+\"?([A-Za-z0-9_.-]+)", text))
         names |= {f"vellum.framework.{name}"
                   for name in re.findall(r"vellum_add_framework_test\(\s*([A-Za-z0-9_-]+)", text)}
@@ -528,12 +552,39 @@ def journey_resolves(root: Path, reference: str) -> bool:
     if tree is None or not any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                                and node.name == function for node in tree.body):
         return False
-    if function != "validate" and not any(
-            isinstance(node, ast.Call) and _called_name(node) == function for node in ast.walk(tree)):
+    if function != "validate" and not _journey_reachable(tree, function):
         return False
     if not match["lane"]:
         return True
     return _function_handles_lane(text, function, match["lane"])
+
+
+def _journey_reachable(tree: ast.Module, target: str) -> bool:
+    """Require a journey function to be reachable from the validator entry point."""
+    functions = {
+        node.name: node for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    if target not in functions or "validate" not in functions:
+        return False
+    seen: set[str] = set()
+    pending = ["validate"]
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        node = functions.get(name)
+        if node is None:
+            continue
+        called = {
+            _called_name(call) for call in ast.walk(node)
+            if isinstance(call, ast.Call) and _called_name(call)
+        }
+        if target in called:
+            return True
+        pending.extend(called & functions.keys())
+    return False
 
 
 def _function_handles_lane(text: str, function: str, lane: str) -> bool:
@@ -668,10 +719,15 @@ def _check_references(findings: list[Finding], root: Path, entry: dict[str, Any]
 
 
 def _check_coverage(findings: list[Finding], entries: list[dict[str, Any]], labels: set[str]) -> None:
-    sources = {_source(entry) for entry in entries}
-    for label in sorted(labels - sources):
-        _add(findings, "missing-source-row", label,
-             f"parse_design_source() label has no source-contract row: {label}")
+    by_source = {_source(entry): entry for entry in entries}
+    for label in sorted(labels):
+        entry = by_source.get(label)
+        if entry is None:
+            _add(findings, "missing-source-row", label,
+                 f"parse_design_source() label has no source-contract row: {label}")
+        elif _as_object(entry.get("dispatch")).get("kind") != "design-source-label":
+            _add(findings, "dispatch-kind-mismatch", label,
+                 f"parse_design_source() label {label!r} requires design-source-label dispatch")
 
 
 def open_items(registry: dict[str, Any]) -> tuple[list[tuple[str, dict]], list[tuple[str, dict]]]:
