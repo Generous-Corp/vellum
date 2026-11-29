@@ -206,21 +206,3 @@ for the same entry always belongs to a destroyed group. Neither proof job
 needs the helper: a job skipped because a job it needs failed reports a
 passing required check, so the helper must never be able to skip or satisfy a
 proof. A helper error cancels nothing more and is reported as a warning.
-
-### Entries that merged without their own proof
-
-A passing group merges every entry ahead of it, so main moves once, to the
-group's commit, and the earlier entries' own groups keep running although
-their commits are now ancestors of main. On the push to main, the same job
-runs `scripts/cancel_merged_queue_proofs.py`, which cancels each unfinished
-`merge_group` run of `gpu-macos.yml` from this repository, on a
-`gh-readonly-queue/main` ref, whose commit GitHub's compare endpoint reports
-as strictly behind the pushed commit. It leaves alone the run on the pushed
-commit itself (the push run may be reusing its result), any group that has not
-merged, and every `push` and `pull_request` run.
-
-This cannot turn a required check red on queued work. A check run belongs to
-the commit its run was created for, and branch protection reads the checks of
-a group's own commit, so cancelling the run of an entry already in main
-touches no other group's contexts. All reads finish before the first cancel,
-and any error cancels nothing and warns.

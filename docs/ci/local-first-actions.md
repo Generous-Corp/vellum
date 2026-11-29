@@ -81,8 +81,8 @@ When the proof job reports a reused or uncovered proof, `sterile-consumer`
 only prints a notice and runs on a hosted `ubuntu-24.04` runner. On
 `merge_group` runs, the hosted `cancel-destroyed-groups` job cancels the
 proofs of merge groups that the queue has destroyed, and on the push to main
-it cancels the proofs of groups that have since merged (see
-`decisions/0008-merge-commits-are-load-bearing.md`).
+it cancels the proofs of groups that have since merged. The first is
+described in `decisions/0008-merge-commits-are-load-bearing.md`.
 
 `VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON` is optional. When it is set,
 only `merge_group` runs of these two jobs select it; `push` and
@@ -91,6 +91,22 @@ never queue ahead of a merge-queue entry. The only reviewed value is
 `["self-hosted","macOS","ARM64","vellum-build-macos-merge-group"]`, the class
 label TartCI's Vellum lanes register for their merge-group tier. Unset it to
 roll back; every event then selects the generic class again.
+
+### Proofs of entries already in main
+
+A passing merge group merges every entry ahead of it and leaves their own
+groups running, although their commits are now ancestors of main. On the push
+to main, the same job runs `scripts/cancel_merged_queue_proofs.py`. It cancels
+each unfinished `merge_group` run of `gpu-macos.yml` from this repository, on a
+`gh-readonly-queue/main` ref, whose commit GitHub's compare endpoint reports as
+strictly behind the pushed commit. It leaves alone the run on the pushed commit
+(the push run may be reusing its result), groups that have not merged, and
+every `push` and `pull_request` run.
+
+A check run belongs to the commit its run was created for, and branch
+protection reads a group's own commit, so cancelling the run of an entry
+already in main touches no other group's contexts. All reads finish before the
+first cancel, and any error cancels nothing and warns.
 
 ### Deciding reporting runs before a Mac is leased
 
