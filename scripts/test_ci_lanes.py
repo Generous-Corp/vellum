@@ -64,7 +64,8 @@ PYTHON_SCRIPT = re.compile(r"python3(?: -I)? [A-Za-z0-9_./-]+\.py(?: [A-Za-z0-9_
 
 def runs_command(step: dict, arguments: list[str], isolated: bool = True) -> bool:
     run = step.get("run")
-    if not isinstance(run, str) or step.get("shell", "bash") != "bash":
+    if (not isinstance(run, str) or "${{" in run
+            or step.get("shell", "bash") != "bash"):
         return False
     if "working-directory" in step:
         return False
@@ -225,7 +226,10 @@ def linux_claim_problems(manifest: dict, root: Path = ROOT) -> list[str]:
                 continue
             if workflow not in documents:
                 try:
-                    documents[workflow] = workflow_document((root / workflow).read_text(encoding="utf-8"))
+                    path = root / workflow
+                    if any(parent.is_symlink() for parent in (path, path.parent, path.parent.parent)):
+                        raise OSError("registered workflow must not use a symlink")
+                    documents[workflow] = workflow_document(path.read_text(encoding="utf-8"))
                 except (OSError, policy.PolicyError) as error:
                     documents[workflow] = str(error)
             document = documents[workflow]
@@ -444,6 +448,20 @@ class CiLaneTests(unittest.TestCase):
                 self.assertTrue(any("registered workflow/job" in p
                                     for p in linux_claim_problems(manifest, root)))
 
+    def test_registered_workflow_must_not_be_a_symlink(self) -> None:
+        workflow = ".github/workflows/provenance.yml"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in set(LANE_WORKFLOWS.values()) | {workflow}:
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text((ROOT / name).read_text())
+            self.assertEqual(linux_claim_problems(self.manifest, root), [])
+            source = root / "unscheduled.yml"
+            (root / workflow).rename(source)
+            (root / workflow).symlink_to(source)
+            self.assertTrue(any("symlink" in p for p in linux_claim_problems(self.manifest, root)))
+
     def test_covering_checkout_uses_the_event_tree(self) -> None:
         for workflow in (LANE_WORKFLOWS["product-quality"], ".github/workflows/provenance.yml"):
             def check(transform):
@@ -522,6 +540,8 @@ class CiLaneTests(unittest.TestCase):
                 ("echo only", f'echo "{command}"'),
                 ("echo of the words", f"echo {command}"),
                 ("comment only", f"# {command}"),
+                ("expression in a comment", "# ${{ github.event.pull_request.body }}\n          " + command),
+                ("expression after the command", command + "\n          # ${{ github.event.pull_request.body }}"),
                 ("ignored failure", f"{command} || true"),
                 ("followed by a list", f"{command}; true"),
                 ("piped", f"{command} | cat"),
