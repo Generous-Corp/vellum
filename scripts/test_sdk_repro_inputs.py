@@ -97,8 +97,16 @@ class SdkReproInputsTests(unittest.TestCase):
 
 
     def decide(self, event: str, changed: str, *, base_has_decider: bool = True,
-               queue_base: str = "", decider_source: str | None = None) -> str:
-        """Run the workflow's own decision block against a throwaway repository."""
+               origin_main: str = "", decider_source: str | None = None, ahead: str = "",
+               stale_event_base: bool = False) -> str:
+        """Run the workflow's own decision block against a throwaway repository.
+
+        ``origin_main`` is the revision ``refs/remotes/origin/main`` points at
+        (unset when empty). ``ahead`` is a path changed by a queue entry ahead
+        of this one, committed between the base and this change. With
+        ``stale_event_base`` the environment also carries the event's base as
+        the parent group, which the step must ignore.
+        """
         text = WORKFLOW.read_text(encoding="utf-8")
         step = text.split("      - name: Prove the installed SDK artifact is reproducible\n", 1)[1]
         block = step.split("          single_build=false\n", 1)[1].split("          esac\n", 1)[0]
@@ -117,6 +125,11 @@ class SdkReproInputsTests(unittest.TestCase):
                     (repo / "scripts/sdk_repro_inputs.py").write_text(decider_source, encoding="utf-8")
             subprocess.run([*git, "add", "-A"], check=True)
             subprocess.run([*git, "commit", "-q", "-m", "base"], check=True)
+            if ahead:
+                (repo / ahead).parent.mkdir(parents=True, exist_ok=True)
+                (repo / ahead).write_text("ahead\n", encoding="utf-8")
+                subprocess.run([*git, "add", "-A"], check=True)
+                subprocess.run([*git, "commit", "-q", "-m", "entry ahead"], check=True)
             target = repo / changed
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("changed\n", encoding="utf-8")
@@ -124,8 +137,13 @@ class SdkReproInputsTests(unittest.TestCase):
             subprocess.run([*git, "commit", "-q", "-m", "change"], check=True)
             head = subprocess.run([*git[:3], "rev-parse", "HEAD"], check=True, capture_output=True,
                                   text=True).stdout.strip()
+            if origin_main:
+                subprocess.run([*git[:3], "update-ref", "refs/remotes/origin/main", origin_main], check=True)
+            parent = subprocess.run([*git[:3], "rev-parse", "HEAD^"], check=True, capture_output=True,
+                                    text=True).stdout.strip()
             environment = {**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_SHA": head,
-                           "RUNNER_TEMP": temporary, "QUEUE_BASE": queue_base}
+                           "RUNNER_TEMP": temporary,
+                           "QUEUE_BASE": parent if stale_event_base else ""}
             result = subprocess.run(["bash", "-c", f"set -euo pipefail\n{block}\necho single=$single_build"],
                                     cwd=repo, env=environment, capture_output=True, text=True, check=True)
             return result.stdout.strip().splitlines()[-1]
@@ -140,7 +158,7 @@ class SdkReproInputsTests(unittest.TestCase):
             for event in ("pull_request", "merge_group"):
                 with self.subTest(ending=ending, event=event):
                     source = 'print("not-required", flush=True)\n' + ending + '\n'
-                    self.assertEqual(self.decide(event, "docs/a.md", queue_base="HEAD^",
+                    self.assertEqual(self.decide(event, "docs/a.md", origin_main="HEAD^",
                                                  decider_source=source), "single=false")
         self.assertEqual(self.decide("pull_request", "docs/a.md",
                                     decider_source='print("not-required")\n'), "single=true")
@@ -148,12 +166,27 @@ class SdkReproInputsTests(unittest.TestCase):
     def test_decision_block_fails_closed(self) -> None:
         # Every one of these must build twice even though the diff is harmless.
         self.assertEqual(self.decide("pull_request", "docs/a.md", base_has_decider=False), "single=false")
-        self.assertEqual(self.decide("merge_group", "docs/a.md"), "single=false")  # no queue base
+        self.assertEqual(self.decide("merge_group", "docs/a.md"), "single=false")  # no origin/main
+        # main's tip that is not strictly below the queue commit is no base.
+        self.assertEqual(self.decide("merge_group", "docs/a.md", origin_main="HEAD"), "single=false")
         for event in ("push", "schedule", "workflow_dispatch"):
             with self.subTest(event=event):
                 self.assertEqual(self.decide(event, "docs/a.md"), "single=false")
         # Control: the same harmless diff with a base builds once on a queue run.
-        self.assertEqual(self.decide("merge_group", "docs/a.md", queue_base="HEAD^"), "single=true")
+        self.assertEqual(self.decide("merge_group", "docs/a.md", origin_main="HEAD^"), "single=true")
+
+
+    def test_a_queue_entry_behind_a_code_entry_is_judged_against_main(self) -> None:
+        # The entry ahead changes SDK build input and has not landed; this entry
+        # changes only documentation. Judged against its parent group it would
+        # build once, so the entry ahead would land on one build.
+        self.assertEqual(self.decide("merge_group", "docs/a.md", origin_main="HEAD~2",
+                                     ahead="cmake/VellumSkiaDawn.cmake", stale_event_base=True),
+                         "single=false")
+        # Control: once the entry ahead is main's tip, the same commit builds once.
+        self.assertEqual(self.decide("merge_group", "docs/a.md", origin_main="HEAD^",
+                                     ahead="cmake/VellumSkiaDawn.cmake", stale_event_base=True),
+                         "single=true")
 
 
 if __name__ == "__main__":

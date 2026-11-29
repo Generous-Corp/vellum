@@ -174,8 +174,12 @@ change) skips the proof's steps. Both required jobs still run and report.
 `scripts/classify_gpu_proof.py` decides. The workflow runs it as it exists in
 the base, never the change's own copy, over the diff between the base and the
 merged tree. For a pull request the base is its merge ref's first parent. For a
-queue entry it is `merge_group.base_sha`, main's tip, so a batch is judged as a
-whole rather than by its last entry. A change to the classifier or to any
+queue entry it is main's tip, read from `refs/remotes/origin/main`, so a batch is
+judged as a whole rather than by its last entry. Neither the entry's first
+parent nor `merge_group.base_sha` will do: with groups stacked, both name the
+group of the entry ahead, which may never land. A queue run whose main tip is
+missing, is the commit itself, or is not an ancestor of it skips nothing. A
+change to the classifier or to any
 workflow needs the proof by rule, as does an empty diff or a base without the
 classifier. A trailing guard re-derives the verdict and fails the job if the
 proof was skipped for anything else, or on any event other than a pull request
