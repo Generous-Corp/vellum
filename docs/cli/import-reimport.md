@@ -116,8 +116,9 @@ vellum import --source-type design-ir ./panel.ir.json --mode baked --emit cpp --
   is solved in a browser by default, which the baked emit does not run;
   `--offline` runs the bounded static parser instead (visible element text only,
   no CSS layout or runtime DOM), and the plain form exits 2. A
-  DESIGN.md file is a token spec and is refused with exit 2. For JSX, import with
-  `--mode baked --emit ir-json` first and emit that file as `design-ir`.
+  DESIGN.md file is a token spec and is refused with exit 2. A JSX source is refused:
+  its `--emit ir-json` output is a source wrapper, not a DesignIR. A `design-ir`
+  file without a root node is refused too.
 - A local `.fig` file (`--source-type fig`, or `figma` with a `.fig` path) needs
   `--frame <guid|name>` and takes `--page` to narrow a name. It decodes that one
   frame with Node, then emits it as a Figma plugin envelope. Merging several

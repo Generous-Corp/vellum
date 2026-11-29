@@ -20,6 +20,7 @@ from typing import Any, Iterable
 import vellum_dev
 from vellum_browser import configured_provenance
 from vellum_image_compare import Crop, compare_paths
+from vellum_png import PngError, read_png
 
 from vellum_manifest import (
     APP_MANIFEST_NAME, LOCK_NAME, LOCK_SCHEMA, ManifestError,
@@ -1518,8 +1519,8 @@ def validate_baked_emit(args: argparse.Namespace) -> None:
     if args.source == "illustrator" or args.source_type not in BAKED_EMIT_SOURCES:
         hint = ""
         if args.source_type == "jsx":
-            hint = (" Import it with --mode baked --emit ir-json first, then emit that"
-                    " file with --source-type design-ir.")
+            hint = (" A JSX source is not lowered by the baked emitter: its --emit ir-json"
+                    " output is a source wrapper, not a DesignIR document.")
         raise CliFailure(
             f"--emit {args.emit} supports --source-type {', '.join(BAKED_EMIT_SOURCES)}.{hint}",
             status="invalid_arguments", exit_code=EXIT_USAGE,
@@ -1566,6 +1567,24 @@ def validate_baked_emit(args: argparse.Namespace) -> None:
         raise CliFailure(
             f"{', '.join(inapplicable)} do not apply to --emit {args.emit}.",
             status="invalid_arguments", exit_code=EXIT_USAGE,
+        )
+
+
+def require_design_ir_document(source: Path) -> None:
+    """Refuse a JSON file that is not a DesignIR, which would bake an empty view."""
+    try:
+        document = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise CliFailure(
+            f"{source} is not a DesignIR document: {error}",
+            status="invalid_design_ir", exit_code=EXIT_USAGE,
+        ) from error
+    if not isinstance(document, dict) or not isinstance(document.get("root"), dict):
+        wrapper = document.get("schema") if isinstance(document, dict) else None
+        detail = f" (it is a {wrapper} document)" if isinstance(wrapper, str) else ""
+        raise CliFailure(
+            f"{source} is not a DesignIR document: it has no root node{detail}.",
+            status="invalid_design_ir", exit_code=EXIT_USAGE,
         )
 
 
@@ -1628,6 +1647,8 @@ def baked_emit_import(args: argparse.Namespace) -> dict[str, Any]:
             emit_source_type = "figma-plugin"
             emit_input = decode_fig_frame(source, args, Path(scratch))
         else:
+            if args.source_type == "design-ir":
+                require_design_ir_document(source)
             emit_source_type, emit_input = args.source_type, source
         return run_baked_emitter(args, tool, emit_source_type, emit_input)
 
@@ -1864,6 +1885,23 @@ def parser() -> argparse.ArgumentParser:
     compare.add_argument("--crop-width", type=int)
     compare.add_argument("--crop-height", type=int)
 
+    diagnose = commands.add_parser(
+        "diagnose-gpu", help="probe the GPU adapter and verify it renders real pixels",
+    )
+    diagnose.add_argument("--probe", help="adapter probe executable (default: $VELLUM_GPU_ADAPTER_PROBE or the SDK's)")
+    diagnose.add_argument("--simulate-empty-adapter", action="store_true",
+                          help="negative control: drop the adapter name, which must fail")
+    diagnose.add_argument("--timeout", type=float, default=HOST_TIMEOUT_SECONDS)
+
+    screenshot = commands.add_parser(
+        "screenshot", help="render a bundle offscreen to a PNG through the app host (no window)",
+    )
+    screenshot.add_argument("--bundle", required=True)
+    screenshot.add_argument("--output", required=True, metavar="PNG")
+    screenshot.add_argument("--scale", type=int, choices=(1, 2), default=1)
+    screenshot.add_argument("--dump-tree", metavar="JSON", help="also write the rendered node tree")
+    screenshot.add_argument("--timeout", type=float, default=HOST_TIMEOUT_SECONDS)
+
     backend_specs = {
         "import": [
             ("source", {"nargs": "*"}),
@@ -1942,6 +1980,186 @@ def forwarded_arguments(args: argparse.Namespace) -> list[str]:
         else:
             forwarded.extend([option, str(value)])
     return forwarded
+
+
+GPU_PROBE_NAME = "vellum-gpu-adapter-probe.exe" if os.name == "nt" else "vellum-gpu-adapter-probe"
+GPU_PROBE_SCHEMA = "pulp.gpu-adapter-probe.v1"
+GPU_PROBE_EXIT = {"pass": 0, "fail": 1, "unavailable": 2}
+GPU_PROBE_BOOLS = ("available", "native_surface", "fallback")
+GPU_PROBE_STRINGS = ("renderer", "backend", "adapter", "texture_format")
+APP_HOST_NAME = "vellum-app-host.exe" if os.name == "nt" else "vellum-app-host"
+HOST_TIMEOUT_SECONDS = 60.0
+
+
+def executable_file(path: Path) -> Path | None:
+    return path.resolve() if path.is_file() and os.access(path, os.X_OK) else None
+
+
+def gpu_probe_path(explicit: str | None) -> Path | None:
+    """--probe, else $VELLUM_GPU_ADAPTER_PROBE, else the installed SDK's. Never PATH."""
+    named = explicit or os.environ.get("VELLUM_GPU_ADAPTER_PROBE")
+    if named:
+        return executable_file(Path(named).expanduser())
+    sdk_root = os.environ.get("VELLUM_SDK_ROOT")
+    return executable_file(Path(sdk_root).expanduser() / "bin" / GPU_PROBE_NAME) if sdk_root else None
+
+
+def app_host_path() -> Path | None:
+    """$VELLUM_APP_HOST, else the installed SDK's app host. Never PATH."""
+    named = os.environ.get("VELLUM_APP_HOST")
+    if named:
+        return executable_file(Path(named).expanduser())
+    sdk_root = os.environ.get("VELLUM_SDK_ROOT")
+    return executable_file(Path(sdk_root).expanduser() / "sdk" / "bin" / APP_HOST_NAME) if sdk_root else None
+
+
+def parse_gpu_probe_report(stdout: str) -> dict[str, Any]:
+    """The probe prints one JSON line; every field the verdict rests on must be present."""
+    lines = [line for line in stdout.splitlines() if line.strip()]
+    try:
+        report = json.loads(lines[-1])
+    except (IndexError, json.JSONDecodeError) as error:
+        raise ValueError("probe did not print a JSON report") from error
+    evidence = report.get("evidence") if isinstance(report, dict) else None
+    if (
+        not isinstance(report, dict) or report.get("schema") != GPU_PROBE_SCHEMA
+        or not isinstance(report.get("verdict"), str) or report["verdict"] not in GPU_PROBE_EXIT
+        or not isinstance(report.get("reason"), str) or not isinstance(evidence, dict)
+        or any(not isinstance(evidence.get(key), bool) for key in GPU_PROBE_BOOLS)
+        or any(not isinstance(evidence.get(key), str) for key in GPU_PROBE_STRINGS)
+        or any(isinstance(report.get(key), bool) or not isinstance(report.get(key), int)
+               for key in ("swatches_checked", "swatches_mismatched"))
+    ):
+        raise ValueError("probe report is missing or mistypes a required field")
+    return report
+
+
+def diagnose_gpu_command(args: argparse.Namespace) -> dict[str, Any]:
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        raise CliFailure("--timeout must be positive.", status="invalid_arguments", exit_code=EXIT_USAGE)
+    probe = gpu_probe_path(args.probe)
+    if probe is None:
+        return result("diagnose-gpu", ok=False, status="capability_unavailable",
+                      message="This SDK does not provide a GPU adapter probe.")
+    command = [str(probe), *(["--simulate-empty-adapter"] if args.simulate_empty_adapter else [])]
+    try:
+        completed = subprocess.run(command, check=False, capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace", timeout=args.timeout)
+    except subprocess.TimeoutExpired:
+        return result("diagnose-gpu", ok=False, status="backend_timeout",
+                      message=f"GPU adapter probe exceeded {args.timeout:g} seconds.")
+    except OSError as error:
+        return result("diagnose-gpu", ok=False, status="backend_execution_error",
+                      message=f"Could not execute GPU adapter probe: {error}")
+    stderr = completed.stderr.strip()
+
+    def probe_failure(why: str) -> dict[str, Any]:
+        return result("diagnose-gpu", ok=False, status="invalid_probe_output", message=why,
+                      data={"probe": str(probe), "exit_code": completed.returncode, "stderr": stderr})
+
+    try:
+        report = parse_gpu_probe_report(completed.stdout)
+    except ValueError as error:
+        return probe_failure(f"GPU adapter probe output rejected: {error}.")
+    verdict = report["verdict"]
+    if completed.returncode != GPU_PROBE_EXIT[verdict]:
+        return probe_failure(
+            f"GPU adapter probe verdict '{verdict}' disagrees with its exit code {completed.returncode}.")
+    evidence = report["evidence"]
+    reason = report["reason"]
+    if verdict == "pass":
+        # A pass is believed only when the evidence itself supports it.
+        if not evidence["available"] or evidence["fallback"]:
+            reason = "software-fallback" if evidence["fallback"] else "gpu-unavailable"
+        elif not evidence["adapter"]:
+            reason = "empty-adapter"
+        elif not evidence["renderer"] or not evidence["backend"]:
+            reason = "empty-renderer"
+        elif report["swatches_checked"] < 1 or report["swatches_mismatched"] != 0:
+            reason = "oracle-mismatch"
+        elif args.simulate_empty_adapter:
+            # The control forces an empty adapter; a pass that still names one ignored the flag.
+            reason = "negative-control-ignored"
+        else:
+            reason = ""
+        if reason:
+            verdict = "fail"
+    data = {"probe": str(probe), "verdict": verdict, "reason": reason or report["reason"],
+            "evidence": evidence, "swatches_checked": report["swatches_checked"],
+            "swatches_mismatched": report["swatches_mismatched"]}
+    if verdict == "pass":
+        return result("diagnose-gpu", ok=True, status="ok",
+                      message=f"GPU adapter '{evidence['adapter']}' rendered the probe scene.", data=data)
+    diagnostics = [{"level": "error", "message": f"GPU probe {verdict}: {data['reason']}"}]
+    if stderr:
+        diagnostics.append({"level": "info", "message": stderr})
+    if verdict == "unavailable":
+        return result("diagnose-gpu", ok=False, status="capability_unavailable",
+                      message="No GPU adapter is available to the probe.", data=data, diagnostics=diagnostics)
+    return result("diagnose-gpu", ok=False, status="gpu_probe_failed",
+                  message=f"GPU adapter probe failed: {data['reason']}.", data=data, diagnostics=diagnostics)
+
+
+def screenshot_command(args: argparse.Namespace) -> dict[str, Any]:
+    """Render a bundle offscreen through the app host (always --no-window) to a PNG."""
+    bundle = Path(args.bundle).expanduser().resolve()
+    output = Path(args.output).expanduser().resolve()
+    if not bundle.exists():
+        raise CliFailure(f"Bundle does not exist: {bundle}", status="invalid_arguments", exit_code=EXIT_USAGE)
+    if output.suffix.lower() != ".png":
+        raise CliFailure("--output must end in .png.", status="invalid_arguments", exit_code=EXIT_USAGE)
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        raise CliFailure("--timeout must be positive.", status="invalid_arguments", exit_code=EXIT_USAGE)
+    if args.dump_tree and Path(args.dump_tree).expanduser().resolve() == output:
+        raise CliFailure("--dump-tree must not be the same file as --output.",
+                         status="invalid_arguments", exit_code=EXIT_USAGE)
+    host = app_host_path()
+    if host is None:
+        return result("screenshot", ok=False, status="capability_unavailable",
+                      message="This SDK does not provide 'vellum-app-host'.")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # The host writes into scratch, so a stale file at --output can never pass for a capture.
+    with tempfile.TemporaryDirectory(prefix="vellum-screenshot-") as scratch:
+        frame = Path(scratch) / "frame.png"
+        command = [str(host), "--bundle", str(bundle), "--no-window",
+                   "--capture-scale", str(args.scale), "--capture", str(frame)]
+        tree = Path(scratch) / "tree.json"
+        if args.dump_tree:
+            command += ["--dump-tree", str(tree)]
+        try:
+            completed = subprocess.run(command, check=False, capture_output=True, text=True,
+                                       encoding="utf-8", errors="replace", timeout=args.timeout)
+        except subprocess.TimeoutExpired:
+            return result("screenshot", ok=False, status="backend_timeout",
+                          message=f"App host exceeded {args.timeout:g} seconds.")
+        except OSError as error:
+            return result("screenshot", ok=False, status="backend_execution_error",
+                          message=f"Could not execute app host: {error}")
+        if completed.returncode != 0:
+            return result("screenshot", ok=False, status="capture_failed",
+                          message="App host refused the capture.",
+                          data={"exit_code": completed.returncode, "stderr": completed.stderr},
+                          diagnostics=[{"level": "error", "message": completed.stderr.strip() or "no diagnostics"}])
+        try:
+            image = read_png(frame)
+        except (OSError, PngError) as error:
+            return result("screenshot", ok=False, status="capture_failed",
+                          message=f"App host did not produce a supported PNG: {error}")
+        if args.dump_tree and not tree.is_file():
+            return result("screenshot", ok=False, status="capture_failed",
+                          message="App host did not write the requested tree dump.")
+        encoded = frame.read_bytes()
+        shutil.copyfile(frame, output)
+        tree_path = None
+        if args.dump_tree:
+            tree_path = Path(args.dump_tree).expanduser().resolve()
+            tree_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(tree, tree_path)
+    return result("screenshot", ok=True, status="captured", message=f"Captured {output}", data={
+        "output": str(output), "bytes": len(encoded), "width": image.width, "height": image.height,
+        "scale": args.scale, "sha256": hashlib.sha256(encoded).hexdigest(), "bundle": str(bundle),
+        "tree": str(tree_path) if tree_path else None,
+    })
 
 
 DESIGN_DEBUG_NAME = "vellum-design-debug.exe" if os.name == "nt" else "vellum-design-debug"
@@ -2160,6 +2378,10 @@ def main(argv: Iterable[str] | None = None) -> int:
             payload = design_command(args)
         elif args.command == "compare":
             payload = compare_command(args)
+        elif args.command == "diagnose-gpu":
+            payload = diagnose_gpu_command(args)
+        elif args.command == "screenshot":
+            payload = screenshot_command(args)
         elif args.command == "import" and (args.detect_only or args.report_new_format):
             payload = detect_command(args)
         elif args.command == "import" and args.emit in BAKED_EMITS:
