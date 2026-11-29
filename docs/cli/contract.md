@@ -87,7 +87,9 @@ accepted only when its evidence names an adapter, renderer and backend, is not a
 software fallback, and matched every swatch. `fail` returns `gpu_probe_failed`
 (exit 5) with the reason in `data.reason` and `diagnostics`; `unavailable`
 returns `capability_unavailable` (exit 4). `--simulate-empty-adapter` is the
-negative control and must always fail.
+negative control and must always fail: a probe that still passes with an
+adapter name is reported as `negative-control-ignored`. Timeouts must be finite
+and positive, and `screenshot --dump-tree` may not name the `--output` file.
 
 `screenshot --bundle B --output P.png [--scale 1|2] [--dump-tree F]` renders a
 bundle offscreen through `vellum-app-host` (`$VELLUM_APP_HOST`, then
