@@ -2,7 +2,7 @@ if(NOT TARGET Vellum::MirrorDesign_import)
     return()
 endif()
 
-add_library(vellum-design-pipeline STATIC src/design_pipeline.cpp)
+add_library(vellum-design-pipeline STATIC src/design_pipeline.cpp src/tweak_store.cpp)
 add_library(Vellum::DesignPipeline ALIAS vellum-design-pipeline)
 set_target_properties(vellum-design-pipeline PROPERTIES
     EXPORT_NAME DesignPipeline
@@ -19,15 +19,42 @@ target_include_directories(vellum-design-pipeline
         "${VELLUM_MIRROR_CHOC_ROOT}")
 target_link_libraries(vellum-design-pipeline PUBLIC Vellum::MirrorDesign_import)
 
-add_executable(vellum-source-adapter src/source_adapter_main.cpp)
+# The design-import source detector: matches a file or directory against the
+# fingerprints in a detection manifest. It links nothing from the view layer.
+add_library(vellum-import-detect STATIC src/import_detect.cpp src/import_detect_report.cpp)
+target_include_directories(vellum-import-detect PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
+target_include_directories(vellum-import-detect PRIVATE "${VELLUM_MIRROR_CHOC_ROOT}")
+target_compile_features(vellum-import-detect PUBLIC cxx_std_20)
+set_target_properties(vellum-import-detect PROPERTIES
+    OSX_ARCHITECTURES arm64
+    MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
+
+add_executable(vellum-source-adapter src/source_adapter_main.cpp src/source_detect_cli.cpp)
 target_compile_features(vellum-source-adapter PRIVATE cxx_std_20)
-target_link_libraries(vellum-source-adapter PRIVATE Vellum::DesignPipeline)
+target_link_libraries(vellum-source-adapter PRIVATE Vellum::DesignPipeline vellum-import-detect)
 set_target_properties(vellum-source-adapter PROPERTIES
     OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     INSTALL_RPATH "@loader_path/../mirror/${CMAKE_INSTALL_LIBDIR};@loader_path/../${CMAKE_INSTALL_LIBDIR}")
 install(TARGETS vellum-source-adapter RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES "${PROJECT_SOURCE_DIR}/product/source-detection.json"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/vellum")
 
+# The offline `vellum design` verbs (DESIGN.md lint and diff, manifest compile,
+# adherence lint, ledger, token export). The CLI runs the installed binary with the verb's arguments.
+add_executable(vellum-design-tool src/design_tool_main.cpp src/design_tool_verbs.cpp)
+target_compile_features(vellum-design-tool PRIVATE cxx_std_20)
+target_include_directories(vellum-design-tool PRIVATE
+    ${_vellum_mirror_public_includes}
+    "${VELLUM_MIRROR_BUILD_INFO_DIR}"
+    "${VELLUM_MIRROR_CHOC_ROOT}")
+target_link_libraries(vellum-design-tool PRIVATE Vellum::MirrorDesign_import)
+set_target_properties(vellum-design-tool PROPERTIES
+    OSX_ARCHITECTURES arm64
+    MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
+    INSTALL_RPATH "@loader_path/../mirror/${CMAKE_INSTALL_LIBDIR};@loader_path/../${CMAKE_INSTALL_LIBDIR}")
+install(TARGETS vellum-design-tool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 # Scores a rendered panel against the design it was meant to realize. Kept a
 # tool rather than a test: it is pointed at whichever pair is being compared.
 add_executable(vellum-design-ab src/design_ab_main.cpp)
@@ -50,6 +77,73 @@ if(VELLUM_BUILD_TESTS)
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
         BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
     add_test(NAME vellum.design-pipeline COMMAND vellum-design-pipeline-test)
+
+    add_executable(vellum-import-detect-unit-test tests/import_detect_unit_test.cpp)
+    target_link_libraries(vellum-import-detect-unit-test PRIVATE vellum-import-detect)
+    target_include_directories(vellum-import-detect-unit-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src" "${VELLUM_MIRROR_CHOC_ROOT}")
+    set_target_properties(vellum-import-detect-unit-test PROPERTIES
+        OSX_ARCHITECTURES arm64
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
+    add_test(NAME vellum.import-detect-unit COMMAND vellum-import-detect-unit-test)
+
+    add_executable(vellum-import-detect-report-test tests/import_detect_report_test.cpp)
+    target_link_libraries(vellum-import-detect-report-test PRIVATE vellum-import-detect)
+    set_target_properties(vellum-import-detect-report-test PROPERTIES
+        OSX_ARCHITECTURES arm64
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
+    add_test(NAME vellum.import-detect-report COMMAND vellum-import-detect-report-test)
+
+    add_executable(vellum-import-detect-data-test tests/import_detect_data_test.cpp)
+    target_link_libraries(vellum-import-detect-data-test PRIVATE vellum-import-detect)
+    target_include_directories(vellum-import-detect-data-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src" "${VELLUM_MIRROR_CHOC_ROOT}")
+    target_compile_definitions(vellum-import-detect-data-test PRIVATE
+        VELLUM_SOURCE_DETECTION_JSON="${PROJECT_SOURCE_DIR}/product/source-detection.json"
+        VELLUM_SOURCE_DETECTION_FIXTURES="${PROJECT_SOURCE_DIR}/fixtures/source-detection")
+    set_target_properties(vellum-import-detect-data-test PROPERTIES
+        OSX_ARCHITECTURES arm64
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
+    add_test(NAME vellum.import-detect-data COMMAND vellum-import-detect-data-test)
+
+    add_executable(vellum-import-detect-behavior-test tests/import_detect_behavior_test.cpp)
+    target_link_libraries(vellum-import-detect-behavior-test PRIVATE vellum-import-detect)
+    target_compile_definitions(vellum-import-detect-behavior-test PRIVATE
+        VELLUM_SOURCE_DETECTION_JSON="${PROJECT_SOURCE_DIR}/product/source-detection.json"
+        VELLUM_SOURCE_DETECTION_FIXTURES="${PROJECT_SOURCE_DIR}/fixtures/source-detection")
+    set_target_properties(vellum-import-detect-behavior-test PROPERTIES
+        OSX_ARCHITECTURES arm64
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
+    add_test(NAME vellum.import-detect-behavior COMMAND vellum-import-detect-behavior-test)
+
+    # The checked read behind lint-adherence and record: fault-injected, no
+    # design importer needed.
+    add_executable(vellum-design-tool-io-test tests/design_tool_io_test.cpp)
+    target_compile_features(vellum-design-tool-io-test PRIVATE cxx_std_20)
+    set_target_properties(vellum-design-tool-io-test PROPERTIES
+        OSX_ARCHITECTURES arm64
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
+    add_test(NAME vellum.design-tool-io COMMAND vellum-design-tool-io-test)
+
+    # One CLI test per offline design verb, through the checkout CLI and the
+    # built design tool.
+    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME vellum.design-tool-cli
+        COMMAND "${Python3_EXECUTABLE}" cli/tests/test_design_tool.py
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(vellum.design-tool-cli PROPERTIES
+        ENVIRONMENT "VELLUM_DESIGN_TOOL=$<TARGET_FILE:vellum-design-tool>")
+    # The tweak sidecar store needs only CHOC, so its test links the library
+    # without the design importer's runtime.
+    add_executable(vellum-tweak-store-test tests/tweak_store_test.cpp)
+    target_link_libraries(vellum-tweak-store-test PRIVATE Vellum::DesignPipeline)
+    set_target_properties(vellum-tweak-store-test PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        OSX_ARCHITECTURES arm64
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
+        BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
+    add_test(NAME vellum.tweak-store COMMAND vellum-tweak-store-test)
 
     # Keep one DesignIR fixture set across the native, bridge-JavaScript,
     # baked-C++, and SwiftUI lowerings.
@@ -117,6 +211,8 @@ endif()
 # `vellum import --mode baked --emit cpp|swiftui` runs this tool.
 add_executable(vellum-design-emit src/design_emit_main.cpp src/design_emit_assets.cpp)
 target_compile_features(vellum-design-emit PRIVATE cxx_std_20)
+# Use the importer's document containment boundary when planning asset copies.
+target_include_directories(vellum-design-emit PRIVATE "${PROJECT_SOURCE_DIR}/framework/core/view/src")
 target_link_libraries(vellum-design-emit PRIVATE Vellum::DesignPipeline)
 set_target_properties(vellum-design-emit PROPERTIES
     OSX_ARCHITECTURES arm64

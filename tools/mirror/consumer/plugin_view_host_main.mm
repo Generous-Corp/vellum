@@ -15,6 +15,7 @@
 #import <Cocoa/Cocoa.h>
 
 #include <cstdio>
+#include <memory>
 #include <cstdlib>
 #include <string>
 #include <string_view>
@@ -104,6 +105,10 @@ int main(int argc, char** argv) {
         vellum::view::Point last_press{};
     } probe;
     probe.set_bounds({0, 0, 64, 64});
+    auto named_button = std::make_unique<vellum::view::View>();
+    named_button->set_access_role(vellum::view::View::AccessRole::button);
+    named_button->set_access_label("Bypass");
+    probe.add_child(std::move(named_button));
     // The plug-in owns a bundle registration. This records the gpu-runtime
     // version alongside the process-wide Dawn identity before creating a GPU
     // host, so another bundle built against a different runtime is refused.
@@ -154,6 +159,16 @@ int main(int argc, char** argv) {
     [host_view keyDown:ev];
     if (probe.keys + global_keys < 1) return fail("an AppKit key event did not reach the View");
 
+    // The editor view is one accessibility group whose children are the View
+    // tree's accessible elements, so a screen reader reaches a hosted plug-in UI.
+    NSArray* accessible = host_view.accessibilityChildren;
+    if (!host_view.isAccessibilityElement ||
+        ![host_view.accessibilityRole isEqualToString:NSAccessibilityGroupRole])
+        return fail("the editor view is not an accessibility group");
+    if (accessible.count != 1U || ![[accessible[0] accessibilityLabel] isEqualToString:@"Bypass"] ||
+        ![[accessible[0] accessibilityRole] isEqualToString:NSAccessibilityButtonRole])
+        return fail("the editor view did not expose its named button");
+
     using vellum::view::Point;
     using vellum::view::Rect;
     constexpr uint32_t paint_rgb = 0x2878DC;
@@ -172,6 +187,55 @@ int main(int argc, char** argv) {
         return fail("root did not keep its design bounds");
     if (gpu->window_to_root_point({80, 140}) != Point{40, 20})
         return fail("viewport inverse did not account for the scale and letterbox");
+    // Exercise the actual AppKit screen conversion without showing a window.
+    NSWindow* accessibility_window = [[NSWindow alloc]
+        initWithContentRect:NSMakeRect(100, 150, 400, 400)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    [accessibility_window setReleasedWhenClosed:NO];
+    [accessibility_window.contentView addSubview:parent];
+    // The host lays out the root whenever it changes the viewport or paints,
+    // so the button keeps its box through layout rather than through a bounds
+    // write the next pass would discard.
+    auto* button = probe.child_at(0);
+    button->set_position(vellum::view::View::Position::absolute);
+    button->set_left(10);
+    button->set_top(20);
+    button->flex().preferred_width = 30;
+    button->flex().preferred_height = 40;
+    auto verify_frame = [&](NSRect root_rect) {
+        // A paint can run layout at any point; run it here so the result does
+        // not depend on whether AppKit happened to draw.
+        probe.layout_children_if_needed();
+        if (button->bounds() != Rect{10, 20, 30, 40}) {
+            std::fprintf(stderr, "button laid out at %g,%g %gx%g\n", button->bounds().x,
+                         button->bounds().y, button->bounds().width, button->bounds().height);
+            return false;
+        }
+        NSRect expected = [host_view convertRect:root_rect toView:nil];
+        expected = [accessibility_window convertRectToScreen:expected];
+        const NSRect actual = [host_view.accessibilityChildren.firstObject accessibilityFrame];
+        if (NSEqualRects(actual, expected)) return true;
+        std::fprintf(stderr, "accessibility frame is %s; wanted %s\n",
+                     NSStringFromRect(actual).UTF8String, NSStringFromRect(expected).UTF8String);
+        return false;
+    };
+    if (!verify_frame(NSMakeRect(20, 180, 60, 80)))
+        return fail("accessibility frame ignores viewport scale or vertical letterbox");
+    gpu->set_design_viewport_top_align(true);
+    if (!verify_frame(NSMakeRect(20, 280, 60, 80)))
+        return fail("accessibility frame did not follow top alignment");
+    gpu->set_size(600, 200);
+    if (!verify_frame(NSMakeRect(120, 80, 60, 80)))
+        return fail("accessibility frame did not follow resize and horizontal letterbox");
+    gpu->set_design_viewport(0, 0);
+    if (!verify_frame(NSMakeRect(10, 140, 30, 40)))
+        return fail("accessibility frame did not return to identity");
+    [parent removeFromSuperview];
+    [accessibility_window close];
+    [accessibility_window release];
+    gpu->set_size(400, 400);
+    gpu->set_design_viewport(200, 100);
+    gpu->set_design_viewport_top_align(false);
 
     // AppKit points count up from the bottom edge.
     for (auto type : {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp}) {

@@ -70,6 +70,37 @@ Fields are always present. Scripts should branch on `ok` and `status`, not
 human prose. Exit codes are: `0` success, `2` usage, `3` project/lock error, `4`
 unavailable capability, and `5` backend/protocol failure.
 
+For `--json design-debug`, the CLI captures the native runner's output in
+`data.stdout` and `data.stderr`, and records its exit code in `data.exit_code`.
+A successful runner returns status `ok` and exit 0; a failed runner returns
+`backend_failed` and exit 5. A launch error returns `backend_execution_error`
+and exit 5. Without `--json`, the runner's streams and exit code pass through.
+Discovery uses `VELLUM_DESIGN_DEBUG`, then `$VELLUM_SDK_ROOT/bin/vellum-design-debug`;
+a missing or non-executable runner returns `capability_unavailable` and exit 4.
+
+`diagnose-gpu` runs the GPU adapter probe, discovered from `--probe`, then
+`VELLUM_GPU_ADAPTER_PROBE`, then `$VELLUM_SDK_ROOT/bin/vellum-gpu-adapter-probe`.
+The probe must print one `pulp.gpu-adapter-probe.v1` JSON line whose verdict
+agrees with its exit code (0 pass, 1 fail, 2 unavailable); a missing field, a
+wrong type or a disagreement is `invalid_probe_output` (exit 5). A `pass` is
+accepted only when its evidence names an adapter, renderer and backend, is not a
+software fallback, and matched every swatch. `fail` returns `gpu_probe_failed`
+(exit 5) with the reason in `data.reason` and `diagnostics`; `unavailable`
+returns `capability_unavailable` (exit 4). `--simulate-empty-adapter` is the
+negative control and must always fail: a probe that still passes with an
+adapter name is reported as `negative-control-ignored`. Timeouts must be finite
+and positive, and `screenshot --dump-tree` may not name the `--output` file.
+
+`screenshot --bundle B --output P.png [--scale 1|2] [--dump-tree F]` renders a
+bundle offscreen through `vellum-app-host` (`$VELLUM_APP_HOST`, then
+`$VELLUM_SDK_ROOT/sdk/bin/vellum-app-host`), always with `--no-window`. The host
+writes into scratch and the CLI copies a decoded, valid PNG to `--output`, so a
+stale file never counts. Result data carries `output`, `bytes`, `width`,
+`height`, `scale` and `sha256`. A bad bundle, extension, scale or timeout is
+`invalid_arguments` (exit 2) before the host runs; no host is
+`capability_unavailable` (exit 4); a host failure or no valid PNG is
+`capture_failed` (exit 5).
+
 ## Backend protocol
 
 The CLI discovers an executable in this order:
@@ -105,6 +136,10 @@ stable outer schema.
 | `dev --target macos|web` | yes (supervisor) | watches, builds, and drives a target reload adapter; see [Development loop](dev.md) |
 | `import` / `reimport` | no | implemented by the installed `@vellum/design-ir` backend |
 | `design check` / `design diff` | no | deterministically regenerate the active source and authored overlay without writing; `check` fails on generated drift and `diff` reports it |
+| `design md-lint` / `md-diff` / `compile` / `lint-adherence` / `record` / `export-tokens` | no | run in the installed `vellum-design-tool` (or `$VELLUM_DESIGN_TOOL`) with their arguments unchanged, and print the tool's own output. Native `--json` flags retain their verb-specific meaning. Global `vellum --json design <verb>` wraps stdout, stderr, and exit code in `data` without changing native arguments or artifact selection. A missing tool reports `capability_unavailable` (exit 4). |
+| `design-debug --prompt TEXT --script FILE [--response-file FILE]` | no | macOS: runs the installed `vellum-design-debug` (or `$VELLUM_DESIGN_DEBUG`) with its arguments unchanged. It loads the design-chat script into a headless widget bridge, applies a recorded response (or runs the `--ai-cli` / `VELLUM_AI_CLI` template), and writes before/after/diff PNGs plus `latest-report.json`. A missing runner reports `capability_unavailable` (exit 4). |
+| `diagnose-gpu [--probe PATH] [--simulate-empty-adapter]` | yes | macOS: runs the GPU adapter probe and fails unless the adapter, renderer and rendered swatches check out. See above. |
+| `screenshot --bundle B --output P.png [--scale 1\|2] [--dump-tree F]` | yes | macOS: offscreen render through the installed `vellum-app-host`, no window. See above. |
 | `build` / `run` | no | macOS builds/launches a real `.app`; web builds a static app and reports its local serve command; finite headless runs are available |
 | `test` | no | macOS executes bounded native scenarios; web executes the shared scenario contract in Chrome |
 | `capture` | no | macOS captures PNGs and composes bounded capture matrices/montages; web runs a bounded interaction plan in Chrome and writes the settled page as a PNG |
