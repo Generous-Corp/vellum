@@ -218,6 +218,11 @@ jobs:
           git merge-base --is-ancestor "$base" HEAD
           echo "VELLUM_GIT_BASE=$base" >> "$GITHUB_ENV"
 
+      - name: Test extraction and active-source quarantine
+        run: |
+          python3 -I tools/provenance/test_verify_extraction.py
+          python3 -I tools/provenance/test_verify_mirror_export.py
+
       - name: Resolve landed mirror export receipts
         id: mirror-receipts
         run: |
@@ -289,11 +294,6 @@ jobs:
           git -C "$pulp_git" fetch -q --depth 1 --filter=blob:none --no-tags origin "$pin_commit"
           git -C "$pulp_git" update-ref --no-deref HEAD "$pin_commit"
           test "$(git -C "$pulp_git" rev-parse HEAD)" = "$pin_commit"
-
-      - name: Test extraction and active-source quarantine
-        run: |
-          python3 -I tools/provenance/test_verify_extraction.py
-          python3 -I tools/provenance/test_verify_mirror_export.py
 
       - name: Verify extraction and active-source quarantine
         env:

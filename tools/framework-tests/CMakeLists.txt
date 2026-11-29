@@ -212,6 +212,18 @@ else()
         PASS_REGULAR_EXPRESSION "PASS quickjs_is_not_reported_as_v8\n.*8 cases, 7 failed")
 endif()
 
+# The Draco decoder is built in only with VELLUM_ENABLE_DRACO. The test expects
+# the build's own answer, so a build without Draco is the control: it expects the
+# stub and fails if a decode succeeds.
+vellum_add_framework_test(draco-decoder
+    SOURCES draco_decoder_test.cpp
+    UNITS Vellum::MirrorRender_2d)
+if(VELLUM_ENABLE_DRACO)
+    target_compile_definitions(vellum-framework-draco-decoder-test PRIVATE VELLUM_TEST_EXPECT_DRACO=1)
+else()
+    target_compile_definitions(vellum-framework-draco-decoder-test PRIVATE VELLUM_TEST_EXPECT_DRACO=0)
+endif()
+
 # The scripted WebGPU binding against a headless Dawn device (the Null
 # adapter). The provider exports the gpu_runtime surface ABI, so these tests
 # use Vellum::Gpu and keep the provider's Dawn copy process-wide. They need the
@@ -637,6 +649,21 @@ endif()
 # SDK, never by this macOS tree. Naming it here keeps the guard below honest.
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     ios_au_editor_controller_test.mm)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    add_executable(vellum-framework-accessibility-geometry-test accessibility_geometry_test.mm)
+    target_include_directories(vellum-framework-accessibility-geometry-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/include"
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/mac"
+        "${PROJECT_SOURCE_DIR}/framework/core/canvas/include")
+    target_link_libraries(vellum-framework-accessibility-geometry-test PRIVATE "-framework AppKit")
+    set_target_properties(vellum-framework-accessibility-geometry-test PROPERTIES
+        OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
+    add_test(NAME vellum.framework.accessibility-geometry
+        COMMAND vellum-framework-accessibility-geometry-test)
+    set_tests_properties(vellum.framework.accessibility-geometry PROPERTIES LABELS framework)
+endif()
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES accessibility_geometry_test.mm)
 
 # Every test file here must be registered above. A test file that no
 # vellum_add_framework_test() names would build nothing and run nothing while

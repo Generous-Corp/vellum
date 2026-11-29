@@ -24,7 +24,6 @@ target_link_libraries(vellum-design-pipeline PUBLIC Vellum::MirrorDesign_import)
 add_library(vellum-import-detect STATIC src/import_detect.cpp src/import_detect_report.cpp)
 target_include_directories(vellum-import-detect PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
-# The detector reads JSON with CHOC, behind a strict whole-document wrapper.
 target_include_directories(vellum-import-detect PRIVATE "${VELLUM_MIRROR_CHOC_ROOT}")
 target_compile_features(vellum-import-detect PUBLIC cxx_std_20)
 set_target_properties(vellum-import-detect PROPERTIES
@@ -39,10 +38,23 @@ set_target_properties(vellum-source-adapter PROPERTIES
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     INSTALL_RPATH "@loader_path/../mirror/${CMAKE_INSTALL_LIBDIR};@loader_path/../${CMAKE_INSTALL_LIBDIR}")
 install(TARGETS vellum-source-adapter RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-# The detection manifest `vellum-source-adapter detect` falls back to.
 install(FILES "${PROJECT_SOURCE_DIR}/product/source-detection.json"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/vellum")
 
+# The offline `vellum design` verbs (DESIGN.md lint and diff, manifest compile,
+# adherence lint, ledger, token export). The CLI runs the installed binary with the verb's arguments.
+add_executable(vellum-design-tool src/design_tool_main.cpp src/design_tool_verbs.cpp)
+target_compile_features(vellum-design-tool PRIVATE cxx_std_20)
+target_include_directories(vellum-design-tool PRIVATE
+    ${_vellum_mirror_public_includes}
+    "${VELLUM_MIRROR_BUILD_INFO_DIR}"
+    "${VELLUM_MIRROR_CHOC_ROOT}")
+target_link_libraries(vellum-design-tool PRIVATE Vellum::MirrorDesign_import)
+set_target_properties(vellum-design-tool PROPERTIES
+    OSX_ARCHITECTURES arm64
+    MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
+    INSTALL_RPATH "@loader_path/../mirror/${CMAKE_INSTALL_LIBDIR};@loader_path/../${CMAKE_INSTALL_LIBDIR}")
+install(TARGETS vellum-design-tool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 # Scores a rendered panel against the design it was meant to realize. Kept a
 # tool rather than a test: it is pointed at whichever pair is being compared.
 add_executable(vellum-design-ab src/design_ab_main.cpp)
@@ -104,6 +116,23 @@ if(VELLUM_BUILD_TESTS)
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
     add_test(NAME vellum.import-detect-behavior COMMAND vellum-import-detect-behavior-test)
 
+    # The checked read behind lint-adherence and record: fault-injected, no
+    # design importer needed.
+    add_executable(vellum-design-tool-io-test tests/design_tool_io_test.cpp)
+    target_compile_features(vellum-design-tool-io-test PRIVATE cxx_std_20)
+    set_target_properties(vellum-design-tool-io-test PROPERTIES
+        OSX_ARCHITECTURES arm64
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
+    add_test(NAME vellum.design-tool-io COMMAND vellum-design-tool-io-test)
+
+    # One CLI test per offline design verb, through the checkout CLI and the
+    # built design tool.
+    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME vellum.design-tool-cli
+        COMMAND "${Python3_EXECUTABLE}" cli/tests/test_design_tool.py
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(vellum.design-tool-cli PROPERTIES
+        ENVIRONMENT "VELLUM_DESIGN_TOOL=$<TARGET_FILE:vellum-design-tool>")
     # The tweak sidecar store needs only CHOC, so its test links the library
     # without the design importer's runtime.
     add_executable(vellum-tweak-store-test tests/tweak_store_test.cpp)
