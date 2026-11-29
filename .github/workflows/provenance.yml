@@ -47,14 +47,21 @@ jobs:
         id: classify
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         shell: bash
-        env:
-          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -uo pipefail
-          base="${QUEUE_BASE:-$GITHUB_SHA^1}"
+          # A queue entry is judged against main's tip. Its first parent, like the
+          # base the merge_group event names, can be an unlanded entry's group.
+          # Unless main's tip is strictly below this commit, the base stays empty
+          # and nothing is skipped.
+          base="$GITHUB_SHA^1"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+          fi
           classifier="$RUNNER_TEMP/base-classify-gpu-proof.py"
           verdict=""
-          if { [ "$GITHUB_EVENT_NAME" != merge_group ] || [ -n "$QUEUE_BASE" ]; } &&
+          if [ -n "$base" ] &&
              git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
              git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
                > "$RUNNER_TEMP/changed-paths" &&
@@ -147,17 +154,24 @@ jobs:
       - name: Prove a skipped job was allowed
         if: always() && steps.classify.outputs.unaffected == 'true'
         shell: bash
-        env:
-          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           case "$GITHUB_EVENT_NAME" in pull_request|merge_group) ;; *)
             echo "::error::a $GITHUB_EVENT_NAME run may not skip this job"; exit 1 ;;
           esac
-          if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -z "$QUEUE_BASE" ]; then
-            echo "::error::a queue run without merge_group.base_sha may not skip this job"; exit 1
+          # A queue entry is judged against main's tip. Its first parent, like the
+          # base the merge_group event names, can be an unlanded entry's group.
+          # Unless main's tip is strictly below this commit, the base stays empty
+          # and nothing is skipped.
+          base="$GITHUB_SHA^1"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
           fi
-          base="${QUEUE_BASE:-$GITHUB_SHA^1}"
+          if [ -z "$base" ]; then
+            echo "::error::a queue run without main's tip below it may not skip this job"; exit 1
+          fi
           guard="$RUNNER_TEMP/guard-classify-gpu-proof.py"
           git show "$base:scripts/classify_gpu_proof.py" > "$guard"
           git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/guard-paths"
@@ -166,6 +180,7 @@ jobs:
             echo "::error::the job was skipped, but the base's classifier says: $verdict"
             exit 1
           fi
+          printf '%s\n' "$base" > "$RUNNER_TEMP/guard-base"
           tr '\0' '\n' < "$RUNNER_TEMP/guard-paths"
 
   provenance-verify:
