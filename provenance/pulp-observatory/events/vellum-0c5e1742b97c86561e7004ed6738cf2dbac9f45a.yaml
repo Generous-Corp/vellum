@@ -1,0 +1,66 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "capture-primitives",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-11-29T02:00:05Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-0c5e1742b97c86561e7004ed6738cf2dbac9f45a",
+  "include_dependency_deltas": [
+    "authoring/design_pipeline/CMakeLists.txt",
+    "authoring/design_pipeline/include/vellum/authoring/import_detect.hpp",
+    "authoring/design_pipeline/include/vellum/authoring/source_detect_cli.hpp",
+    "authoring/design_pipeline/src/design_emit_assets.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "capture-primitives",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "apps/app-host/test_agent_workflow.py",
+    "authoring/design_pipeline/CMakeLists.txt",
+    "authoring/design_pipeline/include/vellum/authoring/import_detect.hpp",
+    "authoring/design_pipeline/include/vellum/authoring/source_detect_cli.hpp",
+    "authoring/design_pipeline/src/design_emit_assets.cpp",
+    "authoring/design_pipeline/src/design_emit_assets.hpp",
+    "authoring/design_pipeline/src/design_emit_main.cpp",
+    "authoring/design_pipeline/src/import_detect.cpp",
+    "authoring/design_pipeline/src/import_detect_report.cpp",
+    "authoring/design_pipeline/src/source_adapter_main.cpp",
+    "authoring/design_pipeline/src/source_detect_cli.cpp",
+    "authoring/design_pipeline/tests/design_emit_compile_test.cpp",
+    "authoring/design_pipeline/tests/import_detect_behavior_test.cpp",
+    "authoring/design_pipeline/tests/import_detect_data_test.cpp",
+    "authoring/design_pipeline/tests/import_detect_unit_test.cpp",
+    "authoring/design_pipeline/tests/test_source_adapter_detect.py"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "fc3e5b6289f9593b71456fe9e73988bcc323abb8",
+    "to_commit": "0c5e1742b97c86561e7004ed6738cf2dbac9f45a"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "0c5e1742b97c86561e7004ed6738cf2dbac9f45a",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
