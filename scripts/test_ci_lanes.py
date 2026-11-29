@@ -62,13 +62,13 @@ LINUX_RUNNER = "${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '[\"ubuntu-latest
 PYTHON_SCRIPT = re.compile(r"python3(?: -I)? [A-Za-z0-9_./-]+\.py(?: [A-Za-z0-9_./=-]+)*")
 
 
-def runs_command(step: dict, needle: str, isolated: bool = True) -> bool:
+def runs_command(step: dict, arguments: list[str], isolated: bool = True) -> bool:
     run = step.get("run")
     if not isinstance(run, str) or step.get("shell", "bash") != "bash":
         return False
     if "working-directory" in step:
         return False
-    wanted = ["python3", *(["-I"] if isolated else []), *shlex.split(needle)]
+    wanted = ["python3", *(["-I"] if isolated else []), *arguments]
     found = False
     for line in run.splitlines():
         line = line.strip()
@@ -87,11 +87,11 @@ def failure_suppressed(value: str) -> bool:
     return value.lower() != "false"
 
 
-def unconditional_step(block: dict, needle: str, isolated: bool = True) -> dict | None:
+def unconditional_step(block: dict, arguments: list[str], isolated: bool = True) -> dict | None:
     for step in block.get("steps", []):
         if ("if" not in step
                 and not failure_suppressed(step.get("continue-on-error", "false"))
-                and runs_command(step, needle, isolated)):
+                and runs_command(step, arguments, isolated)):
             return step
     return None
 
@@ -204,9 +204,11 @@ def linux_claim_problems(manifest: dict, root: Path = ROOT) -> list[str]:
                          for other in runs for skip in claim["events"]):
                     problems.append(f"{label}: the covering entry is itself skipped on a claimed event")
                 job, needle = backing_lane, f"scripts/run_ci_lane.py --lane {backing_lane}"
+                arguments = ["scripts/run_ci_lane.py", "--lane", backing_lane]
             else:
                 workflow, job = claim["workflow"], claim["job"]
                 needle = entry.get("script", "")
+                arguments = [needle]
                 # Arguments can expand environment variables in the lane runner.
                 # Workflow claims support only the bare script, with exact isolation.
                 if entry.get("args"):
@@ -254,7 +256,7 @@ def linux_claim_problems(manifest: dict, root: Path = ROOT) -> list[str]:
                     problems.append(f"{label}: unsupported coverage execution environment")
                 if "working-directory" in scope.get("defaults", {}).get("run", {}):
                     problems.append(f"{label}: unsupported default working-directory")
-            covering_step = unconditional_step(block, needle, isolated)
+            covering_step = unconditional_step(block, arguments, isolated)
             if covering_step is None:
                 problems.append(f"{label}: job `{job}` has no unconditional step running `{needle}`")
             else:
@@ -398,7 +400,7 @@ class CiLaneTests(unittest.TestCase):
         job = job_block(text, "provenance-verify")
         self.assertIsNotNone(job)  # control: the parser finds the job
         needle = "tools/provenance/test_verify_extraction.py"
-        self.assertIsNotNone(unconditional_step(job, needle))  # control: and the step
+        self.assertIsNotNone(unconditional_step(job, [needle]))  # control: and the step
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / ".github/workflows").mkdir(parents=True)
@@ -615,6 +617,19 @@ class CiLaneTests(unittest.TestCase):
             entry.update(options)
             with self.subTest(options=options):
                 self.assertTrue(linux_claim_problems(manifest))
+
+    def test_workflow_script_path_is_one_argument(self) -> None:
+        workflow = ".github/workflows/provenance.yml"
+        self.assertEqual(linux_claim_problems(self.manifest), [])
+        entry = next(e for e in self.manifest["lanes"]["release-source"]
+                     if "workflow" in e.get("linux_covered", {}))
+        script = entry["script"]
+        for suffix in (" other.py", " --help"):
+            entry["script"] = script + suffix
+            with self.subTest(suffix=suffix):
+                problems = self.claim_problems_after(workflow, lambda text: text.replace(
+                    "python3 -I " + script, "python3 -I " + script + suffix))
+                self.assertTrue(any("no unconditional step" in p for p in problems), problems)
 
     def test_runner_claim_reads_the_actual_property(self) -> None:
         quality = LANE_WORKFLOWS["product-quality"]
