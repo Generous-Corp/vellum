@@ -596,8 +596,13 @@ int run_record(const std::vector<std::string>& rest) {
                 if (valid && probe.hasObjectMember("assets")) {
                     const auto assets = probe["assets"];
                     valid = assets.isArray();
-                    for (uint32_t i = 0; valid && i < assets.size(); ++i)
-                        valid = assets[i].isObject();
+                    // An asset without a non-empty string name is dropped by
+                    // parse_ledger too, so it is refused for the same reason.
+                    for (uint32_t i = 0; valid && i < assets.size(); ++i) {
+                        valid = assets[i].isObject() && assets[i].hasObjectMember("name") &&
+                                assets[i]["name"].isString() &&
+                                !assets[i]["name"].getString().empty();
+                    }
                 }
             } catch (...) {
                 // Catch-all, not catch(std::exception&): this CLI co-links Yoga
