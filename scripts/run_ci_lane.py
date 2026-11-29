@@ -70,6 +70,8 @@ def linux_covered(entry: dict[str, Any]) -> dict[str, Any] | None:
     if (not isinstance(events, list) or not events
             or not all(isinstance(event, str) and event for event in events)):
         raise LaneError(f"{entry}: linux_covered needs a non-empty `events` list of strings")
+    if any(event not in {"pull_request", "merge_group"} for event in events):
+        raise LaneError(f"{entry}: linux_covered permits only pull_request and merge_group")
     named = {"lane"} if "lane" in claim else {"workflow", "job"}
     if set(claim) != {"events"} | named or not all(isinstance(claim[key], str) and claim[key] for key in named):
         raise LaneError(f"{entry}: linux_covered names either a `lane` or a `workflow` and `job`")

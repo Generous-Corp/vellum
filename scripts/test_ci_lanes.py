@@ -30,7 +30,11 @@ LANE_WORKFLOWS = {
 # The Linux checks that are required on main and run on pull_request and
 # merge_group. This mirrors the repository's branch protection, which a test
 # cannot read, so a change to that list is a change to this one.
-REQUIRED_LINUX_CHECKS = ("product-quality", "provenance-verify", "forbidden-deps")
+REQUIRED_LINUX_CHECKS = {
+    "product-quality": ".github/workflows/product-quality.yml",
+    "provenance-verify": ".github/workflows/provenance.yml",
+    "forbidden-deps": ".github/workflows/provenance.yml",
+}
 
 
 def workflow_document(text: str) -> dict:
@@ -104,6 +108,47 @@ def job_skip_problem(block: dict) -> str | None:
     return None
 
 
+CHECKOUT_ACTION = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+
+
+def checkout_problem(block: dict, covering_step: dict) -> str | None:
+    """Require an unconditional checkout of the event commit at the workspace root.
+
+    The pinned checkout action defaults to the event repository and commit.
+    Auxiliary mirror checkouts must stay in their separate, literal directory.
+    Unsupported inputs fail closed rather than guessing their effect on source.
+    """
+    source_seen = False
+    for step in block.get("steps", []):
+        if step is covering_step:
+            break
+        uses = step.get("uses", "")
+        if not uses.lower().startswith("actions/checkout@"):
+            continue
+        if uses != CHECKOUT_ACTION:
+            return "checkout action is not the supported pin"
+        inputs = step.get("with", {})
+        path = inputs.get("path", ".")
+        if path == ".mirror-pulp":
+            continue
+        if path != ".":
+            return "checkout must use the expected workspace"
+        if ("if" in step or failure_suppressed(step.get("continue-on-error", "false"))):
+            return "source checkout can be skipped or fail without failing the job"
+        if set(inputs) - {"fetch-depth", "persist-credentials", "ref", "repository", "path", "clean"}:
+            return "unsupported source checkout inputs"
+        if inputs.get("ref", "${{ github.sha }}") != "${{ github.sha }}":
+            return "source checkout must use the event commit"
+        if inputs.get("repository", "${{ github.repository }}") != "${{ github.repository }}":
+            return "source checkout must use the event repository"
+        if inputs.get("clean", "true") != "true":
+            return "source checkout must clean the workspace"
+        source_seen = True
+    if not source_seen:
+        return "no unconditional event checkout before the covering command"
+    return None
+
+
 def linux_claim_problems(manifest: dict, root: Path = ROOT) -> list[str]:
     """Every `linux_covered` claim must be backed by a required Linux check.
 
@@ -115,7 +160,11 @@ def linux_claim_problems(manifest: dict, root: Path = ROOT) -> list[str]:
     documents: dict[str, dict | str] = {}
     for lane_name, entries in manifest["lanes"].items():
         for entry in entries:
-            claim = entry.get("linux_covered")
+            try:
+                claim = lanes.linux_covered(entry)
+            except lanes.LaneError as error:
+                problems.append(f"{lane_name}: {error}")
+                continue
             if claim is None:
                 continue
             label = f"{lane_name}: {json.dumps(entry, sort_keys=True)}"
@@ -149,6 +198,9 @@ def linux_claim_problems(manifest: dict, root: Path = ROOT) -> list[str]:
                     continue
             if job not in REQUIRED_LINUX_CHECKS:
                 problems.append(f"{label}: job `{job}` is not a required Linux check")
+            if REQUIRED_LINUX_CHECKS.get(job) != workflow:
+                problems.append(f"{label}: not a registered workflow/job pair: {workflow}, {job}")
+                continue
             if workflow not in documents:
                 try:
                     documents[workflow] = workflow_document((root / workflow).read_text(encoding="utf-8"))
@@ -180,8 +232,13 @@ def linux_claim_problems(manifest: dict, root: Path = ROOT) -> list[str]:
             for scope in (document, block):
                 if "working-directory" in scope.get("defaults", {}).get("run", {}):
                     problems.append(f"{label}: unsupported default working-directory")
-            if unconditional_step(block, needle, isolated) is None:
+            covering_step = unconditional_step(block, needle, isolated)
+            if covering_step is None:
                 problems.append(f"{label}: job `{job}` has no unconditional step running `{needle}`")
+            else:
+                checkout = checkout_problem(block, covering_step)
+                if checkout:
+                    problems.append(f"{label}: job `{job}`: {checkout}")
     return problems
 
 
@@ -343,6 +400,65 @@ class CiLaneTests(unittest.TestCase):
                 text = (ROOT / name).read_text(encoding="utf-8")
                 (root / name).write_text(transform(text) if name == workflow else text, encoding="utf-8")
             return linux_claim_problems(manifest, root)
+
+    def test_claim_requires_the_registered_workflow_job_pair(self) -> None:
+        self.assertEqual(linux_claim_problems(self.manifest), [])
+        source = ".github/workflows/provenance.yml"
+        for destination in ("docs/coverage.yml", ".github/workflows/unused.yml",
+                            ".github/workflows/nested/provenance.yml"):
+            with self.subTest(destination=destination), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                names = set(LANE_WORKFLOWS.values()) | {source, destination}
+                for name in names:
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text((ROOT / (source if name == destination else name)).read_text())
+                manifest = json.loads(json.dumps(self.manifest))
+                entry = next(e for e in manifest["lanes"]["release-source"]
+                             if "workflow" in e.get("linux_covered", {}))
+                entry["linux_covered"]["workflow"] = destination
+                self.assertTrue(any("registered workflow/job" in p
+                                    for p in linux_claim_problems(manifest, root)))
+
+    def test_covering_checkout_uses_the_event_tree(self) -> None:
+        for workflow in (LANE_WORKFLOWS["product-quality"], ".github/workflows/provenance.yml"):
+            def check(transform):
+                def targeted(text):
+                    if workflow.endswith("provenance.yml"):
+                        prefix, job = text.split("  provenance-verify:\n", 1)
+                        return prefix + "  provenance-verify:\n" + transform(job)
+                    return transform(text)
+                return self.claim_problems_after(workflow, targeted)
+
+            self.assertEqual(check(lambda t: t), [])
+            for option in ("ref: main", "ref: ${{ github.event.pull_request.head.sha }}",
+                           "repository: other/repo", "path: other", "path: scripts",
+                           "sparse-checkout: scripts", "clean: false"):
+                with self.subTest(workflow=workflow, option=option):
+                    problems = check(lambda t: t.replace(
+                        "          fetch-depth: 0", "          " + option + "\n          fetch-depth: 0", 1))
+                    self.assertTrue(any("checkout" in p for p in problems), problems)
+            for transform in (
+                    lambda t: t.replace("        uses: actions/checkout@", "        if: false\n        uses: actions/checkout@", 1),
+                    lambda t: t.replace("        uses: actions/checkout@", "        continue-on-error: true\n        uses: actions/checkout@", 1),
+                    lambda t: t.replace("actions/checkout@", "other/checkout@", 1)):
+                with self.subTest(workflow=workflow, transform=transform):
+                    self.assertTrue(check(transform))
+            self.assertEqual(check(lambda t: t.replace(
+                "          fetch-depth: 0", "          ref: ${{ github.sha }}\n          fetch-depth: 0", 1)), [])
+
+    def test_release_events_cannot_be_exempted(self) -> None:
+        for event in ("push", "release", "workflow_dispatch", "pull_request_target"):
+            for events in ([event], ["pull_request", event]):
+                entry = {"script": "x.py", "linux_covered": {"events": events, "lane": "product-quality"}}
+                with self.subTest(events=events), self.assertRaises(lanes.LaneError):
+                    lanes.skipped_on(entry, event)
+                manifest = json.loads(json.dumps(self.manifest))
+                claimed = next(e for e in manifest["lanes"]["release-source"] if "linux_covered" in e)
+                claimed["linux_covered"]["events"] = events
+                with self.subTest(validator_events=events):
+                    self.assertTrue(any("only pull_request and merge_group" in p
+                                        for p in linux_claim_problems(manifest)))
 
     def test_a_covering_step_must_execute_the_command(self) -> None:
         quality = LANE_WORKFLOWS["product-quality"]
