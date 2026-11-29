@@ -908,7 +908,10 @@ jobs:
             count() { ctest --test-dir build-gpu -N "$@" | sed -n 's/^Total Tests: //p'; }
             all="$(count || true)"; gpu="$(count -L "$gpu_label" || true)"
             other="$(count -L "$other_label" || true)"
-            both="$(count -L "$gpu_label" -L "$other_label" || true)"
+            # The overlap is counted by test name, so the check does not depend
+            # on how CTest combines repeated -L options.
+            names() { ctest --test-dir build-gpu -N "$@" | sed -n 's/^ *Test *#[0-9]*: //p' | sort -u; }
+            both="$(comm -12 <(names -L "$gpu_label") <(names -L "$other_label") | wc -l | tr -d ' ' || true)"
             if [[ "$all" =~ ^[0-9]+$ && "$gpu" =~ ^[0-9]+$ && "$other" =~ ^[0-9]+$ && "$both" =~ ^[0-9]+$ ]] &&
                [ "$all" -gt 0 ] && [ "$gpu" -gt 0 ] && [ "$other" -gt 0 ] &&
                [ "$both" -eq 0 ] && [ $(( gpu + other )) -eq "$all" ]; then
