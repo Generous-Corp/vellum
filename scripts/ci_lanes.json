@@ -231,6 +231,9 @@
         "module": "tools.agent_instructions.test_verify"
       },
       {
+        "script": "scripts/test_check_source_contracts.py"
+      },
+      {
         "script": "tools/fidelity/test_montage.py"
       },
       {
@@ -458,6 +461,10 @@
       {
         "script": "scripts/test_web_compat_packaging.py",
         "isolated": true
+      },
+      {
+        "script": "scripts/test_sdk_repro_inputs.py",
+        "isolated": true
       }
     ]
   },
@@ -472,12 +479,14 @@
     "apps/app-host/test_text_semantics.py": "cmake:apps/app-host/CMakeLists.txt",
     "authoring/design_pipeline/tests/test_design_ab.py": "cmake:CMakeLists.txt",
     "apps/app-host/test_visual_fixtures.py": "cmake:apps/app-host/CMakeLists.txt",
+    "authoring/design_pipeline/tests/test_source_adapter_detect.py": "cmake:CMakeLists.txt",
     "authoring/tests/test_phase3_contracts.py": "cmake:CMakeLists.txt",
     "graphics/tests/test_dawn_bootstrap_source.py": "cmake:CMakeLists.txt",
     "graphics/tests/test_dawn_provider_topology.py": "cmake:CMakeLists.txt",
     "packages/vellum-swift/scripts/test_run_sterile_proof.py": "cmake:packages/vellum-swift/CMakeLists.txt",
     "tools/android/test_check_android_objects.py": "workflow:android.yml",
     "tools/android/test_android_gpu_surface.cmake": "workflow:android.yml",
+    "tools/draco/test_check_draco.py": "cmake:CMakeLists.txt",
     "tools/mirror/consumer/threejs-demo/asset_cleanup_test.cmake": "cmake:tools/mirror/consumer/threejs-demo/CMakeLists.txt",
     "tools/mirror/consumer/threejs-demo/asset_cleanup_negative_test.cmake": "cmake:tools/mirror/consumer/threejs-demo/CMakeLists.txt",
     "tools/mirror/consumer/threejs-demo/asset_failure_test.cmake": "cmake:tools/mirror/consumer/threejs-demo/CMakeLists.txt",
@@ -509,6 +518,7 @@
     "web/tests/test_browser_process_cleanup.py": "cmake:web/CMakeLists.txt",
     "web/tests/test_browser_proof_wait.py": "cmake:web/CMakeLists.txt",
     "web/tests/test_layout_contract.py": "cmake:web/CMakeLists.txt",
+    "web/tests/test_make_native_reference.py": "cmake:web/CMakeLists.txt",
     "web/tests/test_superconvolver_negative_control.py": "cmake:web/CMakeLists.txt",
     "web/tests/test_web_dist_imports.py": "cmake:web/CMakeLists.txt"
   }

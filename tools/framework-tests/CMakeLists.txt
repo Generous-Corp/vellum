@@ -103,6 +103,15 @@ vellum_add_framework_test(render-surface-logic
 target_include_directories(vellum-framework-render-surface-logic-test PRIVATE
     "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
 
+# SkpFrameCapture records a frame and serializes a .skp without a GPU.
+vellum_add_framework_test(skp-capture
+    SOURCES skp_capture_test.cpp
+    UNITS Vellum::MirrorRender_2d)
+# The PNG fixture comes from HeadlessSurface, whose header includes the device
+# layer's.
+target_include_directories(vellum-framework-skp-capture-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     vellum_add_framework_test(canvas-raster-parity
         SOURCES canvas_raster_parity_test.cpp
@@ -155,6 +164,23 @@ vellum_add_framework_test(runtime-import-parsers
 target_compile_definitions(vellum-framework-runtime-import-parsers-test PRIVATE
     VELLUM_REPO_ROOT="${PROJECT_SOURCE_DIR}")
 
+# Stitch transport-bar parity gate: normalized layout IR and a headless Skia
+# raster against references produced by the same pipeline. The raster backend
+# is Apple-only in this lane, like the other raster proofs above.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    vellum_add_framework_test(stitch-transport-bar-parity
+        SOURCES stitch_transport_bar_parity_test.cpp
+        UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
+    target_compile_definitions(vellum-framework-stitch-transport-bar-parity-test PRIVATE
+        VELLUM_REPO_ROOT="${PROJECT_SOURCE_DIR}")
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES stitch_transport_bar_parity_test.cpp)
+endif()
+
+vellum_add_framework_test(design-import-designmd
+    SOURCES design_import_designmd_test.cpp
+    UNITS Vellum::MirrorDesign_import)
+
 vellum_add_framework_test(native-materializer-part3
     SOURCES native_materializer_part3_test.cpp
     UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
@@ -186,6 +212,18 @@ else()
         PASS_REGULAR_EXPRESSION "PASS quickjs_is_not_reported_as_v8\n.*8 cases, 7 failed")
 endif()
 
+# The Draco decoder is built in only with VELLUM_ENABLE_DRACO. The test expects
+# the build's own answer, so a build without Draco is the control: it expects the
+# stub and fails if a decode succeeds.
+vellum_add_framework_test(draco-decoder
+    SOURCES draco_decoder_test.cpp
+    UNITS Vellum::MirrorRender_2d)
+if(VELLUM_ENABLE_DRACO)
+    target_compile_definitions(vellum-framework-draco-decoder-test PRIVATE VELLUM_TEST_EXPECT_DRACO=1)
+else()
+    target_compile_definitions(vellum-framework-draco-decoder-test PRIVATE VELLUM_TEST_EXPECT_DRACO=0)
+endif()
+
 # The scripted WebGPU binding against a headless Dawn device (the Null
 # adapter). The provider exports the gpu_runtime surface ABI, so these tests
 # use Vellum::Gpu and keep the provider's Dawn copy process-wide. They need the
@@ -205,10 +243,123 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
         UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
     target_include_directories(vellum-framework-gpu-surface-device-test PRIVATE
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
-    set_tests_properties(vellum.framework.gpu-surface-device PROPERTIES SKIP_RETURN_CODE 77)
+    # In the GPU lane (VELLUM_REQUIRE_GPU=ON) a missing or broken device is a
+    # failure, not a skip: the probe exits 1 instead of 77.
+    if(VELLUM_REQUIRE_GPU)
+        target_compile_definitions(vellum-framework-gpu-surface-device-test PRIVATE VELLUM_REQUIRE_GPU_DEVICE=1)
+        add_test(NAME vellum.framework.gpu-surface-device-required-failure
+            COMMAND "${CMAKE_COMMAND}"
+                -DTEST_EXECUTABLE=$<TARGET_FILE:vellum-framework-gpu-surface-device-test>
+                -DTEST_ENVIRONMENT=VELLUM_TEST_FORCE_DAWN_BOOTSTRAP_FAILURE=1
+                -DEXPECTED_OUTPUT=FAIL
+                -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+        set_tests_properties(vellum.framework.gpu-surface-device-required-failure
+            PROPERTIES LABELS framework)
+    else()
+        set_tests_properties(vellum.framework.gpu-surface-device PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+    # HeadlessSurface renders on a real device and reads the pixels back.
+    vellum_add_framework_test(headless-surface-gpu
+        SOURCES headless_surface_gpu_test.cpp
+        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    target_include_directories(vellum-framework-headless-surface-gpu-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+    # In the GPU lane (VELLUM_REQUIRE_GPU=ON) a missing or broken device is a
+    # failure, not a skip: the probe exits 1 instead of 77.
+    if(VELLUM_REQUIRE_GPU)
+        target_compile_definitions(vellum-framework-headless-surface-gpu-test PRIVATE VELLUM_REQUIRE_GPU_DEVICE=1)
+        add_test(NAME vellum.framework.headless-surface-gpu-required-failure
+            COMMAND "${CMAKE_COMMAND}"
+                -DTEST_EXECUTABLE=$<TARGET_FILE:vellum-framework-headless-surface-gpu-test>
+                -DTEST_ENVIRONMENT=VELLUM_TEST_FORCE_HEADLESS_SURFACE_FAILURE=1
+                -DEXPECTED_OUTPUT=FAIL
+                -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+        set_tests_properties(vellum.framework.headless-surface-gpu-required-failure
+            PROPERTIES LABELS framework)
+    else()
+        set_tests_properties(vellum.framework.headless-surface-gpu PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+    # A GPU probe skips (exit 77) without a device, except in the GPU lane
+    # (VELLUM_REQUIRE_GPU=ON), where the same condition fails and a negative
+    # control forces it to prove the probe reports a failure, not a skip.
+    function(vellum_framework_gpu_probe name)
+        set(_target "vellum-framework-${name}-test")
+        if(VELLUM_REQUIRE_GPU)
+            target_compile_definitions(${_target} PRIVATE VELLUM_REQUIRE_GPU_DEVICE=1)
+            add_test(NAME vellum.framework.${name}-required-failure
+                COMMAND "${CMAKE_COMMAND}"
+                    -DTEST_EXECUTABLE=$<TARGET_FILE:${_target}>
+                    -DTEST_ENVIRONMENT=VELLUM_TEST_FORCE_GPU_UNAVAILABLE=1
+                    -DEXPECTED_OUTPUT=FAIL
+                    -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+            set_tests_properties(vellum.framework.${name}-required-failure
+                PROPERTIES LABELS framework)
+        else()
+            set_tests_properties(vellum.framework.${name} PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
+    endfunction()
+    # SkiaSurface frames, retained layers, the persistent scene and readback.
+    vellum_add_framework_test(skia-surface-frames
+        SOURCES skia_surface_frames_test.cpp
+        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    target_include_directories(vellum-framework-skia-surface-frames-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+    vellum_framework_gpu_probe(skia-surface-frames)
+    # Canvas path fills and strokes rasterized on the device and read back.
+    vellum_add_framework_test(canvas-path-raster
+        SOURCES canvas_path_raster_test.cpp
+        UNITS Vellum::MirrorRender_2d Vellum::MirrorView_core Vellum::DawnHeaders Vellum::Gpu)
+    target_include_directories(vellum-framework-canvas-path-raster-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+    vellum_framework_gpu_probe(canvas-path-raster)
+    # The glyph preblend every surface is created with, and that text agrees
+    # across the surface, its retained layers and its scene target.
+    vellum_add_framework_test(text-raster-policy
+        SOURCES text_raster_policy_test.cpp
+        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    target_include_directories(vellum-framework-text-raster-policy-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+    target_compile_definitions(vellum-framework-text-raster-policy-test PRIVATE
+        VELLUM_TEST_FONT_PATH="${PROJECT_SOURCE_DIR}/framework/external/fonts/JetBrainsMono-Regular.ttf")
+    vellum_framework_gpu_probe(text-raster-policy)
+    # Caller-supplied SkSL whose names match Graphite's own runtime-effect names.
+    vellum_add_framework_test(runtime-effect-names-gpu
+        SOURCES runtime_effect_names_gpu_test.cpp
+        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    target_include_directories(vellum-framework-runtime-effect-names-gpu-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+    vellum_framework_gpu_probe(runtime-effect-names-gpu)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        # A presentable surface on a CAMetalLayer no window hosts: swapchain
+        # configuration, the acquired texture's size, and fractional-scale readback.
+        vellum_add_framework_test(gpu-surface-swapchain-macos
+            SOURCES gpu_surface_swapchain_macos_test.mm
+            UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-gpu-surface-swapchain-macos-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_link_libraries(vellum-framework-gpu-surface-swapchain-macos-test PRIVATE
+            "-framework QuartzCore")
+        set_tests_properties(vellum.framework.gpu-surface-swapchain-macos PROPERTIES TIMEOUT 120)
+        vellum_framework_gpu_probe(gpu-surface-swapchain-macos)
+    else()
+        set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+            "gpu_surface_swapchain_macos_test.mm")
+    endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "gpu_surface_swapchain_macos_test.mm")
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "runtime_effect_names_gpu_test.cpp")
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "text_raster_policy_test.cpp")
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "canvas_path_raster_test.cpp")
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "skia_surface_frames_test.cpp")
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "gpu_surface_device_test.cpp")
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "headless_surface_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "webgpu_error_scopes_test.cpp")
 endif()

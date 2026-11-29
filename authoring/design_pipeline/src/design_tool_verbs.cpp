@@ -4,6 +4,8 @@
 // opens a window.
 
 #include "design_tool_verbs.hpp"
+#include "design_tool_io.hpp"
+#include "strict_json.hpp"
 
 #include <vellum/design/design_adherence.hpp>
 #include <vellum/design/design_ledger.hpp>
@@ -85,6 +87,24 @@ std::string read_text_file(const fs::path& p) {
     std::stringstream ss;
     ss << f.rdbuf();
     return ss.str();
+}
+
+bool read_text_file_checked(const fs::path& p, std::string& out) {
+    out.clear();
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec) || ec) return false;
+    // Read through the C stream so a read error is observable (ferror) and a
+    // stop before EOF is a failure; `ss << f.rdbuf()` records errors on the
+    // destination stream, never on the input, so it cannot detect them.
+#if defined(_WIN32)
+    std::FILE* fp = _wfopen(p.c_str(), L"rb");
+#else
+    std::FILE* fp = std::fopen(p.c_str(), "rb");
+#endif
+    if (!fp) return false;
+    const bool ok = read_stream_checked(fp, out);
+    std::fclose(fp);
+    return ok;
 }
 
 // Atomic write: a full write to a sibling temp file, verified, then a rename
@@ -438,7 +458,11 @@ int run_lint_adherence(const std::vector<std::string>& rest) {
         std::cerr << "Error: cannot read " << js_file << "\n";
         return 1;
     }
-    const std::string js = read_text_file(js_file);
+    std::string js;
+    if (!read_text_file_checked(js_file, js)) {
+        std::cerr << "Error: cannot read " << js_file << "\n";
+        return 1;
+    }
 
     vellum::design::DesignManifest manifest;
     if (!manifest_file.empty()) {
@@ -555,21 +579,34 @@ int run_record(const std::vector<std::string>& rest) {
     // the recorded history on the next write.
     vellum::design::DesignLedger ledger;
     if (fs::exists(ledger_path)) {
-        const std::string raw = read_text_file(ledger_path);
+        std::string raw;
+        if (!read_text_file_checked(ledger_path, raw)) {
+            std::cerr << "Error: cannot read ledger " << ledger_path.string()
+                      << "; refusing to touch it.\n";
+            return 1;
+        }
         const bool blank = raw.find_first_not_of(" \t\r\n") == std::string::npos;
         if (!blank) {
             bool valid = false;
             try {
-                auto probe = choc::json::parse(raw);
-                valid = probe.isObject();
+                // Whole-document parse: choc::json::parse accepts a valid
+                // prefix, so trailing content would be dropped on the next write.
+                const auto doc = vellum::authoring::strict_json::parse_document(raw);
+                valid = doc.has_value() && doc->isObject();
+                choc::value::Value probe = valid ? *doc : choc::value::Value();
                 // parse_ledger silently drops malformed assets, so a ledger
                 // whose "assets" is not an array of objects must be refused
                 // here rather than rewritten as empty.
                 if (valid && probe.hasObjectMember("assets")) {
                     const auto assets = probe["assets"];
                     valid = assets.isArray();
-                    for (uint32_t i = 0; valid && i < assets.size(); ++i)
-                        valid = assets[i].isObject();
+                    // An asset without a non-empty string name is dropped by
+                    // parse_ledger too, so it is refused for the same reason.
+                    for (uint32_t i = 0; valid && i < assets.size(); ++i) {
+                        valid = assets[i].isObject() && assets[i].hasObjectMember("name") &&
+                                assets[i]["name"].isString() &&
+                                !assets[i]["name"].getString().empty();
+                    }
                 }
             } catch (...) {
                 // Catch-all, not catch(std::exception&): this CLI co-links Yoga
@@ -611,12 +648,21 @@ int run_record(const std::vector<std::string>& rest) {
         // so `--reconcile` from any cwd does not wrongly delete valid entries.
         const fs::path ledger_dir = ledger_path.has_parent_path() ? ledger_path.parent_path()
                                                                   : fs::path(".");
+        bool probe_failed = false;
         auto removed = vellum::design::reconcile(ledger, [&](const std::string& p) {
             fs::path fp(p);
             if (fp.is_relative()) fp = ledger_dir / fp;
             std::error_code ec;
-            return fs::exists(fp, ec);
+            const bool present = fs::exists(fp, ec);
+            // An inspection error is not proof the asset is gone: abort
+            // rather than drop it from the recorded history.
+            if (ec) probe_failed = true;
+            return present || ec.value() != 0;
         });
+        if (probe_failed) {
+            std::cerr << "Error: cannot inspect an asset path; ledger left unchanged.\n";
+            return 1;
+        }
         if (!write_text_file(ledger_path, vellum::design::ledger_to_json(ledger))) {
             std::cerr << "Error: cannot write " << ledger_path.string() << "\n";
             return 1;
