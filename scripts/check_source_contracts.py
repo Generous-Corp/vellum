@@ -477,7 +477,12 @@ def _package_covered(root: Path, rel_path: str) -> bool:
     except (KeyError, TypeError, json.JSONDecodeError):
         return False
     local = str(PurePosixPath(*parts[2:]))
-    return any(fnmatch.fnmatch(local, pattern) for pattern in script.split() if "*" in pattern)
+    for token in script.split():
+        token = token.strip("'\"")
+        token = token[2:] if token.startswith("./") else token
+        if "*" in token and fnmatch.fnmatch(local, token) or token == local:
+            return True
+    return False
 
 
 def test_resolves(root: Path, reference: str, ctests: set[str]) -> bool:
@@ -612,7 +617,7 @@ def _check_references(findings: list[Finding], root: Path, entry: dict[str, Any]
               and not item["url"].startswith("https://")]
     for label, rel in paths:
         path = contained_path(root, rel)
-        if path is None or not path.exists():
+        if path is None or not path.is_file():
             _add(findings, f"missing-{label.replace(' ', '-')}", source,
                  f"{label} does not exist: {rel!r}", path=rel if isinstance(rel, str) else None)
     ref = _as_object(validation.get("render_reference"))
@@ -654,7 +659,7 @@ def _check_references(findings: list[Finding], root: Path, entry: dict[str, Any]
                   and test_resolves(root, target, ctests)) or \
                  (item.get("check") == "journey" and journey_resolves(root, target)) or \
                  (item.get("check") == "fixtures" and contained_path(root, target) is not None
-                  and contained_path(root, target).exists())
+                  and contained_path(root, target).is_file())
         if landed:
             _add(findings, "pending-item-landed", source,
                  f"pending {item.get('check')} item now exists; move it into the contract: {target}",

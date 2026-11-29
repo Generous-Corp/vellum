@@ -243,6 +243,30 @@ class SourceContractReferenceTests(unittest.TestCase):
                                                             encoding="utf-8")
             self.assertEqual(checker.ctest_names(root), {"t.live"})
 
+    def test_file_references_must_be_files(self) -> None:
+        registry, entry = self.mutate("stitch")
+        entry["validation"]["fixtures"].append("fixtures/runtime-import/stitch")
+        self.assert_code(registry, "missing-fixture")
+        registry, entry = self.mutate("rn")
+        entry["pending"].append({"check": "fixtures", "item": "fixtures/runtime-import/rn",
+                                 "reason": "a directory is not a fixture file", "pr": None})
+        self.assertNotIn("pending-item-landed", codes(registry))
+
+    def test_package_scripts_may_name_exact_test_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = root / "packages" / "demo"
+            (package / "test").mkdir(parents=True)
+            for name in ("exact.test.js", "quoted.test.js", "glob.test.mjs", "other.test.js"):
+                (package / "test" / name).write_text("", encoding="utf-8")
+            (package / "package.json").write_text(json.dumps({"scripts": {
+                "test": "node --test ./test/exact.test.js 'test/quoted.test.js' test/*.test.mjs"}}),
+                encoding="utf-8")
+            for name in ("exact.test.js", "quoted.test.js", "glob.test.mjs"):
+                self.assertTrue(checker.test_resolves(root, f"package:packages/demo/test/{name}", set()),
+                                name)
+            self.assertFalse(checker.test_resolves(root, "package:packages/demo/test/other.test.js", set()))
+
 
 if __name__ == "__main__":
     unittest.main()
