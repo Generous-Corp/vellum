@@ -193,11 +193,31 @@ int main(int argc, char** argv) {
         styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
     [accessibility_window setReleasedWhenClosed:NO];
     [accessibility_window.contentView addSubview:parent];
-    probe.child_at(0)->set_bounds({10, 20, 30, 40});
+    // The host lays out the root whenever it changes the viewport or paints,
+    // so the button keeps its box through layout rather than through a bounds
+    // write the next pass would discard.
+    auto* button = probe.child_at(0);
+    button->set_position(vellum::view::View::Position::absolute);
+    button->set_left(10);
+    button->set_top(20);
+    button->flex().preferred_width = 30;
+    button->flex().preferred_height = 40;
     auto verify_frame = [&](NSRect root_rect) {
+        // A paint can run layout at any point; run it here so the result does
+        // not depend on whether AppKit happened to draw.
+        probe.layout_children_if_needed();
+        if (button->bounds() != Rect{10, 20, 30, 40}) {
+            std::fprintf(stderr, "button laid out at %g,%g %gx%g\n", button->bounds().x,
+                         button->bounds().y, button->bounds().width, button->bounds().height);
+            return false;
+        }
         NSRect expected = [host_view convertRect:root_rect toView:nil];
         expected = [accessibility_window convertRectToScreen:expected];
-        return NSEqualRects([host_view.accessibilityChildren.firstObject accessibilityFrame], expected);
+        const NSRect actual = [host_view.accessibilityChildren.firstObject accessibilityFrame];
+        if (NSEqualRects(actual, expected)) return true;
+        std::fprintf(stderr, "accessibility frame is %s; wanted %s\n",
+                     NSStringFromRect(actual).UTF8String, NSStringFromRect(expected).UTF8String);
+        return false;
     };
     if (!verify_frame(NSMakeRect(20, 180, 60, 80)))
         return fail("accessibility frame ignores viewport scale or vertical letterbox");
