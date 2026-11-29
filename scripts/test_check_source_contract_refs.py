@@ -192,6 +192,19 @@ class SourceContractReferenceTests(unittest.TestCase):
         self.assertTrue(checker._function_handles_lane(text, "b", "two"))
         self.assertFalse(checker._function_handles_lane(text, "a", "two"))
         self.assertFalse(checker._function_handles_lane(text, "b", "three"))
+        commented = ('def a(x):\n    # "one"\n    return x\n\n\n'
+                     'def main():\n    # a(1, "one")\n    print("a(1)")\n')
+        self.assertFalse(checker._function_handles_lane(commented, "a", "one"))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "journey.py").write_text(
+                'def run(x):\n    return "lane"\n\n\ndef main():\n    # run(1)\n    print("run(2)")\n',
+                encoding="utf-8")
+            self.assertFalse(checker.journey_resolves(root, "journey.py::run"))
+            self.assertFalse(checker.journey_resolves(root, "journey.py::run[lane]"))
+            (root / "journey.py").write_text(
+                'def run(x):\n    return "lane"\n\n\ndef main():\n    run(1)\n', encoding="utf-8")
+            self.assertTrue(checker.journey_resolves(root, "journey.py::run[lane]"))
 
     def test_a_parser_symbol_needs_a_definition(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -220,6 +233,14 @@ class SourceContractReferenceTests(unittest.TestCase):
                 "#[==[ vellum_add_framework_test(hidden) ]==]\n"
                 "message(\"# not a comment\") # vellum_add_framework_test(trailing)\n",
                 encoding="utf-8")
+            self.assertEqual(checker.ctest_names(root), {"t.live"})
+            (root / "CMakeLists.txt").write_text(
+                "add_subdirectory(live)\n#[[\nadd_subdirectory(hidden)\n]]\n# add_subdirectory(line)\n",
+                encoding="utf-8")
+            for name in ("live", "hidden", "line"):
+                (root / name).mkdir()
+                (root / name / "CMakeLists.txt").write_text(f"add_test(NAME t.{name} COMMAND x)\n",
+                                                            encoding="utf-8")
             self.assertEqual(checker.ctest_names(root), {"t.live"})
 
 

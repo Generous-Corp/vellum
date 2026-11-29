@@ -18,6 +18,7 @@ workflow warning annotation, without ever failing a check on the date alone.
 from __future__ import annotations
 
 import argparse
+import ast
 import dataclasses
 import fnmatch
 import functools
@@ -425,7 +426,7 @@ def cmake_graph(root: Path) -> list[Path]:
         if not cmake.is_file() or cmake in seen:
             continue
         seen.append(cmake)
-        text = cmake.read_text(encoding="utf-8", errors="replace")
+        text = _strip_cmake_comments(cmake.read_text(encoding="utf-8", errors="replace"))
         for name in re.findall(r"(?m)^\s*add_subdirectory\(\s*\"?([A-Za-z0-9_./-]+)\"?", text):
             child = (directory / name).resolve()
             try:
@@ -491,15 +492,38 @@ def test_resolves(root: Path, reference: str, ctests: set[str]) -> bool:
     return False
 
 
+@functools.lru_cache(maxsize=16)
+def _python_tree(text: str) -> ast.Module | None:
+    try:
+        return ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+
+
+def _called_name(call: ast.Call) -> str | None:
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    if isinstance(call.func, ast.Attribute):
+        return call.func.attr
+    return None
+
+
 def journey_resolves(root: Path, reference: str) -> bool:
+    """True when the journey names a top-level function that the file defines
+    and calls (other than `validate`, the entry point), and, for a lane, that
+    the function handles that lane. Python syntax is parsed, so comments and
+    string text never satisfy the check."""
     match = JOURNEY.fullmatch(reference)
     if not match or contained_path(root, match["path"]) is None:
         return False
     text = _read(root, match["path"])
     function = match["name"]
-    if not re.search(rf"(?m)^\s*def {function}\(", text):
+    tree = _python_tree(text)
+    if tree is None or not any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                               and node.name == function for node in tree.body):
         return False
-    if function != "validate" and len(re.findall(rf"\b{function}\(", text)) < 2:
+    if function != "validate" and not any(
+            isinstance(node, ast.Call) and _called_name(node) == function for node in ast.walk(tree)):
         return False
     if not match["lane"]:
         return True
@@ -507,26 +531,26 @@ def journey_resolves(root: Path, reference: str) -> bool:
 
 
 def _function_handles_lane(text: str, function: str, lane: str) -> bool:
-    """True when the named function's own body names the lane, or a call to the
-    function passes the lane as a literal argument. A lane named elsewhere in
-    the file, for another function, does not count."""
-    literal = f'"{lane}"'
-    start = re.search(rf"(?m)^def {function}\(", text)
-    if start is None:
+    """True when the named top-level function's own body uses the lane as a
+    string literal, or a call to the function passes it as a literal argument.
+    A lane named elsewhere in the file, in a comment or for another function,
+    does not count."""
+    tree = _python_tree(text)
+    if tree is None:
         return False
-    following = re.search(r"(?m)^(?:def |class |@|if __name__)", text[start.end():])
-    body = text[start.end():start.end() + following.start()] if following else text[start.end():]
-    if literal in body:
-        return True
-    for call in re.finditer(rf"\b{function}\(", text):
-        if call.start() == start.start() + len("def "):
-            continue
-        depth, j = 1, call.end()
-        while j < len(text) and depth:
-            depth += {"(": 1, ")": -1}.get(text[j], 0)
-            j += 1
-        if literal in text[call.end():j]:
-            return True
+
+    def is_lane(node: ast.AST) -> bool:
+        return isinstance(node, ast.Constant) and node.value == lane
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function:
+            if any(is_lane(child) for stmt in node.body for child in ast.walk(stmt)):
+                return True
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _called_name(node) == function:
+            arguments = list(node.args) + [keyword.value for keyword in node.keywords]
+            if any(is_lane(child) for argument in arguments for child in ast.walk(argument)):
+                return True
     return False
 
 
