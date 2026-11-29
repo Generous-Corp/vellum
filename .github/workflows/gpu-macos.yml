@@ -1692,9 +1692,12 @@ jobs:
     # A merge group GitHub rebuilt for the same entry destroys the old one,
     # and Actions sends no event for that, so the old group's proof would keep
     # its place in the Mac queue or keep building. The newer group cancels it.
+    # On the push to main it does the opposite cleanup: a passing group merges
+    # every entry ahead of it and leaves their own groups running, so it
+    # cancels the unfinished proofs of groups that are now ancestors of main.
     # This job is independent of the proof jobs: nothing it concludes can
     # skip or satisfy them.
-    if: github.event_name == 'merge_group'
+    if: github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -1705,10 +1708,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/cancel_destroyed_queue_proofs.py
+          sparse-checkout: |
+            scripts/cancel_destroyed_queue_proofs.py
+            scripts/cancel_merged_queue_proofs.py
           sparse-checkout-cone-mode: false
 
       - name: Cancel older proofs of this queue entry
+        if: github.event_name == 'merge_group'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1716,3 +1722,12 @@ jobs:
             --repository "$GITHUB_REPOSITORY" \
             --ref "$GITHUB_REF" \
             --run-id "$GITHUB_RUN_ID"
+
+      - name: Cancel proofs of queue entries that are already in main
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I scripts/cancel_merged_queue_proofs.py \
+            --repository "$GITHUB_REPOSITORY" \
+            --sha "$GITHUB_SHA"

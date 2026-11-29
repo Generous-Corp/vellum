@@ -1660,14 +1660,22 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertNotIn("cancel-destroyed-groups", jobs[job], job)
         helper = jobs["cancel-destroyed-groups"]
         self.assertEqual([line for line in helper.splitlines() if line.startswith("    if:")],
-                         ["    if: github.event_name == 'merge_group'"])
+                         ["    if: github.event_name == 'merge_group' || "
+                          "(github.event_name == 'push' && github.ref == 'refs/heads/main')"])
         self.assertIn("    permissions:\n      actions: write\n      contents: read\n    steps:", helper)
         self.assertEqual(gpu.count("actions: write"), 1)
         self.assertIn("python3 -I scripts/cancel_destroyed_queue_proofs.py", helper)
         self.assertIn('--ref "$GITHUB_REF"', helper)
         self.assertIn('--run-id "$GITHUB_RUN_ID"', helper)
+        # The merged-entry cancellation runs only on the push to main, passes
+        # the pushed commit, and the destroyed-group one stays merge_group only.
+        self.assertIn("python3 -I scripts/cancel_merged_queue_proofs.py", helper)
+        self.assertIn('--sha "$GITHUB_SHA"', helper)
+        self.assertEqual(helper.count("        if: github.event_name == 'merge_group'\n"), 1)
+        self.assertEqual(helper.count("        if: github.event_name == 'push'\n"), 1)
         self.assertIn("persist-credentials: false", helper)
         self.assertTrue((ROOT / "scripts" / "cancel_destroyed_queue_proofs.py").is_file())
+        self.assertTrue((ROOT / "scripts" / "cancel_merged_queue_proofs.py").is_file())
 
     def test_gpu_local_runner_policy_rejects_guard_mutations(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
