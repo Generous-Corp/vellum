@@ -126,6 +126,20 @@ class SourceContractsTest(unittest.TestCase):
         self.assertIn("invalid-kind", codes)
         self.assertIn("invalid-dispatch-kind", codes)
 
+    def test_design_source_labels_ignore_commented_out_branches(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / checker.DESIGN_IMPORT
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                'std::optional<DesignSource> parse_design_source(const std::string& name) {\n'
+                '    if (name == "figma") return DesignSource::figma;\n'
+                '    // if (name == "pencil") return DesignSource::pencil;\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(checker._design_source_labels(root), {"figma"})
+
     def test_stale_source_contract_warns(self) -> None:
         registry, entry = self.mutate("stitch")
         entry["last_verified"] = "2020-01-01"

@@ -196,7 +196,9 @@
       "runtime_export_shape": "Static JSON; no runtime bundle. Parsed offline by `pulp import-design --from figma-plugin`.",
       "runtime_requirements": {"sdk_min": "0.2.3", "surface_refs": ["framework/core/view"]},
       "parser": {"file": "framework/core/view/src/design_import.cpp", "runtime_file": "framework/core/view/src/design_import.cpp", "runtime": null, "static": "parse_figma_plugin_json"},
-      "format_versions": [],
+      "format_versions": [
+        {"version": "2026.05-figma-plugin-v1", "fixture_paths": ["fixtures/source-detection/figma-plugin/2026.05/scene.pulp.json"], "expected_paths": ["fixtures/source-detection/figma-plugin/2026.05/expected.json"]}
+      ],
       "validation": {
         "tests": ["lane:cli/tests/test_import_backend.py", "package:packages/vellum-design-ir/test/figma-plugin.test.js", "ctest:vellum.design-emitter-conformance"],
         "fixtures": ["fixtures/design-ir/figma-plugin-a.export.json"],
@@ -222,7 +224,7 @@
       "detected_artifact_shape": "SVG document plus JSON control-map sidecar with provenance, svg_sha256, positive canvas dimensions, and #id selectors.",
       "runtime_export_shape": "Validation-only preconverted SVG lane; no source conversion or generated runtime export is accepted until the sidecar contract passes.",
       "runtime_requirements": {"sdk_min": "0.2.3", "surface_refs": ["framework/core/view", "product/source-detection.json"]},
-      "parser": {"file": "framework/core/view/src/design_import.cpp", "runtime": null, "static": null},
+      "parser": {"file": "cli/vellum_import_assets.py", "runtime": null, "static": "validate_preconverted_svg"},
       "format_versions": [],
       "validation": {
         "tests": ["lane:cli/tests/test_import_backend.py"],

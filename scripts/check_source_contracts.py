@@ -338,8 +338,9 @@ def _read(root: Path, rel_path: str) -> str:
 
 
 def _design_source_labels(root: Path) -> set[str]:
+    text = _strip_code_comments(_read(root, DESIGN_IMPORT), DESIGN_IMPORT)
     match = re.search(r"parse_design_source\s*\([^)]*\)\s*\{(?P<body>.*?)\n\}",
-                      _read(root, DESIGN_IMPORT), flags=re.S)
+                      text, flags=re.S)
     return set(re.findall(r'name\s*==\s*"([^"]+)"', match.group("body"))) if match else set()
 
 

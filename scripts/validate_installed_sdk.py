@@ -538,6 +538,11 @@ def validate_installed_frame_import(prefix: Path, root: Path, env: dict[str, str
         raise ValidationError(f"Changed {lane} input did not advance the import lock")
 
 
+def validate_installed_v0_import(prefix: Path, root: Path, env: dict[str, str]) -> None:
+    """Run the installed SDK's dedicated v0 frame-import journey."""
+    validate_installed_frame_import(prefix, root, env, "v0")
+
+
 def installed_payload_name(relative: str) -> str:
     """The archive-payload name of an installed file.
 
@@ -1246,7 +1251,7 @@ def validate(
         custom_component_produced = False
         if native_enabled:
             validate_installed_source_imports(prefix, root, journey_env)
-            validate_installed_frame_import(prefix, root, journey_env, "v0")
+            validate_installed_v0_import(prefix, root, journey_env)
             validate_installed_source_detection(prefix, root, journey_env)
             validate_installed_stitch_import(prefix, root, journey_env)
             validate_installed_baked_emit(prefix, root, journey_env)
