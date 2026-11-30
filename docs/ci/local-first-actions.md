@@ -174,8 +174,14 @@ the selector for these two required GPU jobs.
 A pull request does not run the full GPU proof by default. `gpu-macos-arm64`
 (the same required context, the same job) runs the cheap lane instead: the
 release-source contract, a configure and build with the same flags as the full
-proof (the pinned Skia/Dawn archive, mirror and RmlUi included), and
-`ctest -L pr-fast`. `sterile-consumer` prints a notice on a hosted runner. The
+proof (the pinned Skia/Dawn archive, mirror, RmlUi and the pinned Pulp
+view-audio archive included), and `ctest -L pr-fast`, then the slow-class
+tests the base lists as `cheap-lane-extra` in `scripts/ctest_classes.json`
+(the mirror install consumer and the design emitter conformance test, which
+need that archive). The list and the script that reads it come from the base,
+so a pull request cannot drop a test from the lane. The full proof runs the
+manifest's `run-first` tests before the rest of ctest, so the tests that most
+often fail end the job early. `sterile-consumer` prints a notice on a hosted runner. The
 merge group runs the full GPU proof and `sterile-consumer` exactly as before,
 on the merged tree, so `main` keeps its guarantee. The cheap lane writes no
 `vellum-gpu-proof-tree` receipt, so the merge group never reuses a cheap run in

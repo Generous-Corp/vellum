@@ -564,6 +564,20 @@ jobs:
           printf 'VELLUM_PHASE3_TEST_BUNDLE=%s\n' "$bundle" \
             >> "$GITHUB_ENV"
 
+      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/mirror/fetch_view_audio_archive.py \
+            --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp \
+            --output-dir "$RUNNER_TEMP/pulp-view-audio" \
+            --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
+          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
+            "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
+
       # The cheap pull-request lane: the same configure as the full proof
       # (the pinned Skia/Dawn archive, mirror and RmlUi included) without the
       # GPU adapter, so a compile or link error anywhere in the GPU backend
@@ -581,6 +595,7 @@ jobs:
             -DVELLUM_ENABLE_MIRROR=ON \
             -DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR" \
             -DVELLUM_ENABLE_DRACO=ON \
+            -DVELLUM_VIEW_AUDIO_ARCHIVE="$VELLUM_VIEW_AUDIO_ARCHIVE" \
             -DVELLUM_ENABLE_RMLUI=ON \
             -DVELLUM_RMLUI_VELLUM_RENDERER=ON
           cmake --build build-cheap --parallel "$VELLUM_BUILD_JOBS"
@@ -594,7 +609,35 @@ jobs:
           # value, including an unknown one, keeps the serial run.
           parallel=""
           if [ "$CTEST_PARALLEL_SETTING" = on ]; then parallel=yes; fi
-          ctest --test-dir build-cheap -L pr-fast --no-tests=error --output-on-failure ${parallel:+-j4}
+          status=0
+          ctest --test-dir build-cheap -L pr-fast --no-tests=error --output-on-failure ${parallel:+-j4} || status=$?
+          # The slow-class tests the base lists in scripts/ctest_classes.json
+          # under cheap-lane-extra also run here: the cheap configure passes
+          # them the view-audio archive, so they no longer first meet a change
+          # in the merge group. The list and the script that reads it come from
+          # the base, so a pull request cannot drop a test from this lane. A
+          # base without them (or without a git history to read) adds none.
+          base="$GITHUB_SHA^1"
+          selector="$RUNNER_TEMP/base-ctest-selection.py"
+          classes="$RUNNER_TEMP/base-ctest-classes.json"
+          extra=""
+          if git show "$base:scripts/ctest_selection.py" > "$selector" 2>/dev/null &&
+             git show "$base:scripts/ctest_classes.json" > "$classes" 2>/dev/null; then
+            extra="$(python3 -I "$selector" cheap-lane-extra "$classes" --regex)" || { echo "::error::the base's cheap-lane-extra list is malformed"; status=1; extra=""; }
+          fi
+          if [ -n "$extra" ]; then
+            # Every listed test must exist in this build: a regex that matches
+            # fewer tests than the list names would silently run less.
+            want="$(python3 -I "$selector" cheap-lane-extra "$classes" | wc -l | tr -d ' ')"
+            have="$(ctest --test-dir build-cheap -N -R "$extra" | sed -n 's/^Total Tests: //p')"
+            if [ "$have" != "$want" ]; then
+              echo "::error::the cheap lane found $have of the $want tests the base lists in cheap-lane-extra"
+              status=1
+            else
+              ctest --test-dir build-cheap -R "$extra" --no-tests=error --output-on-failure ${parallel:+-j4} || status=$?
+            fi
+          fi
+          exit "$status"
 
       # Re-derive the verdict from scratch: the cheap lane may stand in for the
       # full proof only on a pull request, for a change the base's classifier
@@ -618,20 +661,6 @@ jobs:
             echo "::error::the cheap lane ran, but the base's classifier says: $verdict"
             exit 1
           fi
-
-      - name: Fetch and verify the pinned Pulp view-audio archive
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          python3 tools/mirror/fetch_view_audio_archive.py \
-            --root "$GITHUB_WORKSPACE" \
-            --repository Generous-Corp/pulp \
-            --output-dir "$RUNNER_TEMP/pulp-view-audio" \
-            --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
-          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
-            "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
 
       - name: Build the release GPU slice
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
@@ -982,14 +1011,30 @@ jobs:
           # and the counts are checked here too: any gap runs the serial pass.
           gpu_label='^gpu$'
           other_label='^(pr-fast|slow)$'
+          # The tests the manifest lists under run-first run before the rest,
+          # so the ones that most often fail end the job early instead of
+          # after the whole pass. They are left out of every later selection,
+          # so each still runs exactly once.
+          excl=()
+          first="$(python3 -I scripts/ctest_selection.py run-first scripts/ctest_classes.json --regex)" || exit 1
+          if [ -n "$first" ]; then
+            first_want="$(python3 -I scripts/ctest_selection.py run-first scripts/ctest_classes.json | wc -l | tr -d ' ')"
+            first_have="$(ctest --test-dir build-gpu -N -R "$first" | sed -n 's/^Total Tests: //p')"
+            if [ "$first_have" != "$first_want" ]; then
+              echo "::error::ctest found $first_have of the $first_want tests the manifest lists in run-first"
+              exit 1
+            fi
+            ctest --test-dir build-gpu -R "$first" --no-tests=error --output-on-failure || exit 1
+            excl=(-E "$first")
+          fi
           serial=true
           if [ "$CTEST_PARALLEL_SETTING" = split ] || [ "$CTEST_PARALLEL_SETTING" = on ]; then
-            count() { ctest --test-dir build-gpu -N "$@" | sed -n 's/^Total Tests: //p'; }
+            count() { ctest --test-dir build-gpu -N ${excl[@]+"${excl[@]}"} "$@" | sed -n 's/^Total Tests: //p'; }
             all="$(count || true)"; gpu="$(count -L "$gpu_label" || true)"
             other="$(count -L "$other_label" || true)"
             # The overlap is counted by test name, so the check does not depend
             # on how CTest combines repeated -L options.
-            names() { ctest --test-dir build-gpu -N "$@" | sed -n 's/^ *Test *#[0-9]*: //p' | sort -u; }
+            names() { ctest --test-dir build-gpu -N ${excl[@]+"${excl[@]}"} "$@" | sed -n 's/^ *Test *#[0-9]*: //p' | sort -u; }
             both="$(comm -12 <(names -L "$gpu_label") <(names -L "$other_label") | wc -l | tr -d ' ' || true)"
             if [[ "$all" =~ ^[0-9]+$ && "$gpu" =~ ^[0-9]+$ && "$other" =~ ^[0-9]+$ && "$both" =~ ^[0-9]+$ ]] &&
                [ "$all" -gt 0 ] && [ "$gpu" -gt 0 ] && [ "$other" -gt 0 ] &&
@@ -1000,7 +1045,7 @@ jobs:
             fi
           fi
           if [ "$serial" = true ]; then
-            ctest --test-dir build-gpu --output-on-failure
+            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} --output-on-failure
           else
             # Each process keeps its own log: both would otherwise write
             # build-gpu/Testing/Temporary/LastTest.log. ctest has no option to
@@ -1009,10 +1054,10 @@ jobs:
             # them, and ctest ignores a cost file it cannot parse, so the
             # processes can overwrite each other's copies without changing a
             # result. The trial run checks the logs for ctest errors.
-            ctest --test-dir build-gpu -L "$gpu_label" --no-tests=error --output-on-failure \
+            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} -L "$gpu_label" --no-tests=error --output-on-failure \
               --output-log "$RUNNER_TEMP/ctest-gpu.log" > "$RUNNER_TEMP/ctest-gpu.out" 2>&1 &
             gpu_pid=$!
-            ctest --test-dir build-gpu -L "$other_label" --no-tests=error --output-on-failure \
+            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
               --output-log "$RUNNER_TEMP/ctest-other.log" > "$RUNNER_TEMP/ctest-other.out" 2>&1 &
             other_pid=$!
             gpu_status=0
