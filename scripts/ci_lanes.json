@@ -557,6 +557,9 @@
         "script": "scripts/test_sterile_proof_vm.py"
       },
       {
+        "script": "scripts/test_scan_sdk_builder_paths.py"
+      },
+      {
         "script": "scripts/test_check_renderer_lock.py",
         "isolated": true
       },

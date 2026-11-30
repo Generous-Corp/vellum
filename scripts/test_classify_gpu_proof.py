@@ -413,8 +413,7 @@ class WorkflowStepTests(StepHarness):
                 continue
             self.assertIn("steps.classify.outputs.unaffected", condition, name)
         for name, condition in steps("sterile-consumer"):
-            if name in ("Report the reused sterile-consumer proof",
-                        "Compare with the journey the proof VM ran"):
+            if name == "Report the reused sterile-consumer proof":
                 continue
             self.assertIn("needs.gpu-macos-arm64.outputs.unaffected", condition, name)
 

@@ -203,6 +203,9 @@ jobs:
       # journey starts from what a fresh job on this runner starts with.
       - name: Record the starting environment for the in-VM sterile journey
         if: (vars.VELLUM_STERILE_CONSUMER_MODE == 'shadow' || vars.VELLUM_STERILE_CONSUMER_MODE == 'proof-vm') && (github.event_name == 'merge_group' || github.event_name == 'pull_request')
+        # Never fails the proof: without the recording the seal refuses and
+        # sterile-consumer runs the journey in its own VM.
+        continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
@@ -212,6 +215,7 @@ jobs:
       - name: Choose where the sterile-consumer journey runs
         id: sterile-mode
         if: (vars.VELLUM_STERILE_CONSUMER_MODE == 'shadow' || vars.VELLUM_STERILE_CONSUMER_MODE == 'proof-vm') && (github.event_name == 'merge_group' || github.event_name == 'pull_request')
+        continue-on-error: true
         env:
           MODE: ${{ vars.VELLUM_STERILE_CONSUMER_MODE }}
         run: echo "mode=$MODE" >> "$GITHUB_OUTPUT"
@@ -964,6 +968,33 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # A fresh VM has none of the builder's directories, so an SDK file that
+      # names one only works where it was built; the in-VM sterile journey
+      # would not notice, because the path still resolves here. Fail on the
+      # builder's exact roots: the runner directory, the tool cache, the
+      # per-user Darwin directory and the home's Library and dot entries.
+      # Not a generic /Users/ rule: the bundled node and the Skia provider
+      # carry /Users/ strings from their own build machines.
+      - name: Scan the SDK archive for the builder's own paths
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          darwin_user="$(getconf DARWIN_USER_DIR)"
+          darwin_user="$(dirname "${darwin_user%/}")"
+          python3 -I scripts/scan_sdk_builder_paths.py \
+            --archive "$RUNNER_TEMP/$VELLUM_RELEASE_ARCHIVE" \
+            --home "$HOME" \
+            --needle "$(dirname "$(dirname "$RUNNER_WORKSPACE")")/" \
+            --needle "$RUNNER_WORKSPACE/" \
+            --needle "$RUNNER_TEMP/" \
+            --needle "${RUNNER_TOOL_CACHE:?}/" \
+            --needle "$darwin_user/" \
+            --needle "/private$darwin_user/" \
+            --needle "$HOME/Library/" \
+            --needle "$HOME/." \
+            --output "$RUNNER_TEMP/sdk-builder-paths.json"
+
       - name: Verify renderer provenance and byte identity
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         run: |
@@ -1551,6 +1582,7 @@ jobs:
             ${{ runner.temp }}/sdk-second.json
             ${{ runner.temp }}/sdk-build-memory.log
             ${{ runner.temp }}/sdk-verification.json
+            ${{ runner.temp }}/sdk-builder-paths.json
             ${{ runner.temp }}/vellum-gpu-runtime-${{ env.VELLUM_RELEASE_VERSION }}-darwin-arm64.tar.gz
             ${{ runner.temp }}/vellum-gpu-runtime.sha256
             ${{ runner.temp }}/gpu-runtime-first.json
@@ -1591,6 +1623,7 @@ jobs:
         id: sterile-seal
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-mode.outputs.mode != ''
         continue-on-error: true
+        timeout-minutes: 5
         shell: bash
         working-directory: ${{ runner.temp }}
         run: |
@@ -1611,6 +1644,7 @@ jobs:
         id: sterile-input
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-seal.outcome == 'success'
         continue-on-error: true
+        timeout-minutes: 10
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: vellum-gpu-macos-arm64-evidence
@@ -1620,6 +1654,7 @@ jobs:
         id: sterile-journey
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-input.outcome == 'success'
         continue-on-error: true
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
@@ -1634,7 +1669,13 @@ jobs:
             python3 -I "$stage/sterile_proof_vm.py" exec \
               --baseline "$stage/baseline.env" --receipt "$stage/quarantine.json" \
               --home "$stage/home" --tmpdir "$stage/tmp" \
-              --report "$stage/out/isolation-checks.json" "${sets[@]}" -- "$@"
+              --report "$stage/out/isolation-checks.json" "${sets[@]}" -- "$@" || {
+              status=$?
+              # 3: the isolation check refused to run the command. That is
+              # the tool, not the consumer, so the result is `error`.
+              if [ "$status" -eq 3 ]; then touch "$stage/out/isolation-refused"; fi
+              return "$status"
+            }
           }
           # The same pinned browser sterile-consumer provisions, installed by
           # this job's own setup-chrome step.
@@ -1693,6 +1734,7 @@ jobs:
         id: sterile-evidence
         if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-seal.outcome == 'success'
         continue-on-error: true
+        timeout-minutes: 5
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-sterile-consumer-in-proof-vm-evidence
@@ -1710,6 +1752,7 @@ jobs:
         # continue-on-error: the seal's conclusion is success whenever it ran.
         if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-seal.conclusion == 'success'
         continue-on-error: true
+        timeout-minutes: 5
         shell: bash
         working-directory: ${{ runner.temp }}
         run: |
@@ -1733,11 +1776,14 @@ jobs:
         run: |
           set -euo pipefail
           # `error` is the tool or the runner (a refused seal, a failed
-          # download, an evidence upload that failed), never a consumer
-          # failure; `failure` is the journey itself failing.
+          # download, an isolation check that refused a command, an evidence
+          # upload that failed), never a consumer failure; `failure` is the
+          # journey itself failing.
           if [ "$SEAL" = skipped ] || [ -z "$SEAL" ]; then
             result=skipped
           elif [ "$SEAL" != success ] || [ "$INPUT" != success ]; then
+            result=error
+          elif [ -e "$RUNNER_TEMP/vellum-sterile-vm/out/isolation-refused" ]; then
             result=error
           elif [ "$JOURNEY" != success ]; then
             result=failure
@@ -1986,24 +2032,58 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      # Stop-rule evidence for the in-VM journey: whenever gpu-macos-arm64 ran
+      # Stop-rule evidence for the in-VM journey. Whenever gpu-macos-arm64 ran
       # it and this job also ran the journey in its own VM (`shadow`, or a
-      # `proof-vm` journey that failed), a different outcome is annotated here
-      # and in the job summary. It never changes this job's result.
+      # `proof-vm` journey that did not pass), this records both outcomes as
+      # one pair: this job's whole outcome so far (job.status, so a failure in
+      # any Mac step counts, not only the validator's), and the proof VM's
+      # result. A pair counts toward the stop rule only when both journeys
+      # actually ran (each `success` or `failure`; an in-VM `error` is the
+      # tool or the runner). The record goes to the job summary, an annotation
+      # and the vellum-sterile-journey-pair artifact. It never changes this
+      # job's result.
       - name: Compare with the journey the proof VM ran
-        if: always() && needs.gpu-macos-arm64.outputs.sterile_vm_mode != '' && needs.gpu-macos-arm64.outputs.sterile_vm_result != 'skipped' && steps.journey.outcome != 'skipped'
+        id: compare
+        if: always() && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true' && needs.gpu-macos-arm64.outputs.sterile_vm_mode != ''
         shell: bash
         env:
           MODE: ${{ needs.gpu-macos-arm64.outputs.sterile_vm_mode }}
           IN_VM: ${{ needs.gpu-macos-arm64.outputs.sterile_vm_result }}
-          SEPARATE: ${{ steps.journey.outcome }}
+          SEPARATE: ${{ job.status }}
         run: |
-          echo "sterile-consumer journey ($MODE): proof VM $IN_VM, separate VM $SEPARATE" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$IN_VM" = error ]; then
-            echo "::notice title=sterile-consumer in-VM journey did not run::the seal, the input download or the evidence upload failed; separate VM $SEPARATE ($MODE)"
-          elif [ "$IN_VM" != "$SEPARATE" ]; then
-            echo "::warning title=sterile-consumer journeys disagree::proof VM $IN_VM, separate VM $SEPARATE ($MODE)"
+          set -euo pipefail
+          counted=false
+          case "$IN_VM" in success|failure)
+            case "$SEPARATE" in success|failure) counted=true ;; esac ;;
+          esac
+          agree=false
+          if [ "$IN_VM" = "$SEPARATE" ]; then agree=true; fi
+          record="$(python3 -I -c 'import json, os, sys
+          e = os.environ
+          print(json.dumps({
+              "schema": "vellum.sterile-journey-pair.v1",
+              "run_id": e["GITHUB_RUN_ID"], "run_attempt": e["GITHUB_RUN_ATTEMPT"],
+              "event": e["GITHUB_EVENT_NAME"], "sha": e["GITHUB_SHA"], "mode": e["MODE"],
+              "in_proof_vm": e["IN_VM"], "separate_vm": e["SEPARATE"],
+              "counted": sys.argv[1] == "true", "agree": sys.argv[2] == "true",
+          }, sort_keys=True, separators=(",", ":")))' "$counted" "$agree")"
+          printf '%s\n' "$record" > "$RUNNER_TEMP/sterile-journey-pair.json"
+          printf 'sterile-journey-pair: %s\n' "$record" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$counted" = true ] && [ "$agree" = false ]; then
+            echo "::warning title=sterile-consumer journeys disagree::$record"
+          else
+            echo "::notice title=sterile-consumer journey pair::$record"
           fi
+
+      - name: Retain the journey pair record
+        if: always() && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true' && steps.compare.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-sterile-journey-pair
+          path: ${{ runner.temp }}/sterile-journey-pair.json
+          if-no-files-found: error
+          retention-days: 90
 
   cancel-destroyed-groups:
     name: cancel-destroyed-groups

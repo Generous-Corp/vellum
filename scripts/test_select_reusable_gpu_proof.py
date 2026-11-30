@@ -386,7 +386,6 @@ STERILE_VM_TRAILING_STEPS = {
     "Record where the sterile-consumer journey ran":
         f"always() && {GPU_GATE} && steps.sterile-mode.outputs.mode != ''",
 }
-STERILE_COMPARE_STEP = "Compare with the journey the proof VM ran"
 # The classifier's own trailing guard (scripts/test_classify_gpu_proof.py).
 GUARD_STEP = "Prove a skipped proof was allowed"
 # Run only when the classifier skipped the proof (so never in a reused run) to
@@ -480,11 +479,6 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
         "Report the cheap pull-request lane",
         "needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap == 'true'"))
     for name, condition in sterile[3:]:
-        if name == STERILE_COMPARE_STEP:
-            # Annotates a disagreement between the two journeys; it proves nothing.
-            test.assertTrue(condition.startswith("always() && needs.gpu-macos-arm64.outputs.sterile_vm_mode != ''"),
-                            name)
-            continue
         test.assertNotIn("||", condition, f"sterile-consumer {name!r}")
         test.assertTrue(
             condition.startswith(f"{STERILE_GATE} && ")

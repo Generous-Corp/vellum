@@ -2344,6 +2344,142 @@ def script_span(script: str, first: str, last: str, *, through: bool = True) -> 
     return "\n".join(lines[begin : end + 1 if through else end]) + "\n"
 
 
+def gpu_steps(job: str) -> dict[str, str]:
+    """Each step of one gpu-macos.yml job, by name, as its YAML text."""
+    body = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"))[job]
+    steps = re.split(r"(?m)^      - name: ", body)[1:]
+    return {step.splitlines()[0]: step for step in steps}
+
+
+def run_extracted_step(job: str, step: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Run one step's `run:` script exactly as written, with a test environment."""
+    with tempfile.TemporaryDirectory() as directory:
+        script = Path(directory) / "step.sh"
+        subprocess.run([sys.executable, "-I", str(ROOT / "scripts/extract_workflow_step.py"),
+                        "--workflow", str(WORKFLOWS / "gpu-macos.yml"), "--job", job,
+                        "--step", step, "--output", str(script)], check=True)
+        return subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", str(script)],
+                              env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **env},
+                              text=True, capture_output=True, check=False)
+
+
+class SterileProofVmWiringTests(unittest.TestCase):
+    """The in-VM sterile journey's timeouts, failure isolation and pair record."""
+
+    SEALED = {
+        "Seal the checkout and build outputs away from the journey": 5,
+        "Download only the release-shaped inputs": 10,
+        "Run the complete installed journey without a framework checkout": 10,
+        "Retain the in-VM journey evidence": 5,
+        "Restore the sealed checkout and build outputs": 5,
+    }
+
+    def test_every_sealed_step_has_a_timeout(self) -> None:
+        steps = gpu_steps("gpu-macos-arm64")
+        for name, minutes in self.SEALED.items():
+            with self.subTest(name):
+                self.assertIn(f"\n        timeout-minutes: {minutes}\n", steps[name])
+
+    def test_the_switch_steps_before_checkout_cannot_fail_the_proof(self) -> None:
+        steps = gpu_steps("gpu-macos-arm64")
+        for name in ("Record the starting environment for the in-VM sterile journey",
+                     "Choose where the sterile-consumer journey runs"):
+            with self.subTest(name):
+                self.assertIn("\n        continue-on-error: true\n", steps[name])
+
+    def record(self, temp: Path, **outcomes: str) -> dict[str, str]:
+        output = temp / "output"
+        output.write_text("")
+        env = {"MODE": "shadow", "SEAL": "success", "INPUT": "success", "JOURNEY": "success",
+               "EVIDENCE": "success", "RESTORE": "success", "RUNNER_TEMP": str(temp),
+               "GITHUB_OUTPUT": str(output), **outcomes}
+        completed = run_extracted_step("gpu-macos-arm64", "Record where the sterile-consumer journey ran", env)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+    def test_the_in_vm_result_separates_tool_errors_from_consumer_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            (temp / "vellum-sterile-vm/out").mkdir(parents=True)
+            self.assertEqual(self.record(temp)["result"], "success")
+            self.assertEqual(self.record(temp, MODE="proof-vm")["reported"], "true")
+            self.assertEqual(self.record(temp, JOURNEY="failure")["result"], "failure")
+            self.assertEqual(self.record(temp, INPUT="failure")["result"], "error")
+            self.assertEqual(self.record(temp, SEAL="failure")["result"], "error")
+            self.assertEqual(self.record(temp, SEAL="skipped")["result"], "skipped")
+            # An isolation refusal fails the journey step, but it is the tool.
+            (temp / "vellum-sterile-vm/out/isolation-refused").write_text("")
+            refused = self.record(temp, MODE="proof-vm", JOURNEY="failure")
+            self.assertEqual(refused["result"], "error")
+            self.assertNotIn("reported", refused)
+
+    def test_the_journey_marks_an_isolation_refusal(self) -> None:
+        journey = gpu_steps("gpu-macos-arm64")["Run the complete installed journey without a framework checkout"]
+        self.assertIn('if [ "$status" -eq 3 ]; then touch "$stage/out/isolation-refused"; fi', journey)
+
+    def pair(self, in_vm: str, separate: str) -> tuple[dict, str]:
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            summary = temp / "summary"
+            env = {"MODE": "shadow", "IN_VM": in_vm, "SEPARATE": separate, "RUNNER_TEMP": str(temp),
+                   "GITHUB_STEP_SUMMARY": str(summary), "GITHUB_RUN_ID": "46345218167",
+                   "GITHUB_RUN_ATTEMPT": "1", "GITHUB_EVENT_NAME": "merge_group", "GITHUB_SHA": "a" * 40}
+            completed = run_extracted_step("sterile-consumer", "Compare with the journey the proof VM ran", env)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            record = json.loads((temp / "sterile-journey-pair.json").read_text())
+            self.assertIn(f"sterile-journey-pair: {json.dumps(record, sort_keys=True, separators=(',', ':'))}",
+                          summary.read_text())
+            return record, completed.stdout
+
+    def test_each_pair_is_recorded_and_counted_only_when_both_journeys_ran(self) -> None:
+        cases = {
+            ("success", "success"): (True, True, "notice"),
+            ("failure", "failure"): (True, True, "notice"),
+            ("success", "failure"): (True, False, "warning"),
+            ("failure", "success"): (True, False, "warning"),
+            ("error", "success"): (False, False, "notice"),
+            ("error", "failure"): (False, False, "notice"),
+            ("success", "cancelled"): (False, False, "notice"),
+        }
+        for (in_vm, separate), (counted, agree, level) in cases.items():
+            with self.subTest(in_vm=in_vm, separate=separate):
+                record, stdout = self.pair(in_vm, separate)
+                self.assertEqual((record["counted"], record["agree"]), (counted, agree))
+                self.assertEqual((record["in_proof_vm"], record["separate_vm"]), (in_vm, separate))
+                self.assertEqual(record["schema"], "vellum.sterile-journey-pair.v1")
+                self.assertTrue(stdout.startswith(f"::{level} title="), stdout)
+                if level == "warning":
+                    self.assertIn("sterile-consumer journeys disagree", stdout)
+
+    def test_the_pair_compares_the_whole_separate_job(self) -> None:
+        steps = gpu_steps("sterile-consumer")
+        compare = steps["Compare with the journey the proof VM ran"]
+        # A Mac step that fails before the validator still makes a pair.
+        self.assertIn("SEPARATE: ${{ job.status }}", compare)
+        self.assertNotIn("steps.journey", compare)
+        self.assertIn("name: vellum-sterile-journey-pair", steps["Retain the journey pair record"])
+
+    def test_the_sdk_archive_is_scanned_for_builder_paths_in_every_mode(self) -> None:
+        steps = gpu_steps("gpu-macos-arm64")
+        names = list(steps)
+        scan_step = "Scan the SDK archive for the builder's own paths"
+        self.assertGreater(names.index(scan_step), names.index("Prove the installed SDK artifact is reproducible"))
+        self.assertLess(names.index(scan_step), names.index("Upload retained GPU evidence"))
+        body = steps[scan_step]
+        guard = re.search(r"(?m)^        if: (.*)$", body).group(1)
+        self.assertEqual(guard, "steps.classify.outputs.unaffected != 'true' && "
+                                "steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''")
+        self.assertNotIn("continue-on-error", body)
+        needles = [line.strip()[len("--needle "):].rstrip(" \\")[1:-1]
+                   for line in body.splitlines() if line.strip().startswith("--needle ")]
+        self.assertEqual(needles, [
+            '$(dirname "$(dirname "$RUNNER_WORKSPACE")")/', "$RUNNER_WORKSPACE/", "$RUNNER_TEMP/",
+            "${RUNNER_TOOL_CACHE:?}/", "$darwin_user/", "/private$darwin_user/",
+            "$HOME/Library/", "$HOME/.",
+        ])
+        self.assertIn('--home "$HOME"', body)
+
+
 class ReleaseShapeTests(unittest.TestCase):
     """The finalizer's release-shaped download step, run against the shapes the
     tag's GPU run really produces: its trusted SHA256SUMS must be byte-identical
