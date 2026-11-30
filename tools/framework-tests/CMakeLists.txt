@@ -647,13 +647,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(vellum-framework-plugin-view-host-cursor-test PRIVATE
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-cursor PROPERTIES TIMEOUT 60)
+
+    # The plug-in view host leaves the keyboard to the DAW unless a text field
+    # needs it; the window is never ordered in.
+    vellum_add_framework_test(plugin-view-host-key-ownership
+        SOURCES plugin_view_host_key_ownership_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-key-ownership-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-key-ownership PROPERTIES TIMEOUT 60)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         main_thread_timer_test.mm native_dialog_delivery_test.cpp
         macos_accessibility_roles_test.mm macos_text_accessibility_test.mm
         macos_window_host_accessibility_test.mm
         web_view_test.mm plugin_view_host_cursor_test.mm
-        plugin_view_host_native_child_test.mm)
+        plugin_view_host_native_child_test.mm
+        plugin_view_host_key_ownership_test.mm)
 endif()
 
 # iOS-only: compiled by tools/mirror/consumer/ios-auv3 against the iOS simulator
