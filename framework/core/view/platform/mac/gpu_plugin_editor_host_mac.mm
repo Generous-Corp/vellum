@@ -125,7 +125,10 @@ public:
             const CGFloat scale = view_.metalLayer.contentsScale;
             c.width = static_cast<uint32_t>(size_.width * scale);
             c.height = static_cast<uint32_t>(size_.height * scale);
-            c.native_surface_handle = (__bridge void*)view_.metalLayer;
+            // Offscreen keeps the layer for its backing scale but gives Dawn
+            // no surface to present to.
+            c.native_surface_handle =
+                o.offscreen ? nullptr : (__bridge void*)view_.metalLayer;
             if (gpu_->initialize(c)) {
                 render::SkiaSurface::Config sc;
                 sc.width = size_.width; sc.height = size_.height;

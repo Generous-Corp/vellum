@@ -248,6 +248,8 @@
       "vellum.framework.headless-surface-gpu",
       "vellum.framework.headless-surface-gpu-required-failure",
       "vellum.framework.native-trace",
+      "vellum.framework.plugin-view-host-offscreen",
+      "vellum.framework.plugin-view-host-offscreen-required-failure",
       "vellum.framework.runtime-effect-names-gpu",
       "vellum.framework.runtime-effect-names-gpu-required-failure",
       "vellum.framework.skia-surface-frames",

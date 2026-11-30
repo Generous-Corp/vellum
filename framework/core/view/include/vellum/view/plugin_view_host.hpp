@@ -139,6 +139,14 @@ public:
         /// DAW shows is the plug-in's own colour rather than a framework
         /// default.
         std::uint32_t background_rgb = kEditorHostClearRgb;
+
+        /// Render offscreen only, for a window that is never shown (a headless
+        /// capture). The host creates no presentable drawable or swapchain for
+        /// its native view; frames reach only capture_back_buffer_png(). The
+        /// native view still exists, so attach, size and backing scale behave
+        /// as usual. Other platform hosts may treat this as unsupported and
+        /// present normally.
+        bool offscreen = false;
     };
 
     // Create a plugin view host for the given view tree.
