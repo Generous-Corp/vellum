@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-f5b124baa2056d398a267a5fc9d3a31864d4ccce",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:30:00Z",
+  "resolves": "vellum-f5b124baa2056d398a267a5fc9d3a31864d4ccce",
+  "disposition": "superseded",
+  "rationale": "Merge of origin/main into feature/vellum-design-tool-projects (#775). `git show --remerge-diff f5b124baa` shows one conflicted file, docs/cli/contract.md, resolved to a single `design md-lint / md-diff / compile / lint-adherence / record / gallery / handoff / variants / tweak / export-tokens` row that keeps the main side's wording and adds the branch side's gallery sentence (`gallery` inventories cards with `--no-render` or `--json`; card rendering is not available yet). That is a Vellum CLI doc line with no Pulp counterpart. Every mapped path in the event (design_tool_verbs, import_detect, source_detect_cli, design-tool-chat.js, the tests) is one side's unchanged content or a clean three-way merge with no remerge diff, so the commits that introduced them carry their own observations. The merge adds no contract of its own, so this envelope is superseded. Pulp search at aa630815630c: `git -C <pulp> grep -l -w -e design_tool_verbs aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e import_detect_report aa630815630c --` = 0 files; control `git -C <pulp> grep -l -w -e parse_ledger aa630815630c --` = 5 files. Classified by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "f5b124baa2056d398a267a5fc9d3a31864d4ccce"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#775"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}

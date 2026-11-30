@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-534815294251ccae7da546ebcebdc04d9cd1bed8",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:30:00Z",
+  "resolves": "vellum-534815294251ccae7da546ebcebdc04d9cd1bed8",
+  "disposition": "framework-only",
+  "rationale": "The agent-workflow test now waits up to 15 s for the browser's first page target (CdpClient.connect(page_wait=...)); a browser launched with a URL opens its DevTools port before it lists the target. The CDP client and the test are Vellum-only; no path is under framework/ or mirror/, and there is no schema or API delta. Evidence at Pulp main aa630815630c (full clone): [absent] `git -C <pulp> grep -l -w -e vellum_cdp_client aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e CdpClient aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e page_wait aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e _page_target aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e test_agent_workflow aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e CdpAdmission aa630815630c --` = 0 files. [control] `git -C <pulp> grep -l -w -e remote-debugging-port aa630815630c --` = 5 files (the same instrument finds Pulp's own DevTools-port users, none of which share the client). Classified under the owner's 2026-11-10 own-event rule.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "534815294251ccae7da546ebcebdc04d9cd1bed8"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#840"
+  ],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}
