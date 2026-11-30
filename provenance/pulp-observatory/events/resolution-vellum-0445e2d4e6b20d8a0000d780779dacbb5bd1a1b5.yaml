@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-0445e2d4e6b20d8a0000d780779dacbb5bd1a1b5",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:30:00Z",
+  "resolves": "vellum-0445e2d4e6b20d8a0000d780779dacbb5bd1a1b5",
+  "disposition": "port-required",
+  "rationale": "The ledger guard in `vellum-design-tool record` now refuses a ledger whose assets lack a non-empty string name, because parse_ledger drops such assets and the next write would rewrite the history without them. Pulp's `pulp design record` has the same gap: tools/cli/cmd_design_subcommands.cpp (line ~519) validates the ledger with `probe.isObject()` only, and core/view/src/design_ledger.cpp parse_ledger skips any asset whose name is empty, so a nameless asset is silently erased on the next record. Debt to port: the per-asset name check and its test. Evidence at Pulp main aa630815630c (full clone): [present] `git -C <pulp> grep -l -w -e parse_ledger aa630815630c --` = 5 files; [present] `git -C <pulp> grep -l -w -e write_text_file aa630815630c --` = 11 files; [absent] `git -C <pulp> grep -l -w -e design_tool_verbs aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e read_text_file_checked aa630815630c --` = 0 files. [control] the parse_ledger search shows the instrument finds the Pulp counterpart. Removed lines were Vellum's own per-object check, so they do not appear in Pulp, but Pulp has the defect in another form: it has no per-asset check at all. Removed-line evidence (the fix's removed buggy lines still verbatim in Pulp's tools/cli/cmd_design_subcommands.cpp, core/view/src/design_ledger.cpp and core/view/src/theme.cpp at aa630815630c): 0 of 2. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "0445e2d4e6b20d8a0000d780779dacbb5bd1a1b5"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#774"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}

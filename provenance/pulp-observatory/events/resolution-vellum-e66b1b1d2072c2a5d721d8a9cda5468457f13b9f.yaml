@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-e66b1b1d2072c2a5d721d8a9cda5468457f13b9f",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:30:00Z",
+  "resolves": "vellum-e66b1b1d2072c2a5d721d8a9cda5468457f13b9f",
+  "disposition": "port-required",
+  "rationale": "A `file://` original_uri on an asset with no local_path is now validated (resolved through the containment-checked resolver and failed when unresolvable) before faithful SVG emission, instead of being used as-is. Pulp's resolve_asset_file (core/view/src/design_ir_helpers.hpp line 174) accepts `original_uri.substr(7)` of a file:// URI as a path with no containment, hash or document-boundary check. Debt to port: validate file:// sources before emission. Evidence at Pulp main aa630815630c (full clone): [absent] `git -C <pulp> grep -l -w -e contained_asset_file aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e asset_file_matches_declared_sha256 aa630815630c --` = 0 files; [present] `git -C <pulp> grep -l -w -e resolve_asset_file aa630815630c --` = 3 files. [control] the resolve_asset_file search shows the instrument finds the Pulp counterpart. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "e66b1b1d2072c2a5d721d8a9cda5468457f13b9f"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#782"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}

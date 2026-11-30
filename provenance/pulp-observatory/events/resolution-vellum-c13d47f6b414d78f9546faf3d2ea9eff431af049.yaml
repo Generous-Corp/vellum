@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-c13d47f6b414d78f9546faf3d2ea9eff431af049",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:30:00Z",
+  "resolves": "vellum-c13d47f6b414d78f9546faf3d2ea9eff431af049",
+  "disposition": "framework-only",
+  "rationale": "Follow-on to a85dafff9: the exclusive temp write keeps the destination's existing mode (else 0644) instead of juggling the process-wide umask. The write_text_file shape was ported from tools/cli/cmd_design_subcommands.cpp, but the changed lines are Vellum's own: they replace umask()/fchmod() calls that exist only in the Vellum mkstemp-based write, and Pulp's write_text_file has no mode handling at all. Evidence at Pulp main aa630815630c (full clone): [absent] `git -C <pulp> grep -l -w -e umask aa630815630c -- tools/cli/cmd_design_subcommands.cpp` = 0 files; same for fchmod = 0, mkstemp = 0, S_ISREG = 0. [control] `git -C <pulp> grep -l -w -e write_text_file aa630815630c -- tools/cli/cmd_design_subcommands.cpp` = 1 file on the same instrument. Removed-line evidence: 0 of 3 removed lines appear in Pulp's tools/cli/cmd_design_subcommands.cpp. No path is under framework/ or mirror/ and there is no schema or API delta. The mode rule rides with the a85dafff9 port. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "c13d47f6b414d78f9546faf3d2ea9eff431af049"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#774"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}
