@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-9d5cfa3f085c71daea95b9781bb1a2c47a082b22",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:40:09Z",
+  "resolves": "vellum-9d5cfa3f085c71daea95b9781bb1a2c47a082b22",
+  "disposition": "framework-only",
+  "rationale": "Adds a Figma plug-in fixture and its data-test case. Both are Vellum test data: figma-plugin/2026.05 and import_detect_data_test return 0 files in Pulp, and only 1 of the 39 non-trivial test lines appears in Pulp's test/test_cli_import_detect.cpp. Control: build_new_format_report returns 4 files. No Pulp consumer. Ruled by the Vellum lead under the owner's delegation recorded in pulp-planning vellum-move/DECISIONS.md, \"2026-11-30: owner delegates rulings to the Vellum lead\" (57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "9d5cfa3f085c71daea95b9781bb1a2c47a082b22"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#803"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}
