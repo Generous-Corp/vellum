@@ -343,10 +343,11 @@ CHEAP_KEPT_STEPS = {
     "Size builds to this runner",
     "Download and verify the locked Skia and Dawn archive",
     "Set up the authoring toolchain",
-    "Verify the exact release source contract",
+    "Start the exact release source contract",
     "Build the installed TypeScript and JSX Phase 3 fixture",
 }
 # Run only in a cheap pull-request lane, which is never a reused queue run.
+JOIN_STEP = "Verify the exact release source contract"
 CHEAP_ONLY_STEPS = {
     "Build the cheap pull-request slice": "steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'",
     "Run the pr-fast tests": "steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'",
@@ -411,6 +412,10 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
             continue
         if name in CHEAP_ONLY_STEPS:
             test.assertEqual(condition, CHEAP_ONLY_STEPS[name], name)
+            continue
+        if name == JOIN_STEP:
+            # Joined once per lane: the cheap lane's join, then the full proof's.
+            test.assertIn(condition, (CHEAP_ONLY_STEPS["Build the cheap pull-request slice"], GPU_GATE), name)
             continue
         if name in CHEAP_KEPT_STEPS:
             test.assertEqual(condition, CHEAP_KEPT_GATE, name)
