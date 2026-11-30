@@ -191,10 +191,25 @@ its own trusted journey on its own runner before any release.
   When the in-VM journey fails, `sterile-consumer` runs the journey in its own
   VM exactly as before and annotates the disagreement if that run passes.
 
-No in-VM step can fail `gpu-macos-arm64`. To roll back, unset the variable.
-Stop the trial (unset it) on any journey that fails in one VM and passes in
-the other, in either direction: the annotation "sterile-consumer journeys
-disagree" marks each one.
+No in-VM step can fail `gpu-macos-arm64`: each has `continue-on-error`, and
+the seal, download, journey, evidence and restore steps have timeouts. To roll
+back, unset the variable.
+
+Whenever both journeys ran, `sterile-consumer` records the pair: the proof
+VM's result (`success`, `failure`, or `error` for the tool or the runner) and
+its own whole outcome. The record is a `sterile-journey-pair:` JSON line in the
+job summary, an annotation, and the `vellum-sterile-journey-pair` artifact. A
+pair counts only when both journeys ran (`success` or `failure` each). Stop
+the trial (unset the variable) on any counted pair that disagrees, in either
+direction; those carry the annotation "sterile-consumer journeys disagree".
+`proof-vm` is for merge-group runs only, and only after the hardening and the
+seeded-fault trial listed in the pull request that added it. Push, tag,
+nightly, dispatch and `sdk-release.yml` keep the separate VM permanently.
+
+In every mode, `Scan the SDK archive for the builder's own paths`
+(`scripts/scan_sdk_builder_paths.py`) fails the proof when the SDK archive
+names one of the builder's exact roots: the runner directory, the tool cache,
+the per-user Darwin directory, or the home's `Library/` and dot entries.
 
 `VELLUM_MACOS_RUNS_ON_JSON` remains the hosted selector used by
 `readme-quick-start.yml` and the hosted portion of `sdk-release.yml`; it is not
