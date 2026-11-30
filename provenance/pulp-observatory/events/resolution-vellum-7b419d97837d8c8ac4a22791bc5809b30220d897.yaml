@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-7b419d97837d8c8ac4a22791bc5809b30220d897",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:30:00Z",
+  "resolves": "vellum-7b419d97837d8c8ac4a22791bc5809b30220d897",
+  "disposition": "not-applicable",
+  "rationale": "Removes `const` from a local probe copy in vellum-design-tool's ledger guard so the follow-on per-asset check compiles. The local exists only in the Vellum guard; Pulp's guard in tools/cli/cmd_design_subcommands.cpp declares its probe as `auto probe` and has no such const copy. Search at Pulp main aa630815630c: `git -C <pulp> grep -l -w -e design_tool_verbs aa630815630c --` = 0 files; control `git -C <pulp> grep -l -w -e parse_ledger aa630815630c --` = 5 files. No behaviour change, nothing to port beyond what 0445e2d4e and b538f7c36 already carry. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "7b419d97837d8c8ac4a22791bc5809b30220d897"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#774"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}
