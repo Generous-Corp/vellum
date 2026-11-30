@@ -405,15 +405,9 @@ class WorkflowStepTests(StepHarness):
         # test_ci_runner_policy.py and reads only a digest-pinned archive; the
         # re-check runs only with a reused proof, which an unaffected run never has.
         # The agreement check only compares decisions; it never proves.
-        # The in-VM sterile journey's bookkeeping steps keep evidence, restore
-        # the sealed tree or record the outcome; the seal itself waits for the
-        # classifier, so they act only on a journey that ran.
         exempt = {"Fetch and verify the pinned Pulp view-audio archive",
                   "Re-check the external state a reused proof read",
-                  "Agree with the early decision",
-                  "Retain the in-VM journey evidence",
-                  "Restore the sealed checkout and build outputs",
-                  "Record where the sterile-consumer journey ran"}
+                  "Agree with the early decision"}
         for name, condition in gpu[start:]:
             if name in exempt:
                 continue
@@ -579,6 +573,10 @@ class CheapLaneWorkflowTests(unittest.TestCase):
         "Build the cheap pull-request slice", "Run the pr-fast tests", CHEAP_GUARD_STEP,
         "Prove a skipped proof was allowed", "Record the classifier-skip equivalence receipt",
         "Upload the classifier-skip equivalence receipt",
+        # Run before checkout, only under VELLUM_STERILE_CONSUMER_MODE; they
+        # record the starting environment and the mode and prove nothing.
+        "Record the starting environment for the in-VM sterile journey",
+        "Choose where the sterile-consumer journey runs",
     }
 
     def test_every_other_proof_step_skips_in_the_cheap_lane(self) -> None:

@@ -1691,7 +1691,7 @@ jobs:
 
       - name: Retain the in-VM journey evidence
         id: sterile-evidence
-        if: always() && steps.sterile-seal.outcome == 'success'
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-seal.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -1708,7 +1708,7 @@ jobs:
       - name: Restore the sealed checkout and build outputs
         id: sterile-restore
         # continue-on-error: the seal's conclusion is success whenever it ran.
-        if: always() && steps.sterile-seal.conclusion == 'success'
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-seal.conclusion == 'success'
         continue-on-error: true
         shell: bash
         working-directory: ${{ runner.temp }}
@@ -1721,7 +1721,7 @@ jobs:
 
       - name: Record where the sterile-consumer journey ran
         id: sterile-in-vm
-        if: always() && steps.sterile-mode.outputs.mode != ''
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-mode.outputs.mode != ''
         shell: bash
         env:
           MODE: ${{ steps.sterile-mode.outputs.mode }}

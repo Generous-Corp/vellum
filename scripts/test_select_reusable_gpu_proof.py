@@ -380,9 +380,11 @@ STERILE_VM_LEADING_STEPS = (
     "Choose where the sterile-consumer journey runs",
 )
 STERILE_VM_TRAILING_STEPS = {
-    "Retain the in-VM journey evidence": "always() && steps.sterile-seal.outcome == 'success'",
-    "Restore the sealed checkout and build outputs": "always() && steps.sterile-seal.conclusion == 'success'",
-    "Record where the sterile-consumer journey ran": "always() && steps.sterile-mode.outputs.mode != ''",
+    "Retain the in-VM journey evidence": f"always() && {GPU_GATE} && steps.sterile-seal.outcome == 'success'",
+    "Restore the sealed checkout and build outputs":
+        f"always() && {GPU_GATE} && steps.sterile-seal.conclusion == 'success'",
+    "Record where the sterile-consumer journey ran":
+        f"always() && {GPU_GATE} && steps.sterile-mode.outputs.mode != ''",
 }
 STERILE_COMPARE_STEP = "Compare with the journey the proof VM ran"
 # The classifier's own trailing guard (scripts/test_classify_gpu_proof.py).
