@@ -37,6 +37,12 @@ namespace {
 
 using namespace vellum::view;
 
+// A control that answers every key it is offered, as a focused knob with a
+// keyboard shortcut would.
+struct KeyEatingKnob final : View {
+    bool on_key_event(const KeyEvent&) override { return true; }
+};
+
 struct Fixture {
     NSWindow* window = nil;
     KeyRecordingHost* daw = nil;
@@ -53,7 +59,7 @@ struct Fixture {
                                                  defer:YES];
         daw = [[KeyRecordingHost alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)];
         window.contentView = daw;
-        auto k = std::make_unique<View>();
+        auto k = std::make_unique<KeyEatingKnob>();
         knob = k.get();
         knob->set_focusable(true);
         knob->set_bounds({0, 0, 100, 100});
