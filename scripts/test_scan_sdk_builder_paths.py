@@ -59,7 +59,7 @@ class ScanTest(unittest.TestCase):
         })
         status, report = self.run_main(archive)
         self.assertEqual(status, 0)
-        self.assertEqual(report["hits"], [])
+        self.assertEqual(report["archives"][0]["hits"], [])
 
     def test_each_builder_root_fails(self) -> None:
         samples = {
@@ -74,13 +74,13 @@ class ScanTest(unittest.TestCase):
             with self.subTest(needle):
                 status, report = self.run_main(self.archive({"sdk/lib/cmake/Vellum/x.cmake": content}))
                 self.assertEqual(status, 1)
-                self.assertIn(needle, [hit["needle"] for hit in report["hits"]])
+                self.assertIn(needle, [hit["needle"] for hit in report["archives"][0]["hits"]])
 
     def test_a_root_split_across_read_chunks_is_found(self) -> None:
         content = b"x" * (scan.CHUNK - 5) + b"/Users/admin/actions-runner/_work/_temp/sdk-first"
         status, report = self.run_main(self.archive({"sdk/lib/libbig.dylib": content}))
         self.assertEqual(status, 1)
-        self.assertEqual(report["hits"][0]["member"], "sdk/lib/libbig.dylib")
+        self.assertEqual(report["archives"][0]["hits"][0]["member"], "sdk/lib/libbig.dylib")
 
     def test_a_root_in_a_link_target_is_found(self) -> None:
         path = self.root / "link.tar.gz"
@@ -91,7 +91,7 @@ class ScanTest(unittest.TestCase):
             bundle.addfile(info)
         status, report = self.run_main(path)
         self.assertEqual(status, 1)
-        self.assertEqual(report["hits"][0]["where"], "name")
+        self.assertEqual(report["archives"][0]["hits"][0]["where"], "name")
 
     def test_a_runner_root_that_is_the_home_is_dropped_not_widened(self) -> None:
         # Hosted runners keep their work directory in the home, so the runner
@@ -102,6 +102,73 @@ class ScanTest(unittest.TestCase):
                       "/Users/runner/Library/", "/Users/runner/."], home="/Users/runner")
         self.assertEqual(status, 0, report)
         self.assertEqual(report["dropped"], ["/Users/runner/", "/Users/"])
+
+    def test_a_top_level_root_is_refused(self) -> None:
+        archive = self.archive({"sdk/x": b"x"})
+        for needle in ("/Volumes/", "/opt", "/"):
+            with self.subTest(needle):
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    status = scan.main(["--archive", str(archive), "--home", HOME, "--needle", needle])
+                self.assertEqual(status, 2)
+                self.assertIn("too broad", err.getvalue())
+
+    def test_an_archive_that_reads_nothing_fails(self) -> None:
+        empty = self.root / "empty.tar.gz"
+        with tarfile.open(empty, "w:gz"):
+            pass
+        status, report = self.run_main(empty)
+        self.assertEqual(status, 1)
+        self.assertEqual((report["archives"][0]["members"], report["archives"][0]["bytes"]), (0, 0))
+        # A directory-only archive has members but no bytes.
+        dirs = self.root / "dirs.tar.gz"
+        with tarfile.open(dirs, "w:gz") as bundle:
+            info = tarfile.TarInfo("sdk")
+            info.type = tarfile.DIRTYPE
+            bundle.addfile(info)
+        status, report = self.run_main(dirs)
+        self.assertEqual(status, 1)
+        # Control: a real member is read and counted.
+        status, report = self.run_main(self.archive({"sdk/x": b"12345"}))
+        self.assertEqual(status, 0)
+        self.assertEqual((report["archives"][0]["members"], report["archives"][0]["bytes"]), (1, 5))
+
+    def test_every_archive_is_scanned(self) -> None:
+        clean = self.archive({"sdk/x": b"clean"})
+        dirty = self.root / "vellum-gpu-runtime-0.0.0-darwin-arm64.tar.gz"
+        with tarfile.open(dirty, "w:gz") as bundle:
+            data = b"/Users/admin/actions-runner/_work/_temp/gpu-runtime-prefix/lib"
+            info = tarfile.TarInfo("lib/cmake/VellumGpuRuntime/x.cmake")
+            info.size = len(data)
+            bundle.addfile(info, io.BytesIO(data))
+        output = self.root / "scan.json"
+        arguments = ["--archive", str(clean), "--archive", str(dirty), "--home", HOME, "--output", str(output)]
+        for needle in NEEDLES:
+            arguments += ["--needle", needle]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(scan.main(arguments), 1)
+        report = json.loads(output.read_text())
+        self.assertEqual([len(entry["hits"]) for entry in report["archives"]], [0, 1])
+
+    def test_builder_roots_from_the_runner_environment(self) -> None:
+        env = {"RUNNER_WORKSPACE": "/Users/admin/actions-runner/_work/vellum",
+               "RUNNER_TEMP": "/Users/admin/actions-runner/_work/_temp",
+               "RUNNER_TOOL_CACHE": "/Users/admin/actions-runner/_work/_tool", "HOME": "/Users/admin"}
+        roots = scan.builder_roots(env, "/var/folders/hy/6y23/0/")
+        self.assertEqual(roots, [
+            "/Users/admin/actions-runner/", "/Users/admin/actions-runner/_work/vellum/",
+            "/Users/admin/actions-runner/_work/_temp/", "/Users/admin/actions-runner/_work/_tool/",
+            "/var/folders/hy/6y23/", "/private/var/folders/hy/6y23/",
+            "/Users/admin/Library/", "/Users/admin/.",
+        ])
+        kept, dropped = scan.usable_needles(roots, "/Users/admin")
+        self.assertIn("/Users/admin/actions-runner/", kept)
+        self.assertEqual(dropped, [])
+        # A hosted runner: the runner root is the home, so it is dropped.
+        hosted = {"RUNNER_WORKSPACE": "/Users/runner/work/vellum", "RUNNER_TEMP": "/Users/runner/work/_temp",
+                  "RUNNER_TOOL_CACHE": "/Users/runner/hostedtoolcache", "HOME": "/Users/runner"}
+        kept, dropped = scan.usable_needles(scan.builder_roots(hosted, "/var/folders/ab/cd/0/"), "/Users/runner")
+        self.assertEqual(dropped, ["/Users/runner/"])
+        self.assertNotIn("/Users/runner/", kept)
 
 
 if __name__ == "__main__":

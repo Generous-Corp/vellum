@@ -2392,7 +2392,7 @@ class SterileProofVmWiringTests(unittest.TestCase):
         output.write_text("")
         env = {"MODE": "shadow", "SEAL": "success", "INPUT": "success", "JOURNEY": "success",
                "EVIDENCE": "success", "RESTORE": "success", "RUNNER_TEMP": str(temp),
-               "GITHUB_OUTPUT": str(output), **outcomes}
+               "GITHUB_OUTPUT": str(output), "GITHUB_EVENT_NAME": "merge_group", **outcomes}
         completed = run_extracted_step("gpu-macos-arm64", "Record where the sterile-consumer journey ran", env)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         return dict(line.split("=", 1) for line in output.read_text().splitlines())
@@ -2412,6 +2412,26 @@ class SterileProofVmWiringTests(unittest.TestCase):
             refused = self.record(temp, MODE="proof-vm", JOURNEY="failure")
             self.assertEqual(refused["result"], "error")
             self.assertNotIn("reported", refused)
+
+    def test_only_a_merge_group_journey_stands_in_for_the_separate_vm(self) -> None:
+        # A queue run may reuse a pull-request proof and a push to main reuses
+        # the queue proof, so a stand-in from any other event would drop the
+        # separate VM from the whole chain.
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            (temp / "vellum-sterile-vm/out").mkdir(parents=True)
+            self.assertEqual(self.record(temp, MODE="proof-vm")["reported"], "true")
+            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+                with self.subTest(event=event):
+                    outputs = self.record(temp, MODE="proof-vm", GITHUB_EVENT_NAME=event)
+                    self.assertEqual(outputs["result"], "success")
+                    self.assertNotIn("reported", outputs)
+
+    def test_recording_steps_cannot_turn_a_required_check_red(self) -> None:
+        self.assertIn("\n        continue-on-error: true\n",
+                      gpu_steps("gpu-macos-arm64")["Record where the sterile-consumer journey ran"])
+        self.assertIn("\n        continue-on-error: true\n",
+                      gpu_steps("sterile-consumer")["Compare with the journey the proof VM ran"])
 
     def test_the_journey_marks_an_isolation_refusal(self) -> None:
         journey = gpu_steps("gpu-macos-arm64")["Run the complete installed journey without a framework checkout"]
@@ -2459,25 +2479,33 @@ class SterileProofVmWiringTests(unittest.TestCase):
         self.assertNotIn("steps.journey", compare)
         self.assertIn("name: vellum-sterile-journey-pair", steps["Retain the journey pair record"])
 
-    def test_the_sdk_archive_is_scanned_for_builder_paths_in_every_mode(self) -> None:
+    def test_every_release_archive_is_scanned_for_builder_paths_in_every_mode(self) -> None:
         steps = gpu_steps("gpu-macos-arm64")
         names = list(steps)
-        scan_step = "Scan the SDK archive for the builder's own paths"
-        self.assertGreater(names.index(scan_step), names.index("Prove the installed SDK artifact is reproducible"))
-        self.assertLess(names.index(scan_step), names.index("Upload retained GPU evidence"))
-        body = steps[scan_step]
-        guard = re.search(r"(?m)^        if: (.*)$", body).group(1)
-        self.assertEqual(guard, "steps.classify.outputs.unaffected != 'true' && "
-                                "steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''")
-        self.assertNotIn("continue-on-error", body)
-        needles = [line.strip()[len("--needle "):].rstrip(" \\")[1:-1]
-                   for line in body.splitlines() if line.strip().startswith("--needle ")]
-        self.assertEqual(needles, [
-            '$(dirname "$(dirname "$RUNNER_WORKSPACE")")/', "$RUNNER_WORKSPACE/", "$RUNNER_TEMP/",
-            "${RUNNER_TOOL_CACHE:?}/", "$darwin_user/", "/private$darwin_user/",
-            "$HOME/Library/", "$HOME/.",
-        ])
-        self.assertIn('--home "$HOME"', body)
+        gate = ("steps.classify.outputs.unaffected != 'true' && "
+                "steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''")
+        scans = {
+            "Scan the SDK archive for the builder's own paths": (
+                "Prove the installed SDK artifact is reproducible",
+                ['"$RUNNER_TEMP/$VELLUM_RELEASE_ARCHIVE"']),
+            "Scan the gpu-runtime and RmlUi archives for the builder's own paths": (
+                "Prove the RmlUi SDK archive is reproducible and consumable",
+                ['"$RUNNER_TEMP/vellum-gpu-runtime-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz"',
+                 '"$RUNNER_TEMP/vellum-rmlui-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz"']),
+        }
+        for name, (after, archives) in scans.items():
+            with self.subTest(name):
+                self.assertGreater(names.index(name), names.index(after))
+                self.assertLess(names.index(name), names.index("Upload retained GPU evidence"))
+                body = steps[name]
+                guard = re.search(r"(?m)^        if: (.*)$", body).group(1)
+                self.assertEqual(guard, gate)
+                self.assertNotIn("continue-on-error", body)
+                self.assertIn("--builder-roots-from-env", body)
+                # The roots come from the runner, never a hand-written list.
+                self.assertNotIn("--needle", body)
+                self.assertNotIn("--home", body)
+                self.assertEqual(re.findall(r"--archive (\S+)", body), archives)
 
 
 class ReleaseShapeTests(unittest.TestCase):

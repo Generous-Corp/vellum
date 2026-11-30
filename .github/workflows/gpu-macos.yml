@@ -974,25 +974,17 @@ jobs:
       # builder's exact roots: the runner directory, the tool cache, the
       # per-user Darwin directory and the home's Library and dot entries.
       # Not a generic /Users/ rule: the bundled node and the Skia provider
-      # carry /Users/ strings from their own build machines.
+      # carry /Users/ strings from their own build machines. The roots come
+      # from the runner (see scripts/scan_sdk_builder_paths.py), and the scan
+      # fails if it read nothing.
       - name: Scan the SDK archive for the builder's own paths
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         shell: bash
         run: |
           set -euo pipefail
-          darwin_user="$(getconf DARWIN_USER_DIR)"
-          darwin_user="$(dirname "${darwin_user%/}")"
           python3 -I scripts/scan_sdk_builder_paths.py \
             --archive "$RUNNER_TEMP/$VELLUM_RELEASE_ARCHIVE" \
-            --home "$HOME" \
-            --needle "$(dirname "$(dirname "$RUNNER_WORKSPACE")")/" \
-            --needle "$RUNNER_WORKSPACE/" \
-            --needle "$RUNNER_TEMP/" \
-            --needle "${RUNNER_TOOL_CACHE:?}/" \
-            --needle "$darwin_user/" \
-            --needle "/private$darwin_user/" \
-            --needle "$HOME/Library/" \
-            --needle "$HOME/." \
+            --builder-roots-from-env \
             --output "$RUNNER_TEMP/sdk-builder-paths.json"
 
       - name: Verify renderer provenance and byte identity
@@ -1157,6 +1149,19 @@ jobs:
           cmake --build "$build" --parallel "$VELLUM_BUILD_JOBS"
           "$build/vellum-rmlui-native-metal-consumer"
           "$build/vellum-rmlui-core-consumer"
+
+      # The gpu-runtime and RmlUi archives ship beside the SDK, so they are
+      # held to the same builder-path scan.
+      - name: Scan the gpu-runtime and RmlUi archives for the builder's own paths
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/scan_sdk_builder_paths.py \
+            --archive "$RUNNER_TEMP/vellum-gpu-runtime-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz" \
+            --archive "$RUNNER_TEMP/vellum-rmlui-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz" \
+            --builder-roots-from-env \
+            --output "$RUNNER_TEMP/runtime-builder-paths.json"
 
       - name: Verify the binary deployment boundary
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
@@ -1583,6 +1588,7 @@ jobs:
             ${{ runner.temp }}/sdk-build-memory.log
             ${{ runner.temp }}/sdk-verification.json
             ${{ runner.temp }}/sdk-builder-paths.json
+            ${{ runner.temp }}/runtime-builder-paths.json
             ${{ runner.temp }}/vellum-gpu-runtime-${{ env.VELLUM_RELEASE_VERSION }}-darwin-arm64.tar.gz
             ${{ runner.temp }}/vellum-gpu-runtime.sha256
             ${{ runner.temp }}/gpu-runtime-first.json
@@ -1765,6 +1771,9 @@ jobs:
       - name: Record where the sterile-consumer journey ran
         id: sterile-in-vm
         if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-mode.outputs.mode != ''
+        # A broken record leaves the outputs empty: sterile-consumer then runs
+        # in its own VM, and the proof is not turned red.
+        continue-on-error: true
         shell: bash
         env:
           MODE: ${{ steps.sterile-mode.outputs.mode }}
@@ -1795,7 +1804,12 @@ jobs:
           {
             echo "mode=$MODE"
             echo "result=$result"
-            if [ "$MODE" = proof-vm ] && [ "$result" = success ]; then
+            # Only a merge group may stand in for the separate VM: a queue
+            # run can reuse a pull-request proof and a push to main reuses
+            # the queue proof, so a pull-request stand-in would drop the
+            # separate VM from the whole chain.
+            if [ "$MODE" = proof-vm ] && [ "$result" = success ] &&
+               [ "$GITHUB_EVENT_NAME" = merge_group ]; then
               echo "reported=true"
             fi
           } >> "$GITHUB_OUTPUT"
@@ -2044,6 +2058,8 @@ jobs:
       # job's result.
       - name: Compare with the journey the proof VM ran
         id: compare
+        # Recording a pair must never turn the required sterile check red.
+        continue-on-error: true
         if: always() && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true' && needs.gpu-macos-arm64.outputs.sterile_vm_mode != ''
         shell: bash
         env:

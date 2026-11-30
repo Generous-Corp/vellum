@@ -168,9 +168,13 @@ its artifact do not change, so `sdk-release.yml`, `authority-release.yml` and
 `VELLUM_STERILE_CONSUMER_MODE` moves the sterile-consumer journey of a
 pull-request or queue run into the proof VM. Unset, or any value other than
 the two below, nothing changes: `gpu-macos-arm64` runs none of its sterile
-steps and `sterile-consumer` boots its own VM. Push, tag, schedule and
-dispatch runs always keep the separate VM, and `sdk-release.yml` still runs
-its own trusted journey on its own runner before any release.
+steps and `sterile-consumer` boots its own VM. Only a merge-group run's
+in-VM journey can stand in for the separate VM. Tag, schedule and dispatch
+runs keep the separate VM, and `sdk-release.yml` still runs its own trusted
+journey on its own runner before any release. A push to `main` that reuses a
+merge-group proof also reuses that proof's `sterile-consumer` result, which
+under `proof-vm` can be the in-VM journey; a push that builds its own proof
+keeps the separate VM.
 
 - `shadow`: after every proof step passes, `gpu-macos-arm64` also runs the
   journey in its own VM. `scripts/sterile_proof_vm.py` moves the checkout and
@@ -203,13 +207,16 @@ pair counts only when both journeys ran (`success` or `failure` each). Stop
 the trial (unset the variable) on any counted pair that disagrees, in either
 direction; those carry the annotation "sterile-consumer journeys disagree".
 `proof-vm` is for merge-group runs only, and only after the hardening and the
-seeded-fault trial listed in the pull request that added it. Push, tag,
-nightly, dispatch and `sdk-release.yml` keep the separate VM permanently.
+seeded-fault trial listed in the pull request that added it. Tag, nightly,
+dispatch, `sdk-release.yml` and any push that builds its own proof keep the
+separate VM permanently; a push that reuses a merge-group proof inherits it.
 
-In every mode, `Scan the SDK archive for the builder's own paths`
-(`scripts/scan_sdk_builder_paths.py`) fails the proof when the SDK archive
-names one of the builder's exact roots: the runner directory, the tool cache,
-the per-user Darwin directory, or the home's `Library/` and dot entries.
+In every mode, `Scan the SDK archive for the builder's own paths` and the
+matching step for the gpu-runtime and RmlUi archives
+(`scripts/scan_sdk_builder_paths.py`) fail the proof when an archive names
+one of the builder's exact roots (the runner directory, the tool cache, the
+per-user Darwin directory, or the home's `Library/` and dot entries), or when
+the scan read nothing.
 
 `VELLUM_MACOS_RUNS_ON_JSON` remains the hosted selector used by
 `readme-quick-start.yml` and the hosted portion of `sdk-release.yml`; it is not
