@@ -1,0 +1,48 @@
+{
+  "class": "platform",
+  "contract_keys": [
+    "capture-primitives"
+  ],
+  "contract_tests": [
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-11-30T23:22:34Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-d8598867d3e5b3ea6319e8d91036a8107c1047f5",
+  "include_dependency_deltas": [
+    "apps/gpu-adapter-probe/CMakeLists.txt",
+    "apps/gpu-adapter-probe/adapter_probe.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "capture-primitives"
+  ],
+  "mapped_paths": [
+    "apps/gpu-adapter-probe/CMakeLists.txt",
+    "apps/gpu-adapter-probe/adapter_probe.cpp",
+    "apps/gpu-adapter-probe/adapter_probe.hpp",
+    "apps/gpu-adapter-probe/main.cpp",
+    "apps/gpu-adapter-probe/test_gpu_adapter_probe.py",
+    "apps/gpu-adapter-probe/tests/adapter_probe_test.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "9397e743c974463aa50dc1bda1d9ad2aeb910bc2",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "7e2ea062690e6b5fecbc19dd93844ea54deb8bc7",
+    "to_commit": "d8598867d3e5b3ea6319e8d91036a8107c1047f5"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "d8598867d3e5b3ea6319e8d91036a8107c1047f5",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
