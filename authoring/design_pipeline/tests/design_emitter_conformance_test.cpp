@@ -1292,14 +1292,38 @@ TEST_CASE("an asset recovered by content hash stays inside its root and matches 
         fs::remove(file);
     }
     SECTION("a hash that is not a bare digest is never used as a file name") {
+        // Never looked up at all, so not even a refusal names the outside file.
         write(scratch.dir() / "outside.png", bytes);
-        CHECK(source_for("../outside").find("outside.png") == std::string::npos);
-        CHECK(source_for("sha256:../outside").find("outside.png") == std::string::npos);
+        for (const char* crafted : {"../outside", "sha256:../outside"}) {
+            const auto log = scratch.dir() / "stderr.log";
+            std::fflush(stderr);
+            const int saved = dup(fileno(stderr));
+            REQUIRE(std::freopen(log.c_str(), "w", stderr) != nullptr);
+            const auto source = source_for(crafted);
+            std::fflush(stderr);
+            dup2(saved, fileno(stderr));
+            close(saved);
+            std::ifstream in(log);
+            const std::string logged((std::istreambuf_iterator<char>(in)), {});
+            CHECK(source.find("outside.png") == std::string::npos);
+            CHECK(logged.find("outside.png") == std::string::npos);
+        }
     }
     SECTION("a hash-named file whose bytes do not match is refused") {
         write(document / (hash + ".png"), "different-bytes");
         CHECK(source_for(hash).find(hash) == std::string::npos);
         fs::remove(document / (hash + ".png"));
+    }
+    SECTION("a packaged asset symlink pointing outside the document is refused") {
+        // Packaged recovery looks in assets/ by the manifest's leaf name.
+        write(scratch.dir() / "packaged-secret.png", bytes);
+        fs::create_directories(document / "assets");
+        std::error_code ec;
+        fs::create_symlink(scratch.dir() / "packaged-secret.png", document / "assets" / "missing.png",
+                           ec);
+        REQUIRE_FALSE(ec);
+        CHECK(source_for(hash).find("missing.png") == std::string::npos);
+        fs::remove(document / "assets" / "missing.png");
     }
     SECTION("a hash-named symlink pointing outside the document is refused") {
         write(scratch.dir() / "secret.png", bytes);
