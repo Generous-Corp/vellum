@@ -140,6 +140,10 @@ bool editor_should_hold_keyboard(View* root) {
 
 constexpr char kPriorResponderKey = 0;
 
+// True while forward_key_to_host briefly hands first responder to the host's
+// view. That handoff is transient and must not release the focused field.
+bool g_forwarding_key_to_host = false;
+
 // The responder to restore is kept as an address only and never dereferenced:
 // it is looked up again in the window's live view tree before use.
 NSResponder* live_prior_responder(NSNumber* saved, NSWindow* win) {
@@ -186,7 +190,9 @@ void forward_key_to_host(NSView* self, NSEvent* event, bool is_down) {
         event.timestamp != forwarding_timestamp) {
         const NSTimeInterval previous = forwarding_timestamp;
         forwarding_timestamp = event.timestamp;
+        g_forwarding_key_to_host = true;
         [win makeFirstResponder:host_view];
+        g_forwarding_key_to_host = false;
         if (is_down) [host_view keyDown:event]; else [host_view keyUp:event];
         if (self.superview != nil && self.window != nil) [self.window makeFirstResponder:self];
         forwarding_timestamp = previous;
@@ -224,6 +230,8 @@ void install_key_ownership(Class cls) {
     // The host moved the keyboard elsewhere: a text field left open would
     // otherwise take it straight back.
     add_typed_method(cls, @selector(resignFirstResponder), std::string(@encode(BOOL)) + "@:", ^BOOL(VellumMirrorView* host) {
+        if (g_forwarding_key_to_host)
+            return super_bool(host, @selector(resignFirstResponder));
         objc_setAssociatedObject(host, &kPriorResponderKey, nil, OBJC_ASSOCIATION_RETAIN);
         if (View* root = host.rootView) {
             if (View* focus = focused_under(root)) {

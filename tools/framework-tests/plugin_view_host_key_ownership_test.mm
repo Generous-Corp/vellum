@@ -182,6 +182,13 @@ FRAMEWORK_TEST(a_focused_text_field_keeps_its_keys_and_returns_the_keyboard) {
         // A Command chord a text field does not own still belongs to the host.
         f.press(@"q", 12, NSEventModifierFlagCommand);
         CHECK(f.daw.downs == 1);
+        // Forwarding the chord must not cost the field its focus or the editor
+        // its first-responder status: typing carries on afterwards.
+        CHECK(focused_input_under_root(f.root) == f.field);
+        CHECK(f.window.firstResponder == f.editor_view);
+        f.press(@"c", 8);
+        CHECK(f.field->text() == "ac");
+        CHECK(f.daw.downs == 1);
 
         // Leaving the field hands the keyboard back into the host's own chain.
         transfer_input_focus(f.root, nullptr);
@@ -190,7 +197,7 @@ FRAMEWORK_TEST(a_focused_text_field_keeps_its_keys_and_returns_the_keyboard) {
         const int before = f.daw.downs;
         f.press(@"b", 11);
         CHECK(f.daw.downs == before + 1);
-        CHECK(f.field->text() == "a");
+        CHECK(f.field->text() == "ac");
     }
 }
 
