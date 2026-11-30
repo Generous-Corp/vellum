@@ -423,6 +423,36 @@ jobs:
           jobs=$(( jobs < 1 ? 1 : jobs > 16 ? 16 : jobs ))
           echo "VELLUM_BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
           echo "Building with $jobs jobs ($cores cores, $(( memory_bytes / 1024 / 1024 / 1024 )) GiB)"
+          # The cheap, release GPU and ASan configures compile through ccache
+          # only on a fleet VM whose ccache write layer is attached: the shared
+          # store mounted read-only, new entries in a guest-local job layer that
+          # the host promotes only for a green merge_group or push to main job,
+          # judged from its own GitHub receipt. Anywhere else (a hosted runner,
+          # a lane that still mounts a writable cache, a release tag, the
+          # nightly, a dispatch) the builds run exactly as before. The launcher
+          # goes to those three configures as -D, never through the
+          # environment, so the reproducibility and archive builds, which run
+          # with CCACHE_DISABLE=1, can never pick it up.
+          launcher=""
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            pull_request:*|merge_group:*|push:refs/heads/main)
+              if command -v ccache >/dev/null 2>&1 &&
+                 [ "${CCACHE_REMOTE_ONLY:-}" = true ] &&
+                 case "${CCACHE_REMOTE_STORAGE:-}" in
+                   *"/.tartci-ccache/shared|read-only "*) true ;;
+                   *) false ;;
+                 esac; then
+                launcher="$(command -v ccache)"
+              fi
+              ;;
+          esac
+          if [ -n "$launcher" ]; then
+            echo "VELLUM_CCACHE_LAUNCHER=$launcher" >> "$GITHUB_ENV"
+            echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+            echo "Compiling through $("$launcher" --version | head -n 1) with the tartci write layer"
+          else
+            echo "Compiling without ccache"
+          fi
 
 
       - name: Download and verify the locked Skia and Dawn archive
@@ -586,6 +616,10 @@ jobs:
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
         run: |
           cmake -S . -B build-cheap \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJC_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJCXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
             -DCMAKE_BUILD_TYPE=Release \
             -DVELLUM_BUILD_TESTS=ON \
             -DVELLUM_REQUIRE_GPU=ON \
@@ -599,6 +633,7 @@ jobs:
             -DVELLUM_ENABLE_RMLUI=ON \
             -DVELLUM_RMLUI_VELLUM_RENDERER=ON
           cmake --build build-cheap --parallel "$VELLUM_BUILD_JOBS"
+          if [ -n "${VELLUM_CCACHE_LAUNCHER:-}" ]; then "$VELLUM_CCACHE_LAUNCHER" --show-stats || true; fi
 
       - name: Run the pr-fast tests
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
@@ -666,6 +701,10 @@ jobs:
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         run: |
           cmake -S . -B build-gpu \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJC_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJCXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
             -DCMAKE_BUILD_TYPE=Release \
             -DVELLUM_BUILD_TESTS=ON \
             -DVELLUM_REQUIRE_GPU=ON \
@@ -682,6 +721,7 @@ jobs:
             -DVELLUM_ENABLE_RMLUI=ON \
             -DVELLUM_RMLUI_VELLUM_RENDERER=ON
           cmake --build build-gpu --parallel "$VELLUM_BUILD_JOBS"
+          if [ -n "${VELLUM_CCACHE_LAUNCHER:-}" ]; then "$VELLUM_CCACHE_LAUNCHER" --show-stats || true; fi
 
       - name: Stress parallel text shaping in Release
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
@@ -695,6 +735,10 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S . -B build-gpu-asan \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJC_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJCXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
             -DCMAKE_BUILD_TYPE=Release \
             -DVELLUM_BUILD_TESTS=ON \
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
@@ -704,6 +748,7 @@ jobs:
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE"
           cmake --build build-gpu-asan \
             --target vellum-text-shaping-concurrency-test --parallel "$VELLUM_BUILD_JOBS"
+          if [ -n "${VELLUM_CCACHE_LAUNCHER:-}" ]; then "$VELLUM_CCACHE_LAUNCHER" --show-stats || true; fi
           ASAN_OPTIONS=abort_on_error=1:detect_leaks=0:halt_on_error=1 \
           VELLUM_TEXT_STRESS_ROUNDS=20 \
             ./build-gpu-asan/vellum-text-shaping-concurrency-test
@@ -783,6 +828,9 @@ jobs:
         id: sdk-reproducible
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         shell: bash
+        env:
+          # A byte comparison must never compare a cached object with itself.
+          CCACHE_DISABLE: "1"
         run: |
           set -euo pipefail
           first="$RUNNER_TEMP/sdk-first"
@@ -971,6 +1019,9 @@ jobs:
       - name: Prove and install the gpu-runtime package for mirror consumers
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         shell: bash
+        env:
+          # A byte comparison must never compare a cached object with itself.
+          CCACHE_DISABLE: "1"
         run: |
           set -euo pipefail
           # The installed native-editor consumer uses the separately published
@@ -1101,6 +1152,9 @@ jobs:
       - name: Prove the RmlUi SDK archive is reproducible and consumable
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         shell: bash
+        env:
+          # A byte comparison must never compare a cached object with itself.
+          CCACHE_DISABLE: "1"
         run: |
           set -euo pipefail
           # vellum-rmlui-sdk-<version>-darwin-arm64.tar.gz, the optional
