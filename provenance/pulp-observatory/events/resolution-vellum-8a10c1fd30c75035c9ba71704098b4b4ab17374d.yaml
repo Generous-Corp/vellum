@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-8a10c1fd30c75035c9ba71704098b4b4ab17374d",
+  "kind": "resolution",
+  "created_at": "2026-11-30T07:30:01Z",
+  "resolves": "vellum-8a10c1fd30c75035c9ba71704098b4b4ab17374d",
+  "disposition": "port-required",
+  "rationale": "Fixes the e261d12ae tokenizer. A self-closing `<script/>` no longer swallows the next script's body, and script bodies are skipped as raw text. Only 0 of the 3 replaced lines are in Pulp, because the defect sits in code e261d12ae introduced. e261d12ae is port-required (Pulp's scrape_script_attr still searches substrings), so porting it without this follow-up would bring the defect into Pulp. Port it as one unit with the rest of the series: e261d12ae, 8a10c1fd3 and 6e7ade972. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "6e7ade97299c7c05d5ea25c9bfde95d41b04e64c",
+    "8a10c1fd30c75035c9ba71704098b4b4ab17374d",
+    "e261d12ae831209be654b9eed1c2a031e648d85e"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#803"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}

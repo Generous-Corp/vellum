@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-e5a0472d0e4bfb9fa31abdb98125b96cfbc8ef32",
+  "kind": "resolution",
+  "created_at": "2026-11-30T05:33:00Z",
+  "resolves": "vellum-e5a0472d0e4bfb9fa31abdb98125b96cfbc8ef32",
+  "disposition": "superseded",
+  "rationale": "Integration merge of origin/main (0ef741976) into lane/w-html-exact (bbad902f1), landed by Vellum PR #756 (637e5bb84). git show --remerge-diff e5a0472d0 touches only apps/app-host/main.mm and packages/vellum-ui/scripts/build-project.mjs, and both conflicts resolve to the main side verbatim: the merge's blobs (9db9da1f1, 079e66d03) equal 0ef741976's and are still the blobs on main at 77fa8fb4f. That main-side content comes from 50643e9f9, whose observation is classified port-required. Every other file in the merge is either one side's unchanged entry or a clean three-way merge with no remerge diff. The branch side's mapped commits bbad902f1, 80095696b, 0957a1e7d and cd643a621 are classified framework-only, and the main side's commits carry their own observations. The merge adds no contract of its own, so this envelope is superseded.",
+  "owner": "@obs-supersede-lane",
+  "linked_commits": [
+    "0ef741976452ca8b8e88abae6a2b7dd20d7f50e5",
+    "50643e9f96bb927cfe0ff765dc0501723b98a5f4",
+    "bbad902f1eac5c6bf5c46800a498f740c5b25643",
+    "e5a0472d0e4bfb9fa31abdb98125b96cfbc8ef32"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#756"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "effort_minutes": 20,
+  "shared_contract_release_blocker": false
+}

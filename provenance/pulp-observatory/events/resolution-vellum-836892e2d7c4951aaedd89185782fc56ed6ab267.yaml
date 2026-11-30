@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-836892e2d7c4951aaedd89185782fc56ed6ab267",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:40:17Z",
+  "resolves": "vellum-836892e2d7c4951aaedd89185782fc56ed6ab267",
+  "disposition": "port-required",
+  "rationale": "Accepts whitespace around `=` in HTML attributes the detector reads. All 5 replaced lines are verbatim in Pulp's tools/import-design/import_detect.cpp, and none of the 13 added lines are, so Pulp misreads the same inputs and should take the fix. Ruled by the Vellum lead under the owner's delegation recorded in pulp-planning vellum-move/DECISIONS.md, \"2026-11-30: owner delegates rulings to the Vellum lead\" (57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "836892e2d7c4951aaedd89185782fc56ed6ab267"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#803"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}

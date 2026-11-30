@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-03de46e5ad733e47da54e0ec770da1fc19c12bc6",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:40:14Z",
+  "resolves": "vellum-03de46e5ad733e47da54e0ec770da1fc19c12bc6",
+  "disposition": "framework-only",
+  "rationale": "Extends Vellum's --offline baked emit to a generic HTML document (cli/vellum_cli.py, design_emit_main.cpp, test_design_emit.py). design_emit_main and test_design_emit return 0 files in Pulp. Control: --offline returns 29. No Pulp consumer. Ruled by the Vellum lead under the owner's delegation recorded in pulp-planning vellum-move/DECISIONS.md, \"2026-11-30: owner delegates rulings to the Vellum lead\" (57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "03de46e5ad733e47da54e0ec770da1fc19c12bc6"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#817"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}

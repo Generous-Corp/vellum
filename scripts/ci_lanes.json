@@ -425,6 +425,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_background_lane.py",
+        "isolated": true
+      },
+      {
         "discover": "cli/tests",
         "pattern": "test_*.py"
       },
@@ -552,6 +556,12 @@
       },
       {
         "script": "scripts/test_gpu_proof_guard.py"
+      },
+      {
+        "script": "scripts/test_sterile_proof_vm.py"
+      },
+      {
+        "script": "scripts/test_scan_sdk_builder_paths.py"
       },
       {
         "script": "scripts/test_check_renderer_lock.py",

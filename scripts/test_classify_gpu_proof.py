@@ -566,12 +566,17 @@ class CheapLaneWorkflowTests(unittest.TestCase):
         "Reuse an identical-tree proof", "Re-check the external state a reused proof read",
         "Agree with the early decision", "Refuse to build off a Mac",
         "Size builds to this runner", "Download and verify the locked Skia and Dawn archive",
-        "Set up the authoring toolchain", "Verify the exact release source contract",
+        "Set up the authoring toolchain", "Start the exact release source contract",
+        "Verify the exact release source contract",
         "Build the installed TypeScript and JSX Phase 3 fixture",
         "Fetch and verify the pinned Pulp view-audio archive",
         "Build the cheap pull-request slice", "Run the pr-fast tests", CHEAP_GUARD_STEP,
         "Prove a skipped proof was allowed", "Record the classifier-skip equivalence receipt",
         "Upload the classifier-skip equivalence receipt",
+        # Run before checkout, only under VELLUM_STERILE_CONSUMER_MODE; they
+        # record the starting environment and the mode and prove nothing.
+        "Record the starting environment for the in-VM sterile journey",
+        "Choose where the sterile-consumer journey runs",
     }
 
     def test_every_other_proof_step_skips_in_the_cheap_lane(self) -> None:
@@ -589,9 +594,16 @@ class CheapLaneWorkflowTests(unittest.TestCase):
             self.assertIn("steps.depth.outputs.cheap != 'true'", self.steps[name]["if"])
 
     def test_the_verified_release_source_step_stays_in_the_cheap_lane(self) -> None:
-        step = self.steps["Verify the exact release source contract"]
-        self.assertNotIn("depth", step["if"])
-        self.assertIn("--lane release-source", step["run"])
+        # The contract starts early in both lanes; each lane joins it in its own
+        # step (the name repeats), so a lane never ends without the verdict.
+        start = self.steps["Start the exact release source contract"]
+        self.assertNotIn("depth", start["if"])
+        self.assertIn("--lane release-source", start["run"])
+        joins = [step for step in self.workflow["jobs"]["gpu-macos-arm64"]["steps"]
+                 if step["name"] == "Verify the exact release source contract"]
+        self.assertEqual(sorted(("depth.outputs.cheap == 'true'" in j["if"]) for j in joins), [False, True])
+        for join in joins:
+            self.assertIn("background_lane.sh join release-source", join["run"])
 
     def test_sterile_consumer_only_reports_a_cheap_run(self) -> None:
         job = self.workflow["jobs"]["sterile-consumer"]
