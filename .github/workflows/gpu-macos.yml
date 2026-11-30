@@ -1726,17 +1726,25 @@ jobs:
         env:
           MODE: ${{ steps.sterile-mode.outputs.mode }}
           SEAL: ${{ steps.sterile-seal.outcome }}
+          INPUT: ${{ steps.sterile-input.outcome }}
           JOURNEY: ${{ steps.sterile-journey.outcome }}
           EVIDENCE: ${{ steps.sterile-evidence.outcome }}
           RESTORE: ${{ steps.sterile-restore.outcome }}
         run: |
           set -euo pipefail
+          # `error` is the tool or the runner (a refused seal, a failed
+          # download, an evidence upload that failed), never a consumer
+          # failure; `failure` is the journey itself failing.
           if [ "$SEAL" = skipped ] || [ -z "$SEAL" ]; then
             result=skipped
-          elif [ "$JOURNEY" = success ] && [ "$EVIDENCE" = success ]; then
-            result=success
-          else
+          elif [ "$SEAL" != success ] || [ "$INPUT" != success ]; then
+            result=error
+          elif [ "$JOURNEY" != success ]; then
             result=failure
+          elif [ "$EVIDENCE" != success ]; then
+            result=error
+          else
+            result=success
           fi
           {
             echo "mode=$MODE"
@@ -1991,7 +1999,9 @@ jobs:
           SEPARATE: ${{ steps.journey.outcome }}
         run: |
           echo "sterile-consumer journey ($MODE): proof VM $IN_VM, separate VM $SEPARATE" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$IN_VM" != "$SEPARATE" ]; then
+          if [ "$IN_VM" = error ]; then
+            echo "::notice title=sterile-consumer in-VM journey did not run::the seal, the input download or the evidence upload failed; separate VM $SEPARATE ($MODE)"
+          elif [ "$IN_VM" != "$SEPARATE" ]; then
             echo "::warning title=sterile-consumer journeys disagree::proof VM $IN_VM, separate VM $SEPARATE ($MODE)"
           fi
 
