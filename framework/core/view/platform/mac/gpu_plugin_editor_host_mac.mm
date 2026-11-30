@@ -164,11 +164,19 @@ NSResponder* live_prior_responder(NSNumber* saved, NSWindow* win) {
 }
 
 // Take the keyboard when the editor needs it and give it back when it does not.
-void sync_key_focus(NSView* host) {
+// A frame (`from_frame`) only takes the keyboard for a focused text or
+// navigation view. An open overlay alone never pulls it back from a host that
+// moved it elsewhere (the overlay stays open after the resign); an input event
+// inside the editor does.
+void sync_key_focus(NSView* host, bool from_frame = false) {
     NSWindow* win = host.window;
     View* root = ((VellumMirrorView*)host).rootView;
     if (win == nil) return;
+    View* focus = focused_under(root);
+    const bool focus_needs_keys =
+        focus != nullptr && (focus->accepts_text_input() || focus->accepts_navigation_input());
     const bool wants = editor_should_hold_keyboard(root);
+    if (from_frame && wants && !focus_needs_keys && win.firstResponder != host) return;
     if (wants && win.firstResponder != host) {
         objc_setAssociatedObject(host, &kPriorResponderKey,
             @(reinterpret_cast<uintptr_t>(win.firstResponder)), OBJC_ASSOCIATION_RETAIN);
@@ -425,7 +433,7 @@ public:
     bool paint() {
         // Focus can change without an input event (a script focuses or blurs a
         // field); a frame is where that is noticed.
-        sync_key_focus(view_);
+        sync_key_focus(view_, true);
         if (!root_presentation_allowed()) return false;
         if (!gpu_ready_ || !gpu_->begin_frame()) return false;
         auto* c = skia_->begin_frame();
