@@ -985,6 +985,120 @@ def job_step_blocks(body: str) -> dict[str, str]:
     return found
 
 
+# The builds whose output is compared byte for byte (or published): the two
+# SDK builds, the gpu-runtime pair and the RmlUi SDK pair. Each must run with
+# CCACHE_DISABLE=1 so a comparison never compares a cached object with itself.
+ARCHIVE_PROOF_SCRIPTS = (
+    "scripts/build_sdk_artifact.py",
+    "scripts/build_gpu_runtime_artifact.py",
+    "scripts/build_rmlui_sdk_artifact.py",
+)
+# The only configures that may compile through ccache, and the one step that
+# decides whether they do.
+CCACHE_BUILD_STEPS = (
+    "Build the cheap pull-request slice",
+    "Build the release GPU slice",
+    "Stress parallel text shaping with AddressSanitizer",
+)
+CCACHE_GATE_STEP = "Size builds to this runner"
+CCACHE_LANGUAGES = ("C", "CXX", "OBJC", "OBJCXX")
+CCACHE_LAUNCHER_LINE = re.compile(
+    r'^\s+\$\{VELLUM_CCACHE_LAUNCHER:\+"-DCMAKE_(C|CXX|OBJC|OBJCXX)_COMPILER_LAUNCHER='
+    r'\$VELLUM_CCACHE_LAUNCHER"\} \\$')
+
+
+def runs_archive_proof(step: dict[str, object]) -> bool:
+    """Whether a step runs one of ARCHIVE_PROOF_SCRIPTS. A shell comment and
+    a bare path in a list of paths mention a script without running it; any
+    other line naming one counts, which errs toward requiring the guard."""
+    for line in step["code"]:
+        text = line.strip()
+        if text.startswith("#"):
+            continue
+        for script in ARCHIVE_PROOF_SCRIPTS:
+            if script in text and text.rstrip(" \\") not in (script, f"- {script}"):
+                return True
+    return False
+
+
+def step_env_values(step: dict[str, object]) -> dict[str, str]:
+    """The step-level `env:` mapping, read from code lines only (comments are
+    not code), so a commented-out key is absent."""
+    key_indent = int(step["key_indent"])
+    code = [line for line in step["code"] if line.strip()]
+    values: dict[str, str] = {}
+    inside = False
+    for line in code:
+        depth = indent_of(line)
+        if depth == key_indent:
+            inside = line.strip() == "env:"
+            continue
+        if inside and depth == key_indent + 2:
+            match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*$", line)
+            if match:
+                values[match.group(1)] = match.group(2)
+        elif depth <= key_indent:
+            inside = False
+    return values
+
+
+def ccache_policy_problems(files: dict[str, str]) -> list[str]:
+    """Every reason the compiler-cache policy does not hold across these
+    workflow and action files (path -> text)."""
+    problems: list[str] = []
+    gates = 0
+    for path, text in sorted(files.items()):
+        steps, outside = workflow_items(text)
+        for number, line in outside:
+            if "COMPILER_LAUNCHER" in line or "VELLUM_CCACHE_LAUNCHER" in line:
+                problems.append(f"{path}:{number}: a compiler launcher outside a step")
+        for step in steps:
+            name = step["name"] or f"unnamed step at line {int(step['start']) + 1}"
+            code = "\n".join(step["code"])
+            label = f"{path}: {name}"
+            if runs_archive_proof(step):
+                if step_env_values(step).get("CCACHE_DISABLE") not in ('"1"', "'1'"):
+                    problems.append(f"{label}: an archive or reproducibility build without CCACHE_DISABLE: \"1\"")
+                if "LAUNCHER" in code:
+                    problems.append(f"{label}: an archive or reproducibility build names a launcher")
+            allowed = path.endswith("gpu-macos.yml") and name in CCACHE_BUILD_STEPS
+            launcher_lines = [line for line in step["code"] if "COMPILER_LAUNCHER" in line]
+            if launcher_lines and not allowed:
+                problems.append(f"{label}: compiles through a launcher outside the reviewed configures")
+            if allowed:
+                odd = [line for line in launcher_lines if not CCACHE_LAUNCHER_LINE.match(line)]
+                if odd:
+                    problems.append(f"{label}: a launcher not passed as a conditional -D: {odd[0].strip()}")
+                found = sorted(CCACHE_LAUNCHER_LINE.match(line).group(1)
+                               for line in launcher_lines if CCACHE_LAUNCHER_LINE.match(line))
+                if found != sorted(CCACHE_LANGUAGES):
+                    problems.append(f"{label}: launcher languages {found}, expected {sorted(CCACHE_LANGUAGES)}")
+            writes = [line for line in step["code"]
+                      if "VELLUM_CCACHE_LAUNCHER=" in line and "GITHUB_ENV" in line]
+            if writes:
+                gates += 1
+                if not (path.endswith("gpu-macos.yml") and name == CCACHE_GATE_STEP):
+                    problems.append(f"{label}: chooses the compiler launcher outside {CCACHE_GATE_STEP!r}")
+                for needed in ('[ "${CCACHE_REMOTE_ONLY:-}" = true ]',
+                               '*"/.tartci-ccache/shared|read-only "*) true ;;',
+                               "pull_request:*|merge_group:*|push:refs/heads/main)"):
+                    if needed not in code:
+                        problems.append(f"{label}: the launcher gate lacks {needed}")
+    if gates != 1:
+        problems.append(f"expected exactly one step to choose the compiler launcher, found {gates}")
+    return problems
+
+
+def workflow_and_action_texts() -> dict[str, str]:
+    files = {str(path.relative_to(ROOT)): path.read_text(encoding="utf-8")
+             for path in sorted(WORKFLOWS.glob("*.yml"))}
+    actions = ROOT / ".github" / "actions"
+    if actions.is_dir():
+        for path in sorted(actions.rglob("action.y*ml")):
+            files[str(path.relative_to(ROOT))] = path.read_text(encoding="utf-8")
+    return files
+
+
 class RunnerPolicyTests(unittest.TestCase):
     def test_only_trusted_default_branch_code_can_publish_sdk_releases(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
@@ -1676,6 +1790,103 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", helper)
         self.assertTrue((ROOT / "scripts" / "cancel_destroyed_queue_proofs.py").is_file())
         self.assertTrue((ROOT / "scripts" / "cancel_merged_queue_proofs.py").is_file())
+
+    def test_archive_proofs_run_uncached_and_only_reviewed_configures_use_ccache(self) -> None:
+        files = workflow_and_action_texts()
+        self.assertEqual(ccache_policy_problems(files), [])
+        gpu_path = ".github/workflows/gpu-macos.yml"
+        gpu = files[gpu_path]
+        # Every archive or reproducibility build is found, so none can be missed.
+        steps, _ = workflow_items(gpu)
+        proofs = [step["name"] for step in steps if runs_archive_proof(step)]
+        self.assertEqual(proofs, [
+            "Prove the installed SDK artifact is reproducible",
+            "Prove and install the gpu-runtime package for mirror consumers",
+            "Prove the RmlUi SDK archive is reproducible and consumable",
+        ])
+        disable = '          CCACHE_DISABLE: "1"\n'
+        launcher = '            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \\\n'
+        rmlui = "      - name: Prove the RmlUi SDK archive is reproducible and consumable\n"
+        mutations = {
+            "dropped": gpu.replace(disable, "", 1),
+            "commented": gpu.replace(disable, '          # CCACHE_DISABLE: "1"\n', 1),
+            "zero": gpu.replace(disable, '          CCACHE_DISABLE: "0"\n', 1),
+            "moved to run text": gpu.replace(
+                disable, "", 1).replace(
+                "          for build in first second; do\n            python3 scripts/build_gpu_runtime_artifact.py",
+                "          CCACHE_DISABLE=1\n          for build in first second; do\n"
+                "            python3 scripts/build_gpu_runtime_artifact.py", 1),
+            "launcher in an archive proof": gpu.replace(
+                "            python3 scripts/build_rmlui_sdk_artifact.py \\\n",
+                "            CMAKE_CXX_COMPILER_LAUNCHER=ccache python3 scripts/build_rmlui_sdk_artifact.py \\\n", 1),
+            "launcher through the environment": gpu.replace(
+                'echo "VELLUM_CCACHE_LAUNCHER=$launcher" >> "$GITHUB_ENV"',
+                'echo "VELLUM_CCACHE_LAUNCHER=$launcher" >> "$GITHUB_ENV"\n'
+                '            echo "CMAKE_CXX_COMPILER_LAUNCHER=$launcher" >> "$GITHUB_ENV"', 1),
+            "unconditional launcher": gpu.replace(
+                launcher, '            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \\\n', 1),
+            "language dropped": gpu.replace(launcher, "", 1),
+            "gate without read-only": gpu.replace(
+                '*"/.tartci-ccache/shared|read-only "*) true ;;', '*"/.tartci-ccache/shared"*) true ;;', 1),
+            "gate without remote-only": gpu.replace('[ "${CCACHE_REMOTE_ONLY:-}" = true ] &&\n', "", 1),
+            "gate for every event": gpu.replace(
+                "pull_request:*|merge_group:*|push:refs/heads/main)", "*)", 1),
+            "new uncached archive proof": gpu.replace(
+                rmlui, "      - name: Rebuild the SDK\n        run: |\n"
+                "          python3 scripts/build_sdk_artifact.py --output-dir x\n\n" + rmlui, 1),
+        }
+        for name, mutated in mutations.items():
+            with self.subTest(mutation=name):
+                self.assertNotEqual(mutated, gpu)
+                self.assertNotEqual(ccache_policy_problems({**files, gpu_path: mutated}), [])
+
+    def test_ccache_gate_attaches_only_to_a_read_only_tartci_layer(self) -> None:
+        if not shutil.which("bash"):
+            self.skipTest("bash is required")
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        script = script_span(run_block(gpu, CCACHE_GATE_STEP), 'launcher=""', 'echo "Compiling without ccache"')
+        script = script + "fi\n"
+        attached = ("file:/Users/admin/.tartci-ccache/shared|read-only "
+                    "file:/Users/admin/.tartci-ccache/job/remote")
+        with tempfile.TemporaryDirectory() as temporary:
+            tools = Path(temporary) / "bin"
+            tools.mkdir()
+            fake = tools / "ccache"
+            fake.write_text("#!/bin/sh\necho 'ccache version 4.11'\n", encoding="utf-8")
+            fake.chmod(0o755)
+            bare = Path(temporary) / "bare"
+            bare.mkdir()
+
+            def run(event: str, ref: str, *, storage: str = attached, remote_only: str = "true",
+                    with_ccache: bool = True) -> str:
+                env_file = Path(temporary) / "github_env"
+                env_file.write_text("", encoding="utf-8")
+                env = {"PATH": f"{tools if with_ccache else bare}:/usr/bin:/bin",
+                       "GITHUB_ENV": str(env_file), "GITHUB_EVENT_NAME": event,
+                       "GITHUB_REF": ref, "CCACHE_REMOTE_STORAGE": storage,
+                       "CCACHE_REMOTE_ONLY": remote_only}
+                subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, check=True,
+                               capture_output=True, text=True)
+                return env_file.read_text(encoding="utf-8")
+
+            on = f"VELLUM_CCACHE_LAUNCHER={fake}\nCCACHE_COMPILERCHECK=content\n"
+            self.assertEqual(run("pull_request", "refs/pull/5/merge"), on)
+            self.assertEqual(run("merge_group", "refs/heads/gh-readonly-queue/main/pr-5-abc"), on)
+            self.assertEqual(run("push", "refs/heads/main"), on)
+            for case in (
+                {"event": "push", "ref": "refs/tags/v1.2.3"},
+                {"event": "push", "ref": "refs/heads/feature"},
+                {"event": "schedule", "ref": "refs/heads/main"},
+                {"event": "workflow_dispatch", "ref": "refs/heads/main"},
+                {"event": "pull_request", "ref": "refs/pull/5/merge", "with_ccache": False},
+                {"event": "pull_request", "ref": "refs/pull/5/merge", "remote_only": ""},
+                {"event": "pull_request", "ref": "refs/pull/5/merge", "storage": ""},
+                # A writable shared store (no read-only attribute) is never used.
+                {"event": "pull_request", "ref": "refs/pull/5/merge",
+                 "storage": "file:/Users/admin/.tartci-ccache/shared file:/x"},
+            ):
+                with self.subTest(**case):
+                    self.assertEqual(run(case.pop("event"), case.pop("ref"), **case), "")
 
     def test_gpu_local_runner_policy_rejects_guard_mutations(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
