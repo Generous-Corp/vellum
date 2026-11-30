@@ -13,10 +13,12 @@
 // none of them claimed the key.
 //
 // This lives in core/view and takes no platform type, because the same
-// question is asked from three different format seams that share no code:
-// macOS `-keyDown:` / `-performKeyEquivalent:` (AU v2/v3 hosted NSView),
-// `IPlugView::onKeyDown` (VST3), and CLAP's GUI extension. Each seam speaks a
-// different consumed/not-consumed dialect; only the policy is shared.
+// question is asked from format seams that share no code: `IPlugView::onKeyDown`
+// (VST3), CLAP's GUI extension, and the SDL host. Each speaks a different
+// consumed/not-consumed dialect; only the policy is shared. The macOS editor
+// view answers the question by not being first responder at all unless a text
+// field, a navigation interaction or an overlay needs the keyboard (see
+// `gpu_plugin_editor_host_mac.mm`), so an unclaimed key never reaches it.
 
 #pragma once
 
