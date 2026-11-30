@@ -23,6 +23,8 @@ flake_requeue = "shadow"
 # vellum.app-host-agent-workflow: CDP target discovery sometimes omits the page
 # target, which ejects heads that do not touch it.
 known_flaky_tests = ["vellum.app-host-agent-workflow"]
+# shadow records the merge-queue stall recovery the steward would take, with no reads or writes added; it does not act.
+mq_stall_recover = "shadow"
 
 [queue.environment_requeue]
 # Re-enqueue an approved head once when its merge-queue ejection was not the
