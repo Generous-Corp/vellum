@@ -11,6 +11,19 @@
 
 using namespace vellum::rmlui;
 
+// Stands in for the host application's container view: it records the keys
+// that reach it.
+@interface KeyRecordingParent : NSView
+@property(nonatomic) int downs;
+@property(nonatomic) int ups;
+@end
+
+@implementation KeyRecordingParent
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)keyDown:(NSEvent*)event { ++_downs; }
+- (void)keyUp:(NSEvent*)event { ++_ups; }
+@end
+
 namespace {
 
 class Assets final : public AssetProvider {
@@ -28,6 +41,9 @@ class Assets final : public AssetProvider {
                     "data-event-mouseover='hover = true' data-event-mouseout='hover = false' "
                     "data-event-textinput='text = ev.text'>"
                     "<div id='box' data-class-on='on' data-event-click='on = !on'/>"
+                    "<input id='field' type='text' style='display:block; width:10dp; height:10dp' "
+                    "data-event-keydown='key = ev.key_identifier; shift = ev.shift_key' "
+                    "data-event-textinput='text = ev.text'/>"
                     "</body></rml>";
         return Status::ok;
     }
@@ -118,7 +134,13 @@ int main() {
         VELLUM_RMLUI_CHECK(host.load_document("editor.rml") == Status::ok);
 
         // A parent view that belongs to no window: nothing is ordered on screen.
-        NSView* parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 32, 32)];
+        NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 32, 32)
+                                                       styleMask:NSWindowStyleMaskBorderless
+                                                         backing:NSBackingStoreBuffered
+                                                           defer:YES];
+        KeyRecordingParent* parent = [[KeyRecordingParent alloc] initWithFrame:NSMakeRect(0, 0, 32, 32)];
+        window.contentView = parent;
+        [window makeFirstResponder:parent];
         VELLUM_RMLUI_CHECK(host.attach({NativeParentKind::cocoa_view, (__bridge void*)parent}));
         NSView* child = (__bridge NSView*)host.native_view();
         VELLUM_RMLUI_CHECK(child != nil);
@@ -163,6 +185,27 @@ int main() {
         VELLUM_RMLUI_CHECK(model->on);
         VELLUM_RMLUI_CHECK(rgb_at(host, 5, 5) == 0x0000ffu);
 
+        // With no text field focused the editor takes no key: it is not first
+        // responder, and keys, releases and key equivalents belong to the host.
+        VELLUM_RMLUI_CHECK(!host.text_input_focused());
+        VELLUM_RMLUI_CHECK(![child acceptsFirstResponder]);
+        VELLUM_RMLUI_CHECK(window.firstResponder == parent);
+        [child keyDown:key(NSEventTypeKeyDown, 0x00, @"a", 0)];
+        [child keyUp:key(NSEventTypeKeyUp, 0x00, @"a", 0)];
+        VELLUM_RMLUI_CHECK(parent.downs == 1 && parent.ups == 1);
+        VELLUM_RMLUI_CHECK(model->key == 0);
+        VELLUM_RMLUI_CHECK(![child performKeyEquivalent:key(NSEventTypeKeyDown, 0x01, @"s", NSEventModifierFlagCommand)]);
+
+        // Focusing the text field takes the keyboard.
+        [child mouseDown:mouse(NSEventTypeLeftMouseDown, child, 5, 25)];
+        [child mouseUp:mouse(NSEventTypeLeftMouseUp, child, 5, 25)];
+        host.idle();
+        VELLUM_RMLUI_CHECK(host.text_input_focused());
+        VELLUM_RMLUI_CHECK([child acceptsFirstResponder]);
+        VELLUM_RMLUI_CHECK(window.firstResponder == child);
+        // A key equivalent such as Command-S is still the host's.
+        VELLUM_RMLUI_CHECK(![child performKeyEquivalent:key(NSEventTypeKeyDown, 0x01, @"s", NSEventModifierFlagCommand)]);
+
         // A shifted key reaches RmlUi as its key identifier and modifier, and
         // its text through the input system.
         [child keyDown:key(NSEventTypeKeyDown, 0x00, @"A", NSEventModifierFlagShift)];
@@ -176,6 +219,21 @@ int main() {
         VELLUM_RMLUI_CHECK(static_cast<int>(model->key) == Rml::Input::KI_F1);
         [child keyDown:key(NSEventTypeKeyDown, 0x59, @"7", 0)];
         VELLUM_RMLUI_CHECK(static_cast<int>(model->key) == Rml::Input::KI_NUMPAD7);
+
+        // The typed keys stayed in the editor; leaving the field returns the
+        // keyboard to the host's own view, never to the window.
+        VELLUM_RMLUI_CHECK(parent.downs == 1);
+        [child mouseDown:mouse(NSEventTypeLeftMouseDown, child, 5, 5)];
+        [child mouseUp:mouse(NSEventTypeLeftMouseUp, child, 5, 5)];
+        host.idle();
+        VELLUM_RMLUI_CHECK(!host.text_input_focused());
+        VELLUM_RMLUI_CHECK(window.firstResponder == parent);
+        [child keyDown:key(NSEventTypeKeyDown, 0x0B, @"b", 0)];
+        VELLUM_RMLUI_CHECK(parent.downs == 2);
+        // That click toggled the box; undo it so later steps start as before.
+        [child mouseDown:mouse(NSEventTypeLeftMouseDown, child, 5, 5)];
+        [child mouseUp:mouse(NSEventTypeLeftMouseUp, child, 5, 5)];
+        host.idle();
 
         // AppKit's tracking-area exit clears RmlUi's hover state.
         VELLUM_RMLUI_CHECK(host.process_mouse_move(5, 5) == Status::ok);
