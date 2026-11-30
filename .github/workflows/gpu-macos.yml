@@ -514,17 +514,29 @@ jobs:
           cache: npm
           cache-dependency-path: packages/vellum-ui/package-lock.json
 
-      - name: Verify the exact release source contract
+      - name: Start the exact release source contract
         if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
+        shell: bash
         run: |
+          set -euo pipefail
           # A pull request or merge group skips the entries a required Linux
           # check (product-quality, provenance-verify) runs on the same event
           # (`linux_covered` in scripts/ci_lanes.json, proved by
           # scripts/test_ci_lanes.py). When this step runs, pushes, tags and
           # dispatches run every entry. A main push that reuses a queue proof
           # keeps the existing reuse path above and does not execute this step.
-          python3 -I scripts/run_ci_lane.py --lane release-source --event "$GITHUB_EVENT_NAME"
+          #
+          # The Python tests are single-threaded and read only tracked source,
+          # so they run from a detached worktree beside the builds below and
+          # are joined before the first step that needs their verdict
+          # (scripts/background_lane.sh). The separate tree keeps a build
+          # directory out of the tests' view of the repository.
           npm run check --prefix packages/vellum-design-ir
+          tree="$RUNNER_TEMP/release-source-tree"
+          if [ -e "$tree" ]; then git worktree remove --force "$tree"; fi
+          git worktree add --detach "$tree" HEAD
+          bash scripts/background_lane.sh start release-source "$tree" -- \
+            python3 -I scripts/run_ci_lane.py --lane release-source --event "$GITHUB_EVENT_NAME"
 
       - name: Build the installed TypeScript and JSX Phase 3 fixture
         if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
@@ -595,6 +607,10 @@ jobs:
           parallel=""
           if [ "$CTEST_PARALLEL_SETTING" = on ]; then parallel=yes; fi
           ctest --test-dir build-cheap -L pr-fast --no-tests=error --output-on-failure ${parallel:+-j4}
+
+      - name: Verify the exact release source contract
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
+        run: bash scripts/background_lane.sh join release-source
 
       # Re-derive the verdict from scratch: the cheap lane may stand in for the
       # full proof only on a pull request, for a change the base's classifier
@@ -744,6 +760,10 @@ jobs:
             --source-root "$GITHUB_WORKSPACE" \
             --fixture phase3 \
             > "$RUNNER_TEMP/phase3-browser-evidence.json"
+
+      - name: Verify the exact release source contract
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        run: bash scripts/background_lane.sh join release-source
 
       # Runs before the long ctest pass: it reads only the pinned Skia archive,
       # the web payload above, and the mirror dependencies the GPU build fetched,

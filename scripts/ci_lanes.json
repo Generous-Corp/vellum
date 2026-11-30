@@ -425,6 +425,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_background_lane.py",
+        "isolated": true
+      },
+      {
         "discover": "cli/tests",
         "pattern": "test_*.py"
       },
