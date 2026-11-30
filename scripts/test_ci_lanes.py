@@ -118,8 +118,27 @@ SETUP_NODE_ACTION = "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
 COVERAGE_ENV = {
     "VELLUM_UNLISTED_TEST_POLICY": "${{ github.event_name == 'pull_request' && 'fail' || 'gpu' }}",
     "VELLUM_TARGET_SHA": "${{ github.sha }}",
-    "VELLUM_GIT_BASE": "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}",
+    "VELLUM_GIT_BASE": "${{ github.event.pull_request.base.sha || github.event.before }}",
 }
+# The one shell step allowed before the covering command: a queue entry is
+# judged against main's tip, so the step sets VELLUM_GIT_BASE from it (see
+# .github/workflows/provenance.yml). Matched exactly; any other shell step is
+# still unsupported because it could rewrite source or the execution settings.
+JUDGE_STEP_NAME = "Judge a queue entry against main's tip"
+JUDGE_STEP_RUN = (
+    "set -euo pipefail\n"
+    "base=\"$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')\"\n"
+    "[ \"$base\" != \"$(git rev-parse 'HEAD^{commit}')\" ]\n"
+    "git merge-base --is-ancestor \"$base\" HEAD\n"
+    "echo \"VELLUM_GIT_BASE=$base\" >> \"$GITHUB_ENV\"\n"
+)
+
+
+def is_judge_step(step: dict) -> bool:
+    return (set(step) == {"name", "if", "run"}
+            and step["name"] == JUDGE_STEP_NAME
+            and step["if"] == "github.event_name == 'merge_group'"
+            and step["run"] == JUDGE_STEP_RUN)
 
 
 def coverage_environment_problem(scope: dict) -> bool:
@@ -142,6 +161,8 @@ def checkout_problem(block: dict, covering_step: dict) -> str | None:
             return "unsupported coverage execution environment"
         if step is covering_step:
             break
+        if source_seen and is_judge_step(step):
+            continue
         uses = step.get("uses", "")
         inputs = step.get("with", {})
         if uses == SETUP_NODE_ACTION:
@@ -650,6 +671,22 @@ class CiLaneTests(unittest.TestCase):
                 problems = self.claim_problems_after(workflow, lambda text: text.replace(
                     "python3 -I " + script, "python3 -I " + script + suffix))
                 self.assertTrue(any("no unconditional step" in p for p in problems), problems)
+
+    def test_only_the_exact_queue_judge_step_may_precede_the_test(self) -> None:
+        workflow = ".github/workflows/provenance.yml"
+        self.assertIn("      - name: " + JUDGE_STEP_NAME, (ROOT / workflow).read_text())  # control
+        edits = {
+            "other shell": lambda t: t.replace(
+                "echo \"VELLUM_GIT_BASE=$base\" >> \"$GITHUB_ENV\"",
+                "echo \"VELLUM_GIT_BASE=$base\" >> \"$GITHUB_ENV\"\n          echo X=1 >> \"$GITHUB_ENV\""),
+            "no merge_group guard": lambda t: t.replace(
+                "        if: github.event_name == 'merge_group'\n        run: |\n          set -euo pipefail\n"
+                "          base=", "        run: |\n          set -euo pipefail\n          base="),
+        }
+        for label, edit in edits.items():
+            with self.subTest(edit=label):
+                self.assertTrue(any("before covering command" in p or "unsupported step" in p
+                                    for p in self.claim_problems_after(workflow, edit)))
 
     def test_runner_claim_reads_the_actual_property(self) -> None:
         quality = LANE_WORKFLOWS["product-quality"]

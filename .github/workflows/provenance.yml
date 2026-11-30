@@ -195,13 +195,28 @@ jobs:
     runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     env:
       VELLUM_TARGET_SHA: ${{ github.sha }}
-      VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+      # A queue entry's base is set by the step below, from main's tip.
+      VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
     steps:
       - name: Check out full preserved history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # A queue entry is judged against main's tip. The event's base_sha can
+      # be the group of an entry ahead that has not landed, and judging only
+      # what this entry adds to it would let that entry land unjudged. Unless
+      # main's tip is strictly below this commit, the job fails rather than
+      # judge a narrower change.
+      - name: Judge a queue entry against main's tip
+        if: github.event_name == 'merge_group'
+        run: |
+          set -euo pipefail
+          base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')"
+          [ "$base" != "$(git rev-parse 'HEAD^{commit}')" ]
+          git merge-base --is-ancestor "$base" HEAD
+          echo "VELLUM_GIT_BASE=$base" >> "$GITHUB_ENV"
 
       - name: Test extraction and active-source quarantine
         run: |
@@ -1011,13 +1026,28 @@ jobs:
     runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     env:
       VELLUM_TARGET_SHA: ${{ github.sha }}
-      VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+      # A queue entry's base is set by the step below, from main's tip.
+      VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
     steps:
       - name: Check out full preserved history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # A queue entry is judged against main's tip. The event's base_sha can
+      # be the group of an entry ahead that has not landed, and judging only
+      # what this entry adds to it would let that entry land unjudged. Unless
+      # main's tip is strictly below this commit, the job fails rather than
+      # judge a narrower change.
+      - name: Judge a queue entry against main's tip
+        if: github.event_name == 'merge_group'
+        run: |
+          set -euo pipefail
+          base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')"
+          [ "$base" != "$(git rev-parse 'HEAD^{commit}')" ]
+          git merge-base --is-ancestor "$base" HEAD
+          echo "VELLUM_GIT_BASE=$base" >> "$GITHUB_ENV"
 
       - name: Resolve the authority-start commit for an authority tag
         # An authority tag is judged at its pending record's authority-start
