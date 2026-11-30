@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-0c5e1742b97c86561e7004ed6738cf2dbac9f45a",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:05:00Z",
+  "resolves": "vellum-0c5e1742b97c86561e7004ed6738cf2dbac9f45a",
+  "disposition": "superseded",
+  "rationale": "Integration merge of origin/main (35031e7ec, PR #842) into feature/source-detection-report (9b593b9ad), landed by Vellum PR #811. git show --remerge-diff resolves four conflicts, and every one takes main's side verbatim: import_detect.hpp, import_detect.cpp and import_detect_unit_test.cpp at the merge are blobs b59a1f732, 6aed53f7e and 6e11cd7e4, the same as at 35031e7ec and still on main at 77fa8fb4f, and CMakeLists.txt equals 35031e7ec's too. That content comes from main's own commits (the PR #803 detector fixes), which carry their own observations. The branch's competing detector edits in those hunks were dropped, not changed, so their own observations still describe them. The merge adds no contract of its own, so this envelope is superseded.",
+  "owner": "@obs-supersede-lane",
+  "linked_commits": [
+    "0c5e1742b97c86561e7004ed6738cf2dbac9f45a",
+    "35031e7ec2c8f887e45b486f8f76cfd1e07e3641",
+    "9b593b9ade4a2552421b001fc2728721c61c016f"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#811"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}
