@@ -573,6 +573,10 @@ class CheapLaneWorkflowTests(unittest.TestCase):
         "Build the cheap pull-request slice", "Run the pr-fast tests", CHEAP_GUARD_STEP,
         "Prove a skipped proof was allowed", "Record the classifier-skip equivalence receipt",
         "Upload the classifier-skip equivalence receipt",
+        # Run before checkout, only under VELLUM_STERILE_CONSUMER_MODE; they
+        # record the starting environment and the mode and prove nothing.
+        "Record the starting environment for the in-VM sterile journey",
+        "Choose where the sterile-consumer journey runs",
     }
 
     def test_every_other_proof_step_skips_in_the_cheap_lane(self) -> None:
