@@ -138,9 +138,11 @@ GPU_JOB_RUNS_ON = (
 
 # sterile-consumer selects a hosted runner when gpu-macos-arm64 reported a
 # reused proof, a change the proof does not cover or a cheap pull-request lane
-# (the job then only prints a notice). Otherwise, while the local selector is
-# set, it takes its own fleet class from VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON
-# when that is set, for every event; unset, exactly the GPU selector.
+# (the job then only prints a notice), or ran the journey itself in `proof-vm`
+# mode and it passed (the job then only verifies that evidence). Otherwise,
+# while the local selector is set, it takes its own fleet class from
+# VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON when that is set, for every event;
+# unset, exactly the GPU selector.
 STERILE_CLASS_WHEN = (
     "(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON != '' && "
     "vars.VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON)"
@@ -148,7 +150,8 @@ STERILE_CLASS_WHEN = (
 STERILE_HOSTED_WHEN = (
     "(needs.gpu-macos-arm64.outputs.reused_run != '' || "
     "needs.gpu-macos-arm64.outputs.unaffected == 'true' || "
-    "needs.gpu-macos-arm64.outputs.cheap == 'true') && '[\"ubuntu-24.04\"]'"
+    "needs.gpu-macos-arm64.outputs.cheap == 'true' || "
+    "needs.gpu-macos-arm64.outputs.sterile_in_proof_vm == 'true') && '[\"ubuntu-24.04\"]'"
 )
 STERILE_RUNS_ON = (
     "runs-on: ${{ fromJSON((" + STERILE_HOSTED_WHEN + ") || " + STERILE_CLASS_WHEN + " || "
@@ -1418,6 +1421,94 @@ class RunnerPolicyTests(unittest.TestCase):
                             '["ubuntu-24.04"]')
         # Control: the evaluator reads needs outputs at all.
         self.assertEqual(evaluate_actions_expression(reused, {"event_name": "push", reused: "7"}), "7")
+
+    def test_sterile_consumer_leaves_the_fleet_only_for_a_passing_proof_vm_journey(self) -> None:
+        # Read from the workflow itself, not the pinned constant.
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        (line,) = [line.strip() for line in workflow_jobs(gpu)["sterile-consumer"].splitlines()
+                   if line.strip().startswith("runs-on:")]
+        sterile_expression = line[len("runs-on: ${{ fromJSON("):-len(") }}")]
+        gpu_expression = GPU_RUNS_ON[len("runs-on: ${{ fromJSON("):-len(") }}")]
+        local = '["self-hosted","macOS","ARM64","vellum-build-macos"]'
+        merge = '["self-hosted","macOS","ARM64","vellum-build-macos-merge-group"]'
+        sterile = '["self-hosted","macOS","ARM64","vellum-sterile-consumer"]'
+        reported = "needs.gpu-macos-arm64.outputs.sterile_in_proof_vm"
+        for event in ("pull_request", "merge_group", "push", "workflow_dispatch"):
+            for variables in ({}, {"vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": local},
+                              {"vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": local,
+                               "vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON": merge},
+                              {"vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": local,
+                               "vars.VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON": sterile}):
+                context = {"event_name": event, **variables}
+                with self.subTest(event=event, variables=sorted(variables)):
+                    before = evaluate_actions_expression(
+                        STERILE_RUNS_ON[len("runs-on: ${{ fromJSON("):-len(") }}")]
+                        .replace(" || needs.gpu-macos-arm64.outputs.sterile_in_proof_vm == 'true'", ""),
+                        context)
+                    # Unset, shadow, and a failed or skipped in-VM journey: the
+                    # Mac the job selected before this switch existed.
+                    for value in ("", "false", "success", "True"):
+                        self.assertEqual(evaluate_actions_expression(
+                            sterile_expression, {**context, reported: value}), before)
+                    self.assertNotEqual(before, '["ubuntu-24.04"]')
+                    # Only a passing proof-VM journey moves it to the report runner.
+                    self.assertEqual(evaluate_actions_expression(
+                        sterile_expression, {**context, reported: "true"}), '["ubuntu-24.04"]')
+        # Control: without the output, the selector is the GPU one (no local
+        # sterile class), so the comparison above is not vacuous.
+        self.assertEqual(evaluate_actions_expression(sterile_expression, {"event_name": "push"}),
+                         evaluate_actions_expression(gpu_expression, {"event_name": "push"}))
+
+    def test_in_vm_sterile_journey_is_switch_scoped_and_cannot_fail_the_proof(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        proof = workflow_jobs(gpu)["gpu-macos-arm64"]
+        scope = ("(vars.VELLUM_STERILE_CONSUMER_MODE == 'shadow' || "
+                 "vars.VELLUM_STERILE_CONSUMER_MODE == 'proof-vm') && "
+                 "(github.event_name == 'merge_group' || github.event_name == 'pull_request')")
+        steps = re.split(r"(?m)^      - name: ", proof)[1:]
+        by_name = {step.splitlines()[0]: step for step in steps}
+        # The environment is recorded before checkout, under the switch.
+        names = list(by_name)
+        record = "Record the starting environment for the in-VM sterile journey"
+        self.assertLess(names.index(record),
+                        names.index("Check out full preserved Vellum history without credentials"))
+        for name in (record, "Choose where the sterile-consumer journey runs"):
+            self.assertIn(f"if: {scope}\n", by_name[name])
+        # Every sealed step follows the evidence upload, depends on the mode
+        # step, and cannot fail the proof job.
+        sealed = ("Seal the checkout and build outputs away from the journey",
+                  "Download only the release-shaped inputs",
+                  "Run the complete installed journey without a framework checkout",
+                  "Retain the in-VM journey evidence",
+                  "Restore the sealed checkout and build outputs")
+        upload = names.index("Upload retained GPU evidence")
+        for name in sealed:
+            self.assertGreater(names.index(name), upload, name)
+            self.assertIn("continue-on-error: true", by_name[name], name)
+        self.assertIn("if: steps.sterile-mode.outputs.mode != ''", by_name[sealed[0]])
+        # Every journey command goes through the isolation check.
+        journey = by_name[sealed[2]]
+        commands = [line.strip() for line in journey.splitlines()
+                    if re.match(r"\s+(?:python3|tar|shasum|test -x)\b", line)
+                    and "sterile_proof_vm.py\" exec" not in line]
+        self.assertEqual(commands, [], "a journey command bypasses sterile_proof_vm.py exec")
+        # The baseline holds runner tokens; nothing may upload it.
+        self.assertNotIn("baseline.env", by_name["Retain the in-VM journey evidence"])
+        # sterile-consumer's Mac journey steps all stand down only for a
+        # reported proof-VM journey, and the verification steps run only then.
+        sterile_job = workflow_jobs(gpu)["sterile-consumer"]
+        sterile_steps = re.split(r"(?m)^      - name: ", sterile_job)[1:]
+        stand_down = "needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'"
+        run_when = "needs.gpu-macos-arm64.outputs.sterile_in_proof_vm == 'true'"
+        for step in sterile_steps:
+            name = step.splitlines()[0]
+            if name.startswith("Report ") or name == "Compare with the journey the proof VM ran":
+                continue
+            if name in ("Download the journey evidence of the proof VM",
+                        "Verify the journey the proof VM ran"):
+                self.assertIn(run_when, step, name)
+            else:
+                self.assertIn(stand_down, step, name)
 
     def test_decide_only_moves_a_reporting_proof_job_off_the_fleet(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
