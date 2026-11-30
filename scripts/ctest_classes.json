@@ -85,6 +85,7 @@
       "vellum.framework.native-materializer-part4",
       "vellum.framework.param-model-binding",
       "vellum.framework.plugin-view-host-cursor",
+      "vellum.framework.plugin-view-host-key-ownership",
       "vellum.framework.plugin-view-host-native-child",
       "vellum.framework.react-materialization",
       "vellum.framework.render-pass",

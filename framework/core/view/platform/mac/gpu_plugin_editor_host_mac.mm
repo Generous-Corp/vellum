@@ -1,6 +1,8 @@
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/input_events.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
+#include <vellum/view/overlay_dismissal.hpp>
+#include <vellum/view/script_event_dispatch.hpp>
 #include <vellum/view/accessibility.hpp>
 #include <vellum/view/text_accessibility.hpp>
 #include <vellum/view/window_host.hpp>
@@ -16,6 +18,7 @@
 #include <objc/runtime.h>
 #include <objc/message.h>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 // Provided by the accessibility units compiled into this image: the window-host
@@ -88,6 +91,11 @@ void add_method(Class cls, SEL selector, const char* return_type, id block) {
     class_addMethod(cls, selector, imp_implementationWithBlock(block), types);
 }
 
+// Same, for a method that takes arguments: `types` is the full encoding.
+void add_typed_method(Class cls, SEL selector, const std::string& types, id block) {
+    class_addMethod(cls, selector, imp_implementationWithBlock(block), types.c_str());
+}
+
 void install_view_accessibility() {
     Class cls = [VellumMirrorView class];
     add_method(cls, @selector(isAccessibilityElement), @encode(BOOL), ^BOOL(id) { return YES; });
@@ -105,6 +113,180 @@ void install_view_accessibility() {
 
 __attribute__((constructor)) void install_view_accessibility_at_load() {
     install_view_accessibility();
+}
+
+
+// ── Keyboard ownership ───────────────────────────────────────────────────────
+//
+// An embedded editor shares the keyboard with its DAW. It takes first responder
+// only while a text field, a navigation interaction or an overlay that owns
+// Escape needs it; with nothing of that kind it stays out of the responder
+// chain, so the host's own handling (transport, Musical Typing, accelerators)
+// sees every key. Merely having a focused knob or button never qualifies.
+
+View* focused_under(View* root) { return root ? focused_input_under_root(*root) : nullptr; }
+
+bool text_input_focused(View* root) {
+    View* focus = focused_under(root);
+    return focus != nullptr && focus->accepts_text_input();
+}
+
+bool editor_should_hold_keyboard(View* root) {
+    View* focus = focused_under(root);
+    if (focus != nullptr && (focus->accepts_text_input() || focus->accepts_navigation_input()))
+        return true;
+    return root != nullptr && root_overlay_owns_keyboard(*root);
+}
+
+constexpr char kPriorResponderKey = 0;
+
+// The responder to restore is kept as an address only and never dereferenced:
+// it is looked up again in the window's live view tree before use.
+NSResponder* live_prior_responder(NSNumber* saved, NSWindow* win) {
+    if (win.contentView == nil) return nil;
+    const auto address = static_cast<uintptr_t>(saved.unsignedLongLongValue);
+    // Handing the keyboard to nil makes the window the first responder, and a
+    // window is the end of the responder chain: the host never sees the key.
+    // Put it back inside the host's own chain instead.
+    if (address == 0 || address == reinterpret_cast<uintptr_t>(win)) return win.contentView;
+    NSMutableArray<NSView*>* stack = [NSMutableArray arrayWithObject:win.contentView];
+    while (stack.count > 0) {
+        NSView* v = stack.lastObject;
+        [stack removeLastObject];
+        if (reinterpret_cast<uintptr_t>(v) == address) return v;
+        [stack addObjectsFromArray:v.subviews];
+    }
+    return win.contentView;
+}
+
+// Take the keyboard when the editor needs it and give it back when it does not.
+void sync_key_focus(NSView* host) {
+    NSWindow* win = host.window;
+    View* root = ((VellumMirrorView*)host).rootView;
+    if (win == nil) return;
+    const bool wants = editor_should_hold_keyboard(root);
+    if (wants && win.firstResponder != host) {
+        objc_setAssociatedObject(host, &kPriorResponderKey,
+            @(reinterpret_cast<uintptr_t>(win.firstResponder)), OBJC_ASSOCIATION_RETAIN);
+        [win makeFirstResponder:host];
+    } else if (!wants && win.firstResponder == host) {
+        NSNumber* saved = objc_getAssociatedObject(host, &kPriorResponderKey);
+        objc_setAssociatedObject(host, &kPriorResponderKey, nil, OBJC_ASSOCIATION_RETAIN);
+        [win makeFirstResponder:live_prior_responder(saved, win)];
+    }
+}
+
+// Hand a key this editor does not consume to the host. While the editor holds
+// first responder the host's view must briefly hold it to see the key.
+void forward_key_to_host(NSView* self, NSEvent* event, bool is_down) {
+    static NSTimeInterval forwarding_timestamp = -1.0;
+    NSView* host_view = self.superview;
+    NSWindow* win = self.window;
+    if (win != nil && win.firstResponder == self && host_view != nil &&
+        event.timestamp != forwarding_timestamp) {
+        const NSTimeInterval previous = forwarding_timestamp;
+        forwarding_timestamp = event.timestamp;
+        [win makeFirstResponder:host_view];
+        if (is_down) [host_view keyDown:event]; else [host_view keyUp:event];
+        if (self.superview != nil && self.window != nil) [self.window makeFirstResponder:self];
+        forwarding_timestamp = previous;
+        return;
+    }
+    NSResponder* next = self.nextResponder;
+    if (next == nil) return;
+    if (is_down) [next keyDown:event]; else [next keyUp:event];
+}
+
+bool is_command_or_control(NSEvent* event) {
+    return (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0;
+}
+
+void super_event(id self, SEL selector, NSEvent* event) {
+    objc_super sup{self, [VellumMirrorMetalView class]};
+    reinterpret_cast<void (*)(objc_super*, SEL, NSEvent*)>(objc_msgSendSuper)(&sup, selector, event);
+}
+
+BOOL super_bool(id self, SEL selector) {
+    objc_super sup{self, [VellumMirrorMetalView class]};
+    return reinterpret_cast<BOOL (*)(objc_super*, SEL)>(objc_msgSendSuper)(&sup, selector);
+}
+
+BOOL super_bool_event(id self, SEL selector, NSEvent* event) {
+    objc_super sup{self, [VellumMirrorMetalView class]};
+    return reinterpret_cast<BOOL (*)(objc_super*, SEL, NSEvent*)>(objc_msgSendSuper)(&sup, selector, event);
+}
+
+void install_key_ownership(Class cls) {
+    add_typed_method(cls, @selector(acceptsFirstResponder), std::string(@encode(BOOL)) + "@:", ^BOOL(VellumMirrorView* host) {
+        return editor_should_hold_keyboard(host.rootView);
+    });
+    add_typed_method(cls, @selector(syncKeyFocus), "v@:", ^(NSView* host) { sync_key_focus(host); });
+    // The host moved the keyboard elsewhere: a text field left open would
+    // otherwise take it straight back.
+    add_typed_method(cls, @selector(resignFirstResponder), std::string(@encode(BOOL)) + "@:", ^BOOL(VellumMirrorView* host) {
+        objc_setAssociatedObject(host, &kPriorResponderKey, nil, OBJC_ASSOCIATION_RETAIN);
+        if (View* root = host.rootView) {
+            if (View* focus = focused_under(root)) {
+                if (focus->accepts_text_input() || focus->accepts_navigation_input()) {
+                    focus->release_input_focus();
+                    focus->on_focus_changed(false);
+                    [host setNeedsDisplay:YES];
+                }
+            }
+        }
+        return super_bool(host, @selector(resignFirstResponder));
+    });
+    add_typed_method(cls, @selector(keyDown:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
+        View* root = host.rootView;
+        if (!editor_should_hold_keyboard(root)) {
+            if (NSResponder* next = host.nextResponder) [next keyDown:event];
+            return;
+        }
+        if (text_input_focused(root) && is_command_or_control(event))
+            forward_key_to_host(host, event, true);
+        else
+            super_event(host, @selector(keyDown:), event);
+        sync_key_focus(host);
+    });
+    add_typed_method(cls, @selector(keyUp:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
+        View* root = host.rootView;
+        if (!editor_should_hold_keyboard(root)) {
+            if (NSResponder* next = host.nextResponder) [next keyUp:event];
+            return;
+        }
+        if (text_input_focused(root) && is_command_or_control(event))
+            forward_key_to_host(host, event, false);
+        else
+            super_event(host, @selector(keyUp:), event);
+        sync_key_focus(host);
+    });
+    // AppKit offers a key to every view in the key window's hierarchy here
+    // before keyDown:, first responder or not. Only a focused text field may
+    // claim a plain key; a Command chord reaches the root's global hook.
+    add_typed_method(cls, @selector(performKeyEquivalent:), std::string(@encode(BOOL)) + "@:@", ^BOOL(VellumMirrorView* host, NSEvent* event) {
+        View* root = host.rootView;
+        if (root == nullptr || text_input_focused(root))
+            return super_bool_event(host, @selector(performKeyEquivalent:), event);
+        if ((event.modifierFlags & NSEventModifierFlagCommand) == 0) return NO;
+        KeyEvent key;
+        key.key = mac_geometry::key_code_from_ns(event.keyCode);
+        key.modifiers = mac_geometry::modifiers_from_ns_flags(event.modifierFlags);
+        key.is_down = true;
+        key.is_repeat = event.isARepeat;
+        if (root->on_global_key && root->on_global_key(key)) {
+            [host setNeedsDisplay:YES];
+            return YES;
+        }
+        script_events::dispatch_global_key(static_cast<int>(key.key), key.modifiers, true);
+        return NO;
+    });
+    // A press or release may have focused a text field or ended one.
+    for (SEL selector : {@selector(mouseDown:), @selector(mouseUp:)}) {
+        add_typed_method(cls, selector, "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
+            super_event(host, selector, event);
+            sync_key_focus(host);
+        });
+    }
 }
 
 class MacPluginViewHost final : public PluginViewHost {
@@ -233,6 +415,9 @@ public:
         return render::HeadlessSurface::encode_png(rgba);
     }
     bool paint() {
+        // Focus can change without an input event (a script focuses or blurs a
+        // field); a frame is where that is noticed.
+        sync_key_focus(view_);
         if (!root_presentation_allowed()) return false;
         if (!gpu_ready_ || !gpu_->begin_frame()) return false;
         auto* c = skia_->begin_frame();
@@ -297,6 +482,7 @@ Class host_class() {
     static Class c=[] { char n[96]; std::snprintf(n,sizeof n,"VellumPluginViewHost_%p",reinterpret_cast<void*>(&host_class));
         if (Class old=objc_getClass(n)) return old; Class x=objc_allocateClassPair([VellumMirrorMetalView class],n,0);
         add_method(x, @selector(accessibilityLabel), @encode(id), ^NSString*(id) { return @"Plugin UI"; });
+        install_key_ownership(x);
         objc_registerClassPair(x); return x; }(); return c;
 }
 }

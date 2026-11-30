@@ -153,10 +153,14 @@ int main(int argc, char** argv) {
     probe.on_global_key = [&](const vellum::view::KeyEvent&) { ++global_keys; return true; };
     NSView* host_view = parent.subviews.firstObject;
     if (host_view == nil) return fail("the host attached no view to its parent");
-    NSEvent* ev = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
-                                  timestamp:0 windowNumber:0 context:nil characters:@"\r"
-                charactersIgnoringModifiers:@"\r" isARepeat:NO keyCode:36];
-    [host_view keyDown:ev];
+    // The editor takes no key while nothing in it needs the keyboard, so the
+    // chord it claims is one the root's global hook answers: a Command chord is
+    // offered to the view before the host's own handling.
+    NSEvent* ev = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                              modifierFlags:NSEventModifierFlagCommand
+                                  timestamp:0 windowNumber:0 context:nil characters:@"k"
+                charactersIgnoringModifiers:@"k" isARepeat:NO keyCode:40];
+    [host_view performKeyEquivalent:ev];
     if (probe.keys + global_keys < 1) return fail("an AppKit key event did not reach the View");
 
     // The editor view is one accessibility group whose children are the View
