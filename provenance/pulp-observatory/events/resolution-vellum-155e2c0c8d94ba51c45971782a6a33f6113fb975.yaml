@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-155e2c0c8d94ba51c45971782a6a33f6113fb975",
+  "kind": "resolution",
+  "created_at": "2026-11-30T07:30:04Z",
+  "resolves": "vellum-155e2c0c8d94ba51c45971782a6a33f6113fb975",
+  "disposition": "superseded",
+  "rationale": "Its script start-tag tokenizer never reached main. Merge 0c5e1742b took main's import_detect.cpp verbatim (blob 6aed53f7e), and only 11 of its 107 non-trivial added lines are on main. Main tokenizes script tags through the e261d12ae, 8a10c1fd3 and 6e7ade972 series instead, which is classified separately. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "0c5e1742b97c86561e7004ed6738cf2dbac9f45a",
+    "155e2c0c8d94ba51c45971782a6a33f6113fb975",
+    "e261d12ae831209be654b9eed1c2a031e648d85e"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#811"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}
