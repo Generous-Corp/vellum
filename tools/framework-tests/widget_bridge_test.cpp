@@ -702,6 +702,34 @@ FRAMEWORK_TEST(click_outside_the_toggle_does_not_reach_the_handler) {
     CHECK(h.js_string("flips.length") == "0");
 }
 
+FRAMEWORK_TEST(an_unsized_script_toggle_takes_its_own_size) {
+    Harness h;
+    h.root.flex().direction = view::FlexDirection::column;
+    h.bridge.load_script("createRow('row', '');"
+                         "setFlex('row', 'align_items', 'center');"
+                         "createToggle('plain', 'row');"
+                         "createToggle('captioned', 'row');"
+                         "setLabel('captioned', 'Bypass');"
+                         "createToggle('sized', 'row');"
+                         "setFlex('sized', 'width', 54);"
+                         "setFlex('sized', 'height', 30);");
+    h.root.layout_children();
+
+    // Unsized, a toggle used to lay out at 0x0 and paint as a dot.
+    auto* plain = h.bridge.widget("plain");
+    CHECK(plain != nullptr);
+    CHECK(plain->bounds().width == 36.0f);
+    CHECK(plain->bounds().height == 20.0f);
+    auto* captioned = h.bridge.widget("captioned");
+    CHECK(captioned != nullptr);
+    CHECK(captioned->bounds().width == 36.0f);
+    CHECK(captioned->bounds().height == 20.0f + view::Toggle::kCaptionStrip);
+    auto* sized = h.bridge.widget("sized");
+    CHECK(sized != nullptr);
+    CHECK(sized->bounds().width == 54.0f);
+    CHECK(sized->bounds().height == 30.0f);
+}
+
 FRAMEWORK_TEST(native_focus_transfer_notifies_target_and_ancestors) {
     view::View root;
     root.set_bounds({0, 0, 200, 100});
