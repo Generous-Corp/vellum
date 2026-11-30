@@ -367,6 +367,24 @@ STERILE_GATE = (
     "needs.gpu-macos-arm64.outputs.cheap != 'true' && "
     "needs.gpu-macos-arm64.outputs.reused_run == ''"
 )
+# The in-VM sterile journey (VELLUM_STERILE_CONSUMER_MODE): two leading steps
+# under the switch, and trailing steps that only keep evidence, restore the
+# sealed tree or record the outcome. The seal, download and journey steps carry
+# GPU_GATE like every proof step.
+STERILE_VM_SCOPE = (
+    "(vars.VELLUM_STERILE_CONSUMER_MODE == 'shadow' || vars.VELLUM_STERILE_CONSUMER_MODE == 'proof-vm') "
+    "&& (github.event_name == 'merge_group' || github.event_name == 'pull_request')"
+)
+STERILE_VM_LEADING_STEPS = (
+    "Record the starting environment for the in-VM sterile journey",
+    "Choose where the sterile-consumer journey runs",
+)
+STERILE_VM_TRAILING_STEPS = {
+    "Retain the in-VM journey evidence": "always() && steps.sterile-seal.outcome == 'success'",
+    "Restore the sealed checkout and build outputs": "always() && steps.sterile-seal.conclusion == 'success'",
+    "Record where the sterile-consumer journey ran": "always() && steps.sterile-mode.outputs.mode != ''",
+}
+STERILE_COMPARE_STEP = "Compare with the journey the proof VM ran"
 # The classifier's own trailing guard (scripts/test_classify_gpu_proof.py).
 GUARD_STEP = "Prove a skipped proof was allowed"
 # Run only when the classifier skipped the proof (so never in a reused run) to
@@ -380,6 +398,13 @@ SKIP_RECEIPT_IF = "steps.classify.outputs.unaffected == 'true' && github.event_n
 
 def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
     steps = job_steps(text, "gpu-macos-arm64")
+    # The in-VM sterile journey's starting environment is recorded before
+    # checkout, only under its switch; the steps prove nothing.
+    for name, condition in steps[:len(STERILE_VM_LEADING_STEPS)]:
+        test.assertEqual(condition, STERILE_VM_SCOPE, name)
+    test.assertEqual([name for name, _ in steps[:len(STERILE_VM_LEADING_STEPS)]],
+                     list(STERILE_VM_LEADING_STEPS))
+    steps = steps[len(STERILE_VM_LEADING_STEPS):]
     names = [name for name, _ in steps]
     reuse = names.index("Reuse an identical-tree proof")
     test.assertEqual(
@@ -418,6 +443,9 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
         if name == GUARD_STEP:
             test.assertEqual(condition, "always() && steps.classify.outputs.unaffected == 'true'", name)
             continue
+        if name in STERILE_VM_TRAILING_STEPS:
+            test.assertEqual(condition, STERILE_VM_TRAILING_STEPS[name], name)
+            continue
         # No subTest here: a mutation test must see this failure raised.
         test.assertNotIn("||", condition, f"gpu-macos-arm64 {name!r}")
         test.assertTrue(
@@ -450,8 +478,16 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
         "Report the cheap pull-request lane",
         "needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap == 'true'"))
     for name, condition in sterile[3:]:
+        if name == STERILE_COMPARE_STEP:
+            # Annotates a disagreement between the two journeys; it proves nothing.
+            test.assertTrue(condition.startswith("always() && needs.gpu-macos-arm64.outputs.sterile_vm_mode != ''"),
+                            name)
+            continue
+        test.assertNotIn("||", condition, f"sterile-consumer {name!r}")
         test.assertTrue(
-            condition in (STERILE_GATE, f"always() && {STERILE_GATE}"),
+            condition.startswith(f"{STERILE_GATE} && ")
+            or condition.startswith(f"always() && {STERILE_GATE} && ")
+            or condition in (STERILE_GATE, f"always() && {STERILE_GATE}"),
             f"sterile-consumer {name!r} runs in a reused queue run: if: {condition!r}",
         )
 
@@ -534,9 +570,16 @@ class WorkflowWiringTests(unittest.TestCase):
                 "        if: github.event_name != 'pull_request'\n",
             ),
             "ungated sterile journey": text.replace(
-                "      - name: Run the complete installed journey without a framework checkout\n"
-                f"        if: {STERILE_GATE}\n",
-                "      - name: Run the complete installed journey without a framework checkout\n", 1,
+                "        id: journey\n"
+                f"        if: {STERILE_GATE} && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'\n",
+                "        id: journey\n", 1,
+            ),
+            "ungated in-VM sterile journey": text.replace(
+                f"        if: {GPU_GATE} && steps.sterile-input.outcome == 'success'\n",
+                "        if: steps.sterile-input.outcome == 'success'\n", 1,
+            ),
+            "in-VM journey outside its switch": text.replace(
+                f"        if: {STERILE_VM_SCOPE}\n", "        if: github.event_name != 'push'\n", 1,
             ),
             "no external-state re-check": text.replace(
                 f"      - name: {RECHECK_STEP}\n", "      - name: Re-check nothing\n", 1,

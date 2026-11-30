@@ -1485,7 +1485,7 @@ class RunnerPolicyTests(unittest.TestCase):
         for name in sealed:
             self.assertGreater(names.index(name), upload, name)
             self.assertIn("continue-on-error: true", by_name[name], name)
-        self.assertIn("if: steps.sterile-mode.outputs.mode != ''", by_name[sealed[0]])
+        self.assertIn(" && steps.sterile-mode.outputs.mode != ''\n", by_name[sealed[0]])
         # Every journey command goes through the isolation check.
         journey = by_name[sealed[2]]
         commands = [line.strip() for line in journey.splitlines()

@@ -405,15 +405,22 @@ class WorkflowStepTests(StepHarness):
         # test_ci_runner_policy.py and reads only a digest-pinned archive; the
         # re-check runs only with a reused proof, which an unaffected run never has.
         # The agreement check only compares decisions; it never proves.
+        # The in-VM sterile journey's bookkeeping steps keep evidence, restore
+        # the sealed tree or record the outcome; the seal itself waits for the
+        # classifier, so they act only on a journey that ran.
         exempt = {"Fetch and verify the pinned Pulp view-audio archive",
                   "Re-check the external state a reused proof read",
-                  "Agree with the early decision"}
+                  "Agree with the early decision",
+                  "Retain the in-VM journey evidence",
+                  "Restore the sealed checkout and build outputs",
+                  "Record where the sterile-consumer journey ran"}
         for name, condition in gpu[start:]:
             if name in exempt:
                 continue
             self.assertIn("steps.classify.outputs.unaffected", condition, name)
         for name, condition in steps("sterile-consumer"):
-            if name == "Report the reused sterile-consumer proof":
+            if name in ("Report the reused sterile-consumer proof",
+                        "Compare with the journey the proof VM ran"):
                 continue
             self.assertIn("needs.gpu-macos-arm64.outputs.unaffected", condition, name)
 

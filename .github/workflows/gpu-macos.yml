@@ -1589,7 +1589,7 @@ jobs:
       # outcome goes to sterile-consumer through the job outputs.
       - name: Seal the checkout and build outputs away from the journey
         id: sterile-seal
-        if: steps.sterile-mode.outputs.mode != '' && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-mode.outputs.mode != ''
         continue-on-error: true
         shell: bash
         working-directory: ${{ runner.temp }}
@@ -1609,7 +1609,7 @@ jobs:
 
       - name: Download only the release-shaped inputs
         id: sterile-input
-        if: steps.sterile-seal.outcome == 'success'
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-seal.outcome == 'success'
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
@@ -1618,7 +1618,7 @@ jobs:
 
       - name: Run the complete installed journey without a framework checkout
         id: sterile-journey
-        if: steps.sterile-input.outcome == 'success'
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-input.outcome == 'success'
         continue-on-error: true
         shell: bash
         run: |
@@ -1707,7 +1707,8 @@ jobs:
 
       - name: Restore the sealed checkout and build outputs
         id: sterile-restore
-        if: always() && (steps.sterile-seal.outcome == 'success' || steps.sterile-seal.outcome == 'failure')
+        # continue-on-error: the seal's conclusion is success whenever it ran.
+        if: always() && steps.sterile-seal.conclusion == 'success'
         continue-on-error: true
         shell: bash
         working-directory: ${{ runner.temp }}
