@@ -13545,9 +13545,9 @@
       "source_repository": "Generous-Corp/vellum"
     }
   ],
-  "generated_at": "2026-11-30T14:51:54Z",
+  "generated_at": "2026-11-30T23:17:06Z",
   "health": "pass",
-  "maximum_pending_age_days": 0.16,
+  "maximum_pending_age_days": 0.51,
   "observatory_effort_percent": 0.0,
   "overdue": 0,
   "pending": 3,
