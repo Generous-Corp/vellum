@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-8e9eb2514330e76b51bc521c6f13aa56ff494ae5",
+  "kind": "resolution",
+  "created_at": "2026-11-30T07:50:10Z",
+  "resolves": "vellum-8e9eb2514330e76b51bc521c6f13aa56ff494ae5",
+  "disposition": "not-applicable",
+  "rationale": "Ports Pulp's design A/B scorer as vellum-design-ab: 25 of the 32 non-trivial lines of design_ab_main.cpp are verbatim in Pulp's tools/design-ab/pulp_design_ab.cpp. Pulp already has it. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "8e9eb2514330e76b51bc521c6f13aa56ff494ae5"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#783"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}

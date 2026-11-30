@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-bcbb154ace3da23835b1113ef0bc21a0bdc484c9",
+  "kind": "resolution",
+  "created_at": "2026-11-30T07:50:02Z",
+  "resolves": "vellum-bcbb154ace3da23835b1113ef0bc21a0bdc484c9",
+  "disposition": "not-applicable",
+  "rationale": "Adds Vellum's own source-contract reference checker and registry (scripts/check_source_contracts.py, product/source-contracts.json). Only 10 of the checker's 174 added lines appear in Pulp's tools/import-validation/check-source-contracts.py, and 126 of the registry's 271 lines are rows Pulp's tools/import-validation/source-contracts.json already has. The commit also carries the detector's comment-skipping and spaced-attribute fixes, and Pulp still has the 5 lines they replace. Pulp's port obligation for those two defects is recorded on 4c2cd85a2 and 836892e2d, which are classified port-required, so it is not counted twice here. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "4c2cd85a2b077afda585a2718830026d0930dc8d",
+    "836892e2d7c4951aaedd89185782fc56ed6ab267",
+    "bcbb154ace3da23835b1113ef0bc21a0bdc484c9"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#835"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}
