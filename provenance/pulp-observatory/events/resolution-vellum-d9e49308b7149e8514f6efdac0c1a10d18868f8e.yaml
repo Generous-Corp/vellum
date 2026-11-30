@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-d9e49308b7149e8514f6efdac0c1a10d18868f8e",
+  "kind": "resolution",
+  "created_at": "2026-11-30T07:30:00Z",
+  "resolves": "vellum-d9e49308b7149e8514f6efdac0c1a10d18868f8e",
+  "disposition": "port-required",
+  "rationale": "Updates the behaviour test so a format with no Tailwind clause reports every new token. Pulp's test/test_cli_import_detect.cpp:1107 (\"new-format reports keep empty additions when no baseline tokens exist\") still asserts the old dropped-additions behaviour. Porting the 59f19be88 fix to Pulp has to rewrite that test the same way, so this test change goes with that port. The test has to travel with the fix: a Pulp port without its test is how the defect comes back. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "59f19be88f53eb68fa8b22dee64e108ec36b47f3",
+    "d9e49308b7149e8514f6efdac0c1a10d18868f8e"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#803"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}
