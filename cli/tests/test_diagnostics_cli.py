@@ -89,12 +89,18 @@ class DiagnoseGpuTests(DiagnosticsCliBase):
         self.assertEqual(payload["data"]["evidence"]["adapter"], "Apple M5")
 
     def test_sdk_bin_fallback_and_probe_flag(self) -> None:
+        (self.root / "sdk/bin").mkdir(parents=True)
+        self.script("sdk/bin/vellum-gpu-adapter-probe", f"print({json.dumps(json.dumps(GOOD_REPORT))})")
+        completed = vellum("--json", "diagnose-gpu", env={"VELLUM_SDK_ROOT": str(self.root)})
+        self.assertEqual(completed.returncode, 0, completed.stdout)
+        completed = vellum("--json", "diagnose-gpu", "--probe", str(self.root / "sdk/bin/vellum-gpu-adapter-probe"), env={})
+        self.assertEqual(completed.returncode, 0, completed.stdout)
+        # The archive root's bin/ is not where the SDK installs it.
+        (self.root / "sdk/bin/vellum-gpu-adapter-probe").rename(self.root / "elsewhere")
         (self.root / "bin").mkdir()
         self.script("bin/vellum-gpu-adapter-probe", f"print({json.dumps(json.dumps(GOOD_REPORT))})")
         completed = vellum("--json", "diagnose-gpu", env={"VELLUM_SDK_ROOT": str(self.root)})
-        self.assertEqual(completed.returncode, 0, completed.stdout)
-        completed = vellum("--json", "diagnose-gpu", "--probe", str(self.root / "bin/vellum-gpu-adapter-probe"), env={})
-        self.assertEqual(completed.returncode, 0, completed.stdout)
+        self.assertEqual(completed.returncode, 4, completed.stdout)
 
     def test_missing_probe_is_unavailable(self) -> None:
         completed = vellum("--json", "diagnose-gpu", env={"VELLUM_GPU_ADAPTER_PROBE": str(self.root / "absent")})

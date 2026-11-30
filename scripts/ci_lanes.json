@@ -702,6 +702,7 @@
     "apps/app-host/test_phase3_scenario.py": "cmake:apps/app-host/CMakeLists.txt",
     "apps/app-host/test_state_persistence.py": "cmake:apps/app-host/CMakeLists.txt",
     "apps/app-host/test_text_semantics.py": "cmake:apps/app-host/CMakeLists.txt",
+    "apps/gpu-adapter-probe/test_gpu_adapter_probe.py": "cmake:apps/gpu-adapter-probe/CMakeLists.txt",
     "authoring/design_pipeline/tests/test_design_ab.py": "cmake:CMakeLists.txt",
     "apps/app-host/test_visual_fixtures.py": "cmake:apps/app-host/CMakeLists.txt",
     "authoring/design_pipeline/tests/test_source_adapter_detect.py": "cmake:CMakeLists.txt",
