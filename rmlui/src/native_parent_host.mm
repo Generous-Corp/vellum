@@ -85,6 +85,51 @@ int rml_key(unsigned short code) {
     }
 }
 
+
+// An embedded editor shares the keyboard with its host. The view is first
+// responder only while a text field in the document has focus; with none, keys
+// continue up the responder chain so the host's own handling (transport,
+// accelerators, a keyboard window) sees them.
+char kPriorResponderKey;
+
+bool wants_keyboard(id view) {
+    NativeParentHost* host = owner_of(view);
+    return host != nullptr && host->text_input_focused();
+}
+
+// The responder to restore is kept as an address and never dereferenced: it is
+// looked up again in the window's live view tree. The window itself is the end
+// of the responder chain, so it is never handed the keyboard.
+NSResponder* live_prior_responder(NSNumber* saved, NSWindow* window) {
+    if (window.contentView == nil) return nil;
+    const auto address = static_cast<uintptr_t>(saved.unsignedLongLongValue);
+    if (address == 0 || address == reinterpret_cast<uintptr_t>(window)) return window.contentView;
+    NSMutableArray<NSView*>* stack = [NSMutableArray arrayWithObject:window.contentView];
+    while (stack.count > 0) {
+        NSView* v = stack.lastObject;
+        [stack removeLastObject];
+        if (reinterpret_cast<uintptr_t>(v) == address) return v;
+        [stack addObjectsFromArray:v.subviews];
+    }
+    return window.contentView;
+}
+
+void sync_key_focus(NSView* view) {
+    NSWindow* window = view.window;
+    if (window == nil) return;
+    const bool wants = wants_keyboard(view);
+    if (wants && window.firstResponder != view) {
+        objc_setAssociatedObject(view, &kPriorResponderKey,
+                                 @(reinterpret_cast<uintptr_t>(window.firstResponder)),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [window makeFirstResponder:view];
+    } else if (!wants && window.firstResponder == view) {
+        NSNumber* saved = objc_getAssociatedObject(view, &kPriorResponderKey);
+        objc_setAssociatedObject(view, &kPriorResponderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [window makeFirstResponder:live_prior_responder(saved, window)];
+    }
+}
+
 // The pointer position in the context's top-left coordinates.
 // The context is sized in physical pixels, so a view point (logical) is
 // scaled by the host's scale before it reaches RmlUi.
@@ -115,17 +160,30 @@ Class host_view_class() {
         Class created = objc_allocateClassPair([NSView class], name, 0);
 
         class_addMethod(created, @selector(acceptsFirstResponder),
-                        imp_implementationWithBlock(^BOOL(id) { return YES; }), "c@:");
+                        imp_implementationWithBlock(^BOOL(id self) { return wants_keyboard(self); }),
+                        "c@:");
+        class_addMethod(created, @selector(syncKeyFocus),
+                        imp_implementationWithBlock(^(NSView* self) { sync_key_focus(self); }), "v@:");
+        // The host moved the keyboard elsewhere; a field left open would
+        // otherwise take it straight back.
+        class_addMethod(created, @selector(resignFirstResponder),
+                        imp_implementationWithBlock(^BOOL(id self) {
+                            objc_setAssociatedObject(self, &kPriorResponderKey, nil,
+                                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                            return YES;
+                        }),
+                        "c@:");
         class_addMethod(created, @selector(acceptsFirstMouse:),
                         imp_implementationWithBlock(^BOOL(id, NSEvent*) { return YES; }), "c@:@");
 
         auto button = [](int index, bool down) {
             return [index, down](NSView* view, NativeParentHost* host, NSEvent* event) {
-                if (down) [view.window makeFirstResponder:view];
                 move_to_event(view, host, event);
                 const int mods = rml_modifiers(event.modifierFlags);
                 if (down) host->process_mouse_button_down(index, mods);
                 else host->process_mouse_button_up(index, mods);
+                // A press may have focused or blurred a text field.
+                sync_key_focus(view);
             };
         };
         add_event_method(created, @selector(mouseDown:), button(0, true));
@@ -153,12 +211,21 @@ Class host_view_class() {
                                       rml_modifiers(event.modifierFlags));
         });
         add_event_method(created, @selector(keyDown:), [](NSView* view, NativeParentHost* host, NSEvent* event) {
+            if (!host->text_input_focused()) {
+                if (NSResponder* next = view.nextResponder) [next keyDown:event];
+                return;
+            }
             host->process_key_down(rml_key(event.keyCode), rml_modifiers(event.modifierFlags));
             // Text goes through the input system, which calls insertText:.
             if (!(event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)))
                 [view interpretKeyEvents:@[event]];
+            sync_key_focus(view);
         });
-        add_event_method(created, @selector(keyUp:), [](NSView*, NativeParentHost* host, NSEvent* event) {
+        add_event_method(created, @selector(keyUp:), [](NSView* view, NativeParentHost* host, NSEvent* event) {
+            if (!host->text_input_focused()) {
+                if (NSResponder* next = view.nextResponder) [next keyUp:event];
+                return;
+            }
             host->process_key_up(rml_key(event.keyCode), rml_modifiers(event.modifierFlags));
         });
         class_addMethod(created, @selector(insertText:),
@@ -289,6 +356,8 @@ bool NativeParentHost::set_size(const NativeHostSize& s) {
 }
 void NativeParentHost::idle() {
     impl_->backend.on_idle();
+    // Focus can change without an input event (a script focuses a field).
+    if (impl_->view) sync_key_focus(impl_->view);
     if (!impl_->backend.is_open() || !impl_->visible) return;
     if (!impl_->backend.needs_render()) return;
     impl_->backend.render();
@@ -308,6 +377,7 @@ Status NativeParentHost::process_mouse_leave() { return impl_->backend.process_m
 Status NativeParentHost::process_key_down(int key, int modifiers) { return impl_->backend.process_key_down(key, modifiers); }
 Status NativeParentHost::process_key_up(int key, int modifiers) { return impl_->backend.process_key_up(key, modifiers); }
 Status NativeParentHost::process_text_input(std::string_view text) { return impl_->backend.process_text_input(text); }
+bool NativeParentHost::text_input_focused() const noexcept { return impl_ && impl_->backend.text_input_focused(); }
 bool NativeParentHost::is_open() const noexcept { return impl_ && impl_->backend.is_open(); }
 void* NativeParentHost::native_view() const noexcept { return (__bridge void*)impl_->view; }
 
