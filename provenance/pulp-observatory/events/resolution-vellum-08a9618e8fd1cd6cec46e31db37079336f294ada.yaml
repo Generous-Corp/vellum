@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-08a9618e8fd1cd6cec46e31db37079336f294ada",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:30:00Z",
+  "resolves": "vellum-08a9618e8fd1cd6cec46e31db37079336f294ada",
+  "disposition": "not-applicable",
+  "rationale": "Rewrites the asset localization of the Vellum-only `vellum-design-emit` tool: resolve relative inputs beside the design, verify each manifest hash on every occurrence, plan copies before writing, add a dry run, and report output errors, with the matching vellum_cli.py and docs/cli/import-reimport.md changes. The tool and its files have no Pulp counterpart. Evidence at Pulp main aa630815630c (full clone): [absent] `git -C <pulp> grep -l -w -e design_emit_assets aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e design_emit_main aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e vellum-design-emit aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e collect_svg aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e hash_by_source aa630815630c --` = 0 files. [control] `git -C <pulp> grep -l -w -e resolve_asset_file aa630815630c --` = 3 files. The contract-bearing parts (containment, file:// URI, verified SVG bytes) have Pulp counterparts and are classified port-required on d3c3bf7cc, e66b1b1d2 and df4dea658; this commit's own mechanics are Vellum-only (file_sha256 matches 6 Pulp files, but that is Pulp's unrelated hashing helper in the import tools, not a counterpart of the emit tool's copy planner). Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "08a9618e8fd1cd6cec46e31db37079336f294ada"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#782"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}

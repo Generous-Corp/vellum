@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-38e02508e77a047ca3fef559bcf9731d5df91e75",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:30:00Z",
+  "resolves": "vellum-38e02508e77a047ca3fef559bcf9731d5df91e75",
+  "disposition": "framework-only",
+  "rationale": "Links the Skia/Dawn provider dylib with -objc_stubs_small (guarded by check_linker_flag) so two GOT slots for _objc_msgSend cannot link to different bytes, and adds a dyld_info test for duplicate GOT binds. The provider target and its test are Vellum-only; no path is under framework/ or mirror/, and there is no schema or API delta. Evidence at Pulp main aa630815630c (full clone): [absent] `git -C <pulp> grep -l -w -e objc_stubs_small aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e vellum-skia-dawn-provider aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e VELLUM_LINKER_ACCEPTS_OBJC_STUBS_SMALL aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e duplicate_got_binds aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e dyld_info aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e test_dawn_provider_topology aa630815630c --` = 0 files. [control] `git -C <pulp> grep -l -w -e objc_msgSend aa630815630c --` = 1 file (the same instrument finds Pulp's own objc_msgSend user). Classified under the owner's 2026-11-10 own-event rule.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "38e02508e77a047ca3fef559bcf9731d5df91e75"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#845"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}

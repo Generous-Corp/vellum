@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-b538f7c36f59c64cf8e72844d618d7214e3d113e",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:30:00Z",
+  "resolves": "vellum-b538f7c36f59c64cf8e72844d618d7214e3d113e",
+  "disposition": "port-required",
+  "rationale": "The ledger guard now parses the whole document (strict_json::parse_document) instead of choc::json::parse, which accepts a valid prefix and so would drop trailing content on the next write, and `reconcile` now aborts when fs::exists reports an inspection error instead of treating the asset as gone. Pulp has both gaps: tools/cli/cmd_design_subcommands.cpp guards with `choc::json::parse(raw)` + `probe.isObject()` (line ~519) and its reconcile lambda returns `fs::exists(fp, ec)` ignoring ec (line ~565). Debt to port: whole-document ledger parse, abort on inspection error, and tests. Evidence at Pulp main aa630815630c (full clone): [absent] `git -C <pulp> grep -l -w -e strict_json aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e parse_document aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e probe_failed aa630815630c --` = 0 files; [present] `git -C <pulp> grep -l -w -e parse_ledger aa630815630c --` = 5 files. [control] the parse_ledger search shows the instrument finds the Pulp counterpart. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "b538f7c36f59c64cf8e72844d618d7214e3d113e"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#774"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}
