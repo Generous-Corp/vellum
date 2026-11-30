@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-2cefb0e7986b675d9250b39af249b23a9a2e3d7a",
+  "kind": "resolution",
+  "created_at": "2026-11-30T07:05:01Z",
+  "resolves": "vellum-2cefb0e7986b675d9250b39af249b23a9a2e3d7a",
+  "disposition": "framework-only",
+  "rationale": "Keeps deferred assets in Vellum's design_emit_assets.cpp (0 files in Pulp) and adds vellum-design-emit to the executables Vellum's SDK build normalizes (scripts/build_sdk_artifact.py). It calls asset_path_lexically_within, which Pulp has (1 file, core/view/src/design_ir_helpers.hpp), but it does not change it. No Pulp consumer. Ruled by the Vellum lead under the owner's delegation recorded in pulp-planning vellum-move/DECISIONS.md, \"2026-11-30: owner delegates rulings to the Vellum lead\" (57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "2cefb0e7986b675d9250b39af249b23a9a2e3d7a"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#782"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}

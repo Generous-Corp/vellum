@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-534815294251ccae7da546ebcebdc04d9cd1bed8",
+  "kind": "resolution",
+  "created_at": "2026-11-30T07:05:04Z",
+  "resolves": "vellum-534815294251ccae7da546ebcebdc04d9cd1bed8",
+  "disposition": "framework-only",
+  "rationale": "Vellum's Python CDP client now waits for a page target before the agent-workflow test drives Chrome (cli/vellum_cdp_client.py, cli/tests/test_cdp_client.py, apps/app-host/test_agent_workflow.py). vellum_cdp_client, _page_target and test_agent_workflow return 0 files in Pulp. Control: /json/list returns 1, so the instrument sees CDP code. Pulp has no such client to fix. Ruled by the Vellum lead under the owner's delegation recorded in pulp-planning vellum-move/DECISIONS.md, \"2026-11-30: owner delegates rulings to the Vellum lead\" (57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "534815294251ccae7da546ebcebdc04d9cd1bed8"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#840"
+  ],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}

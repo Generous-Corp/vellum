@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-0445e2d4e6b20d8a0000d780779dacbb5bd1a1b5",
+  "kind": "resolution",
+  "created_at": "2026-11-30T07:05:05Z",
+  "resolves": "vellum-0445e2d4e6b20d8a0000d780779dacbb5bd1a1b5",
+  "disposition": "framework-only",
+  "rationale": "Vellum's C++ design tool now refuses a ledger whose assets lack a name (design_tool_verbs.cpp, cli/tests/test_design_tool.py). design_tool_verbs and design_tool_io return 0 files in Pulp. Control: lint-adherence returns 12, because Pulp's design verbs are a separate implementation this code does not share. Ruled by the Vellum lead under the owner's delegation recorded in pulp-planning vellum-move/DECISIONS.md, \"2026-11-30: owner delegates rulings to the Vellum lead\" (57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "0445e2d4e6b20d8a0000d780779dacbb5bd1a1b5"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#774"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}

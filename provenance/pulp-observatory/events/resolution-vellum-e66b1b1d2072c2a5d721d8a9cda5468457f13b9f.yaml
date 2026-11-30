@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-e66b1b1d2072c2a5d721d8a9cda5468457f13b9f",
+  "kind": "resolution",
+  "created_at": "2026-11-30T07:05:03Z",
+  "resolves": "vellum-e66b1b1d2072c2a5d721d8a9cda5468457f13b9f",
+  "disposition": "framework-only",
+  "rationale": "Before faithful SVG emission, Vellum's emitter now resolves and validates file:// and relative SVG sources (design_emit_assets.cpp, 0 files in Pulp). It calls Pulp-derived resolve_asset_file unchanged (6 files in Pulp, the control). The fixed code is Vellum's own emitter. Ruled by the Vellum lead under the owner's delegation recorded in pulp-planning vellum-move/DECISIONS.md, \"2026-11-30: owner delegates rulings to the Vellum lead\" (57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "e66b1b1d2072c2a5d721d8a9cda5468457f13b9f"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#782"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}

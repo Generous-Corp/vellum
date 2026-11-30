@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-5f7969a3967bb1ba36034561d80ec062ef2a313c",
+  "kind": "resolution",
+  "created_at": "2026-11-30T07:05:09Z",
+  "resolves": "vellum-5f7969a3967bb1ba36034561d80ec062ef2a313c",
+  "disposition": "framework-only",
+  "rationale": "Vellum's CLI now rejects a malformed result from its source-adapter process (cli/vellum_cli.py, cli/tests/test_cli.py, plus a test tweak). \"malformed detection result\" returns 0 files in Pulp. Control: tailwind_config_token returns 3. Pulp runs its detector in-process, so there is no adapter result to validate. Ruled by the Vellum lead under the owner's delegation recorded in pulp-planning vellum-move/DECISIONS.md, \"2026-11-30: owner delegates rulings to the Vellum lead\" (57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "5f7969a3967bb1ba36034561d80ec062ef2a313c"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#803"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}
