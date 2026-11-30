@@ -18,7 +18,10 @@ workflow warning annotation, without ever failing a check on the date alone.
 from __future__ import annotations
 
 import argparse
+import ast
 import dataclasses
+import fnmatch
+import functools
 import datetime as _dt
 import json
 import os
@@ -43,6 +46,11 @@ OPEN_CHECKS = ("tests", "fixtures", "journey", "render_reference", "upstream", "
 SURFACE_OWNERS = ("framework/", "packages/", "product/")
 VERSION = re.compile(r"\d+\.\d+\.\d+")
 PULL_REQUEST = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+DESIGN_IMPORT = "framework/core/view/src/design_import.cpp"
+SOURCE_SUPPORT = "product/source-support.yaml"
+CI_LANES = "scripts/ci_lanes.json"
+JOURNEY = re.compile(r"(?P<path>[^:\s]+)::(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:\[(?P<lane>[a-z0-9-]+)\])?")
+TEST_KINDS = ("ctest:", "lane:", "package:")
 REQUIRED_FIELDS = (
     "source", "display_name", "kind", "trust", "compat", "dispatch", "upstream",
     "detected_artifact_shape", "runtime_export_shape", "runtime_requirements", "parser",
@@ -318,6 +326,423 @@ def _check_cadence(findings: list[Finding], entry: dict[str, Any], today: _dt.da
              severity="info")
 
 
+def _read(root: Path, rel_path: str) -> str:
+    """A file's text, or empty when the path escapes the checkout or is unreadable."""
+    path = contained_path(root, rel_path)
+    if path is None:
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _design_source_labels(root: Path) -> set[str]:
+    text = _strip_code_comments(_read(root, DESIGN_IMPORT), DESIGN_IMPORT)
+    match = re.search(r"parse_design_source\s*\([^)]*\)\s*\{(?P<body>.*?)\n\}",
+                      text, flags=re.S)
+    return set(re.findall(r'name\s*==\s*"([^"]+)"', match.group("body"))) if match else set()
+
+
+@functools.lru_cache(maxsize=64)
+def _strip_code_comments(text: str, rel_file: str) -> str:
+    """The source text with comments blanked, so a symbol named only in a comment
+    never counts as defined. String literals are kept intact."""
+    python = rel_file.endswith(".py")
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in "\"'":
+            j = i + 1
+            while j < n and text[j] != c and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif python and c == "#" or not python and text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+        elif not python and text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            out.append("\n" * text.count("\n", i, end))
+            i = end
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def _symbol_exists(root: Path, rel_file: str, symbol: str) -> bool:
+    """True when `rel_file` defines `symbol`: a Python `def`, or a C/C++ function
+    with a body. A call site or a mention in a comment is not a definition."""
+    text = _strip_code_comments(_read(root, rel_file), rel_file)
+    name = re.escape(symbol)
+    if rel_file.endswith(".py"):
+        return re.search(rf"(?m)^[ \t]*(?:async[ \t]+)?def[ \t]+{name}[ \t]*\(", text) is not None
+    definition = (rf"(?m)^[ \t]*(?:[A-Za-z_][\w:<>,]*[ \t*&]+)*(?:\w+::)*{name}[ \t]*"
+                  rf"\([^;{{}}]*\)[^;{{}}=]*\{{")
+    return re.search(definition, text) is not None
+
+
+@functools.lru_cache(maxsize=64)
+def _strip_cmake_comments(text: str) -> str:
+    """CMake source with bracket and line comments removed, keeping quoted strings."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif c == "#":
+            bracket = re.match(r"#\[(=*)\[", text[i:])
+            if bracket:
+                close = "]" + bracket.group(1) + "]"
+                end = text.find(close, i + bracket.end())
+                i = n if end < 0 else end + len(close)
+            else:
+                while i < n and text[i] != "\n":
+                    i += 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def cmake_graph(root: Path) -> list[Path]:
+    """The CMakeLists.txt files the root build reaches through add_subdirectory().
+
+    Only literal relative subdirectories are followed, so a CMakeLists.txt that
+    no add_subdirectory() names is not part of the graph.
+    """
+    seen: list[Path] = []
+    pending = [root.resolve()]
+    while pending:
+        directory = pending.pop()
+        cmake = directory / "CMakeLists.txt"
+        if not cmake.is_file() or cmake in seen:
+            continue
+        seen.append(cmake)
+        text = _configured_cmake(_strip_cmake_comments(cmake.read_text(encoding="utf-8", errors="replace")))
+        for name in re.findall(r"(?m)^\s*add_subdirectory\(\s*\"?([A-Za-z0-9_./-]+)\"?", text):
+            child = (directory / name).resolve()
+            try:
+                child.relative_to(root.resolve())
+            except ValueError:
+                continue
+            pending.append(child)
+    return seen
+
+
+def _configured_cmake(text: str) -> str:
+    """Remove commands inside literal false CMake conditionals."""
+    active = True
+    stack: list[bool] = []
+    out: list[str] = []
+    for line in text.splitlines(keepends=True):
+        directive = re.match(r"\s*(if|elseif|else|endif)\s*\((.*?)\)", line, flags=re.I)
+        if directive:
+            kind, condition = directive.group(1).lower(), directive.group(2).strip().upper()
+            if kind == "if":
+                stack.append(active)
+                active = active and condition not in {"FALSE", "0", "OFF", "NO"}
+            elif kind == "endif" and stack:
+                active = stack.pop()
+            elif kind == "else" and stack:
+                active = stack[-1] and not active
+            elif kind == "elseif" and stack:
+                active = stack[-1] and condition not in {"FALSE", "0", "OFF", "NO"}
+            out.append("\n" if line.endswith("\n") else "")
+            continue
+        out.append(line if active else ("\n" if line.endswith("\n") else ""))
+    return "".join(out)
+
+
+def ctest_names(root: Path) -> set[str]:
+    """Every test name the configured CMake graph registers."""
+    names: set[str] = set()
+    for path in cmake_graph(root):
+        text = _configured_cmake(_strip_cmake_comments(path.read_text(encoding="utf-8", errors="replace")))
+        names |= set(re.findall(r"add_test\(\s*NAME\s+\"?([A-Za-z0-9_.-]+)", text))
+        names |= {f"vellum.framework.{name}"
+                  for name in re.findall(r"vellum_add_framework_test\(\s*([A-Za-z0-9_-]+)", text)}
+    return names
+
+
+def _lane_covered(root: Path, rel_path: str) -> bool:
+    try:
+        manifest = json.loads(_read(root, CI_LANES))
+    except json.JSONDecodeError:
+        return False
+    if rel_path in (manifest.get("elsewhere") or {}):
+        return True
+    for lane in (manifest.get("lanes") or {}).values():
+        for entry in lane:
+            if entry.get("script") == rel_path:
+                return True
+            if entry.get("module") == rel_path.removesuffix(".py").replace("/", "."):
+                return True
+            discover = entry.get("discover")
+            if discover and str(PurePosixPath(rel_path).parent) == discover.rstrip("/") and \
+                    fnmatch.fnmatch(PurePosixPath(rel_path).name, entry.get("pattern", "")):
+                return True
+    return False
+
+
+def _package_covered(root: Path, rel_path: str) -> bool:
+    parts = PurePosixPath(rel_path).parts
+    if len(parts) < 4 or parts[0] != "packages":
+        return False
+    try:
+        script = json.loads(_read(root, f"packages/{parts[1]}/package.json"))["scripts"]["test"]
+    except (KeyError, TypeError, json.JSONDecodeError):
+        return False
+    local = str(PurePosixPath(*parts[2:]))
+    for token in script.split():
+        token = token.strip("'\"")
+        token = token[2:] if token.startswith("./") else token
+        if "*" in token and fnmatch.fnmatch(local, token) or token == local:
+            return True
+    return False
+
+
+def test_resolves(root: Path, reference: str, ctests: set[str]) -> bool:
+    kind, _, name = reference.partition(":")
+    if kind == "ctest":
+        return name in ctests
+    path = contained_path(root, name)
+    if kind == "lane":
+        return path is not None and path.is_file() and _lane_covered(root, name)
+    if kind == "package":
+        return path is not None and path.is_file() and _package_covered(root, name)
+    return False
+
+
+@functools.lru_cache(maxsize=16)
+def _python_tree(text: str) -> ast.Module | None:
+    try:
+        return ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+
+
+def _called_name(call: ast.Call) -> str | None:
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    if isinstance(call.func, ast.Attribute):
+        return call.func.attr
+    return None
+
+
+def journey_resolves(root: Path, reference: str) -> bool:
+    """True when the journey names a top-level function that the file defines
+    and calls (other than `validate`, the entry point), and, for a lane, that
+    the function handles that lane. Python syntax is parsed, so comments and
+    string text never satisfy the check."""
+    match = JOURNEY.fullmatch(reference)
+    if not match or contained_path(root, match["path"]) is None:
+        return False
+    text = _read(root, match["path"])
+    function = match["name"]
+    tree = _python_tree(text)
+    if tree is None or not any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                               and node.name == function for node in tree.body):
+        return False
+    reachable = _reachable_functions(tree)
+    if function != "validate" and function not in reachable:
+        return False
+    if not match["lane"]:
+        return True
+    return _function_handles_lane(text, function, match["lane"], reachable=reachable)
+
+
+def _journey_reachable(tree: ast.Module, target: str) -> bool:
+    """Require a journey function to be reachable from the validator entry point."""
+    return target in _reachable_functions(tree)
+
+
+def _reachable_functions(tree: ast.Module) -> set[str]:
+    functions = {
+        node.name: node for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    if "validate" not in functions:
+        return set()
+    seen: set[str] = set()
+    pending = ["validate"]
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        node = functions.get(name)
+        if node is None:
+            continue
+        called = {
+            _called_name(call) for call in ast.walk(node)
+            if isinstance(call, ast.Call) and _called_name(call)
+        }
+        pending.extend(called & functions.keys())
+    return seen
+
+
+def _function_handles_lane(text: str, function: str, lane: str, *,
+                           reachable: set[str] | None = None) -> bool:
+    """True when the named top-level function's own body uses the lane as a
+    string literal, or a call to the function passes it as a literal argument.
+    A lane named elsewhere in the file, in a comment or for another function,
+    does not count."""
+    tree = _python_tree(text)
+    if tree is None:
+        return False
+
+    def is_lane(node: ast.AST) -> bool:
+        return isinstance(node, ast.Constant) and node.value == lane
+
+    functions = {
+        node.name: node for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    allowed = set(functions) if reachable is None else reachable
+    node = functions.get(function)
+    if function in allowed and node is not None:
+        if any(is_lane(child) for stmt in node.body for child in ast.walk(stmt)):
+            return True
+    for owner in allowed:
+        owner_node = functions.get(owner)
+        if owner_node is None:
+            continue
+        for node in ast.walk(owner_node):
+            if isinstance(node, ast.Call) and _called_name(node) == function:
+                arguments = list(node.args) + [keyword.value for keyword in node.keywords]
+                if any(is_lane(child) for argument in arguments for child in ast.walk(argument)):
+                    return True
+    return False
+
+
+def _manifest_journeys(root: Path) -> dict[str, str]:
+    journeys: dict[str, str] = {}
+    current = None
+    for line in _read(root, SOURCE_SUPPORT).splitlines():
+        entry = re.fullmatch(r"  ([a-z0-9-]+):", line)
+        if entry:
+            current = entry.group(1)
+            continue
+        field = re.fullmatch(r"    journey: (.+)", line)
+        if field and current:
+            journeys[current] = field.group(1).strip().strip('"')
+    return journeys
+
+
+def _check_references(findings: list[Finding], root: Path, entry: dict[str, Any],
+                      labels: set[str], ctests: set[str], journeys: dict[str, str]) -> None:
+    source = _source(entry)
+    parser = _as_object(entry.get("parser"))
+    parser_file = parser.get("file")
+    runtime_file = parser.get("runtime_file", parser_file)
+    for label, rel in (("parser.file", parser_file), ("parser.runtime_file", runtime_file)):
+        path = contained_path(root, rel)
+        if path is None or not path.is_file():
+            _add(findings, "missing-parser-file", source, f"{label} does not exist: {rel!r}", path=rel)
+    dispatch = _as_object(entry.get("dispatch"))
+    label = dispatch.get("label")
+    if dispatch.get("kind") == "design-source-label":
+        if not isinstance(label, str) or label not in labels:
+            _add(findings, "missing-design-source-label", source,
+                 f"dispatch label is not present in parse_design_source(): {label!r}")
+        elif label != source:
+            _add(findings, "dispatch-label-mismatch", source,
+                 f"dispatch label {label!r} does not identify this row's source {source!r}")
+    if dispatch.get("kind") == "explicit-runtime-parser" and (
+            not isinstance(runtime_file, str) or not isinstance(dispatch.get("parser"), str)
+            or not _symbol_exists(root, runtime_file, dispatch["parser"])):
+        _add(findings, "missing-explicit-runtime-parser", source,
+             f"explicit runtime parser symbol is missing: {dispatch.get('parser')!r}")
+    for role, role_file in (("runtime", runtime_file), ("static", parser_file)):
+        symbol = parser.get(role)
+        if symbol is None:
+            continue
+        if not isinstance(symbol, str) or not isinstance(role_file, str) or \
+                not _symbol_exists(root, role_file, symbol):
+            _add(findings, "missing-parser-symbol", source,
+                 f"parser.{role} symbol is missing from {role_file}: {symbol!r}", path=role_file)
+
+    validation = _as_object(entry.get("validation"))
+    paths = [("fixture", p) for p in _as_list(validation.get("fixtures"))]
+    for version in _as_list(entry.get("format_versions")):
+        if isinstance(version, dict):
+            paths += [("fixture", p) for p in _as_list(version.get("fixture_paths"))]
+            paths += [("expected file", p) for p in _as_list(version.get("expected_paths"))]
+    paths += [("evidence", item.get("url")) for item in _as_list(entry.get("upstream"))
+              if isinstance(item, dict) and isinstance(item.get("url"), str)
+              and not item["url"].startswith("https://")]
+    for label, rel in paths:
+        path = contained_path(root, rel)
+        if path is None or not path.is_file():
+            _add(findings, f"missing-{label.replace(' ', '-')}", source,
+                 f"{label} does not exist: {rel!r}", path=rel if isinstance(rel, str) else None)
+    ref = _as_object(validation.get("render_reference"))
+    ref_path = contained_path(root, ref.get("path"))
+    if ref.get("status") == "present" and not (ref_path is not None and ref_path.is_file()):
+        _add(findings, "missing-reference-screenshot", source,
+             f"render reference does not exist: {ref.get('path')!r}")
+
+    open_checks = {item.get("check") for key in ("pending", "deferred")
+                   for item in _as_list(entry.get(key))
+                   if isinstance(item, dict) and isinstance(item.get("check"), str)}
+    tests = [t for t in _as_list(validation.get("tests")) if isinstance(t, str)]
+    if not tests and "tests" not in open_checks:
+        _add(findings, "missing-tests", source,
+             "validation.tests is empty and no tests item is pending or deferred")
+    for reference in tests:
+        if not reference.startswith(TEST_KINDS) or not test_resolves(root, reference, ctests):
+            _add(findings, "missing-test", source, f"test reference does not resolve: {reference}")
+    if "journey_required" in validation and not isinstance(validation["journey_required"], bool):
+        _add(findings, "invalid-field", source, "contract.validation.journey_required must be true or false")
+    journey = validation.get("journey")
+    if journey is None:
+        required = validation.get("journey_required") is True or source in journeys
+        if required and "journey" not in open_checks:
+            _add(findings, "missing-journey", source,
+                 "a journey is required but validation.journey is null and no journey item "
+                 "is pending or deferred")
+    elif not isinstance(journey, str) or not journey_resolves(root, journey):
+        _add(findings, "missing-journey", source, f"journey does not resolve: {journey!r}")
+    elif source in journeys and journeys[source] != journey:
+        _add(findings, "journey-drift", source,
+             f"journey {journey} differs from {SOURCE_SUPPORT}: {journeys[source]}")
+
+    for item in _as_list(entry.get("pending")):
+        if not isinstance(item, dict) or not isinstance(item.get("item"), str):
+            continue
+        target = item["item"]
+        landed = (item.get("check") == "tests" and target.startswith(TEST_KINDS)
+                  and test_resolves(root, target, ctests)) or \
+                 (item.get("check") == "journey" and journey_resolves(root, target)) or \
+                 (item.get("check") == "fixtures" and contained_path(root, target) is not None
+                  and contained_path(root, target).is_file())
+        if landed:
+            _add(findings, "pending-item-landed", source,
+                 f"pending {item.get('check')} item now exists; move it into the contract: {target}",
+                 severity="info")
+
+
+def _check_coverage(findings: list[Finding], entries: list[dict[str, Any]], labels: set[str]) -> None:
+    by_source = {_source(entry): entry for entry in entries}
+    for label in sorted(labels):
+        entry = by_source.get(label)
+        if entry is None:
+            _add(findings, "missing-source-row", label,
+                 f"parse_design_source() label has no source-contract row: {label}")
+        elif _as_object(entry.get("dispatch")).get("kind") != "design-source-label":
+            _add(findings, "dispatch-kind-mismatch", label,
+                 f"parse_design_source() label {label!r} requires design-source-label dispatch")
+
+
 def open_items(registry: dict[str, Any]) -> tuple[list[tuple[str, dict]], list[tuple[str, dict]]]:
     """Every (source, item) under pending and under deferred."""
     pending: list[tuple[str, dict]] = []
@@ -350,6 +775,9 @@ def compute_findings(root: Path = REPO_ROOT, registry_path: Path = DEFAULT_REGIS
     if len(entries) != len(contracts):
         _add(findings, "invalid-contract-entry", "<registry>", "all contracts entries must be objects")
     imports = _detection_imports(root)
+    labels = _design_source_labels(root)
+    ctests = ctest_names(root)
+    journeys = _manifest_journeys(root)
     sources: set[str] = set()
     for entry in entries:
         source = entry.get("source")
@@ -363,6 +791,8 @@ def compute_findings(root: Path = REPO_ROOT, registry_path: Path = DEFAULT_REGIS
         _check_compat(findings, imports, entry)
         _check_surface_refs(findings, root, entry)
         _check_cadence(findings, entry, today, warn_days)
+        _check_references(findings, root, entry, labels, ctests, journeys)
+    _check_coverage(findings, entries, labels)
     return findings
 
 

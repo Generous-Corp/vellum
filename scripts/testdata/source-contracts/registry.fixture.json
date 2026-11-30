@@ -263,7 +263,7 @@
       "validation": {
         "tests": ["lane:cli/tests/test_cli.py"],
         "fixtures": [],
-        "journey": "scripts/validate_installed_sdk.py::validate_installed_frame_import[v0]",
+        "journey": "scripts/validate_installed_sdk.py::validate_installed_v0_import",
         "render_reference": {"status": "pending", "path": null}
       },
       "pending": [
