@@ -1306,6 +1306,98 @@ class RunAllowlist(unittest.TestCase):
         self.workflows = {name: (ROOT / policy.WORKFLOWS / name).read_text(encoding="utf-8")
                           for name in policy.RELEASE_WORKFLOWS}
 
+    # The release-policy step before a queue entry was judged by the policy at
+    # main's tip, and the main-tip lines that replaced its event-base read.
+    QUEUE_BASE_OLD = (
+        "        env:\n"
+        "          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}\n"
+        "        run: |\n"
+        "          set -euo pipefail\n")
+    QUEUE_BASE_NEW = (
+        "        env:\n"
+        "          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n"
+        "        run: |\n"
+        "          set -euo pipefail\n"
+        "          if [ \"$GITHUB_EVENT_NAME\" = merge_group ]; then\n"
+        "            BASE_SHA=\"$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')\"\n"
+        "            [ \"$BASE_SHA\" != \"$(git rev-parse 'HEAD^{commit}')\" ]\n"
+        "            git merge-base --is-ancestor \"$BASE_SHA\" HEAD\n"
+        "          fi\n")
+
+    def test_release_policy_judges_a_queue_entry_by_main_s_tip_and_only_that_step_is_allowed(self) -> None:
+        name = "release-policy.yml"
+        text = self.workflows[name]
+        self.assertEqual(text.count(self.QUEUE_BASE_NEW), 1)
+        self.assertNotIn("merge_group.base_sha", text)
+        self.assertEqual(policy.run_body_problems(name, text), [])
+        self.assertEqual(len(policy.RUN_ALLOWLIST[(name, "release-policy")]), 1)
+        # The event-base step it replaced is no longer allowed.
+        old = text.replace(self.QUEUE_BASE_NEW, self.QUEUE_BASE_OLD)
+        self.assertNotEqual(old, text)
+        self.assertTrue(policy.run_body_problems(name, old))
+        # Nor is the main-tip step without its ancestor check.
+        loose = text.replace("            git merge-base --is-ancestor \"$BASE_SHA\" HEAD\n", "")
+        self.assertNotEqual(loose, text)
+        self.assertTrue(policy.run_body_problems(name, loose))
+
+    def queue_base_script(self) -> str:
+        """The workflow's own base-judge step, up to the worktree of the base it chose."""
+        text = self.workflows["release-policy.yml"]
+        block = text.split("      - name: Judge the tree with the base branch's policy\n", 1)[1]
+        lines = []
+        for line in block.split("        run: |\n", 1)[1].splitlines():
+            if line and not line.startswith("          "):
+                break
+            lines.append(line[10:])
+        script = "\n".join(lines) + "\n"
+        return script.split('base="$RUNNER_TEMP/policy-base"', 1)[0] + 'echo "base=$BASE_SHA"\n'
+
+    def test_a_stacked_queue_entry_takes_the_policy_from_main_s_tip(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*arguments: str) -> str:
+                return subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t",
+                                       "-c", "commit.gpgsign=false", *arguments],
+                                      check=True, text=True, capture_output=True).stdout.strip()
+            git("init", "-q", "-b", "main")
+            commits = {}
+            for name in ("main", "group-a", "group-b"):
+                (root / f"{name}.txt").write_text(name)
+                git("add", "-A")
+                git("commit", "-q", "-m", name)
+                commits[name] = git("rev-parse", "HEAD")
+            git("checkout", "-q", "-b", "elsewhere", commits["main"])
+            (root / "elsewhere.txt").write_text("elsewhere")
+            git("add", "-A")
+            git("commit", "-q", "-m", "elsewhere")
+            commits["elsewhere"] = git("rev-parse", "HEAD")
+            git("checkout", "-q", "--detach", commits["group-b"])
+
+            def run(tip: str | None, event: str = "merge_group") -> subprocess.CompletedProcess:
+                if tip is None:
+                    subprocess.run(["git", "-C", str(root), "update-ref", "-d", "refs/remotes/origin/main"],
+                                   capture_output=True)
+                else:
+                    git("update-ref", "refs/remotes/origin/main", commits[tip])
+                # The event's base for B's group is A's group; the step must not read it.
+                return subprocess.run(["bash", "-c", self.queue_base_script()], cwd=root, capture_output=True,
+                                      text=True, env={"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+                                                      "GITHUB_EVENT_NAME": event, "BASE_SHA": commits["group-a"]})
+
+            done = run("main")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout, f"base={commits['main']}\n")
+            # Control: once A is main's tip, A's policy judges.
+            self.assertEqual(run("group-a").stdout, f"base={commits['group-a']}\n")
+            for case, tip in (("no origin/main", None), ("main is the commit", "group-b"),
+                              ("main is beside the commit", "elsewhere")):
+                with self.subTest(case=case):
+                    done = run(tip)
+                    self.assertNotEqual(done.returncode, 0)
+                    self.assertEqual(done.stdout, "")
+            # A pull request still reads its payload base.
+            self.assertEqual(run(None, event="pull_request").stdout, f"base={commits['group-a']}\n")
+
     def test_snapshot_handoff_sequences_are_allowlisted(self) -> None:
         select = policy.RUN_ALLOWLIST[(policy.SIGNING_WORKFLOW, "select-release-commit")]
         sign = policy.RUN_ALLOWLIST[(policy.SIGNING_WORKFLOW, "sign-release-tag")]

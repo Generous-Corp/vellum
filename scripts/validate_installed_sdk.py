@@ -145,6 +145,55 @@ components:
 
 
 
+def validate_installed_source_detection(prefix: Path, root: Path, env: dict[str, str]) -> None:
+    """Detect a Stitch export and an unknown page with the installed manifest."""
+
+    def command(*args: str, status: str, code: int) -> dict:
+        result = subprocess.run(
+            [str(prefix / "bin/vellum"), "import", *args, "--json"], cwd=root, env=env,
+            text=True, capture_output=True, check=False,
+        )
+        payload = json.loads(result.stdout)
+        if payload.get("status") != status or result.returncode != code:
+            raise ValidationError(f"Expected {status} ({code}), got {result.returncode} "
+                                  f"{result.stdout}{result.stderr}")
+        return payload
+
+    export = root / "stitch-export"
+    export.mkdir()
+    (export / "code.html").write_text(
+        '<html><head><script src="https://cdn.tailwindcss.com?plugins=forms,container-queries">'
+        '</script><script>tailwind.config = {theme: {extend: {colors: '
+        '{"surface-container": "#f3edf7", "on-primary": "#ffffff"}}}}</script></head>'
+        '<body><div>Sample</div></body></html>', encoding="utf-8")
+    (export / "DESIGN.md").write_text("# Sample\n", encoding="utf-8")
+    (export / "screen.png").write_text("placeholder", encoding="utf-8")
+    detected = command("--detect-only", str(export), status="detected", code=0)["data"]
+    if (detected["source"], detected["format_version"], detected["confidence_pct"]) != (
+            "stitch", "2025.04", 100):
+        raise ValidationError(f"Stitch export was not detected: {detected}")
+    if not detected["compat"].endswith("share/vellum/source-detection.json"):
+        raise ValidationError(f"Detection did not use the installed manifest: {detected}")
+
+    unknown = root / "page.html"
+    unknown.write_text("<html><body><h1>Sample</h1></body></html>", encoding="utf-8")
+    command("--detect-only", str(unknown), status="no_detected_source", code=3)
+
+    newer = root / "stitch-newer"
+    newer.mkdir()
+    for name in ("code.html", "DESIGN.md", "screen.png"):
+        (newer / name).write_bytes((export / name).read_bytes())
+    (newer / "code.html").write_text(
+        (export / "code.html").read_text(encoding="utf-8").replace(
+            '"on-primary": "#ffffff"', '"on-primary": "#ffffff", "sample-glow": "#000000"'),
+        encoding="utf-8")
+    report = command("--report-new-format", str(newer), status="new_format_report", code=0)["data"]
+    added = [token for clause in report.get("fingerprint-additions", [])
+             for token in clause.get("any-of", [])]
+    if report.get("candidate-source") != "stitch" or "sample-glow" not in added:
+        raise ValidationError(f"New-format report did not name the new token: {report}")
+
+
 def validate_installed_stitch_import(prefix: Path, root: Path, env: dict[str, str]) -> None:
     """Import a recorded Stitch screen payload and a Stitch HTML export, then reimport both."""
 
@@ -208,6 +257,55 @@ def validate_installed_stitch_import(prefix: Path, root: Path, env: dict[str, st
     command(html_project, "reimport", "--source", str(html), status="reimported")
     if html_lock.read_bytes() == before:
         raise ValidationError("Changed Stitch HTML did not advance the import lock")
+
+
+BAKED_EMIT_JOURNEYS = (
+    ("design-ir", "fixtures/emitter-conformance/keyed-list-18.ir.json", "cpp", "ui.cpp",
+     ("ui.cpp", "ui.hpp", "ui.bindings.json")),
+    ("figma-plugin", "fixtures/emitter-conformance/fidelity-scene-no-display.pulp.json", "swiftui",
+     "Mixer.swift", ("Mixer.swift", "MixerTheme.swift", "Mixer.bindings.json")),
+)
+
+
+def validate_installed_baked_emit(prefix: Path, root: Path, env: dict[str, str]) -> None:
+    """Emit baked C++ and SwiftUI through the installed CLI, with no emitter override.
+
+    The installed `vellum` must find the SDK's own vellum-design-emit. When
+    VELLUM_DESIGN_EMIT_REFERENCE names an emitter built from the same tree, the
+    checkout CLI runs it on the same inputs and every written file must match
+    the installed result byte for byte.
+    """
+    installed_env = {key: value for key, value in env.items() if key != "VELLUM_DESIGN_EMIT"}
+    reference_emitter = os.environ.get("VELLUM_DESIGN_EMIT_REFERENCE")
+    for source_type, fixture, emit, name, files in BAKED_EMIT_JOURNEYS:
+        def emit_with(label: str, argv: list[str], run_env: dict[str, str]) -> Path:
+            out = root / "baked-emit" / label / source_type
+            result = subprocess.run(
+                [*argv, "--json", "import", "--source-type", source_type, str(SUPPORT_ROOT / fixture),
+                 "--mode", "baked", "--emit", emit, "--out", str(out / name)],
+                cwd=root, env=run_env, text=True, capture_output=True, check=False,
+            )
+            payload = json.loads(result.stdout)
+            if result.returncode != 0 or payload.get("status") != "emitted":
+                raise ValidationError(f"{label} baked {emit} emit of {source_type} failed: {result.stdout}{result.stderr}")
+            return out
+
+        installed = emit_with("installed", [str(prefix / "bin/vellum")], installed_env)
+        for written in files:
+            path = installed / written
+            if not path.is_file() or not path.read_text(encoding="utf-8").strip():
+                raise ValidationError(f"The installed baked {emit} emit of {source_type} did not write {written}")
+            if str(root) in path.read_text(encoding="utf-8"):
+                raise ValidationError(f"{written} embeds the build directory of the installed emit")
+        if reference_emitter:
+            reference = emit_with(
+                "reference", [sys.executable, str(REPO / "cli/vellum_cli.py")],
+                {**installed_env, "VELLUM_DESIGN_EMIT": reference_emitter},
+            )
+            for written in files:
+                if (installed / written).read_bytes() != (reference / written).read_bytes():
+                    raise ValidationError(
+                        f"{written} from the installed {source_type} {emit} emit differs from the in-tree result")
 
 
 def installed_command(prefix: Path, env: dict[str, str]):
@@ -438,6 +536,11 @@ def validate_installed_frame_import(prefix: Path, root: Path, env: dict[str, str
     command(project, "design", "check", status="design_clean")
     if lock.read_bytes() == before:
         raise ValidationError(f"Changed {lane} input did not advance the import lock")
+
+
+def validate_installed_v0_import(prefix: Path, root: Path, env: dict[str, str]) -> None:
+    """Run the installed SDK's dedicated v0 frame-import journey."""
+    validate_installed_frame_import(prefix, root, env, "v0")
 
 
 def installed_payload_name(relative: str) -> str:
@@ -1148,8 +1251,10 @@ def validate(
         custom_component_produced = False
         if native_enabled:
             validate_installed_source_imports(prefix, root, journey_env)
-            validate_installed_frame_import(prefix, root, journey_env, "v0")
+            validate_installed_v0_import(prefix, root, journey_env)
+            validate_installed_source_detection(prefix, root, journey_env)
             validate_installed_stitch_import(prefix, root, journey_env)
+            validate_installed_baked_emit(prefix, root, journey_env)
             for name, arguments in {
                 "build": ["build"],
                 "run": ["run", "--self-test", "--no-build"],

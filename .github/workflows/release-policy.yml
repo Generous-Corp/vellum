@@ -42,12 +42,21 @@ jobs:
       # (pulp-planning architecture/2026-11-05-release-path-gate.md, option A):
       # a pull request can still edit this step, which is why changing this
       # file needs two reviews (release-path-review).
+      # A queue entry is judged by the policy at main's tip, which must be
+      # strictly below the queue commit. The base the merge_group event names
+      # is not used: for a stacked group it is the group of an entry ahead
+      # that may not land.
       - name: Judge the tree with the base branch's policy
         if: github.event_name != 'push'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            BASE_SHA="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')"
+            [ "$BASE_SHA" != "$(git rev-parse 'HEAD^{commit}')" ]
+            git merge-base --is-ancestor "$BASE_SHA" HEAD
+          fi
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
           base="$RUNNER_TEMP/policy-base"
           git worktree add --detach "$base" "$BASE_SHA"

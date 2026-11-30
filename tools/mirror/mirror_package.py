@@ -17,8 +17,10 @@ build plan and refuses to plan anything it cannot prove:
 A closure names the Skia/Dawn archive it was exported against. When Vellum
 locks a different archive, the closure is accepted only by content: the new
 archive must be the one Vellum's records attest and declare release eligible,
-built from the closure's Skia commit (both records naming the same Skia and
-Dawn commits), its whole header tree must equal both the lock's recorded tree
+built from the closure's Skia commit and its archive's recorded Dawn commit
+(both records naming the same Skia and Dawn commits), every other file under
+an emitted Skia include directory must be a pinned library or a recorded
+file, its whole header tree must equal both the lock's recorded tree
 and the tree recorded for the closure's own archive in
 ``tools/mirror/closure_renderer_headers.json``, and every file the closure pins
 must be present with an identical digest. The plan records each closure
@@ -916,7 +918,20 @@ CLOSURE_RENDERER_HEADERS = "tools/mirror/closure_renderer_headers.json"
 CLOSURE_RENDERER_HEADERS_SCHEMA = "vellum.mirror-closure-renderer-headers.v1"
 
 
-def header_tree_digest(root: Path) -> tuple[str, int]:
+def refuse_symlinked_ancestors(anchor: Path, relative: str) -> None:
+    """Refuse when anchor/relative, or any directory between them, is a symlink.
+
+    A symlinked ancestor such as build -> /elsewhere lets a header root that
+    looks like it lies inside the extracted archive resolve to files outside it.
+    """
+    current = anchor
+    for part in [p for p in relative.split("/") if p]:
+        current = current / part
+        if current.is_symlink():
+            raise PlanError(f"{current} is a symlink, so {relative} could resolve outside {anchor}")
+
+
+def header_tree_digest(root: Path, anchor: Path | None = None) -> tuple[str, int]:
     """The digest third-party-lock.json's headers.digest_command gives for root.
 
     That command is, from root, `find . -type f -print0 | LC_ALL=C sort -z |
@@ -924,12 +939,18 @@ def header_tree_digest(root: Path) -> tuple[str, int]:
     "<sha256>  ./<path>" line per file, in byte order of "./<path>". A symlink,
     or any entry that is neither a directory nor a regular file, is refused
     rather than skipped, since find would skip it while the compiler could
-    still read through it. So is a name shasum would escape.
+    still read through it. So is a name shasum would escape. With an anchor,
+    a symlink anywhere between the anchor and root is refused too.
     """
+    if anchor is not None:
+        refuse_symlinked_ancestors(anchor, root.relative_to(anchor).as_posix())
     if not root.is_dir() or root.is_symlink():
         raise PlanError(f"renderer header tree {root} is not a directory")
     paths: list[str] = []
-    for directory, subdirs, names in os.walk(root):
+    def refuse_walk_error(error: OSError) -> None:
+        raise PlanError(f"cannot enumerate renderer header tree {root}: {error}")
+
+    for directory, subdirs, names in os.walk(root, onerror=refuse_walk_error):
         for item in [*subdirs, *names]:
             candidate = Path(directory) / item
             if candidate.is_symlink() or not (candidate.is_dir() or candidate.is_file()):
@@ -988,7 +1009,13 @@ def closure_header_tree(repo: Path, asset_sha256: str) -> dict[str, Any] | None:
             return None
         tree = record["archives"][asset_sha256]
         if (not isinstance(tree["header_tree_sha256"], str) or not SHA256.match(tree["header_tree_sha256"])
-                or not isinstance(tree["file_count"], int)):
+                or not isinstance(tree["file_count"], int)
+                or not isinstance(tree["dawn_commit"], str) or not SHA40.match(tree["dawn_commit"])):
+            return None
+        others = tree.get("other_files", {})
+        if not isinstance(others, dict) or not all(
+                isinstance(path, str) and platform_closures.safe_relative_path(path)
+                and isinstance(digest, str) and SHA256.match(digest) for path, digest in others.items()):
             return None
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -1014,6 +1041,104 @@ def locked_header_tree(repo: Path | None, asset_sha256: str) -> dict[str, Any] |
     return tree
 
 
+def locked_archive_files(repo: Path | None, asset_sha256: str) -> dict[str, str] | None:
+    """Archive-relative path -> sha256 of every static library the lock pins for asset_sha256."""
+    if repo is None:
+        return None
+    try:
+        renderer = json.loads((repo / THIRD_PARTY_LOCK).read_text(encoding="utf-8"))[
+            "runtime_toolchain_dependencies"]["renderer"]
+        if renderer["artifact"]["sha256"] != asset_sha256:
+            return None
+        archive_root = renderer["artifact"]["archive_root"]
+        files = {f"{archive_root}/{row['name']}": row["sha256"] for row in renderer["archives"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not (isinstance(archive_root, str) and platform_closures.safe_relative_path(archive_root)
+            and all(platform_closures.safe_relative_path(path) and isinstance(digest, str)
+                    and SHA256.match(digest) for path, digest in files.items())):
+        raise PlanError(f"{THIRD_PARTY_LOCK} records a malformed renderer archive inventory")
+    return files
+
+
+def emitted_skia_include_roots(target_lists: list[list[dict[str, Any]]]) -> set[str]:
+    """Archive-relative Skia include directories any planned target puts on the include path."""
+    found: set[str] = set()
+    for targets in target_lists:
+        for target in targets:
+            for path in target.get("include_dirs", []):
+                match = re.match(r"@external/skia/[^/]+(?:/(?P<rel>.*))?\Z", path)
+                if match:
+                    found.add((match.group("rel") or "").rstrip("/"))
+    return found
+
+
+def check_skia_include_roots(skia_dir: Path, header_root: str, allowed: dict[str, str],
+                             include_roots: set[str]) -> None:
+    """Every file a Skia include directory can expose is bound.
+
+    Files under header_root are bound by the header-tree digest. Any other file
+    under an emitted include directory must be a library the lock pins or a
+    file recorded for the closure's archive, with that digest. Anything else,
+    such as a planted build/vector or build/modules/x.h ahead of build/include,
+    is refused.
+    """
+    header_prefix = header_root.rstrip("/") + "/"
+    refuse_symlinked_ancestors(skia_dir, header_root)
+    for relative in sorted(include_roots):
+        if relative == header_root or relative.startswith(header_prefix):
+            continue
+        base = skia_dir / relative if relative else skia_dir
+        if base.is_symlink():
+            raise PlanError(f"Skia include directory {relative or '.'} is a symlink")
+        if not base.is_dir():
+            continue
+        def refuse_walk_error(error: OSError) -> None:
+            raise PlanError(f"cannot enumerate Skia include directory {relative or '.'}: {error}")
+
+        for directory, subdirs, names in os.walk(base, onerror=refuse_walk_error):
+            for item in [*subdirs, *names]:
+                candidate = Path(directory) / item
+                if candidate.is_symlink() or not (candidate.is_dir() or candidate.is_file()):
+                    raise PlanError(f"Skia include directory {relative or '.'} holds {candidate}, "
+                                    "which is not a plain file")
+            for name in names:
+                path = (Path(directory) / name).relative_to(skia_dir).as_posix()
+                if path.startswith(header_prefix):
+                    continue
+                expected = allowed.get(path)
+                if expected is None:
+                    raise PlanError(f"Skia include directory {relative or '.'} holds {path}, which is "
+                                    f"neither under {header_root} nor a file the lock or "
+                                    f"{CLOSURE_RENDERER_HEADERS} records")
+                if sha256_file(Path(directory) / name) != expected:
+                    raise PlanError(f"Skia include directory {relative or '.'} holds {path}, whose "
+                                    "digest is not the recorded one")
+
+
+def skia_include_binding(repo: Path | None, deps: dict[str, dict[str, Any]],
+                         skia_asset_sha256: str | None) -> tuple[str, dict[str, str]] | None:
+    """The header root and allowed files that bind the Skia include directories, or None.
+
+    On the content-equivalent path this is required; on the exact path it applies
+    whenever the lock records the archive's header tree and libraries.
+    """
+    entry = deps.get("skia")
+    if entry is None or not skia_asset_sha256:
+        return None
+    tree = locked_header_tree(repo, skia_asset_sha256)
+    libraries = locked_archive_files(repo, skia_asset_sha256)
+    by_content = entry["asset_sha256"] != skia_asset_sha256
+    if tree is None or libraries is None:
+        if by_content:
+            raise PlanError(f"{THIRD_PARTY_LOCK} records no header tree and library inventory for "
+                            f"the locked archive {skia_asset_sha256}")
+        return None
+    recorded = closure_header_tree(repo, entry["asset_sha256"]) if repo is not None else None
+    others = (recorded or {}).get("other_files", {})
+    return tree["root"], {**others, **libraries}
+
+
 def archive_mismatch(name: str, entry: dict[str, Any], skia_asset_sha256: str,
                      repo: Path | None, skia_dir: Path | None = None) -> tuple[str | None, dict[str, Any]]:
     """Check a closure exported against another archive by content.
@@ -1036,6 +1161,9 @@ def archive_mismatch(name: str, entry: dict[str, Any], skia_asset_sha256: str,
     recorded = closure_header_tree(repo, entry["asset_sha256"])
     if recorded is None:
         return f"{refusal}, and {CLOSURE_RENDERER_HEADERS} records no header tree for the closure's archive", {}
+    if attested["dawn_commit"] != recorded["dawn_commit"]:
+        return (f"{refusal}, built from Dawn {attested['dawn_commit']}, not the closure archive's "
+                f"{recorded['dawn_commit']}"), {}
     if (attested["header_tree_sha256"], attested["header_file_count"]) != (
             recorded["header_tree_sha256"], recorded["file_count"]):
         return (f"{refusal}, whose locked header tree {attested['header_tree_sha256']} "
@@ -1043,7 +1171,7 @@ def archive_mismatch(name: str, entry: dict[str, Any], skia_asset_sha256: str,
                 f"{recorded['header_tree_sha256']} ({recorded['file_count']} files)"), {}
     if skia_dir is None:
         return f"{refusal}, and no extracted archive was given to check its header tree", {}
-    digest, count = header_tree_digest(skia_dir / attested["header_root"])
+    digest, count = header_tree_digest(skia_dir / attested["header_root"], skia_dir)
     if (digest, count) != (recorded["header_tree_sha256"], recorded["file_count"]):
         return (f"{refusal}, and the extracted {attested['header_root']} tree is {digest} ({count} files), "
                 f"not the closure archive's {recorded['header_tree_sha256']} ({recorded['file_count']} files)"), {}
@@ -1082,7 +1210,7 @@ def prepare_dependencies(deps: dict[str, dict[str, Any]], deps_dir: Path, skia_d
                 # digest, so an unpinned header there could shadow a pinned
                 # one. When the lock records the archive's header tree, the
                 # extract must hold exactly that tree.
-                digest, count = header_tree_digest(skia_dir / locked["root"])
+                digest, count = header_tree_digest(skia_dir / locked["root"], skia_dir)
                 if (digest, count) != (locked["sha256"], locked["file_count"]):
                     raise PlanError(
                         f"the extracted {locked['root']} tree is {digest} ({count} files), not the "
@@ -1618,6 +1746,10 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
     content_equivalence: list[dict[str, Any]] = []
     roots = prepare_dependencies({**deps, **declared_deps}, deps_dir, skia_dir, skia_asset_sha256, repo,
                                  content_equivalence)
+    binding = skia_include_binding(repo, {**deps, **declared_deps}, skia_asset_sha256)
+    if binding is not None and skia_dir is not None:
+        check_skia_include_roots(skia_dir, binding[0], binding[1], emitted_skia_include_roots(
+            [closure.get("targets", []) for _, closure in units] + [declared]))
     generated = prepare_generated(repo, build_receipt, units, generated_dir)
     # GPU device types are not part of the installed surface: the installed
     # copy of each choke header carries an #error guard (gpu_surface_guard.py).
