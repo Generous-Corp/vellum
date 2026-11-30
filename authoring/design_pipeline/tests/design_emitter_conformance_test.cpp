@@ -1301,6 +1301,17 @@ TEST_CASE("an asset recovered by content hash stays inside its root and matches 
         CHECK(source_for(hash).find(hash) == std::string::npos);
         fs::remove(document / (hash + ".png"));
     }
+    SECTION("a packaged asset symlink pointing outside the document is refused") {
+        // Packaged recovery looks in assets/ by the manifest's leaf name.
+        write(scratch.dir() / "packaged-secret.png", bytes);
+        fs::create_directories(document / "assets");
+        std::error_code ec;
+        fs::create_symlink(scratch.dir() / "packaged-secret.png", document / "assets" / "missing.png",
+                           ec);
+        REQUIRE_FALSE(ec);
+        CHECK(source_for(hash).find("missing.png") == std::string::npos);
+        fs::remove(document / "assets" / "missing.png");
+    }
     SECTION("a hash-named symlink pointing outside the document is refused") {
         write(scratch.dir() / "secret.png", bytes);
         std::error_code ec;
