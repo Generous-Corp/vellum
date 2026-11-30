@@ -282,12 +282,7 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
     @try {
         try {
             if (!self.rootView) return;
-            // Only claim the keyboard when this view takes it. A refused
-            // makeFirstResponder: has already made the previous responder
-            // resign, which leaves the window itself first responder and ends
-            // the host's key routing. An embedded plug-in editor refuses until
-            // a text field or overlay needs the keyboard.
-            if (self.window.firstResponder != self && [self acceptsFirstResponder]) {
+            if (self.window.firstResponder != self) {
                 [self.window makeFirstResponder:self];
             }
             auto pt = [self localPoint:event];
