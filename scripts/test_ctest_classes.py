@@ -24,6 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "scripts" / "ctest_classes.json"
+SELECTION = ROOT / "scripts" / "ctest_selection.py"
 CLASSES = ("pr-fast", "gpu", "slow")
 
 ADD_TEST = re.compile(r"add_test\(\s*NAME\s+([^\s)]+)")
@@ -361,7 +362,8 @@ class ParallelSplitTest(unittest.TestCase):
         counter = iter(range(1000))
 
         def run(setting: str, classes: dict[str, list[str]], tests: list[str],
-                failing: str = "", fixture: tuple[str, str] | None = None) -> tuple[int, str, str]:
+                failing: str = "", fixture: tuple[str, str] | None = None,
+                run_first: list[str] | None = None) -> tuple[int, str, str]:
             source = tmp / f"src-{next(counter)}"
             (source / "scripts").mkdir(parents=True)
             (source / "cmake").mkdir()
@@ -379,7 +381,11 @@ class ParallelSplitTest(unittest.TestCase):
                 + "include(cmake/VellumTestClasses.cmake)\n"
                 'vellum_apply_test_classes("${CMAKE_CURRENT_SOURCE_DIR}/scripts/ctest_classes.json")\n')
             work = tmp / f"work-{source.name}"
-            work.mkdir()
+            (work / "scripts").mkdir(parents=True)
+            shutil.copy(SELECTION, work / "scripts" / "ctest_selection.py")
+            (work / "scripts" / "ctest_classes.json").write_text(json.dumps(
+                {"schema": "vellum.ctest-classes.v1", "classes": classes,
+                 **({"run-first": run_first} if run_first is not None else {})}))
             subprocess.run([CMAKE, "-S", str(source), "-B", str(work / "build-gpu")], check=True,
                            capture_output=True, env={**os.environ, "VELLUM_UNLISTED_TEST_POLICY": "fail"})
             result = subprocess.run(
@@ -426,7 +432,172 @@ class ParallelSplitTest(unittest.TestCase):
             code, out, err = run("split", classes, tests, failing=victim)
             self.assertNotEqual(code, 0, out + err)
             self.assertIn("ctest exited", out + err)
+        # run-first: the listed tests lead, and none runs twice.
+        rf_classes = {"pr-fast": ["t.a", "t.b"], "gpu": ["t.c", "t.d"], "slow": ["t.e"]}
+        rf_tests = ["t.a", "t.b", "t.c", "t.d", "t.e"]
+        for setting in ("off", "split"):
+            with self.subTest(setting=setting):
+                code, out, err = run(setting, rf_classes, rf_tests, run_first=["t.e", "t.c"])
+                self.assertEqual(code, 0, out + err)
+                self.assertNotIn("running them serially", out + err)
+                for name in rf_tests:
+                    self.assertEqual(len(re.findall(rf"\b{re.escape(name)}\b \.+\s+Passed", out)), 1, name)
+                ran = lambda t: re.search(rf"\b{re.escape(t)}\b \.+\s+Passed", out).start()  # noqa: E731
+                order = [ran(t) for t in ("t.c", "t.e")]
+                for later in ("t.a", "t.b", "t.d"):
+                    self.assertLess(max(order), ran(later), later)
+        # A failing run-first test ends the step before any other test runs.
+        code, out, err = run("off", rf_classes, rf_tests, run_first=["t.e"], failing="t.e")
+        self.assertNotEqual(code, 0, out + err)
+        for other in ("t.a", "t.b", "t.c", "t.d"):
+            self.assertNotRegex(out, rf"\b{re.escape(other)}\b \.+")
+        # A listed test the build does not have fails rather than running less.
+        code, out, err = run("off", rf_classes, rf_tests, run_first=["t.missing"])
+        self.assertNotEqual(code, 0, out + err)
+        self.assertIn("run-first", out + err)
 
+
+class CtestSelectionTest(unittest.TestCase):
+    """scripts/ctest_selection.py reads the manifest's optional test lists."""
+
+    def select(self, document, key="cheap-lane-extra", *flags):
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-select-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        manifest = tmp / "classes.json"
+        manifest.write_text(document if isinstance(document, str) else json.dumps(document))
+        result = subprocess.run([sys.executable, "-I", str(SELECTION), key, str(manifest), *flags],
+                                capture_output=True, text=True)
+        return result.returncode, result.stdout.split(), result.stderr
+
+    def test_lists_and_regex(self) -> None:
+        doc = {"schema": "vellum.ctest-classes.v1", "classes": {},
+               "cheap-lane-extra": ["vellum.a-b", "vellum.c+d"]}
+        self.assertEqual(self.select(doc)[:2], (0, ["vellum.a-b", "vellum.c+d"]))
+        self.assertEqual(self.select(doc, "cheap-lane-extra", "--regex")[:2],
+                         (0, [r"^(vellum\.a-b|vellum\.c\+d)$"]))
+
+    def test_absent_unreadable_or_foreign_manifests_select_nothing(self) -> None:
+        for document in ({"schema": "vellum.ctest-classes.v1", "classes": {}}, "", "{not json",
+                         {"schema": "other", "cheap-lane-extra": ["vellum.a"]}, []):
+            with self.subTest(document=document):
+                code, names, err = self.select(document)
+                self.assertEqual((code, names), (0, []), err)
+
+    def test_a_malformed_list_is_an_error_not_a_partial_selection(self) -> None:
+        for bad in ("vellum.a", ["vellum.a", 3], ["vellum.a", "vellum.a"], ["x y"], ["a|b"], [""]):
+            with self.subTest(bad=bad):
+                doc = {"schema": "vellum.ctest-classes.v1", "classes": {}, "cheap-lane-extra": bad}
+                self.assertEqual(self.select(doc)[0], 2)
+        self.assertEqual(self.select({"schema": "vellum.ctest-classes.v1"}, "no-such-list")[0], 2)
+
+    @HAS_MANIFEST
+    def test_the_manifest_lists_registered_slow_tests_and_a_known_failer(self) -> None:
+        document = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        extra, first = document.get("cheap-lane-extra", []), document.get("run-first", [])
+        registered = registered_tests()
+        for name in extra + first:
+            self.assertIn(name, registered, name)
+        self.assertFalse(set(extra) - set(document["classes"]["slow"]), "extras are slow-class tests")
+        self.assertTrue({"vellum.mirror-install-consumer", "vellum.design-emitter-conformance"} <= set(extra))
+        self.assertTrue(set(extra) <= set(first), "the cheap lane's extras also lead the full proof")
+        self.assertEqual(self.select(document, "run-first")[1], first)
+
+
+class CheapLaneConsumersTest(unittest.TestCase):
+    """The cheap lane runs the base's cheap-lane-extra tests after pr-fast."""
+
+    def run_step(self, base_manifest, *, built=None, failing=(), base_has_script=True):
+        step = workflow_step(CHEAP_STEP)
+        lines: list[str] = []
+        for line in step.split("        run: |\n", 1)[1].splitlines():
+            if line.strip() and not line.startswith(" " * 10):
+                break
+            lines.append(line[10:])
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-cheap-extra-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        (tmp / "base.json").write_text(base_manifest if isinstance(base_manifest, str) else json.dumps(base_manifest))
+        calls = tmp / "calls"
+        # git: only `show <base>:<path>` is read, from the base's files.
+        git = bin_dir / "git"
+        git.write_text(
+            "#!/bin/sh\n"
+            f'printf \'%s\\n\' "$2" >> {shlex_quote(str(tmp / "git-refs"))}\n'
+            'case "$2" in\n'
+            f'  *:scripts/ctest_selection.py) {"cat " + shlex_quote(str(SELECTION)) if base_has_script else "exit 1"} ;;\n'
+            f'  *:scripts/ctest_classes.json) cat {shlex_quote(str(tmp / "base.json"))} ;;\n'
+            "  *) exit 1 ;;\nesac\n")
+        # ctest: -N reports how many of the listed tests the build has.
+        ctest = bin_dir / "ctest"
+        have = len(built) if built is not None else 2
+        fail = "|".join(failing)
+        ctest.write_text(
+            "#!/bin/sh\n"
+            f'printf \'%s\\n\' "$*" >> {shlex_quote(str(calls))}\n'
+            f'case " $* " in *" -N "*) echo "Total Tests: {have}"; exit 0 ;; esac\n'
+            f'case "$*" in *{"-L pr-fast" if "pr-fast" in fail else "NEVER-MATCHES"}*) exit 1 ;; esac\n'
+            f'case "$*" in *{"-R" if "extra" in fail else "NEVER-MATCHES"}*) exit 1 ;; esac\n'
+            "exit 0\n")
+        for tool in (git, ctest):
+            tool.chmod(0o755)
+        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp),
+               "GITHUB_SHA": "deadbeef", "CTEST_PARALLEL_SETTING": "off"}
+        result = subprocess.run(["bash", "-e", "-c", "\n".join(lines)], cwd=tmp, capture_output=True,
+                                text=True, env=env)
+        refs = tmp / "git-refs"
+        self.git_refs = refs.read_text(encoding="utf-8").split() if refs.exists() else []
+        recorded = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+        return result.returncode, recorded, result.stdout + result.stderr
+
+    EXTRA = {"schema": "vellum.ctest-classes.v1", "classes": {},
+             "cheap-lane-extra": ["vellum.mirror-install-consumer", "vellum.design-emitter-conformance"]}
+
+    def test_the_base_list_runs_after_pr_fast(self) -> None:
+        code, calls, out = self.run_step(self.EXTRA)
+        self.assertEqual(code, 0, out)
+        runs = [c for c in calls if " -N " not in f" {c} "]
+        self.assertEqual(len(runs), 2, calls)
+        self.assertIn("-L pr-fast", runs[0])
+        self.assertIn(r"-R ^(vellum\.mirror-install-consumer|vellum\.design-emitter-conformance)$", runs[1])
+        self.assertIn("--no-tests=error", runs[1])
+        # Both files are read from the base (first parent), never the pull request.
+        self.assertEqual(sorted(set(self.git_refs)),
+                         ["deadbeef^1:scripts/ctest_classes.json", "deadbeef^1:scripts/ctest_selection.py"])
+
+    def test_a_base_without_the_list_or_the_script_runs_pr_fast_alone(self) -> None:
+        for kwargs in ({"base_manifest": {"schema": "vellum.ctest-classes.v1", "classes": {}}},
+                       {"base_manifest": self.EXTRA, "base_has_script": False}):
+            with self.subTest(kwargs=kwargs):
+                code, calls, out = self.run_step(**kwargs)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(len(calls), 1, calls)
+                self.assertIn("-L pr-fast", calls[0])
+
+    def test_a_failure_in_either_selection_fails_the_step(self) -> None:
+        for failing in (("pr-fast",), ("extra",)):
+            with self.subTest(failing=failing):
+                code, calls, out = self.run_step(self.EXTRA, failing=failing)
+                self.assertNotEqual(code, 0, out)
+        # pr-fast failing does not stop the consumers from running.
+        _, calls, _ = self.run_step(self.EXTRA, failing=("pr-fast",))
+        self.assertTrue(any("-R" in c and "-N" not in c.split() for c in calls), calls)
+
+    def test_a_listed_test_the_build_lacks_fails_the_step(self) -> None:
+        code, calls, out = self.run_step(self.EXTRA, built=["only-one"])
+        self.assertNotEqual(code, 0)
+        self.assertIn("1 of the 2 tests", out)
+        self.assertFalse([c for c in calls if "-R" in c and "-N" not in c.split()], calls)
+
+    def test_a_malformed_base_list_fails_the_step(self) -> None:
+        code, _, out = self.run_step({**self.EXTRA, "cheap-lane-extra": "vellum.a"})
+        self.assertNotEqual(code, 0)
+        self.assertIn("malformed", out)
+
+
+def shlex_quote(text: str) -> str:
+    import shlex
+    return shlex.quote(text)
 
 
 class CheapLaneParallelTest(unittest.TestCase):
