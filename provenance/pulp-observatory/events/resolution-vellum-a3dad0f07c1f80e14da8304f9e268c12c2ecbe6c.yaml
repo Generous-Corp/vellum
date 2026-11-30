@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-a3dad0f07c1f80e14da8304f9e268c12c2ecbe6c",
+  "kind": "resolution",
+  "created_at": "2026-11-30T07:50:03Z",
+  "resolves": "vellum-a3dad0f07c1f80e14da8304f9e268c12c2ecbe6c",
+  "disposition": "not-applicable",
+  "rationale": "Re-moves design-tool-palette.js from Pulp byte for byte after Pulp's save-path fix. apps/design-tool/design-tool-palette.js blob 1dbbecae94 equals Pulp examples/design-tool/design-tool-palette.js at 581f79e9f1 (git rev-parse <commit>:<path>), and 581f79e9f1 is on Pulp main. Pulp already has the content. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "a3dad0f07c1f80e14da8304f9e268c12c2ecbe6c"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#808"
+  ],
+  "contract_tests": [
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}
