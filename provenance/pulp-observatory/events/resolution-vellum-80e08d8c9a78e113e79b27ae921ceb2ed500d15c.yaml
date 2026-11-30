@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-80e08d8c9a78e113e79b27ae921ceb2ed500d15c",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:05:00Z",
+  "resolves": "vellum-80e08d8c9a78e113e79b27ae921ceb2ed500d15c",
+  "disposition": "superseded",
+  "rationale": "Integration merge of feature/source-detection-core at its approved head (c28266ce7, vellum#798) into feature/source-detection-report (b2a68ba29), landed by Vellum PR #811. This is a feature-into-feature merge, not origin/main. git show --remerge-diff has one conflict, in authoring/design_pipeline/CMakeLists.txt, and the result is the report side's blob verbatim: it keeps the vellum-import-detect-report-test block, and the other side of that hunk was empty. Main still carries the block. Both sides' commits carry their own observations, so this envelope is superseded.",
+  "owner": "@obs-supersede-lane",
+  "linked_commits": [
+    "80e08d8c9a78e113e79b27ae921ceb2ed500d15c",
+    "b2a68ba2954bf2bdb3e791e0583fec8a54fd2c61",
+    "c28266ce7bd2f52088e3c1e02eaf0c71f0abcc2f"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#811"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}
