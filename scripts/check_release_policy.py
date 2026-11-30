@@ -2017,77 +2017,7 @@ echo "pushed the dry-run tag $TAG at $OBJECT; sdk-release deletes it and its dra
           'test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$OBJECT"\n'
           'echo "pushed the dry-run tag $TAG at $OBJECT; sdk-release deletes it and its draft" >> '
           '"$GITHUB_STEP_SUMMARY"'}]],
-    # The second variant judges a queue entry with the policy at main's tip,
-    # not merge_group.base_sha, which for a stacked group is the group of an
-    # entry ahead that may not land.
     ('release-policy.yml', 'release-policy'): [[
-        {
-            'workflow': {
-                'on': {
-                    'pull_request': '',
-                    'merge_group': {
-                        'branches': [
-                            'main',
-                        ],
-                    },
-                    'push': {
-                        'branches': [
-                            'main',
-                        ],
-                    },
-                },
-                'permissions': {
-                    'contents': 'read',
-                },
-            },
-            'job': {
-                'runs-on': 'ubuntu-latest',
-            },
-        },
-        {
-            'uses': 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
-            'with': {
-                'fetch-depth': '0',
-                'persist-credentials': 'false',
-            },
-        },
-        {
-            'run': _body(r'''
-set -euo pipefail
-python3 -I -m venv "$RUNNER_TEMP/release-policy-venv"
-"$RUNNER_TEMP"/release-policy-venv/bin/python3 -I -m pip install --disable-pip-version-check \
-  --only-binary=:all: --require-hashes -r scripts/release_policy_requirements.txt'''),
-        },
-        {
-            'run': _body(r'''
-set -euo pipefail
-"$RUNNER_TEMP"/release-policy-venv/bin/python3 -I scripts/run_ci_lane.py --lane release-policy'''),
-        },
-        {
-            'if': "github.event_name != 'push'",
-            'env': {
-                'BASE_SHA': '${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}',
-            },
-            'run': _body(r'''
-set -euo pipefail
-[[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-base="$RUNNER_TEMP/policy-base"
-git worktree add --detach "$base" "$BASE_SHA"
-if ! grep -q -- '--from-base' "$base/scripts/check_release_policy.py"; then
-  echo "::notice::the base branch's check_release_policy.py predates --from-base; nothing to run"
-  exit 0
-fi
-"$RUNNER_TEMP"/release-policy-venv/bin/python3 -I "$base/scripts/check_release_policy.py" --root "$GITHUB_WORKSPACE" --from-base check'''),
-        },
-        {
-            'if': "github.event_name == 'pull_request'",
-            'env': {
-                'BASE_SHA': '${{ github.event.pull_request.base.sha }}',
-                'HEAD_SHA': '${{ github.event.pull_request.head.sha }}',
-            },
-            'run': 'python3 -I scripts/version_at_land.py lint --revisions "$BASE_SHA..$HEAD_SHA" || true',
-        },
-    ], [
         {
             'workflow': {
                 'on': {

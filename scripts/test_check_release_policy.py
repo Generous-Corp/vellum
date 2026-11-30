@@ -1306,8 +1306,8 @@ class RunAllowlist(unittest.TestCase):
         self.workflows = {name: (ROOT / policy.WORKFLOWS / name).read_text(encoding="utf-8")
                           for name in policy.RELEASE_WORKFLOWS}
 
-    # The release-policy step as it reads once a queue entry is judged by the
-    # policy at main's tip; RUN_ALLOWLIST lists it before the workflow changes.
+    # The release-policy step before a queue entry was judged by the policy at
+    # main's tip, and the main-tip lines that replaced its event-base read.
     QUEUE_BASE_OLD = (
         "        env:\n"
         "          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}\n"
@@ -1324,25 +1324,33 @@ class RunAllowlist(unittest.TestCase):
         "            git merge-base --is-ancestor \"$BASE_SHA\" HEAD\n"
         "          fi\n")
 
-    def queue_base_workflow(self) -> str:
-        text = self.workflows["release-policy.yml"]
-        self.assertEqual(text.count(self.QUEUE_BASE_OLD), 1)
-        return text.replace(self.QUEUE_BASE_OLD, self.QUEUE_BASE_NEW)
-
-    def test_the_main_tip_release_policy_step_is_allowlisted_beside_the_current_one(self) -> None:
+    def test_release_policy_judges_a_queue_entry_by_main_s_tip_and_only_that_step_is_allowed(self) -> None:
         name = "release-policy.yml"
-        self.assertEqual(policy.run_body_problems(name, self.workflows[name]), [])
-        self.assertEqual(policy.run_body_problems(name, self.queue_base_workflow()), [])
-        # Control: the same edit without the ancestor check matches no variant.
-        loose = self.queue_base_workflow().replace(
-            "            git merge-base --is-ancestor \"$BASE_SHA\" HEAD\n", "")
+        text = self.workflows[name]
+        self.assertEqual(text.count(self.QUEUE_BASE_NEW), 1)
+        self.assertNotIn("merge_group.base_sha", text)
+        self.assertEqual(policy.run_body_problems(name, text), [])
+        self.assertEqual(len(policy.RUN_ALLOWLIST[(name, "release-policy")]), 1)
+        # The event-base step it replaced is no longer allowed.
+        old = text.replace(self.QUEUE_BASE_NEW, self.QUEUE_BASE_OLD)
+        self.assertNotEqual(old, text)
+        self.assertTrue(policy.run_body_problems(name, old))
+        # Nor is the main-tip step without its ancestor check.
+        loose = text.replace("            git merge-base --is-ancestor \"$BASE_SHA\" HEAD\n", "")
+        self.assertNotEqual(loose, text)
         self.assertTrue(policy.run_body_problems(name, loose))
 
     def queue_base_script(self) -> str:
-        variant = policy.RUN_ALLOWLIST[("release-policy.yml", "release-policy")][1]
-        step = next(step for step in variant if "merge_group" in step.get("run", ""))
-        # Up to the worktree of the chosen base: what follows only reads it.
-        return step["run"].split('base="$RUNNER_TEMP/policy-base"', 1)[0] + 'echo "base=$BASE_SHA"\n'
+        """The workflow's own base-judge step, up to the worktree of the base it chose."""
+        text = self.workflows["release-policy.yml"]
+        block = text.split("      - name: Judge the tree with the base branch's policy\n", 1)[1]
+        lines = []
+        for line in block.split("        run: |\n", 1)[1].splitlines():
+            if line and not line.startswith("          "):
+                break
+            lines.append(line[10:])
+        script = "\n".join(lines) + "\n"
+        return script.split('base="$RUNNER_TEMP/policy-base"', 1)[0] + 'echo "base=$BASE_SHA"\n'
 
     def test_a_stacked_queue_entry_takes_the_policy_from_main_s_tip(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
