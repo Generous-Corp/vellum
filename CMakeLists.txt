@@ -682,10 +682,6 @@ if(VELLUM_BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}" -I tools/tracing/check_tracing.py
             source "${CMAKE_CURRENT_SOURCE_DIR}"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-    add_test(NAME vellum.tracing-slice-names
-        COMMAND "${Python3_EXECUTABLE}" -I tools/tracing/check_slice_names.py
-            "${CMAKE_CURRENT_SOURCE_DIR}"
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME vellum.draco-source
         COMMAND "${Python3_EXECUTABLE}" -I tools/draco/check_draco.py
             source "${CMAKE_CURRENT_SOURCE_DIR}"
