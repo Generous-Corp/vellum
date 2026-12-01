@@ -136,10 +136,18 @@ FRAMEWORK_TEST(a_buttonless_move_ends_a_press_whose_release_was_lost) {
 
 FRAMEWORK_TEST(a_press_whose_target_left_the_tree_is_still_released) {
     Controls c;
+    deliver_hover_move(c.root, {250, 50}); // over the bystander
+    CHECK(c.bystander->is_hovered());
     CHECK(deliver_mouse_down(c.root, c.knob, {30, 30}, 0));
     auto removed = c.root.remove_child(c.knob);
     deliver_mouse_up(c.root, removed.get(), {30, 30}, 0, 1, MouseUpHost{});
     CHECK(!c.root.simulate_modifier_keys(kModShift));
+
+    // A press record left behind would hold hover as if a button were still
+    // down, so content moving under the still pointer would go unnoticed.
+    c.bystander->set_bounds({210, 110, 80, 80});
+    CHECK(reevaluate_stationary_hover(c.root));
+    CHECK(!c.bystander->is_hovered());
 }
 
 class Row : public View {
