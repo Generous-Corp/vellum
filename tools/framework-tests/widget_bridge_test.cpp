@@ -921,6 +921,37 @@ FRAMEWORK_TEST(a_nested_callback_only_dispatch_past_the_depth_cap_is_refused) {
     CHECK(h.js_string("__pulpDispatchDepth__") == "0");
 }
 
+FRAMEWORK_TEST(an_error_hook_that_dispatches_cannot_reenter_the_depth_cap) {
+    Harness h;
+    h.bridge.load_script(R"(
+        globalThis.runs = 0;
+        globalThis.hook_calls = 0;
+        globalThis.errors_before = __pulpDispatchErrorCount__;
+        globalThis.__dispatchError__ = function (id, eventName, text) {
+            hook_calls += 1;
+            __dispatch__('w1', 'click', {});
+        };
+        on('w1', 'click', function () {
+            runs += 1;
+            __dispatch__('w1', 'click', {});
+        });
+    )");
+
+    // The refusal reports through the hook while the depth is still at the
+    // cap, so a hook that dispatches must not be able to start another report.
+    h.engine.evaluate("__dispatch__('w1', 'click', {})");
+
+    CHECK(h.js_string("runs") == "32");
+    CHECK(h.js_string("hook_calls") == "1");
+    CHECK(h.js_string("__pulpDispatchErrorCount__ - errors_before") == "1");
+    CHECK(h.js_string("__pulpDispatchDepth__") == "0");
+
+    // The guard is released once the report returns: a later overflow reports
+    // again.
+    h.engine.evaluate("__dispatch__('w1', 'click', {})");
+    CHECK(h.js_string("hook_calls") == "2");
+}
+
 FRAMEWORK_TEST(shallow_nested_dispatch_still_runs_every_level) {
     Harness h;
     h.bridge.load_script(R"(

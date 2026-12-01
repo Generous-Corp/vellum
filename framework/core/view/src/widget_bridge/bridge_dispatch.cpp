@@ -332,12 +332,21 @@ function __pulpRunDispatchBatch__(body, args) {
 // error; where it is not, the C stack runs out and the host dies. Real nesting
 // (a key that clicks, a click that focuses) is a handful of levels, so a
 // dispatch nested past the cap is refused and reported like any other handler
-// error, on every platform.
+// error, on every platform. The report runs the __dispatchError__ hook while
+// the depth is still at the cap, so a dispatch the hook makes is refused
+// without reporting again; otherwise each refusal would start another.
 var __pulpMaxDispatchDepth__ = 32;
+var __pulpReportingDispatchDepth__ = false;
 function __pulpDispatchTooDeep__(id, eventName) {
     if (__pulpDispatchDepth__ < __pulpMaxDispatchDepth__) return false;
-    __pulpReportDispatchError__(id, eventName,
-        new Error('dispatch nested more than ' + __pulpMaxDispatchDepth__ + ' levels deep'));
+    if (__pulpReportingDispatchDepth__) return true;
+    __pulpReportingDispatchDepth__ = true;
+    try {
+        __pulpReportDispatchError__(id, eventName,
+            new Error('dispatch nested more than ' + __pulpMaxDispatchDepth__ + ' levels deep'));
+    } finally {
+        __pulpReportingDispatchDepth__ = false;
+    }
     return true;
 }
 // A dispatch made inside an open batch already joins it, so it runs the body
