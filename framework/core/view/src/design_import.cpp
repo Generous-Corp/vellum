@@ -892,8 +892,8 @@ static fs::path resolve_asset_path_components(const fs::path& path) {
     const fs::path absolute = path.is_absolute() ? path : fs::absolute(path, ec);
     if (ec) return {};
     fs::path resolved = absolute.root_path();
-    std::deque<fs::path> pending(absolute.relative_path().begin(),
-                                 absolute.relative_path().end());
+    const fs::path relative = absolute.relative_path();
+    std::deque<fs::path> pending(relative.begin(), relative.end());
     int links = 0;
     while (!pending.empty()) {
         const fs::path part = pending.front();
@@ -915,7 +915,8 @@ static fs::path resolve_asset_path_components(const fs::path& path) {
         if (ec) return {};
         if (target.is_absolute()) resolved = target.root_path();
         const fs::path target_rest = target.relative_path();
-        pending.insert(pending.begin(), target_rest.begin(), target_rest.end());
+        std::vector<fs::path> target_parts(target_rest.begin(), target_rest.end());
+        pending.insert(pending.begin(), target_parts.begin(), target_parts.end());
     }
     return resolved;
 }
