@@ -1119,6 +1119,12 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
         vellum::view::mac_geometry::set_ns_cursor_for_style(*changed);
 }
 
+- (BOOL)reconcileStationaryHover {
+    if (!self.rootView || !_hoverCursor.has_pointer()) return NO;
+    if (_pointerOverNativeChild) return NO;
+    return vellum::view::reevaluate_stationary_hover(*self.rootView) ? YES : NO;
+}
+
 - (void)mouseMoved:(NSEvent*)event {
     @try {
         try {
@@ -1315,16 +1321,30 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
             static_cast<float>(bounds.size.width),
             static_cast<float>(bounds.size.height)});
         self.rootView->layout_children();
+
+        // The layout above may have slid a different view under a pointer that
+        // never moved. Settle hover against that layout before painting, so
+        // this paint shows it. Its callbacks may tear the host down, which
+        // detaches the root; they may also change layout or start a hover
+        // animation. (VellumMirrorMetalView overrides -drawRect: to a no-op and
+        // reconciles from its frame callback instead, so this runs once per
+        // host.) Keep this view alive across those callbacks.
+#if !__has_feature(objc_arc)
+        [[self retain] autorelease];
+#endif
+        if ([self reconcileStationaryHover]) {
+            if (!self.rootView) return;
+            self.rootView->layout_children();
+            [self startAnimationTimerIfNeeded];
+        }
+
         self.rootView->paint_all(canvas);
         vellum::view::View::paint_overlays(canvas, self.rootView);
 
         // Inspector overlay is painted automatically via View::paint_overlays()
 
-        // The layout above may have slid a different view under a pointer that
-        // never moved. AppKit re-asks which cursor to show on pointer motion
-        // only, so re-ask here or the stale cursor survives until the user
-        // moves or clicks. (VellumMirrorMetalView overrides -drawRect: to a no-op and
-        // refreshes from its display link instead, so this fires once per host.)
+        // AppKit re-asks which cursor to show on pointer motion only, so re-ask
+        // here or the stale cursor survives until the user moves or clicks.
         [self refreshHoverCursor];
     }
 }
@@ -2645,6 +2665,22 @@ private:
         needs_repaint_.store(true, std::memory_order_relaxed);  // next vsync renders it
     }
 
+    // Size the root for this frame and complete any pending layout. The frame
+    // callback runs it before settling hover, and paint_scene before painting;
+    // the second call does no work unless something changed layout in between.
+    void layout_scene() {
+        float sx, sy, tx, ty;
+        if (design_transform(sx, sy, tx, ty)) {
+            root_.set_bounds({0, 0, design_viewport_w_, design_viewport_h_});
+        } else {
+            root_.set_bounds({0, 0, width_, height_});
+        }
+        // A bridge geometry read or React's commit flush may already have
+        // completed layout for this exact generation. Reuse that result rather
+        // than walking the same tree again.
+        root_.layout_children_if_needed();
+    }
+
     void paint_scene(canvas::Canvas& canvas,
                      const vellum::view::Rect* clip = nullptr) {
         // When a design viewport is set, the root
@@ -2659,15 +2695,7 @@ private:
         float sx, sy, tx, ty;
         const bool has_viewport = design_transform(sx, sy, tx, ty);
 
-        if (has_viewport) {
-            root_.set_bounds({0, 0, design_viewport_w_, design_viewport_h_});
-        } else {
-            root_.set_bounds({0, 0, width_, height_});
-        }
-        // A bridge geometry read or React's commit flush may already have
-        // completed layout for this exact generation. Reuse that result rather
-        // than walking the same tree again immediately before paint.
-        root_.layout_children_if_needed();
+        layout_scene();
 
         // Paint pass: background fill + view-tree paint into the canvas. Runs
         // after layout, before the GPU submit/present in render_frame.
@@ -2997,8 +3025,30 @@ private:
                         return;
                     }
                     vellum::view::advance_host_frame(&self->root_, self->frame_clock_, tick.dt);
-                    // Content may have moved under a stationary pointer; AppKit
-                    // will not re-ask on its own.
+                    // Content may have moved under a stationary pointer, and no
+                    // pointer event will say so. Settle hover against this
+                    // frame's completed layout before it paints, so the frame
+                    // shows the hover it established. The hover pass runs widget
+                    // and script callbacks, and one may close the window and
+                    // destroy this host: keep the view alive across the call and
+                    // touch nothing of the host until its token says it lives.
+                    self->layout_scene();
+                    {
+#if __has_feature(objc_arc)
+                        VellumMirrorMetalView* view = self->metal_view_;
+#else
+                        VellumMirrorMetalView* view = [[self->metal_view_ retain] autorelease];
+#endif
+                        const BOOL hover_changed = [view reconcileStationaryHover];
+                        if (!alive_token || !alive_token->load(std::memory_order_acquire))
+                            return;
+                        if (hover_changed) {
+                            self->needs_repaint_.store(true, std::memory_order_relaxed);
+                            self->tracker_.invalidate_all();
+                        }
+                    }
+                    // AppKit re-asks which cursor to show on pointer motion
+                    // only.
                     [self->metal_view_ refreshHoverCursor];
                     if (tick.animating) {
                         self->needs_repaint_.store(true, std::memory_order_relaxed);

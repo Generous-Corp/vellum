@@ -86,6 +86,10 @@ vellum_add_framework_test(modifier-keys
     SOURCES modifier_keys_test.cpp
     UNITS Vellum::MirrorView_core)
 
+vellum_add_framework_test(stationary-hover
+    SOURCES stationary_hover_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 vellum_add_framework_test(pointer-input
     SOURCES pointer_input_test.cpp
     UNITS Vellum::MirrorView_core)
@@ -360,13 +364,29 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "-framework QuartzCore")
         set_tests_properties(vellum.framework.gpu-surface-swapchain-macos PROPERTIES TIMEOUT 120)
         vellum_framework_gpu_probe(gpu-surface-swapchain-macos)
+        # The GPU window host settles hover under a still pointer between a
+        # frame's layout and its paint, and survives a hover callback that
+        # destroys the host. The windows are hidden and never ordered in.
+        vellum_add_framework_test(gpu-window-host-stationary-hover
+            SOURCES gpu_window_host_stationary_hover_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-gpu-window-host-stationary-hover-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-gpu-window-host-stationary-hover-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-gpu-window-host-stationary-hover-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.gpu-window-host-stationary-hover PROPERTIES
+            TIMEOUT 60 ENVIRONMENT "MallocScribble=1")
+        vellum_framework_gpu_probe(gpu-window-host-stationary-hover)
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-            "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm")
+            "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
+            "gpu_window_host_stationary_hover_test.mm")
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm")
+        "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
+        "gpu_window_host_stationary_hover_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
@@ -682,6 +702,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(vellum-framework-plugin-view-host-modifier-keys-test PRIVATE
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-modifier-keys PROPERTIES TIMEOUT 60)
+
+    # The CPU window host settles hover under a still pointer before it paints;
+    # the window is never ordered in.
+    vellum_add_framework_test(mac-window-host-stationary-hover
+        SOURCES mac_window_host_stationary_hover_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_compile_options(vellum-framework-mac-window-host-stationary-hover-test PRIVATE -fobjc-arc)
+    target_link_libraries(vellum-framework-mac-window-host-stationary-hover-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.mac-window-host-stationary-hover PROPERTIES TIMEOUT 60)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         main_thread_timer_test.mm native_dialog_delivery_test.cpp
@@ -690,7 +720,8 @@ else()
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
         plugin_view_host_native_child_test.mm
         plugin_view_host_key_ownership_test.mm
-        plugin_view_host_modifier_keys_test.mm)
+        plugin_view_host_modifier_keys_test.mm
+        mac_window_host_stationary_hover_test.mm)
 endif()
 
 # iOS-only: compiled by tools/mirror/consumer/ios-auv3 against the iOS simulator

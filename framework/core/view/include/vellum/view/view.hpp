@@ -1728,6 +1728,28 @@ public:
             bool captured = true;
         };
         std::vector<PressRecord> pressed_targets;
+        /// The pointer that last hovered this tree, kept so a later frame can
+        /// notice content that moved under it while it stood still.
+        /// `position` is its last physical position in root coordinates; hover
+        /// moves, presses, drags and releases all update it, and
+        /// `over_surface` is false before any of them and after the pointer
+        /// leaves. `modifiers` follows the newest modifier report. The device
+        /// fields identify the hovering pointer. `path` holds the views hover
+        /// was last brought up to date for, hit view first, and `local` is the
+        /// pointer's position in the hit view.
+        struct HoverPointer {
+            Point position{};
+            bool over_surface = false;
+            std::uint16_t modifiers = 0;
+            PointerType type = PointerType::mouse;
+            int pointer_id = 0;
+            float pressure = 0.5f;
+            float altitude_angle = 0.0f;
+            float azimuth_angle = 0.0f;
+            std::vector<ViewCapture> path;
+            Point local{};
+        };
+        HoverPointer hover_pointer;
         /// Instance id of the trigger the latest press reached (0: none); a
         /// claim with no anchor of its own adopts it. See `set_overlay_anchor`.
         std::uint64_t pending_overlay_opener = 0;

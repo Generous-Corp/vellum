@@ -220,6 +220,40 @@ void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers = 0);
 void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers,
                         const PointerAttributes& pointer);
 
+/// What a frame repainted, in root coordinates, as far as a host knows it.
+/// `full` is the safe default: assume anything may have moved.
+struct HoverDamage {
+    bool full = true;
+    bool has_bounds = false;
+    Rect bounds{};
+
+    static HoverDamage everything() { return {}; }
+    static HoverDamage region(Rect r) { return {false, true, r}; }
+};
+
+/// Bring hover state back in line with what is on screen after a frame in
+/// which content may have moved under a pointer that did not.
+///
+/// Scrolling, an animation, a layout change or a list reorder can slide a
+/// different view under a stationary pointer, and no pointer event arrives to
+/// say so. Call this once per frame after layout has completed and before
+/// paint, so the frame paints the hover state it established. It does nothing
+/// unless the frame's damage covers the pointer's last position, so a frame
+/// that repainted elsewhere costs one comparison. When it runs it hit-tests
+/// that position once and:
+///   - if the hit view or any view on its path to the root changed (a view
+///     reparented under the pointer counts), runs the full hover pass
+///     (`deliver_hover_move`): exits, enters, the positioned move and the
+///     script pointermove. The move carries the hovering pointer's type and
+///     id, the newest modifiers, and no movement delta;
+///   - if the path is unchanged but the pointer's position inside the hit view
+///     moved (the view moved), delivers a positioned `on_hover_move` only;
+///   - otherwise does nothing.
+/// It does nothing while any button of the hovering pointer is held, before
+/// any pointer event, and after the pointer has left the surface. After a drag
+/// it works from the release point. Returns true when anything was delivered.
+bool reevaluate_stationary_hover(View& root, const HoverDamage& damage = HoverDamage{});
+
 /// The open ComboBox dropdown in `root` while its combo is effectively enabled,
 /// else null. Hosts route press, wheel and hover straight to an open dropdown
 /// ahead of hit testing; a disabled combo must not take them.
