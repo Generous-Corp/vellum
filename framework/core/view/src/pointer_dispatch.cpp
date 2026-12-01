@@ -233,8 +233,15 @@ bool yield_to_gesture_with_handoff(View& root, View*& drag_target,
     View* handoff_target = drag_target;
     drag_target = nullptr;
     if (event.phase != MousePhase::press) {
+        // The claimed pointer's own identity, so only its press capture ends.
+        PointerAttributes pointer;
+        pointer.type = event.pointer_type;
+        pointer.pressure = event.pressure;
+        pointer.pointer_id = event.pointer_id;
+        pointer.altitude_angle = event.altitude_angle;
+        pointer.azimuth_angle = event.azimuth_angle;
         deliver_gesture_handoff(root, handoff_target, event.window_position,
-                                event.modifiers, click_count);
+                                event.modifiers, click_count, event.button, pointer);
     }
     return true;
 }
@@ -810,7 +817,15 @@ void deliver_mouse_cancel(View& root, View* target, Point root_pt,
 
 ComboBox* enabled_open_popup_in(View& root) {
     auto* combo = ComboBox::active_popup_in(root);
-    return combo && combo->effectively_enabled() ? combo : nullptr;
+    if (!combo || !combo->effectively_enabled())
+        return nullptr;
+    // Hit testing skips a hidden view and everything under a hidden ancestor,
+    // but an open dropdown keeps its popup rectangle while hidden. Apply the
+    // same rule here so a hidden combo's popup takes no input.
+    for (const View* v = combo; v != nullptr; v = v->parent())
+        if (!v->visible())
+            return nullptr;
+    return combo;
 }
 
 void deliver_mouse_wheel(View& root, Point root_pt,
