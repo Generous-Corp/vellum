@@ -14,6 +14,7 @@
 #include <vellum/view/scripted_ui.hpp>
 #include <vellum/view/view.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
+#include <vellum/view/ui_components.hpp>
 #include <vellum/view/widget_bridge.hpp>
 #include <vellum/view/widgets.hpp>
 
@@ -876,6 +877,119 @@ FRAMEWORK_TEST(sealed_font_registration_has_a_process_quota) {
         }
     }
     CHECK(refused);
+}
+
+FRAMEWORK_TEST(a_dispatch_nested_past_the_depth_cap_is_refused_and_reported) {
+    Harness h;
+    h.bridge.load_script(R"(
+        globalThis.runs = 0;
+        globalThis.errors_before = __pulpDispatchErrorCount__;
+        on('w1', 'click', function () {
+            runs += 1;
+            __dispatch__('w1', 'click', {});
+        });
+    )");
+
+    // The handler re-dispatches its own event, so without a cap it recurses
+    // until the engine's stack check stops it, or, where that check is not
+    // compiled in, until the C stack is exhausted.
+    h.engine.evaluate("__dispatch__('w1', 'click', {})");
+
+    CHECK(h.js_string("typeof __pulpMaxDispatchDepth__") == "number");
+    CHECK(h.js_string("runs") == "32");
+    CHECK(h.js_string("__pulpDispatchErrorCount__ - errors_before") == "1");
+    CHECK(h.js_string("__pulpLastDispatchError__.indexOf('dispatch nested more than') >= 0") ==
+          "true");
+    CHECK(h.js_string("__pulpDispatchDepth__") == "0");
+}
+
+FRAMEWORK_TEST(a_nested_callback_only_dispatch_past_the_depth_cap_is_refused) {
+    Harness h;
+    h.bridge.load_script(R"(
+        globalThis.runs = 0;
+        globalThis.errors_before = __pulpDispatchErrorCount__;
+        on('w1', 'click', function () {
+            runs += 1;
+            __dispatchCallbackOnly__('w1', 'click', {});
+        });
+    )");
+
+    h.engine.evaluate("__dispatchCallbackOnly__('w1', 'click', {})");
+
+    CHECK(h.js_string("runs") == "32");
+    CHECK(h.js_string("__pulpDispatchErrorCount__ - errors_before") == "1");
+    CHECK(h.js_string("__pulpDispatchDepth__") == "0");
+}
+
+FRAMEWORK_TEST(shallow_nested_dispatch_still_runs_every_level) {
+    Harness h;
+    h.bridge.load_script(R"(
+        globalThis.runs = 0;
+        globalThis.errors_before = __pulpDispatchErrorCount__;
+        on('w1', 'click', function () {
+            runs += 1;
+            if (runs < 4) __dispatch__('w1', 'click', {});
+        });
+    )");
+
+    h.engine.evaluate("__dispatch__('w1', 'click', {})");
+
+    CHECK(h.js_string("runs") == "4");
+    CHECK(h.js_string("__pulpDispatchErrorCount__ - errors_before") == "0");
+}
+
+// An open dropdown keeps its popup rectangle while its combo, or an ancestor,
+// is hidden. Hosts route input to the popup only through
+// enabled_open_popup_in, which must apply the same visibility rule hit testing
+// does, so a hidden combo's popup takes no clicks or wheel events.
+struct OpenCombo {
+    view::View root;
+    view::View* group = nullptr;
+    view::ComboBox* combo = nullptr;
+
+    OpenCombo() {
+        root.set_bounds({0, 0, 200, 100});
+        auto owned_group = std::make_unique<view::View>();
+        group = owned_group.get();
+        group->set_bounds({0, 0, 200, 100});
+        auto owned = std::make_unique<view::ComboBox>();
+        combo = owned.get();
+        combo->set_bounds({0, 0, 120, 24});
+        combo->set_items({"Item0", "Item1", "Item2", "Item3"});
+        combo->set_selected(0);
+        group->add_child(std::move(owned));
+        root.add_child(std::move(owned_group));
+        view::MouseEvent open_click;
+        open_click.position = {60, 12};
+        open_click.is_down = true;
+        combo->on_mouse_event(open_click);
+    }
+};
+
+FRAMEWORK_TEST(hosts_skip_an_open_dropdown_whose_combo_is_hidden) {
+    OpenCombo open;
+    CHECK(open.combo->is_open());
+    CHECK(view::enabled_open_popup_in(open.root) == open.combo);
+
+    open.combo->set_visible(false);
+    CHECK(view::ComboBox::active_popup_in(open.root) == open.combo); // control: still open
+    CHECK(view::enabled_open_popup_in(open.root) == nullptr);
+
+    open.combo->set_visible(true);
+    CHECK(view::enabled_open_popup_in(open.root) == open.combo);
+}
+
+FRAMEWORK_TEST(hosts_skip_an_open_dropdown_under_a_hidden_ancestor) {
+    OpenCombo open;
+    CHECK(view::enabled_open_popup_in(open.root) == open.combo);
+
+    open.group->set_visible(false);
+    CHECK(view::ComboBox::active_popup_in(open.root) == open.combo); // control: still open
+    CHECK(view::enabled_open_popup_in(open.root) == nullptr);
+
+    open.group->set_visible(true);
+    open.root.set_visible(false);
+    CHECK(view::enabled_open_popup_in(open.root) == nullptr);
 }
 
 } // namespace
