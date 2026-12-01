@@ -12,6 +12,7 @@
 #include <climits>
 #include <string_view>
 #include <tuple>
+#include <utility>
 
 namespace {
 
@@ -477,6 +478,88 @@ FRAMEWORK_TEST(hash_recovery_skips_a_design_assets_root_that_is_a_symlink_out) {
     fs::create_directories(temp.path / "design-assets");
     fs::copy_file(source, temp.path / "design-assets" / (*hash + ".png"));
     CHECK(design.painted_indicator(doc) == "source.png");
+}
+
+// Native materialization and generated lowering keep the same fader art: an
+// invalid declared size drops only the piece that declares it, never the
+// other, whether the art is named by manifest identity or by raw path.
+FRAMEWORK_TEST(native_and_generated_lanes_keep_the_same_fader_art) {
+    materializer_test::TempDir temp("fader-lane-parity");
+    const auto body_file = materializer_test::write_asset_file(temp.path / "art" / "body.png");
+    const auto indicator_file = materializer_test::write_asset_file(temp.path / "art" / "ind.png");
+
+    struct Survivors {
+        bool body = false;
+        bool indicator = false;
+        bool operator==(const Survivors&) const = default;
+    };
+    const auto design = [&](bool by_identity, const char* body_w, const char* indicator_w) {
+        DesignIR ir;
+        ir.root.type = "frame";
+        ir.root.style.width = 200.0f;
+        ir.root.style.height = 200.0f;
+        IRNode node;
+        node.type = "frame";
+        node.name = "level";
+        node.audio_widget = AudioWidgetType::fader;
+        node.style.width = 40.0f;
+        node.style.height = 120.0f;
+        node.attributes["fader_body_natural_w"] = body_w;
+        node.attributes["fader_body_natural_h"] = "120";
+        node.attributes["fader_indicator_natural_w"] = indicator_w;
+        node.attributes["fader_indicator_natural_h"] = "10";
+        if (by_identity) {
+            for (const auto& [id, file] :
+                 {std::pair{"body-1", body_file}, std::pair{"ind-1", indicator_file}}) {
+                IRAssetRef asset;
+                asset.asset_id = id;
+                asset.local_path = file.string();
+                asset.width = 40;
+                asset.height = 120;
+                ir.asset_manifest.assets.push_back(asset);
+            }
+            node.attributes["fader_body_asset_pathAssetId"] = "body-1";
+            node.attributes["fader_indicator_asset_pathAssetId"] = "ind-1";
+        } else {
+            node.attributes["fader_body_asset_path"] = body_file.string();
+            node.attributes["fader_indicator_asset_path"] = indicator_file.string();
+        }
+        ir.root.children.push_back(std::move(node));
+        return ir;
+    };
+    const auto native = [&](const DesignIR& ir) {
+        NativeMaterializeOptions options;
+        options.asset_base_directory = temp.path;
+        auto root = build_native_view_tree(ir, ir.asset_manifest, options);
+        require(root != nullptr);
+        auto* fader = find_fader(root.get());
+        require(fader != nullptr);
+        return Survivors{fader->has_captured_body_art(), fader->has_captured_indicator_art()};
+    };
+    const auto generated = [&](const DesignIR& ir, CodeGenMode mode) {
+        CodeGenOptions codegen;
+        codegen.mode = mode;
+        codegen.use_silver_knobs = false;
+        const std::string js = generate_pulp_js(ir, codegen);
+        const auto call = js.find("setFaderCapturedArt(");
+        if (call == std::string::npos)
+            return Survivors{};
+        const auto line = js.substr(call, js.find('\n', call) - call);
+        return Survivors{line.find(body_file.generic_string()) != std::string::npos,
+                         line.find(indicator_file.generic_string()) != std::string::npos};
+    };
+
+    for (const bool by_identity : {true, false}) {
+        for (const auto& [body_w, indicator_w, expected] :
+             {std::tuple{"40", "inf", Survivors{true, false}},
+              std::tuple{"1e30", "18", Survivors{false, true}},
+              std::tuple{"40", "18", Survivors{true, true}}}) {
+            const auto ir = design(by_identity, body_w, indicator_w);
+            CHECK(native(ir) == expected);
+            for (const auto mode : {CodeGenMode::bridge_native_js, CodeGenMode::web_compat})
+                CHECK(generated(ir, mode) == expected);
+        }
+    }
 }
 
 FRAMEWORK_TEST(generated_code_takes_the_asset_size_for_an_unset_declared_fader_dimension) {

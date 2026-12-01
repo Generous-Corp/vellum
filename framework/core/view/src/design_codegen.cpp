@@ -120,6 +120,55 @@ static double finite_numeric_attribute(const IRNode& node,
     return fallback;
 }
 
+// The generated call that hands a fader its captured art, or "" when neither
+// piece is usable. Each piece stands alone, as in native materialization: a
+// piece with no path, or a declared size that is refused or unusable, is
+// passed as an empty path with no size and the other piece is still passed.
+// `target` is the JavaScript expression naming the widget.
+static std::string fader_captured_art_call(const IRNode& node, const std::string& target) {
+    struct Piece {
+        std::string path;
+        int w = 0;
+        int h = 0;
+    };
+    const auto piece = [&](const char* path_key, const char* w_key, const char* h_key) {
+        Piece out;
+        const auto path = node.attributes.find(path_key);
+        if (path == node.attributes.end() || path->second.empty())
+            return out;
+        const auto declared = [&](const char* key) {
+            const auto found = node.attributes.find(key);
+            return declared_fader_art_dimension(
+                found == node.attributes.end() ? std::nullopt
+                                               : std::optional<std::string_view>(found->second));
+        };
+        const auto w = declared(w_key);
+        const auto h = declared(h_key);
+        if (w.refused || h.refused || !w.pixels || !h.pixels)
+            return out;
+        out.path = path->second;
+        out.w = *w.pixels;
+        out.h = *h.pixels;
+        return out;
+    };
+    const auto body = piece("fader_body_asset_path", "fader_body_natural_w", "fader_body_natural_h");
+    const auto indicator = piece("fader_indicator_asset_path", "fader_indicator_natural_w",
+                                 "fader_indicator_natural_h");
+    if (body.path.empty() && indicator.path.empty())
+        return {};
+    std::ostringstream ss;
+    ss << "setFaderCapturedArt(" << target << ", '" << js_single_quote_escape(body.path) << "', "
+       << body.w << ", " << body.h << ", '" << js_single_quote_escape(indicator.path) << "', "
+       << indicator.w << ", " << indicator.h << ", "
+       << std::clamp(finite_numeric_attribute(node, "fader_indicator_cross", 0.5), 0.0, 1.0)
+       << ", " << finite_numeric_attribute(node, "fader_body_origin_x", 0.0) << ", "
+       << finite_numeric_attribute(node, "fader_body_origin_y", 0.0) << ", "
+       << finite_numeric_attribute(node, "fader_control_natural_w", 0.0) << ", "
+       << finite_numeric_attribute(node, "fader_control_natural_h", 0.0) << ", "
+       << (attr_bool(node, "fader_body_includes_static_track") ? "true" : "false") << ");";
+    return ss.str();
+}
+
 static bool fader_is_horizontal(const IRNode& node) {
     return node.style.width.value_or(0.0f) >=
            node.style.height.value_or(0.0f);
@@ -529,37 +578,10 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
                 if (fader_is_horizontal(node))
                     ss << ind << "setOrientation(" << var
                        << "._id, 'horizontal');\n";
-                const auto body = node.attributes.find("fader_body_asset_path");
-                const auto indicator =
-                    node.attributes.find("fader_indicator_asset_path");
-                if (body != node.attributes.end() &&
-                    indicator != node.attributes.end()) {
+                if (const auto call = fader_captured_art_call(node, var + "._id");
+                    !call.empty()) {
                     ss << ind << "if (typeof setFaderCapturedArt === 'function') {\n";
-                    ss << ind << "  setFaderCapturedArt(" << var << "._id, '"
-                       << js_single_quote_escape(body->second) << "', "
-                       << finite_numeric_attribute(node, "fader_body_natural_w", 0.0)
-                       << ", "
-                       << finite_numeric_attribute(node, "fader_body_natural_h", 0.0)
-                       << ", '"
-                       << js_single_quote_escape(indicator->second) << "', "
-                       << finite_numeric_attribute(node, "fader_indicator_natural_w", 0.0)
-                       << ", "
-                       << finite_numeric_attribute(node, "fader_indicator_natural_h", 0.0)
-                       << ", "
-                       << std::clamp(finite_numeric_attribute(
-                              node, "fader_indicator_cross", 0.5), 0.0, 1.0)
-                       << ", "
-                       << finite_numeric_attribute(node, "fader_body_origin_x", 0.0)
-                       << ", "
-                       << finite_numeric_attribute(node, "fader_body_origin_y", 0.0)
-                       << ", "
-                       << finite_numeric_attribute(node, "fader_control_natural_w", 0.0)
-                       << ", "
-                       << finite_numeric_attribute(node, "fader_control_natural_h", 0.0)
-                       << ", "
-                       << (attr_bool(node, "fader_body_includes_static_track")
-                               ? "true" : "false")
-                       << ");\n";
+                    ss << ind << "  " << call << "\n";
                     ss << ind << "}\n";
                 }
             }
@@ -1766,38 +1788,10 @@ static void emit_js_audio_widget(const NativeEmit& e) {
             pit != node.attributes.end() && !pit->second.empty())
             fader_norm = std::clamp(std::stof(pit->second), 0.0f, 1.0f);
         ss << ind << "setValue('" << id << "', " << fader_norm << ");\n";
-        if (const auto body = node.attributes.find("fader_body_asset_path");
-            body != node.attributes.end()) {
-            const auto indicator = node.attributes.find("fader_indicator_asset_path");
-            if (indicator != node.attributes.end()) {
-                ss << ind << "if (typeof setFaderCapturedArt === 'function') {\n";
-                ss << ind << "  setFaderCapturedArt('" << id << "', '"
-                   << js_single_quote_escape(body->second) << "', "
-                   << finite_numeric_attribute(node, "fader_body_natural_w", 0.0)
-                   << ", "
-                   << finite_numeric_attribute(node, "fader_body_natural_h", 0.0)
-                   << ", '"
-                   << js_single_quote_escape(indicator->second) << "', "
-                   << finite_numeric_attribute(node, "fader_indicator_natural_w", 0.0)
-                   << ", "
-                   << finite_numeric_attribute(node, "fader_indicator_natural_h", 0.0)
-                   << ", "
-                   << std::clamp(finite_numeric_attribute(
-                          node, "fader_indicator_cross", 0.5), 0.0, 1.0)
-                   << ", "
-                   << finite_numeric_attribute(node, "fader_body_origin_x", 0.0)
-                   << ", "
-                   << finite_numeric_attribute(node, "fader_body_origin_y", 0.0)
-                   << ", "
-                   << finite_numeric_attribute(node, "fader_control_natural_w", 0.0)
-                   << ", "
-                   << finite_numeric_attribute(node, "fader_control_natural_h", 0.0)
-                   << ", "
-                   << (attr_bool(node, "fader_body_includes_static_track")
-                           ? "true" : "false")
-                   << ");\n";
-                ss << ind << "}\n";
-            }
+        if (const auto call = fader_captured_art_call(node, "'" + id + "'"); !call.empty()) {
+            ss << ind << "if (typeof setFaderCapturedArt === 'function') {\n";
+            ss << ind << "  " << call << "\n";
+            ss << ind << "}\n";
         }
         // Panel/design colours are fallbacks. Emit them before pixel-derived
         // per-control skin and mark the thumb colour unauthored so a live
