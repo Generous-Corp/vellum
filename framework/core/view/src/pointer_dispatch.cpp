@@ -277,9 +277,56 @@ bool transfer_input_focus(View& root, View* target, FocusCause cause) {
     return target_capture.live_in(root) != nullptr;
 }
 
+namespace {
+
+void note_pressed_target(View& root, int pointer_id, const ViewCapture& target) {
+    auto& slots = root.interaction().pressed_targets;
+    for (auto& slot : slots) {
+        if (slot.first == pointer_id) {
+            slot.second = target;
+            return;
+        }
+    }
+    slots.emplace_back(pointer_id, target);
+}
+
+void clear_pressed_target(View& root, int pointer_id) {
+    auto& slots = root.interaction().pressed_targets;
+    slots.erase(std::remove_if(slots.begin(), slots.end(),
+                               [&](const auto& s) { return s.first == pointer_id; }),
+                slots.end());
+}
+
+} // namespace
+
 View* focused_input_under_root(View& root) {
     View* focused = root.interaction().focused_input;
     return still_in_tree(focused, &root) ? focused : nullptr;
+}
+
+bool deliver_modifier_keys_changed(View& root, Modifiers modifiers) {
+    std::vector<ViewCapture> receivers;
+    {
+        ViewCapture focused;
+        focused.set(focused_input_under_root(root));
+        if (focused.has_value()) receivers.push_back(focused);
+    }
+    for (const auto& entry : root.interaction().pressed_targets)
+        receivers.push_back(entry.second);
+
+    bool delivered = false;
+    std::vector<View*> seen;
+    for (const auto& capture : receivers) {
+        // Re-resolve each one: a handler may unmount a later receiver.
+        View* view = capture.live_in(root);
+        if (!view || std::find(seen.begin(), seen.end(), view) != seen.end())
+            continue;
+        seen.push_back(view);
+        if (!view->effectively_enabled()) continue;
+        view->on_modifier_keys_changed(modifiers);
+        delivered = true;
+    }
+    return delivered;
 }
 
 bool deliver_key_event(View& target, const KeyEvent& event) {
@@ -303,6 +350,10 @@ void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers,
                         const PointerAttributes& pointer) {
     // 1. Hover STATE first, so a handler reading `is_hovered()` during the
     //    dispatch below sees the state this same move established.
+    root.interaction().hover_modifiers = modifiers;
+    // A buttonless move means this pointer's button is up. Dropping its press
+    // record here heals a host that lost the release.
+    clear_pressed_target(root, pointer.pointer_id);
     root.simulate_hover(root_pt);
 
     // 2. Hit-test AFTER the state pass: an `on_hover_move` handler is allowed
@@ -334,6 +385,36 @@ void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers,
     // 3. Modern + JS channels. `moving` selects the pointer-MOVE callback, the
     //    one a scripted `pointermove` / `mousemove` listener is bound to.
     dispatch_dom_pointer_event(root, target, me, /*moving=*/true);
+}
+
+bool reevaluate_stationary_hover(View& root, const HoverDamage& damage) {
+    auto& state = root.interaction();
+    if (!state.hover_pointer_valid) return false;
+    // A held button owns the pointer; hover waits for the release.
+    if (!state.pressed_targets.empty()) return false;
+    if (!damage.full &&
+        !(damage.has_bounds && damage.bounds.contains(state.hover_pointer)))
+        return false;
+
+    const Point pointer = state.hover_pointer;
+    View* target = hover_target_at(root, pointer);
+    View* current = state.hover_target.live_in(root);
+    if (target != current) {
+        // The view under the pointer changed: run the full hover pass so enter,
+        // exit, the positioned move and the script pointermove all fire.
+        deliver_hover_move(root, pointer, state.hover_modifiers);
+        return true;
+    }
+    if (!target) return false;
+
+    // Same view, but it may have moved under the pointer (a scrolled list row
+    // slides past a still pointer), so the pointer's position inside it moved.
+    const Point local = point_to_local(pointer, target, &root);
+    if (local.x == state.hover_local.x && local.y == state.hover_local.y)
+        return false;
+    state.hover_local = local;
+    target->on_hover_move(local);
+    return true;
 }
 
 void deliver_mouse_drag(View& root, View* target, Point root_pt,
@@ -447,6 +528,7 @@ bool deliver_mouse_down(View& root, View* target, Point root_pt,
 
     ViewCapture target_capture;
     target_capture.set(target);
+    note_pressed_target(root, pointer.pointer_id, target_capture);
     const auto bubble_path = capture_path_to_root(target->parent());
     const Point local = point_to_local(root_pt, target, &root);
 
@@ -524,6 +606,8 @@ void deliver_pointer_terminal(View& root, View* target, Point root_pt,
                               const MouseUpHost& host, MouseButton button,
                               const PointerAttributes& pointer,
                               PointerTerminalKind kind) {
+    // The press is over whether or not the target is still around to be told.
+    clear_pressed_target(root, pointer.pointer_id);
     if (!still_in_tree(target, &root)) return;
 
     const bool cancelled = kind == PointerTerminalKind::cancel;
