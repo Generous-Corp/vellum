@@ -368,6 +368,17 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "-framework AppKit" "-framework QuartzCore")
         set_tests_properties(vellum.framework.plugin-view-host-first-frame PROPERTIES TIMEOUT 120)
         vellum_framework_gpu_probe(plugin-view-host-first-frame)
+        # The editor trace slices: emitted by a tracing build (read back from
+        # the trace file) and absent from an untraced one.
+        vellum_add_framework_test(editor-trace-slices
+            SOURCES editor_trace_slices_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-editor-trace-slices-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_link_libraries(vellum-framework-editor-trace-slices-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.editor-trace-slices PROPERTIES TIMEOUT 120)
+        vellum_framework_gpu_probe(editor-trace-slices)
         # A presentable surface on a CAMetalLayer no window hosts: swapchain
         # configuration, the acquired texture's size, and fractional-scale readback.
         vellum_add_framework_test(gpu-surface-swapchain-macos
@@ -382,12 +393,12 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
             "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
-            "plugin_view_host_first_frame_test.mm")
+            "plugin_view_host_first_frame_test.mm" "editor_trace_slices_test.mm")
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
-        "plugin_view_host_first_frame_test.mm")
+        "plugin_view_host_first_frame_test.mm" "editor_trace_slices_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
