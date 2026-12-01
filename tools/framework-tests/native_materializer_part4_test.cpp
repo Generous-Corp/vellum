@@ -616,6 +616,49 @@ FRAMEWORK_TEST(captured_fader_art_inside_the_design_still_loads) {
 
 namespace {
 
+// The draw_image commands a paint recorded with `bytes` as their image and a
+// source rect. RecordingCanvas records a byte-backed draw's encoded bytes as
+// its text and a file-backed draw's path, so the text names the branch taken.
+int recorded_byte_draws(const vellum::canvas::RecordingCanvas& canvas, const std::string& bytes) {
+    int count = 0;
+    for (const auto& command : canvas.commands())
+        if (command.type == vellum::canvas::DrawCommand::Type::draw_image &&
+            command.text == bytes && command.floats.size() == 4)
+            ++count;
+    return count;
+}
+
+} // namespace
+
+FRAMEWORK_TEST(captured_knob_art_paints_from_the_bytes_it_read) {
+    ContainmentFixture fixture;
+    fs::create_directories(fixture.design / "art");
+    std::ofstream(fixture.design / "art" / "disc.png", std::ios::binary) << "knob-disc-bytes";
+    std::unique_ptr<View> root;
+    auto* knob = materialized_knob(root, captured_knob("art/disc.png"), fixture.design);
+    require(knob != nullptr);
+    knob->set_bounds({0.0f, 0.0f, 30.0f, 30.0f});
+    vellum::canvas::RecordingCanvas canvas;
+    knob->paint(canvas);
+    CHECK(recorded_byte_draws(canvas, "knob-disc-bytes") == 1);
+}
+
+FRAMEWORK_TEST(captured_fader_art_paints_from_the_bytes_it_read) {
+    ContainmentFixture fixture;
+    std::ofstream(fixture.design / "body.png", std::ios::binary) << "fader-body-bytes";
+    std::ofstream(fixture.design / "cap.png", std::ios::binary) << "fader-cap-bytes";
+    std::unique_ptr<View> root;
+    auto* fader = materialized_fader(root, "body.png", "cap.png", fixture.design);
+    require(fader != nullptr);
+    fader->set_bounds({0.0f, 0.0f, 30.0f, 160.0f});
+    vellum::canvas::RecordingCanvas canvas;
+    fader->paint(canvas);
+    CHECK(recorded_byte_draws(canvas, "fader-body-bytes") == 1);
+    CHECK(recorded_byte_draws(canvas, "fader-cap-bytes") == 1);
+}
+
+namespace {
+
 std::vector<ImportDiagnostic> materialize_with_font(const std::string& path, const fs::path& base) {
     DesignIR ir;
     ir.root.type = "text";
