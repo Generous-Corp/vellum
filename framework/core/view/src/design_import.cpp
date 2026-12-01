@@ -1058,12 +1058,13 @@ ContainedAsset read_contained_asset(const fs::path& path, const fs::path& direct
             out.resolved = path.lexically_normal();
         return out;
     }
-    const fs::path joined = path.is_relative() ? directory / path : path;
     // Judged before anything is opened, on the path's text and its symlinks
     // whether or not their targets exist, so the verdict for a file outside
-    // the directory says nothing about whether it exists.
+    // the directory says nothing about whether it exists. A relative path and
+    // a relative directory both resolve against the working directory; the
+    // path is never joined to the directory, because callers pass it joined.
     const auto real_base = resolve_asset_path_components(directory);
-    const auto resolved = resolve_asset_path_components(joined);
+    const auto resolved = resolve_asset_path_components(path);
     if (real_base.empty() || resolved.empty() || !resolved_path_within(resolved, real_base)) {
         out.status = ContainedAssetStatus::outside;
         return out;

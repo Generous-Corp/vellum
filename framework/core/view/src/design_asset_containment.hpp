@@ -45,8 +45,10 @@ std::filesystem::path resolve_asset_path_components(const std::filesystem::path&
 bool resolved_path_within(const std::filesystem::path& resolved,
                           const std::filesystem::path& real_base);
 
-/// Reads the file `path` names (relative to `directory` when relative) only
-/// when it resolves inside `directory`. The verdict is reached on the path's
+/// Reads the file `path` names only when it resolves inside `directory`. A
+/// relative `path` or `directory` resolves against the working directory, as
+/// the kernel would; `path` is never joined to `directory`, so a caller
+/// passes the path already joined. The verdict is reached on the path's
 /// text and its symlinks before any read, so an existing and a missing file
 /// outside the directory are both `outside`, and a dangling symlink pointing
 /// out is `outside` too. The file is then opened without following a final
