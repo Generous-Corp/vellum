@@ -121,9 +121,9 @@ static double finite_numeric_attribute(const IRNode& node,
 }
 
 // The generated call that hands a fader its captured art, or "" when neither
-// piece is usable. Each piece stands alone, as in native materialization: a
-// piece with no path, or a declared size that is refused or unusable, is
-// passed as an empty path with no size and the other piece is still passed.
+// piece names a path. Each piece stands alone, as in native materialization:
+// a piece with no path, or with a declared size that is refused, is passed as
+// an empty path with no size and the other piece is still passed.
 // `target` is the JavaScript expression naming the widget.
 static std::string fader_captured_art_call(const IRNode& node, const std::string& target) {
     struct Piece {
@@ -144,11 +144,14 @@ static std::string fader_captured_art_call(const IRNode& node, const std::string
         };
         const auto w = declared(w_key);
         const auto h = declared(h_key);
-        if (w.refused || h.refused || !w.pixels || !h.pixels)
+        if (w.refused || h.refused)
             return out;
+        // An undeclared size is passed as 0; the bridge then has no size to
+        // cut the sprite at and loads nothing for this piece, as the native
+        // loader does for a raw path with no declared size.
         out.path = path->second;
-        out.w = *w.pixels;
-        out.h = *h.pixels;
+        out.w = w.pixels.value_or(0);
+        out.h = h.pixels.value_or(0);
         return out;
     };
     const auto body = piece("fader_body_asset_path", "fader_body_natural_w", "fader_body_natural_h");
