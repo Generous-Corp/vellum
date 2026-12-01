@@ -67,6 +67,22 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
 
 // ── VellumMirrorView: CoreGraphics NSView (CPU rendering path) ───────────────────────
 
+namespace {
+// The mouse `button` came up. When that ends a press no delivery ended (the
+// press reached no view, or an overlay or a recognizer took it), ask for the
+// frame in which hover settles again.
+void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton button) {
+    vellum::view::View* root = view.rootView;
+    if (!root) return;
+    bool pressed = false;
+    for (const auto& record : root->tree_interaction().pressed_targets)
+        if (record.pointer_id == 0 && record.button == button) pressed = true;
+    if (!pressed) return;
+    vellum::view::end_pointer_press(*root, button, vellum::view::PointerAttributes{});
+    [view setNeedsDisplay:YES];
+}
+}  // namespace
+
 @implementation VellumMirrorView {
     vellum::view::ViewCapture _dragTargetCapture;
     // Where the pointer is and which cursor style AppKit was last told to
@@ -649,16 +665,16 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
     struct LeftButtonUp {
         VellumMirrorView* view;
         ~LeftButtonUp() {
-            vellum::view::View* root = view.rootView;
-            if (!root) return;
-            bool pressed = false;
-            for (const auto& record : root->tree_interaction().pressed_targets)
-                if (record.pointer_id == 0 && record.button == vellum::view::MouseButton::left)
-                    pressed = true;
-            if (!pressed) return;
-            vellum::view::end_pointer_press(*root, vellum::view::MouseButton::left,
-                                            vellum::view::PointerAttributes{});
-            [view setNeedsDisplay:YES];
+            // A destructor must not let a throw out: the repaint below can run
+            // a plug-in host's paint, and an escaping exception would end the
+            // DAW's process.
+            try {
+                end_press_and_repaint(view, vellum::view::MouseButton::left);
+            } catch (const std::exception& e) {
+                std::cerr << "MacWindowHost mouseUp release error: " << e.what() << "\n";
+            } catch (...) {
+                std::cerr << "MacWindowHost mouseUp release error: unknown exception\n";
+            }
         }
     } left_button_up{self};
     @try {
@@ -729,12 +745,8 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
                 auto modifiers = modifiers_from_ns_flags(event.modifierFlags);
                 std::shared_ptr<std::atomic<bool>> aliveToken = _deferredClickAlive;
                 auto global_click = self.rootView->on_global_click;
-                // The click runs later, from the main queue. -prepareForTeardown
-                // clears aliveToken before the host and its root go away, so the
-                // block reaches this root only while it is live.
-                vellum::view::View* clickRoot = self.rootView;
                 vellum::view::MouseUpHost up_host;
-                up_host.fire_click = [aliveToken, global_click, clickRoot](
+                up_host.fire_click = [aliveToken, global_click](
                         const std::function<void()>& click_handler_ref,
                         const std::string& clicked_id, uint16_t mods) {
                     // global_click reports the immediate hit id (matches the
@@ -763,9 +775,6 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
                             return;
                         @try {
                             try {
-                                // A click handler is a dispatch: a frame it
-                                // paints owes its hover settle to the next one.
-                                vellum::view::InputDispatchScope scope(*clickRoot);
                                 if (click_handler) click_handler();
                                 if (global_click) global_click(id_copy, mods);
                             } catch (const std::exception& e) {
@@ -808,6 +817,12 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
         try {
             if (!self.rootView) return;
             auto pt = [self localPoint:event];
+            // The right button is down until -rightMouseUp:, whatever the press
+            // opens.
+            vellum::view::note_pointer_press(*self.rootView, pt,
+                                             modifiers_from_ns_flags(event.modifierFlags),
+                                             vellum::view::MouseButton::right,
+                                             vellum::view::PointerAttributes{});
             // Through the shared verb, not a bare dispatch_context_menu: a
             // right-click must consult the generalized overlay slot the same
             // way the left button does, or it opens a context menu on the
@@ -1134,7 +1149,22 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
 // A held right or middle button suppresses -mouseMoved:, so resolve like the cursor
 // pass: a context menu that press opened shows its own cursor. Dispatches nothing.
 - (void)rightMouseDragged:(NSEvent*)e { [self cursorUpdate:e]; [super rightMouseDragged:e]; }
-- (void)rightMouseUp:(NSEvent*)e { [self cursorUpdate:e]; [super rightMouseUp:e]; }
+- (void)rightMouseUp:(NSEvent*)e {
+    @try {
+        try {
+            end_press_and_repaint(self, vellum::view::MouseButton::right);
+        } catch (const std::exception& error) {
+            std::cerr << "MacWindowHost rightMouseUp error: " << error.what() << "\n";
+        } catch (...) {
+            std::cerr << "MacWindowHost rightMouseUp error: unknown exception\n";
+        }
+    } @catch (NSException* exception) {
+        std::cerr << "MacWindowHost rightMouseUp NSException: "
+                  << [[exception reason] UTF8String] << "\n";
+    }
+    [self cursorUpdate:e];
+    [super rightMouseUp:e];
+}
 - (void)otherMouseDragged:(NSEvent*)e { [self cursorUpdate:e]; [super otherMouseDragged:e]; }
 - (void)otherMouseUp:(NSEvent*)e { [self cursorUpdate:e]; [super otherMouseUp:e]; }
 

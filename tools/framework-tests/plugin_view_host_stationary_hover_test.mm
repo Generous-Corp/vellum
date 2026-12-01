@@ -1,10 +1,11 @@
-// A plug-in editor's frame settles hover under a pointer that did not move:
-// content scrolled or reordered under it gets the hover a pointer movement
-// would have produced. The frame lays out first, so a design-viewport layout
-// change is hovered on the frame that paints it. A hover callback in that
-// frame may destroy the host, and the frame must then stop touching it. The
-// window is never ordered in; frames are requested the way any repaint is,
-// through the host view's -setNeedsDisplay:.
+// A plug-in editor settles hover under a pointer that did not move: content
+// scrolled or reordered under it gets the hover a pointer movement would have
+// produced. The host paints synchronously whenever anything asks for a
+// repaint, so a frame can run inside any handler; it queues the settle on the
+// main queue instead of running hover callbacks there, and the settle repaints
+// when hover changed. A hover callback may destroy the host, and a queued
+// settle must then do nothing. The window is never ordered in; frames are
+// requested the way any repaint is, through the host view's -setNeedsDisplay:.
 //
 // A use of the destroyed host must fault rather than read stale bytes that
 // still look valid. Under AddressSanitizer the sanitizer reports it. Otherwise
@@ -18,6 +19,7 @@
 
 #include <vellum/view/gesture.hpp>
 #include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
 
@@ -28,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <functional>
 #include <new>
 #include <stdexcept>
 #include <vector>
@@ -87,7 +90,16 @@ using namespace vellum::view;
 class Cell : public View {
 public:
     void on_mouse_enter() override { ++enters; }
+    bool on_key_event(const KeyEvent&) override {
+        if (on_key) on_key();
+        return true;
+    }
+    void on_text_input(const TextInputEvent&) override {
+        if (on_text) on_text();
+    }
     int enters = 0;
+    std::function<void()> on_key;
+    std::function<void()> on_text;
 };
 
 NSEvent* mouse_at(NSEventType type, NSView* view, CGFloat x, CGFloat y_from_top) {
@@ -140,8 +152,15 @@ struct Editor {
         return true;
     }
 
-    // One frame through the host's own repaint path.
-    void frame() { [view setNeedsDisplay:YES]; }
+    // One frame through the host's own repaint path, without the hover
+    // settle it queues.
+    void paint_only() { [view setNeedsDisplay:YES]; }
+
+    // One frame and the settle it queued.
+    void frame() {
+        paint_only();
+        drain_main_queue();
+    }
 };
 
 FRAMEWORK_TEST(a_frame_moves_hover_to_the_row_scrolled_under_a_still_pointer) {
@@ -260,6 +279,7 @@ FRAMEWORK_TEST(an_exit_callback_that_repaints_leaves_only_the_view_under_the_poi
         root.request_repaint();
     };
     [editor.view mouseMoved:moved_at(editor.view, 150, 50)];
+    drain_main_queue();
     CHECK(right->is_hovered());
     CHECK(!under->is_hovered());
     CHECK(under->enters == 0);
@@ -298,13 +318,14 @@ FRAMEWORK_TEST(a_click_handler_that_repaints_gets_its_hover_callbacks_afterwards
 FRAMEWORK_TEST(a_throwing_hover_callback_does_not_stop_later_settles) {
     Row row;
     if (!row.open()) return;
-    row.b->on_hover_enter = [] { throw std::runtime_error("hover callback failed"); };
     bool threw = false;
-    try {
-        row.editor.frame();
-    } catch (const std::runtime_error&) {
+    row.b->on_hover_enter = [&threw] {
         threw = true;
-    }
+        throw std::runtime_error("hover callback failed");
+    };
+    // The settle runs from the main queue; its failure is logged there and
+    // never reaches the code that asked for the frame.
+    row.editor.frame();
     CHECK(threw);
     row.b->on_hover_enter = nullptr;
 
@@ -345,6 +366,7 @@ FRAMEWORK_TEST(a_press_that_hits_nothing_holds_hover_until_release) {
     CHECK(!cell->is_hovered());
 
     [editor.view mouseUp:mouse_at(NSEventTypeLeftMouseUp, editor.view, 50, 50)];
+    drain_main_queue();
     CHECK(cell->is_hovered());
 }
 
@@ -393,6 +415,122 @@ FRAMEWORK_TEST(a_press_a_recognizer_claims_holds_hover_until_release) {
     [editor.view mouseUp:mouse_at(NSEventTypeLeftMouseUp, editor.view, 50, 50)];
     editor.frame();
     CHECK(b->is_hovered());
+}
+
+// A right-click (contextmenu) handler changes layout and repaints. Hover
+// callbacks wait until the queue runs, after the handler has returned.
+FRAMEWORK_TEST(a_context_menu_handler_that_repaints_gets_its_hover_callbacks_afterwards) {
+    Row row;
+    if (!row.open()) return;
+    CHECK(row.root.move_child_to_index(row.a, 0));
+    row.editor.frame();
+    CHECK(row.a->is_hovered());
+
+    int enters_inside = -1;
+    bool opened = false;
+    row.a->on_context_menu = [&](vellum::view::Point) {
+        opened = true;
+        row.root.move_child_to_index(row.b, 0);
+        row.root.request_repaint();
+        enters_inside = row.b->enters;
+    };
+    [row.editor.view rightMouseDown:mouse_at(NSEventTypeRightMouseDown, row.editor.view, 50, 50)];
+    CHECK(opened);
+    CHECK(enters_inside == 0);
+    // The right button is still down: no stationary hover yet.
+    drain_main_queue();
+    CHECK(!row.b->is_hovered());
+    [row.editor.view rightMouseUp:mouse_at(NSEventTypeRightMouseUp, row.editor.view, 50, 50)];
+    drain_main_queue();
+    CHECK(row.b->is_hovered());
+    CHECK(row.b->enters == 1);
+    CHECK(!row.a->is_hovered());
+}
+
+// A timer changes layout and repaints; the settle runs after the timer.
+FRAMEWORK_TEST(a_timer_that_repaints_settles_after_it_returns) {
+    Row row;
+    if (!row.open()) return;
+    CHECK(row.root.move_child_to_index(row.a, 0));
+    row.editor.frame();
+    CHECK(row.a->is_hovered());
+
+    __block int enters_inside = -1;
+    __block bool fired = false;
+    View* root = &row.root;
+    Cell* b = row.b;
+    [NSTimer scheduledTimerWithTimeInterval:0.0
+                                    repeats:NO
+                                      block:^(NSTimer*) {
+                                          fired = true;
+                                          root->move_child_to_index(b, 0);
+                                          root->request_repaint();
+                                          enters_inside = b->enters;
+                                      }];
+    drain_main_queue();
+    CHECK(fired);
+    CHECK(enters_inside == 0);
+    CHECK(row.b->is_hovered());
+    CHECK(!row.a->is_hovered());
+}
+
+// Key and text handlers change the tree and repaint; each settle runs after
+// its handler.
+FRAMEWORK_TEST(key_and_text_handlers_that_repaint_get_hover_callbacks_afterwards) {
+    Row row;
+    if (!row.open()) return;
+    CHECK(row.root.move_child_to_index(row.a, 0));
+    row.editor.frame();
+    CHECK(row.a->is_hovered());
+
+    int b_enters_inside = -1;
+    row.a->on_key = [&] {
+        row.root.move_child_to_index(row.b, 0);
+        row.root.request_repaint();
+        b_enters_inside = row.b->enters;
+    };
+    KeyEvent key;
+    key.key = KeyCode::escape;
+    CHECK(deliver_key_event(*row.a, key));
+    CHECK(b_enters_inside == 0);
+    drain_main_queue();
+    CHECK(row.b->is_hovered());
+
+    const int a_enters = row.a->enters;
+    int a_enters_inside = -1;
+    row.b->on_text = [&] {
+        row.root.move_child_to_index(row.a, 0);
+        row.root.request_repaint();
+        a_enters_inside = row.a->enters;
+    };
+    TextInputEvent text;
+    text.text = "x";
+    CHECK(deliver_text_input(*row.b, text));
+    CHECK(a_enters_inside == a_enters);
+    drain_main_queue();
+    CHECK(row.a->is_hovered());
+    CHECK(row.a->enters == a_enters + 1);
+}
+
+// The host is destroyed while a settle it queued is still waiting; the queued
+// settle must do nothing.
+FRAMEWORK_TEST(a_settle_queued_by_a_destroyed_host_does_nothing) {
+    Row row;
+    if (!row.open()) return;
+    row.editor.paint_only();  // lays b out under the pointer, queues the settle
+    CHECK(row.b->bounds().x == 0.0f);
+
+    g_watched_block = dynamic_cast<void*>(row.editor.host.get());
+    g_watched_block_kept = false;
+    g_keep_freed_blocks = true;
+    row.editor.host.reset();
+    g_keep_freed_blocks = false;
+    drain_main_queue();
+    CHECK(!row.b->is_hovered());
+    CHECK(row.a->is_hovered());
+#ifndef PLUGIN_HOVER_TEST_ASAN
+    CHECK(g_watched_block_kept);
+#endif
 }
 
 } // namespace

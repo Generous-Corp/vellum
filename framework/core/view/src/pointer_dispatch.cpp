@@ -379,7 +379,6 @@ View* focused_input_under_root(View& root) {
 }
 
 bool deliver_modifier_keys_changed(View& root, Modifiers modifiers) {
-    InputDispatchScope scope(root);
     // A hover synthesized for a still pointer carries the keys held now, not
     // the ones its last move carried.
     root.tree_interaction().hover_pointer.modifiers = modifiers;
@@ -408,14 +407,12 @@ bool deliver_modifier_keys_changed(View& root, Modifiers modifiers) {
 }
 
 bool deliver_key_event(View& target, const KeyEvent& event) {
-    InputDispatchScope scope(target);
     if (!target.effectively_enabled())
         return false;
     return target.on_key_event(event);
 }
 
 bool deliver_text_input(View& target, const TextInputEvent& event) {
-    InputDispatchScope scope(target);
     if (!target.effectively_enabled())
         return false;
     target.on_text_input(event);
@@ -428,7 +425,6 @@ void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers) {
 
 void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers,
                         const PointerAttributes& pointer) {
-    InputDispatchScope scope(root);
     // 1. Hover STATE first, so a handler reading `is_hovered()` during the
     //    dispatch below sees the state this same move established.
     // A buttonless move means this pointer's button is up. Dropping its press
@@ -489,25 +485,6 @@ bool same_coordinate(float a, float b) {
 }
 }  // namespace
 
-InputDispatchScope::InputDispatchScope(View& root) noexcept : root_(&root) {
-    ++root.tree_interaction().hover_pointer.dispatch_depth;
-}
-
-InputDispatchScope::~InputDispatchScope() {
-    auto& hover = root_->tree_interaction().hover_pointer;
-    if (hover.dispatch_depth > 0) --hover.dispatch_depth;
-    if (hover.dispatch_depth > 0 || !hover.settle_deferred) return;
-    hover.settle_deferred = false;
-    // The frame that runs the deferred settle. A host that paints on repaint
-    // settles inside this call, so a callback may throw here; the settle stays
-    // owed and the next frame runs it.
-    try {
-        root_->request_repaint();
-    } catch (...) {
-        root_->tree_interaction().hover_pointer.settle_deferred = true;
-    }
-}
-
 void note_pointer_press(View& root, Point root_pt, uint16_t modifiers,
                         MouseButton button, const PointerAttributes& pointer) {
     note_physical_pointer(root, root_pt, modifiers, pointer);
@@ -523,12 +500,6 @@ void note_pointer_press(View& root, Point root_pt, uint16_t modifiers,
 
 bool reevaluate_stationary_hover(View& root) {
     auto& hover = root.tree_interaction().hover_pointer;
-    // Inside a pointer, key or click handler: owe the settle to the next frame
-    // rather than run hover callbacks in that handler's stack.
-    if (hover.dispatch_depth > 0) {
-        hover.settle_deferred = true;
-        return false;
-    }
     if (!hover.over_surface) return false;
     // A held button owns the pointer, captured or handed off; hover waits for
     // every button of it to come up.
@@ -558,7 +529,6 @@ bool reevaluate_stationary_hover(View& root) {
     if (same_coordinate(local.x, hover.local.x) && same_coordinate(local.y, hover.local.y))
         return false;
     hover.local = local;
-    InputDispatchScope scope(root);
     DispatchLease lease(*target);
     target->on_hover_move(local);
     return true;
@@ -582,7 +552,6 @@ void deliver_mouse_drag(View& root, View* target, Point root_pt,
 void deliver_mouse_drag(View& root, View* target, Point root_pt,
                         uint16_t modifiers, int click_count,
                         MouseButton button, const PointerAttributes& pointer) {
-    InputDispatchScope scope(root);
     note_physical_pointer(root, root_pt, modifiers, pointer);
     if (!still_in_tree(target, &root)) return;
     // A drag in flight on a view that has since been disabled gets no further
@@ -667,7 +636,6 @@ bool deliver_mouse_down(View& root, View* target, Point root_pt,
                         uint16_t modifiers, int click_count, bool bubble,
                         MouseButton button, const MouseDownHost& host,
                         const PointerAttributes& pointer) {
-    InputDispatchScope scope(root);
     // The button is down whatever the press reaches.
     note_pointer_press(root, root_pt, modifiers, button, pointer);
     if (!still_in_tree(target, &root)) return false;
@@ -764,7 +732,6 @@ void deliver_pointer_terminal(View& root, View* target, Point root_pt,
                               const MouseUpHost& host, MouseButton button,
                               const PointerAttributes& pointer,
                               PointerTerminalKind kind) {
-    InputDispatchScope scope(root);
     note_physical_pointer(root, root_pt, modifiers, pointer);
     // The press is over, or for a handoff no longer the view's, whether or not
     // the target is still around to be told.
@@ -900,7 +867,6 @@ void deliver_mouse_wheel(View& root, Point root_pt,
 
 void deliver_mouse_wheel(View& root, Point root_pt, float scroll_delta_x, float scroll_delta_y,
                          const WheelAttributes& attributes, const WheelHost& host) {
-    InputDispatchScope scope(root);
     const uint16_t modifiers = attributes.modifiers;
     const auto repaint = [&] { if (host.request_repaint) host.request_repaint(); };
 

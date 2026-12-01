@@ -240,30 +240,11 @@ void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers,
 /// any pointer event, and after the pointer has left the surface. After a drag
 /// it works from the release point.
 ///
-/// A frame painted from inside a pointer, key or click handler (a host that
-/// paints synchronously on repaint) must not run hover callbacks inside that
-/// handler's stack. While an `InputDispatchScope` is open on the tree this
-/// does nothing and remembers that a settle is owed; the outermost scope then
-/// requests a frame, and the settle runs in it. Returns true when anything was
-/// delivered.
+/// It runs hover callbacks, so a host calls it where no other handler is on
+/// the stack: a host that paints synchronously when asked to repaint (a
+/// plug-in editor) must queue it rather than call it from inside the frame.
+/// Returns true when anything was delivered.
 bool reevaluate_stationary_hover(View& root);
-
-/// Marks a pointer, key or click dispatch in flight on `root`'s tree for the
-/// scope's lifetime. The portable delivery verbs open one; a host opens one
-/// around any handler it runs itself, such as a deferred click. Scopes nest.
-/// When the outermost one ends and a stationary-hover settle was deferred
-/// meanwhile, it calls `root.request_repaint()` so the settle runs on the next
-/// frame. `root` must outlive the scope.
-class InputDispatchScope {
-public:
-    explicit InputDispatchScope(View& root) noexcept;
-    ~InputDispatchScope();
-    InputDispatchScope(const InputDispatchScope&) = delete;
-    InputDispatchScope& operator=(const InputDispatchScope&) = delete;
-
-private:
-    View* root_;
-};
 
 /// A mouse or pen button went down at `root_pt`, whatever the press reaches:
 /// nothing, a disabled view, an overlay that consumes it, or a recognizer

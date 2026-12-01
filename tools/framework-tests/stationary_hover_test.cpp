@@ -157,34 +157,59 @@ FRAMEWORK_TEST(the_same_row_moving_under_the_pointer_gets_a_positioned_move_only
     CHECK(list.rows[1]->last_local.y == 15.0f);
 }
 
-// A click handler that changes layout and paints a frame synchronously (a
-// plug-in host paints on repaint) must not get hover callbacks inside its own
-// stack. The settle waits for the next frame.
-FRAMEWORK_TEST(a_settle_inside_a_click_handler_waits_for_the_next_frame) {
+// A view whose key handler runs a hook, copied first so the hook may destroy
+// the view, and the std::function member with it, while it runs.
+class KeyTarget : public View {
+public:
+    bool on_key_event(const KeyEvent&) override {
+        auto hook = on_key;
+        if (hook) hook();
+        return true;
+    }
+    std::function<void()> on_key;
+};
+
+KeyEvent escape_key() {
+    KeyEvent key;
+    key.key = KeyCode::escape;
+    key.is_down = true;
+    return key;
+}
+
+// Escape closes a popup: the key handler removes and destroys the very view it
+// was delivered to. Delivery must not touch that view afterwards, and the
+// tree's hover state must still settle.
+FRAMEWORK_TEST(a_key_handler_that_destroys_its_focused_view_leaves_hover_settling) {
     Strip s;
+    KeyTarget* popup = add<KeyTarget>(*s.c, {10, 10, 20, 20});
     deliver_hover_move(s.root, {50, 50});
-    CHECK(deliver_mouse_down(s.root, s.a, {50, 50}, 0));
-
-    bool settled_inside = true;
-    int enters_inside = -1;
-    s.a->on_click = [&] {
-        s.a->set_bounds({100, 0, 100, 100});
-        s.b->set_bounds({0, 0, 100, 100});
-        settled_inside = reevaluate_stationary_hover(s.root);
-        enters_inside = s.b->enters;
+    popup->on_key = [&s, popup] {
+        auto owned = s.c->remove_child(popup);
+        owned.reset();
     };
-    MouseUpHost host;
-    host.fire_click = [](const std::function<void()>& handler, const std::string&, uint16_t) {
-        if (handler) handler();
-    };
-    deliver_mouse_up(s.root, s.a, {50, 50}, 0, 1, host);
-    CHECK(!settled_inside);
-    CHECK(enters_inside == 0);
-    CHECK(!s.b->is_hovered());
+    CHECK(deliver_key_event(*popup, escape_key()));
+    CHECK(s.c->child_count() == 0);
 
+    s.a->set_bounds({100, 0, 100, 100});
+    s.b->set_bounds({0, 0, 100, 100});
     CHECK(reevaluate_stationary_hover(s.root));
     CHECK(s.b->is_hovered());
-    CHECK(s.b->enters == 1);
+}
+
+// The handler only detaches its view; the tree it left must still settle.
+FRAMEWORK_TEST(a_key_handler_that_detaches_its_focused_view_leaves_hover_settling) {
+    Strip s;
+    KeyTarget* popup = add<KeyTarget>(*s.c, {10, 10, 20, 20});
+    deliver_hover_move(s.root, {50, 50});
+    std::unique_ptr<View> detached;
+    popup->on_key = [&s, &detached, popup] { detached = s.c->remove_child(popup); };
+    CHECK(deliver_key_event(*popup, escape_key()));
+    CHECK(detached != nullptr);
+
+    s.a->set_bounds({100, 0, 100, 100});
+    s.b->set_bounds({0, 0, 100, 100});
+    CHECK(reevaluate_stationary_hover(s.root));
+    CHECK(s.b->is_hovered());
 }
 
 // A frame painted from an exit callback of a hover pass that a host started

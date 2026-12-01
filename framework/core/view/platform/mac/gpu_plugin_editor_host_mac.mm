@@ -7,6 +7,7 @@
 #include <vellum/view/text_accessibility.hpp>
 #include <vellum/view/window_host.hpp>
 #include <vellum/render/gpu_surface.hpp>
+#include <vellum/runtime/log.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/canvas/canvas.hpp>
@@ -434,15 +435,12 @@ public:
         return render::HeadlessSurface::encode_png(rgba);
     }
     bool paint() {
-        // A repaint requested by a hover callback while this frame settles
-        // hover is absorbed: this frame paints right after.
-        if (settling_hover_) return false;
         // Focus can change without an input event (a script focuses or blurs a
         // field); a frame is where that is noticed.
         sync_key_focus(view_, true);
         if (!root_presentation_allowed()) return false;
         layout_scene();
-        if (!settle_stationary_hover()) return false;
+        queue_stationary_hover_settle();
         if (!gpu_ready_ || !gpu_->begin_frame()) return false;
         auto* c = skia_->begin_frame();
         if (!c) { gpu_->end_frame(); return false; }
@@ -480,30 +478,45 @@ private:
         root_.layout_children_if_needed();
     }
     // Content may have moved under a pointer that did not, and no pointer
-    // event will say so. Settle hover against this frame's layout before it
-    // paints. The hover pass runs widget and script callbacks, and one may
-    // destroy this host: keep the view alive across the call and report
-    // whether the host survived, touching nothing of it otherwise.
-    bool settle_stationary_hover() {
-        const auto alive = alive_;
+    // event will say so. This host paints synchronously whenever anything asks
+    // for a repaint, so a frame can run inside any handler: a pointer, key,
+    // context-menu or timer callback, a script task, a drop. Settling hover
+    // there would run hover callbacks inside that handler's stack. The frame
+    // therefore queues the settle on the main queue, at most one at a time,
+    // and the queued block repaints when hover changed.
+    void queue_stationary_hover_settle() {
+        if (settle_queued_) return;
+        settle_queued_ = true;
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        MacPluginViewHost* host = this;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            // The host may be gone by the time the queue gets here.
+            if (!alive->load(std::memory_order_acquire)) return;
+            host->settle_stationary_hover(alive);
+        });
+    }
+    void settle_stationary_hover(const std::shared_ptr<std::atomic<bool>>& alive) {
+        settle_queued_ = false;
+        layout_scene();
+        // Hover callbacks may destroy this host: keep the view alive across
+        // the call and touch nothing of the host once its token says it is
+        // gone. A throwing callback is logged rather than let out of a block
+        // the main queue runs.
 #if __has_feature(objc_arc)
         VellumMirrorMetalView* view = view_;
 #else
         VellumMirrorMetalView* view = [[view_ retain] autorelease];
 #endif
-        // Cleared on every way out, a throwing callback included, so one
-        // failed settle cannot leave every later frame returning early; never
-        // written once the host is gone.
-        struct SettlingFlag {
-            const std::shared_ptr<std::atomic<bool>>& alive;
-            bool& flag;
-            ~SettlingFlag() {
-                if (alive->load(std::memory_order_acquire)) flag = false;
-            }
-        } settling{alive, settling_hover_};
-        settling_hover_ = true;
-        [view reconcileStationaryHover];
-        return alive->load(std::memory_order_acquire);
+        bool changed = false;
+        try {
+            changed = [view reconcileStationaryHover];
+        } catch (const std::exception& e) {
+            runtime::log_warn("plug-in editor hover settle failed: {}", e.what());
+        } catch (...) {
+            runtime::log_warn("plug-in editor hover settle failed: unknown exception");
+        }
+        if (!alive->load(std::memory_order_acquire)) return;
+        if (changed) repaint();
     }
     void paint_scene(canvas::Canvas& canvas) {
         canvas.set_fill_color(canvas::Color::hex(background_rgb_));
@@ -536,7 +549,7 @@ private:
     std::unique_ptr<render::GpuSurface> gpu_; std::unique_ptr<render::SkiaSurface> skia_;
     std::size_t presented_frame_count_ = 0;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
-    bool settling_hover_ = false;
+    bool settle_queued_ = false;
 };
 
 Class host_class() {
