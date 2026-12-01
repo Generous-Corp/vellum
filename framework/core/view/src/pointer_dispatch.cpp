@@ -279,22 +279,52 @@ bool transfer_input_focus(View& root, View* target, FocusCause cause) {
 
 namespace {
 
-void note_pressed_target(View& root, int pointer_id, const ViewCapture& target) {
-    auto& slots = root.interaction().pressed_targets;
-    for (auto& slot : slots) {
-        if (slot.first == pointer_id) {
-            slot.second = target;
+using PressRecord = View::RootInteractionState::PressRecord;
+
+void note_pressed_target(View& root, int pointer_id, MouseButton button,
+                         const ViewCapture& target) {
+    auto& records = root.tree_interaction().pressed_targets;
+    for (auto& record : records) {
+        if (record.pointer_id == pointer_id && record.button == button) {
+            record.capture = target;
+            record.captured = true;
             return;
         }
     }
-    slots.emplace_back(pointer_id, target);
+    PressRecord record;
+    record.pointer_id = pointer_id;
+    record.button = button;
+    record.capture = target;
+    records.push_back(record);
 }
 
-void clear_pressed_target(View& root, int pointer_id) {
-    auto& slots = root.interaction().pressed_targets;
-    slots.erase(std::remove_if(slots.begin(), slots.end(),
-                               [&](const auto& s) { return s.first == pointer_id; }),
-                slots.end());
+// The button came back up: its press is over.
+void clear_pressed_target(View& root, int pointer_id, MouseButton button) {
+    auto& records = root.tree_interaction().pressed_targets;
+    records.erase(std::remove_if(records.begin(), records.end(),
+                                 [&](const PressRecord& r) {
+                                     return r.pointer_id == pointer_id && r.button == button;
+                                 }),
+                  records.end());
+}
+
+// A buttonless move: every button of this pointer is up.
+void clear_pointer_presses(View& root, int pointer_id) {
+    auto& records = root.tree_interaction().pressed_targets;
+    records.erase(std::remove_if(records.begin(), records.end(),
+                                 [&](const PressRecord& r) { return r.pointer_id == pointer_id; }),
+                  records.end());
+}
+
+// A recognizer took the press over: the view no longer owns the gesture, but
+// the button is still down.
+void end_press_capture(View& root, int pointer_id, MouseButton button) {
+    for (auto& record : root.tree_interaction().pressed_targets) {
+        if (record.pointer_id == pointer_id && record.button == button) {
+            record.capture.reset();
+            record.captured = false;
+        }
+    }
 }
 
 } // namespace
@@ -311,8 +341,8 @@ bool deliver_modifier_keys_changed(View& root, Modifiers modifiers) {
         focused.set(focused_input_under_root(root));
         if (focused.has_value()) receivers.push_back(focused);
     }
-    for (const auto& entry : root.interaction().pressed_targets)
-        receivers.push_back(entry.second);
+    for (const auto& record : root.tree_interaction().pressed_targets)
+        if (record.captured) receivers.push_back(record.capture);
 
     bool delivered = false;
     std::vector<View*> seen;
@@ -352,7 +382,7 @@ void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers,
     //    dispatch below sees the state this same move established.
     // A buttonless move means this pointer's button is up. Dropping its press
     // record here heals a host that lost the release.
-    clear_pressed_target(root, pointer.pointer_id);
+    clear_pointer_presses(root, pointer.pointer_id);
     root.simulate_hover(root_pt);
 
     // 2. Hit-test AFTER the state pass: an `on_hover_move` handler is allowed
@@ -497,7 +527,7 @@ bool deliver_mouse_down(View& root, View* target, Point root_pt,
 
     ViewCapture target_capture;
     target_capture.set(target);
-    note_pressed_target(root, pointer.pointer_id, target_capture);
+    note_pressed_target(root, pointer.pointer_id, button, target_capture);
     const auto bubble_path = capture_path_to_root(target->parent());
     const Point local = point_to_local(root_pt, target, &root);
 
@@ -567,16 +597,26 @@ void deliver_mouse_up(View& root, View* target, Point root_pt,
                      PointerAttributes{});
 }
 
+void end_pointer_press(View& root, MouseButton button, const PointerAttributes& pointer) {
+    clear_pressed_target(root, pointer.pointer_id, button);
+}
+
 namespace {
-enum class PointerTerminalKind { release, cancel };
+// A handoff is delivered as a release, but the button is still down: it ends
+// the view's ownership of the press, not the press.
+enum class PointerTerminalKind { release, cancel, handoff };
 
 void deliver_pointer_terminal(View& root, View* target, Point root_pt,
                               uint16_t modifiers, int click_count,
                               const MouseUpHost& host, MouseButton button,
                               const PointerAttributes& pointer,
                               PointerTerminalKind kind) {
-    // The press is over whether or not the target is still around to be told.
-    clear_pressed_target(root, pointer.pointer_id);
+    // The press is over, or for a handoff no longer the view's, whether or not
+    // the target is still around to be told.
+    if (kind == PointerTerminalKind::handoff)
+        end_press_capture(root, pointer.pointer_id, button);
+    else
+        clear_pressed_target(root, pointer.pointer_id, button);
     if (!still_in_tree(target, &root)) return;
 
     const bool cancelled = kind == PointerTerminalKind::cancel;
@@ -870,10 +910,18 @@ void deliver_mouse_wheel(View& root, Point root_pt,
 
 void deliver_gesture_handoff(View& root, View* target, Point root_pt,
                              uint16_t modifiers, int click_count) {
-    // Liveness is deliver_mouse_up's own precondition, so no separate guard is
-    // needed here. Empty MouseUpHost: a handoff must not synthesize a click.
-    deliver_mouse_up(root, target, root_pt, modifiers, click_count,
-                     MouseUpHost{});
+    deliver_gesture_handoff(root, target, root_pt, modifiers, click_count, MouseButton::left,
+                            PointerAttributes{});
+}
+
+void deliver_gesture_handoff(View& root, View* target, Point root_pt, uint16_t modifiers,
+                             int click_count, MouseButton button,
+                             const PointerAttributes& pointer) {
+    // Liveness is the terminal pipeline's own precondition, so no separate
+    // guard is needed here. Empty MouseUpHost: a handoff must not synthesize a
+    // click.
+    deliver_pointer_terminal(root, target, root_pt, modifiers, click_count, MouseUpHost{},
+                             button, pointer, PointerTerminalKind::handoff);
 }
 
 }  // namespace vellum::view

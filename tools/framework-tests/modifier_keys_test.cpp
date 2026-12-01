@@ -137,6 +137,111 @@ FRAMEWORK_TEST(a_press_whose_target_left_the_tree_is_still_released) {
     CHECK(!c.root.simulate_modifier_keys(kModShift));
 }
 
+// A view that removes itself from the tree when pressed, parking itself so
+// it stays alive and can be put back.
+class SelfRemovingSpy : public ModifierSpy {
+public:
+    std::vector<std::unique_ptr<View>>* parked = nullptr;
+    void on_mouse_event(const MouseEvent& e) override {
+        if (e.is_down && parent() && parked)
+            parked->push_back(parent()->remove_child(this));
+    }
+};
+
+FRAMEWORK_TEST(a_simulated_click_whose_press_removes_the_target_still_ends_the_press) {
+    View root;
+    root.set_bounds({0, 0, 200, 100});
+    std::vector<std::unique_ptr<View>> parked;
+    auto owned = std::make_unique<SelfRemovingSpy>();
+    auto* spy = owned.get();
+    spy->parked = &parked;
+    spy->set_bounds({0, 0, 100, 100});
+    root.add_child(std::move(owned));
+
+    root.simulate_click({50, 50});
+    CHECK(parked.size() == 1);
+    CHECK(spy->parent() == nullptr);
+
+    // Put the view back: no press is open, so it hears no modifier change.
+    if (!parked.empty())
+        root.add_child(std::move(parked.back()));
+    CHECK(spy->parent() == &root);
+    CHECK(!root.simulate_modifier_keys(kModShift));
+    CHECK(spy->seen.empty());
+}
+
+FRAMEWORK_TEST(a_release_after_the_last_child_left_ends_the_press_on_its_own_root) {
+    View root;
+    root.set_bounds({0, 0, 200, 100});
+    auto owned = std::make_unique<ModifierSpy>();
+    auto* knob = owned.get();
+    knob->set_bounds({0, 0, 100, 100});
+    root.add_child(std::move(owned));
+
+    CHECK(deliver_mouse_down(root, knob, {50, 50}, 0));
+    auto removed = root.remove_child(knob); // the root now has no children
+    deliver_mouse_up(root, removed.get(), {50, 50}, 0, 1, MouseUpHost{});
+    root.add_child(std::move(removed));
+
+    CHECK(!root.simulate_modifier_keys(kModShift));
+    CHECK(knob->seen.empty());
+}
+
+FRAMEWORK_TEST(childless_roots_keep_their_own_press_records) {
+    ModifierSpy a;
+    a.set_bounds({0, 0, 100, 100});
+    ModifierSpy b;
+    b.set_bounds({0, 0, 100, 100});
+
+    CHECK(deliver_mouse_down(a, &a, {50, 50}, 0));
+    CHECK(deliver_mouse_down(b, &b, {50, 50}, 0));
+    deliver_mouse_up(b, &b, {50, 50}, 0, 1, MouseUpHost{});
+
+    // A's press is still open; B's release must not have ended it.
+    CHECK(a.simulate_modifier_keys(kModShift));
+    CHECK(a.seen.size() == 1);
+    CHECK(!b.simulate_modifier_keys(kModShift));
+    CHECK(b.seen.empty());
+}
+
+FRAMEWORK_TEST(each_button_of_a_chord_keeps_its_own_capture) {
+    Controls c;
+    CHECK(deliver_mouse_down(c.root, c.knob, {30, 30}, 0, 1, true, MouseButton::left));
+    CHECK(deliver_mouse_down(c.root, c.bystander, {230, 30}, 0, 1, true, MouseButton::right));
+
+    c.root.simulate_modifier_keys(kModShift);
+    CHECK(c.knob->seen.size() == 1);
+    CHECK(c.bystander->seen.size() == 1);
+
+    // Releasing the right button ends only its own press.
+    deliver_mouse_up(c.root, c.bystander, {230, 30}, 0, 1, MouseUpHost{}, MouseButton::right);
+    c.root.simulate_modifier_keys(0);
+    CHECK(c.knob->seen.size() == 2);
+    CHECK(c.bystander->seen.size() == 1);
+
+    deliver_mouse_up(c.root, c.knob, {30, 30}, 0, 1, MouseUpHost{}, MouseButton::left);
+    CHECK(!c.root.simulate_modifier_keys(kModShift));
+}
+
+FRAMEWORK_TEST(a_gesture_handoff_ends_only_its_own_pointers_capture) {
+    Controls c;
+    PointerAttributes a, b;
+    a.type = b.type = PointerType::touch;
+    a.pointer_id = 2;
+    b.pointer_id = 5;
+    CHECK(deliver_mouse_down(c.root, c.knob, {30, 30}, 0, 1, true, MouseButton::left,
+                             MouseDownHost{}, a));
+    CHECK(deliver_mouse_down(c.root, c.bystander, {230, 30}, 0, 1, true, MouseButton::left,
+                             MouseDownHost{}, b));
+
+    // A recognizer takes pointer 2 over; the knob's gesture ends, the other
+    // finger's does not.
+    deliver_gesture_handoff(c.root, c.knob, {30, 30}, 0, 1, MouseButton::left, a);
+    c.root.simulate_modifier_keys(kModShift);
+    CHECK(c.knob->seen.empty());
+    CHECK(c.bystander->seen.size() == 1);
+}
+
 } // namespace
 
 int main() { return framework_test::run_all(); }

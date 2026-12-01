@@ -429,4 +429,17 @@ void deliver_mouse_cancel(View& root, View* target, Point root_pt,
 void deliver_gesture_handoff(View& root, View* target, Point root_pt,
                              uint16_t modifiers, int click_count);
 
+/// Handoff for a known button and pointer. Only that pointer's press on that
+/// button ends; the overload above is the primary pointer's left button.
+void deliver_gesture_handoff(View& root, View* target, Point root_pt, uint16_t modifiers,
+                             int click_count, MouseButton button,
+                             const PointerAttributes& pointer);
+
+/// The pointer's `button` came back up, and no release is being delivered for
+/// it: the pressed view already left the tree, a gesture took the press over,
+/// or the press was refused. Ends the press record `deliver_mouse_down` opened
+/// so modifier-key changes stop reaching that view. `deliver_mouse_up` and
+/// `deliver_mouse_cancel` end it themselves.
+void end_pointer_press(View& root, MouseButton button, const PointerAttributes& pointer);
+
 }  // namespace vellum::view

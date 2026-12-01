@@ -538,8 +538,12 @@ void View::simulate_click(Point root_pos, const SimulatedPointer& pointer) {
     const PointerAttributes attrs = to_attributes(pointer);
     if (!deliver_mouse_down(*this, target, root_pos, pointer.modifiers,
                             /*click_count=*/1, /*bubble=*/true, pointer.button,
-                            MouseDownHost{}, attrs))
+                            MouseDownHost{}, attrs)) {
+        // The press may have been recorded before its own handler removed the
+        // target; the simulated button still comes back up.
+        end_pointer_press(*this, pointer.button, attrs);
         return;
+    }
     MouseUpHost up_host;
     up_host.fire_click = [&bounded_click](const std::function<void()>&,
                                           const std::string&, uint16_t) {
@@ -1933,6 +1937,13 @@ bool View::drag_active() const {
 
 View::RootInteractionState& View::interaction() {
     if (is_detached_widget(this)) return fallback_interaction();
+    View* root = tree_root(this);
+    if (!root->interaction_state_)
+        root->interaction_state_ = std::make_unique<RootInteractionState>();
+    return *root->interaction_state_;
+}
+
+View::RootInteractionState& View::tree_interaction() {
     View* root = tree_root(this);
     if (!root->interaction_state_)
         root->interaction_state_ = std::make_unique<RootInteractionState>();
