@@ -13543,14 +13543,26 @@
       ],
       "source_commit": "9756d0c8766c218698e368fcb8f7562f2cfb00d9",
       "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "platform",
+      "deadline": "2026-12-03T23:22:34Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-d8598867d3e5b3ea6319e8d91036a8107c1047f5",
+      "mapped_contracts": [
+        "capture-primitives"
+      ],
+      "source_commit": "d8598867d3e5b3ea6319e8d91036a8107c1047f5",
+      "source_repository": "Generous-Corp/vellum"
     }
   ],
-  "generated_at": "2026-11-30T23:17:06Z",
+  "generated_at": "2026-12-01T02:34:00Z",
   "health": "pass",
-  "maximum_pending_age_days": 0.51,
+  "maximum_pending_age_days": 0.647,
   "observatory_effort_percent": 0.0,
   "overdue": 0,
-  "pending": 3,
+  "pending": 4,
   "release_blockers": [],
   "repeated_generic_fixes": {},
   "schema_version": 2,
