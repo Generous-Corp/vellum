@@ -482,6 +482,9 @@ private:
 
         float sx, sy, tx, ty;
         if (!design_viewport_transform(sx, sy, tx, ty)) {
+            // The editor owns the root's bounds here; anything its document
+            // added since the last frame still has to be laid out.
+            root_.layout_children_if_needed();
             root_.paint_all(canvas);
             return;
         }
