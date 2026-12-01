@@ -534,6 +534,11 @@ private:
         if (button == MouseButton::none || pointer_button_ != MouseButton::none) return;
         pointer_point_ = window_to_root(event.x, event.y);
         hover_cursor_.set_pointer(pointer_point_);
+        // The button is down whatever this press reaches (nothing, an overlay
+        // that consumes it, a recognizer that claims it): no stationary hover
+        // runs until pointer_up ends it.
+        note_pointer_press(root_, pointer_point_, modifiers(SDL_GetModState()), button,
+                           PointerAttributes{});
         if (auto* combo = enabled_open_popup_in(root_)) {
             float x = 0, y = 0, w = 0, h = 0;
             if (combo->dropdown_window_rect(x, y, w, h) &&
@@ -577,7 +582,14 @@ private:
     }
 
     void pointer_up(const SDL_MouseButtonEvent& event) {
-        if (mouse_button(event.button) != pointer_button_) return;
+        const auto released = mouse_button(event.button);
+        if (released != pointer_button_) {
+            // A press no view owned (consumed by an overlay, claimed, or aimed
+            // at nothing) has no delivery to end it: the button is up.
+            if (released != MouseButton::none)
+                end_pointer_press(root_, released, PointerAttributes{});
+            return;
+        }
         pointer_point_ = window_to_root(event.x, event.y);
         const bool claimed = gesture_owns(MousePhase::release);
         auto* target = claimed ? nullptr : pointer_capture_.live_in(root_);
@@ -590,6 +602,8 @@ private:
             };
         deliver_mouse_up(root_, target, pointer_point_, modifiers(SDL_GetModState()),
                          click_count_, host, button);
+        // Ends the press when no delivery did (a claimed or vanished target).
+        end_pointer_press(root_, button, PointerAttributes{});
         SDL_CaptureMouse(false);
         needs_repaint_ = true;
     }
