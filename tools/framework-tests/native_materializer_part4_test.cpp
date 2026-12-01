@@ -3,6 +3,11 @@
 
 #include "native_materializer_support.hpp"
 
+#include <cstdlib>
+#include <optional>
+#include <string_view>
+#include <utility>
+
 // Precedence when a node carries BOTH an explicit margin and a constraint that
 // wants an auto margin on the same side.
 //
@@ -428,5 +433,259 @@ FRAMEWORK_TEST(generated_js_registers_a_captured_face_with_its_declared_weight_r
                       "'/fonts/Jost.ttf', 400, 400);") != std::string::npos);
 }
 
+
+// Every file a design names at materialize time is read through the contained
+// reader: a path outside the document directory, an outward symlink and a
+// dangling outward symlink load nothing, and a file inside still loads.
+namespace {
+
+struct ContainmentFixture {
+    TempDir tmp{"materializer-containment"};
+    fs::path design = tmp.path / "design";
+    fs::path outside = tmp.path / "outside.bin";
+
+    ContainmentFixture() {
+        fs::create_directories(design);
+        std::ofstream(outside, std::ios::binary) << "outside-secret-bytes";
+        fs::create_symlink(outside, design / "link.bin");
+        fs::create_symlink(tmp.path / "absent.bin", design / "dangling.bin");
+    }
+
+    // Paths a design may not read, each spelled as the design would name it.
+    std::vector<std::string> refused() const {
+        return {"../outside.bin", outside.string(), "link.bin", "dangling.bin"};
+    }
+};
+
+std::string file_bytes(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), {});
+}
+
+Knob* materialized_knob(std::unique_ptr<View>& root, const IRNode& knob,
+                        const fs::path& base) {
+    DesignIR ir;
+    ir.root.type = "frame";
+    ir.root.stable_anchor_id = "root";
+    ir.root.style.width = 100.0f;
+    ir.root.style.height = 100.0f;
+    ir.root.children.push_back(knob);
+    NativeMaterializeOptions options;
+    options.asset_base_directory = base;
+    root = build_native_view_tree(ir, {}, options);
+    require(root != nullptr && root->child_count() == 1);
+    return dynamic_cast<Knob*>(root->child_at(0));
+}
+
+IRNode captured_knob(const std::string& asset_path) {
+    IRNode knob;
+    knob.type = "frame";
+    knob.stable_anchor_id = "knob";
+    knob.audio_widget = AudioWidgetType::knob;
+    knob.style.width = 30.0f;
+    knob.style.height = 30.0f;
+    knob.attributes["asset_path"] = asset_path;
+    knob.attributes["png_natural_w"] = "60";
+    knob.attributes["png_natural_h"] = "60";
+    return knob;
+}
+
+bool knob_holds_bytes(Knob* knob, const std::string& bytes) {
+    if (knob == nullptr || !knob->sprite_strip() || !knob->sprite_strip()->loaded())
+        return false;
+    const auto& strip = *knob->sprite_strip();
+    return strip.source() == SpriteStrip::Source::encoded_image && strip.path().empty() &&
+           std::string(reinterpret_cast<const char*>(strip.data()), strip.data_size()) == bytes;
+}
+
+} // namespace
+
+FRAMEWORK_TEST(captured_knob_art_outside_the_design_is_never_read) {
+    ContainmentFixture fixture;
+    for (const auto& path : fixture.refused()) {
+        std::unique_ptr<View> root;
+        auto* knob = materialized_knob(root, captured_knob(path), fixture.design);
+        require(knob != nullptr);
+        CHECK(!knob->sprite_strip());
+    }
+}
+
+FRAMEWORK_TEST(captured_knob_art_inside_the_design_loads_as_bytes_read_once) {
+    ContainmentFixture fixture;
+    const auto disc = write_asset_file(fixture.design / "art" / "disc.png");
+    for (const auto& path : {std::string("art/disc.png"), disc.string()}) {
+        std::unique_ptr<View> root;
+        auto* knob = materialized_knob(root, captured_knob(path), fixture.design);
+        CHECK(knob_holds_bytes(knob, file_bytes(disc)));
+    }
+}
+
+FRAMEWORK_TEST(captured_knob_art_in_the_host_cache_loads_only_under_its_digest) {
+    ContainmentFixture fixture;
+    const auto cache = fixture.tmp.path / "cache";
+    const auto disc = write_asset_file(cache / "knobclean_0123456789abcdef.png");
+    const auto bytes = file_bytes(disc);
+    const auto digest = vellum::runtime::sha256_hex(std::string_view(bytes));
+    const char* prior = std::getenv("PULP_IMPORT_ASSET_CACHE");
+    const std::optional<std::string> saved = prior ? std::optional<std::string>(prior) : std::nullopt;
+    ::setenv("PULP_IMPORT_ASSET_CACHE", cache.c_str(), 1);
+
+    auto with_digest = [&](std::optional<std::string> sha) {
+        auto node = captured_knob(disc.string());
+        if (sha) node.attributes["asset_sha256"] = *sha;
+        std::unique_ptr<View> root;
+        return knob_holds_bytes(materialized_knob(root, node, fixture.design), bytes);
+    };
+    const bool declared = with_digest(digest);
+    const bool undeclared = with_digest(std::nullopt);
+    const bool wrong = with_digest(std::string(64, 'a'));
+
+    if (saved) ::setenv("PULP_IMPORT_ASSET_CACHE", saved->c_str(), 1);
+    else ::unsetenv("PULP_IMPORT_ASSET_CACHE");
+    CHECK(declared);
+    CHECK(!undeclared);
+    CHECK(!wrong);
+}
+
+namespace {
+
+Fader* materialized_fader(std::unique_ptr<View>& root, const std::string& body,
+                          const std::string& indicator, const fs::path& base) {
+    DesignIR ir;
+    ir.root.type = "frame";
+    ir.root.stable_anchor_id = "root";
+    ir.root.style.width = 100.0f;
+    ir.root.style.height = 200.0f;
+    IRNode fader;
+    fader.type = "frame";
+    fader.stable_anchor_id = "fader";
+    fader.audio_widget = AudioWidgetType::fader;
+    fader.style.width = 30.0f;
+    fader.style.height = 160.0f;
+    fader.attributes["fader_body_asset_path"] = body;
+    fader.attributes["fader_indicator_asset_path"] = indicator;
+    fader.attributes["fader_body_natural_w"] = "30";
+    fader.attributes["fader_body_natural_h"] = "160";
+    fader.attributes["fader_indicator_natural_w"] = "30";
+    fader.attributes["fader_indicator_natural_h"] = "12";
+    ir.root.children.push_back(std::move(fader));
+    NativeMaterializeOptions options;
+    options.asset_base_directory = base;
+    root = build_native_view_tree(ir, {}, options);
+    require(root != nullptr && root->child_count() == 1);
+    return dynamic_cast<Fader*>(root->child_at(0));
+}
+
+} // namespace
+
+FRAMEWORK_TEST(captured_fader_art_outside_the_design_is_never_read) {
+    ContainmentFixture fixture;
+    write_asset_file(fixture.design / "body.png");
+    write_asset_file(fixture.design / "cap.png");
+    for (const auto& path : fixture.refused()) {
+        for (const auto& [body, indicator] :
+             {std::pair{path, std::string("cap.png")}, std::pair{std::string("body.png"), path}}) {
+            std::unique_ptr<View> root;
+            auto* fader = materialized_fader(root, body, indicator, fixture.design);
+            require(fader != nullptr);
+            CHECK(!fader->has_captured_indicator_art());
+        }
+    }
+}
+
+FRAMEWORK_TEST(captured_fader_art_inside_the_design_still_loads) {
+    ContainmentFixture fixture;
+    write_asset_file(fixture.design / "body.png");
+    write_asset_file(fixture.design / "cap.png");
+    std::unique_ptr<View> root;
+    auto* fader = materialized_fader(root, "body.png", "cap.png", fixture.design);
+    require(fader != nullptr);
+    CHECK(fader->has_captured_indicator_art());
+}
+
+namespace {
+
+std::vector<ImportDiagnostic> materialize_with_font(const std::string& path, const fs::path& base) {
+    DesignIR ir;
+    ir.root.type = "text";
+    ir.root.stable_anchor_id = "root";
+    ir.root.text_content = "Probe";
+    ir.root.style.width = 100.0f;
+    ir.root.style.height = 40.0f;
+    ir.root.style.font_family = "Containment Probe";
+    IRFontAsset face;
+    face.family = "Containment Probe";
+    face.asset_id = "probe-font";
+    face.resolved_path = path;
+    face.weight = 400;
+    ir.font_family_assets.push_back(face);
+    std::vector<ImportDiagnostic> diagnostics;
+    NativeMaterializeOptions options;
+    options.asset_base_directory = base;
+    options.diagnostics_out = &diagnostics;
+    auto root = build_native_view_tree(ir, {}, options);
+    require(root != nullptr);
+    return diagnostics;
+}
+
+} // namespace
+
+FRAMEWORK_TEST(a_shipped_font_outside_the_design_is_never_read) {
+    ContainmentFixture fixture;
+    fs::copy_file(VELLUM_TEST_FONT_PATH, fixture.outside, fs::copy_options::overwrite_existing);
+    for (const auto& path : fixture.refused())
+        CHECK(diagnostics_contain(materialize_with_font(path, fixture.design),
+                                  "font-asset-unavailable"));
+}
+
+FRAMEWORK_TEST(a_shipped_font_inside_the_design_still_registers) {
+    ContainmentFixture fixture;
+    fs::create_directories(fixture.design / "fonts");
+    fs::copy_file(VELLUM_TEST_FONT_PATH, fixture.design / "fonts" / "probe.ttf");
+    CHECK(!diagnostics_contain(materialize_with_font("fonts/probe.ttf", fixture.design),
+                               "font-asset-unavailable"));
+}
+
+namespace {
+
+ImageView* materialized_image(std::unique_ptr<View>& root, const std::string& local_path,
+                              const fs::path& base) {
+    DesignIR ir;
+    ir.root.type = "image";
+    ir.root.stable_anchor_id = "logo";
+    ir.root.attributes["srcAssetId"] = "asset-logo";
+    ir.root.style.width = 64.0f;
+    ir.root.style.height = 32.0f;
+    IRAssetRef asset;
+    asset.asset_id = "asset-logo";
+    asset.original_uri = "logo.png";
+    asset.local_path = local_path;
+    asset.mime = "image/png";
+    ir.asset_manifest.assets.push_back(asset);
+    NativeMaterializeOptions options;
+    options.asset_base_directory = base;
+    root = build_native_view_tree(ir, {}, options);
+    require(root != nullptr);
+    return dynamic_cast<ImageView*>(root.get());
+}
+
+} // namespace
+
+FRAMEWORK_TEST(an_image_asset_outside_the_design_is_never_read) {
+    ContainmentFixture fixture;
+    for (const auto& path : fixture.refused()) {
+        std::unique_ptr<View> root;
+        CHECK(materialized_image(root, path, fixture.design) == nullptr);
+    }
+}
+
+FRAMEWORK_TEST(an_image_asset_inside_the_design_names_the_file_it_read) {
+    ContainmentFixture fixture;
+    const auto logo = write_asset_file(fixture.design / "art" / "logo.png");
+    std::unique_ptr<View> root;
+    auto* image = materialized_image(root, "art/logo.png", fixture.design);
+    require(image != nullptr);
+    CHECK(image->image_source() == "file://" + fs::canonical(logo).generic_string());
+}
 
 int main() { return framework_test::run_all(); }

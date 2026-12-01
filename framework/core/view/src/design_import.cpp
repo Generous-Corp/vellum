@@ -1,5 +1,6 @@
 #include <vellum/view/design_import.hpp>
 #include "design_import_internal.hpp"
+#include "design_asset_containment.hpp"
 #include "design_ir_helpers.hpp"
 #include <vellum/view/anchor_strategy.hpp>
 #include <vellum/view/input_events.hpp>
@@ -27,19 +28,10 @@
 #include <iomanip>
 #include <regex>
 #include <cmath>
-#include <deque>
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-
-#if defined(__APPLE__) || defined(__linux__)
-#include <cerrno>
-#include <climits>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
 namespace vellum::view {
 namespace fs = std::filesystem;
@@ -655,10 +647,9 @@ void enrich_imported_image_asset_metadata(DesignIR& ir,
             if (const auto* ref = manifest.resolve(asset_ref->second)) {
                 std::vector<uint8_t> bytes;
                 std::pair<int, int> dims{ref->width.value_or(0), ref->height.value_or(0)};
-                if (auto resolved = resolve_asset_file(*ref, base_dir)) {
-                    const fs::path path = *resolved;
-                    node.attributes["asset_path"] = path.string();
-                    bytes = read_binary_file(path);
+                if (auto resolved = read_asset_file(*ref, base_dir)) {
+                    node.attributes["asset_path"] = resolved->path.string();
+                    bytes = std::move(resolved->bytes);
                     if (!bytes.empty()) {
                         if (auto file_dims = png_dimensions_from_bytes(bytes);
                             file_dims.first > 0 && file_dims.second > 0) {
@@ -699,9 +690,14 @@ void enrich_imported_image_asset_metadata(DesignIR& ir,
                                                 enc->data(), enc->size());
                                             fs::path cleaned = dir /
                                                 ("knobclean_" + digest.substr(0, 16) + ".png");
-                                            if (write_binary_file(cleaned, *enc))
+                                            // The cache is shared by every design,
+                                            // so a reader admits this file only by
+                                            // its full digest.
+                                            if (write_binary_file(cleaned, *enc)) {
                                                 node.attributes["asset_path"] =
                                                     cleaned.string();
+                                                node.attributes["asset_sha256"] = digest;
+                                            }
                                         }
                                     }
                                 }
@@ -882,117 +878,6 @@ static void cache_network_asset(const std::string& url,
     asset.local_path = cache_path.string();
 }
 
-// Resolves `path` one component at a time, the way the kernel walks it, but
-// without needing the target to exist. A symlink is followed through its own
-// text even when it dangles, `..` applies to the resolved directory rather
-// than the spelled one, and components that do not exist are joined as
-// written. An empty result means a symlink loop or an unreadable link.
-static fs::path resolve_asset_path_components(const fs::path& path) {
-    std::error_code ec;
-    const fs::path absolute = path.is_absolute() ? path : fs::absolute(path, ec);
-    if (ec) return {};
-    fs::path resolved = absolute.root_path();
-    const fs::path relative = absolute.relative_path();
-    std::deque<fs::path> pending(relative.begin(), relative.end());
-    int links = 0;
-    while (!pending.empty()) {
-        const fs::path part = pending.front();
-        pending.pop_front();
-        if (part.empty() || part == ".") continue;
-        if (part == "..") {
-            resolved = resolved.parent_path();
-            continue;
-        }
-        const fs::path next = resolved / part;
-        const auto status = fs::symlink_status(next, ec);
-        if (ec || !fs::is_symlink(status)) {
-            ec.clear();
-            resolved = next;
-            continue;
-        }
-        if (++links > 40) return {};
-        const fs::path target = fs::read_symlink(next, ec);
-        if (ec) return {};
-        if (target.is_absolute()) resolved = target.root_path();
-        const fs::path target_rest = target.relative_path();
-        std::vector<fs::path> target_parts(target_rest.begin(), target_rest.end());
-        pending.insert(pending.begin(), target_parts.begin(), target_parts.end());
-    }
-    return resolved;
-}
-
-// True when `resolved` (already free of symlinks) lies inside `real_base`.
-static bool resolved_path_within(const fs::path& resolved, const fs::path& real_base) {
-    const auto relative = resolved.lexically_relative(real_base);
-    return !relative.empty() && relative.is_relative() && *relative.begin() != "..";
-}
-
-enum class ContainedRead { ok, outside, missing };
-
-// Reads `resolved` and proves the bytes came from a file inside `real_base`.
-// The check and the read must judge the same file: the final component is
-// opened without following a symlink, and the opened descriptor's own path is
-// checked, so a component swapped for an outward symlink after the walk is
-// refused instead of read.
-static ContainedRead read_contained_file(const fs::path& resolved, const fs::path& real_base,
-                                         std::vector<uint8_t>& bytes) {
-#if defined(__APPLE__) || defined(__linux__)
-    const int fd = ::open(resolved.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return errno == ELOOP ? ContainedRead::outside : ContainedRead::missing;
-    struct FdCloser { int fd; ~FdCloser() { ::close(fd); } } closer{fd};
-#if defined(__APPLE__)
-    char opened[PATH_MAX] = {};
-    if (::fcntl(fd, F_GETPATH, opened) != 0) return ContainedRead::outside;
-    const fs::path opened_path(opened);
-#else
-    std::error_code ec;
-    const fs::path opened_path =
-        fs::read_symlink("/proc/self/fd/" + std::to_string(fd), ec);
-    if (ec) return ContainedRead::outside;
-#endif
-    // Compared by directory identity, not spelling: the descriptor's path can
-    // differ in case from the base on a case-insensitive volume. The
-    // descriptor's path names no symlinks, so an ancestor that has become one
-    // since is not followed back into the base.
-    struct stat base_info {};
-    if (::stat(real_base.c_str(), &base_info) != 0) return ContainedRead::outside;
-    bool within = false;
-    for (fs::path dir = opened_path.parent_path(); !dir.empty(); dir = dir.parent_path()) {
-        struct stat dir_info {};
-        if (::lstat(dir.c_str(), &dir_info) == 0 && S_ISDIR(dir_info.st_mode) &&
-            dir_info.st_dev == base_info.st_dev &&
-            dir_info.st_ino == base_info.st_ino) {
-            within = true;
-            break;
-        }
-        if (dir == dir.root_path()) break;
-    }
-    if (!within) return ContainedRead::outside;
-    struct stat info {};
-    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) return ContainedRead::missing;
-    bytes.clear();
-    std::uint8_t buffer[64 * 1024];
-    for (;;) {
-        const auto count = ::read(fd, buffer, sizeof buffer);
-        if (count < 0) {
-            if (errno == EINTR) continue;
-            bytes.clear();
-            return ContainedRead::ok;
-        }
-        if (count == 0) break;
-        bytes.insert(bytes.end(), buffer, buffer + count);
-    }
-    return ContainedRead::ok;
-#else
-    // No descriptor-path query here: the walk's verdict stands for the read.
-    std::error_code ec;
-    if (!fs::is_regular_file(resolved, ec)) return ContainedRead::missing;
-    bytes = read_binary_file(resolved);
-    (void)real_base;
-    return ContainedRead::ok;
-#endif
-}
-
 static void add_outside_design_diagnostic(IRAssetRef& asset) {
     asset.diagnostics.push_back(make_import_diagnostic(
         ImportDiagnosticSeverity::error,
@@ -1023,39 +908,15 @@ static std::optional<std::vector<uint8_t>> resolve_local_asset(
             path = base_directory / path;
     }
 
-    std::vector<uint8_t> bytes;
-    if (!base_directory.empty()) {
-        // Judged before anything is looked up or read, and judged through any
-        // symlink by its text whether or not the target exists, so an existing
-        // and a missing outside file are refused alike and a dry run reveals
-        // nothing about either.
-        const auto real_base = resolve_asset_path_components(base_directory);
-        const auto resolved = resolve_asset_path_components(path);
-        if (real_base.empty() || resolved.empty() || !resolved_path_within(resolved, real_base)) {
+    // With a base directory, an existing and a missing outside file are
+    // refused alike, so a dry run reveals nothing about either. Without one
+    // there is nothing to escape, and the file is still read only once.
+    auto read = read_contained_asset(path, base_directory);
+    switch (read.status) {
+        case ContainedAssetStatus::outside:
             add_outside_design_diagnostic(asset);
             return std::nullopt;
-        }
-        switch (read_contained_file(resolved, real_base, bytes)) {
-            case ContainedRead::outside:
-                add_outside_design_diagnostic(asset);
-                return std::nullopt;
-            case ContainedRead::missing:
-                asset.diagnostics.push_back(make_import_diagnostic(
-                    ImportDiagnosticSeverity::warning,
-                    "asset-unresolved",
-                    asset.original_uri,
-                    "asset file was not found",
-                    ImportDiagnosticKind::unresolved_asset));
-                return std::nullopt;
-            case ContainedRead::ok:
-                break;
-        }
-        // A packaged DesignIR loads its document directory as the asset base,
-        // so the recorded path is the checked one, relative to that directory.
-        asset.local_path = resolved.lexically_relative(real_base).generic_string();
-    } else {
-        std::error_code ec;
-        if (!fs::exists(path, ec) || fs::is_directory(path, ec)) {
+        case ContainedAssetStatus::missing:
             asset.diagnostics.push_back(make_import_diagnostic(
                 ImportDiagnosticSeverity::warning,
                 "asset-unresolved",
@@ -1063,11 +924,23 @@ static std::optional<std::vector<uint8_t>> resolve_local_asset(
                 "asset file was not found",
                 ImportDiagnosticKind::unresolved_asset));
             return std::nullopt;
-        }
-        bytes = read_binary_file(path);
-        // Without a base directory a file keeps its absolute path.
-        asset.local_path = path.string();
+        case ContainedAssetStatus::too_large:
+            asset.diagnostics.push_back(make_import_diagnostic(
+                ImportDiagnosticSeverity::warning,
+                "asset-unresolved",
+                asset.original_uri,
+                "asset file is larger than the import limit",
+                ImportDiagnosticKind::unresolved_asset));
+            return std::nullopt;
+        case ContainedAssetStatus::ok:
+            break;
     }
+    auto bytes = std::move(read.bytes);
+    // A packaged DesignIR loads its document directory as the asset base, so
+    // the recorded path is the checked one, relative to that directory.
+    // Without a base directory a file keeps the path it was named by.
+    asset.local_path = base_directory.empty() ? path.string()
+                                              : read.resolved_relative.generic_string();
     if (bytes.empty()) {
         asset.diagnostics.push_back(make_import_diagnostic(
             ImportDiagnosticSeverity::warning,

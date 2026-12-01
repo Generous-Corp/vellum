@@ -1,20 +1,26 @@
 // Checks that DesignIR asset collection keeps a design to its own directory:
 // a local path that resolves outside it is refused before anything is looked
 // up or read, the same way whether the file exists, and a file inside it still
-// resolves. Also checks which directory network-fetched assets are cached in.
+// resolves. Also checks which directory network-fetched assets are cached in,
+// that image enrichment reads a manifest file only inside the design, and that
+// a cleaned knob disc written to the host cache records its full digest.
 
 #include "framework_test.hpp"
 
 #include <vellum/view/design_ir.hpp>
 #include <vellum/runtime/crypto.hpp>
 #include <vellum/view/design_ir_io.hpp>
+#include <vellum/view/design_import.hpp>
 
 #include <atomic>
 #include <thread>
 
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -233,6 +239,150 @@ FRAMEWORK_TEST(collection_without_a_design_directory_records_the_absolute_path) 
     if (manifest.assets.size() != 1) return;
     CHECK(!has_diagnostic(manifest.assets[0], "asset-outside-design"));
     CHECK(!manifest.assets[0].content_hash.empty());
+}
+
+// A minimal valid RGBA PNG: one stored (uncompressed) deflate block, so the
+// importer's own decoder reads it without any encoder in the test.
+std::string tiny_rgba_png(int width, int height, std::uint8_t alpha) {
+    auto crc32 = [](const std::string& data) {
+        std::uint32_t c = 0xFFFFFFFFu;
+        for (unsigned char byte : data) {
+            c ^= byte;
+            for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+        }
+        return c ^ 0xFFFFFFFFu;
+    };
+    auto be32 = [](std::uint32_t v) {
+        return std::string{static_cast<char>(v >> 24), static_cast<char>(v >> 16),
+                           static_cast<char>(v >> 8), static_cast<char>(v)};
+    };
+    auto chunk = [&](const std::string& type, const std::string& data) {
+        return be32(static_cast<std::uint32_t>(data.size())) + type + data + be32(crc32(type + data));
+    };
+    std::string raw;
+    for (int y = 0; y < height; ++y) {
+        raw.push_back('\0');
+        for (int x = 0; x < width; ++x) {
+            raw.push_back(static_cast<char>(200));
+            raw.push_back(static_cast<char>(120));
+            raw.push_back(static_cast<char>(40));
+            raw.push_back(static_cast<char>(alpha));
+        }
+    }
+    std::uint32_t a = 1, b = 0;
+    for (unsigned char byte : raw) {
+        a = (a + byte) % 65521;
+        b = (b + a) % 65521;
+    }
+    const auto len = static_cast<std::uint16_t>(raw.size());
+    std::string zlib = {static_cast<char>(0x78), static_cast<char>(0x01), static_cast<char>(0x01),
+                        static_cast<char>(len & 0xFF), static_cast<char>(len >> 8),
+                        static_cast<char>(~len & 0xFF), static_cast<char>((~len >> 8) & 0xFF)};
+    zlib += raw + be32((b << 16) | a);
+    std::string ihdr = be32(static_cast<std::uint32_t>(width)) +
+                       be32(static_cast<std::uint32_t>(height));
+    ihdr += std::string{8, 6, 0, 0, 0};
+    return std::string("\x89PNG\r\n\x1a\n", 8) + chunk("IHDR", ihdr) + chunk("IDAT", zlib) +
+           chunk("IEND", "");
+}
+
+// An image node naming manifest asset "art", whose recorded local_path is `local_path`.
+std::optional<std::string> enriched_asset_path(const std::string& local_path, const fs::path& base,
+                                               DesignIR* out = nullptr) {
+    DesignIR ir;
+    ir.root.type = "frame";
+    IRNode image;
+    image.type = "image";
+    image.attributes["asset_ref"] = "art";
+    ir.root.children.push_back(image);
+    IRAssetManifest manifest;
+    IRAssetRef asset;
+    asset.asset_id = "art";
+    asset.local_path = local_path;
+    manifest.assets.push_back(asset);
+    enrich_imported_image_asset_metadata(ir, manifest, base.string());
+    const auto& node = ir.root.children[0];
+    std::optional<std::string> found;
+    if (auto it = node.attributes.find("asset_path"); it != node.attributes.end())
+        found = it->second;
+    if (out != nullptr) *out = ir;
+    return found;
+}
+
+FRAMEWORK_TEST(enrichment_reads_no_manifest_file_outside_the_design) {
+    TempDir tmp("enrich-escape");
+    const auto design = tmp.path / "design";
+    fs::create_directories(design);
+    write_bytes(tmp.path / "outside.png", tiny_rgba_png(4, 4, 255));
+    std::error_code ec;
+    fs::create_symlink(tmp.path / "outside.png", design / "link.png", ec);
+    CHECK(!ec);
+    fs::create_symlink(tmp.path / "absent.png", design / "dangling.png", ec);
+    CHECK(!ec);
+
+    // An outside path, an outward symlink and a dangling outward symlink all
+    // leave the node without an asset path or anything read from the file.
+    for (const std::string local : {std::string("../outside.png"),
+                                    (tmp.path / "outside.png").string(), std::string("link.png"),
+                                    std::string("dangling.png")}) {
+        DesignIR ir;
+        CHECK(!enriched_asset_path(local, design, &ir).has_value());
+        CHECK(!ir.root.children[0].attributes.contains("png_natural_w"));
+    }
+}
+
+FRAMEWORK_TEST(enrichment_still_reads_a_manifest_file_inside_the_design) {
+    TempDir tmp("enrich-inside");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "art" / "disc.png", tiny_rgba_png(6, 5, 255));
+
+    DesignIR ir;
+    const auto path = enriched_asset_path("art/disc.png", design, &ir);
+    CHECK(path.has_value());
+    CHECK(path && fs::path(*path).filename() == "disc.png");
+    CHECK(ir.root.children[0].attributes["png_natural_w"] == "6");
+    CHECK(ir.root.children[0].attributes["png_natural_h"] == "5");
+}
+
+FRAMEWORK_TEST(a_cleaned_knob_disc_in_the_host_cache_records_its_full_digest) {
+    TempDir tmp("knob-clean");
+    const auto design = tmp.path / "design";
+    const auto cache = tmp.path / "cache";
+    write_bytes(design / "disc.png", tiny_rgba_png(8, 8, 255));
+    const char* prior = std::getenv("PULP_IMPORT_ASSET_CACHE");
+    const std::optional<std::string> saved = prior ? std::optional<std::string>(prior) : std::nullopt;
+    ::setenv("PULP_IMPORT_ASSET_CACHE", cache.c_str(), 1);
+
+    DesignIR ir;
+    ir.root.type = "frame";
+    IRNode knob;
+    knob.type = "frame";
+    knob.audio_widget = AudioWidgetType::knob;
+    knob.attributes["asset_ref"] = "disc";
+    knob.attributes["knob_ind_r_out"] = "0.9";
+    knob.style.render_bounds = IRStyle::RenderBounds{8, 8, 0, 0};
+    ir.root.children.push_back(knob);
+    IRAssetManifest manifest;
+    IRAssetRef asset;
+    asset.asset_id = "disc";
+    asset.local_path = "disc.png";
+    manifest.assets.push_back(asset);
+    enrich_imported_image_asset_metadata(ir, manifest, design.string());
+
+    if (saved) ::setenv("PULP_IMPORT_ASSET_CACHE", saved->c_str(), 1);
+    else ::unsetenv("PULP_IMPORT_ASSET_CACHE");
+
+    const auto& node = ir.root.children[0];
+    const auto path = node.attributes.find("asset_path");
+    const auto digest = node.attributes.find("asset_sha256");
+    CHECK(path != node.attributes.end() && digest != node.attributes.end());
+    if (path == node.attributes.end() || digest == node.attributes.end()) return;
+    CHECK(fs::path(path->second).parent_path() == cache);
+    CHECK(fs::path(path->second).filename().string().rfind("knobclean_", 0) == 0);
+    std::ifstream in(path->second, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), {});
+    CHECK(digest->second.size() == 64);
+    CHECK(digest->second == vellum::runtime::sha256_hex(std::string_view(bytes)));
 }
 
 FRAMEWORK_TEST(the_host_chooses_the_asset_cache_directory) {

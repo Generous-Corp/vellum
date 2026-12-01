@@ -1,0 +1,75 @@
+#pragma once
+
+// The one reader for files a design names. A design document chooses the
+// paths of its own assets, so every such path is judged against the directory
+// the document may read from, and the bytes returned are the bytes of the file
+// that judgement was made on: the file is opened once and checked through its
+// descriptor, never checked by name and then opened again.
+
+#include <cstdint>
+#include <filesystem>
+#include <string_view>
+#include <vector>
+
+namespace vellum::view {
+
+enum class ContainedAssetStatus {
+    ok,        ///< The file lies inside the directory and its bytes were read.
+    outside,   ///< The path resolves outside the directory, through any symlink.
+    missing,   ///< Inside the directory, but no readable regular file is there.
+    too_large, ///< Inside the directory, but larger than the caller's limit.
+};
+
+struct ContainedAsset {
+    ContainedAssetStatus status = ContainedAssetStatus::missing;
+    std::vector<std::uint8_t> bytes;
+    /// The symlink-free absolute path of the file read; empty unless ok.
+    std::filesystem::path resolved;
+    /// `resolved` relative to the symlink-free directory; empty unless ok
+    /// and a directory was given.
+    std::filesystem::path resolved_relative;
+};
+
+/// The largest design asset read when a caller names no smaller limit.
+inline constexpr std::uint64_t kMaxDesignAssetBytes = 256ull * 1024 * 1024;
+
+/// Resolves `path` one component at a time the way the kernel walks it,
+/// without needing the target to exist. A symlink is followed through its own
+/// text even when it dangles, `..` applies to the resolved directory rather
+/// than the spelled one, and components that do not exist are joined as
+/// written. An empty result means a symlink loop or an unreadable link.
+std::filesystem::path resolve_asset_path_components(const std::filesystem::path& path);
+
+/// True when `resolved` (already free of symlinks) lies strictly inside
+/// `real_base`.
+bool resolved_path_within(const std::filesystem::path& resolved,
+                          const std::filesystem::path& real_base);
+
+/// Reads the file `path` names (relative to `directory` when relative) only
+/// when it resolves inside `directory`. The verdict is reached on the path's
+/// text and its symlinks before any read, so an existing and a missing file
+/// outside the directory are both `outside`, and a dangling symlink pointing
+/// out is `outside` too. The file is then opened without following a final
+/// symlink and the opened descriptor's own location is checked again, so a
+/// component swapped after the walk is refused rather than read. With an
+/// empty `directory` there is nothing to escape: the file is read as named,
+/// still through one descriptor.
+ContainedAsset read_contained_asset(const std::filesystem::path& path,
+                                    const std::filesystem::path& directory,
+                                    std::uint64_t max_bytes = kMaxDesignAssetBytes);
+
+/// Reads a file from a host-chosen cache directory. The cache is shared by
+/// every design, so a file there is returned only when it lies inside
+/// `cache_directory` and its bytes hash to `expected_sha256` (a bare
+/// 64-digit hex SHA-256, either case). Every other outcome, a missing file
+/// included, is `outside`.
+ContainedAsset read_cached_asset(const std::filesystem::path& path,
+                                 const std::filesystem::path& cache_directory,
+                                 std::string_view expected_sha256,
+                                 std::uint64_t max_bytes = kMaxDesignAssetBytes);
+
+/// True when `bytes` hash to `expected_sha256`, a bare 64-digit hex SHA-256 in
+/// either case. Anything else as `expected_sha256` never matches.
+bool bytes_match_sha256(const std::vector<std::uint8_t>& bytes, std::string_view expected_sha256);
+
+} // namespace vellum::view

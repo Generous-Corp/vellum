@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 
 namespace vellum::canvas {
@@ -18,5 +20,8 @@ enum class ImageFileProbe {
 /// Raster formats only; an SVG is not an encoded raster and reports
 /// undecodable. File I/O — never call it on the audio or render thread.
 ImageFileProbe probe_image_file(const std::string& path);
+
+/// probe_image_file for encoded bytes already read into memory.
+ImageFileProbe probe_image_data(const std::uint8_t* data, std::size_t size);
 
 } // namespace vellum::canvas

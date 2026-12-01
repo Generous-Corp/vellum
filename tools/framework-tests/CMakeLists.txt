@@ -196,6 +196,9 @@ vellum_add_framework_test(native-materializer-part3
 vellum_add_framework_test(native-materializer-part4
     SOURCES native_materializer_part4_test.cpp
     UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
+# The shipped-font containment cases copy a real face into the design.
+target_compile_definitions(vellum-framework-native-materializer-part4-test PRIVATE
+    VELLUM_TEST_FONT_PATH="${PROJECT_SOURCE_DIR}/framework/external/fonts/Jost-Regular.ttf")
 
 vellum_add_framework_test(param-model-binding
     SOURCES param_model_binding_test.cpp

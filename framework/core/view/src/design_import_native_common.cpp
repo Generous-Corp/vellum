@@ -2080,12 +2080,36 @@ bool apply_designed_body_skin(View& control, const IRNode& node) {
     return true;
 }
 
-std::string captured_art_path(
-    std::string path, const NativeMaterializeOptions& options) {
-    std::filesystem::path resolved{std::move(path)};
-    if (resolved.is_relative() && !options.asset_base_directory.empty())
-        resolved = options.asset_base_directory / resolved;
-    return resolved.string();
+// Captured control art the node names by `path_key`, read once through the
+// contained reader and held as encoded bytes, so nothing opens the path again
+// at paint time. Art in the host's asset cache loads only when its bytes hash
+// to the full digest the node records under `sha256_key`. nullptr when the
+// path is missing, refused or unreadable.
+std::shared_ptr<SpriteStrip> load_captured_art_strip(const IRNode& node,
+                                                     std::string_view path_key,
+                                                     std::string_view sha256_key, int width,
+                                                     int height,
+                                                     const NativeMaterializeOptions& options) {
+    const auto raw = attr(node, path_key);
+    if (!raw || raw->empty()) return nullptr;
+    const auto digest = sha256_key.empty() ? std::nullopt : attr(node, sha256_key);
+    ResolvedAssetFile file;
+    const auto read = read_design_named_path(*raw, options.asset_base_directory,
+                                             digest ? std::string_view(*digest) : std::string_view{},
+                                             file);
+    if (read != DesignPathRead::ok) {
+        if (read == DesignPathRead::refused)
+            runtime::log_warn("design-import: captured art '{}' refused: {} resolves outside the "
+                              "document directory '{}'",
+                              *raw, std::string(path_key),
+                              options.asset_base_directory.generic_string());
+        return nullptr;
+    }
+    if (file.bytes.empty()) return nullptr;
+    auto strip = std::make_shared<SpriteStrip>();
+    strip->load_encoded(std::move(file.bytes), width, height, 1,
+                        SpriteStrip::Orientation::vertical);
+    return strip;
 }
 
 void apply_captured_art_knob_skin(
@@ -2096,11 +2120,11 @@ void apply_captured_art_knob_skin(
     const float pw = attr_float(node, "png_natural_w").value_or(0.0f);
     const float ph = attr_float(node, "png_natural_h").value_or(0.0f);
     if (pw <= 0.0f || ph <= 0.0f) return;
-    auto strip = std::make_shared<SpriteStrip>();
-    strip->load_from_file(captured_art_path(*skin, options),
-                          static_cast<int>(pw), static_cast<int>(ph), 1,
-                          SpriteStrip::Orientation::vertical);
-    knob.set_sprite_strip(std::move(strip));
+    // Art that is refused or missing leaves the knob without a strip; the
+    // captured placement below still describes the design's raster.
+    if (auto strip = load_captured_art_strip(node, "asset_path", "asset_sha256",
+                                             static_cast<int>(pw), static_cast<int>(ph), options))
+        knob.set_sprite_strip(std::move(strip));
     const float dpr = attr_float(node, "captured_raster_dpr").value_or(0.0f);
     const float x_px = attr_float(node, "captured_raster_origin_x_px").value_or(0.0f);
     const float y_px = attr_float(node, "captured_raster_origin_y_px").value_or(0.0f);
@@ -2182,17 +2206,13 @@ void apply_captured_art_fader_skin(
         indicator_w <= 0.0f || indicator_h <= 0.0f)
         return;
 
-    auto body = std::make_shared<SpriteStrip>();
-    body->load_from_file(captured_art_path(*body_path, options),
-                         static_cast<int>(body_w),
-                         static_cast<int>(body_h), 1,
-                         SpriteStrip::Orientation::vertical);
-    auto indicator = std::make_shared<SpriteStrip>();
-    indicator->load_from_file(captured_art_path(*indicator_path, options),
-                              static_cast<int>(indicator_w),
-                              static_cast<int>(indicator_h), 1,
-                              SpriteStrip::Orientation::vertical);
-    if (!body->loaded() || !indicator->loaded()) return;
+    auto body = load_captured_art_strip(node, "fader_body_asset_path", {},
+                                        static_cast<int>(body_w), static_cast<int>(body_h),
+                                        options);
+    auto indicator = load_captured_art_strip(node, "fader_indicator_asset_path", {},
+                                             static_cast<int>(indicator_w),
+                                             static_cast<int>(indicator_h), options);
+    if (!body || !indicator || !body->loaded() || !indicator->loaded()) return;
     fader.set_captured_art(
         std::move(body), std::move(indicator),
         attr_float(node, "fader_indicator_cross").value_or(0.5f),
@@ -2511,10 +2531,24 @@ std::unique_ptr<View> make_widget(const IRNode& node,
             const IRAssetRef* asset = manifest.resolve(*asset_id);
             if (asset == nullptr)
                 return make_asset_placeholder(node, path, *asset_id, diagnostics);
-            auto uri = resolved_asset_uri(*asset, options.asset_base_directory);
+            // The bytes are read once through the contained reader, which
+            // picks the file and checks that it decodes. The view is handed
+            // the path those bytes came from, because its silhouette fill
+            // masks by file.
+            std::string uri;
+            if (auto file = read_asset_file(*asset, options.asset_base_directory)) {
+                uri = "file://" + file->path.generic_string();
+                append_undecodable_image_diagnostic(node, path, *asset, file->path.generic_string(),
+                                                    file->bytes, diagnostics);
+            } else if (asset->original_uri.rfind("data:", 0) == 0 ||
+                       asset->original_uri.rfind("resource:", 0) == 0 ||
+                       asset->original_uri.rfind("memory:", 0) == 0) {
+                uri = asset->original_uri;
+            } else {
+                log_unresolvable_asset(*asset, options.asset_base_directory);
+            }
             if (uri.empty())
                 return make_asset_placeholder(node, path, *asset_id, diagnostics);
-            append_undecodable_image_diagnostic(node, path, *asset, uri, diagnostics);
             auto image = std::make_unique<ImageView>();
             image->set_image_source(uri);
             // Forward the importer-sampled per-shape gradient. Storing it is

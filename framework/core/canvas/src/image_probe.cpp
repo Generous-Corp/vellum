@@ -60,14 +60,7 @@ bool png_structure_intact(const std::uint8_t* p, std::size_t size) {
     return false;
 }
 
-} // namespace
-#endif
-
-ImageFileProbe probe_image_file(const std::string& path) {
-#ifdef PULP_HAS_SKIA
-    if (path.empty())
-        return ImageFileProbe::undecodable;
-    auto data = SkData::MakeFromFileName(path.c_str());
+ImageFileProbe probe_sk_data(const sk_sp<SkData>& data) {
     if (!data)
         return ImageFileProbe::undecodable;
     if (!png_structure_intact(data->bytes(), data->size()))
@@ -78,8 +71,30 @@ ImageFileProbe probe_image_file(const std::string& path) {
     auto [image, result] = codec->getImage();
     return image && result == SkCodec::kSuccess ? ImageFileProbe::decodes
                                                 : ImageFileProbe::undecodable;
+}
+
+} // namespace
+#endif
+
+ImageFileProbe probe_image_file(const std::string& path) {
+#ifdef PULP_HAS_SKIA
+    if (path.empty())
+        return ImageFileProbe::undecodable;
+    return probe_sk_data(SkData::MakeFromFileName(path.c_str()));
 #else
     (void)path;
+    return ImageFileProbe::unavailable;
+#endif
+}
+
+ImageFileProbe probe_image_data(const std::uint8_t* data, std::size_t size) {
+#ifdef PULP_HAS_SKIA
+    if (data == nullptr || size == 0)
+        return ImageFileProbe::undecodable;
+    return probe_sk_data(SkData::MakeWithCopy(data, size));
+#else
+    (void)data;
+    (void)size;
     return ImageFileProbe::unavailable;
 #endif
 }

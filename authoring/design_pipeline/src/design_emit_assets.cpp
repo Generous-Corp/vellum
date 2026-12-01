@@ -11,10 +11,12 @@
 #include <vellum/runtime/base64.hpp>
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -43,7 +45,10 @@ bool localize_ir_assets(
     std::unordered_map<std::string, std::string> rel_by_source;   // abs source → assets/<file>
     std::unordered_map<std::string, std::string> hash_by_source;
     std::unordered_map<std::string, std::string> source_by_name;  // <file> → abs source
-    struct Copy { fs::path source; fs::path destination; std::string hash; };
+    // A copy writes the bytes read when the source was checked, so the file
+    // written is the file that was judged, never a later one at its path.
+    struct Copy { fs::path source; fs::path destination; std::string hash;
+                  std::shared_ptr<const std::vector<std::uint8_t>> bytes; };
     std::vector<Copy> copies;
     std::unordered_set<std::string> svg_ids;
     std::function<void(const IRNode&)> collect_svg = [&](const IRNode& node) {
@@ -71,7 +76,8 @@ bool localize_ir_assets(
 
     auto localize = [&](std::string& path_ref,
                         std::string_view content_hash = {},
-                        fs::path* validated_source = nullptr) {
+                        fs::path* validated_source = nullptr,
+                        std::vector<std::uint8_t>* validated_bytes = nullptr) {
         if (path_ref.empty()) return;
         fs::path src(path_ref);
         if (src.is_relative()) src = input_directory / src;
@@ -87,25 +93,28 @@ bool localize_ir_assets(
         vellum::view::IRAssetRef reference;
         reference.content_hash = std::string(content_hash);
         // Node and font references may reuse a manifest-verified cache asset.
+        const std::string named_source = src.string();
         if (reference.content_hash.empty()) {
-            if (auto hash = hash_by_source.find(src.string()); hash != hash_by_source.end())
+            if (auto hash = hash_by_source.find(named_source); hash != hash_by_source.end())
                 reference.content_hash = hash->second;
         }
-        const auto contained = vellum::view::contained_asset_file(
+        auto contained = vellum::view::read_manifest_asset_path(
             reference, path_ref, input_directory, "asset_path");
         if (!contained) {
             fail("referenced asset is missing or outside the document directory: " + path_ref);
             return;
         }
-        src = *contained;
+        src = contained->path;
+        auto bytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(contained->bytes));
         std::error_code lec;
-        const auto actual_hash = file_sha256(src);
-        if (actual_hash.empty() || (!reference.content_hash.empty() &&
-            !vellum::view::asset_file_matches_declared_sha256(reference, src))) {
+        const auto actual_hash = vellum::runtime::sha256_hex(bytes->data(), bytes->size());
+        if (bytes->empty() || (!reference.content_hash.empty() &&
+            !vellum::view::asset_bytes_match_declared_sha256(reference, *bytes))) {
             fail("source asset hash mismatch: " + src.string());
             return;
         }
         if (validated_source) *validated_source = src;
+        if (validated_bytes) *validated_bytes = *bytes;
         // Every manifest occurrence must validate its own hash, including cache hits.
         if (auto hit = rel_by_source.find(src.string()); hit != rel_by_source.end()) {
             path_ref = hit->second;
@@ -136,12 +145,13 @@ bool localize_ir_assets(
                 return;
             }
         }
-        if (!same_file && !destination_exists) copies.push_back({src, dst, expected_hash});
+        if (!same_file && !destination_exists) copies.push_back({src, dst, expected_hash, bytes});
         // generic_string(): the relative path is baked into generated JS and
         // must use '/' on every platform (same reason as the resolve pass).
         std::string rel = (fs::path("assets") / name).generic_string();
         rel_by_source.emplace(src.string(), rel);
         hash_by_source.emplace(src.string(), actual_hash);
+        hash_by_source.emplace(named_source, actual_hash);
         source_by_name.emplace(std::move(name), src.string());
         path_ref = rel;
     };
@@ -151,29 +161,29 @@ bool localize_ir_assets(
             if (asset.original_uri.starts_with("file://")) {
                 asset.local_path = asset.original_uri.substr(7);
             } else if (svg_ids.contains(asset.asset_id) && !asset.original_uri.starts_with("data:")) {
-                const auto source = vellum::view::resolve_asset_file(asset, input_directory);
+                const auto source = vellum::view::read_asset_file(asset, input_directory);
                 if (!source) {
                     fail("cannot resolve SVG asset: " + asset.asset_id);
                     continue;
                 }
-                asset.local_path = source->string();
+                asset.local_path = source->path.string();
             } else {
                 continue;
             }
         }
         auto localized = *asset.local_path;
         fs::path validated_source;
-        localize(localized, asset.content_hash, &validated_source);
+        std::vector<std::uint8_t> validated_bytes;
+        localize(localized, asset.content_hash, &validated_source, &validated_bytes);
         // Faithful SVG lowering reads bytes during code generation. Preserve
-        // them in its supported inline URI before replacing the source path.
+        // the bytes that were verified in its supported inline URI before
+        // replacing the source path.
         if (succeeded && svg_ids.contains(asset.asset_id) &&
             !asset.original_uri.starts_with("data:")) {
-            std::ifstream in(validated_source, std::ios::binary);
-            const std::string bytes((std::istreambuf_iterator<char>(in)), {});
-            if (!in || in.bad() ||
-                vellum::runtime::sha256_hex(bytes) != hash_by_source.at(validated_source.string()))
+            if (validated_bytes.empty())
                 fail("cannot read verified SVG asset: " + validated_source.string());
-            else asset.original_uri = "data:image/svg+xml;base64," + vellum::runtime::base64_encode(bytes);
+            else asset.original_uri = "data:image/svg+xml;base64," +
+                vellum::runtime::base64_encode(validated_bytes.data(), validated_bytes.size());
         }
         asset.local_path = std::move(localized);
     }
@@ -220,7 +230,14 @@ bool localize_ir_assets(
         std::error_code lec;
         const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
         const fs::path staged = assets_dir / (name + ".tmp-" + std::to_string(nonce));
-        fs::copy_file(src, staged, fs::copy_options::none, lec);
+        {
+            std::ofstream out(staged, std::ios::binary | std::ios::trunc);
+            if (out)
+                out.write(reinterpret_cast<const char*>(copy.bytes->data()),
+                          static_cast<std::streamsize>(copy.bytes->size()));
+            if (!out)
+                lec = std::make_error_code(std::errc::io_error);
+        }
         if (!lec && file_sha256(staged) != expected_hash) {
             fs::remove(staged, lec);
             fail("localized asset failed hash verification: " + dst.string());

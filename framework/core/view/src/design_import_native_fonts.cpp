@@ -14,6 +14,7 @@
 // file), so two designs that both ship a "JetBrains Mono" never share a
 // registry entry, and a changed file gets a new one.
 #include "design_import_native_common.hpp"
+#include "design_ir_helpers.hpp"
 
 #include <vellum/canvas/bundled_fonts.hpp>
 #include <vellum/view/font_container.hpp>
@@ -22,12 +23,9 @@
 
 #include <algorithm>
 #include <cctype>
-#include <fstream>
-#include <iterator>
 #include <map>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <vector>
 
 namespace vellum::view {
@@ -59,28 +57,30 @@ std::optional<std::vector<std::uint8_t>> read_font(const IRFontAsset& face,
                                                    const IRAssetManifest& manifest,
                                                    const NativeMaterializeOptions& options) {
     const IRAssetRef* asset = manifest.resolve(face.asset_id);
-    std::string path = asset && asset->local_path ? *asset->local_path : face.resolved_path;
-    if (path.empty())
+    const std::string path = asset && asset->local_path ? *asset->local_path : face.resolved_path;
+    // The design names the font file, so it is read through the contained
+    // reader: inside the document directory, or in the host's asset cache
+    // under the manifest's digest, and never past the shipped-font limit.
+    ResolvedAssetFile file;
+    const auto read = read_design_named_path(path, options.asset_base_directory,
+                                             asset ? asset_content_hash_stem(*asset) : std::string{},
+                                             file, vellum::view::kMaxShippedFontBytes);
+    if (read != DesignPathRead::ok) {
+        if (read == DesignPathRead::refused)
+            runtime::log_warn("design-import: font asset '{}' refused: '{}' resolves outside the "
+                              "document directory '{}'",
+                              face.asset_id, path, options.asset_base_directory.generic_string());
         return std::nullopt;
-    std::filesystem::path resolved{path};
-    if (resolved.is_relative() && !options.asset_base_directory.empty())
-        resolved = options.asset_base_directory / resolved;
-    std::error_code ec;
-    const auto size = std::filesystem::file_size(resolved, ec);
-    if (ec || size == 0 || size > vellum::view::kMaxShippedFontBytes)
-        return std::nullopt;
-    std::ifstream in(resolved, std::ios::binary);
-    if (!in)
-        return std::nullopt;
-    std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(in),
-                                    std::istreambuf_iterator<char>()};
+    }
+    auto& bytes = file.bytes;
     // A file that no longer holds the bytes the manifest recorded is not the
     // face the design was captured with.
-    if (!vellum::view::has_font_container_signature(bytes.data(), bytes.size()) ||
+    if (bytes.empty() ||
+        !vellum::view::has_font_container_signature(bytes.data(), bytes.size()) ||
         (asset && !asset->content_hash.empty() &&
          vellum::runtime::sha256_hex(bytes.data(), bytes.size()) != asset->content_hash))
         return std::nullopt;
-    return bytes;
+    return std::move(bytes);
 }
 
 bool register_face(const std::vector<std::uint8_t>& bytes, const std::string& family) {
