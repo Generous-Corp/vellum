@@ -168,8 +168,8 @@ inline void materialize_manifest_image_uris(
     // raw path left beside it, the same precedence the native materializer
     // uses, and an identity the manifest cannot resolve leaves no path at all.
     // Declared sizes follow the native rules too: an out-of-range declaration
-    // drops the art, and a missing, empty or sub-pixel one takes the asset's
-    // own size.
+    // drops the art, a usable one is rounded to whole pixels, and a missing,
+    // empty or sub-pixel one takes the asset's own size.
     if (node.audio_widget == AudioWidgetType::fader) {
         struct FaderArtKeys {
             const char* path;
@@ -206,8 +206,12 @@ inline void materialize_manifest_image_uris(
             for (const auto& [key, value, fallback] :
                  {std::tuple{keys.natural_w, declared_w, asset->width},
                   std::tuple{keys.natural_h, declared_h, asset->height}}) {
-                if (value.pixels)
+                // A usable declaration is written back in whole pixels, as
+                // the native loader cuts the sprite at.
+                if (value.pixels) {
+                    node.attributes[key] = std::to_string(*value.pixels);
                     continue;
+                }
                 if (const auto size = fader_art_dimension(fallback))
                     node.attributes[key] = std::to_string(*size);
             }

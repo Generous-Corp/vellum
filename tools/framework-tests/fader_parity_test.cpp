@@ -509,6 +509,9 @@ FRAMEWORK_TEST(generated_code_takes_the_asset_size_for_an_unset_declared_fader_d
         // A usable declaration still wins over the asset's size.
         CHECK(generate_pulp_js(design("24", "12"), codegen)
                   .find("'file:///art/ind.png', 24, 12") != std::string::npos);
+        // A fractional declaration is cut at whole pixels, as the native loader rounds it.
+        CHECK(generate_pulp_js(design("24.6", "12"), codegen)
+                  .find("'file:///art/ind.png', 25, 12") != std::string::npos);
         // An out-of-range declaration drops the art, as the native loader does.
         CHECK(generate_pulp_js(design("inf", "10"), codegen).find("file:///art/ind.png") ==
               std::string::npos);
