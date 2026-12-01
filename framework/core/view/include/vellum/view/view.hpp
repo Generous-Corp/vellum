@@ -1734,9 +1734,15 @@ public:
         /// moves, presses, drags and releases all update it, and
         /// `over_surface` is false before any of them and after the pointer
         /// leaves. `modifiers` follows the newest modifier report. The device
-        /// fields identify the hovering pointer. `path` holds the views hover
-        /// was last brought up to date for, hit view first, and `local` is the
-        /// pointer's position in the hit view.
+        /// fields identify the hovering pointer.
+        ///
+        /// The remaining fields are internal bookkeeping of
+        /// `simulate_hover` and `reevaluate_stationary_hover`; nothing else
+        /// should read or write them. `path` holds the views hover was last
+        /// brought up to date for, hit view first, and `local` is the
+        /// pointer's position in the hit view. `dispatch_depth` counts open
+        /// `InputDispatchScope`s, and `settle_deferred` records a settle
+        /// skipped while one was open.
         struct HoverPointer {
             Point position{};
             bool over_surface = false;
@@ -1748,6 +1754,8 @@ public:
             float azimuth_angle = 0.0f;
             std::vector<ViewCapture> path;
             Point local{};
+            int dispatch_depth = 0;
+            bool settle_deferred = false;
         };
         HoverPointer hover_pointer;
         /// Instance id of the trigger the latest press reached (0: none); a

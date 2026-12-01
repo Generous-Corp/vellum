@@ -491,11 +491,19 @@ private:
 #else
         VellumMirrorMetalView* view = [[view_ retain] autorelease];
 #endif
+        // Cleared on every way out, a throwing callback included, so one
+        // failed settle cannot leave every later frame returning early; never
+        // written once the host is gone.
+        struct SettlingFlag {
+            const std::shared_ptr<std::atomic<bool>>& alive;
+            bool& flag;
+            ~SettlingFlag() {
+                if (alive->load(std::memory_order_acquire)) flag = false;
+            }
+        } settling{alive, settling_hover_};
         settling_hover_ = true;
         [view reconcileStationaryHover];
-        if (!alive->load(std::memory_order_acquire)) return false;
-        settling_hover_ = false;
-        return true;
+        return alive->load(std::memory_order_acquire);
     }
     void paint_scene(canvas::Canvas& canvas) {
         canvas.set_fill_color(canvas::Color::hex(background_rgb_));

@@ -220,27 +220,14 @@ void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers = 0);
 void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers,
                         const PointerAttributes& pointer);
 
-/// What a frame repainted, in root coordinates, as far as a host knows it.
-/// `full` is the safe default: assume anything may have moved.
-struct HoverDamage {
-    bool full = true;
-    bool has_bounds = false;
-    Rect bounds{};
-
-    static HoverDamage everything() { return {}; }
-    static HoverDamage region(Rect r) { return {false, true, r}; }
-};
-
 /// Bring hover state back in line with what is on screen after a frame in
 /// which content may have moved under a pointer that did not.
 ///
 /// Scrolling, an animation, a layout change or a list reorder can slide a
 /// different view under a stationary pointer, and no pointer event arrives to
 /// say so. Call this once per frame after layout has completed and before
-/// paint, so the frame paints the hover state it established. It does nothing
-/// unless the frame's damage covers the pointer's last position, so a frame
-/// that repainted elsewhere costs one comparison. When it runs it hit-tests
-/// that position once and:
+/// paint, so the frame paints the hover state it established. It hit-tests the
+/// pointer's last position once and:
 ///   - if the hit view or any view on its path to the root changed (a view
 ///     reparented under the pointer counts), runs the full hover pass
 ///     (`deliver_hover_move`): exits, enters, the positioned move and the
@@ -251,8 +238,42 @@ struct HoverDamage {
 ///   - otherwise does nothing.
 /// It does nothing while any button of the hovering pointer is held, before
 /// any pointer event, and after the pointer has left the surface. After a drag
-/// it works from the release point. Returns true when anything was delivered.
-bool reevaluate_stationary_hover(View& root, const HoverDamage& damage = HoverDamage{});
+/// it works from the release point.
+///
+/// A frame painted from inside a pointer, key or click handler (a host that
+/// paints synchronously on repaint) must not run hover callbacks inside that
+/// handler's stack. While an `InputDispatchScope` is open on the tree this
+/// does nothing and remembers that a settle is owed; the outermost scope then
+/// requests a frame, and the settle runs in it. Returns true when anything was
+/// delivered.
+bool reevaluate_stationary_hover(View& root);
+
+/// Marks a pointer, key or click dispatch in flight on `root`'s tree for the
+/// scope's lifetime. The portable delivery verbs open one; a host opens one
+/// around any handler it runs itself, such as a deferred click. Scopes nest.
+/// When the outermost one ends and a stationary-hover settle was deferred
+/// meanwhile, it calls `root.request_repaint()` so the settle runs on the next
+/// frame. `root` must outlive the scope.
+class InputDispatchScope {
+public:
+    explicit InputDispatchScope(View& root) noexcept;
+    ~InputDispatchScope();
+    InputDispatchScope(const InputDispatchScope&) = delete;
+    InputDispatchScope& operator=(const InputDispatchScope&) = delete;
+
+private:
+    View* root_;
+};
+
+/// A mouse or pen button went down at `root_pt`, whatever the press reaches:
+/// nothing, a disabled view, an overlay that consumes it, or a recognizer
+/// that claims it. Records the button as physically down, owned by no view,
+/// until `end_pointer_press`, `deliver_mouse_up`, `deliver_mouse_cancel` or a
+/// buttonless move ends it, so no stationary hover runs meanwhile. A host
+/// calls it first on every press; `deliver_mouse_down` then gives the press
+/// its view.
+void note_pointer_press(View& root, Point root_pt, uint16_t modifiers,
+                        MouseButton button, const PointerAttributes& pointer);
 
 /// The open ComboBox dropdown in `root` while its combo is effectively enabled,
 /// else null. Hosts route press, wheel and hover straight to an open dropdown

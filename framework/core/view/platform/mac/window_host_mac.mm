@@ -288,6 +288,13 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
                 [self.window makeFirstResponder:self];
             }
             auto pt = [self localPoint:event];
+            // The button is down whatever this press reaches: nothing, a
+            // disabled view, an overlay that consumes it or a recognizer that
+            // claims it. -mouseUp: ends it on every path.
+            vellum::view::note_pointer_press(*self.rootView, pt,
+                                             modifiers_from_ns_flags(event.modifierFlags),
+                                             vellum::view::MouseButton::left,
+                                             vellum::view::PointerAttributes{});
 
             // The Obj-C `_focusedView` ivar is a parallel
             // pointer to `vellum::view::View::focused_input_`. The static is
@@ -637,6 +644,23 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
 }
 
 - (void)mouseUp:(NSEvent*)event {
+    // However this release is routed, the left button is now up. When that ends
+    // a press no delivery ended, ask for the frame that settles hover.
+    struct LeftButtonUp {
+        VellumMirrorView* view;
+        ~LeftButtonUp() {
+            vellum::view::View* root = view.rootView;
+            if (!root) return;
+            bool pressed = false;
+            for (const auto& record : root->tree_interaction().pressed_targets)
+                if (record.pointer_id == 0 && record.button == vellum::view::MouseButton::left)
+                    pressed = true;
+            if (!pressed) return;
+            vellum::view::end_pointer_press(*root, vellum::view::MouseButton::left,
+                                            vellum::view::PointerAttributes{});
+            [view setNeedsDisplay:YES];
+        }
+    } left_button_up{self};
     @try {
         try {
             // A release must never reach a handler before the motion that
@@ -705,8 +729,12 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
                 auto modifiers = modifiers_from_ns_flags(event.modifierFlags);
                 std::shared_ptr<std::atomic<bool>> aliveToken = _deferredClickAlive;
                 auto global_click = self.rootView->on_global_click;
+                // The click runs later, from the main queue. -prepareForTeardown
+                // clears aliveToken before the host and its root go away, so the
+                // block reaches this root only while it is live.
+                vellum::view::View* clickRoot = self.rootView;
                 vellum::view::MouseUpHost up_host;
-                up_host.fire_click = [aliveToken, global_click](
+                up_host.fire_click = [aliveToken, global_click, clickRoot](
                         const std::function<void()>& click_handler_ref,
                         const std::string& clicked_id, uint16_t mods) {
                     // global_click reports the immediate hit id (matches the
@@ -735,6 +763,9 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
                             return;
                         @try {
                             try {
+                                // A click handler is a dispatch: a frame it
+                                // paints owes its hover settle to the next one.
+                                vellum::view::InputDispatchScope scope(*clickRoot);
                                 if (click_handler) click_handler();
                                 if (global_click) global_click(id_copy, mods);
                             } catch (const std::exception& e) {

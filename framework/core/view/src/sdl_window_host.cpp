@@ -116,6 +116,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
     }
 
     ~SdlWindowHostImpl() {
+        *alive_ = false;
         root_.set_frame_clock(nullptr);
         shutdown_dispatcher();
 #ifdef PULP_HAS_SKIA
@@ -328,6 +329,14 @@ class SdlWindowHostImpl : public SdlWindowHost {
             }
 
             drain_dispatcher_tasks();
+            // Content may have moved under a still pointer: settle hover before
+            // resolving the cursor. A hover callback may destroy this host, and
+            // then the loop must stop without touching it.
+            {
+                const auto alive = alive_;
+                reevaluate_stationary_hover(root_);
+                if (!*alive) return;
+            }
             publish_cursor();
 
             // Service inbound accessibility IPC (Linux AT-SPI registry / Orca
@@ -454,6 +463,9 @@ private:
     int click_count_ = 1;
     HoverCursorTracker hover_cursor_;
     SDL_Cursor* cursor_ = nullptr;
+    // Cleared by the destructor; a hover callback may destroy the host from
+    // inside its own event loop.
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 
     static uint16_t modifiers(SDL_Keymod state) {
         uint16_t result = 0;

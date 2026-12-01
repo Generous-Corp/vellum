@@ -12,7 +12,10 @@
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
 
+#include <cmath>
 #include <cstddef>
+#include <functional>
+#include <string>
 #include <cstring>
 #include <memory>
 #include <new>
@@ -154,17 +157,57 @@ FRAMEWORK_TEST(the_same_row_moving_under_the_pointer_gets_a_positioned_move_only
     CHECK(list.rows[1]->last_local.y == 15.0f);
 }
 
-FRAMEWORK_TEST(damage_that_misses_the_pointer_does_no_work) {
-    List list;
-    deliver_hover_move(list.root, {50, 30});
-    list.scroll->set_scroll(0, 40);
+// A click handler that changes layout and paints a frame synchronously (a
+// plug-in host paints on repaint) must not get hover callbacks inside its own
+// stack. The settle waits for the next frame.
+FRAMEWORK_TEST(a_settle_inside_a_click_handler_waits_for_the_next_frame) {
+    Strip s;
+    deliver_hover_move(s.root, {50, 50});
+    CHECK(deliver_mouse_down(s.root, s.a, {50, 50}, 0));
 
-    CHECK(!reevaluate_stationary_hover(list.root, HoverDamage::region({0, 60, 200, 40})));
-    CHECK(list.rows[1]->is_hovered());  // stale: the frame never touched it
+    bool settled_inside = true;
+    int enters_inside = -1;
+    s.a->on_click = [&] {
+        s.a->set_bounds({100, 0, 100, 100});
+        s.b->set_bounds({0, 0, 100, 100});
+        settled_inside = reevaluate_stationary_hover(s.root);
+        enters_inside = s.b->enters;
+    };
+    MouseUpHost host;
+    host.fire_click = [](const std::function<void()>& handler, const std::string&, uint16_t) {
+        if (handler) handler();
+    };
+    deliver_mouse_up(s.root, s.a, {50, 50}, 0, 1, host);
+    CHECK(!settled_inside);
+    CHECK(enters_inside == 0);
+    CHECK(!s.b->is_hovered());
 
-    CHECK(reevaluate_stationary_hover(list.root, HoverDamage::region({0, 20, 200, 20})));
-    CHECK(!list.rows[1]->is_hovered());
-    CHECK(list.rows[3]->is_hovered());
+    CHECK(reevaluate_stationary_hover(s.root));
+    CHECK(s.b->is_hovered());
+    CHECK(s.b->enters == 1);
+}
+
+// A frame painted from an exit callback of a hover pass that a host started
+// directly settles at the pointer's new position, never back at the old one.
+FRAMEWORK_TEST(a_frame_painted_by_an_exit_callback_settles_at_the_new_position) {
+    View root;
+    root.set_bounds({0, 0, 200, 100});
+    Row* under = add<Row>(root, {0, 0, 100, 100});
+    Row* over = add<Row>(root, {0, 0, 100, 100});
+    Row* right = add<Row>(root, {100, 0, 100, 100});
+    root.simulate_hover({50, 50});
+    CHECK(over->is_hovered());
+    CHECK(!under->is_hovered());
+
+    over->on_hover_leave = [&] {
+        over->set_visible(false);
+        reevaluate_stationary_hover(root);  // the frame a repaint paints now
+    };
+    root.simulate_hover({150, 50});
+    CHECK(right->is_hovered());
+    CHECK(!under->is_hovered());
+    CHECK(under->enters == 0);
+    CHECK(!over->is_hovered());
 }
 
 FRAMEWORK_TEST(content_that_leaves_the_pointer_clears_hover) {
@@ -235,7 +278,9 @@ FRAMEWORK_TEST(a_press_whose_target_left_the_tree_does_not_hold_hover) {
     CHECK(!s.c->is_hovered());
 }
 
-FRAMEWORK_TEST(the_per_frame_cursor_poll_also_repairs_hover) {
+// Resolving the cursor runs no callbacks; settling hover is the host's
+// separate, explicit step.
+FRAMEWORK_TEST(the_cursor_poll_runs_no_hover_callbacks) {
     List list;
     HoverCursorTracker tracker;
     deliver_hover_move(list.root, {50, 30});
@@ -244,8 +289,56 @@ FRAMEWORK_TEST(the_per_frame_cursor_poll_also_repairs_hover) {
 
     list.scroll->set_scroll(0, 40);
     tracker.poll(list.root);
+    CHECK(list.rows[1]->is_hovered());
+    CHECK(!list.rows[3]->is_hovered());
+    CHECK(list.rows[3]->enters == 0);
+
+    CHECK(reevaluate_stationary_hover(list.root));
     CHECK(list.rows[3]->is_hovered());
-    CHECK(!list.rows[1]->is_hovered());
+}
+
+FRAMEWORK_TEST(a_press_on_a_disabled_view_holds_hover_until_release) {
+    Strip s;
+    deliver_hover_move(s.root, {50, 50});
+    s.a->set_enabled(false);
+    CHECK(!deliver_mouse_down(s.root, s.a, {50, 50}, 0));
+
+    s.a->set_bounds({100, 0, 100, 100});
+    s.b->set_bounds({0, 0, 100, 100});
+    CHECK(!reevaluate_stationary_hover(s.root));
+    CHECK(!s.b->is_hovered());
+
+    deliver_mouse_up(s.root, s.a, {50, 50}, 0, 1, MouseUpHost{});
+    CHECK(reevaluate_stationary_hover(s.root));
+    CHECK(s.b->is_hovered());
+}
+
+// A root whose hit test always answers the same leaf, so the leaf stays under
+// the pointer however its ancestors' geometry changes.
+class PinnedRoot : public View {
+public:
+    View* hit_test(Point) override { return pinned; }
+    View* pinned = nullptr;
+};
+
+// A position that cannot be resolved changes once and then settles; it must
+// not count as a change on every frame.
+FRAMEWORK_TEST(a_non_finite_hover_position_changes_once_then_settles) {
+    PinnedRoot root;
+    root.set_bounds({0, 0, 200, 100});
+    View* middle = add<View>(root, {0, 0, 200, 100});
+    Row* leaf = add<Row>(*middle, {0, 0, 100, 100});
+    root.pinned = leaf;
+    deliver_hover_move(root, {10, 10});
+    CHECK(leaf->is_hovered());
+    const int moves = leaf->moves;
+
+    middle->set_bounds({std::nanf(""), 0, 200, 100});
+    CHECK(reevaluate_stationary_hover(root));
+    CHECK(leaf->moves == moves + 1);
+    CHECK(!reevaluate_stationary_hover(root));
+    CHECK(!reevaluate_stationary_hover(root));
+    CHECK(leaf->moves == moves + 1);
 }
 
 FRAMEWORK_TEST(each_root_keeps_its_own_hover_pointer) {

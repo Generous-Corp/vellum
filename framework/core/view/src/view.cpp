@@ -2688,6 +2688,17 @@ void View::simulate_hover(Point root_pos) {
     };
     collect_stale(this);
 
+    // Record where the pointer now is before any callback runs, and forget the
+    // path hover was last established on. A frame a callback paints, which
+    // re-evaluates hover, then looks at the new position and finds no path to
+    // reuse, rather than re-hovering what lies under the old one.
+    {
+        auto& hover = tree_interaction().hover_pointer;
+        hover.position = root_pos;
+        hover.over_surface = local_bounds().contains(root_pos);
+        hover.path.clear();
+    }
+
     for (const auto& capture : stale) {
         if (View* view = capture.live_in(*this)) {
             DispatchLease lease(*view);
@@ -2701,18 +2712,17 @@ void View::simulate_hover(Point root_pos) {
         }
     }
 
-    // Record what this pass established, on this tree's own state, so a later
-    // frame can tell whether the content under a still pointer has changed. A
-    // point outside the surface (hosts pass one on pointer exit) means no
-    // pointer. A hit view that a callback removed is not recorded, so the next
-    // frame looks again.
+    // Record the path this pass established, so a later frame can tell
+    // whether the content under a still pointer has changed. A hit view that a
+    // callback removed is not recorded, so the next frame looks again. A
+    // callback may also have moved the pointer on (a nested hover pass); the
+    // path describes this pass's position only while that is still current.
     View* live_target = target ? path_captures.front().live_in(*this) : nullptr;
     {
         auto& hover = tree_interaction().hover_pointer;
-        hover.position = root_pos;
-        hover.over_surface = local_bounds().contains(root_pos);
-        hover.path.clear();
-        if (live_target) hover.path = path_captures;
+        const bool still_here =
+            hover.position.x == root_pos.x && hover.position.y == root_pos.y;
+        if (live_target && still_here) hover.path = path_captures;
     }
 
     if (vellum::view::motion::input_recording_enabled()) {

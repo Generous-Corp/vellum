@@ -16,6 +16,7 @@
 
 #include "framework_test.hpp"
 
+#include <vellum/view/gesture.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
@@ -28,6 +29,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <stdexcept>
 #include <vector>
 
 #if defined(__has_feature)
@@ -88,18 +90,30 @@ public:
     int enters = 0;
 };
 
-NSEvent* moved_at(NSView* view, CGFloat x, CGFloat y_from_top) {
+NSEvent* mouse_at(NSEventType type, NSView* view, CGFloat x, CGFloat y_from_top) {
     const NSPoint in_view = NSMakePoint(x, view.bounds.size.height - y_from_top);
     const NSPoint in_window = [view convertPoint:in_view toView:nil];
-    return [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+    const bool press = type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseUp;
+    return [NSEvent mouseEventWithType:type
                               location:in_window
                          modifierFlags:0
                              timestamp:0
                           windowNumber:view.window.windowNumber
                                context:nil
                            eventNumber:0
-                            clickCount:0
-                              pressure:0];
+                            clickCount:press ? 1 : 0
+                              pressure:press ? 1.0f : 0.0f];
+}
+
+NSEvent* moved_at(NSView* view, CGFloat x, CGFloat y_from_top) {
+    return mouse_at(NSEventTypeMouseMoved, view, x, y_from_top);
+}
+
+// Runs work the host queued on the main queue, such as a deferred click.
+void drain_main_queue() {
+    for (int i = 0; i < 5; ++i)
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
 }
 
 // A plug-in host in a borderless window that is never ordered in.
@@ -216,6 +230,169 @@ FRAMEWORK_TEST(a_hover_callback_that_destroys_the_host_ends_the_frame_safely) {
     // The host's own storage went through the replacement, so it is poisoned.
     CHECK(g_watched_block_kept);
 #endif
+}
+
+// The exit callback of a pointer move hides the view the pointer left and
+// repaints. That frame runs inside the move's own dispatch, so it must not
+// settle hover at the old position and leave what lay beneath it hovered.
+FRAMEWORK_TEST(an_exit_callback_that_repaints_leaves_only_the_view_under_the_pointer_hovered) {
+    View root;
+    root.set_bounds({0, 0, 200, 100});
+    Cell* under = nullptr;
+    Cell* over = nullptr;
+    Cell* right = nullptr;
+    for (Cell** slot : {&under, &over, &right}) {
+        auto cell = std::make_unique<Cell>();
+        *slot = cell.get();
+        root.add_child(std::move(cell));
+    }
+    under->set_bounds({0, 0, 100, 100});
+    over->set_bounds({0, 0, 100, 100});
+    right->set_bounds({100, 0, 100, 100});
+
+    Editor editor;
+    if (!editor.open(root)) return;
+    [editor.view mouseMoved:moved_at(editor.view, 50, 50)];
+    CHECK(over->is_hovered());
+
+    over->on_hover_leave = [&] {
+        over->set_visible(false);
+        root.request_repaint();
+    };
+    [editor.view mouseMoved:moved_at(editor.view, 150, 50)];
+    CHECK(right->is_hovered());
+    CHECK(!under->is_hovered());
+    CHECK(under->enters == 0);
+    CHECK(!over->is_hovered());
+}
+
+// A click handler changes layout and repaints, which paints at once in a
+// plug-in host. Hover callbacks wait until the handler has returned.
+FRAMEWORK_TEST(a_click_handler_that_repaints_gets_its_hover_callbacks_afterwards) {
+    Row row;
+    if (!row.open()) return;
+    // Undo the reorder open() made, so the click starts from a settled tree.
+    CHECK(row.root.move_child_to_index(row.a, 0));
+    row.editor.frame();
+    CHECK(row.a->is_hovered());
+
+    int enters_inside = -1;
+    bool clicked = false;
+    row.a->on_click = [&] {
+        clicked = true;
+        row.root.move_child_to_index(row.b, 0);
+        row.root.request_repaint();
+        enters_inside = row.b->enters;
+    };
+    [row.editor.view mouseDown:mouse_at(NSEventTypeLeftMouseDown, row.editor.view, 50, 50)];
+    [row.editor.view mouseUp:mouse_at(NSEventTypeLeftMouseUp, row.editor.view, 50, 50)];
+    drain_main_queue();
+    CHECK(clicked);
+    CHECK(enters_inside == 0);
+    CHECK(row.b->is_hovered());
+    CHECK(row.b->enters == 1);
+    CHECK(!row.a->is_hovered());
+}
+
+// A hover callback that throws must not stop later frames from settling.
+FRAMEWORK_TEST(a_throwing_hover_callback_does_not_stop_later_settles) {
+    Row row;
+    if (!row.open()) return;
+    row.b->on_hover_enter = [] { throw std::runtime_error("hover callback failed"); };
+    bool threw = false;
+    try {
+        row.editor.frame();
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    CHECK(threw);
+    row.b->on_hover_enter = nullptr;
+
+    CHECK(row.root.move_child_to_index(row.a, 0));
+    row.editor.frame();
+    CHECK(row.a->bounds().x == 0.0f);
+    CHECK(row.a->is_hovered());
+    CHECK(!row.b->is_hovered());
+}
+
+// A root whose own area is not a hit target, so a press there reaches nothing.
+class OpenRoot : public View {
+public:
+    View* hit_test(vellum::view::Point p) override {
+        View* hit = View::hit_test(p);
+        return hit == this ? nullptr : hit;
+    }
+};
+
+// A press that reaches no view still holds the button down: no stationary
+// hover until the release.
+FRAMEWORK_TEST(a_press_that_hits_nothing_holds_hover_until_release) {
+    OpenRoot root;
+    root.set_bounds({0, 0, 200, 100});
+    auto owned = std::make_unique<Cell>();
+    Cell* cell = owned.get();
+    cell->set_bounds({100, 0, 100, 100});
+    root.add_child(std::move(owned));
+
+    Editor editor;
+    if (!editor.open(root)) return;
+    [editor.view mouseMoved:moved_at(editor.view, 50, 50)];
+    CHECK(!cell->is_hovered());
+
+    [editor.view mouseDown:mouse_at(NSEventTypeLeftMouseDown, editor.view, 50, 50)];
+    cell->set_bounds({0, 0, 100, 100});
+    editor.frame();
+    CHECK(!cell->is_hovered());
+
+    [editor.view mouseUp:mouse_at(NSEventTypeLeftMouseUp, editor.view, 50, 50)];
+    CHECK(cell->is_hovered());
+}
+
+// Claims every press the moment it lands.
+class ClaimOnPress : public GestureRecognizer {
+protected:
+    void on_pointer_event(const MouseEvent& event, const GestureContext&) override {
+        if (event.phase == MousePhase::press)
+            transition_to(GestureState::began);
+        else if (event.phase == MousePhase::release)
+            transition_to(GestureState::ended);
+    }
+};
+
+// A press a recognizer claims reaches no view, but the button is still down.
+FRAMEWORK_TEST(a_press_a_recognizer_claims_holds_hover_until_release) {
+    View root;
+    root.set_bounds({0, 0, 200, 100});
+    Cell* a = nullptr;
+    Cell* b = nullptr;
+    for (Cell** slot : {&a, &b}) {
+        auto cell = std::make_unique<Cell>();
+        *slot = cell.get();
+        root.add_child(std::move(cell));
+    }
+    a->set_bounds({0, 0, 100, 100});
+    b->set_bounds({100, 0, 100, 100});
+    root.add_gesture_recognizer(std::make_unique<ClaimOnPress>());
+    int presses = 0;
+    a->on_pointer_event = [&](const MouseEvent& e) {
+        if (e.phase == MousePhase::press) ++presses;
+    };
+
+    Editor editor;
+    if (!editor.open(root)) return;
+    [editor.view mouseMoved:moved_at(editor.view, 50, 50)];
+    CHECK(a->is_hovered());
+
+    [editor.view mouseDown:mouse_at(NSEventTypeLeftMouseDown, editor.view, 50, 50)];
+    CHECK(presses == 0);  // the recognizer took the press
+    a->set_bounds({100, 0, 100, 100});
+    b->set_bounds({0, 0, 100, 100});
+    editor.frame();
+    CHECK(!b->is_hovered());
+
+    [editor.view mouseUp:mouse_at(NSEventTypeLeftMouseUp, editor.view, 50, 50)];
+    editor.frame();
+    CHECK(b->is_hovered());
 }
 
 } // namespace
