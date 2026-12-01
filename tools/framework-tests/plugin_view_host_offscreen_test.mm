@@ -8,11 +8,17 @@
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/view/plugin_view_host.hpp>
+#include <vellum/runtime/trace.hpp>
+#include <vellum/runtime/trace_session.hpp>
 #include <vellum/view/view.hpp>
 
 #import <AppKit/AppKit.h>
 
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace {
@@ -52,6 +58,48 @@ FRAMEWORK_TEST(a_default_host_presents_to_its_metal_layer) {
         return;
     }
     CHECK(host->gpu_surface()->has_surface());
+}
+
+// The bytes of a trace recorded around @p run, or nullopt when tracing is
+// compiled out (the marks are then no-ops and no session starts).
+template <typename Run> std::optional<std::string> trace_bytes_around(Run&& run) {
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("vellum-first-present-" + std::to_string(std::rand()) + ".pftrace");
+    std::filesystem::remove(path);
+    const bool started = vellum::runtime::Tracing::start({}, path.string(), 4096u);
+    run();
+    const auto stopped = vellum::runtime::Tracing::stop();
+    if (!vellum::runtime::kTracingEnabled) {
+        CHECK(!started);
+        return std::nullopt;
+    }
+    CHECK(started && stopped.ok);
+    std::ifstream in(stopped.path, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::filesystem::remove(path);
+    return bytes;
+}
+
+// The end of an editor open for a trace comparing editor stacks: the host's
+// first presented frame, marked once.
+FRAMEWORK_TEST(the_first_presented_frame_marks_editor_first_present_once) {
+    View root;
+    auto host = make_host(root, true);
+    CHECK(host != nullptr);
+    if (!host || host->gpu_surface() == nullptr) {
+        CHECK(host != nullptr && host->gpu_surface() != nullptr);
+        return;
+    }
+    const auto first = trace_bytes_around([&] { CHECK(host->present_first_frame()); });
+    if (!first)
+        return; // compiled out: nothing to read
+    CHECK(first->find("editor_first_present") != std::string::npos);
+    CHECK(host->presented_frame_count() == 1);
+    // A later presented frame is not a first present.
+    const auto later = trace_bytes_around([&] { CHECK(host->present_first_frame()); });
+    CHECK(later.has_value());
+    CHECK(host->presented_frame_count() == 2); // control: a frame was presented
+    CHECK(later && later->find("editor_first_present") == std::string::npos);
 }
 
 } // namespace

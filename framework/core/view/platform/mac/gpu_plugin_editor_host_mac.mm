@@ -10,6 +10,7 @@
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/canvas/canvas.hpp>
+#include <vellum/runtime/trace.hpp>
 #include "mac_gpu_host_config.h"
 #include "window_host_mac_internal.hpp"
 #include "window_host_mac_metal_view.h"
@@ -442,7 +443,12 @@ public:
         const auto outcome = skia_->end_frame();
         gpu_->end_frame();
         const bool reached = render::frame_reached_output(outcome);
-        if (reached) ++presented_frame_count_;
+        if (reached && presented_frame_count_++ == 0) {
+            // The end of an editor open, for a trace that compares editor
+            // stacks: the first frame this host presents. A plug-in editor
+            // marks the start with `editor_attach_begin` when it attaches.
+            PULP_TRACE_INSTANT("render", "editor_first_present");
+        }
         clear_pending_dirty();
         return reached;
     }
