@@ -3,6 +3,8 @@
 
 #include "native_materializer_support.hpp"
 
+#include <vellum/view/design_ir_io.hpp>
+
 #include <cstdlib>
 #include <optional>
 #include <string_view>
@@ -522,13 +524,17 @@ FRAMEWORK_TEST(captured_knob_art_inside_the_design_loads_as_bytes_read_once) {
 
 FRAMEWORK_TEST(captured_knob_art_in_the_host_cache_loads_only_under_its_digest) {
     ContainmentFixture fixture;
-    const auto cache = fixture.tmp.path / "cache";
-    const auto disc = write_asset_file(cache / "knobclean_0123456789abcdef.png");
+    // The default cache lives under HOME, so a temporary HOME keeps the test
+    // file out of the real one unless the host names another cache.
+    const char* prior_home = std::getenv("HOME");
+    const std::optional<std::string> saved =
+        prior_home ? std::optional<std::string>(prior_home) : std::nullopt;
+    fs::create_directories(fixture.tmp.path / "home");
+    ::setenv("HOME", (fixture.tmp.path / "home").c_str(), 1);
+    const auto cache = effective_asset_cache_directory();
+    const auto disc = write_asset_file(cache / "knobclean_containment_probe.png");
     const auto bytes = file_bytes(disc);
     const auto digest = vellum::runtime::sha256_hex(std::string_view(bytes));
-    const char* prior = std::getenv("PULP_IMPORT_ASSET_CACHE");
-    const std::optional<std::string> saved = prior ? std::optional<std::string>(prior) : std::nullopt;
-    ::setenv("PULP_IMPORT_ASSET_CACHE", cache.c_str(), 1);
 
     auto with_digest = [&](std::optional<std::string> sha) {
         auto node = captured_knob(disc.string());
@@ -540,8 +546,10 @@ FRAMEWORK_TEST(captured_knob_art_in_the_host_cache_loads_only_under_its_digest) 
     const bool undeclared = with_digest(std::nullopt);
     const bool wrong = with_digest(std::string(64, 'a'));
 
-    if (saved) ::setenv("PULP_IMPORT_ASSET_CACHE", saved->c_str(), 1);
-    else ::unsetenv("PULP_IMPORT_ASSET_CACHE");
+    std::error_code ec;
+    fs::remove(disc, ec);
+    if (saved) ::setenv("HOME", saved->c_str(), 1);
+    else ::unsetenv("HOME");
     CHECK(declared);
     CHECK(!undeclared);
     CHECK(!wrong);

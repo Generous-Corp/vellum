@@ -344,14 +344,28 @@ FRAMEWORK_TEST(enrichment_still_reads_a_manifest_file_inside_the_design) {
     CHECK(ir.root.children[0].attributes["png_natural_h"] == "5");
 }
 
+// Points HOME at `path` for the scope, restoring the previous value after.
+struct ScopedHome {
+    std::optional<std::string> saved;
+    explicit ScopedHome(const fs::path& path) {
+        if (const char* prior = std::getenv("HOME")) saved = prior;
+        fs::create_directories(path);
+        ::setenv("HOME", path.c_str(), 1);
+    }
+    ~ScopedHome() {
+        if (saved) ::setenv("HOME", saved->c_str(), 1);
+        else ::unsetenv("HOME");
+    }
+};
+
 FRAMEWORK_TEST(a_cleaned_knob_disc_in_the_host_cache_records_its_full_digest) {
     TempDir tmp("knob-clean");
     const auto design = tmp.path / "design";
-    const auto cache = tmp.path / "cache";
     write_bytes(design / "disc.png", tiny_rgba_png(8, 8, 255));
-    const char* prior = std::getenv("PULP_IMPORT_ASSET_CACHE");
-    const std::optional<std::string> saved = prior ? std::optional<std::string>(prior) : std::nullopt;
-    ::setenv("PULP_IMPORT_ASSET_CACHE", cache.c_str(), 1);
+    // The default cache lives under HOME, so a temporary HOME keeps the
+    // cleaned disc out of the real one unless the host names another cache.
+    const ScopedHome home(tmp.path / "home");
+    const auto cache = effective_asset_cache_directory();
 
     DesignIR ir;
     ir.root.type = "frame";
@@ -369,9 +383,6 @@ FRAMEWORK_TEST(a_cleaned_knob_disc_in_the_host_cache_records_its_full_digest) {
     manifest.assets.push_back(asset);
     enrich_imported_image_asset_metadata(ir, manifest, design.string());
 
-    if (saved) ::setenv("PULP_IMPORT_ASSET_CACHE", saved->c_str(), 1);
-    else ::unsetenv("PULP_IMPORT_ASSET_CACHE");
-
     const auto& node = ir.root.children[0];
     const auto path = node.attributes.find("asset_path");
     const auto digest = node.attributes.find("asset_sha256");
@@ -383,6 +394,9 @@ FRAMEWORK_TEST(a_cleaned_knob_disc_in_the_host_cache_records_its_full_digest) {
     const std::string bytes((std::istreambuf_iterator<char>(in)), {});
     CHECK(digest->second.size() == 64);
     CHECK(digest->second == vellum::runtime::sha256_hex(std::string_view(bytes)));
+    in.close();
+    std::error_code ec;
+    fs::remove(path->second, ec);
 }
 
 FRAMEWORK_TEST(the_host_chooses_the_asset_cache_directory) {
