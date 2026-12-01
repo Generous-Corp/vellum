@@ -28,6 +28,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <new>
 #include <string>
@@ -109,9 +110,14 @@ public:
         hovered_when_painted = is_hovered();
         stop_application();
     }
+    // Runs inside layout, whenever a layout pass places this view.
+    void on_resized() override {
+        if (on_resize) on_resize();
+    }
     bool watching = false;
     bool painted_at_left = false;
     bool hovered_when_painted = false;
+    std::function<void()> on_resize;
 };
 
 PaintProbe* add_cell(View& root) {
@@ -249,6 +255,42 @@ FRAMEWORK_TEST(a_hover_callback_that_destroys_the_host_ends_the_frame_safely) {
     CHECK(!scene.a->is_hovered());
 
     // Let any work the destroyed host queued drain; it must find the host gone.
+    for (int i = 0; i < 10; ++i)
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+}
+
+// A layout callback in the frame's own layout pass destroys the host; the
+// frame must stop before it touches the host again.
+FRAMEWORK_TEST(a_layout_callback_that_destroys_the_host_ends_the_frame_safely) {
+    [NSApplication sharedApplication];
+    Scene scene;
+    if (!scene.open()) return;
+
+    bool destroyed = false;
+    scene.a->on_resize = [&] {
+        if (destroyed) return;
+        destroyed = true;
+        g_watched_block = dynamic_cast<void*>(scene.host.get());
+        g_watched_block_kept = false;
+        g_keep_freed_blocks = true;
+        scene.host.reset();
+        g_keep_freed_blocks = false;
+        stop_application();
+    };
+    scene.slide_b_under_the_pointer();
+    bool timed_out = false;
+    NSTimer* deadline = arm_deadline(&timed_out);
+    WindowHost* running = scene.host.get();
+    running->run_event_loop_until([] { return true; });
+    [deadline invalidate];
+
+    CHECK(!timed_out);
+    CHECK(destroyed);
+    CHECK(scene.host == nullptr);
+#ifndef GPU_HOVER_TEST_ASAN
+    CHECK(g_watched_block_kept);
+#endif
     for (int i = 0; i < 10; ++i)
         [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
                                  beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];

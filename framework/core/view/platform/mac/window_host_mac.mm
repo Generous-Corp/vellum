@@ -1378,10 +1378,18 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
         static_cast<float>(bounds.size.height));
 
     if (self.rootView) {
+        // Layout and hover run widget callbacks, and one may tear the host down,
+        // which detaches the root. Keep this view alive across them and stop
+        // when the root is gone.
+#if !__has_feature(objc_arc)
+        [[self retain] autorelease];
+#endif
         self.rootView->set_bounds({0, 0,
             static_cast<float>(bounds.size.width),
             static_cast<float>(bounds.size.height)});
+        if (!self.rootView) return;
         self.rootView->layout_children();
+        if (!self.rootView) return;
 
         // The layout above may have slid a different view under a pointer that
         // never moved. Settle hover against that layout before painting, so
@@ -1389,15 +1397,14 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
         // detaches the root; they may also change layout or start a hover
         // animation. (VellumMirrorMetalView overrides -drawRect: to a no-op and
         // reconciles from its frame callback instead, so this runs once per
-        // host.) Keep this view alive across those callbacks.
-#if !__has_feature(objc_arc)
-        [[self retain] autorelease];
-#endif
+        // host.)
         if ([self reconcileStationaryHover]) {
             if (!self.rootView) return;
             self.rootView->layout_children();
+            if (!self.rootView) return;
             [self startAnimationTimerIfNeeded];
         }
+        if (!self.rootView) return;
 
         self.rootView->paint_all(canvas);
         vellum::view::View::paint_overlays(canvas, self.rootView);
@@ -3093,13 +3100,17 @@ private:
                     // and script callbacks, and one may close the window and
                     // destroy this host: keep the view alive across the call and
                     // touch nothing of the host until its token says it lives.
-                    self->layout_scene();
+                    // Layout runs widget callbacks too, so the view is held and
+                    // the token checked around it as well.
                     {
 #if __has_feature(objc_arc)
                         VellumMirrorMetalView* view = self->metal_view_;
 #else
                         VellumMirrorMetalView* view = [[self->metal_view_ retain] autorelease];
 #endif
+                        self->layout_scene();
+                        if (!alive_token || !alive_token->load(std::memory_order_acquire))
+                            return;
                         const BOOL hover_changed = [view reconcileStationaryHover];
                         if (!alive_token || !alive_token->load(std::memory_order_acquire))
                             return;

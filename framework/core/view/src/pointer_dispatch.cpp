@@ -336,6 +336,7 @@ void note_physical_pointer(View& root, Point root_pt, uint16_t modifiers,
     hover.modifiers = modifiers;
     hover.type = pointer.type;
     hover.pointer_id = pointer.pointer_id;
+    hover.pressure = pointer.pressure;
     hover.altitude_angle = pointer.altitude_angle;
     hover.azimuth_angle = pointer.azimuth_angle;
 }

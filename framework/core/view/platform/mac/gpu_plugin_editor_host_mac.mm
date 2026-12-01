@@ -435,11 +435,19 @@ public:
         return render::HeadlessSurface::encode_png(rgba);
     }
     bool paint() {
+        // Layout runs widget callbacks, and one may destroy this host: keep the
+        // view alive across them and touch nothing of the host once its token
+        // says it is gone.
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+#if !__has_feature(objc_arc)
+        [[view_ retain] autorelease];
+#endif
         // Focus can change without an input event (a script focuses or blurs a
         // field); a frame is where that is noticed.
         sync_key_focus(view_, true);
         if (!root_presentation_allowed()) return false;
         layout_scene();
+        if (!alive->load(std::memory_order_acquire)) return false;
         queue_stationary_hover_settle();
         if (!gpu_ready_ || !gpu_->begin_frame()) return false;
         auto* c = skia_->begin_frame();

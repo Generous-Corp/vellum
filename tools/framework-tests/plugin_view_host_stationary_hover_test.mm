@@ -651,6 +651,38 @@ FRAMEWORK_TEST(hover_dependent_layout_settles_a_bounded_number_of_times) {
     CHECK(transitions() <= after_move + 3);  // and stops again
 }
 
+// A layout callback in the frame's own layout pass destroys the host. The
+// frame must stop there: no settle queued, no GPU frame.
+FRAMEWORK_TEST(a_layout_callback_that_destroys_the_host_ends_the_frame) {
+    Row row;
+    if (!row.open()) return;
+    row.editor.frame();
+    CHECK(row.b->is_hovered());
+
+    bool armed = false;
+    bool destroyed = false;
+    row.a->on_resize = [&] {
+        if (!armed) return;
+        armed = false;
+        destroyed = true;
+        g_watched_block = dynamic_cast<void*>(row.editor.host.get());
+        g_watched_block_kept = false;
+        g_keep_freed_blocks = true;
+        row.editor.host.reset();
+        g_keep_freed_blocks = false;
+    };
+    CHECK(row.root.move_child_to_index(row.a, 0));  // layout pending
+    armed = true;
+    row.editor.paint_only();  // the frame's layout destroys the host
+    CHECK(destroyed);
+    CHECK(row.editor.host == nullptr);
+    drain_main_queue();
+    CHECK(row.b->is_hovered());  // nothing settled after the host was gone
+#ifndef PLUGIN_HOVER_TEST_ASAN
+    CHECK(g_watched_block_kept);
+#endif
+}
+
 } // namespace
 
 int main() {

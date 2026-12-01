@@ -437,6 +437,35 @@ FRAMEWORK_TEST(a_synthesized_hover_keeps_the_device_and_the_newest_modifiers) {
     }
 }
 
+// A pen pressed, dragged and released at changing pressure: the hover
+// synthesized afterwards carries the pressure of the release, the latest the
+// pen reported, not the one of the hover before the press.
+FRAMEWORK_TEST(a_synthesized_hover_after_a_pen_drag_carries_the_latest_pressure) {
+    Strip s;
+    PointerAttributes pen;
+    pen.type = PointerType::pen;
+    pen.pointer_id = 3;
+    pen.pressure = 0.0f;
+    deliver_hover_move(s.root, {50, 50}, 0, pen);
+    pen.pressure = 0.6f;
+    CHECK(deliver_mouse_down(s.root, s.a, {50, 50}, 0, 1, true, MouseButton::left,
+                             MouseDownHost{}, pen));
+    pen.pressure = 0.8f;
+    deliver_mouse_drag(s.root, s.a, {60, 50}, 0, 1, MouseButton::left, pen);
+    pen.pressure = 0.25f;
+    deliver_mouse_up(s.root, s.a, {60, 50}, 0, 1, MouseUpHost{}, MouseButton::left, pen);
+
+    s.a->set_bounds({100, 0, 100, 100});
+    s.b->set_bounds({0, 0, 100, 100});
+    CHECK(reevaluate_stationary_hover(s.root));
+    CHECK(s.b->hover_events.size() == 1);
+    if (s.b->hover_events.size() == 1) {
+        CHECK(s.b->hover_events[0].pointer_type == PointerType::pen);
+        CHECK(s.b->hover_events[0].pointer_id == 3);
+        CHECK(s.b->hover_events[0].pressure == 0.25f);
+    }
+}
+
 // The same leaf at the same screen and local position, now inside a different
 // container: the old container's hover must end and the new one's begin.
 FRAMEWORK_TEST(a_view_reparented_under_a_still_pointer_moves_hover_to_its_new_ancestors) {

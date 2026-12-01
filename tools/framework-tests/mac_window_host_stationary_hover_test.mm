@@ -10,7 +10,66 @@
 
 #import <AppKit/AppKit.h>
 
+#include <malloc/malloc.h>
+
+#include <cstdlib>
+#include <cstring>
+#include <functional>
 #include <memory>
+#include <new>
+
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define CPU_HOVER_TEST_ASAN 1
+#endif
+#endif
+
+// A use of a destroyed host must fault rather than read stale bytes that
+// still look valid. Under AddressSanitizer the sanitizer reports it.
+// Otherwise this test replaces operator delete: while a callback destroys the
+// host, every block freed is filled with 0x01 bytes and kept, so pointers in
+// it fault when followed and bools read as true.
+namespace {
+
+bool g_keep_freed_blocks = false;
+const void* g_watched_block = nullptr;
+bool g_watched_block_kept = false;
+
+void release_block(void* block) noexcept {
+    if (!block) return;
+    if (g_keep_freed_blocks) {
+        std::memset(block, 0x01, malloc_size(block));
+        // Keep the optimizer from dropping the fill as a store to dead storage.
+        asm volatile("" : : "r"(block) : "memory");
+        if (block == g_watched_block) g_watched_block_kept = true;
+        return;
+    }
+    std::free(block);
+}
+
+void* acquire_block(std::size_t size) {
+    if (void* block = std::malloc(size ? size : 1)) return block;
+    throw std::bad_alloc();
+}
+
+} // namespace
+
+#ifndef CPU_HOVER_TEST_ASAN
+void* operator new(std::size_t size) { return acquire_block(size); }
+void* operator new[](std::size_t size) { return acquire_block(size); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+    return std::malloc(size ? size : 1);
+}
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
+    return std::malloc(size ? size : 1);
+}
+void operator delete(void* block) noexcept { release_block(block); }
+void operator delete[](void* block) noexcept { release_block(block); }
+void operator delete(void* block, std::size_t) noexcept { release_block(block); }
+void operator delete[](void* block, std::size_t) noexcept { release_block(block); }
+void operator delete(void* block, const std::nothrow_t&) noexcept { release_block(block); }
+void operator delete[](void* block, const std::nothrow_t&) noexcept { release_block(block); }
+#endif
 
 namespace {
 
@@ -24,8 +83,13 @@ public:
         painted_at_left = true;
         hovered_when_painted = is_hovered();
     }
+    // Runs inside layout, whenever a layout pass places this view.
+    void on_resized() override {
+        if (on_resize) on_resize();
+    }
     bool painted_at_left = false;
     bool hovered_when_painted = false;
+    std::function<void()> on_resize;
 };
 
 PaintProbe* add_cell(View& root) {
@@ -92,6 +156,55 @@ FRAMEWORK_TEST(a_draw_paints_hover_settled_against_its_own_layout) {
     CHECK(b->hovered_when_painted);
     CHECK(b->is_hovered());
     CHECK(!a->is_hovered());
+}
+
+// A layout callback in the draw's own layout pass destroys the host. The
+// draw must stop before it touches the host or the detached root again.
+FRAMEWORK_TEST(a_layout_callback_that_destroys_the_host_ends_the_draw) {
+    [NSApplication sharedApplication];
+    View root;
+    root.flex().direction = FlexDirection::row;
+    PaintProbe* a = add_cell(root);
+    PaintProbe* b = add_cell(root);
+
+    WindowOptions options;
+    options.title = "stationary hover";
+    options.width = 200;
+    options.height = 100;
+    options.use_gpu = false;
+    options.initially_hidden = true;
+    std::unique_ptr<WindowHost> host = WindowHost::create(root, options);
+    CHECK(host != nullptr);
+    if (!host) return;
+    NSView* content = (__bridge NSView*)host->native_content_view_handle();
+    CHECK(content != nil);
+    if (!content) return;
+    root.set_bounds({0, 0, 200, 100});
+    root.layout_children();
+    [content mouseMoved:moved_at(content, 50, 50)];
+    CHECK(a->is_hovered());
+
+    bool destroyed = false;
+    a->on_resize = [&] {
+        if (destroyed) return;
+        destroyed = true;
+        g_watched_block = dynamic_cast<void*>(host.get());
+        g_watched_block_kept = false;
+        g_keep_freed_blocks = true;
+        host.reset();
+        g_keep_freed_blocks = false;
+    };
+    CHECK(root.move_child_to_index(b, 0));
+    b->painted_at_left = false;
+    NSBitmapImageRep* rep = [content bitmapImageRepForCachingDisplayInRect:content.bounds];
+    [content cacheDisplayInRect:content.bounds toBitmapImageRep:rep];
+
+    CHECK(destroyed);
+    CHECK(host == nullptr);
+    CHECK(!b->painted_at_left);  // the draw stopped before painting
+#ifndef CPU_HOVER_TEST_ASAN
+    CHECK(g_watched_block_kept);
+#endif
 }
 
 } // namespace
