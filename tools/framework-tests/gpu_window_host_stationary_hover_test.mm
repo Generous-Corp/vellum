@@ -41,7 +41,8 @@
 namespace {
 
 bool g_keep_freed_blocks = false;
-int g_kept_blocks = 0;
+const void* g_watched_block = nullptr;
+bool g_watched_block_kept = false;
 
 void release_block(void* block) noexcept {
     if (!block) return;
@@ -49,7 +50,7 @@ void release_block(void* block) noexcept {
         std::memset(block, 0xA5, malloc_size(block));
         // Keep the optimizer from dropping the fill as a store to dead storage.
         asm volatile("" : : "r"(block) : "memory");
-        ++g_kept_blocks;
+        if (block == g_watched_block) g_watched_block_kept = true;
         return;
     }
     std::free(block);
@@ -221,7 +222,8 @@ FRAMEWORK_TEST(a_hover_callback_that_destroys_the_host_ends_the_frame_safely) {
     bool destroyed = false;
     scene.b->on_hover_enter = [&] {
         destroyed = true;
-        g_kept_blocks = 0;
+        g_watched_block = dynamic_cast<void*>(scene.host.get());
+        g_watched_block_kept = false;
         g_keep_freed_blocks = true;
         scene.host.reset();
         g_keep_freed_blocks = false;
@@ -241,7 +243,7 @@ FRAMEWORK_TEST(a_hover_callback_that_destroys_the_host_ends_the_frame_safely) {
     CHECK(scene.host == nullptr);
 #ifndef GPU_HOVER_TEST_ASAN
     // The host's own storage went through the replacement, so it is poisoned.
-    CHECK(g_kept_blocks > 0);
+    CHECK(g_watched_block_kept);
 #endif
     CHECK(scene.b->is_hovered());
     CHECK(!scene.a->is_hovered());
