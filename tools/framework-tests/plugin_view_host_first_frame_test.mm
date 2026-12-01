@@ -174,6 +174,32 @@ FRAMEWORK_TEST(a_resize_before_any_ordinary_frame_is_presented_with_the_transact
     [window close];
 }
 
+FRAMEWORK_TEST(open_frames_do_not_depend_on_a_synchronous_display) {
+    // The host must present its open and resize frames inside its own calls,
+    // not by asking AppKit for a display that may run after they return.
+    // With the view's synchronous repaint hook removed, a setNeedsDisplay
+    // request paints nothing, so only a frame the host paints itself counts.
+    CountingRoot root;
+    auto host = make_host(root);
+    if (!has_gpu(host.get()))
+        return;
+    NSWindow* window = hidden_window();
+    NSView* view = (__bridge NSView*)host->native_handle();
+    [view setValue:nil forKey:@"repaintBlock"];
+    FlagWatch watch(view);
+    int paints = root.paints;
+    host->attach_to_parent((__bridge void*)window.contentView);
+    CHECK(root.paints == paints + 1);
+    CHECK(watch.presented_with_transaction_since(0));
+    const auto mark = watch.values.size();
+    paints = root.paints;
+    host->set_size(100, 60);
+    CHECK(root.paints == paints + 1);
+    CHECK(watch.presented_with_transaction_since(mark));
+    host->detach();
+    [window close];
+}
+
 FRAMEWORK_TEST(a_resize_after_the_open_settles_is_ordinary_without_a_repaint) {
     // An editor that never repaints on its own: once the open has settled, a
     // live resize must not wait on the GPU at every step.

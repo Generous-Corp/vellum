@@ -374,7 +374,10 @@ public:
                 const PaintHold hold(*this);
                 [p addSubview:view_];
             }
-            repaint();
+            // Painted here, inside the settling scope, rather than through
+            // setNeedsDisplay: a display AppKit runs later would present
+            // outside it, without the transaction.
+            paint();
             return;
         }
         repaint();
@@ -393,7 +396,7 @@ public:
             [view_ setFrameSize:NSMakeSize(w,h)];
             resize_surfaces();
         }
-        repaint();
+        paint();
     }
     Size get_size() const override { return size_; }
     void set_fixed_aspect_ratio(float ratio) override {
@@ -510,7 +513,7 @@ public:
     void handle_backing_change() {
         const Settling settling(*this);
         resize_surfaces();
-        repaint();
+        paint();
     }
     void resize_surfaces() {
         if (!gpu_) return;
