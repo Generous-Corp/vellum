@@ -1727,16 +1727,6 @@ public:
         /// press until its release or cancel. Lets modifier-key changes reach
         /// the view a drag is captured by without every host tracking it.
         std::vector<std::pair<int, ViewCapture>> pressed_targets;
-        /// Where the buttonless pointer last was (root coordinates), whether it
-        /// is over the surface, the modifiers it carried, the view hover state
-        /// was last brought up to date for, and the pointer's position in that
-        /// view. `simulate_hover` keeps these current; they let a later frame
-        /// notice that content moved under a pointer that did not.
-        Point hover_pointer{};
-        bool hover_pointer_valid = false;
-        std::uint16_t hover_modifiers = 0;
-        ViewCapture hover_target;
-        Point hover_local{};
         /// Instance id of the trigger the latest press reached (0: none); a
         /// claim with no anchor of its own adopts it. See `set_overlay_anchor`.
         std::uint64_t pending_overlay_opener = 0;
