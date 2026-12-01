@@ -63,6 +63,7 @@
       "vellum.framework.design-import-react-runtime",
       "vellum.framework.design-ir-assets",
       "vellum.framework.draco-decoder",
+      "vellum.framework.fader-parity",
       "vellum.framework.font-container-route",
       "vellum.framework.gpu-capabilities",
       "vellum.framework.gpu-surface-lease",
