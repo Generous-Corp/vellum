@@ -31,7 +31,7 @@ extern "C" NSArray* vellum_text_accessibility_elements_for_host_macos(const void
 namespace vellum::view::detail {
 namespace {
 class MacPluginViewHost;
-Class host_class();
+Class host_class(bool shares_keyboard);
 
 // Mirrors the order build_accessibility_elements() walks: every descendant of
 // the root, parents before children, keeping the views that pass the shared
@@ -308,9 +308,11 @@ void install_key_ownership(Class cls) {
 class MacPluginViewHost final : public PluginViewHost {
 public:
     MacPluginViewHost(View& root, const Options& o)
-        : root_(root), size_(o.size), background_rgb_(o.background_rgb) {
+        : root_(root), size_(o.size), background_rgb_(o.background_rgb),
+          shares_keyboard_(o.keyboard == Options::Keyboard::shared_with_host) {
         mark_gpu_surface_pending();
-        view_ = [[host_class() alloc] initWithFrame:NSMakeRect(0, 0, size_.width, size_.height)];
+        view_ = [[host_class(shares_keyboard_) alloc]
+            initWithFrame:NSMakeRect(0, 0, size_.width, size_.height)];
         view_.rootView = &root_;
         view_.backgroundRGB = background_rgb_;
         view_.hostOwnsRootLayout = YES;
@@ -433,7 +435,7 @@ public:
     bool paint() {
         // Focus can change without an input event (a script focuses or blurs a
         // field); a frame is where that is noticed.
-        sync_key_focus(view_, true);
+        if (shares_keyboard_) sync_key_focus(view_, true);
         if (!root_presentation_allowed()) return false;
         if (!gpu_ready_ || !gpu_->begin_frame()) return false;
         auto* c = skia_->begin_frame();
@@ -485,7 +487,8 @@ private:
     }
 
     View& root_; VellumMirrorMetalView* view_ = nil; Size size_{};
-    uint32_t background_rgb_ = kEditorHostClearRgb; bool gpu_ready_ = false;
+    uint32_t background_rgb_ = kEditorHostClearRgb; bool shares_keyboard_ = true;
+    bool gpu_ready_ = false;
     float fixed_aspect_ratio_ = 0.0f;
     float design_width_ = 0.0f;
     float design_height_ = 0.0f;
@@ -494,12 +497,23 @@ private:
     std::size_t presented_frame_count_ = 0;
 };
 
-Class host_class() {
-    static Class c=[] { char n[96]; std::snprintf(n,sizeof n,"VellumPluginViewHost_%p",reinterpret_cast<void*>(&host_class));
-        if (Class old=objc_getClass(n)) return old; Class x=objc_allocateClassPair([VellumMirrorMetalView class],n,0);
-        add_method(x, @selector(accessibilityLabel), @encode(id), ^NSString*(id) { return @"Plugin UI"; });
-        install_key_ownership(x);
-        objc_registerClassPair(x); return x; }(); return c;
+// One class per keyboard policy. Only the plug-in class shares the keyboard
+// with its host; the owned class keeps the window view's full key delivery.
+Class make_host_class(const char* name, bool shares_keyboard) {
+    char n[128];
+    std::snprintf(n, sizeof n, "%s_%p", name, reinterpret_cast<void*>(&make_host_class));
+    if (Class old = objc_getClass(n)) return old;
+    Class x = objc_allocateClassPair([VellumMirrorMetalView class], n, 0);
+    add_method(x, @selector(accessibilityLabel), @encode(id), ^NSString*(id) { return @"Plugin UI"; });
+    if (shares_keyboard) install_key_ownership(x);
+    objc_registerClassPair(x);
+    return x;
+}
+
+Class host_class(bool shares_keyboard) {
+    static Class shared = make_host_class("VellumPluginViewHost", true);
+    static Class owned = make_host_class("VellumOwnedKeyboardViewHost", false);
+    return shares_keyboard ? shared : owned;
 }
 }
 
