@@ -117,6 +117,34 @@ inline void materialize_manifest_image_uris(
             }
         }
     }
+    // A captured fader carries its body and indicator art as two identities,
+    // each with the natural size its sprite is cut at.
+    if (node.audio_widget == AudioWidgetType::fader) {
+        struct FaderArtKeys {
+            const char* path;
+            const char* natural_w;
+            const char* natural_h;
+        };
+        for (const auto& keys :
+             {FaderArtKeys{"fader_body_asset_path", "fader_body_natural_w", "fader_body_natural_h"},
+              FaderArtKeys{"fader_indicator_asset_path", "fader_indicator_natural_w",
+                           "fader_indicator_natural_h"}}) {
+            if (node.attributes.contains(keys.path))
+                continue;
+            const auto id = node.attributes.find(std::string(keys.path) + "AssetId");
+            if (id == node.attributes.end())
+                continue;
+            const auto* asset = manifest.resolve(id->second);
+            if (asset == nullptr)
+                continue;
+            if (const auto uri = asset_uri(*asset); !uri.empty())
+                node.attributes[keys.path] = uri;
+            if (!node.attributes.contains(keys.natural_w) && asset->width)
+                node.attributes[keys.natural_w] = std::to_string(*asset->width);
+            if (!node.attributes.contains(keys.natural_h) && asset->height)
+                node.attributes[keys.natural_h] = std::to_string(*asset->height);
+        }
+    }
     for (auto& child : node.children)
         materialize_manifest_image_uris(child, manifest);
     for (auto& frame : node.alternate_frames)

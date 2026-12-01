@@ -141,6 +141,10 @@ vellum_add_framework_test(web-compat-react-shims
 # The re-evaluation case reads the shipped prelude source itself.
 target_compile_definitions(vellum-framework-web-compat-react-shims-test PRIVATE
     VELLUM_TEST_DOM_OPS_PRELUDE_PATH="${PROJECT_SOURCE_DIR}/framework/core/view/js/web-compat-dom-ops.js")
+vellum_add_framework_test(fader-parity
+    SOURCES fader_parity_test.cpp
+    UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
+
 vellum_add_framework_test(native-materializer-part1
     SOURCES native_materializer_part1_test.cpp
     UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
