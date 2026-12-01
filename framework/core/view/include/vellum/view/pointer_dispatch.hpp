@@ -256,6 +256,46 @@ bool reevaluate_stationary_hover(View& root);
 void note_pointer_press(View& root, Point root_pt, uint16_t modifiers,
                         MouseButton button, const PointerAttributes& pointer);
 
+/// Press, drag and release routing for one mouse pointer, for a window host
+/// that has no platform routing of its own. The host converts its platform
+/// events to root coordinates and calls these; the session owns which view
+/// the press captured and which button holds it, and the host keeps only its
+/// platform work (capturing the platform pointer, scheduling a repaint).
+///
+/// A press is routed, in order, to an open dropdown under it, to an open
+/// overlay (which may consume it), to a gesture recognizer that claims it, to
+/// a context menu for the right button, or to the view under it. Whatever it
+/// reaches, the button counts as physically down from the press until its
+/// release, so no stationary hover runs meanwhile.
+class HostPointerSession {
+public:
+    explicit HostPointerSession(View& root) noexcept : root_(&root) {}
+
+    /// A button went down at `root_pt`. Returns true when a view captured the
+    /// press, so the host should capture the platform pointer.
+    bool press(Point root_pt, MouseButton button, uint16_t modifiers, int click_count);
+    /// The pointer moved with the captured button down. Returns false when no
+    /// view holds the press, so the move is a hover for the host to deliver.
+    bool drag(Point root_pt, uint16_t modifiers);
+    /// A button came up at `root_pt`; ends its press however it was routed.
+    void release(Point root_pt, MouseButton button, uint16_t modifiers);
+    /// The press was cancelled (the window lost focus); the button may still
+    /// be down, so only the captured view's ownership ends.
+    void cancel(uint16_t modifiers);
+
+    /// The button the captured press holds, or `none`.
+    MouseButton button() const noexcept { return button_; }
+
+private:
+    bool gesture_owns(MousePhase phase, uint16_t modifiers);
+
+    View* root_;
+    ViewCapture capture_;
+    MouseButton button_ = MouseButton::none;
+    Point point_{};
+    int click_count_ = 1;
+};
+
 /// The open ComboBox dropdown in `root` while its combo is effectively enabled,
 /// else null. Hosts route press, wheel and hover straight to an open dropdown
 /// ahead of hit testing; a disabled combo must not take them.

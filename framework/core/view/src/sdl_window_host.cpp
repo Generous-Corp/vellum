@@ -250,15 +250,10 @@ class SdlWindowHostImpl : public SdlWindowHost {
                         pointer_down(event.button);
                         break;
                     case SDL_EVENT_MOUSE_MOTION: {
-                        pointer_point_ = window_to_root(event.motion.x, event.motion.y);
-                        hover_cursor_.set_pointer(pointer_point_);
-                        if (gesture_owns(MousePhase::drag)) break;
-                        if (auto* target = pointer_capture_.live_in(root_))
-                            deliver_mouse_drag(root_, target, pointer_point_,
-                                               modifiers(SDL_GetModState()), click_count_,
-                                               PointerType::mouse, 0.5f, pointer_button_);
-                        else
-                            deliver_hover_move(root_, pointer_point_, modifiers(SDL_GetModState()));
+                        const Point point = window_to_root(event.motion.x, event.motion.y);
+                        hover_cursor_.set_pointer(point);
+                        if (!pointer_.drag(point, modifiers(SDL_GetModState())))
+                            deliver_hover_move(root_, point, modifiers(SDL_GetModState()));
                         needs_repaint_ = true;
                         break;
                     }
@@ -457,10 +452,8 @@ private:
     Point pending_drop_pos_{0, 0};
     // Per-window drop hover state (owned here, not a process global).
     DragSession drag_session_;
-    ViewCapture pointer_capture_;
-    MouseButton pointer_button_ = MouseButton::none;
-    Point pointer_point_{};
-    int click_count_ = 1;
+    // Press, drag and release routing; this host adds only its SDL work.
+    HostPointerSession pointer_{root_};
     HoverCursorTracker hover_cursor_;
     SDL_Cursor* cursor_ = nullptr;
     // Cleared by the destructor; a hover callback may destroy the host from
@@ -511,102 +504,28 @@ private:
     }
 
     void cancel_pointer() {
-        auto* target = pointer_capture_.live_in(root_);
-        pointer_capture_.reset();
-        const auto button = std::exchange(pointer_button_, MouseButton::none);
-        if (button == MouseButton::left) {
-            MouseEvent event;
-            event.position = pointer_point_;
-            event.window_position = pointer_point_;
-            event.phase = MousePhase::release;
-            event.is_cancelled = true;
-            root_.dispatch_gesture_pointer_event(event);
-        }
-        if (target)
-            deliver_mouse_cancel(root_, target, pointer_point_, modifiers(SDL_GetModState()),
-                                 click_count_, button);
+        pointer_.cancel(modifiers(SDL_GetModState()));
         SDL_CaptureMouse(false);
         needs_repaint_ = true;
     }
 
     void pointer_down(const SDL_MouseButtonEvent& event) {
-        const auto button = mouse_button(event.button);
-        if (button == MouseButton::none || pointer_button_ != MouseButton::none) return;
-        pointer_point_ = window_to_root(event.x, event.y);
-        hover_cursor_.set_pointer(pointer_point_);
-        if (auto* combo = enabled_open_popup_in(root_)) {
-            float x = 0, y = 0, w = 0, h = 0;
-            if (combo->dropdown_window_rect(x, y, w, h) &&
-                Rect{x, y, w, h}.contains(pointer_point_)) {
-                pointer_capture_.set(combo);
-                pointer_button_ = button;
-                click_count_ = event.clicks;
-                SDL_CaptureMouse(true);
-                deliver_mouse_down(root_, combo, pointer_point_, modifiers(SDL_GetModState()),
-                                   click_count_, true, button);
-                needs_repaint_ = true;
-                return;
-            }
-        }
-        const auto overlay = route_press_to_active_overlay(root_, pointer_point_);
-        if (overlay.consume_press) return;
-        auto* target = overlay.routing == OverlayPressRouting::routed
-                           ? overlay.target : root_.hit_test(pointer_point_);
-        pointer_capture_.set(target);
-        if (target) ComboBox::notify_global_click(target);
-        target = pointer_capture_.live_in(root_);
-        if (!target || !transfer_input_focus(root_, target, FocusCause::pointer)) {
-            pointer_capture_.reset();
-            return;
-        }
-        target = pointer_capture_.live_in(root_);
-        if (!target) return;
-        pointer_button_ = button;
-        click_count_ = event.clicks;
-        SDL_CaptureMouse(true);
-        if (gesture_owns(MousePhase::press)) return;
-        if (button == MouseButton::right && dispatch_context_menu(root_, target, pointer_point_)) {
-            pointer_capture_.reset();
-            pointer_button_ = MouseButton::none;
-            SDL_CaptureMouse(false);
-        } else if (!deliver_mouse_down(root_, pointer_capture_.live_in(root_), pointer_point_,
-                                       modifiers(SDL_GetModState()), click_count_, true, button)) {
-            cancel_pointer();
-        }
+        const Point point = window_to_root(event.x, event.y);
+        const bool was_free = pointer_.button() == MouseButton::none;
+        if (was_free) hover_cursor_.set_pointer(point);
+        if (pointer_.press(point, mouse_button(event.button), modifiers(SDL_GetModState()),
+                           event.clicks))
+            SDL_CaptureMouse(true);
         needs_repaint_ = true;
     }
 
     void pointer_up(const SDL_MouseButtonEvent& event) {
-        if (mouse_button(event.button) != pointer_button_) return;
-        pointer_point_ = window_to_root(event.x, event.y);
-        const bool claimed = gesture_owns(MousePhase::release);
-        auto* target = claimed ? nullptr : pointer_capture_.live_in(root_);
-        pointer_capture_.reset();
-        const auto button = std::exchange(pointer_button_, MouseButton::none);
-        MouseUpHost host;
-        if (button == MouseButton::left)
-            host.fire_click = [](const std::function<void()>& click, const std::string&, uint16_t) {
-                if (click) click();
-            };
-        deliver_mouse_up(root_, target, pointer_point_, modifiers(SDL_GetModState()),
-                         click_count_, host, button);
-        SDL_CaptureMouse(false);
+        const auto button = mouse_button(event.button);
+        const bool held = button != MouseButton::none && button == pointer_.button();
+        pointer_.release(window_to_root(event.x, event.y), button,
+                         modifiers(SDL_GetModState()));
+        if (held) SDL_CaptureMouse(false);
         needs_repaint_ = true;
-    }
-
-    bool gesture_owns(MousePhase phase) {
-        if (pointer_button_ != MouseButton::left) return false;
-        MouseEvent event;
-        event.position = pointer_point_;
-        event.window_position = pointer_point_;
-        event.button = pointer_button_;
-        event.modifiers = modifiers(SDL_GetModState());
-        event.phase = phase;
-        event.is_down = phase != MousePhase::release;
-        auto* target = pointer_capture_.live_in(root_);
-        const bool claimed = yield_to_gesture_with_handoff(root_, target, event, click_count_);
-        if (claimed) pointer_capture_.reset();
-        return claimed;
     }
 
     void publish_cursor() {

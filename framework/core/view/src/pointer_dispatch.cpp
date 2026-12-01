@@ -7,6 +7,9 @@
 #include "pointer_dispatch_internal.hpp"
 
 #include <algorithm>
+#include <functional>
+#include <string>
+#include <utility>
 #include <cmath>
 #include <vector>
 
@@ -497,6 +500,121 @@ void note_pointer_press(View& root, Point root_pt, uint16_t modifiers,
     record.button = button;
     record.captured = false;
     records.push_back(record);
+}
+
+bool HostPointerSession::press(Point root_pt, MouseButton button, uint16_t modifiers,
+                               int click_count) {
+    if (button == MouseButton::none) return false;
+    View& root = *root_;
+    // The button is physically down whatever this press reaches: an open
+    // dropdown, an overlay that consumes it, a recognizer that claims it, no
+    // view at all, or nothing because another button already holds the
+    // pointer. release() ends it on every path.
+    note_pointer_press(root, root_pt, modifiers, button, PointerAttributes{});
+    if (button_ != MouseButton::none) return false;
+    point_ = root_pt;
+    if (auto* combo = enabled_open_popup_in(root)) {
+        float x = 0, y = 0, w = 0, h = 0;
+        if (combo->dropdown_window_rect(x, y, w, h) && Rect{x, y, w, h}.contains(point_)) {
+            capture_.set(combo);
+            button_ = button;
+            click_count_ = click_count;
+            deliver_mouse_down(root, combo, point_, modifiers, click_count_, true, button);
+            return true;
+        }
+    }
+    const auto overlay = route_press_to_active_overlay(root, point_);
+    if (overlay.consume_press) return false;
+    auto* target = overlay.routing == OverlayPressRouting::routed
+                       ? overlay.target : root.hit_test(point_);
+    capture_.set(target);
+    if (target) ComboBox::notify_global_click(target);
+    target = capture_.live_in(root);
+    if (!target || !transfer_input_focus(root, target, FocusCause::pointer)) {
+        capture_.reset();
+        return false;
+    }
+    target = capture_.live_in(root);
+    if (!target) return false;
+    button_ = button;
+    click_count_ = click_count;
+    if (gesture_owns(MousePhase::press, modifiers)) return true;
+    if (button == MouseButton::right && dispatch_context_menu(root, target, point_)) {
+        capture_.reset();
+        button_ = MouseButton::none;
+        return false;
+    }
+    if (!deliver_mouse_down(root, capture_.live_in(root), point_, modifiers, click_count_,
+                            true, button)) {
+        cancel(modifiers);
+        return false;
+    }
+    return true;
+}
+
+bool HostPointerSession::drag(Point root_pt, uint16_t modifiers) {
+    point_ = root_pt;
+    if (gesture_owns(MousePhase::drag, modifiers)) return true;
+    auto* target = capture_.live_in(*root_);
+    if (!target) return false;
+    deliver_mouse_drag(*root_, target, point_, modifiers, click_count_, PointerType::mouse,
+                       0.5f, button_);
+    return true;
+}
+
+void HostPointerSession::release(Point root_pt, MouseButton button, uint16_t modifiers) {
+    if (button == MouseButton::none) return;
+    View& root = *root_;
+    if (button != button_) {
+        // A press no view took, or a second button: only its record to end.
+        end_pointer_press(root, button, PointerAttributes{});
+        return;
+    }
+    point_ = root_pt;
+    const bool claimed = gesture_owns(MousePhase::release, modifiers);
+    auto* target = claimed ? nullptr : capture_.live_in(root);
+    capture_.reset();
+    button_ = MouseButton::none;
+    MouseUpHost host;
+    if (button == MouseButton::left)
+        host.fire_click = [](const std::function<void()>& click, const std::string&, uint16_t) {
+            if (click) click();
+        };
+    deliver_mouse_up(root, target, point_, modifiers, click_count_, host, button);
+    // The release ends the press however it was routed.
+    end_pointer_press(root, button, PointerAttributes{});
+}
+
+void HostPointerSession::cancel(uint16_t modifiers) {
+    View& root = *root_;
+    auto* target = capture_.live_in(root);
+    capture_.reset();
+    const auto button = std::exchange(button_, MouseButton::none);
+    if (button == MouseButton::left) {
+        MouseEvent event;
+        event.position = point_;
+        event.window_position = point_;
+        event.phase = MousePhase::release;
+        event.is_cancelled = true;
+        root.dispatch_gesture_pointer_event(event);
+    }
+    if (target)
+        deliver_mouse_cancel(root, target, point_, modifiers, click_count_, button);
+}
+
+bool HostPointerSession::gesture_owns(MousePhase phase, uint16_t modifiers) {
+    if (button_ != MouseButton::left) return false;
+    MouseEvent event;
+    event.position = point_;
+    event.window_position = point_;
+    event.button = button_;
+    event.modifiers = modifiers;
+    event.phase = phase;
+    event.is_down = phase != MousePhase::release;
+    auto* target = capture_.live_in(*root_);
+    const bool claimed = yield_to_gesture_with_handoff(*root_, target, event, click_count_);
+    if (claimed) capture_.reset();
+    return claimed;
 }
 
 bool reevaluate_stationary_hover(View& root) {
