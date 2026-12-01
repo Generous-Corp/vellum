@@ -485,6 +485,13 @@ private:
     // therefore queues the settle on the main queue, at most one at a time,
     // and the queued block repaints when hover changed.
     void queue_stationary_hover_settle() {
+        // A frame something else asked for (input, a script, an animation)
+        // starts a new chain; a frame a settle painted continues one, and the
+        // chain ends at its bound until the next such outside frame.
+        if (!in_hover_settle_frame_)
+            chained_hover_settles_ = 0;
+        else if (chained_hover_settles_ >= kMaxChainedHoverSettles)
+            return;
         if (settle_queued_) return;
         settle_queued_ = true;
         const std::shared_ptr<std::atomic<bool>> alive = alive_;
@@ -495,28 +502,41 @@ private:
             host->settle_stationary_hover(alive);
         });
     }
+    // Runs from the main queue. Layout, hover and paint callbacks all run in
+    // here, and any of them may throw or destroy this host: a throw is logged
+    // rather than let out of a block the main queue runs, and nothing of the
+    // host is touched once its token says it is gone.
     void settle_stationary_hover(const std::shared_ptr<std::atomic<bool>>& alive) {
         settle_queued_ = false;
-        layout_scene();
-        // Hover callbacks may destroy this host: keep the view alive across
-        // the call and touch nothing of the host once its token says it is
-        // gone. A throwing callback is logged rather than let out of a block
-        // the main queue runs.
 #if __has_feature(objc_arc)
         VellumMirrorMetalView* view = view_;
 #else
         VellumMirrorMetalView* view = [[view_ retain] autorelease];
 #endif
-        bool changed = false;
+        // Every frame painted during the settle, by its own repaint or by a
+        // callback asking for one, was caused by it.
+        in_hover_settle_frame_ = true;
         try {
-            changed = [view reconcileStationaryHover];
+            layout_scene();
+            if (!alive->load(std::memory_order_acquire)) return;
+            const bool changed = [view reconcileStationaryHover];
+            if (!alive->load(std::memory_order_acquire)) return;
+            if (!changed) {
+                chained_hover_settles_ = 0;
+            } else {
+                // When layout depends on hover (a hovered cell resizes and the
+                // pointer lands on its neighbour) each frame a settle paints
+                // could change hover again, forever; paint() stops queuing
+                // after a bounded chain.
+                ++chained_hover_settles_;
+                repaint();
+            }
         } catch (const std::exception& e) {
             runtime::log_warn("plug-in editor hover settle failed: {}", e.what());
         } catch (...) {
             runtime::log_warn("plug-in editor hover settle failed: unknown exception");
         }
-        if (!alive->load(std::memory_order_acquire)) return;
-        if (changed) repaint();
+        if (alive->load(std::memory_order_acquire)) in_hover_settle_frame_ = false;
     }
     void paint_scene(canvas::Canvas& canvas) {
         canvas.set_fill_color(canvas::Color::hex(background_rgb_));
@@ -550,6 +570,12 @@ private:
     std::size_t presented_frame_count_ = 0;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     bool settle_queued_ = false;
+    // Consecutive settles that changed hover, each settling a frame the
+    // previous one painted; bounded so hover-dependent layout cannot repaint
+    // forever.
+    static constexpr int kMaxChainedHoverSettles = 2;
+    int chained_hover_settles_ = 0;
+    bool in_hover_settle_frame_ = false;
 };
 
 Class host_class() {

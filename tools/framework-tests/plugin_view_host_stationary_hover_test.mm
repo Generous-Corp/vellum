@@ -97,9 +97,14 @@ public:
     void on_text_input(const TextInputEvent&) override {
         if (on_text) on_text();
     }
+    // Runs inside layout, whenever a layout pass places this cell.
+    void on_resized() override {
+        if (on_resize) on_resize();
+    }
     int enters = 0;
     std::function<void()> on_key;
     std::function<void()> on_text;
+    std::function<void()> on_resize;
 };
 
 NSEvent* mouse_at(NSEventType type, NSView* view, CGFloat x, CGFloat y_from_top) {
@@ -126,6 +131,14 @@ void drain_main_queue() {
     for (int i = 0; i < 5; ++i)
         [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
                                  beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+}
+
+// Runs the main run loop for `seconds`, however much work keeps arriving.
+void run_main_loop_for(double seconds) {
+    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    while ([end timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
 }
 
 // A plug-in host in a borderless window that is never ordered in.
@@ -531,6 +544,111 @@ FRAMEWORK_TEST(a_settle_queued_by_a_destroyed_host_does_nothing) {
 #ifndef PLUGIN_HOVER_TEST_ASAN
     CHECK(g_watched_block_kept);
 #endif
+}
+
+// A layout callback throws inside the queued settle. The failure is logged
+// inside the block, and a later frame still lays out and settles.
+FRAMEWORK_TEST(a_layout_callback_that_throws_in_a_queued_settle_is_contained) {
+    Row row;
+    if (!row.open()) return;
+    row.editor.frame();
+    CHECK(row.b->is_hovered());
+
+    bool armed = false;
+    bool threw = false;
+    row.a->on_resize = [&] {
+        if (!armed) return;
+        armed = false;
+        threw = true;
+        throw std::runtime_error("layout callback failed");
+    };
+    row.editor.paint_only();  // queues a settle; layout is current
+    CHECK(row.root.move_child_to_index(row.a, 0));  // layout now pending
+    armed = true;
+    drain_main_queue();  // the settle's layout throws
+    CHECK(threw);
+
+    row.editor.frame();
+    CHECK(row.a->bounds().x == 0.0f);
+    CHECK(row.a->is_hovered());
+    CHECK(!row.b->is_hovered());
+}
+
+// A layout callback destroys the host inside the queued settle; the settle
+// must stop there.
+FRAMEWORK_TEST(a_layout_callback_that_destroys_the_host_ends_the_queued_settle) {
+    Row row;
+    if (!row.open()) return;
+    row.editor.frame();
+    CHECK(row.b->is_hovered());
+
+    bool armed = false;
+    bool destroyed = false;
+    row.a->on_resize = [&] {
+        if (!armed) return;
+        armed = false;
+        destroyed = true;
+        g_watched_block = dynamic_cast<void*>(row.editor.host.get());
+        g_watched_block_kept = false;
+        g_keep_freed_blocks = true;
+        row.editor.host.reset();
+        g_keep_freed_blocks = false;
+    };
+    row.editor.paint_only();
+    CHECK(row.root.move_child_to_index(row.a, 0));
+    armed = true;
+    drain_main_queue();
+    CHECK(destroyed);
+    CHECK(row.editor.host == nullptr);
+    CHECK(row.b->is_hovered());  // the settle stopped before re-evaluating
+#ifndef PLUGIN_HOVER_TEST_ASAN
+    CHECK(g_watched_block_kept);
+#endif
+}
+
+// Layout that depends on hover: the first cell narrows while hovered, which
+// puts the pointer on its neighbour, which un-hovers it, which widens it
+// again. Settles must stop after a bounded chain instead of repainting on
+// every pass of the run loop, and real pointer input settles again.
+FRAMEWORK_TEST(hover_dependent_layout_settles_a_bounded_number_of_times) {
+    View root;
+    root.flex().direction = FlexDirection::row;
+    Cell* a = nullptr;
+    Cell* b = nullptr;
+    for (Cell** slot : {&a, &b}) {
+        auto cell = std::make_unique<Cell>();
+        cell->flex().preferred_width = 100;
+        cell->flex().preferred_height = 100;
+        *slot = cell.get();
+        root.add_child(std::move(cell));
+    }
+    a->on_hover_enter = [&] {
+        a->flex().preferred_width = 80;
+        a->invalidate_layout();
+        root.request_repaint();
+    };
+    a->on_hover_leave = [&] {
+        a->flex().preferred_width = 100;
+        a->invalidate_layout();
+        root.request_repaint();
+    };
+
+    Editor editor;
+    if (!editor.open(root)) return;
+    editor.host->set_design_viewport(200, 100);
+    const auto transitions = [&] { return a->enters + b->enters; };
+
+    [editor.view mouseMoved:moved_at(editor.view, 90, 50)];
+    run_main_loop_for(0.2);
+    const int settled = transitions();
+    CHECK(settled >= 2);  // it did oscillate
+    CHECK(settled <= 4);  // and stopped
+
+    [editor.view mouseMoved:moved_at(editor.view, 90, 50)];
+    const int after_move = transitions();
+    run_main_loop_for(0.2);
+    CHECK(transitions() > after_move);       // input settles again
+    CHECK(transitions() <= after_move + 3);  // and stops again
 }
 
 } // namespace
