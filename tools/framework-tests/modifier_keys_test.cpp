@@ -4,6 +4,7 @@
 
 #include "framework_test.hpp"
 
+#include <vellum/view/gesture.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/view.hpp>
 
@@ -240,6 +241,37 @@ FRAMEWORK_TEST(a_gesture_handoff_ends_only_its_own_pointers_capture) {
     c.root.simulate_modifier_keys(kModShift);
     CHECK(c.knob->seen.empty());
     CHECK(c.bystander->seen.size() == 1);
+}
+
+FRAMEWORK_TEST(a_recognizer_claiming_a_touch_ends_that_touchs_capture) {
+    Controls c;
+    c.root.add_gesture_recognizer(std::make_unique<PanRecognizer>());
+    MouseEvent touch;
+    touch.pointer_type = PointerType::touch;
+    touch.pointer_id = 3;
+    touch.button = MouseButton::left;
+    touch.window_position = {30, 30};
+    touch.position = {30, 30};
+    touch.is_down = true;
+    touch.phase = MousePhase::press;
+
+    View* target = c.knob;
+    CHECK(!yield_to_gesture_with_handoff(c.root, target, touch));
+    PointerAttributes attrs;
+    attrs.type = PointerType::touch;
+    attrs.pointer_id = 3;
+    CHECK(deliver_mouse_down(c.root, c.knob, {30, 30}, 0, 1, true, MouseButton::left,
+                             MouseDownHost{}, attrs));
+
+    // The pan claims once the touch has moved past its distance.
+    touch.phase = MousePhase::drag;
+    touch.window_position = touch.position = {30, 70};
+    CHECK(yield_to_gesture_with_handoff(c.root, target, touch));
+    CHECK(target == nullptr);
+
+    // The knob no longer owns the press, so it hears no modifier change.
+    c.root.simulate_modifier_keys(kModShift);
+    CHECK(c.knob->seen.empty());
 }
 
 } // namespace

@@ -233,8 +233,15 @@ bool yield_to_gesture_with_handoff(View& root, View*& drag_target,
     View* handoff_target = drag_target;
     drag_target = nullptr;
     if (event.phase != MousePhase::press) {
+        // The claimed pointer's own identity, so only its press capture ends.
+        PointerAttributes pointer;
+        pointer.type = event.pointer_type;
+        pointer.pressure = event.pressure;
+        pointer.pointer_id = event.pointer_id;
+        pointer.altitude_angle = event.altitude_angle;
+        pointer.azimuth_angle = event.azimuth_angle;
         deliver_gesture_handoff(root, handoff_target, event.window_position,
-                                event.modifiers, click_count);
+                                event.modifiers, click_count, event.button, pointer);
     }
     return true;
 }
