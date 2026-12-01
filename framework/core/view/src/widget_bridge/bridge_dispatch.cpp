@@ -327,6 +327,28 @@ function __pulpRunDispatchBatch__(body, args) {
     }
     return result;
 }
+// A handler that dispatches an event its own handler answers re-enters without
+// end. Where QuickJS's stack check is compiled in that ends in a catchable
+// error; where it is not, the C stack runs out and the host dies. Real nesting
+// (a key that clicks, a click that focuses) is a handful of levels, so a
+// dispatch nested past the cap is refused and reported like any other handler
+// error, on every platform. The report runs the __dispatchError__ hook while
+// the depth is still at the cap, so a dispatch the hook makes is refused
+// without reporting again; otherwise each refusal would start another.
+var __pulpMaxDispatchDepth__ = 32;
+var __pulpReportingDispatchDepth__ = false;
+function __pulpDispatchTooDeep__(id, eventName) {
+    if (__pulpDispatchDepth__ < __pulpMaxDispatchDepth__) return false;
+    if (__pulpReportingDispatchDepth__) return true;
+    __pulpReportingDispatchDepth__ = true;
+    try {
+        __pulpReportDispatchError__(id, eventName,
+            new Error('dispatch nested more than ' + __pulpMaxDispatchDepth__ + ' levels deep'));
+    } finally {
+        __pulpReportingDispatchDepth__ = false;
+    }
+    return true;
+}
 // A dispatch made inside an open batch already joins it, so it runs the body
 // here instead of through __pulpRunDispatchBatch__: each nesting level (a key
 // that clicks, a click that focuses) then costs one frame instead of three,
@@ -334,6 +356,7 @@ function __pulpRunDispatchBatch__(body, args) {
 // the same as the batched path.
 function __dispatchCallbackOnly__(id, eventName) {
     if (__pulpDispatchDepth__ > 0) {
+        if (__pulpDispatchTooDeep__(id, eventName)) return 0;
         ++__pulpDispatchDepth__;
         try { return __pulpDispatchCallbackOnlyUnbatched__.apply(null, arguments) || 0; }
         catch (e) { __pulpReportDispatchError__(id, eventName, e); return 0; }
@@ -343,6 +366,7 @@ function __dispatchCallbackOnly__(id, eventName) {
 }
 function __dispatch__(id, eventName) {
     if (__pulpDispatchDepth__ > 0) {
+        if (__pulpDispatchTooDeep__(id, eventName)) return undefined;
         ++__pulpDispatchDepth__;
         try { return __pulpDispatchUnbatched__.apply(null, arguments); }
         catch (e) { __pulpReportDispatchError__(id, eventName, e); return undefined; }
