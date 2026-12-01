@@ -253,12 +253,11 @@ class SdlWindowHostImpl : public SdlWindowHost {
                         pointer_point_ = window_to_root(event.motion.x, event.motion.y);
                         hover_cursor_.set_pointer(pointer_point_);
                         if (gesture_owns(MousePhase::drag)) break;
-                        if (auto* target = pointer_capture_.live_in(root_))
-                            deliver_mouse_drag(root_, target, pointer_point_,
-                                               modifiers(SDL_GetModState()), click_count_,
-                                               PointerType::mouse, 0.5f, pointer_button_);
-                        else
-                            deliver_hover_move(root_, pointer_point_, modifiers(SDL_GetModState()));
+                        deliver_host_pointer_motion(root_, pointer_point_,
+                                                    modifiers(SDL_GetModState()),
+                                                    pointer_capture_.live_in(root_),
+                                                    pointer_button_, click_count_,
+                                                    held_buttons_ != 0);
                         needs_repaint_ = true;
                         break;
                     }
@@ -465,6 +464,9 @@ private:
     Point pointer_point_{};
     int click_count_ = 1;
     HoverCursorTracker hover_cursor_;
+    // Mouse buttons physically down, one bit each, apart from which view (if
+    // any) a press captured: set by every press, cleared by its own release.
+    std::uint8_t held_buttons_ = 0;
     SDL_Cursor* cursor_ = nullptr;
     // Cleared by the destructor; a hover callback may destroy the host from
     // inside its own event loop.
@@ -501,6 +503,15 @@ private:
                 if (key >= SDLK_F1 && key <= SDLK_F12)
                     return static_cast<KeyCode>(static_cast<int>(KeyCode::f1) + key - SDLK_F1);
                 return key >= 32 && key < 127 ? static_cast<KeyCode>(key) : KeyCode::unknown;
+        }
+    }
+
+    static std::uint8_t button_bit(MouseButton button) {
+        switch (button) {
+            case MouseButton::left: return 1u << 0;
+            case MouseButton::right: return 1u << 1;
+            case MouseButton::middle: return 1u << 2;
+            default: return 0;
         }
     }
 
@@ -541,6 +552,7 @@ private:
         // pointer_up ends it.
         note_pointer_press(root_, window_to_root(event.x, event.y),
                            modifiers(SDL_GetModState()), button, PointerAttributes{});
+        held_buttons_ |= button_bit(button);
         if (pointer_button_ != MouseButton::none) return;
         pointer_point_ = window_to_root(event.x, event.y);
         hover_cursor_.set_pointer(pointer_point_);
@@ -588,6 +600,8 @@ private:
 
     void pointer_up(const SDL_MouseButtonEvent& event) {
         const auto released = mouse_button(event.button);
+        // Only this button's own release says it is no longer held.
+        held_buttons_ &= static_cast<std::uint8_t>(~button_bit(released));
         if (released != pointer_button_) {
             // A press no view owned (consumed by an overlay, claimed, or aimed
             // at nothing) has no delivery to end it: the button is up.

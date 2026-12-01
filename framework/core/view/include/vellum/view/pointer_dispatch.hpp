@@ -253,6 +253,17 @@ bool reevaluate_stationary_hover(View& root);
 /// dropped it would leave the new hover state unpainted.
 [[nodiscard]] bool settle_stationary_hover_for_frame(View& root, bool needs_repaint);
 
+/// One mouse motion for a host that keeps which buttons are physically held
+/// apart from which view a press captured. With a captured view it is a drag
+/// on `capture_button`. With a button held but nothing captured (a press an
+/// overlay consumed, one that hit nothing, one a context menu took) it only
+/// records where the pointer is: it is no hover, and the press record stays,
+/// so no stationary hover runs until the release. With no button held it is a
+/// hover move.
+void deliver_host_pointer_motion(View& root, Point root_pt, uint16_t modifiers,
+                                 View* capture, MouseButton capture_button,
+                                 int click_count, bool button_held);
+
 /// A mouse or pen button went down at `root_pt`, whatever the press reaches:
 /// nothing, a disabled view, an overlay that consumes it, or a recognizer
 /// that claims it. Records the button as physically down, owned by no view,

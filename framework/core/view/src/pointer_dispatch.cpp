@@ -499,6 +499,23 @@ void note_pointer_press(View& root, Point root_pt, uint16_t modifiers,
     records.push_back(record);
 }
 
+void deliver_host_pointer_motion(View& root, Point root_pt, uint16_t modifiers,
+                                 View* capture, MouseButton capture_button,
+                                 int click_count, bool button_held) {
+    if (capture) {
+        deliver_mouse_drag(root, capture, root_pt, modifiers, click_count,
+                           PointerType::mouse, 0.5f, capture_button);
+        return;
+    }
+    if (button_held) {
+        // A buttonless move would read the held button as up and drop its
+        // press record; this one only moves the pointer.
+        note_physical_pointer(root, root_pt, modifiers, PointerAttributes{});
+        return;
+    }
+    deliver_hover_move(root, root_pt, modifiers);
+}
+
 bool settle_stationary_hover_for_frame(View& root, bool needs_repaint) {
     const bool hover_changed = reevaluate_stationary_hover(root);
     return needs_repaint || hover_changed;

@@ -348,6 +348,68 @@ public:
 
 // A position that cannot be resolved changes once and then settles; it must
 // not count as a change on every frame.
+// A root whose own area is not a hit target, so a press there reaches nothing.
+class OpenRoot : public View {
+public:
+    View* hit_test(Point p) override {
+        View* hit = View::hit_test(p);
+        return hit == this ? nullptr : hit;
+    }
+};
+
+bool has_press_record(View& root) {
+    return !root.tree_interaction().pressed_targets.empty();
+}
+
+// A press an open overlay consumes captures no view, but the button is held:
+// a motion while it is held is no hover and keeps the press record, so no
+// stationary hover runs until the release.
+FRAMEWORK_TEST(a_motion_while_an_overlay_consumed_press_is_held_is_not_a_hover) {
+    Strip s;
+    View* popup = add<View>(s.root, {250, 0, 50, 50});
+    deliver_hover_move(s.root, {50, 50});
+    CHECK(s.a->is_hovered());
+    popup->set_overlay_consumes_outside_click(true);
+    popup->claim_overlay();
+
+    // The host's press: recorded first, then spent on dismissing the popup.
+    note_pointer_press(s.root, {50, 50}, 0, MouseButton::left, PointerAttributes{});
+    CHECK(route_press_to_active_overlay(s.root, {50, 50}).consume_press);
+
+    deliver_host_pointer_motion(s.root, {55, 50}, 0, nullptr, MouseButton::none, 1, true);
+    CHECK(has_press_record(s.root));
+    s.a->set_bounds({100, 0, 100, 100});
+    s.b->set_bounds({0, 0, 100, 100});
+    CHECK(!reevaluate_stationary_hover(s.root));
+    CHECK(!s.b->is_hovered());
+
+    end_pointer_press(s.root, MouseButton::left, PointerAttributes{});
+    CHECK(reevaluate_stationary_hover(s.root));
+    CHECK(s.b->is_hovered());
+}
+
+FRAMEWORK_TEST(a_motion_while_a_press_on_nothing_is_held_is_not_a_hover) {
+    OpenRoot root;
+    root.set_bounds({0, 0, 200, 100});
+    auto owned = std::make_unique<Row>();
+    Row* cell = owned.get();
+    cell->set_bounds({100, 0, 100, 100});
+    root.add_child(std::move(owned));
+    deliver_hover_move(root, {50, 50});
+
+    note_pointer_press(root, {50, 50}, 0, MouseButton::left, PointerAttributes{});
+    CHECK(root.hit_test({50, 50}) == nullptr);
+    deliver_host_pointer_motion(root, {55, 50}, 0, nullptr, MouseButton::none, 1, true);
+    CHECK(has_press_record(root));
+    cell->set_bounds({0, 0, 100, 100});
+    CHECK(!reevaluate_stationary_hover(root));
+    CHECK(!cell->is_hovered());
+
+    end_pointer_press(root, MouseButton::left, PointerAttributes{});
+    CHECK(reevaluate_stationary_hover(root));
+    CHECK(cell->is_hovered());
+}
+
 // A frame loop that paints only when a repaint is owed must paint the hover a
 // settle just established, even when nothing else asked for the frame.
 FRAMEWORK_TEST(a_hover_change_owes_the_frame_a_repaint) {
