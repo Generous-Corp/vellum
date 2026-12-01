@@ -9,7 +9,10 @@
 // A use of the destroyed host must fault rather than read stale bytes that
 // still look valid. Under AddressSanitizer the sanitizer reports it. Otherwise
 // this test replaces operator delete: while the hover callback destroys the
-// host, every block freed is filled with a poison pattern and kept.
+// host, every block freed is filled with 0x01 bytes and kept. In that pattern
+// every pointer is unmapped and faults when followed, and every bool reads as
+// true, so a flag check cannot quietly end a frame that is still using the
+// freed host.
 
 #include "framework_test.hpp"
 
@@ -42,7 +45,7 @@ bool g_watched_block_kept = false;
 void release_block(void* block) noexcept {
     if (!block) return;
     if (g_keep_freed_blocks) {
-        std::memset(block, 0xA5, malloc_size(block));
+        std::memset(block, 0x01, malloc_size(block));
         // Keep the optimizer from dropping the fill as a store to dead storage.
         asm volatile("" : : "r"(block) : "memory");
         if (block == g_watched_block) g_watched_block_kept = true;
