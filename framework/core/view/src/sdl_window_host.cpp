@@ -231,7 +231,8 @@ class SdlWindowHostImpl : public SdlWindowHost {
                         needs_repaint_ = true;
                         break;
                     case SDL_EVENT_WINDOW_FOCUS_LOST:
-                        cancel_pointer();
+                        // The releases may never arrive: every button counts as up.
+                        cancel_pointer(/*buttons_lost=*/true);
                         break;
                     case SDL_EVENT_WINDOW_MOUSE_ENTER: {
                         float x = 0, y = 0;
@@ -381,7 +382,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
             SDL_Delay(16); // ~60fps
         }
 
-        cancel_pointer();
+        cancel_pointer(/*buttons_lost=*/true);
         SDL_StopTextInput(window_);
         shutdown_accessibility(accessibility_handle_);
         accessibility_handle_ = nullptr;
@@ -524,21 +525,15 @@ private:
         }
     }
 
-    void cancel_pointer() {
+    // Ends the captured press. `buttons_lost` when the window lost focus and
+    // releases may never arrive; otherwise the button is still held.
+    void cancel_pointer(bool buttons_lost = false) {
         auto* target = pointer_capture_.live_in(root_);
         pointer_capture_.reset();
         const auto button = std::exchange(pointer_button_, MouseButton::none);
-        if (button == MouseButton::left) {
-            MouseEvent event;
-            event.position = pointer_point_;
-            event.window_position = pointer_point_;
-            event.phase = MousePhase::release;
-            event.is_cancelled = true;
-            root_.dispatch_gesture_pointer_event(event);
-        }
-        if (target)
-            deliver_mouse_cancel(root_, target, pointer_point_, modifiers(SDL_GetModState()),
-                                 click_count_, button);
+        cancel_host_press(root_, pointer_point_, modifiers(SDL_GetModState()), target, button,
+                          click_count_, buttons_lost);
+        if (buttons_lost) held_buttons_ = 0;
         SDL_CaptureMouse(false);
         needs_repaint_ = true;
     }

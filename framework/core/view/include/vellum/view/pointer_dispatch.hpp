@@ -264,6 +264,19 @@ void deliver_host_pointer_motion(View& root, Point root_pt, uint16_t modifiers,
                                  View* capture, MouseButton capture_button,
                                  int click_count, bool button_held);
 
+/// A host ends its captured press without a release: a gesture recognizer
+/// sees the cancel, and `capture` (when still in the tree) gets
+/// `deliver_mouse_cancel`. `buttons_lost` says whether the buttons are still
+/// known to be down:
+///   - false (the press was refused, but the button is still held): the
+///     button keeps its press record, so no stationary hover runs until its
+///     release;
+///   - true (focus went elsewhere, so the releases may never arrive): every
+///     button of the pointer counts as up, all its press records end, and
+///     stationary hover can resume. The host forgets its held buttons too.
+void cancel_host_press(View& root, Point root_pt, uint16_t modifiers, View* capture,
+                       MouseButton capture_button, int click_count, bool buttons_lost);
+
 /// A mouse or pen button went down at `root_pt`, whatever the press reaches:
 /// nothing, a disabled view, an overlay that consumes it, or a recognizer
 /// that claims it. Records the button as physically down, owned by no view,

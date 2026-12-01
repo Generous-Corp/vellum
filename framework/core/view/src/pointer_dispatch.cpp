@@ -516,6 +516,26 @@ void deliver_host_pointer_motion(View& root, Point root_pt, uint16_t modifiers,
     deliver_hover_move(root, root_pt, modifiers);
 }
 
+void cancel_host_press(View& root, Point root_pt, uint16_t modifiers, View* capture,
+                       MouseButton capture_button, int click_count, bool buttons_lost) {
+    if (capture_button == MouseButton::left) {
+        MouseEvent event;
+        event.position = root_pt;
+        event.window_position = root_pt;
+        event.phase = MousePhase::release;
+        event.is_cancelled = true;
+        root.dispatch_gesture_pointer_event(event);
+    }
+    if (capture)
+        deliver_mouse_cancel(root, capture, root_pt, modifiers, click_count, capture_button);
+    if (buttons_lost) {
+        clear_pointer_presses(root, 0);
+    } else if (capture_button != MouseButton::none) {
+        // The cancel ended the view's press; the button itself is still down.
+        note_pointer_press(root, root_pt, modifiers, capture_button, PointerAttributes{});
+    }
+}
+
 bool settle_stationary_hover_for_frame(View& root, bool needs_repaint) {
     const bool hover_changed = reevaluate_stationary_hover(root);
     return needs_repaint || hover_changed;

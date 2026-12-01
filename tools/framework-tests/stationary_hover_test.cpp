@@ -410,6 +410,62 @@ FRAMEWORK_TEST(a_motion_while_a_press_on_nothing_is_held_is_not_a_hover) {
     CHECK(cell->is_hovered());
 }
 
+// Focus went elsewhere mid-press, so the release may never arrive: the host
+// cancels with its buttons lost, and stationary hover resumes without one.
+FRAMEWORK_TEST(focus_lost_during_an_overlay_consumed_press_lets_hover_resume) {
+    Strip s;
+    View* popup = add<View>(s.root, {250, 0, 50, 50});
+    deliver_hover_move(s.root, {50, 50});
+    popup->set_overlay_consumes_outside_click(true);
+    popup->claim_overlay();
+    note_pointer_press(s.root, {50, 50}, 0, MouseButton::left, PointerAttributes{});
+    CHECK(route_press_to_active_overlay(s.root, {50, 50}).consume_press);
+
+    cancel_host_press(s.root, {50, 50}, 0, nullptr, MouseButton::none, 1, true);
+    CHECK(!has_press_record(s.root));
+    s.a->set_bounds({100, 0, 100, 100});
+    s.b->set_bounds({0, 0, 100, 100});
+    CHECK(reevaluate_stationary_hover(s.root));
+    CHECK(s.b->is_hovered());
+
+    // The next motion, with no release ever seen, is an ordinary hover.
+    deliver_host_pointer_motion(s.root, {60, 50}, 0, nullptr, MouseButton::none, 1, false);
+    CHECK(s.b->is_hovered());
+}
+
+// A delivered press with capture, plus a second button held: losing focus
+// cancels the captured view and ends both buttons' presses.
+FRAMEWORK_TEST(focus_lost_during_a_captured_press_ends_every_held_button) {
+    Strip s;
+    deliver_hover_move(s.root, {50, 50});
+    CHECK(deliver_mouse_down(s.root, s.a, {50, 50}, 0, 1, true, MouseButton::left));
+    note_pointer_press(s.root, {50, 50}, 0, MouseButton::right, PointerAttributes{});
+
+    cancel_host_press(s.root, {50, 50}, 0, s.a, MouseButton::left, 1, true);
+    CHECK(!has_press_record(s.root));
+    s.a->set_bounds({100, 0, 100, 100});
+    s.b->set_bounds({0, 0, 100, 100});
+    CHECK(reevaluate_stationary_hover(s.root));
+    CHECK(s.b->is_hovered());
+}
+
+// A refused press is cancelled for the view, but the button is still held:
+// no stationary hover until its release.
+FRAMEWORK_TEST(a_cancelled_press_whose_button_is_still_held_holds_hover) {
+    Strip s;
+    deliver_hover_move(s.root, {50, 50});
+    CHECK(deliver_mouse_down(s.root, s.a, {50, 50}, 0, 1, true, MouseButton::left));
+    cancel_host_press(s.root, {50, 50}, 0, s.a, MouseButton::left, 1, false);
+    CHECK(has_press_record(s.root));
+    s.a->set_bounds({100, 0, 100, 100});
+    s.b->set_bounds({0, 0, 100, 100});
+    CHECK(!reevaluate_stationary_hover(s.root));
+
+    end_pointer_press(s.root, MouseButton::left, PointerAttributes{});
+    CHECK(reevaluate_stationary_hover(s.root));
+    CHECK(s.b->is_hovered());
+}
+
 // A frame loop that paints only when a repaint is owed must paint the hover a
 // settle just established, even when nothing else asked for the frame.
 FRAMEWORK_TEST(a_hover_change_owes_the_frame_a_repaint) {
