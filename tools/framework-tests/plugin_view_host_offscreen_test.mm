@@ -90,9 +90,16 @@ FRAMEWORK_TEST(the_first_presented_frame_marks_editor_first_present_once) {
         CHECK(host != nullptr && host->gpu_surface() != nullptr);
         return;
     }
-    const auto first = trace_bytes_around([&] { CHECK(host->present_first_frame()); });
-    if (!first)
+    // A capture reads a frame back for a screenshot; it is not a present.
+    const auto captured = trace_bytes_around([&] { CHECK(!host->capture_back_buffer_png().empty()); });
+    if (!captured)
         return; // compiled out: nothing to read
+    CHECK(host->presented_frame_count() == 0);
+    CHECK(captured->find("editor_first_present") == std::string::npos);
+    const auto first = trace_bytes_around([&] { CHECK(host->present_first_frame()); });
+    CHECK(first.has_value());
+    if (!first)
+        return;
     CHECK(first->find("editor_first_present") != std::string::npos);
     CHECK(host->presented_frame_count() == 1);
     // A later presented frame is not a first present.
