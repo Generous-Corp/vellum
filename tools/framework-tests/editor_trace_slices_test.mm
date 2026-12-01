@@ -98,7 +98,11 @@ FRAMEWORK_TEST(a_traced_editor_frame_emits_the_editor_slices) {
     const std::string bytes = read_file(stopped.path);
     CHECK(!bytes.empty());
     for (const auto& slice : kSlices) {
-        const bool found = bytes.find(slice.text()) != std::string::npos;
+        // A trace stores a name as length-delimited bytes, so the length byte
+        // before it keeps a longer name that contains this one from matching.
+        const std::string name = slice.text();
+        const bool found = bytes.find(std::string(1, static_cast<char>(name.size())) + name) !=
+                           std::string::npos;
         if (!found) std::fprintf(stderr, "  slice %s is not in the trace\n", slice.text().c_str());
         CHECK(found);
     }
