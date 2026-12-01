@@ -376,10 +376,12 @@ void Fader::on_mouse_down(Point pos) {
     const bool beginning = !dragging_;
     const auto lifetime = import_binding_lifetime_token();
     auto begin = on_gesture_begin;
+    if (beginning)
+        gesture_mapping_ = pointer_mapping();
     dragging_ = true;
     if (beginning && begin) begin();
     if (lifetime.expired()) return;
-    float new_val = value_for_position(position_for_point(pos));
+    float new_val = value_for_position(position_for_point(pos, gesture_mapping_));
     if (new_val != value_) {
         value_ = new_val;
         if (on_change) on_change(value_);
@@ -394,7 +396,7 @@ void Fader::on_mouse_up(Point) {
 
 void Fader::on_mouse_drag(Point pos) {
     if (!dragging_) return;
-    float new_val = value_for_position(position_for_point(pos));
+    float new_val = value_for_position(position_for_point(pos, gesture_mapping_));
     if (new_val != value_) {
         value_ = new_val;
         if (on_change) on_change(value_);
@@ -1067,14 +1069,29 @@ Fader::ThumbTravel Fader::thumb_travel() const {
     return travel;
 }
 
-float Fader::position_for_point(Point pos) const {
+Fader::PointerMapping Fader::pointer_mapping() const {
     const auto b = local_bounds();
     const bool vert = orientation_ == Orientation::vertical;
-    const float length = vert ? b.height : b.width;
+    PointerMapping mapping;
+    mapping.length = vert ? b.height : b.width;
+    mapping.travel = thumb_travel();
+    // A captured indicator is drawn translated by the raster snap; the same
+    // value-axis shift applies to the pointer, so pressing the drawn indicator
+    // lands on the value it shows.
+    if (has_captured_indicator_art())
+        mapping.axis_offset = captured_raster_snap_offset(
+            *this, !vert, vert ? captured_raster_origin_y_ : captured_raster_origin_x_,
+            captured_raster_scale_);
+    return mapping;
+}
+
+float Fader::position_for_point(Point pos, const PointerMapping& mapping) const {
+    const bool vert = orientation_ == Orientation::vertical;
+    const float length = mapping.length;
     if (length <= 0.0f)
         return 0.0f;
-    const auto travel = thumb_travel();
-    const float coord = vert ? pos.y : pos.x;
+    const auto& travel = mapping.travel;
+    const float coord = (vert ? pos.y : pos.x) - mapping.axis_offset;
     const float usable = travel.content - travel.extent;
     // With no room to travel the thumb cannot show a position; the whole box
     // still maps to the value range so the control stays operable.
@@ -1345,20 +1362,25 @@ void Fader::paint(canvas::Canvas& canvas) {
                               : resolve_color("control.fill", canvas::Color::rgba8(100, 150, 255));
         canvas.set_fill_color({fill_color.r, fill_color.g, fill_color.b, fill_color.a});
 
-        // The fill ends at the thumb's center, so it stays under the handle at
-        // both ends of the thumb's travel.
+        // The fill runs from the thumb's center at minimum to its center at
+        // the current value, so it stays under the handle at both ends of the
+        // travel and shows nothing at minimum.
         const auto travel = thumb_travel();
-        const float fill_end =
-            Fader::thumb_axis_position(track_length, travel.leading,
-                                       track_length - travel.leading - travel.content,
-                                       travel.extent, vert ? (1.0f - pos) : pos);
-        if (vert) {
-            float fill_height = track_length - fill_end;
-            float tx = (b.width - track_thick) * 0.5f;
-            canvas.fill_rounded_rect(tx, fill_end, track_thick, fill_height, track_radius);
-        } else {
-            float ty = (b.height - track_thick) * 0.5f;
-            canvas.fill_rounded_rect(0, ty, fill_end, track_thick, track_radius);
+        const float trailing = track_length - travel.leading - travel.content;
+        const float fill_end = Fader::thumb_axis_position(
+            track_length, travel.leading, trailing, travel.extent, vert ? (1.0f - pos) : pos);
+        // Minimum is the bottom of a vertical fader and the left of a horizontal one.
+        const float fill_start = Fader::thumb_axis_position(
+            track_length, travel.leading, trailing, travel.extent, vert ? 1.0f : 0.0f);
+        const float fill_length = vert ? fill_start - fill_end : fill_end - fill_start;
+        if (fill_length > 0.0f) {
+            if (vert) {
+                float tx = (b.width - track_thick) * 0.5f;
+                canvas.fill_rounded_rect(tx, fill_end, track_thick, fill_length, track_radius);
+            } else {
+                float ty = (b.height - track_thick) * 0.5f;
+                canvas.fill_rounded_rect(fill_start, ty, fill_length, track_thick, track_radius);
+            }
         }
 
         // Thumb (with hover scale animation). A browser-authored indicator

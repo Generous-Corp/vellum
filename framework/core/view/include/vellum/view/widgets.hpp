@@ -1500,7 +1500,10 @@ public:
     /// Center of a thumb of `thumb_extent` along a box of `box_length` whose
     /// content box is inset by `leading_border` and `trailing_border`, at
     /// `normalized_position` (0 at the leading edge). The thumb stays fully
-    /// inside the content box, the way a browser range thumb does.
+    /// inside the content box, the way a browser range thumb does, provided
+    /// `thumb_extent` is no larger than the content box: callers bound the
+    /// extent first (thumb_travel does) and draw the thumb at that bounded
+    /// extent. A larger extent only zeroes the travel; it is not shrunk here.
     static float thumb_axis_position(float box_length, float leading_border, float trailing_border,
                                      float thumb_extent, float normalized_position) {
         const float extent = std::max(0.0f, thumb_extent);
@@ -1560,8 +1563,18 @@ private:
   bool paints_stock_slab_thumb() const;
   void stock_slab_thumb_size(float& thumb_w, float& thumb_h) const;
   void captured_indicator_size(float& thumb_w, float& thumb_h) const;
+  // Everything pointer-to-value inversion needs: the box length along the
+  // value axis, the thumb's travel, and the value-axis translation a snapped
+  // captured indicator is drawn with. A gesture freezes it at its start, so a
+  // hover animation that resizes the thumb mid-drag cannot move the value.
+  struct PointerMapping {
+      float length = 0.0f;
+      ThumbTravel travel;
+      float axis_offset = 0.0f;
+  };
+  PointerMapping pointer_mapping() const;
   // Track position 0..1 for a point, inverting the painted thumb's travel.
-  float position_for_point(Point pos) const;
+  float position_for_point(Point pos, const PointerMapping& mapping) const;
   bool has_modulated_ = false;
   float modulated_ = 0.0f;
   float value_ = 0.0f;
@@ -1581,6 +1594,7 @@ private:
   std::string label_;
   ValueAnimation hover_thumb_scale_{1.0f};
   bool dragging_ = false;
+  PointerMapping gesture_mapping_;
   std::string widget_schema_;
   std::string lottie_json_;
   float lottie_time_ = 0.0f;

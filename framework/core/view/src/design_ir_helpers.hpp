@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -31,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -104,6 +106,50 @@ inline std::string asset_uri(
     return {};
 }
 
+// The largest sprite dimension a document may declare for fader art. The size
+// comes from the document, so it is bounded before it becomes an int.
+inline constexpr int kMaxFaderArtDimension = 1 << 16;
+
+// A fader art dimension the document declares. `refused` means the art must
+// not load: the text names a number that is not finite or exceeds the bound.
+// Otherwise `pixels` holds the whole-pixel size, or is empty when nothing
+// usable was declared (no text, text that is not a number, or a size below
+// one pixel), in which case the asset's own size applies. Native
+// materialization and generated lowering both read declarations through it.
+struct DeclaredFaderArtDimension {
+    bool refused = false;
+    std::optional<int> pixels;
+};
+
+inline DeclaredFaderArtDimension declared_fader_art_dimension(
+    std::optional<std::string_view> text) {
+    DeclaredFaderArtDimension out;
+    if (!text)
+        return out;
+    const std::string value(*text);
+    char* end = nullptr;
+    const float parsed = std::strtof(value.c_str(), &end);
+    if (end == value.c_str())
+        return out;
+    for (; *end != '\0'; ++end)
+        if (!std::isspace(static_cast<unsigned char>(*end)))
+            return out;
+    if (!std::isfinite(parsed) || parsed > static_cast<float>(kMaxFaderArtDimension)) {
+        out.refused = true;
+        return out;
+    }
+    if (parsed >= 1.0f)
+        out.pixels = static_cast<int>(std::lround(parsed));
+    return out;
+}
+
+// A manifest asset's own size as a fader art dimension, when it is in range.
+inline std::optional<int> fader_art_dimension(std::optional<int> declared) {
+    if (!declared || *declared < 1 || *declared > kMaxFaderArtDimension)
+        return std::nullopt;
+    return *declared;
+}
+
 // Persisted DesignIR has no importer scratch path. Resolve manifest-backed
 // image identities into the self-contained URI contract consumed by emitters.
 inline void materialize_manifest_image_uris(
@@ -121,6 +167,9 @@ inline void materialize_manifest_image_uris(
     // each with the natural size its sprite is cut at. An identity wins over a
     // raw path left beside it, the same precedence the native materializer
     // uses, and an identity the manifest cannot resolve leaves no path at all.
+    // Declared sizes follow the native rules too: an out-of-range declaration
+    // drops the art, and a missing, empty or sub-pixel one takes the asset's
+    // own size.
     if (node.audio_widget == AudioWidgetType::fader) {
         struct FaderArtKeys {
             const char* path;
@@ -140,11 +189,28 @@ inline void materialize_manifest_image_uris(
                 node.attributes.erase(keys.path);
                 continue;
             }
+            const auto declared = [&](const char* key) {
+                const auto found = node.attributes.find(key);
+                return declared_fader_art_dimension(
+                    found == node.attributes.end()
+                        ? std::nullopt
+                        : std::optional<std::string_view>(found->second));
+            };
+            const auto declared_w = declared(keys.natural_w);
+            const auto declared_h = declared(keys.natural_h);
+            if (declared_w.refused || declared_h.refused) {
+                node.attributes.erase(keys.path);
+                continue;
+            }
             node.attributes[keys.path] = uri;
-            if (!node.attributes.contains(keys.natural_w) && asset->width)
-                node.attributes[keys.natural_w] = std::to_string(*asset->width);
-            if (!node.attributes.contains(keys.natural_h) && asset->height)
-                node.attributes[keys.natural_h] = std::to_string(*asset->height);
+            for (const auto& [key, value, fallback] :
+                 {std::tuple{keys.natural_w, declared_w, asset->width},
+                  std::tuple{keys.natural_h, declared_h, asset->height}}) {
+                if (value.pixels)
+                    continue;
+                if (const auto size = fader_art_dimension(fallback))
+                    node.attributes[key] = std::to_string(*size);
+            }
         }
     }
     for (auto& child : node.children)
@@ -363,6 +429,22 @@ inline std::vector<std::filesystem::path> asset_search_roots(
     return roots;
 }
 
+// True when the search root `root` resolves to the place `asset_search_roots`
+// names it for: the canonical document directory, a `design-assets/` folder
+// inside it, or one beside it. A recovery root that is itself a symlink to
+// anywhere else is refused before any file under it is looked at, so the
+// containment check on a candidate can never be judged against an outside
+// root. A root that does not exist resolves to its expected path and simply
+// holds nothing.
+inline bool asset_search_root_in_place(const std::filesystem::path& root,
+                                       const std::filesystem::path& expected) {
+    std::error_code ec;
+    const auto real_root = std::filesystem::weakly_canonical(root, ec);
+    if (ec)
+        return false;
+    return real_root.lexically_normal() == expected.lexically_normal();
+}
+
 // The readable file backing a manifest asset, or nullopt when none of the
 // candidates exist. Order: the recorded local_path (absolute, or relative to
 // the document directory), then a `file://` original_uri — each confined to
@@ -415,7 +497,24 @@ inline std::optional<std::filesystem::path> resolve_asset_file(
     }
     extensions.emplace_back();  // a hash-named file with no extension
 
-    for (const auto& root : asset_search_roots(asset_base_directory)) {
+    // Each search root must sit where it is expected relative to the canonical
+    // document directory; without one, nothing is recovered by hash.
+    std::error_code canonical_error;
+    const auto canonical_base =
+        std::filesystem::canonical(asset_base_directory, canonical_error);
+    if (canonical_error)
+        return std::nullopt;
+    const auto expected_roots = asset_search_roots(canonical_base);
+    const auto roots = asset_search_roots(asset_base_directory);
+    for (std::size_t index = 0; index < roots.size(); ++index) {
+        const auto& root = roots[index];
+        if (index >= expected_roots.size() ||
+            !asset_search_root_in_place(root, expected_roots[index])) {
+            runtime::log_warn("design-import: asset '{}' not recovered under '{}': the search "
+                              "root resolves outside its expected location",
+                              asset.asset_id, root.generic_string());
+            continue;
+        }
         for (const auto& extension : extensions) {
             auto found = existing_asset_file(root / (stem + extension));
             // A hash-named file is admitted only when its bytes carry that

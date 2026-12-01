@@ -2173,22 +2173,6 @@ struct FaderArt {
     int natural_h = 0;
 };
 
-// The largest sprite dimension a document may declare for fader art. The size
-// comes from the document, so it is bounded before it becomes an int.
-constexpr int kMaxFaderArtDimension = 1 << 16;
-
-std::optional<int> fader_art_dimension(std::optional<float> declared) {
-    if (!declared || !std::isfinite(*declared) || *declared < 1.0f ||
-        *declared > static_cast<float>(kMaxFaderArtDimension))
-        return std::nullopt;
-    return static_cast<int>(std::lround(*declared));
-}
-
-std::optional<int> fader_art_dimension(std::optional<int> declared) {
-    if (!declared || *declared < 1 || *declared > kMaxFaderArtDimension)
-        return std::nullopt;
-    return *declared;
-}
 
 // A raw art path is held to the same document policy as a manifest path: with
 // a document directory it must resolve to an existing file inside it.
@@ -2213,16 +2197,19 @@ std::optional<FaderArt> fader_art(const IRNode& node, const IRAssetManifest& man
                                   const NativeMaterializeOptions& options, const std::string& key,
                                   const std::string& natural_prefix) {
     // A declared size that is not finite or exceeds the bound refuses the art;
-    // a non-positive one counts as undeclared, and the asset's size applies.
-    const auto declared_w = attr_float(node, natural_prefix + "_w");
-    const auto declared_h = attr_float(node, natural_prefix + "_h");
-    const auto out_of_range = [](std::optional<float> v) {
-        return v && (!std::isfinite(*v) || *v > static_cast<float>(kMaxFaderArtDimension));
+    // one that is missing or below a pixel counts as undeclared, and the
+    // asset's size applies (see declared_fader_art_dimension).
+    const auto declared = [&](const std::string& key) {
+        const auto text = attr(node, key);
+        return declared_fader_art_dimension(text ? std::optional<std::string_view>(*text)
+                                                 : std::nullopt);
     };
-    if (out_of_range(declared_w) || out_of_range(declared_h))
+    const auto declared_w = declared(natural_prefix + "_w");
+    const auto declared_h = declared(natural_prefix + "_h");
+    if (declared_w.refused || declared_h.refused)
         return std::nullopt;
-    auto natural_w = fader_art_dimension(declared_w);
-    auto natural_h = fader_art_dimension(declared_h);
+    auto natural_w = declared_w.pixels;
+    auto natural_h = declared_h.pixels;
     std::optional<std::string> path;
     if (const auto id = attr(node, key + "AssetId")) {
         const auto* asset = manifest.resolve(*id);
