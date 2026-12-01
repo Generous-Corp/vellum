@@ -10,6 +10,7 @@
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/canvas/canvas.hpp>
+#include <vellum/runtime/trace.hpp>
 #include "mac_gpu_host_config.h"
 #include "window_host_mac_internal.hpp"
 #include "window_host_mac_metal_view.h"
@@ -440,6 +441,15 @@ public:
         if (!gpu_ready_ || !gpu_->begin_frame()) return false;
         auto* c = skia_->begin_frame();
         if (!c) { gpu_->end_frame(); return false; }
+        // One span per painted editor frame. `frame` counts frames that
+        // reached output, so an editor's first presented frame is frame 0;
+        // `root_children` is what the root holds, and `width`/`height` are the
+        // logical size the frame is laid out at.
+        VELLUM_TRACE_SPAN_ARGS("render", "plugin_editor_frame",
+                                    "frame", static_cast<int64_t>(presented_frame_count_),
+                                    "root_children", static_cast<int64_t>(root_.child_count()),
+                                    "width", static_cast<int64_t>(size_.width),
+                                    "height", static_cast<int64_t>(size_.height));
         paint_scene(*c);
         const auto outcome = skia_->end_frame();
         gpu_->end_frame();

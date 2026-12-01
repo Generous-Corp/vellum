@@ -250,6 +250,8 @@
       "vellum.app-host-visual-fixtures",
       "vellum.framework.canvas-path-raster",
       "vellum.framework.canvas-path-raster-required-failure",
+      "vellum.framework.editor-trace-slices",
+      "vellum.framework.editor-trace-slices-required-failure",
       "vellum.framework.gpu-surface-device",
       "vellum.framework.gpu-surface-device-required-failure",
       "vellum.framework.gpu-surface-swapchain-macos",
