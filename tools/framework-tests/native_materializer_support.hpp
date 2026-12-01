@@ -143,7 +143,9 @@ fs::path write_asset_file(const fs::path& path) {
     fs::create_directories(path.parent_path());
     std::ofstream out(path, std::ios::binary);
     require(out.is_open());
-    out << "test-asset-bytes";
+    // The bytes name the file, so a test can tell which file a byte-backed
+    // draw came from.
+    out << "test-asset-bytes:" << path.filename().string();
     require(out.good());
     return path;
 }

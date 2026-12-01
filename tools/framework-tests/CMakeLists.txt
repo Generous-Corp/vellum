@@ -82,6 +82,10 @@ add_test(NAME vellum.framework.font-container-route
 set_tests_properties(vellum.framework.font-container-route PROPERTIES LABELS framework)
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES font_container_route_test.cpp)
 
+vellum_add_framework_test(modifier-keys
+    SOURCES modifier_keys_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 vellum_add_framework_test(pointer-input
     SOURCES pointer_input_test.cpp
     UNITS Vellum::MirrorView_core)
@@ -145,6 +149,10 @@ vellum_add_framework_test(web-compat-react-shims
 # The re-evaluation case reads the shipped prelude source itself.
 target_compile_definitions(vellum-framework-web-compat-react-shims-test PRIVATE
     VELLUM_TEST_DOM_OPS_PRELUDE_PATH="${PROJECT_SOURCE_DIR}/framework/core/view/js/web-compat-dom-ops.js")
+vellum_add_framework_test(fader-parity
+    SOURCES fader_parity_test.cpp
+    UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
+
 vellum_add_framework_test(native-materializer-part1
     SOURCES native_materializer_part1_test.cpp
     UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
@@ -676,6 +684,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(vellum-framework-plugin-view-host-key-ownership-test PRIVATE
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-key-ownership PROPERTIES TIMEOUT 60)
+
+    # Modifier-key changes through the plug-in
+    # view host; the window is never ordered in.
+    vellum_add_framework_test(plugin-view-host-modifier-keys
+        SOURCES plugin_view_host_modifier_keys_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-modifier-keys-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-modifier-keys PROPERTIES TIMEOUT 60)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         main_thread_timer_test.mm native_dialog_delivery_test.cpp
@@ -683,7 +700,8 @@ else()
         macos_window_host_accessibility_test.mm
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
         plugin_view_host_native_child_test.mm
-        plugin_view_host_key_ownership_test.mm)
+        plugin_view_host_key_ownership_test.mm
+        plugin_view_host_modifier_keys_test.mm)
 endif()
 
 # iOS-only: compiled by tools/mirror/consumer/ios-auv3 against the iOS simulator

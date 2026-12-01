@@ -593,14 +593,19 @@ FRAMEWORK_TEST(captured_fader_art_outside_the_design_is_never_read) {
     ContainmentFixture fixture;
     write_asset_file(fixture.design / "body.png");
     write_asset_file(fixture.design / "cap.png");
+    // The refused piece is dropped; the other piece stands alone and loads.
     for (const auto& path : fixture.refused()) {
-        for (const auto& [body, indicator] :
-             {std::pair{path, std::string("cap.png")}, std::pair{std::string("body.png"), path}}) {
-            std::unique_ptr<View> root;
-            auto* fader = materialized_fader(root, body, indicator, fixture.design);
-            require(fader != nullptr);
-            CHECK(!fader->has_captured_indicator_art());
-        }
+        std::unique_ptr<View> body_root;
+        auto* body_refused = materialized_fader(body_root, path, "cap.png", fixture.design);
+        require(body_refused != nullptr);
+        CHECK(!body_refused->has_captured_body_art());
+        CHECK(body_refused->has_captured_indicator_art());
+        std::unique_ptr<View> indicator_root;
+        auto* indicator_refused =
+            materialized_fader(indicator_root, "body.png", path, fixture.design);
+        require(indicator_refused != nullptr);
+        CHECK(indicator_refused->has_captured_body_art());
+        CHECK(!indicator_refused->has_captured_indicator_art());
     }
 }
 
@@ -611,6 +616,7 @@ FRAMEWORK_TEST(captured_fader_art_inside_the_design_still_loads) {
     std::unique_ptr<View> root;
     auto* fader = materialized_fader(root, "body.png", "cap.png", fixture.design);
     require(fader != nullptr);
+    CHECK(fader->has_captured_body_art());
     CHECK(fader->has_captured_indicator_art());
 }
 

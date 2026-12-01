@@ -2189,30 +2189,85 @@ void apply_durable_fader_indicator(Fader& fader, const IRNode& node) {
             fader.set_skin_thumb_color(*color);
 }
 
-void apply_captured_art_fader_skin(
-    Fader& fader, const IRNode& node,
-    const NativeMaterializeOptions& options) {
-    const auto body_path = attr(node, "fader_body_asset_path");
-    const auto indicator_path = attr(node, "fader_indicator_asset_path");
-    if (!body_path || !indicator_path) return;
+// One piece of captured fader art: its sprite, holding the bytes read once
+// through the contained reader, and the natural size it is cut at.
+struct FaderArt {
+    std::shared_ptr<SpriteStrip> strip;
+    int natural_w = 0;
+    int natural_h = 0;
+};
 
-    const float body_w = attr_float(node, "fader_body_natural_w").value_or(0.0f);
-    const float body_h = attr_float(node, "fader_body_natural_h").value_or(0.0f);
-    const float indicator_w =
-        attr_float(node, "fader_indicator_natural_w").value_or(0.0f);
-    const float indicator_h =
-        attr_float(node, "fader_indicator_natural_h").value_or(0.0f);
-    if (body_w <= 0.0f || body_h <= 0.0f ||
-        indicator_w <= 0.0f || indicator_h <= 0.0f)
+// The manifest identity `<key>AssetId` wins, read through the contained
+// reader: a persisted DesignIR carries only the identity, and a stale importer
+// scratch path left beside it must not shadow the relocatable asset. An
+// identity the reader refuses loads nothing; the raw path `<key>` is read only
+// when the node names no identity, held to the same document policy. Each
+// piece stands alone: an invalid declaration, a refusal or a missing file
+// drops that piece and leaves the other, as generated lowering does.
+std::optional<FaderArt> fader_art(const IRNode& node, const IRAssetManifest& manifest,
+                                  const NativeMaterializeOptions& options, const std::string& key,
+                                  const std::string& natural_prefix) {
+    // A declared size that is not finite or exceeds the bound refuses the art;
+    // one that is missing or below a pixel counts as undeclared, and the
+    // asset's size applies (see declared_fader_art_dimension).
+    const auto declared = [&](const std::string& key) {
+        const auto text = attr(node, key);
+        return declared_fader_art_dimension(text ? std::optional<std::string_view>(*text)
+                                                 : std::nullopt);
+    };
+    const auto declared_w = declared(natural_prefix + "_w");
+    const auto declared_h = declared(natural_prefix + "_h");
+    if (declared_w.refused || declared_h.refused)
+        return std::nullopt;
+    auto natural_w = declared_w.pixels;
+    auto natural_h = declared_h.pixels;
+    ResolvedAssetFile file;
+    if (const auto id = attr(node, key + "AssetId")) {
+        const auto* asset = manifest.resolve(*id);
+        if (asset == nullptr)
+            return std::nullopt;
+        auto read = read_asset_file(*asset, options.asset_base_directory);
+        if (!read)
+            return std::nullopt;
+        file = std::move(*read);
+        if (!natural_w)
+            natural_w = fader_art_dimension(asset->width);
+        if (!natural_h)
+            natural_h = fader_art_dimension(asset->height);
+    } else if (const auto raw = attr(node, key); raw && !raw->empty()) {
+        const auto result = read_design_named_path(*raw, options.asset_base_directory, {}, file);
+        if (result == DesignPathRead::refused)
+            runtime::log_warn("design-import: captured art '{}' refused: {} resolves outside the "
+                              "document directory '{}'",
+                              *raw, key, options.asset_base_directory.generic_string());
+        if (result != DesignPathRead::ok)
+            return std::nullopt;
+    } else {
+        return std::nullopt;
+    }
+    if (!natural_w || !natural_h || file.bytes.empty())
+        return std::nullopt;
+    auto strip = std::make_shared<SpriteStrip>();
+    strip->load_encoded(std::move(file.bytes), *natural_w, *natural_h, 1,
+                        SpriteStrip::Orientation::vertical);
+    return FaderArt{std::move(strip), *natural_w, *natural_h};
+}
+
+void apply_captured_art_fader_skin(Fader& fader, const IRNode& node,
+                                   const IRAssetManifest& manifest,
+                                   const NativeMaterializeOptions& options) {
+    auto body_art =
+        fader_art(node, manifest, options, "fader_body_asset_path", "fader_body_natural");
+    auto indicator_art =
+        fader_art(node, manifest, options, "fader_indicator_asset_path", "fader_indicator_natural");
+    if (!body_art && !indicator_art)
         return;
 
-    auto body = load_captured_art_strip(node, "fader_body_asset_path", {},
-                                        static_cast<int>(body_w), static_cast<int>(body_h),
-                                        options);
-    auto indicator = load_captured_art_strip(node, "fader_indicator_asset_path", {},
-                                             static_cast<int>(indicator_w),
-                                             static_cast<int>(indicator_h), options);
-    if (!body || !indicator || !body->loaded() || !indicator->loaded()) return;
+    const float body_w = body_art ? static_cast<float>(body_art->natural_w) : 0.0f;
+    const float body_h = body_art ? static_cast<float>(body_art->natural_h) : 0.0f;
+    std::shared_ptr<SpriteStrip> body = body_art ? std::move(body_art->strip) : nullptr;
+    std::shared_ptr<SpriteStrip> indicator =
+        indicator_art ? std::move(indicator_art->strip) : nullptr;
     fader.set_captured_art(
         std::move(body), std::move(indicator),
         attr_float(node, "fader_indicator_cross").value_or(0.5f),
@@ -2457,7 +2512,7 @@ std::unique_ptr<View> make_widget(const IRNode& node,
             if (semantics.fader_thumb_corner_radius)
                 fader->set_thumb_corner_radius(*semantics.fader_thumb_corner_radius);
             if (options.preview_mode) fader->set_render_style(WidgetRenderStyle::minimal);
-            apply_captured_art_fader_skin(*fader, node, options);
+            apply_captured_art_fader_skin(*fader, node, manifest, options);
             // Same contract the knob case takes above: a design that painted its
             // own track owns the body, and the widget contributes only the value
             // layer. Without it a designed fader drew a stock track, fill and

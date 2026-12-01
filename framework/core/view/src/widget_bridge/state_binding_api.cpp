@@ -203,7 +203,63 @@ void WidgetBridge::release_param_gesture_route(
     }
 }
 
+void WidgetBridge::note_pointer_down(int pointer_id) noexcept {
+    if (std::find(pressed_pointers_.begin(), pressed_pointers_.end(), pointer_id) !=
+        pressed_pointers_.end())
+        return;
+    try {
+        pressed_pointers_.push_back(pointer_id);
+    } catch (...) {
+        // Without the record a setParam stays a bare edit, as with no press.
+    }
+}
+
+void WidgetBridge::note_pointer_released(int pointer_id) noexcept {
+    std::erase(pressed_pointers_, pointer_id);
+    if (pressed_pointers_.empty())
+        end_press_gestures();
+}
+
+void WidgetBridge::open_press_gesture(value::ParamHandle param) {
+    // A store-built bridge keeps its store behaviour; the drag bracketing is
+    // for a model, whose bare edit a host may otherwise see as a gesture each.
+    if (has_store_ || pressed_pointers_.empty() || !param.valid())
+        return;
+    if (std::find(press_gestures_.begin(), press_gestures_.end(), param) != press_gestures_.end())
+        return;
+    press_gestures_.push_back(param);
+    params_.begin(param);
+}
+
+void WidgetBridge::end_press_gestures() noexcept {
+    // Moved out first, so an end that re-enters this ends nothing twice.
+    const auto open = std::exchange(press_gestures_, {});
+    for (const auto& handle : open) {
+        try {
+            params_.end(handle);
+        } catch (...) {
+            // Every press gesture is ended even if one end throws.
+        }
+    }
+}
+
+void WidgetBridge::defer_press_gestures() noexcept {
+    pressed_pointers_.clear();
+    for (const auto& handle : std::exchange(press_gestures_, {})) {
+        try {
+            deferred_model_gesture_ends_.push_back(handle);
+        } catch (...) {
+            try {
+                params_.end(handle);
+            } catch (...) {
+            }
+        }
+    }
+}
+
 void WidgetBridge::release_all_param_gesture_routes() noexcept {
+    pressed_pointers_.clear();
+    end_press_gestures();
     auto routes = std::move(param_gesture_routes_);
     param_gesture_routes_.clear();
 
@@ -222,6 +278,7 @@ void WidgetBridge::release_all_param_gesture_routes() noexcept {
 }
 
 void WidgetBridge::defer_all_param_gesture_routes() {
+    defer_press_gestures();
     for (auto& [widget_id, route] : param_gesture_routes_) {
         (void)widget_id;
         if (!route->active) continue;
@@ -1124,6 +1181,7 @@ void BridgeRegistrars::register_state_binding_api(WidgetBridge& self) {
     // setParam(name, normalized_value) -> set the parameter through the model.
     register_bridge_function(api, "setParam", [&self](choc::javascript::ArgumentList args) {
         const auto param = self.params_.resolve(args.get<std::string>(0, ""));
+        self.open_press_gesture(param);
         self.params_.set_normalized(param, args.get<double>(1, 0));
         return choc::value::Value();
     });

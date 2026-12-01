@@ -922,6 +922,18 @@ private:
     void release_all_param_gesture_routes() noexcept;
     void defer_all_param_gesture_routes();
     std::vector<value::ParamHandle> deferred_model_gesture_ends_;
+    // A scripted drag on a model-built bridge. While a pointer pressed on one
+    // of this bridge's widgets is down, the first bare setParam on a parameter
+    // opens one model gesture for it, and the last release, cancel or capture
+    // loss ends them all, so the drag reaches the host as one gesture. With no
+    // pointer down a setParam reaches the model alone, as before.
+    std::vector<int> pressed_pointers_;
+    std::vector<value::ParamHandle> press_gestures_;
+    void note_pointer_down(int pointer_id) noexcept;
+    void note_pointer_released(int pointer_id) noexcept;
+    void open_press_gesture(value::ParamHandle param);
+    void end_press_gestures() noexcept;
+    void defer_press_gestures() noexcept;
     // Forget every native bridge reference to the removed subtree. This is
     // stronger than erasing widgets_: native event-registration guards are also
     // keyed by id and must be cleared before recycled ids can be rewired.
