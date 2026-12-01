@@ -195,6 +195,17 @@ void draw_captured_raster(canvas::Canvas& canvas, const View& view,
     draw();
     canvas.restore();
 }
+
+// Draws a source rect of a strip that holds one encoded image, whether the
+// strip names its file or holds the file's bytes.
+bool draw_encoded_strip_rect(canvas::Canvas& canvas, const SpriteStrip& strip, float sx, float sy,
+                             float sw, float sh, float dx, float dy, float dw, float dh) {
+    if (strip.source() == SpriteStrip::Source::encoded_image)
+        return canvas.draw_image_from_keyed_data_rect(strip.data_key(), strip.data(),
+                                                      strip.data_size(), sx, sy, sw, sh, dx, dy,
+                                                      dw, dh);
+    return canvas.draw_image_from_file_rect(strip.path(), sx, sy, sw, sh, dx, dy, dw, dh);
+}
 }  // namespace
 
 void Knob::on_mouse_enter() {
@@ -566,7 +577,7 @@ void Knob::paint(canvas::Canvas& canvas) {
         // sweeps within. Defaults to the layout box; the core-fit branch
         // below tightens it to the disc's actual rendered radius.
         float notch_r = std::min(b.width, b.height) * 0.5f;
-        if (sprite_strip_->source() == SpriteStrip::Source::image_file) {
+        if (sprite_strip_->holds_encoded_image()) {
             if (has_sprite_core()) {
                 // Core-fit: scale the WHOLE frame uniformly so its opaque core
                 // fills the layout box (the soft drop-shadow bleed extends
@@ -588,8 +599,8 @@ void Knob::paint(canvas::Canvas& canvas) {
                 notch_r = std::min(core_box_w, core_box_h) * 0.5f;
                 draw_captured_raster(canvas, *this, captured_raster_origin_x_,
                                      captured_raster_origin_y_, captured_raster_scale_, [&] {
-                    canvas.draw_image_from_file_rect(
-                        sprite_strip_->path(),
+                    draw_encoded_strip_rect(
+                        canvas, *sprite_strip_,
                         static_cast<float>(fx), static_cast<float>(fy), fw, fh,
                         dst_x, dst_y, dst_w, dst_h);
                 });
@@ -610,8 +621,8 @@ void Knob::paint(canvas::Canvas& canvas) {
                 float dst_y = (b.height - dst_h) * 0.5f;
                 draw_captured_raster(canvas, *this, captured_raster_origin_x_,
                                      captured_raster_origin_y_, captured_raster_scale_, [&] {
-                    canvas.draw_image_from_file_rect(
-                        sprite_strip_->path(),
+                    draw_encoded_strip_rect(
+                        canvas, *sprite_strip_,
                         static_cast<float>(fx), static_cast<float>(fy), fw, fh,
                         dst_x, dst_y, dst_w, dst_h);
                 });
@@ -1184,8 +1195,8 @@ void Fader::paint(canvas::Canvas& canvas) {
         const float body_y = captured_body_origin_y_ * body_scale_y;
         draw_captured_raster(canvas, *this, captured_raster_origin_x_,
                              captured_raster_origin_y_, captured_raster_scale_, [&] {
-            canvas.draw_image_from_file_rect(
-                captured_body_->path(), 0.0f, 0.0f,
+            draw_encoded_strip_rect(
+                canvas, *captured_body_, 0.0f, 0.0f,
                 static_cast<float>(captured_body_->frame_width()),
                 static_cast<float>(captured_body_->frame_height()),
                 body_x, body_y,
@@ -1414,8 +1425,8 @@ void Fader::paint(canvas::Canvas& canvas) {
                                    : cross_center - thumb_h * 0.5f;
         draw_captured_raster(canvas, *this, captured_raster_origin_x_,
                              captured_raster_origin_y_, captured_raster_scale_, [&] {
-            canvas.draw_image_from_file_rect(
-                captured_indicator_->path(), 0.0f, 0.0f,
+            draw_encoded_strip_rect(
+                canvas, *captured_indicator_, 0.0f, 0.0f,
                 static_cast<float>(captured_indicator_->frame_width()),
                 static_cast<float>(captured_indicator_->frame_height()),
                 thumb_x, thumb_y, thumb_w, thumb_h);

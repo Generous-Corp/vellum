@@ -331,22 +331,21 @@ void BridgeRegistrars::register_widget_assets_api(WidgetBridge& self) {
             const int body_h = static_cast<int>(args.get<double>(3, 0));
             const int indicator_w = static_cast<int>(args.get<double>(5, 0));
             const int indicator_h = static_cast<int>(args.get<double>(6, 0));
-            if (body_path.empty() || indicator_path.empty() ||
-                body_w <= 0 || body_h <= 0 ||
-                indicator_w <= 0 || indicator_h <= 0)
-                return choc::value::Value();
-            body_path = self.resolve_script_relative(body_path);
-            indicator_path = self.resolve_script_relative(indicator_path);
-            if (body_path.empty() || indicator_path.empty())
-                return choc::value::Value();
-
-            auto body = std::make_shared<SpriteStrip>();
-            body->load_from_file(body_path, body_w, body_h, 1,
-                                 SpriteStrip::Orientation::vertical);
-            auto indicator = std::make_shared<SpriteStrip>();
-            indicator->load_from_file(indicator_path, indicator_w, indicator_h, 1,
-                                      SpriteStrip::Orientation::vertical);
-            if (!body->loaded() || !indicator->loaded())
+            // Each piece stands alone: an empty path or a missing size drops
+            // that piece, and the other still loads.
+            const auto load = [&](std::string path, int w, int h) -> std::shared_ptr<SpriteStrip> {
+                if (path.empty() || w <= 0 || h <= 0)
+                    return nullptr;
+                path = self.resolve_script_relative(path);
+                if (path.empty())
+                    return nullptr;
+                auto strip = std::make_shared<SpriteStrip>();
+                strip->load_from_file(path, w, h, 1, SpriteStrip::Orientation::vertical);
+                return strip->loaded() ? strip : nullptr;
+            };
+            auto body = load(body_path, body_w, body_h);
+            auto indicator = load(indicator_path, indicator_w, indicator_h);
+            if (!body && !indicator)
                 return choc::value::Value();
             fader->set_captured_art(
                 std::move(body), std::move(indicator),
