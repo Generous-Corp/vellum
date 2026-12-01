@@ -17,7 +17,19 @@ from pathlib import Path
 
 # (category, name, source file) rows. Rows are added alongside the slices
 # they pin, in changes of their own.
-SLICES: tuple[tuple[str, str, str], ...] = ()
+SLICES: tuple[tuple[str, str, str], ...] = (
+    ("render", "plugin_editor_frame", "framework/core/view/platform/mac/gpu_plugin_editor_host_mac.mm"),
+    ("canvas", "image_decode", "framework/core/canvas/src/skia_resource_counting.hpp"),
+    ("gpu", "gpu_submit", "framework/core/render/src/skia_surface.cpp"),
+    ("gpu", "gpu_present", "gpu-runtime/src/gpu_surface_dawn.cpp"),
+    ("js", "scripted_ui_document_load", "framework/core/view/src/scripted_ui.cpp"),
+    ("js", "script_embedded_lookup", "framework/core/view/src/js_quickjs_engine.cpp"),
+    ("js", "script_precompile", "framework/core/view/src/js_quickjs_engine.cpp"),
+    ("js", "script_bytecode_lookup", "framework/core/view/src/js_quickjs_engine.cpp"),
+    ("js", "script_bytecode_read", "framework/core/view/src/js_quickjs_engine.cpp"),
+    ("js", "script_compile", "framework/core/view/src/js_quickjs_engine.cpp"),
+    ("js", "script_execute", "framework/core/view/src/js_quickjs_engine.cpp"),
+)
 
 
 def errors(repo: Path, slices=SLICES) -> list[str]:
