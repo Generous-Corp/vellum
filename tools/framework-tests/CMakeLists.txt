@@ -86,6 +86,10 @@ vellum_add_framework_test(modifier-keys
     SOURCES modifier_keys_test.cpp
     UNITS Vellum::MirrorView_core)
 
+vellum_add_framework_test(pointer-input
+    SOURCES pointer_input_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 vellum_add_framework_test(widget-bridge
     SOURCES widget_bridge_test.cpp
     UNITS Vellum::MirrorView_script)
@@ -652,6 +656,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-cursor PROPERTIES TIMEOUT 60)
 
+    # Real line and pixel scroll events through the plug-in view host; the
+    # window is never ordered in.
+    vellum_add_framework_test(plugin-view-host-wheel
+        SOURCES plugin_view_host_wheel_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-wheel-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-wheel PROPERTIES TIMEOUT 60)
+
     # The plug-in view host leaves the keyboard to the DAW unless a text field
     # needs it; the window is never ordered in.
     vellum_add_framework_test(plugin-view-host-key-ownership
@@ -674,7 +687,7 @@ else()
         main_thread_timer_test.mm native_dialog_delivery_test.cpp
         macos_accessibility_roles_test.mm macos_text_accessibility_test.mm
         macos_window_host_accessibility_test.mm
-        web_view_test.mm plugin_view_host_cursor_test.mm
+        web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
         plugin_view_host_native_child_test.mm
         plugin_view_host_key_ownership_test.mm
         plugin_view_host_modifier_keys_test.mm)

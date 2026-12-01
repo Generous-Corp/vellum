@@ -89,6 +89,8 @@
       "vellum.framework.plugin-view-host-key-ownership",
       "vellum.framework.plugin-view-host-modifier-keys",
       "vellum.framework.plugin-view-host-native-child",
+      "vellum.framework.plugin-view-host-wheel",
+      "vellum.framework.pointer-input",
       "vellum.framework.react-materialization",
       "vellum.framework.render-pass",
       "vellum.framework.render-surface-logic",

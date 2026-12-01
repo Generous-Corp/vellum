@@ -272,10 +272,12 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
     // pump and passes a no-op).
     vellum::view::WheelHost host;
     host.request_repaint = [self] { [self setNeedsDisplay:YES]; };
-    vellum::view::deliver_mouse_wheel(
-        *self.rootView, pt, static_cast<float>(event.scrollingDeltaX),
-        static_cast<float>(-event.scrollingDeltaY),
-        modifiers_from_ns_flags(event.modifierFlags), host);
+    // A classic wheel reports line counts and a trackpad points; the view
+    // needs the difference to size its scroll step.
+    const vellum::view::WheelAttributes attributes{modifiers_from_ns_flags(event.modifierFlags),
+                                                   event.hasPreciseScrollingDeltas == YES};
+    vellum::view::deliver_mouse_wheel(*self.rootView, pt, static_cast<float>(event.scrollingDeltaX),
+                                      static_cast<float>(-event.scrollingDeltaY), attributes, host);
 }
 
 - (void)mouseDown:(NSEvent*)event {
@@ -1068,14 +1070,7 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
     }
     if (inspector_cursor >= 0)
         return static_cast<vellum::view::View::CursorStyle>(inspector_cursor);
-    // Nothing under the pointer leaves the current cursor alone. Anything
-    // painted there, a disabled view included, is resolved by hover_cursor_at,
-    // which answers the default cursor over a disabled view.
-    {
-        vellum::view::View::DisabledHitTestScope include_disabled;
-        if (!vellum::view::hover_target_at(*self.rootView, pt)) return std::nullopt;
-    }
-    return vellum::view::hover_cursor_at(*self.rootView, pt);
+    return vellum::view::hover_cursor_under(*self.rootView, pt);
 }
 
 // AppKit asks the owner of a NSTrackingCursorUpdate area what cursor to show
