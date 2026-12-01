@@ -118,7 +118,9 @@ inline void materialize_manifest_image_uris(
         }
     }
     // A captured fader carries its body and indicator art as two identities,
-    // each with the natural size its sprite is cut at.
+    // each with the natural size its sprite is cut at. An identity wins over a
+    // raw path left beside it, the same precedence the native materializer
+    // uses, and an identity the manifest cannot resolve leaves no path at all.
     if (node.audio_widget == AudioWidgetType::fader) {
         struct FaderArtKeys {
             const char* path;
@@ -129,16 +131,16 @@ inline void materialize_manifest_image_uris(
              {FaderArtKeys{"fader_body_asset_path", "fader_body_natural_w", "fader_body_natural_h"},
               FaderArtKeys{"fader_indicator_asset_path", "fader_indicator_natural_w",
                            "fader_indicator_natural_h"}}) {
-            if (node.attributes.contains(keys.path))
-                continue;
             const auto id = node.attributes.find(std::string(keys.path) + "AssetId");
             if (id == node.attributes.end())
                 continue;
             const auto* asset = manifest.resolve(id->second);
-            if (asset == nullptr)
+            const auto uri = asset == nullptr ? std::string{} : asset_uri(*asset);
+            if (uri.empty()) {
+                node.attributes.erase(keys.path);
                 continue;
-            if (const auto uri = asset_uri(*asset); !uri.empty())
-                node.attributes[keys.path] = uri;
+            }
+            node.attributes[keys.path] = uri;
             if (!node.attributes.contains(keys.natural_w) && asset->width)
                 node.attributes[keys.natural_w] = std::to_string(*asset->width);
             if (!node.attributes.contains(keys.natural_h) && asset->height)

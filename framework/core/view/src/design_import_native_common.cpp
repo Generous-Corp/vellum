@@ -2166,40 +2166,82 @@ void apply_durable_fader_indicator(Fader& fader, const IRNode& node) {
 }
 
 // One piece of captured fader art: the file to load and the natural size its
-// sprite is cut at.
+// sprite is cut at, in whole pixels.
 struct FaderArt {
     std::string path;
-    float natural_w = 0.0f;
-    float natural_h = 0.0f;
+    int natural_w = 0;
+    int natural_h = 0;
 };
+
+// The largest sprite dimension a document may declare for fader art. The size
+// comes from the document, so it is bounded before it becomes an int.
+constexpr int kMaxFaderArtDimension = 1 << 16;
+
+std::optional<int> fader_art_dimension(std::optional<float> declared) {
+    if (!declared || !std::isfinite(*declared) || *declared < 1.0f ||
+        *declared > static_cast<float>(kMaxFaderArtDimension))
+        return std::nullopt;
+    return static_cast<int>(std::lround(*declared));
+}
+
+std::optional<int> fader_art_dimension(std::optional<int> declared) {
+    if (!declared || *declared < 1 || *declared > kMaxFaderArtDimension)
+        return std::nullopt;
+    return *declared;
+}
+
+// A raw art path is held to the same document policy as a manifest path: with
+// a document directory it must resolve to an existing file inside it.
+std::optional<std::string> contained_raw_art_path(const std::string& raw, const std::string& key,
+                                                  const NativeMaterializeOptions& options) {
+    if (options.asset_base_directory.empty())
+        return captured_art_path(raw, options);
+    IRAssetRef reference;
+    reference.asset_id = key;
+    const auto file = contained_asset_file(reference, raw, options.asset_base_directory, key);
+    if (!file)
+        return std::nullopt;
+    return file->string();
+}
 
 // The manifest identity `<key>AssetId` wins, resolved through the contained
 // asset resolver: a persisted DesignIR carries only the identity, and a stale
 // importer scratch path left beside it must not shadow the relocatable asset.
-// The scratch path `<key>` is the fallback.
+// An identity the resolver refuses loads nothing; the raw path `<key>` is read
+// only when the node names no identity.
 std::optional<FaderArt> fader_art(const IRNode& node, const IRAssetManifest& manifest,
                                   const NativeMaterializeOptions& options, const std::string& key,
                                   const std::string& natural_prefix) {
-    FaderArt art;
-    art.natural_w = attr_float(node, natural_prefix + "_w").value_or(0.0f);
-    art.natural_h = attr_float(node, natural_prefix + "_h").value_or(0.0f);
+    // A declared size that is not finite or exceeds the bound refuses the art;
+    // a non-positive one counts as undeclared, and the asset's size applies.
+    const auto declared_w = attr_float(node, natural_prefix + "_w");
+    const auto declared_h = attr_float(node, natural_prefix + "_h");
+    const auto out_of_range = [](std::optional<float> v) {
+        return v && (!std::isfinite(*v) || *v > static_cast<float>(kMaxFaderArtDimension));
+    };
+    if (out_of_range(declared_w) || out_of_range(declared_h))
+        return std::nullopt;
+    auto natural_w = fader_art_dimension(declared_w);
+    auto natural_h = fader_art_dimension(declared_h);
+    std::optional<std::string> path;
     if (const auto id = attr(node, key + "AssetId")) {
-        if (const auto* asset = manifest.resolve(*id)) {
-            if (const auto file = resolve_asset_file(*asset, options.asset_base_directory)) {
-                art.path = file->string();
-                if (art.natural_w <= 0.0f && asset->width)
-                    art.natural_w = static_cast<float>(*asset->width);
-                if (art.natural_h <= 0.0f && asset->height)
-                    art.natural_h = static_cast<float>(*asset->height);
-                return art;
-            }
-        }
+        const auto* asset = manifest.resolve(*id);
+        if (asset == nullptr)
+            return std::nullopt;
+        const auto file = resolve_asset_file(*asset, options.asset_base_directory);
+        if (!file)
+            return std::nullopt;
+        path = file->string();
+        if (!natural_w)
+            natural_w = fader_art_dimension(asset->width);
+        if (!natural_h)
+            natural_h = fader_art_dimension(asset->height);
+    } else if (const auto raw = attr(node, key); raw && !raw->empty()) {
+        path = contained_raw_art_path(*raw, key, options);
     }
-    if (const auto path = attr(node, key); path && !path->empty()) {
-        art.path = captured_art_path(*path, options);
-        return art;
-    }
-    return std::nullopt;
+    if (!path || !natural_w || !natural_h)
+        return std::nullopt;
+    return FaderArt{std::move(*path), *natural_w, *natural_h};
 }
 
 void apply_captured_art_fader_skin(Fader& fader, const IRNode& node,
@@ -2212,20 +2254,14 @@ void apply_captured_art_fader_skin(Fader& fader, const IRNode& node,
     if (!body_art || !indicator_art)
         return;
 
-    const float body_w = body_art->natural_w;
-    const float body_h = body_art->natural_h;
-    const float indicator_w = indicator_art->natural_w;
-    const float indicator_h = indicator_art->natural_h;
-    if (body_w <= 0.0f || body_h <= 0.0f ||
-        indicator_w <= 0.0f || indicator_h <= 0.0f)
-        return;
+    const int body_w = body_art->natural_w;
+    const int body_h = body_art->natural_h;
 
     auto body = std::make_shared<SpriteStrip>();
-    body->load_from_file(body_art->path, static_cast<int>(body_w), static_cast<int>(body_h), 1,
-                         SpriteStrip::Orientation::vertical);
+    body->load_from_file(body_art->path, body_w, body_h, 1, SpriteStrip::Orientation::vertical);
     auto indicator = std::make_shared<SpriteStrip>();
-    indicator->load_from_file(indicator_art->path, static_cast<int>(indicator_w),
-                              static_cast<int>(indicator_h), 1, SpriteStrip::Orientation::vertical);
+    indicator->load_from_file(indicator_art->path, indicator_art->natural_w,
+                              indicator_art->natural_h, 1, SpriteStrip::Orientation::vertical);
     if (!body->loaded() || !indicator->loaded()) return;
     fader.set_captured_art(
         std::move(body), std::move(indicator),

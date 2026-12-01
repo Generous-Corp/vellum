@@ -8,6 +8,9 @@
 #include <vellum/view/design_ir_io.hpp>
 #include <vellum/view/sprite_strip.hpp>
 
+#include <climits>
+#include <tuple>
+
 namespace {
 
 using vellum::canvas::DrawCommand;
@@ -252,6 +255,277 @@ FRAMEWORK_TEST(the_native_materializer_resolves_persisted_fader_art_identities) 
     CHECK(fs::path(indicator_path(ir, manifest, temp.path / "art")).filename() == "ind.png");
     (void)body;
     (void)indicator;
+}
+
+// Builds a design with one fader whose art keys the caller fills in, and
+// reports the indicator file the materialized fader paints, or "" when it
+// loads no captured art.
+struct FaderDesign {
+    DesignIR ir;
+    IRAssetManifest manifest;
+    IRNode& node() { return ir.root.children.front(); }
+
+    FaderDesign() {
+        ir.root.type = "frame";
+        IRNode fader;
+        fader.type = "frame";
+        fader.name = "level";
+        fader.audio_widget = AudioWidgetType::fader;
+        fader.style.width = 40.0f;
+        fader.style.height = 120.0f;
+        ir.root.children.push_back(std::move(fader));
+    }
+
+    void add_asset(const char* id, const std::string& local_path, std::optional<int> w,
+                   std::optional<int> h) {
+        IRAssetRef asset;
+        asset.asset_id = id;
+        asset.local_path = local_path;
+        asset.width = w;
+        asset.height = h;
+        manifest.assets.push_back(asset);
+    }
+
+    std::string painted_indicator(const fs::path& base) const {
+        NativeMaterializeOptions options;
+        options.asset_base_directory = base;
+        auto root = build_native_view_tree(ir, manifest, options);
+        require(root != nullptr);
+        auto* fader = find_fader(root.get());
+        require(fader != nullptr);
+        if (!fader->has_captured_indicator_art())
+            return {};
+        fader->set_bounds({0.0f, 0.0f, 40.0f, 120.0f});
+        RecordingCanvas canvas;
+        fader->paint(canvas);
+        const auto images = commands_of(canvas, DrawCommand::Type::draw_image);
+        return images.empty() ? std::string("<none>") : images.back().text;
+    }
+};
+
+FRAMEWORK_TEST(a_rejected_fader_art_identity_does_not_fall_back_to_its_raw_path) {
+    materializer_test::TempDir temp("fader-rejected");
+    const auto doc = temp.path / "doc";
+    materializer_test::write_asset_file(doc / "body.png");
+    const auto outside = materializer_test::write_asset_file(temp.path / "outside.png");
+
+    FaderDesign design;
+    design.add_asset("body-1", "body.png", 40, 120);
+    design.add_asset("ind-1", "../outside.png", 18, 10);
+    design.node().attributes["fader_body_asset_pathAssetId"] = "body-1";
+    design.node().attributes["fader_indicator_asset_pathAssetId"] = "ind-1";
+    // The resolver refuses the escaping identity; the raw path beside it names
+    // the same outside file and must not be read instead.
+    design.node().attributes["fader_indicator_asset_path"] = outside.string();
+    design.node().attributes["fader_indicator_natural_w"] = "18";
+    design.node().attributes["fader_indicator_natural_h"] = "10";
+    CHECK(design.painted_indicator(doc).empty());
+
+    // Control: the same identity pointing inside the document loads.
+    materializer_test::write_asset_file(doc / "ind.png");
+    design.manifest.assets[1].local_path = "ind.png";
+    CHECK(fs::path(design.painted_indicator(doc)).filename() == "ind.png");
+}
+
+FRAMEWORK_TEST(a_raw_fader_art_path_is_held_to_the_document_directory) {
+    materializer_test::TempDir temp("fader-raw");
+    const auto doc = temp.path / "doc";
+    const auto body = materializer_test::write_asset_file(doc / "body.png");
+    const auto inside = materializer_test::write_asset_file(doc / "ind.png");
+    const auto outside = materializer_test::write_asset_file(temp.path / "outside.png");
+
+    FaderDesign design;
+    auto& attrs = design.node().attributes;
+    attrs["fader_body_asset_path"] = body.string();
+    attrs["fader_body_natural_w"] = "40";
+    attrs["fader_body_natural_h"] = "120";
+    attrs["fader_indicator_natural_w"] = "18";
+    attrs["fader_indicator_natural_h"] = "10";
+
+    attrs["fader_indicator_asset_path"] = outside.string();
+    CHECK(design.painted_indicator(doc).empty());
+    attrs["fader_indicator_asset_path"] = "../outside.png";
+    CHECK(design.painted_indicator(doc).empty());
+
+    // Control: the same raw keys inside the document load.
+    attrs["fader_indicator_asset_path"] = inside.string();
+    CHECK(fs::path(design.painted_indicator(doc)).filename() == "ind.png");
+    attrs["fader_indicator_asset_path"] = "ind.png";
+    CHECK(fs::path(design.painted_indicator(doc)).filename() == "ind.png");
+}
+
+FRAMEWORK_TEST(fader_art_refuses_out_of_range_dimensions) {
+    materializer_test::TempDir temp("fader-dimensions");
+    materializer_test::write_asset_file(temp.path / "body.png");
+    materializer_test::write_asset_file(temp.path / "ind.png");
+
+    auto design_with = [&](std::optional<int> asset_w) {
+        FaderDesign design;
+        design.add_asset("body-1", "body.png", 40, 120);
+        design.add_asset("ind-1", "ind.png", asset_w, 10);
+        design.node().attributes["fader_body_asset_pathAssetId"] = "body-1";
+        design.node().attributes["fader_indicator_asset_pathAssetId"] = "ind-1";
+        return design;
+    };
+    // Control: a sane identity loads.
+    CHECK(fs::path(design_with(18).painted_indicator(temp.path)).filename() == "ind.png");
+
+    CHECK(design_with(INT_MAX).painted_indicator(temp.path).empty());
+    for (const char* declared : {"inf", "nan", "1e30", "2147483647"}) {
+        auto design = design_with(18);
+        design.node().attributes["fader_indicator_natural_w"] = declared;
+        CHECK(design.painted_indicator(temp.path).empty());
+    }
+}
+
+FRAMEWORK_TEST(generated_code_prefers_a_fader_art_identity_over_a_raw_path) {
+    DesignIR ir;
+    ir.root.type = "frame";
+    for (const auto& [id, path, w, h] :
+         std::vector<std::tuple<const char*, const char*, int, int>>{
+             {"body-1", "/art/body.png", 40, 120}, {"ind-1", "/art/ind.png", 18, 10}}) {
+        IRAssetRef asset;
+        asset.asset_id = id;
+        asset.local_path = path;
+        asset.width = w;
+        asset.height = h;
+        ir.asset_manifest.assets.push_back(asset);
+    }
+    IRNode fader;
+    fader.type = "frame";
+    fader.name = "level";
+    fader.audio_widget = AudioWidgetType::fader;
+    fader.attributes["fader_body_asset_pathAssetId"] = "body-1";
+    fader.attributes["fader_indicator_asset_pathAssetId"] = "ind-1";
+    fader.attributes["fader_body_asset_path"] = "/stale/body.png";
+    fader.attributes["fader_indicator_asset_path"] = "";
+    ir.root.children.push_back(std::move(fader));
+
+    for (const auto mode : {CodeGenMode::bridge_native_js, CodeGenMode::web_compat}) {
+        CodeGenOptions codegen;
+        codegen.mode = mode;
+        codegen.use_silver_knobs = false;
+        const std::string js = generate_pulp_js(ir, codegen);
+        CHECK(js.find("/stale/body.png") == std::string::npos);
+        CHECK(js.find("'file:///art/body.png', 40, 120, 'file:///art/ind.png', 18, 10") !=
+              std::string::npos);
+    }
+}
+
+// A slab fader with asymmetric padding, so whole-box and content-box mappings
+// disagree everywhere except at one point.
+static void configure_padded_slab(Fader& fader, Fader::Orientation orientation) {
+    fader.set_orientation(orientation);
+    const bool vert = orientation == Fader::Orientation::vertical;
+    fader.set_bounds(vert ? Rect{0.0f, 0.0f, 40.0f, 100.0f} : Rect{0.0f, 0.0f, 100.0f, 40.0f});
+    fader.set_thumb_shape(Fader::ThumbShape::rectangle);
+    fader.set_thumb_size(vert ? 20.0f : 10.0f, vert ? 10.0f : 20.0f);
+    fader.set_border_width(4.0f);
+    fader.flex().padding = 0.0f;
+    if (vert) {
+        fader.flex().padding_top = 6.0f;
+        fader.flex().padding_bottom = 2.0f;
+    } else {
+        fader.flex().padding_left = 6.0f;
+        fader.flex().padding_right = 2.0f;
+    }
+}
+
+static Point painted_thumb_center(Fader& fader, bool circle) {
+    RecordingCanvas canvas;
+    fader.paint(canvas);
+    if (circle) {
+        const auto circles = commands_of(canvas, DrawCommand::Type::fill_circle);
+        require(!circles.empty());
+        return {circles.back().f[0], circles.back().f[1]};
+    }
+    const auto rects = commands_of(canvas, DrawCommand::Type::fill_rounded_rect);
+    require(!rects.empty());
+    const auto& r = rects.back();
+    return {r.f[0] + r.f[2] * 0.5f, r.f[1] + r.f[3] * 0.5f};
+}
+
+FRAMEWORK_TEST(pressing_the_painted_thumb_center_keeps_its_value) {
+    for (const auto orientation : {Fader::Orientation::horizontal, Fader::Orientation::vertical}) {
+        for (const float value : {0.0f, 0.3f, 0.5f, 0.85f, 1.0f}) {
+            Fader fader;
+            configure_padded_slab(fader, orientation);
+            fader.set_value(value);
+            fader.on_mouse_down(painted_thumb_center(fader, false));
+            CHECK(fader.value() == Approx(value).margin(1e-4));
+            fader.on_mouse_drag(painted_thumb_center(fader, false));
+            CHECK(fader.value() == Approx(value).margin(1e-4));
+            fader.on_mouse_up({});
+        }
+    }
+    // The stock circle thumb shares the same travel.
+    for (const float value : {0.2f, 0.7f}) {
+        Fader fader;
+        fader.set_orientation(Fader::Orientation::vertical);
+        fader.set_bounds({0.0f, 0.0f, 24.0f, 160.0f});
+        fader.set_thumb_shape(Fader::ThumbShape::circle);
+        fader.set_border_width(3.0f);
+        fader.flex().padding = 0.0f;
+        fader.flex().padding_top = 9.0f;
+        fader.set_value(value);
+        fader.on_mouse_down(painted_thumb_center(fader, true));
+        CHECK(fader.value() == Approx(value).margin(1e-4));
+        fader.on_mouse_up({});
+    }
+}
+
+FRAMEWORK_TEST(the_stock_fill_ends_under_the_thumb_at_both_ends) {
+    for (const auto orientation : {Fader::Orientation::horizontal, Fader::Orientation::vertical}) {
+        const bool vert = orientation == Fader::Orientation::vertical;
+        for (const float value : {0.0f, 1.0f}) {
+            Fader fader;
+            configure_padded_slab(fader, orientation);
+            fader.set_value(value);
+            RecordingCanvas canvas;
+            fader.paint(canvas);
+            const auto rects = commands_of(canvas, DrawCommand::Type::fill_rounded_rect);
+            require(rects.size() >= 3);
+            const auto& thumb = rects[rects.size() - 1];
+            const auto& fill = rects[rects.size() - 2];
+            // The fill's value end is its right edge (horizontal) or its top
+            // edge (vertical, filling up from the bottom).
+            const float fill_end = vert ? fill.f[1] : fill.f[0] + fill.f[2];
+            const float thumb_lo = vert ? thumb.f[1] : thumb.f[0];
+            const float thumb_hi = thumb_lo + (vert ? thumb.f[3] : thumb.f[2]);
+            CHECK(fill_end >= thumb_lo - 1e-3f);
+            CHECK(fill_end <= thumb_hi + 1e-3f);
+        }
+    }
+}
+
+FRAMEWORK_TEST(a_thumb_grown_past_the_content_box_on_hover_stays_inside_it) {
+    Fader fader;
+    fader.set_orientation(Fader::Orientation::horizontal);
+    fader.set_bounds({0.0f, 0.0f, 30.0f, 40.0f});
+    fader.set_thumb_shape(Fader::ThumbShape::rectangle);
+    fader.set_thumb_size(20.0f, 20.0f);
+    fader.set_border_width(4.0f);
+    fader.flex().padding = 0.0f;
+
+    auto thumb_span = [&](float value) {
+        fader.set_value(value);
+        RecordingCanvas canvas;
+        fader.paint(canvas);
+        const auto rects = commands_of(canvas, DrawCommand::Type::fill_rounded_rect);
+        require(!rects.empty());
+        return std::pair{rects.back().f[0], rects.back().f[0] + rects.back().f[2]};
+    };
+    // At rest the 20px thumb fits the 22px content box 4..26.
+    CHECK(thumb_span(1.0f).second <= 26.0f + 1e-3f);
+
+    fader.on_mouse_enter();
+    fader.advance_animations(10.0f);
+    require(fader.hover_scale() > 1.2f);
+    for (const float value : {0.0f, 0.5f, 1.0f}) {
+        const auto [lo, hi] = thumb_span(value);
+        CHECK(lo >= 4.0f - 1e-3f);
+        CHECK(hi <= 26.0f + 1e-3f);
+    }
 }
 
 int main() { return framework_test::run_all(); }

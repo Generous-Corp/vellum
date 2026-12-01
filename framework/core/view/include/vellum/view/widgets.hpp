@@ -1544,6 +1544,24 @@ private:
   void paint_modulated_marker(canvas::Canvas& canvas);
   // The stock thumb (slab or circle) at track position `pos`, 0..1.
   void paint_stock_thumb(canvas::Canvas& canvas, float pos, canvas::Color color);
+  // The thumb's travel along the value axis: the content box's leading inset
+  // and length, and the thumb's extent along the axis, bounded to the content
+  // box. Painting and pointer input both use it, so pressing the painted thumb
+  // leaves its value where it is.
+  struct ThumbTravel {
+      float leading = 0.0f;
+      float content = 0.0f;
+      float extent = 0.0f;
+  };
+  ThumbTravel thumb_travel() const;
+  // The painted thumb's extent along the value axis before it is bounded to the
+  // content box: the captured indicator, the stock slab or the stock circle.
+  float thumb_axis_extent() const;
+  bool paints_stock_slab_thumb() const;
+  void stock_slab_thumb_size(float& thumb_w, float& thumb_h) const;
+  void captured_indicator_size(float& thumb_w, float& thumb_h) const;
+  // Track position 0..1 for a point, inverting the painted thumb's travel.
+  float position_for_point(Point pos) const;
   bool has_modulated_ = false;
   float modulated_ = 0.0f;
   float value_ = 0.0f;
