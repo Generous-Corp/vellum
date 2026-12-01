@@ -7,6 +7,7 @@
 
 #include <cstdlib>
 #include <optional>
+#include <sstream>
 #include <string_view>
 #include <utility>
 
@@ -461,7 +462,9 @@ struct ContainmentFixture {
 
 std::string file_bytes(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
-    return std::string((std::istreambuf_iterator<char>(in)), {});
+    std::ostringstream bytes;
+    bytes << in.rdbuf();
+    return bytes.str();
 }
 
 Knob* materialized_knob(std::unique_ptr<View>& root, const IRNode& knob,
