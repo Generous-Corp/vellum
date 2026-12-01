@@ -82,6 +82,10 @@ add_test(NAME vellum.framework.font-container-route
 set_tests_properties(vellum.framework.font-container-route PROPERTIES LABELS framework)
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES font_container_route_test.cpp)
 
+vellum_add_framework_test(modifier-keys
+    SOURCES modifier_keys_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 vellum_add_framework_test(pointer-input
     SOURCES pointer_input_test.cpp
     UNITS Vellum::MirrorView_core)
@@ -677,6 +681,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(vellum-framework-plugin-view-host-key-ownership-test PRIVATE
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-key-ownership PROPERTIES TIMEOUT 60)
+
+    # Modifier-key changes through the plug-in
+    # view host; the window is never ordered in.
+    vellum_add_framework_test(plugin-view-host-modifier-keys
+        SOURCES plugin_view_host_modifier_keys_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-modifier-keys-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-modifier-keys PROPERTIES TIMEOUT 60)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         main_thread_timer_test.mm native_dialog_delivery_test.cpp
@@ -684,7 +697,8 @@ else()
         macos_window_host_accessibility_test.mm
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
         plugin_view_host_native_child_test.mm
-        plugin_view_host_key_ownership_test.mm)
+        plugin_view_host_key_ownership_test.mm
+        plugin_view_host_modifier_keys_test.mm)
 endif()
 
 # iOS-only: compiled by tools/mirror/consumer/ios-auv3 against the iOS simulator

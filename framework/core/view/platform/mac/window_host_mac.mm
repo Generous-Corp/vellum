@@ -679,10 +679,20 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
                     *self.rootView, handoffTarget, pt,
                     modifiers_from_ns_flags(event.modifierFlags),
                     static_cast<int>(event.clickCount));
+                // This handoff happens on the release itself: the button is up.
+                if (self.rootView)
+                    vellum::view::end_pointer_press(*self.rootView, vellum::view::MouseButton::left,
+                                                    vellum::view::PointerAttributes{});
                 [self setNeedsDisplay:YES];
                 return;
             }
             auto* dragTarget = releasedTarget.live_in(*self.rootView);
+            if (!dragTarget) {
+                // The pressed view left the tree, or a gesture already took the
+                // press over: nothing to deliver, but the button is up.
+                vellum::view::end_pointer_press(*self.rootView, vellum::view::MouseButton::left,
+                                                vellum::view::PointerAttributes{});
+            }
             if (dragTarget && self.rootView) {
                 // Routing — legacy up, modern release, the W3C pointerup bubble,
                 // and the same-target click-suppression decision (release must
@@ -999,6 +1009,21 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
                   << [[exception name] UTF8String] << " - "
                   << [[exception reason] UTF8String] << "\n";
     }
+}
+
+// A modifier key went down or up with no other key. Tell the focused view and
+// any view a pointer press is captured by, so Shift pressed mid-drag takes
+// effect without the pointer moving.
+- (void)flagsChanged:(NSEvent*)event {
+    // Drag motion held for the next frame happened before this key; deliver
+    // it first, as mouseUp does, so an older sample cannot arrive after the
+    // change and undo the mode it selected.
+    [self flushCoalescedPointerInput];
+    if (self.rootView &&
+        vellum::view::deliver_modifier_keys_changed(
+            *self.rootView, modifiers_from_ns_flags(event.modifierFlags)))
+        [self setNeedsDisplay:YES];
+    [super flagsChanged:event];
 }
 
 // Symmetric key-up so released keys reach handlers that need both edges — most

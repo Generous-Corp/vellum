@@ -174,6 +174,19 @@ bool deliver_key_event(View& target, const KeyEvent& event);
 /// disabled-input contract. Returns true when the text was delivered.
 bool deliver_text_input(View& target, const TextInputEvent& event);
 
+/// Report that the set of held modifier keys changed. Call it from the
+/// platform's modifier notification (macOS flagsChanged, a Windows modifier
+/// virtual-key press or release, X11 or Wayland modifier key events, a DOM
+/// `keydown`/`keyup` of a modifier key) with the full set now held.
+///
+/// The change reaches `View::on_modifier_keys_changed` on the view holding
+/// input focus and on every view a pointer press is currently captured by,
+/// each at most once, skipping disabled views. A drag therefore sees Shift go
+/// down or up mid-drag with no pointer movement. Returns true when at least
+/// one view was notified. The call does not de-duplicate; a host should not
+/// report key auto-repeat as a change.
+bool deliver_modifier_keys_changed(View& root, Modifiers modifiers);
+
 /// Deliver one BUTTONLESS pointer move — a hover — to the view under
 /// `root_pt`, which is in root-view space.
 ///
@@ -429,5 +442,18 @@ void deliver_mouse_cancel(View& root, View* target, Point root_pt,
 /// No-op when `target` is null or no longer in the tree.
 void deliver_gesture_handoff(View& root, View* target, Point root_pt,
                              uint16_t modifiers, int click_count);
+
+/// Handoff for a known button and pointer. Only that pointer's press on that
+/// button ends; the overload above is the primary pointer's left button.
+void deliver_gesture_handoff(View& root, View* target, Point root_pt, uint16_t modifiers,
+                             int click_count, MouseButton button,
+                             const PointerAttributes& pointer);
+
+/// The pointer's `button` came back up, and no release is being delivered for
+/// it: the pressed view already left the tree, a gesture took the press over,
+/// or the press was refused. Ends the press record `deliver_mouse_down` opened
+/// so modifier-key changes stop reaching that view. `deliver_mouse_up` and
+/// `deliver_mouse_cancel` end it themselves.
+void end_pointer_press(View& root, MouseButton button, const PointerAttributes& pointer);
 
 }  // namespace vellum::view
