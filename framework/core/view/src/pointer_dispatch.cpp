@@ -624,7 +624,15 @@ void deliver_mouse_cancel(View& root, View* target, Point root_pt,
 
 ComboBox* enabled_open_popup_in(View& root) {
     auto* combo = ComboBox::active_popup_in(root);
-    return combo && combo->effectively_enabled() ? combo : nullptr;
+    if (!combo || !combo->effectively_enabled())
+        return nullptr;
+    // Hit testing skips a hidden view and everything under a hidden ancestor,
+    // but an open dropdown keeps its popup rectangle while hidden. Apply the
+    // same rule here so a hidden combo's popup takes no input.
+    for (const View* v = combo; v != nullptr; v = v->parent())
+        if (!v->visible())
+            return nullptr;
+    return combo;
 }
 
 void deliver_mouse_wheel(View& root, Point root_pt,
