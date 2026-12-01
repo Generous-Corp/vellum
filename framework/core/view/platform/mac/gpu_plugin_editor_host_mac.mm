@@ -17,7 +17,9 @@
 #import <Cocoa/Cocoa.h>
 #include <objc/runtime.h>
 #include <objc/message.h>
+#include <atomic>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -344,6 +346,7 @@ public:
         }
     }
     ~MacPluginViewHost() override {
+        alive_->store(false, std::memory_order_release);
         view_.repaintBlock = nil;
         view_.backingChangedBlock = nil;
         view_.pointTransform = nil;
@@ -431,10 +434,15 @@ public:
         return render::HeadlessSurface::encode_png(rgba);
     }
     bool paint() {
+        // A repaint requested by a hover callback while this frame settles
+        // hover is absorbed: this frame paints right after.
+        if (settling_hover_) return false;
         // Focus can change without an input event (a script focuses or blurs a
         // field); a frame is where that is noticed.
         sync_key_focus(view_, true);
         if (!root_presentation_allowed()) return false;
+        layout_scene();
+        if (!settle_stationary_hover()) return false;
         if (!gpu_ready_ || !gpu_->begin_frame()) return false;
         auto* c = skia_->begin_frame();
         if (!c) { gpu_->end_frame(); return false; }
@@ -461,6 +469,33 @@ public:
 private:
     bool has_design_viewport() const {
         return design_width_ > 0.0f && design_height_ > 0.0f;
+    }
+    // Complete the layout this frame paints. Under a design viewport the host
+    // owns the root's size and layout; otherwise the embedding lays the root
+    // out and this does nothing.
+    void layout_scene() {
+        float sx, sy, tx, ty;
+        if (!design_viewport_transform(sx, sy, tx, ty)) return;
+        root_.set_bounds({0, 0, design_width_, design_height_});
+        root_.layout_children_if_needed();
+    }
+    // Content may have moved under a pointer that did not, and no pointer
+    // event will say so. Settle hover against this frame's layout before it
+    // paints. The hover pass runs widget and script callbacks, and one may
+    // destroy this host: keep the view alive across the call and report
+    // whether the host survived, touching nothing of it otherwise.
+    bool settle_stationary_hover() {
+        const auto alive = alive_;
+#if __has_feature(objc_arc)
+        VellumMirrorMetalView* view = view_;
+#else
+        VellumMirrorMetalView* view = [[view_ retain] autorelease];
+#endif
+        settling_hover_ = true;
+        [view reconcileStationaryHover];
+        if (!alive->load(std::memory_order_acquire)) return false;
+        settling_hover_ = false;
+        return true;
     }
     void paint_scene(canvas::Canvas& canvas) {
         canvas.set_fill_color(canvas::Color::hex(background_rgb_));
@@ -492,6 +527,8 @@ private:
     bool design_top_align_ = false;
     std::unique_ptr<render::GpuSurface> gpu_; std::unique_ptr<render::SkiaSurface> skia_;
     std::size_t presented_frame_count_ = 0;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    bool settling_hover_ = false;
 };
 
 Class host_class() {

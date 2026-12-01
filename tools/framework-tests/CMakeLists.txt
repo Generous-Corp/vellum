@@ -712,6 +712,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(vellum-framework-mac-window-host-stationary-hover-test PRIVATE
         "-framework AppKit")
     set_tests_properties(vellum.framework.mac-window-host-stationary-hover PROPERTIES TIMEOUT 60)
+
+    # The plug-in view host settles hover under a still pointer in its frame,
+    # and survives a hover callback that destroys it; the window is never
+    # ordered in.
+    vellum_add_framework_test(plugin-view-host-stationary-hover
+        SOURCES plugin_view_host_stationary_hover_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_compile_options(vellum-framework-plugin-view-host-stationary-hover-test PRIVATE -fobjc-arc)
+    target_link_libraries(vellum-framework-plugin-view-host-stationary-hover-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-stationary-hover PROPERTIES TIMEOUT 60)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         main_thread_timer_test.mm native_dialog_delivery_test.cpp
@@ -721,7 +732,8 @@ else()
         plugin_view_host_native_child_test.mm
         plugin_view_host_key_ownership_test.mm
         plugin_view_host_modifier_keys_test.mm
-        mac_window_host_stationary_hover_test.mm)
+        mac_window_host_stationary_hover_test.mm
+        plugin_view_host_stationary_hover_test.mm)
 endif()
 
 # iOS-only: compiled by tools/mirror/consumer/ios-auv3 against the iOS simulator
