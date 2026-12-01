@@ -745,8 +745,14 @@ FRAMEWORK_TEST(a_native_child_that_moves_onto_a_still_pointer_stops_the_settle) 
     scene.a->set_bounds({100, 0, 100, 100});
     scene.b->set_bounds({0, 0, 100, 100});
     scene.move_pane({0, 0, 100, 100});
+    const int pane_was = scene.pane->is_hovered() ? 1 : 0;
     scene.editor.frame();
+    // No settle ran: hover stays as the last pointer event left it, and
+    // neither the pane on top nor the cell beneath it is entered.
+    CHECK(pane_was == 0);
+    CHECK(!scene.pane->is_hovered());
     CHECK(!scene.b->is_hovered());
+    CHECK(scene.a->is_hovered());
 }
 
 // A native child slides off the still pointer: Vellum content is under it
