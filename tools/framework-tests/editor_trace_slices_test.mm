@@ -111,16 +111,16 @@ FRAMEWORK_TEST(an_untraced_build_carries_no_editor_slice_names) {
     CHECK(present_one_editor_frame());
     CHECK(!Tracing::active());
     // The slice sites live in the framework's dylibs, so scan every loaded
-    // image from this build: the test executable and the mirror libraries.
+    // image from this build: the test executable and the framework libraries.
     std::string bytes;
-    int mirror_images = 0;
+    int provider_images = 0;
     for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
         const std::string image = _dyld_get_image_name(i);
         if (image.find("vellum") == std::string::npos) continue;
-        if (image.find("libvellum-mirror-") != std::string::npos) ++mirror_images;
+        if (image.find("libvellum-skia-dawn-provider") != std::string::npos) ++provider_images;
         bytes += read_file(image);
     }
-    CHECK(mirror_images >= 2);
+    CHECK(provider_images == 1);
     CHECK(bytes.size() > 4096);
     CHECK(bytes.find(kScanControl) != std::string::npos);
     // A whole string constant, so a longer name that contains a slice name
