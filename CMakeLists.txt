@@ -704,6 +704,13 @@ if(VELLUM_BUILD_TESTS)
     add_test(NAME vellum.tracing-check-unit
         COMMAND "${Python3_EXECUTABLE}" -I tools/tracing/test_check_tracing.py
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME vellum.tracing-slice-names
+        COMMAND "${Python3_EXECUTABLE}" -I tools/tracing/check_slice_names.py
+            "${CMAKE_CURRENT_SOURCE_DIR}"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME vellum.tracing-slice-names-unit
+        COMMAND "${Python3_EXECUTABLE}" -I tools/tracing/test_check_slice_names.py
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     # The guard reads CMake's own system variables. Each probe sets them as a
     # cross-compile would; the VELLUM_TRACING_SYSTEM and VELLUM_TRACING_ARCH
     # cache entries the guard once read are passed too, to prove they no longer
