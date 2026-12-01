@@ -264,6 +264,8 @@
       "vellum.framework.wgsl-validate-accepts-valid",
       "vellum.framework.wgsl-validate-creates-stamp-dir",
       "vellum.framework.wgsl-validate-rejects-invalid",
+      "vellum.gpu-adapter-probe",
+      "vellum.gpu-adapter-probe-rules",
       "vellum.gpu-native",
       "vellum.gpu.alpha_and_luminance_masks",
       "vellum.gpu.animation",

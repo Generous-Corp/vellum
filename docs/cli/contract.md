@@ -79,7 +79,8 @@ Discovery uses `VELLUM_DESIGN_DEBUG`, then `$VELLUM_SDK_ROOT/bin/vellum-design-d
 a missing or non-executable runner returns `capability_unavailable` and exit 4.
 
 `diagnose-gpu` runs the GPU adapter probe, discovered from `--probe`, then
-`VELLUM_GPU_ADAPTER_PROBE`, then `$VELLUM_SDK_ROOT/bin/vellum-gpu-adapter-probe`.
+`VELLUM_GPU_ADAPTER_PROBE`, then `$VELLUM_SDK_ROOT/sdk/bin/vellum-gpu-adapter-probe`, which
+every macOS SDK ships beside `vellum-app-host`.
 The probe must print one `pulp.gpu-adapter-probe.v1` JSON line whose verdict
 agrees with its exit code (0 pass, 1 fail, 2 unavailable); a missing field, a
 wrong type or a disagreement is `invalid_probe_output` (exit 5). A `pass` is

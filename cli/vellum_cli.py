@@ -2128,7 +2128,8 @@ def gpu_probe_path(explicit: str | None) -> Path | None:
     if named:
         return executable_file(Path(named).expanduser())
     sdk_root = os.environ.get("VELLUM_SDK_ROOT")
-    return executable_file(Path(sdk_root).expanduser() / "bin" / GPU_PROBE_NAME) if sdk_root else None
+    # The SDK installs it beside the app host, in sdk/bin.
+    return executable_file(Path(sdk_root).expanduser() / "sdk" / "bin" / GPU_PROBE_NAME) if sdk_root else None
 
 
 def app_host_path() -> Path | None:

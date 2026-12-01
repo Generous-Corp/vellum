@@ -206,7 +206,8 @@ class SdkArtifactTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             bin_dir = Path(temporary)
             names = [path.name for path in select(bin_dir)]
-            required = ["vellum-app-host", "vellum-source-adapter", "vellum-design-emit", "vellum-design-tool"]
+            required = ["vellum-app-host", "vellum-source-adapter", "vellum-design-emit", "vellum-design-tool",
+                        "vellum-gpu-adapter-probe"]
             self.assertEqual(names, required)
             (bin_dir / "vellum-design-debug").write_bytes(b"")
             names = [path.name for path in select(bin_dir)]

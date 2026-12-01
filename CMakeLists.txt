@@ -164,6 +164,7 @@ if(APPLE AND TARGET vellum-gpu)
     endif()
 
     add_subdirectory(apps/gpu-native)
+    add_subdirectory(apps/gpu-adapter-probe)
 endif()
 
 if(APPLE AND TARGET vellum-gpu AND TARGET vellum-authoring)
