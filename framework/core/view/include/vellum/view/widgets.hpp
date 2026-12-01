@@ -1639,6 +1639,9 @@ public:
     bool has_captured_indicator_art() const {
         return captured_indicator_ && captured_indicator_->loaded();
     }
+    bool has_captured_body_art() const {
+        return captured_body_ && captured_body_->loaded();
+    }
     float captured_indicator_cross() const { return captured_indicator_cross_; }
     bool captured_body_includes_static_track() const {
         return captured_body_includes_static_track_;

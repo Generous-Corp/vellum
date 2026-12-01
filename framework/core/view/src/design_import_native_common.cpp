@@ -2080,27 +2080,75 @@ bool apply_designed_body_skin(View& control, const IRNode& node) {
     return true;
 }
 
-std::string captured_art_path(
-    std::string path, const NativeMaterializeOptions& options) {
-    std::filesystem::path resolved{std::move(path)};
-    if (resolved.is_relative() && !options.asset_base_directory.empty())
-        resolved = options.asset_base_directory / resolved;
-    return resolved.string();
+// Captured control art the node names by `path_key`, read once through the
+// contained reader and held as encoded bytes, so nothing opens the path again
+// at paint time. Art in the host's asset cache loads only when its bytes hash
+// to the full digest the node records under `sha256_key`. nullptr when the
+// path is missing, refused or unreadable.
+std::shared_ptr<SpriteStrip> load_captured_art_strip(const IRNode& node,
+                                                     std::string_view path_key,
+                                                     std::string_view sha256_key, int width,
+                                                     int height,
+                                                     const NativeMaterializeOptions& options) {
+    const auto raw = attr(node, path_key);
+    if (!raw || raw->empty()) return nullptr;
+    const auto digest = sha256_key.empty() ? std::nullopt : attr(node, sha256_key);
+    ResolvedAssetFile file;
+    const auto read = read_design_named_path(*raw, options.asset_base_directory,
+                                             digest ? std::string_view(*digest) : std::string_view{},
+                                             file);
+    if (read != DesignPathRead::ok) {
+        log_design_path_read(read, "captured art", path_key, *raw, options.asset_base_directory);
+        return nullptr;
+    }
+    if (file.bytes.empty()) return nullptr;
+    auto strip = std::make_shared<SpriteStrip>();
+    strip->load_encoded(std::move(file.bytes), width, height, 1,
+                        SpriteStrip::Orientation::vertical);
+    return strip;
+}
+
+// A knob disc the importer cleaned into the host's asset cache loads only under
+// the digest the importer records beside it. A document saved before that
+// digest was recorded names the cache file without one; say so, because the
+// knob otherwise just loses its skin.
+void append_missing_art_digest_diagnostic(const IRNode& node, std::string_view path,
+                                          std::string_view raw,
+                                          const NativeMaterializeOptions& options) {
+    if (options.diagnostics_out == nullptr || attr(node, "asset_sha256"))
+        return;
+    const std::filesystem::path named{std::string(raw)};
+    if (!named.is_absolute() || !asset_path_within(named, design_import_asset_cache_directory()))
+        return;
+    ImportDiagnostic d;
+    d.severity = ImportDiagnosticSeverity::warning;
+    d.kind = ImportDiagnosticKind::unresolved_asset;
+    d.code = "captured-art-digest-missing";
+    d.path = std::string(path);
+    if (node.stable_anchor_id && !node.stable_anchor_id->empty())
+        d.anchor_id = *node.stable_anchor_id;
+    d.message = "captured knob art '" + std::string(raw) +
+                "' is in the host asset cache but the document records no asset_sha256 for "
+                "it, so it is not loaded; re-import the design to record its digest";
+    runtime::log_warn("design-import: {}", d.message);
+    options.diagnostics_out->push_back(std::move(d));
 }
 
 void apply_captured_art_knob_skin(
-    Knob& knob, const IRNode& node,
+    Knob& knob, const IRNode& node, std::string_view path,
     const NativeMaterializeOptions& options) {
     auto skin = attr(node, "asset_path");
     if (!skin || skin->empty()) return;
     const float pw = attr_float(node, "png_natural_w").value_or(0.0f);
     const float ph = attr_float(node, "png_natural_h").value_or(0.0f);
     if (pw <= 0.0f || ph <= 0.0f) return;
-    auto strip = std::make_shared<SpriteStrip>();
-    strip->load_from_file(captured_art_path(*skin, options),
-                          static_cast<int>(pw), static_cast<int>(ph), 1,
-                          SpriteStrip::Orientation::vertical);
-    knob.set_sprite_strip(std::move(strip));
+    // Art that is refused or missing leaves the knob without a strip; the
+    // captured placement below still describes the design's raster.
+    if (auto strip = load_captured_art_strip(node, "asset_path", "asset_sha256",
+                                             static_cast<int>(pw), static_cast<int>(ph), options))
+        knob.set_sprite_strip(std::move(strip));
+    else
+        append_missing_art_digest_diagnostic(node, path, *skin, options);
     const float dpr = attr_float(node, "captured_raster_dpr").value_or(0.0f);
     const float x_px = attr_float(node, "captured_raster_origin_x_px").value_or(0.0f);
     const float y_px = attr_float(node, "captured_raster_origin_y_px").value_or(0.0f);
@@ -2165,34 +2213,21 @@ void apply_durable_fader_indicator(Fader& fader, const IRNode& node) {
             fader.set_skin_thumb_color(*color);
 }
 
-// One piece of captured fader art: the file to load and the natural size its
-// sprite is cut at, in whole pixels.
+// One piece of captured fader art: its sprite, holding the bytes read once
+// through the contained reader, and the natural size it is cut at.
 struct FaderArt {
-    std::string path;
+    std::shared_ptr<SpriteStrip> strip;
     int natural_w = 0;
     int natural_h = 0;
 };
 
-
-// A raw art path is held to the same document policy as a manifest path: with
-// a document directory it must resolve to an existing file inside it.
-std::optional<std::string> contained_raw_art_path(const std::string& raw, const std::string& key,
-                                                  const NativeMaterializeOptions& options) {
-    if (options.asset_base_directory.empty())
-        return captured_art_path(raw, options);
-    IRAssetRef reference;
-    reference.asset_id = key;
-    const auto file = contained_asset_file(reference, raw, options.asset_base_directory, key);
-    if (!file)
-        return std::nullopt;
-    return file->string();
-}
-
-// The manifest identity `<key>AssetId` wins, resolved through the contained
-// asset resolver: a persisted DesignIR carries only the identity, and a stale
-// importer scratch path left beside it must not shadow the relocatable asset.
-// An identity the resolver refuses loads nothing; the raw path `<key>` is read
-// only when the node names no identity.
+// The manifest identity `<key>AssetId` wins, read through the contained
+// reader: a persisted DesignIR carries only the identity, and a stale importer
+// scratch path left beside it must not shadow the relocatable asset. An
+// identity the reader refuses loads nothing; the raw path `<key>` is read only
+// when the node names no identity, held to the same document policy. Each
+// piece stands alone: an invalid declaration, a refusal or a missing file
+// drops that piece and leaves the other, as generated lowering does.
 std::optional<FaderArt> fader_art(const IRNode& node, const IRAssetManifest& manifest,
                                   const NativeMaterializeOptions& options, const std::string& key,
                                   const std::string& natural_prefix) {
@@ -2210,46 +2245,50 @@ std::optional<FaderArt> fader_art(const IRNode& node, const IRAssetManifest& man
         return std::nullopt;
     auto natural_w = declared_w.pixels;
     auto natural_h = declared_h.pixels;
-    std::optional<std::string> path;
+    ResolvedAssetFile file;
     if (const auto id = attr(node, key + "AssetId")) {
         const auto* asset = manifest.resolve(*id);
         if (asset == nullptr)
             return std::nullopt;
-        const auto file = resolve_asset_file(*asset, options.asset_base_directory);
-        if (!file)
+        auto read = read_asset_file(*asset, options.asset_base_directory);
+        if (!read)
             return std::nullopt;
-        path = file->string();
+        file = std::move(*read);
         if (!natural_w)
             natural_w = fader_art_dimension(asset->width);
         if (!natural_h)
             natural_h = fader_art_dimension(asset->height);
     } else if (const auto raw = attr(node, key); raw && !raw->empty()) {
-        path = contained_raw_art_path(*raw, key, options);
-    }
-    if (!path || !natural_w || !natural_h)
+        const auto result = read_design_named_path(*raw, options.asset_base_directory, {}, file);
+        log_design_path_read(result, "captured art", key, *raw, options.asset_base_directory);
+        if (result != DesignPathRead::ok)
+            return std::nullopt;
+    } else {
         return std::nullopt;
-    return FaderArt{std::move(*path), *natural_w, *natural_h};
+    }
+    if (!natural_w || !natural_h || file.bytes.empty())
+        return std::nullopt;
+    auto strip = std::make_shared<SpriteStrip>();
+    strip->load_encoded(std::move(file.bytes), *natural_w, *natural_h, 1,
+                        SpriteStrip::Orientation::vertical);
+    return FaderArt{std::move(strip), *natural_w, *natural_h};
 }
 
 void apply_captured_art_fader_skin(Fader& fader, const IRNode& node,
                                    const IRAssetManifest& manifest,
                                    const NativeMaterializeOptions& options) {
-    const auto body_art =
+    auto body_art =
         fader_art(node, manifest, options, "fader_body_asset_path", "fader_body_natural");
-    const auto indicator_art =
+    auto indicator_art =
         fader_art(node, manifest, options, "fader_indicator_asset_path", "fader_indicator_natural");
-    if (!body_art || !indicator_art)
+    if (!body_art && !indicator_art)
         return;
 
-    const int body_w = body_art->natural_w;
-    const int body_h = body_art->natural_h;
-
-    auto body = std::make_shared<SpriteStrip>();
-    body->load_from_file(body_art->path, body_w, body_h, 1, SpriteStrip::Orientation::vertical);
-    auto indicator = std::make_shared<SpriteStrip>();
-    indicator->load_from_file(indicator_art->path, indicator_art->natural_w,
-                              indicator_art->natural_h, 1, SpriteStrip::Orientation::vertical);
-    if (!body->loaded() || !indicator->loaded()) return;
+    const float body_w = body_art ? static_cast<float>(body_art->natural_w) : 0.0f;
+    const float body_h = body_art ? static_cast<float>(body_art->natural_h) : 0.0f;
+    std::shared_ptr<SpriteStrip> body = body_art ? std::move(body_art->strip) : nullptr;
+    std::shared_ptr<SpriteStrip> indicator =
+        indicator_art ? std::move(indicator_art->strip) : nullptr;
     fader.set_captured_art(
         std::move(body), std::move(indicator),
         attr_float(node, "fader_indicator_cross").value_or(0.5f),
@@ -2460,7 +2499,7 @@ std::unique_ptr<View> make_widget(const IRNode& node,
             if (options.preview_mode) knob->set_render_style(WidgetRenderStyle::minimal);
             // Captured-art skin (design's disc + native notch overlay): keeps the
             // knob design-faithful AND interactive. See hoist_captured_art_knobs.
-            apply_captured_art_knob_skin(*knob, node, options);
+            apply_captured_art_knob_skin(*knob, node, path, options);
             // Pointer geometry/color outlives the optional sprite body and is
             // therefore installed exactly once on every native knob path.
             apply_durable_knob_indicator(*knob, node);
@@ -2568,10 +2607,24 @@ std::unique_ptr<View> make_widget(const IRNode& node,
             const IRAssetRef* asset = manifest.resolve(*asset_id);
             if (asset == nullptr)
                 return make_asset_placeholder(node, path, *asset_id, diagnostics);
-            auto uri = resolved_asset_uri(*asset, options.asset_base_directory);
+            // The bytes are read once through the contained reader, which
+            // picks the file and checks that it decodes. The view is handed
+            // the path those bytes came from, because its silhouette fill
+            // masks by file.
+            std::string uri;
+            if (auto file = read_asset_file(*asset, options.asset_base_directory)) {
+                uri = "file://" + file->path.generic_string();
+                append_undecodable_image_diagnostic(node, path, *asset, file->path.generic_string(),
+                                                    file->bytes, diagnostics);
+            } else if (asset->original_uri.rfind("data:", 0) == 0 ||
+                       asset->original_uri.rfind("resource:", 0) == 0 ||
+                       asset->original_uri.rfind("memory:", 0) == 0) {
+                uri = asset->original_uri;
+            } else {
+                log_unresolvable_asset(*asset, options.asset_base_directory);
+            }
             if (uri.empty())
                 return make_asset_placeholder(node, path, *asset_id, diagnostics);
-            append_undecodable_image_diagnostic(node, path, *asset, uri, diagnostics);
             auto image = std::make_unique<ImageView>();
             image->set_image_source(uri);
             // Forward the importer-sampled per-shape gradient. Storing it is
