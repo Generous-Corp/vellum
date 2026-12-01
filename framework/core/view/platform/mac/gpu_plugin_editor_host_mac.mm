@@ -443,7 +443,7 @@ public:
         // reached output, so an editor's first presented frame is frame 0;
         // `root_children` is what the root holds, and `width`/`height` are the
         // logical size the frame is laid out at.
-        PULP_TRACE_SCOPE_NAMED_ARGS("render", "plugin_editor_frame",
+        VELLUM_TRACE_SPAN_ARGS("render", "plugin_editor_frame",
                                     "frame", static_cast<int64_t>(presented_frame_count_),
                                     "root_children", static_cast<int64_t>(root_.child_count()),
                                     "width", static_cast<int64_t>(size_.width),

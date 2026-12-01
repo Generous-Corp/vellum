@@ -23,7 +23,7 @@ namespace vellum::canvas {
 
 inline sk_sp<SkImage> decode_encoded_image(sk_sp<SkData> data) {
     note_image_decode();
-    PULP_TRACE_SCOPE_NAMED("canvas", "image_decode");
+    VELLUM_TRACE_SPAN("canvas", "image_decode");
     return SkImages::DeferredFromEncodedData(std::move(data));
 }
 
