@@ -376,14 +376,12 @@ void Fader::on_mouse_down(Point pos) {
     const bool beginning = !dragging_;
     const auto lifetime = import_binding_lifetime_token();
     auto begin = on_gesture_begin;
+    if (beginning)
+        gesture_mapping_ = pointer_mapping();
     dragging_ = true;
     if (beginning && begin) begin();
     if (lifetime.expired()) return;
-    auto b = local_bounds();
-    float p = orientation_ == Orientation::horizontal
-                  ? (b.width > 0 ? pos.x / b.width : 0.0f)
-                  : (b.height > 0 ? 1.0f - pos.y / b.height : 0.0f);
-    float new_val = value_for_position(p);
+    float new_val = value_for_position(position_for_point(pos, gesture_mapping_));
     if (new_val != value_) {
         value_ = new_val;
         if (on_change) on_change(value_);
@@ -398,11 +396,7 @@ void Fader::on_mouse_up(Point) {
 
 void Fader::on_mouse_drag(Point pos) {
     if (!dragging_) return;
-    auto b = local_bounds();
-    float p = orientation_ == Orientation::horizontal
-                  ? (b.width > 0 ? pos.x / b.width : 0.0f)
-                  : (b.height > 0 ? 1.0f - pos.y / b.height : 0.0f);
-    float new_val = value_for_position(p);
+    float new_val = value_for_position(position_for_point(pos, gesture_mapping_));
     if (new_val != value_) {
         value_ = new_val;
         if (on_change) on_change(value_);
@@ -951,69 +945,178 @@ void Fader::paint_modulated_marker(canvas::Canvas& canvas) {
     const auto b = local_bounds();
     const bool vert = orientation_ == Orientation::vertical;
     const float length = vert ? b.height : b.width;
-    const float cross = (vert ? b.width : b.height) * 0.5f;
+    const float cross_lead =
+        vert ? effective_axis_border(false, true) : effective_axis_border(true, true);
+    const float cross_trail =
+        vert ? effective_axis_border(false, false) : effective_axis_border(true, false);
+    const float cross_len = std::max(0.0f, (vert ? b.width : b.height) - cross_lead - cross_trail);
+    const float cross_half_extent = cross_len * 0.5f;
+    const float cross = cross_lead + cross_half_extent;
     const float p = position_for_value();
-    const float base = vert ? (1.0f - p) * length : p * length;
+    // The base travels the same content box as the thumb, as a zero-extent thumb.
+    const float base =
+        Fader::thumb_axis_position(length, effective_axis_border(vert, true),
+                                   effective_axis_border(vert, false), 0.0f, vert ? (1.0f - p) : p);
     const auto thumb = resolve_color("control.thumb", canvas::Color::rgba8(220, 220, 220));
     // The tick is the resolved thumb token at 85 % alpha.
     const auto tick = canvas::Color::rgba(thumb.r, thumb.g, thumb.b, 0.85f); // token-lint:allow
     canvas.set_stroke_color(tick);
     canvas.set_line_cap(canvas::LineCap::round);
     canvas.set_line_width(1.5f);
-    const float half = std::min(cross * 0.8f, 6.0f);
+    const float half = std::min(cross_half_extent * 0.8f, 6.0f);
     if (vert)
         canvas.stroke_line(cross - half, base, cross + half, base);
     else
         canvas.stroke_line(base, cross - half, base, cross + half);
 }
 
-void Fader::paint_stock_thumb(canvas::Canvas& canvas, float pos, canvas::Color thumb_color) {
-    auto b = local_bounds();
+bool Fader::paints_stock_slab_thumb() const {
+    return !has_captured_indicator_art() &&
+           (thumb_shape_ == ThumbShape::rectangle || has_skin() || authored_body_only_);
+}
+
+void Fader::stock_slab_thumb_size(float& thumb_w, float& thumb_h) const {
+    const auto b = local_bounds();
     const bool vert = orientation_ == Orientation::vertical;
     const float track_length = vert ? b.height : b.width;
     const float track_width = vert ? b.width : b.height;
     const bool skinned = has_skin();
-    const bool skin_rect_thumb = skinned; // captured faders use a slab thumb
+    const float scale = hover_thumb_scale_.value();
+
+    // Skinned faders default to a wide rounded slab (matching the
+    // captured Figma thumb) when explicit dimensions weren't given.
+    // When the importer derived a thin track width, it also sized the
+    // widget box to the captured thumb width, so the thumb fills the
+    // box (no 0.62 shrink), and the track is the thin line.
+    // An authored cap over a static captured track: without captured cap
+    // geometry, a flat slab across about 0.85 of the slot and 0.6 as tall
+    // as it is wide, the proportions of a typical browser-authored cap.
+    const float skin_thumb_frac =
+        authored_body_only_ ? 0.85f : has_skin_track_width_ ? 1.0f : 0.62f;
+    const float skin_default_w =
+        vert ? std::min(b.width, track_width) * skin_thumb_frac
+        : authored_body_only_ ? std::min(b.height, track_width) * 0.85f * 0.6f
+                              : std::max(10.0f, track_length * 0.10f);
+    // A captured fader thumb is a flat slab, wider than tall (about 2:1).
+    // Default the cross-axis extent to ~half the long-axis so the thumb
+    // reads as a slab, not the near-square/circle that
+    // track_length*0.10 produced on tall faders. (Vertical fader: thumb
+    // is wide and short, so its height is about half its width.)
+    const float skin_default_h =
+        authored_body_only_
+            ? (vert ? skin_default_w * 0.6f : std::min(b.height, track_width) * 0.85f)
+        : vert ? std::max(8.0f, skin_default_w * 0.5f)
+               : std::min(b.height, track_width) * 0.62f;
+    const bool slab_default = skinned || authored_body_only_;
+    const float default_w =
+        slab_default ? skin_default_w : (vert ? std::min(b.width, track_width) : 10.0f);
+    const float default_h =
+        slab_default ? skin_default_h : (vert ? 9.0f : std::min(b.height, track_width));
+    thumb_w = std::max(1.0f, (thumb_width_ > 0.0f ? thumb_width_ : default_w) * scale);
+    thumb_h = std::max(1.0f, (thumb_height_ > 0.0f ? thumb_height_ : default_h) * scale);
+}
+
+void Fader::captured_indicator_size(float& thumb_w, float& thumb_h) const {
+    const auto b = local_bounds();
+    const bool captured_body_ready = captured_body_ && captured_body_->loaded();
+    const float hover_scale = hover_thumb_scale_.value();
+    const float body_w = captured_control_natural_w_ > 0.0f
+        ? captured_control_natural_w_
+        : captured_body_ready
+            ? static_cast<float>(captured_body_->frame_width())
+            : b.width;
+    const float body_h = captured_control_natural_h_ > 0.0f
+        ? captured_control_natural_h_
+        : captured_body_ready
+            ? static_cast<float>(captured_body_->frame_height())
+            : b.height;
+    const float scale_x = body_w > 0.0f ? b.width / body_w : 0.0f;
+    const float scale_y = body_h > 0.0f ? b.height / body_h : 0.0f;
+    thumb_w = std::max(
+        1.0f, static_cast<float>(captured_indicator_->frame_width()) * scale_x * hover_scale);
+    thumb_h = std::max(
+        1.0f, static_cast<float>(captured_indicator_->frame_height()) * scale_y * hover_scale);
+}
+
+float Fader::thumb_axis_extent() const {
+    const bool vert = orientation_ == Orientation::vertical;
+    float thumb_w = 0.0f;
+    float thumb_h = 0.0f;
+    if (has_captured_indicator_art()) {
+        captured_indicator_size(thumb_w, thumb_h);
+        return vert ? thumb_h : thumb_w;
+    }
+    if (paints_stock_slab_thumb()) {
+        stock_slab_thumb_size(thumb_w, thumb_h);
+        return vert ? thumb_h : thumb_w;
+    }
+    const auto b = local_bounds();
+    const float track_width = vert ? b.width : b.height;
+    return 2.0f * std::min(track_width * 0.35f, 8.0f) * hover_thumb_scale_.value();
+}
+
+Fader::ThumbTravel Fader::thumb_travel() const {
+    const auto b = local_bounds();
+    const bool vert = orientation_ == Orientation::vertical;
+    const float length = vert ? b.height : b.width;
+    ThumbTravel travel;
+    travel.leading = effective_axis_border(vert, true);
+    travel.content =
+        std::max(0.0f, length - travel.leading - effective_axis_border(vert, false));
+    // A thumb larger than the content box, at rest or grown on hover, is
+    // bounded to it so it never covers the border or padding.
+    travel.extent = std::clamp(thumb_axis_extent(), 0.0f, travel.content);
+    return travel;
+}
+
+Fader::PointerMapping Fader::pointer_mapping() const {
+    const auto b = local_bounds();
+    const bool vert = orientation_ == Orientation::vertical;
+    PointerMapping mapping;
+    mapping.length = vert ? b.height : b.width;
+    mapping.travel = thumb_travel();
+    // A captured indicator is drawn translated by the raster snap; the same
+    // value-axis shift applies to the pointer, so pressing the drawn indicator
+    // lands on the value it shows.
+    if (has_captured_indicator_art())
+        mapping.axis_offset = captured_raster_snap_offset(
+            *this, !vert, vert ? captured_raster_origin_y_ : captured_raster_origin_x_,
+            captured_raster_scale_);
+    return mapping;
+}
+
+float Fader::position_for_point(Point pos, const PointerMapping& mapping) const {
+    const bool vert = orientation_ == Orientation::vertical;
+    const float length = mapping.length;
+    if (length <= 0.0f)
+        return 0.0f;
+    const auto& travel = mapping.travel;
+    const float coord = (vert ? pos.y : pos.x) - mapping.axis_offset;
+    const float usable = travel.content - travel.extent;
+    // With no room to travel the thumb cannot show a position; the whole box
+    // still maps to the value range so the control stays operable.
+    const float along = usable > 0.0f
+                            ? (coord - travel.leading - travel.extent * 0.5f) / usable
+                            : coord / length;
+    const float t = std::clamp(along, 0.0f, 1.0f);
+    return vert ? 1.0f - t : t;
+}
+
+void Fader::paint_stock_thumb(canvas::Canvas& canvas, float pos, canvas::Color thumb_color) {
+    auto b = local_bounds();
+    const bool vert = orientation_ == Orientation::vertical;
+    const float track_length = vert ? b.height : b.width;
     canvas.set_fill_color({thumb_color.r, thumb_color.g, thumb_color.b, thumb_color.a});
-    if (!has_captured_indicator_art() &&
-        (thumb_shape_ == ThumbShape::rectangle || skin_rect_thumb || authored_body_only_)) {
-        const float scale = hover_thumb_scale_.value();
-        // Skinned faders default to a wide rounded slab (matching the
-        // captured Figma thumb) when explicit dimensions weren't given.
-        // When the importer derived a thin track width, it also sized the
-        // widget box to the captured thumb width — so the thumb fills the
-        // box (no 0.62 shrink), and the track is the thin line.
-        // An authored cap over a static captured track: without captured cap
-        // geometry, a flat slab across about 0.85 of the slot and 0.6 as tall
-        // as it is wide, the proportions of a typical browser-authored cap.
-        const float skin_thumb_frac =
-            authored_body_only_ ? 0.85f : has_skin_track_width_ ? 1.0f : 0.62f;
-        const float skin_default_w =
-            vert ? std::min(b.width, track_width) * skin_thumb_frac
-            : authored_body_only_ ? std::min(b.height, track_width) * 0.85f * 0.6f
-                                  : std::max(10.0f, track_length * 0.10f);
-        // A captured fader thumb is a flat slab — wider than tall (~2:1).
-        // Default the cross-axis extent to ~half the long-axis so the thumb
-        // reads as a slab, not the near-square/circle that
-        // track_length*0.10 produced on tall faders. (Vertical fader: thumb
-        // is wide & short, so its height ≈ half its width.)
-        const float skin_default_h =
-            authored_body_only_
-                ? (vert ? skin_default_w * 0.6f : std::min(b.height, track_width) * 0.85f)
-            : vert ? std::max(8.0f, skin_default_w * 0.5f)
-                   : std::min(b.height, track_width) * 0.62f;
-        const bool slab_default = skinned || authored_body_only_;
-        const float default_w =
-            slab_default ? skin_default_w : (vert ? std::min(b.width, track_width) : 10.0f);
-        const float default_h =
-            slab_default ? skin_default_h : (vert ? 9.0f : std::min(b.height, track_width));
-        const float thumb_w =
-            std::max(1.0f, (thumb_width_ > 0.0f ? thumb_width_ : default_w) * scale);
-        const float thumb_h =
-            std::max(1.0f, (thumb_height_ > 0.0f ? thumb_height_ : default_h) * scale);
-        const float axis_half = (vert ? thumb_h : thumb_w) * 0.5f;
-        const float usable = std::max(0.0f, track_length - 2.0f * axis_half);
-        const float axis_center = axis_half + (vert ? (1.0f - pos) : pos) * usable;
+    if (paints_stock_slab_thumb()) {
+        const auto travel = thumb_travel();
+        float thumb_w = 0.0f;
+        float thumb_h = 0.0f;
+        stock_slab_thumb_size(thumb_w, thumb_h);
+        (vert ? thumb_h : thumb_w) = travel.extent;
+        const float axis_center =
+            Fader::thumb_axis_position(track_length, travel.leading,
+                                       track_length - travel.leading - travel.content,
+                                       travel.extent, vert ? (1.0f - pos) : pos);
         // Skinned slab defaults to a generously rounded corner when none
         // was provided (the captured thumb is a pill).
         // An authored cap keeps its captured corner (square when none was
@@ -1040,19 +1143,18 @@ void Fader::paint_stock_thumb(canvas::Canvas& canvas, float pos, canvas::Color t
             canvas.stroke_rounded_rect(thumb_x, thumb_y, thumb_w, thumb_h, radius);
         }
     } else if (!has_captured_indicator_art()) {
-        float thumb_radius = std::min(track_width * 0.35f, 8.0f) * hover_thumb_scale_.value();
-        // Convention: when mapping a 0..1 value to a position with a circular/rect
-        // indicator, inset by the indicator's radius so it stays fully within bounds:
-        //   usable = length - 2 * radius;  pos = radius + value * usable;
-        if (vert) {
-            float usable = track_length - 2.0f * thumb_radius;
-            float thumb_y = thumb_radius + usable - pos * usable;
-            canvas.fill_circle(b.width * 0.5f, thumb_y, thumb_radius);
-        } else {
-            float usable = track_length - 2.0f * thumb_radius;
-            float thumb_x = thumb_radius + pos * usable;
-            canvas.fill_circle(thumb_x, b.height * 0.5f, thumb_radius);
-        }
+        // The circle travels the content box like the slab, inset by its
+        // radius so it stays fully inside.
+        const auto travel = thumb_travel();
+        const float thumb_radius = travel.extent * 0.5f;
+        const float axis_center =
+            Fader::thumb_axis_position(track_length, travel.leading,
+                                       track_length - travel.leading - travel.content,
+                                       travel.extent, vert ? (1.0f - pos) : pos);
+        if (vert)
+            canvas.fill_circle(b.width * 0.5f, axis_center, thumb_radius);
+        else
+            canvas.fill_circle(axis_center, b.height * 0.5f, thumb_radius);
     }
 }
 
@@ -1260,14 +1362,25 @@ void Fader::paint(canvas::Canvas& canvas) {
                               : resolve_color("control.fill", canvas::Color::rgba8(100, 150, 255));
         canvas.set_fill_color({fill_color.r, fill_color.g, fill_color.b, fill_color.a});
 
-        if (vert) {
-            float fill_height = pos * track_length;
-            float tx = (b.width - track_thick) * 0.5f;
-            canvas.fill_rounded_rect(tx, track_length - fill_height, track_thick, fill_height, track_radius);
-        } else {
-            float fill_width = pos * track_length;
-            float ty = (b.height - track_thick) * 0.5f;
-            canvas.fill_rounded_rect(0, ty, fill_width, track_thick, track_radius);
+        // The fill runs from the thumb's center at minimum to its center at
+        // the current value, so it stays under the handle at both ends of the
+        // travel and shows nothing at minimum.
+        const auto travel = thumb_travel();
+        const float trailing = track_length - travel.leading - travel.content;
+        const float fill_end = Fader::thumb_axis_position(
+            track_length, travel.leading, trailing, travel.extent, vert ? (1.0f - pos) : pos);
+        // Minimum is the bottom of a vertical fader and the left of a horizontal one.
+        const float fill_start = Fader::thumb_axis_position(
+            track_length, travel.leading, trailing, travel.extent, vert ? 1.0f : 0.0f);
+        const float fill_length = vert ? fill_start - fill_end : fill_end - fill_start;
+        if (fill_length > 0.0f) {
+            if (vert) {
+                float tx = (b.width - track_thick) * 0.5f;
+                canvas.fill_rounded_rect(tx, fill_end, track_thick, fill_length, track_radius);
+            } else {
+                float ty = (b.height - track_thick) * 0.5f;
+                canvas.fill_rounded_rect(fill_start, ty, fill_length, track_thick, track_radius);
+            }
         }
 
         // Thumb (with hover scale animation). A browser-authored indicator
@@ -1283,29 +1396,17 @@ void Fader::paint(canvas::Canvas& canvas) {
     // Scale it by the same transform as the cleaned body so responsive bounds
     // cannot stretch the body while leaving the hoisted thumb at DPR-2 size.
     if (has_captured_indicator_art()) {
-        const float hover_scale = hover_thumb_scale_.value();
-        const float body_w = captured_control_natural_w_ > 0.0f
-            ? captured_control_natural_w_
-            : captured_body_ready
-                ? static_cast<float>(captured_body_->frame_width())
-                : b.width;
-        const float body_h = captured_control_natural_h_ > 0.0f
-            ? captured_control_natural_h_
-            : captured_body_ready
-                ? static_cast<float>(captured_body_->frame_height())
-                : b.height;
-        const float scale_x = body_w > 0.0f ? b.width / body_w : 0.0f;
-        const float scale_y = body_h > 0.0f ? b.height / body_h : 0.0f;
-        const float thumb_w = std::max(
-            1.0f, static_cast<float>(captured_indicator_->frame_width()) *
-                      scale_x * hover_scale);
-        const float thumb_h = std::max(
-            1.0f, static_cast<float>(captured_indicator_->frame_height()) *
-                      scale_y * hover_scale);
-        const float axis_half = (vert ? thumb_h : thumb_w) * 0.5f;
-        const float usable = std::max(0.0f, track_length - 2.0f * axis_half);
+        const auto travel = thumb_travel();
+        float thumb_w = 0.0f;
+        float thumb_h = 0.0f;
+        captured_indicator_size(thumb_w, thumb_h);
+        (vert ? thumb_h : thumb_w) = travel.extent;
         const float axis_center =
-            axis_half + (vert ? (1.0f - pos) : pos) * usable;
+            Fader::thumb_axis_position(track_length, travel.leading,
+                                       track_length - travel.leading - travel.content,
+                                       travel.extent, vert ? (1.0f - pos) : pos);
+        // The captured fraction is measured against the control's full crop
+        // box, so it maps onto the full widget cross extent, not the content box.
         const float cross_center = captured_indicator_cross_ * track_width;
         const float thumb_x = vert ? cross_center - thumb_w * 0.5f
                                    : axis_center - thumb_w * 0.5f;

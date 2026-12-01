@@ -153,6 +153,10 @@ vellum_add_framework_test(web-compat-react-shims
 # The re-evaluation case reads the shipped prelude source itself.
 target_compile_definitions(vellum-framework-web-compat-react-shims-test PRIVATE
     VELLUM_TEST_DOM_OPS_PRELUDE_PATH="${PROJECT_SOURCE_DIR}/framework/core/view/js/web-compat-dom-ops.js")
+vellum_add_framework_test(fader-parity
+    SOURCES fader_parity_test.cpp
+    UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
+
 vellum_add_framework_test(native-materializer-part1
     SOURCES native_materializer_part1_test.cpp
     UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
@@ -191,6 +195,10 @@ endif()
 
 vellum_add_framework_test(design-import-designmd
     SOURCES design_import_designmd_test.cpp
+    UNITS Vellum::MirrorDesign_import)
+
+vellum_add_framework_test(design-ir-assets
+    SOURCES design_ir_assets_test.cpp
     UNITS Vellum::MirrorDesign_import)
 
 vellum_add_framework_test(native-materializer-part3
@@ -353,6 +361,17 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "-framework AppKit")
         set_tests_properties(vellum.framework.plugin-view-host-offscreen PROPERTIES TIMEOUT 120)
         vellum_framework_gpu_probe(plugin-view-host-offscreen)
+        # The editor trace slices: emitted by a tracing build (read back from
+        # the trace file) and absent from an untraced one.
+        vellum_add_framework_test(editor-trace-slices
+            SOURCES editor_trace_slices_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-editor-trace-slices-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_link_libraries(vellum-framework-editor-trace-slices-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.editor-trace-slices PROPERTIES TIMEOUT 120)
+        vellum_framework_gpu_probe(editor-trace-slices)
         # A presentable surface on a CAMetalLayer no window hosts: swapchain
         # configuration, the acquired texture's size, and fractional-scale readback.
         vellum_add_framework_test(gpu-surface-swapchain-macos
@@ -381,12 +400,12 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
             "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
-            "gpu_window_host_stationary_hover_test.mm")
+            "gpu_window_host_stationary_hover_test.mm" "editor_trace_slices_test.mm")
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
-        "gpu_window_host_stationary_hover_test.mm")
+        "gpu_window_host_stationary_hover_test.mm" "editor_trace_slices_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES

@@ -1497,6 +1497,42 @@ public:
         return skew_ == 1.0f ? p : std::pow(p, 1.0f / skew_);
     }
 
+    /// Center of a thumb of `thumb_extent` along a box of `box_length` whose
+    /// content box is inset by `leading_border` and `trailing_border`, at
+    /// `normalized_position` (0 at the leading edge). The thumb stays fully
+    /// inside the content box, the way a browser range thumb does, provided
+    /// `thumb_extent` is no larger than the content box: callers bound the
+    /// extent first (thumb_travel does) and draw the thumb at that bounded
+    /// extent. A larger extent only zeroes the travel; it is not shrunk here.
+    static float thumb_axis_position(float box_length, float leading_border, float trailing_border,
+                                     float thumb_extent, float normalized_position) {
+        const float extent = std::max(0.0f, thumb_extent);
+        const float content = std::max(0.0f, box_length - leading_border - trailing_border);
+        const float usable = std::max(0.0f, content - extent);
+        return leading_border + extent * 0.5f +
+               std::clamp(normalized_position, 0.0f, 1.0f) * usable;
+    }
+
+    /// Distance from the widget's edge to its content box on one side: the
+    /// border plus the padding. `vertical` picks the top and bottom sides,
+    /// otherwise left and right; `leading` picks top or left.
+    float effective_axis_border(bool vertical, bool leading) const {
+        const auto& f = flex();
+        const auto side_padding = [&](float side) { return side >= 0.0f ? side : f.padding; };
+        float border;
+        float padding;
+        if (vertical) {
+            border = leading ? (has_border_top_set() ? border_top_width() : border_width())
+                             : (has_border_bottom_set() ? border_bottom_width() : border_width());
+            padding = side_padding(leading ? f.padding_top : f.padding_bottom);
+        } else {
+            border = leading ? (has_border_left_set() ? border_left_width() : border_width())
+                             : (has_border_right_set() ? border_right_width() : border_width());
+            padding = side_padding(leading ? f.padding_left : f.padding_right);
+        }
+        return border + std::max(0.0f, padding);
+    }
+
     // Custom body shader comes from CustomShaderHost.
     void set_widget_schema(std::string json) { widget_schema_ = std::move(json); }
     const std::string& widget_schema() const { return widget_schema_; }
@@ -1511,6 +1547,34 @@ private:
   void paint_modulated_marker(canvas::Canvas& canvas);
   // The stock thumb (slab or circle) at track position `pos`, 0..1.
   void paint_stock_thumb(canvas::Canvas& canvas, float pos, canvas::Color color);
+  // The thumb's travel along the value axis: the content box's leading inset
+  // and length, and the thumb's extent along the axis, bounded to the content
+  // box. Painting and pointer input both use it, so pressing the painted thumb
+  // leaves its value where it is.
+  struct ThumbTravel {
+      float leading = 0.0f;
+      float content = 0.0f;
+      float extent = 0.0f;
+  };
+  ThumbTravel thumb_travel() const;
+  // The painted thumb's extent along the value axis before it is bounded to the
+  // content box: the captured indicator, the stock slab or the stock circle.
+  float thumb_axis_extent() const;
+  bool paints_stock_slab_thumb() const;
+  void stock_slab_thumb_size(float& thumb_w, float& thumb_h) const;
+  void captured_indicator_size(float& thumb_w, float& thumb_h) const;
+  // Everything pointer-to-value inversion needs: the box length along the
+  // value axis, the thumb's travel, and the value-axis translation a snapped
+  // captured indicator is drawn with. A gesture freezes it at its start, so a
+  // hover animation that resizes the thumb mid-drag cannot move the value.
+  struct PointerMapping {
+      float length = 0.0f;
+      ThumbTravel travel;
+      float axis_offset = 0.0f;
+  };
+  PointerMapping pointer_mapping() const;
+  // Track position 0..1 for a point, inverting the painted thumb's travel.
+  float position_for_point(Point pos, const PointerMapping& mapping) const;
   bool has_modulated_ = false;
   float modulated_ = 0.0f;
   float value_ = 0.0f;
@@ -1530,6 +1594,7 @@ private:
   std::string label_;
   ValueAnimation hover_thumb_scale_{1.0f};
   bool dragging_ = false;
+  PointerMapping gesture_mapping_;
   std::string widget_schema_;
   std::string lottie_json_;
   float lottie_time_ = 0.0f;
