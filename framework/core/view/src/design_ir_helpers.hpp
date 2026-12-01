@@ -141,7 +141,8 @@ inline void materialize_manifest_image_uris(
 // materialized into a shared, content-addressed asset folder alongside it.
 // Assets are content-addressed, so the hash is enough to find them again.
 
-// The bytes of a design asset and the symlink-free path they were read from.
+// The bytes of a design asset and the path they were read from, as the
+// document spelled it with `.` and `..` folded.
 struct ResolvedAssetFile {
     std::filesystem::path path;
     std::vector<std::uint8_t> bytes;
@@ -180,10 +181,11 @@ inline bool asset_path_within(const std::filesystem::path& path,
     return !real_root.empty() && !real_path.empty() && resolved_path_within(real_path, real_root);
 }
 
-inline std::optional<ResolvedAssetFile> resolved_asset_file(ContainedAsset&& read) {
+inline std::optional<ResolvedAssetFile> resolved_asset_file(ContainedAsset&& read,
+                                                            std::filesystem::path spelled) {
     if (read.status != ContainedAssetStatus::ok)
         return std::nullopt;
-    return ResolvedAssetFile{std::move(read.resolved), std::move(read.bytes)};
+    return ResolvedAssetFile{std::move(spelled), std::move(read.bytes)};
 }
 
 // A packaged archive may carry an old producer-host local_path even though it
@@ -200,12 +202,12 @@ inline std::optional<ResolvedAssetFile> read_verified_packaged_asset(
         return std::nullopt;
     const auto leaf = std::filesystem::path(*asset.local_path).filename();
     if (leaf.empty() || leaf == "." || leaf == "..") return std::nullopt;
-    auto read =
-        read_contained_asset(std::filesystem::path("assets") / leaf, asset_base_directory);
+    const auto spelled = (asset_base_directory / "assets" / leaf).lexically_normal();
+    auto read = read_contained_asset(spelled, asset_base_directory);
     if (read.status != ContainedAssetStatus::ok ||
         !asset_bytes_match_declared_sha256(asset, read.bytes))
         return std::nullopt;
-    return resolved_asset_file(std::move(read));
+    return resolved_asset_file(std::move(read), spelled);
 }
 
 // Pulp's own asset cache: where the importer stores network-fetched assets
@@ -265,7 +267,9 @@ enum class DesignPathRead { ok, refused, missing };
 // when its bytes hash to `cache_sha256`, so a saved document that names a
 // network asset or derived art at its cache path keeps working. Without a
 // document directory there is nothing to escape, and the file is read as
-// named.
+// named. The text is folded (`.` and `..` against the spelled directories)
+// before the walk, so `link/../a.svg` names the document's own `a.svg`
+// whatever `link` points at.
 inline DesignPathRead read_design_named_path(std::string_view raw,
                                              const std::filesystem::path& asset_base_directory,
                                              std::string_view cache_sha256,
@@ -278,14 +282,16 @@ inline DesignPathRead read_design_named_path(std::string_view raw,
         auto read = read_contained_asset(named, {}, max_bytes);
         if (read.status != ContainedAssetStatus::ok)
             return DesignPathRead::missing;
-        out = {std::move(read.resolved), std::move(read.bytes)};
+        out = {named.lexically_normal(), std::move(read.bytes)};
         return DesignPathRead::ok;
     }
     if (asset_path_names_foreign_root(raw))
         return DesignPathRead::refused;
-    auto read = read_contained_asset(named, asset_base_directory, max_bytes);
+    const auto spelled =
+        (named.is_relative() ? asset_base_directory / named : named).lexically_normal();
+    auto read = read_contained_asset(spelled, asset_base_directory, max_bytes);
     if (read.status == ContainedAssetStatus::ok) {
-        out = {std::move(read.resolved), std::move(read.bytes)};
+        out = {spelled, std::move(read.bytes)};
         return DesignPathRead::ok;
     }
     if (read.status == ContainedAssetStatus::missing)
@@ -293,10 +299,10 @@ inline DesignPathRead read_design_named_path(std::string_view raw,
     // Only an absolute path may name the cache; a document-relative path that
     // climbs into it is refused like any other escape.
     if (read.status == ContainedAssetStatus::outside && named.is_absolute()) {
-        auto cached =
-            read_cached_asset(named, design_import_asset_cache_directory(), cache_sha256, max_bytes);
+        auto cached = read_cached_asset(spelled, design_import_asset_cache_directory(),
+                                        cache_sha256, max_bytes);
         if (cached.status == ContainedAssetStatus::ok) {
-            out = {std::move(cached.resolved), std::move(cached.bytes)};
+            out = {spelled, std::move(cached.bytes)};
             return DesignPathRead::ok;
         }
     }
@@ -405,7 +411,8 @@ inline std::optional<ResolvedAssetFile> read_asset_file(
     for (const auto& root : asset_search_roots(asset_base_directory)) {
         for (const auto& extension : extensions) {
             const auto name = std::filesystem::path(stem + extension);
-            auto read = read_contained_asset(name, root);
+            const auto spelled = (root / name).lexically_normal();
+            auto read = read_contained_asset(spelled, root);
             if (read.status == ContainedAssetStatus::missing)
                 continue;
             // A hash-named file is admitted only when its bytes carry that
@@ -423,10 +430,10 @@ inline std::optional<ResolvedAssetFile> read_asset_file(
                 "design-import: asset '{}' recovered by content hash at '{}'; "
                 "manifest local_path '{}' does not resolve under '{}'",
                 asset.asset_id,
-                read.resolved.generic_string(),
+                spelled.generic_string(),
                 asset.local_path.value_or(std::string{}),
                 asset_base_directory.generic_string());
-            return resolved_asset_file(std::move(read));
+            return resolved_asset_file(std::move(read), spelled);
         }
     }
     return std::nullopt;

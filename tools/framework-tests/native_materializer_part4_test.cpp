@@ -685,7 +685,7 @@ FRAMEWORK_TEST(an_image_asset_inside_the_design_names_the_file_it_read) {
     std::unique_ptr<View> root;
     auto* image = materialized_image(root, "art/logo.png", fixture.design);
     require(image != nullptr);
-    CHECK(image->image_source() == "file://" + fs::canonical(logo).generic_string());
+    CHECK(image->image_source() == "file://" + logo.lexically_normal().generic_string());
 }
 
 int main() { return framework_test::run_all(); }
