@@ -6,6 +6,7 @@
 
 #include <vellum/canvas/resource_counters.hpp>
 #include <vellum/canvas/skia_canvas.hpp>
+#include <vellum/runtime/trace.hpp>
 
 #include "include/core/SkData.h"
 #include "include/core/SkImage.h"
@@ -22,6 +23,7 @@ namespace vellum::canvas {
 
 inline sk_sp<SkImage> decode_encoded_image(sk_sp<SkData> data) {
     note_image_decode();
+    PULP_TRACE_SCOPE_NAMED("canvas", "image_decode");
     return SkImages::DeferredFromEncodedData(std::move(data));
 }
 
