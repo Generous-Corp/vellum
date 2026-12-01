@@ -1207,22 +1207,7 @@
       "pulp_path": null,
       "pulp_commits": [],
       "framework_blob": null,
-      "reason": "Declares the contained reader every design-named asset read goes through: it judges a path against the document directory, symlinks included, and returns the bytes of the file it judged."
-    },
-    {
-      "framework_path": "framework/core/view/src/design_asset_containment.cpp",
-      "change": "added",
-      "target": "pulp-design-import",
-      "origin": "native",
-      "pulp_path": null,
-      "pulp_commits": [],
-      "framework_blob": null,
-      "platforms": [
-        "macos-arm64",
-        "linux-x64",
-        "windows-x64"
-      ],
-      "reason": "The contained reader for design-named assets: a component walk that resolves each symlink by its text, then one descriptor read checked against the directory, so the check and the read judge the same file. Written for Vellum; Pulp's asset containment (commits 403b2209c0 and b96ee7e02c) checks a resolved path and opens it again."
+      "reason": "Declares the contained reader every design-named asset read goes through: it judges a path against the document directory, symlinks included, and returns the bytes of the file it judged. Defined in design_import.cpp, which every platform's design-import closure compiles. Written for Vellum; Pulp's asset containment (commits 403b2209c0 and b96ee7e02c) checks a resolved path and opens it again."
     }
   ]
 }
