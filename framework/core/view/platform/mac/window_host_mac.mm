@@ -2419,7 +2419,11 @@ public:
 
 private:
     View& root_;
-    FrameClock frame_clock_;
+    // Shared so the frame callback can keep the clock alive while it ticks: a
+    // subscriber may destroy this host, and the clock must not die with it in
+    // the middle of its own tick.
+    std::shared_ptr<FrameClock> frame_clock_holder_ = std::make_shared<FrameClock>();
+    FrameClock& frame_clock_ = *frame_clock_holder_;
     // Measured-dt source, fed by the CVDisplayLink's own presentation timestamps.
     HostFramePump frame_pump_;
     NSWindow* window_ = nil;
@@ -3030,6 +3034,22 @@ private:
                     if (!alive_token || !alive_token->load(std::memory_order_acquire))
                         return;
                     const auto frame_start = vellum::view::HostClock::now();
+                    // Nearly every step below runs widget or script callbacks
+                    // (drag delivery, the idle pump, activity probes, clock
+                    // subscribers, animations, layout, hover), and any of them
+                    // may close the window and destroy this host. Hold the view
+                    // and the frame clock for the whole frame, and check the
+                    // token after each such step before touching the host again.
+#if __has_feature(objc_arc)
+                    VellumMirrorMetalView* view = self->metal_view_;
+#else
+                    VellumMirrorMetalView* view = [[self->metal_view_ retain] autorelease];
+#endif
+                    const std::shared_ptr<vellum::view::FrameClock> clock =
+                        self->frame_clock_holder_;
+                    const auto host_alive = [&alive_token] {
+                        return alive_token && alive_token->load(std::memory_order_acquire);
+                    };
 
                     // Release drag motion held since the last frame, BEFORE
                     // the idle pump and before the render decision below.
@@ -3058,7 +3078,8 @@ private:
                     // expensive to rediscover, so state it out loud. Once per
                     // process; this is the frame callback.
                     self->pump_test_pointer_drag();
-                    if (!self->metal_view_.coalescePointerInput) {
+                    if (!host_alive()) return;
+                    if (!view.coalescePointerInput) {
                         static std::once_flag warned_no_coalescing;
                         std::call_once(warned_no_coalescing, [] {
                             std::cerr << "[gpu-host] pointer coalescing is OFF "
@@ -3068,7 +3089,8 @@ private:
                                          "begin_frame_driver_().\n";
                         });
                     }
-                    [self->metal_view_ flushCoalescedPointerInput];
+                    [view flushCoalescedPointerInput];
+                    if (!host_alive()) return;
 
                     // Pump idle FIRST so JS rAF callbacks fire (and any
                     // request_repaint they trigger arms needs_repaint_)
@@ -3084,15 +3106,17 @@ private:
                     // widget animations, CSS timelines). The pump also decides
                     // whether this frame composites at all — one tree walk.
                     const auto tick = vellum::view::begin_host_frame(
-                        &self->root_, self->frame_clock_, self->frame_pump_, frame_time,
+                        &self->root_, *clock, self->frame_pump_, frame_time,
                         self->needs_repaint_.load(std::memory_order_relaxed));
+                    if (!host_alive()) return;
                     if (!tick.should_render) {
                         self->continuous_frames_.store(false, std::memory_order_relaxed);
                         self->render_dispatch_queued_.store(false, std::memory_order_release);
                         self->frame_times_.record(vellum::view::host_elapsed_ms(frame_start));
                         return;
                     }
-                    vellum::view::advance_host_frame(&self->root_, self->frame_clock_, tick.dt);
+                    vellum::view::advance_host_frame(&self->root_, *clock, tick.dt);
+                    if (!host_alive()) return;
                     // Content may have moved under a stationary pointer, and no
                     // pointer event will say so. Settle hover against this
                     // frame's completed layout before it paints, so the frame
@@ -3100,14 +3124,9 @@ private:
                     // and script callbacks, and one may close the window and
                     // destroy this host: keep the view alive across the call and
                     // touch nothing of the host until its token says it lives.
-                    // Layout runs widget callbacks too, so the view is held and
-                    // the token checked around it as well.
+                    // Layout runs widget callbacks too, so the token is checked
+                    // after it as well.
                     {
-#if __has_feature(objc_arc)
-                        VellumMirrorMetalView* view = self->metal_view_;
-#else
-                        VellumMirrorMetalView* view = [[self->metal_view_ retain] autorelease];
-#endif
                         self->layout_scene();
                         if (!alive_token || !alive_token->load(std::memory_order_acquire))
                             return;
@@ -3121,7 +3140,7 @@ private:
                     }
                     // AppKit re-asks which cursor to show on pointer motion
                     // only.
-                    [self->metal_view_ refreshHoverCursor];
+                    [view refreshHoverCursor];
                     if (tick.animating) {
                         self->needs_repaint_.store(true, std::memory_order_relaxed);
                         // Widget/CSS animations change paint state without

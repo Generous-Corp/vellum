@@ -19,6 +19,7 @@
 #include "gpu_required.hpp"
 
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
+#include <vellum/view/frame_clock.hpp>
 #include <vellum/view/view.hpp>
 #include <vellum/view/window_host.hpp>
 
@@ -279,6 +280,47 @@ FRAMEWORK_TEST(a_layout_callback_that_destroys_the_host_ends_the_frame_safely) {
         stop_application();
     };
     scene.slide_b_under_the_pointer();
+    bool timed_out = false;
+    NSTimer* deadline = arm_deadline(&timed_out);
+    WindowHost* running = scene.host.get();
+    running->run_event_loop_until([] { return true; });
+    [deadline invalidate];
+
+    CHECK(!timed_out);
+    CHECK(destroyed);
+    CHECK(scene.host == nullptr);
+#ifndef GPU_HOVER_TEST_ASAN
+    CHECK(g_watched_block_kept);
+#endif
+    for (int i = 0; i < 10; ++i)
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+}
+
+// A frame-clock subscriber destroys the host while the frame ticks the
+// clock. The clock must survive its own tick, and the frame must stop before
+// it touches the host again.
+FRAMEWORK_TEST(a_frame_clock_subscriber_that_destroys_the_host_ends_the_frame_safely) {
+    [NSApplication sharedApplication];
+    Scene scene;
+    if (!scene.open()) return;
+    FrameClock* clock = scene.root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) return;
+
+    bool destroyed = false;
+    clock->subscribe([&](float) {
+        if (destroyed) return false;
+        destroyed = true;
+        g_watched_block = dynamic_cast<void*>(scene.host.get());
+        g_watched_block_kept = false;
+        g_keep_freed_blocks = true;
+        scene.host.reset();
+        g_keep_freed_blocks = false;
+        stop_application();
+        return false;
+    });
+    scene.host->repaint();
     bool timed_out = false;
     NSTimer* deadline = arm_deadline(&timed_out);
     WindowHost* running = scene.host.get();
