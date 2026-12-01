@@ -53,9 +53,12 @@ struct Segment {
     std::string alias;
 };
 
+// Reads one shipped font. When it yields nothing, `why` says why, for the
+// diagnostic.
 std::optional<std::vector<std::uint8_t>> read_font(const IRFontAsset& face,
                                                    const IRAssetManifest& manifest,
-                                                   const NativeMaterializeOptions& options) {
+                                                   const NativeMaterializeOptions& options,
+                                                   std::string& why) {
     const IRAssetRef* asset = manifest.resolve(face.asset_id);
     const std::string path = asset && asset->local_path ? *asset->local_path : face.resolved_path;
     // The design names the font file, so it is read through the contained
@@ -66,10 +69,11 @@ std::optional<std::vector<std::uint8_t>> read_font(const IRFontAsset& face,
                                              asset ? asset_content_hash_stem(*asset) : std::string{},
                                              file, vellum::view::kMaxShippedFontBytes);
     if (read != DesignPathRead::ok) {
-        if (read == DesignPathRead::refused)
-            runtime::log_warn("design-import: font asset '{}' refused: '{}' resolves outside the "
-                              "document directory '{}'",
-                              face.asset_id, path, options.asset_base_directory.generic_string());
+        log_design_path_read(read, "font asset '" + face.asset_id + "'", "path", path,
+                             options.asset_base_directory);
+        why = read == DesignPathRead::refused     ? "its path resolves outside the document"
+              : read == DesignPathRead::too_large ? "it is larger than the 32 MB shipped-font limit"
+                                                  : "its file was not found";
         return std::nullopt;
     }
     auto& bytes = file.bytes;
@@ -78,8 +82,10 @@ std::optional<std::vector<std::uint8_t>> read_font(const IRFontAsset& face,
     if (bytes.empty() ||
         !vellum::view::has_font_container_signature(bytes.data(), bytes.size()) ||
         (asset && !asset->content_hash.empty() &&
-         vellum::runtime::sha256_hex(bytes.data(), bytes.size()) != asset->content_hash))
+         vellum::runtime::sha256_hex(bytes.data(), bytes.size()) != asset->content_hash)) {
+        why = "its file is not a font or not the bytes the manifest recorded";
         return std::nullopt;
+    }
     return std::move(bytes);
 }
 
@@ -157,12 +163,14 @@ DesignIR prepare_native_ir_with_fonts(const DesignIR& source, const IRAssetManif
         std::string stack;
         for (auto& segment : segments) {
             std::vector<std::optional<std::vector<std::uint8_t>>> files;
+            std::vector<std::string> reasons;
             std::string identity = key + "\n" + segment.unicode_range;
             for (const auto& id : segment.asset_ids) {
                 const auto face =
                     std::find_if(ir.font_family_assets.begin(), ir.font_family_assets.end(),
                                  [&](const IRFontAsset& f) { return f.asset_id == id; });
-                files.push_back(read_font(*face, manifest, options));
+                reasons.emplace_back();
+                files.push_back(read_font(*face, manifest, options, reasons.back()));
                 identity += "\n" + id;
                 if (const auto& bytes = files.back())
                     identity += " " + vellum::runtime::sha256_hex(bytes->data(), bytes->size());
@@ -196,9 +204,11 @@ DesignIR prepare_native_ir_with_fonts(const DesignIR& source, const IRAssetManif
                     d.severity = ImportDiagnosticSeverity::warning;
                     d.code = "font-asset-unavailable";
                     d.kind = ImportDiagnosticKind::unresolved_asset;
+                    const auto& why = reasons[i].empty() ? std::string("it could not be registered")
+                                                          : reasons[i];
                     d.message = "shipped font " + id + " for '" + face->family +
-                                "' could not be read or registered; text naming it "
-                                "falls back to the host's faces";
+                                "' could not be read or registered (" + why +
+                                "); text naming it falls back to the host's faces";
                     options.diagnostics_out->push_back(std::move(d));
                 }
             }

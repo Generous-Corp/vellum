@@ -77,22 +77,12 @@ ImageFileProbe probe_sk_data(const sk_sp<SkData>& data) {
 #endif
 
 #ifdef PULP_HAS_SKIA
-ImageFileProbe probe_image_file(const std::string& path) {
-    if (path.empty())
-        return ImageFileProbe::undecodable;
-    return probe_sk_data(SkData::MakeFromFileName(path.c_str()));
-}
-
 ImageFileProbe probe_image_data(const std::uint8_t* data, std::size_t size) {
     if (data == nullptr || size == 0)
         return ImageFileProbe::undecodable;
     return probe_sk_data(SkData::MakeWithCopy(data, size));
 }
 #else
-ImageFileProbe probe_image_file(const std::string&) {
-    return ImageFileProbe::unavailable;
-}
-
 ImageFileProbe probe_image_data(const std::uint8_t*, std::size_t) {
     return ImageFileProbe::unavailable;
 }

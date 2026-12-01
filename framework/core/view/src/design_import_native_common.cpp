@@ -2098,11 +2098,7 @@ std::shared_ptr<SpriteStrip> load_captured_art_strip(const IRNode& node,
                                              digest ? std::string_view(*digest) : std::string_view{},
                                              file);
     if (read != DesignPathRead::ok) {
-        if (read == DesignPathRead::refused)
-            runtime::log_warn("design-import: captured art '{}' refused: {} resolves outside the "
-                              "document directory '{}'",
-                              *raw, std::string(path_key),
-                              options.asset_base_directory.generic_string());
+        log_design_path_read(read, "captured art", path_key, *raw, options.asset_base_directory);
         return nullptr;
     }
     if (file.bytes.empty()) return nullptr;
@@ -2112,8 +2108,34 @@ std::shared_ptr<SpriteStrip> load_captured_art_strip(const IRNode& node,
     return strip;
 }
 
+// A knob disc the importer cleaned into the host's asset cache loads only under
+// the digest the importer records beside it. A document saved before that
+// digest was recorded names the cache file without one; say so, because the
+// knob otherwise just loses its skin.
+void append_missing_art_digest_diagnostic(const IRNode& node, std::string_view path,
+                                          std::string_view raw,
+                                          const NativeMaterializeOptions& options) {
+    if (options.diagnostics_out == nullptr || attr(node, "asset_sha256"))
+        return;
+    const std::filesystem::path named{std::string(raw)};
+    if (!named.is_absolute() || !asset_path_within(named, design_import_asset_cache_directory()))
+        return;
+    ImportDiagnostic d;
+    d.severity = ImportDiagnosticSeverity::warning;
+    d.kind = ImportDiagnosticKind::unresolved_asset;
+    d.code = "captured-art-digest-missing";
+    d.path = std::string(path);
+    if (node.stable_anchor_id && !node.stable_anchor_id->empty())
+        d.anchor_id = *node.stable_anchor_id;
+    d.message = "captured knob art '" + std::string(raw) +
+                "' is in the host asset cache but the document records no asset_sha256 for "
+                "it, so it is not loaded; re-import the design to record its digest";
+    runtime::log_warn("design-import: {}", d.message);
+    options.diagnostics_out->push_back(std::move(d));
+}
+
 void apply_captured_art_knob_skin(
-    Knob& knob, const IRNode& node,
+    Knob& knob, const IRNode& node, std::string_view path,
     const NativeMaterializeOptions& options) {
     auto skin = attr(node, "asset_path");
     if (!skin || skin->empty()) return;
@@ -2125,6 +2147,8 @@ void apply_captured_art_knob_skin(
     if (auto strip = load_captured_art_strip(node, "asset_path", "asset_sha256",
                                              static_cast<int>(pw), static_cast<int>(ph), options))
         knob.set_sprite_strip(std::move(strip));
+    else
+        append_missing_art_digest_diagnostic(node, path, *skin, options);
     const float dpr = attr_float(node, "captured_raster_dpr").value_or(0.0f);
     const float x_px = attr_float(node, "captured_raster_origin_x_px").value_or(0.0f);
     const float y_px = attr_float(node, "captured_raster_origin_y_px").value_or(0.0f);
@@ -2236,10 +2260,7 @@ std::optional<FaderArt> fader_art(const IRNode& node, const IRAssetManifest& man
             natural_h = fader_art_dimension(asset->height);
     } else if (const auto raw = attr(node, key); raw && !raw->empty()) {
         const auto result = read_design_named_path(*raw, options.asset_base_directory, {}, file);
-        if (result == DesignPathRead::refused)
-            runtime::log_warn("design-import: captured art '{}' refused: {} resolves outside the "
-                              "document directory '{}'",
-                              *raw, key, options.asset_base_directory.generic_string());
+        log_design_path_read(result, "captured art", key, *raw, options.asset_base_directory);
         if (result != DesignPathRead::ok)
             return std::nullopt;
     } else {
@@ -2478,7 +2499,7 @@ std::unique_ptr<View> make_widget(const IRNode& node,
             if (options.preview_mode) knob->set_render_style(WidgetRenderStyle::minimal);
             // Captured-art skin (design's disc + native notch overlay): keeps the
             // knob design-faithful AND interactive. See hoist_captured_art_knobs.
-            apply_captured_art_knob_skin(*knob, node, options);
+            apply_captured_art_knob_skin(*knob, node, path, options);
             // Pointer geometry/color outlives the optional sprite body and is
             // therefore installed exactly once on every native knob path.
             apply_durable_knob_indicator(*knob, node);

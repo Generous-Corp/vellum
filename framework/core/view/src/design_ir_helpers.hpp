@@ -354,7 +354,9 @@ inline bool asset_path_lexically_within(std::string_view raw, const std::filesys
 }
 
 // What reading a design-named path came to.
-enum class DesignPathRead { ok, refused, missing };
+// `too_large` is a file inside the allowed directory that exceeds the caller's
+// size limit.
+enum class DesignPathRead { ok, refused, missing, too_large };
 
 // Reads the file a document names by the text `raw`. A document names its
 // assets relative to its own directory. A path that leaves it (`..`, an
@@ -380,6 +382,8 @@ inline DesignPathRead read_design_named_path(std::string_view raw,
     const std::filesystem::path named{std::string(raw)};
     if (asset_base_directory.empty()) {
         auto read = read_contained_asset(named, {}, max_bytes);
+        if (read.status == ContainedAssetStatus::too_large)
+            return DesignPathRead::too_large;
         if (read.status != ContainedAssetStatus::ok)
             return DesignPathRead::missing;
         out = {named.lexically_normal(), std::move(read.bytes)};
@@ -396,6 +400,8 @@ inline DesignPathRead read_design_named_path(std::string_view raw,
     }
     if (read.status == ContainedAssetStatus::missing)
         return DesignPathRead::missing;
+    if (read.status == ContainedAssetStatus::too_large)
+        return DesignPathRead::too_large;
     // Only an absolute path may name the cache; a document-relative path that
     // climbs into it is refused like any other escape.
     if (read.status == ContainedAssetStatus::outside && named.is_absolute()) {
@@ -409,6 +415,21 @@ inline DesignPathRead read_design_named_path(std::string_view raw,
     return DesignPathRead::refused;
 }
 
+// Logs why a design-named path loaded nothing, when the reason is a refusal
+// or the size limit; a missing file logs nothing here.
+inline void log_design_path_read(DesignPathRead result, std::string_view what,
+                                 std::string_view field, std::string_view raw,
+                                 const std::filesystem::path& asset_base_directory) {
+    if (result == DesignPathRead::refused)
+        runtime::log_warn("design-import: {} refused: {} '{}' resolves outside the document "
+                          "directory '{}'",
+                          std::string(what), std::string(field), std::string(raw),
+                          asset_base_directory.generic_string());
+    else if (result == DesignPathRead::too_large)
+        runtime::log_warn("design-import: {} refused: {} '{}' is larger than its size limit",
+                          std::string(what), std::string(field), std::string(raw));
+}
+
 // read_design_named_path for a manifest field, logging a refusal once.
 inline std::optional<ResolvedAssetFile>
 read_manifest_asset_path(const IRAssetRef& asset, std::string_view raw,
@@ -419,11 +440,8 @@ read_manifest_asset_path(const IRAssetRef& asset, std::string_view raw,
         read_design_named_path(raw, asset_base_directory, asset_content_hash_stem(asset), file);
     if (result == DesignPathRead::ok)
         return file;
-    if (result == DesignPathRead::refused)
-        runtime::log_warn("design-import: asset '{}' refused: {} '{}' resolves outside the "
-                          "document directory '{}'",
-                          asset.asset_id, field, std::string(raw),
-                          asset_base_directory.generic_string());
+    log_design_path_read(result, "asset '" + asset.asset_id + "'", field, raw,
+                         asset_base_directory);
     return std::nullopt;
 }
 

@@ -198,7 +198,11 @@ bool localize_ir_assets(
                 localize(it->second);
         }
         if (auto it = n.attributes.find("asset_path"); it != n.attributes.end()) {
-            localize(it->second);
+            // A cleaned knob disc in the host cache is admitted only under the
+            // digest the importer recorded beside it.
+            const auto digest = n.attributes.find("asset_sha256");
+            localize(it->second,
+                     digest == n.attributes.end() ? std::string_view{} : std::string_view(digest->second));
         } else if (auto ref = n.attributes.find("asset_ref");
                    ref != n.attributes.end() && !ref->second.empty()) {
             // Some authoritative lanes (notably faithful browser capture)
