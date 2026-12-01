@@ -52,7 +52,8 @@ struct Fixture {
     TextEditor* field = nullptr;
     std::unique_ptr<PluginViewHost> host;
 
-    bool open() {
+    bool open(PluginViewHost::Options::Keyboard keyboard =
+                  PluginViewHost::Options::Keyboard::shared_with_host) {
         window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
                                              styleMask:NSWindowStyleMaskBorderless
                                                backing:NSBackingStoreBuffered
@@ -71,6 +72,7 @@ struct Fixture {
         root.set_bounds({0, 0, 400, 300});
         PluginViewHost::Options options;
         options.size = {400, 300};
+        options.keyboard = keyboard;
         host = PluginViewHost::create(root, options);
         if (!host)
             return false;
@@ -205,4 +207,52 @@ FRAMEWORK_TEST(a_focused_text_field_keeps_its_keys_and_returns_the_keyboard) {
 
 int main() {
     return framework_test::run_all();
+}
+
+// The same bare key in each kind of host: a plug-in host hands it to the DAW and
+// never offers it to the root's global hook; a standalone window, which has no
+// DAW, keeps it and offers it to the hook. How many times one press reaches the
+// hook in an owned host is the window view's own key path (the embedding window
+// is what collapses it to one offer per press), so that side checks only that
+// the key is offered and stays out of the host's chain.
+FRAMEWORK_TEST(a_bare_key_goes_to_the_daw_in_a_plugin_host_and_stays_in_a_standalone_one) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        for (const auto keyboard : {PluginViewHost::Options::Keyboard::shared_with_host,
+                                    PluginViewHost::Options::Keyboard::owned}) {
+            const bool standalone = keyboard == PluginViewHost::Options::Keyboard::owned;
+            Fixture f;
+            CHECK(f.open(keyboard));
+            if (!f.editor_view)
+                return;
+            int hook_offers = 0;
+            f.root.on_global_key = [&hook_offers](const KeyEvent&) {
+                ++hook_offers;
+                return false;
+            };
+            CHECK([f.editor_view acceptsFirstResponder] == (standalone ? YES : NO));
+            if (standalone)
+                CHECK([f.window makeFirstResponder:f.editor_view]);
+
+            f.press(@" ", 49);
+            const int after_bare = hook_offers;
+            if (standalone) {
+                CHECK(after_bare > 0);
+                CHECK(f.daw.downs == 0);
+                CHECK(f.window.firstResponder == f.editor_view);
+            } else {
+                CHECK(after_bare == 0);
+                CHECK(f.daw.downs == 1);
+                CHECK(f.window.firstResponder == f.daw);
+            }
+
+            // A Command chord reaches the hook in both; the plug-in host offers
+            // it exactly once.
+            f.press(@"k", 40, NSEventModifierFlagCommand);
+            if (standalone)
+                CHECK(hook_offers > after_bare);
+            else
+                CHECK(hook_offers == 1);
+        }
+    }
 }
