@@ -499,6 +499,11 @@ void note_pointer_press(View& root, Point root_pt, uint16_t modifiers,
     records.push_back(record);
 }
 
+bool settle_stationary_hover_for_frame(View& root, bool needs_repaint) {
+    const bool hover_changed = reevaluate_stationary_hover(root);
+    return needs_repaint || hover_changed;
+}
+
 bool reevaluate_stationary_hover(View& root) {
     auto& hover = root.tree_interaction().hover_pointer;
     if (!hover.over_surface) return false;

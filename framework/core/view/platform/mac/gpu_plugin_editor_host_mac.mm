@@ -606,6 +606,10 @@ private:
             if (!alive->load(std::memory_order_acquire)) return;
             const bool changed = [view reconcileStationaryHover];
             if (!alive->load(std::memory_order_acquire)) return;
+            // AppKit re-asks which cursor to show on pointer motion only, so the
+            // content now under the still pointer publishes its cursor here.
+            [view refreshHoverCursor];
+            if (!alive->load(std::memory_order_acquire)) return;
             if (!changed) {
                 chained_hover_settles_ = 0;
             } else {

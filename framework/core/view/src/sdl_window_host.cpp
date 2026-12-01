@@ -332,10 +332,13 @@ class SdlWindowHostImpl : public SdlWindowHost {
             // Content may have moved under a still pointer: settle hover before
             // resolving the cursor. A hover callback may destroy this host, and
             // then the loop must stop without touching it.
+            // A hover change alters what this iteration paints, so it owes a
+            // frame; the frame gate below reads needs_repaint_.
             {
                 const auto alive = alive_;
-                reevaluate_stationary_hover(root_);
+                const bool repaint_owed = settle_stationary_hover_for_frame(root_, needs_repaint_);
                 if (!*alive) return;
+                needs_repaint_ = repaint_owed;
             }
             publish_cursor();
 

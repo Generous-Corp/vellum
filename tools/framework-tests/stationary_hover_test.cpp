@@ -348,6 +348,21 @@ public:
 
 // A position that cannot be resolved changes once and then settles; it must
 // not count as a change on every frame.
+// A frame loop that paints only when a repaint is owed must paint the hover a
+// settle just established, even when nothing else asked for the frame.
+FRAMEWORK_TEST(a_hover_change_owes_the_frame_a_repaint) {
+    Strip s;
+    deliver_hover_move(s.root, {50, 50});
+    CHECK(!settle_stationary_hover_for_frame(s.root, false));  // nothing moved
+    CHECK(settle_stationary_hover_for_frame(s.root, true));    // owed already
+
+    s.a->set_bounds({100, 0, 100, 100});
+    s.b->set_bounds({0, 0, 100, 100});
+    CHECK(settle_stationary_hover_for_frame(s.root, false));
+    CHECK(s.b->is_hovered());
+    CHECK(!settle_stationary_hover_for_frame(s.root, false));  // settled
+}
+
 FRAMEWORK_TEST(a_non_finite_hover_position_changes_once_then_settles) {
     PinnedRoot root;
     root.set_bounds({0, 0, 200, 100});

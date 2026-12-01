@@ -96,6 +96,10 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     // be converted back once a design viewport is in effect, so it reads this
     // instead of re-hit-testing.
     BOOL _pointerOverNativeChild;
+    // Where in the window the pointer was when ownership was last noted; the
+    // pointer has not moved since, so a frame can ask again at the same point.
+    NSPoint _pointerWindowPoint;
+    BOOL _hasPointerWindowPoint;
     vellum::view::View* _focusedView;
     vellum::view::Point _relativeMouseWindowPoint;
     BOOL _relativeMouseMode;
@@ -1130,8 +1134,10 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 // Publishing a Pulp-tree answer there would wipe the child's choice on every
 // button-less move. Record ownership and leave the cursor to AppKit.
 - (BOOL)noteNativeChildOwnsEvent:(NSEvent*)event {
+    _pointerWindowPoint = event.locationInWindow;
+    _hasPointerWindowPoint = YES;
     _pointerOverNativeChild = vellum::view::mac_geometry::native_child_owns_window_point(
-        self, event.locationInWindow) ? YES : NO;
+        self, _pointerWindowPoint) ? YES : NO;
     return _pointerOverNativeChild;
 }
 
@@ -1182,6 +1188,11 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 
 - (BOOL)reconcileStationaryHover {
     if (!self.rootView || !_hoverCursor.has_pointer()) return NO;
+    // A native child can move onto or off a pointer that stayed put, and only a
+    // pointer event re-notes ownership; ask again with this frame's geometry.
+    if (_hasPointerWindowPoint)
+        _pointerOverNativeChild = vellum::view::mac_geometry::native_child_owns_window_point(
+            self, _pointerWindowPoint) ? YES : NO;
     if (_pointerOverNativeChild) return NO;
     return vellum::view::reevaluate_stationary_hover(*self.rootView) ? YES : NO;
 }
@@ -1256,6 +1267,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     // The pointer is off this surface: stop re-resolving for it, and make the
     // first resolve after it returns publish unconditionally.
     _hoverCursor.clear_pointer();
+    _hasPointerWindowPoint = NO;
     @try {
         try {
             if (!self.rootView) return;

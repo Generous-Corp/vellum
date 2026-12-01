@@ -246,6 +246,13 @@ void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers,
 /// Returns true when anything was delivered.
 bool reevaluate_stationary_hover(View& root);
 
+/// One host frame's stationary-hover step, for a frame loop that paints only
+/// when a repaint is owed: settles hover (`reevaluate_stationary_hover`) and
+/// returns whether the frame now owes a repaint, which is `needs_repaint` or
+/// a hover change. A hover change alters what the frame paints, so a host that
+/// dropped it would leave the new hover state unpainted.
+[[nodiscard]] bool settle_stationary_hover_for_frame(View& root, bool needs_repaint);
+
 /// A mouse or pen button went down at `root_pt`, whatever the press reaches:
 /// nothing, a disabled view, an overlay that consumes it, or a recognizer
 /// that claims it. Records the button as physically down, owned by no view,

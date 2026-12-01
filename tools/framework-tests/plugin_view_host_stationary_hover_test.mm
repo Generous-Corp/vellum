@@ -18,6 +18,7 @@
 #include "framework_test.hpp"
 
 #include <vellum/view/gesture.hpp>
+#include <vellum/view/native_view_host.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/ui_components.hpp>
@@ -681,6 +682,84 @@ FRAMEWORK_TEST(a_layout_callback_that_destroys_the_host_ends_the_frame) {
 #ifndef PLUGIN_HOVER_TEST_ASAN
     CHECK(g_watched_block_kept);
 #endif
+}
+
+// The settle publishes the cursor of the content now under the still pointer;
+// AppKit would not ask again until the pointer moved.
+FRAMEWORK_TEST(a_settle_publishes_the_cursor_of_the_view_now_under_the_pointer) {
+    Row row;
+    if (!row.open()) return;
+    row.b->set_cursor(View::CursorStyle::pointer);
+    [[NSCursor IBeamCursor] set];
+    row.editor.frame();  // b slides under the pointer
+    CHECK(row.b->is_hovered());
+    CHECK(NSCursor.currentCursor == NSCursor.pointingHandCursor);
+}
+
+// Cells beside a native child pane. The pointer stays at x = 50.
+struct NativeScene {
+    View root;
+    Cell* a = nullptr;
+    Cell* b = nullptr;
+    NativeViewHost* pane = nullptr;
+    NSView* child = nil;
+    Editor editor;
+
+    bool open(vellum::view::Rect pane_bounds) {
+        root.set_bounds({0, 0, 300, 100});
+        a = nullptr;
+        for (Cell** slot : {&a, &b}) {
+            auto cell = std::make_unique<Cell>();
+            *slot = cell.get();
+            root.add_child(std::move(cell));
+        }
+        a->set_bounds({0, 0, 100, 100});
+        b->set_bounds({100, 0, 100, 100});
+        child = [[NSView alloc] initWithFrame:NSZeroRect];
+        auto owned = std::make_unique<NativeViewHost>();
+        pane = owned.get();
+        pane->set_native_child((__bridge void*)child);
+        root.add_child(std::move(owned));
+        if (!editor.open(root)) return false;
+        root.set_bounds({0, 0, 300, 100});
+        move_pane(pane_bounds);
+        return pane->is_native_attached();
+    }
+
+    void move_pane(vellum::view::Rect bounds) {
+        pane->set_bounds(bounds);
+        pane->update_native_layout();
+    }
+
+    ~NativeScene() { root.set_plugin_view_host(nullptr); }
+};
+
+// A native child slides onto the still pointer: the pointer is over the
+// child now, so no Vellum hover is settled beneath it.
+FRAMEWORK_TEST(a_native_child_that_moves_onto_a_still_pointer_stops_the_settle) {
+    NativeScene scene;
+    CHECK(scene.open({200, 0, 100, 100}));
+    [scene.editor.view mouseMoved:moved_at(scene.editor.view, 50, 50)];
+    CHECK(scene.a->is_hovered());
+
+    scene.a->set_bounds({100, 0, 100, 100});
+    scene.b->set_bounds({0, 0, 100, 100});
+    scene.move_pane({0, 0, 100, 100});
+    scene.editor.frame();
+    CHECK(!scene.b->is_hovered());
+}
+
+// A native child slides off the still pointer: Vellum content is under it
+// again, so the settle hovers it.
+FRAMEWORK_TEST(a_native_child_that_moves_off_a_still_pointer_lets_the_settle_run) {
+    NativeScene scene;
+    CHECK(scene.open({0, 0, 100, 100}));
+    [scene.editor.view mouseMoved:moved_at(scene.editor.view, 50, 50)];
+
+    scene.move_pane({200, 0, 100, 100});
+    scene.b->set_bounds({0, 0, 100, 100});
+    scene.editor.frame();
+    CHECK(scene.b->is_hovered());
 }
 
 } // namespace
