@@ -376,7 +376,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
         target_link_libraries(vellum-framework-gpu-window-host-stationary-hover-test PRIVATE
             "-framework AppKit")
         set_tests_properties(vellum.framework.gpu-window-host-stationary-hover PROPERTIES
-            TIMEOUT 60 ENVIRONMENT "MallocScribble=1")
+            TIMEOUT 60)
         vellum_framework_gpu_probe(gpu-window-host-stationary-hover)
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES

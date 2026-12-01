@@ -6,8 +6,14 @@
 //
 // Windows are created hidden and never ordered in. Their frames come from the
 // hidden-window frame timer, which drives the same frame callback the display
-// link does. The test runs with MallocScribble, so a use of the freed host
-// faults instead of reading stale bytes that still look valid.
+// link does.
+//
+// A use of the destroyed host must fault rather than read stale bytes that
+// still look valid. Under AddressSanitizer the sanitizer reports it. Otherwise
+// this test replaces operator delete: while the hover callback destroys the
+// host, every block freed is filled with a poison pattern and kept, so a later
+// read of a host member yields a poisoned pointer and faults at once, and no
+// new allocation can take the host's place.
 
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
@@ -18,8 +24,60 @@
 
 #import <AppKit/AppKit.h>
 
+#include <malloc/malloc.h>
+
+#include <cstdlib>
+#include <cstring>
 #include <memory>
+#include <new>
 #include <string>
+
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define GPU_HOVER_TEST_ASAN 1
+#endif
+#endif
+
+namespace {
+
+bool g_keep_freed_blocks = false;
+int g_kept_blocks = 0;
+
+void release_block(void* block) noexcept {
+    if (!block) return;
+    if (g_keep_freed_blocks) {
+        std::memset(block, 0xA5, malloc_size(block));
+        // Keep the optimizer from dropping the fill as a store to dead storage.
+        asm volatile("" : : "r"(block) : "memory");
+        ++g_kept_blocks;
+        return;
+    }
+    std::free(block);
+}
+
+void* acquire_block(std::size_t size) {
+    if (void* block = std::malloc(size ? size : 1)) return block;
+    throw std::bad_alloc();
+}
+
+} // namespace
+
+#ifndef GPU_HOVER_TEST_ASAN
+void* operator new(std::size_t size) { return acquire_block(size); }
+void* operator new[](std::size_t size) { return acquire_block(size); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+    return std::malloc(size ? size : 1);
+}
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
+    return std::malloc(size ? size : 1);
+}
+void operator delete(void* block) noexcept { release_block(block); }
+void operator delete[](void* block) noexcept { release_block(block); }
+void operator delete(void* block, std::size_t) noexcept { release_block(block); }
+void operator delete[](void* block, std::size_t) noexcept { release_block(block); }
+void operator delete(void* block, const std::nothrow_t&) noexcept { release_block(block); }
+void operator delete[](void* block, const std::nothrow_t&) noexcept { release_block(block); }
+#endif
 
 namespace {
 
@@ -163,7 +221,10 @@ FRAMEWORK_TEST(a_hover_callback_that_destroys_the_host_ends_the_frame_safely) {
     bool destroyed = false;
     scene.b->on_hover_enter = [&] {
         destroyed = true;
+        g_kept_blocks = 0;
+        g_keep_freed_blocks = true;
         scene.host.reset();
+        g_keep_freed_blocks = false;
         stop_application();
     };
     scene.slide_b_under_the_pointer();
@@ -178,6 +239,10 @@ FRAMEWORK_TEST(a_hover_callback_that_destroys_the_host_ends_the_frame_safely) {
     CHECK(!timed_out);
     CHECK(destroyed);
     CHECK(scene.host == nullptr);
+#ifndef GPU_HOVER_TEST_ASAN
+    // The host's own storage went through the replacement, so it is poisoned.
+    CHECK(g_kept_blocks > 0);
+#endif
     CHECK(scene.b->is_hovered());
     CHECK(!scene.a->is_hovered());
 
