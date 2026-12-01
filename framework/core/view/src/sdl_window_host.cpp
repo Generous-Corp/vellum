@@ -531,14 +531,16 @@ private:
 
     void pointer_down(const SDL_MouseButtonEvent& event) {
         const auto button = mouse_button(event.button);
-        if (button == MouseButton::none || pointer_button_ != MouseButton::none) return;
+        if (button == MouseButton::none) return;
+        // The button is down whatever this press reaches (nothing, an overlay
+        // that consumes it, a recognizer that claims it, or a second button
+        // pressed while another is held): no stationary hover runs until
+        // pointer_up ends it.
+        note_pointer_press(root_, window_to_root(event.x, event.y),
+                           modifiers(SDL_GetModState()), button, PointerAttributes{});
+        if (pointer_button_ != MouseButton::none) return;
         pointer_point_ = window_to_root(event.x, event.y);
         hover_cursor_.set_pointer(pointer_point_);
-        // The button is down whatever this press reaches (nothing, an overlay
-        // that consumes it, a recognizer that claims it): no stationary hover
-        // runs until pointer_up ends it.
-        note_pointer_press(root_, pointer_point_, modifiers(SDL_GetModState()), button,
-                           PointerAttributes{});
         if (auto* combo = enabled_open_popup_in(root_)) {
             float x = 0, y = 0, w = 0, h = 0;
             if (combo->dropdown_window_rect(x, y, w, h) &&
