@@ -6,6 +6,7 @@
 #include <vellum/view/design_ir_io.hpp>
 
 #include <cstdlib>
+#include <sys/stat.h>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -746,6 +747,92 @@ FRAMEWORK_TEST(an_image_asset_inside_the_design_names_the_file_it_read) {
     auto* image = materialized_image(root, "art/logo.png", fixture.design);
     require(image != nullptr);
     CHECK(image->image_source() == "file://" + logo.lexically_normal().generic_string());
+}
+
+FRAMEWORK_TEST(captured_knob_art_loads_from_a_relative_design_directory) {
+    ContainmentFixture fixture;
+    fs::create_directories(fixture.design / "art");
+    std::ofstream(fixture.design / "art" / "disc.png", std::ios::binary) << "relative-disc";
+    const materializer_test::ScopedCurrentPath cwd(fixture.tmp.path);
+    std::unique_ptr<View> root;
+    auto* knob = materialized_knob(root, captured_knob("art/disc.png"), "design");
+    CHECK(knob_holds_bytes(knob, "relative-disc"));
+}
+
+FRAMEWORK_TEST(captured_knob_art_through_an_in_design_symlink_still_loads) {
+    ContainmentFixture fixture;
+    fs::create_directories(fixture.design / "art");
+    std::ofstream(fixture.design / "art" / "disc.png", std::ios::binary) << "linked-disc";
+    fs::create_symlink(fixture.design / "art" / "disc.png", fixture.design / "disc-link.png");
+    std::unique_ptr<View> root;
+    auto* knob = materialized_knob(root, captured_knob("disc-link.png"), fixture.design);
+    CHECK(knob_holds_bytes(knob, "linked-disc"));
+}
+
+FRAMEWORK_TEST(captured_knob_art_at_a_fifo_or_directory_leaf_loads_nothing) {
+    ContainmentFixture fixture;
+    fs::create_directories(fixture.design / "folder.png");
+    require(::mkfifo((fixture.design / "pipe.png").c_str(), 0600) == 0);
+    for (const char* leaf : {"pipe.png", "folder.png"}) {
+        std::unique_ptr<View> root;
+        auto* knob = materialized_knob(root, captured_knob(leaf), fixture.design);
+        require(knob != nullptr);
+        CHECK(!knob->sprite_strip());
+    }
+}
+
+FRAMEWORK_TEST(cleaned_knob_art_with_no_recorded_digest_is_reported) {
+    ContainmentFixture fixture;
+    const char* prior_home = std::getenv("HOME");
+    const std::optional<std::string> saved =
+        prior_home ? std::optional<std::string>(prior_home) : std::nullopt;
+    fs::create_directories(fixture.tmp.path / "home");
+    ::setenv("HOME", (fixture.tmp.path / "home").c_str(), 1);
+    const auto cache = effective_asset_cache_directory();
+    const auto disc = write_asset_file(cache / "knobclean_digest_probe.png");
+    const auto digest = vellum::runtime::sha256_hex(std::string_view(file_bytes(disc)));
+
+    auto diagnostics_for = [&](std::optional<std::string> sha) {
+        auto node = captured_knob(disc.string());
+        if (sha) node.attributes["asset_sha256"] = *sha;
+        DesignIR ir;
+        ir.root.type = "frame";
+        ir.root.stable_anchor_id = "root";
+        ir.root.children.push_back(node);
+        std::vector<ImportDiagnostic> diagnostics;
+        NativeMaterializeOptions options;
+        options.asset_base_directory = fixture.design;
+        options.diagnostics_out = &diagnostics;
+        auto root = build_native_view_tree(ir, {}, options);
+        require(root != nullptr);
+        return diagnostics;
+    };
+    const auto undeclared = diagnostics_for(std::nullopt);
+    const auto declared = diagnostics_for(digest);
+
+    std::error_code ec;
+    fs::remove(disc, ec);
+    if (saved) ::setenv("HOME", saved->c_str(), 1);
+    else ::unsetenv("HOME");
+    CHECK(diagnostics_contain(undeclared, "captured-art-digest-missing"));
+    CHECK(!diagnostics_contain(declared, "captured-art-digest-missing"));
+}
+
+FRAMEWORK_TEST(a_shipped_font_over_the_size_limit_is_refused_as_too_large) {
+    ContainmentFixture fixture;
+    const auto font = fixture.design / "fonts" / "huge.ttf";
+    fs::create_directories(font.parent_path());
+    {
+        std::ofstream out(font, std::ios::binary);
+        out.write("\0\1\0\0", 4);
+    }
+    fs::resize_file(font, std::uintmax_t{33} * 1024 * 1024);
+    const auto diagnostics = materialize_with_font("fonts/huge.ttf", fixture.design);
+    bool too_large = false;
+    for (const auto& d : diagnostics)
+        too_large = too_large || (d.code == "font-asset-unavailable" &&
+                                  d.message.find("larger than the 32 MB") != std::string::npos);
+    CHECK(too_large);
 }
 
 int main() { return framework_test::run_all(); }

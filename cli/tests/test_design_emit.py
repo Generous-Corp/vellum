@@ -259,6 +259,34 @@ class BakedEmitTests(unittest.TestCase):
                         self.assertEqual(payload["status"], "asset_localization_failed")
                         self.assertFalse((self.out / "gen").exists())
 
+    def test_cleaned_knob_art_in_the_host_cache_emits_under_its_digest(self) -> None:
+        cache = self.out / "cache"
+        cache.mkdir()
+        art = cache / "knobclean_0123456789abcdef.png"
+        art.write_bytes(b"cleaned knob disc bytes")
+        digest = hashlib.sha256(art.read_bytes()).hexdigest()
+        doc_dir = self.out / "document"
+        doc_dir.mkdir()
+        source = doc_dir / "input.ir.json"
+        env = {"PULP_IMPORT_ASSET_CACHE": str(cache)}
+        for declared, expected in [(digest, 0), (None, 5), ("0" * 64, 5)]:
+            document = json.loads(IR_FIXTURE.read_text())
+            attributes = document["root"].setdefault("attributes", {})
+            attributes["asset_path"] = str(art)
+            if declared is not None:
+                attributes["asset_sha256"] = declared
+            source.write_text(json.dumps(document))
+            output = self.out / "gen" / "ui.cpp"
+            with self.subTest(declared=declared):
+                code, payload = vellum("--source-type", "design-ir", str(source), "--mode", "baked",
+                                       "--emit", "cpp", "--out", str(output), env=env)
+                self.assertEqual(code, expected, payload)
+                if expected == 0:
+                    copied = self.out / "gen" / "assets" / f"{digest}.png"
+                    self.assertEqual(copied.read_bytes(), b"cleaned knob disc bytes")
+                else:
+                    self.assertEqual(payload["status"], "asset_localization_failed")
+
     def test_relative_emitter_override_executes_the_verified_file(self) -> None:
         (self.out / "emitter").symlink_to(Path(TOOL).resolve())
         trap_dir = self.out / "path-bin"

@@ -25,6 +25,7 @@
 #include <system_error>
 #include <vector>
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 using namespace vellum::view;
@@ -397,6 +398,60 @@ FRAMEWORK_TEST(a_cleaned_knob_disc_in_the_host_cache_records_its_full_digest) {
     in.close();
     std::error_code ec;
     fs::remove(path->second, ec);
+}
+
+// Restores the working directory when the scope ends.
+struct ScopedCwd {
+    fs::path saved = fs::current_path();
+    explicit ScopedCwd(const fs::path& path) { fs::current_path(path); }
+    ~ScopedCwd() {
+        std::error_code ec;
+        fs::current_path(saved, ec);
+    }
+};
+
+FRAMEWORK_TEST(a_relative_design_directory_still_reads_inside_files) {
+    TempDir tmp("relative-base");
+    write_bytes(tmp.path / "design" / "art" / "knob.png", kPng + "knob-bytes");
+    write_bytes(tmp.path / "design" / "art" / "disc.png", tiny_rgba_png(6, 5, 255));
+    const ScopedCwd cwd(tmp.path);
+
+    // Collection, with the base spelled relative to the working directory.
+    const auto manifest = collect_image("art/knob.png", "design");
+    CHECK(manifest.assets.size() == 1);
+    if (manifest.assets.size() == 1) {
+        CHECK(!manifest.assets[0].content_hash.empty());
+        CHECK(manifest.assets[0].local_path.value_or("") == "art/knob.png");
+    }
+    // Manifest resolution through image enrichment.
+    DesignIR ir;
+    CHECK(enriched_asset_path("art/disc.png", "design", &ir).has_value());
+    CHECK(ir.root.children[0].attributes["png_natural_w"] == "6");
+}
+
+FRAMEWORK_TEST(an_in_design_symlink_to_an_in_design_file_still_resolves) {
+    TempDir tmp("inside-link");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "art" / "knob.png", kPng + "knob-bytes");
+    std::error_code ec;
+    fs::create_symlink(design / "art" / "knob.png", design / "link.png", ec);
+    CHECK(!ec);
+    const auto manifest = collect_image("link.png", design);
+    CHECK(diagnostic_codes(manifest).empty());
+    CHECK(manifest.assets.size() == 1 && !manifest.assets[0].content_hash.empty());
+}
+
+FRAMEWORK_TEST(a_fifo_or_directory_leaf_inside_the_design_reads_as_missing) {
+    TempDir tmp("special-leaf");
+    const auto design = tmp.path / "design";
+    fs::create_directories(design / "folder.png");
+    CHECK(::mkfifo((design / "pipe.png").c_str(), 0600) == 0);
+    // Neither blocks, and neither is read as an asset.
+    for (const std::string src : {std::string("pipe.png"), std::string("folder.png")}) {
+        const auto manifest = collect_image(src, design);
+        CHECK(diagnostic_codes(manifest) == std::vector<std::string>{"asset-unresolved"});
+        CHECK(manifest.assets.size() == 1 && manifest.assets[0].content_hash.empty());
+    }
 }
 
 FRAMEWORK_TEST(the_host_chooses_the_asset_cache_directory) {
