@@ -1,0 +1,378 @@
+// The first frame a plug-in editor shows on macOS goes out with the Core
+// Animation transaction that parents its view.
+//
+// An ordinary Metal present lands when the GPU finishes, asynchronously, while
+// the view's insertion reaches the window server with the next transaction
+// commit. A host whose window is already on screen (VST3 attached(), CLAP
+// set_parent(), AU v3) can composite that commit first and show the layer's
+// backing colour for a vsync. The host presents the first frame after attach,
+// and a resize before any ordinary frame, with the transaction instead. These
+// tests watch the layer's presentsWithTransaction flag around each present.
+// No window is ordered in.
+
+#include "framework_test.hpp"
+#include "gpu_required.hpp"
+
+#include <gpu_runtime/dawn_native_bootstrap.hpp>
+#include <vellum/render/gpu_surface.hpp>
+#include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/view.hpp>
+
+#import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <dlfcn.h>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+// Records every value the layer's presentsWithTransaction takes.
+@interface VellumFirstFrameFlagObserver : NSObject
+@property(nonatomic) std::vector<bool>* values;
+@end
+
+@implementation VellumFirstFrameFlagObserver
+- (void)observeValueForKeyPath:(NSString*)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary*)change
+                       context:(void*)context {
+    (void)keyPath;
+    (void)object;
+    (void)context;
+    if (self.values != nullptr)
+        self.values->push_back([change[NSKeyValueChangeNewKey] boolValue]);
+}
+@end
+
+namespace {
+
+using namespace vellum::view;
+
+class CountingRoot : public View {
+  public:
+    int paints = 0;
+    void paint(vellum::canvas::Canvas&) override { ++paints; }
+};
+
+// Watches one host's layer for the duration of a test.
+struct FlagWatch {
+    CAMetalLayer* layer = nil;
+    VellumFirstFrameFlagObserver* observer = nil;
+    std::vector<bool> values;
+
+    explicit FlagWatch(NSView* view) {
+        layer = (CAMetalLayer*)view.layer;
+        observer = [[VellumFirstFrameFlagObserver alloc] init];
+        observer.values = &values;
+        [layer addObserver:observer
+                forKeyPath:@"presentsWithTransaction"
+                   options:NSKeyValueObservingOptionNew
+                   context:nullptr];
+    }
+    ~FlagWatch() {
+        [layer removeObserver:observer forKeyPath:@"presentsWithTransaction"];
+        observer.values = nullptr;
+    }
+    // True when the last present was made with the flag set and the flag was
+    // cleared afterwards.
+    bool presented_with_transaction_since(std::size_t mark) const {
+        bool set = false;
+        for (std::size_t i = mark; i < values.size(); ++i)
+            set = set || values[i];
+        return set && !layer.presentsWithTransaction;
+    }
+};
+
+std::unique_ptr<PluginViewHost> make_host(View& root) {
+    PluginViewHost::Options options;
+    options.size = {120, 80};
+    options.use_gpu = true;
+    options.background_rgb = 0x05070A;
+    return PluginViewHost::create(root, options);
+}
+
+NSWindow* hidden_window() {
+    // Never ordered in: nothing reaches the screen.
+    NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 120, 80)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    window.releasedWhenClosed = NO;
+    return window;
+}
+
+bool has_gpu(PluginViewHost* host) {
+    CHECK(host != nullptr && host->gpu_surface() != nullptr);
+    return host != nullptr && host->gpu_surface() != nullptr;
+}
+
+FRAMEWORK_TEST(attach_presents_the_first_frame_with_the_transaction) {
+    CountingRoot root;
+    auto host = make_host(root);
+    if (!has_gpu(host.get()))
+        return;
+    NSWindow* window = hidden_window();
+    NSView* view = (__bridge NSView*)host->native_handle();
+    FlagWatch watch(view);
+    const auto frames = host->presented_frame_count();
+    const int paints = root.paints;
+
+    const auto started = std::chrono::steady_clock::now();
+    host->attach_to_parent((__bridge void*)window.contentView);
+    std::printf("attach took %.2f ms, %d paint(s)\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                          started)
+                    .count(),
+                root.paints - paints);
+    // Painted and presented inside attach, with the transaction.
+    CHECK(root.paints > paints);
+    CHECK(host->presented_frame_count() > frames);
+    CHECK(watch.presented_with_transaction_since(0));
+
+    // An ordinary repaint afterwards is an ordinary present.
+    const auto mark = watch.values.size();
+    const int before_repaint = root.paints;
+    host->repaint();
+    CHECK(root.paints == before_repaint + 1);
+    CHECK(watch.values.size() == mark);
+    host->detach();
+    [window close];
+}
+
+FRAMEWORK_TEST(a_resize_before_any_ordinary_frame_is_presented_with_the_transaction) {
+    CountingRoot root;
+    auto host = make_host(root);
+    if (!has_gpu(host.get()))
+        return;
+    NSWindow* window = hidden_window();
+    NSView* view = (__bridge NSView*)host->native_handle();
+    FlagWatch watch(view);
+    host->attach_to_parent((__bridge void*)window.contentView);
+
+    // A host that sizes the editor right after opening it: each new size goes
+    // out with the transaction that carries the new geometry.
+    std::size_t mark = watch.values.size();
+    host->set_size(100, 60);
+    CHECK(watch.presented_with_transaction_since(mark));
+    mark = watch.values.size();
+    host->set_size(90, 50);
+    CHECK(watch.presented_with_transaction_since(mark));
+
+    // Once an ordinary frame has gone out, a resize is ordinary too: a live
+    // resize does not wait on the GPU at every step.
+    host->repaint();
+    mark = watch.values.size();
+    host->set_size(80, 40);
+    CHECK(watch.values.size() == mark);
+    host->detach();
+    [window close];
+}
+
+FRAMEWORK_TEST(a_resize_after_the_open_settles_is_ordinary_without_a_repaint) {
+    // An editor that never repaints on its own: once the open has settled, a
+    // live resize must not wait on the GPU at every step.
+    CountingRoot root;
+    auto host = make_host(root);
+    if (!has_gpu(host.get()))
+        return;
+    NSWindow* window = hidden_window();
+    NSView* view = (__bridge NSView*)host->native_handle();
+    FlagWatch watch(view);
+    host->attach_to_parent((__bridge void*)window.contentView);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    const auto mark = watch.values.size();
+    const int paints = root.paints;
+    host->set_size(100, 60);
+    CHECK(root.paints > paints);
+    CHECK(watch.values.size() == mark);
+    host->detach();
+    [window close];
+}
+
+FRAMEWORK_TEST(present_first_frame_is_transactional_until_an_ordinary_frame) {
+    CountingRoot root;
+    auto host = make_host(root);
+    if (!has_gpu(host.get()))
+        return;
+    NSWindow* window = hidden_window();
+    NSView* view = (__bridge NSView*)host->native_handle();
+    FlagWatch watch(view);
+    host->attach_to_parent((__bridge void*)window.contentView);
+
+    // An editor that changes its tree as it opens presents again; that frame
+    // also goes out with the transaction.
+    std::size_t mark = watch.values.size();
+    CHECK(host->present_first_frame());
+    CHECK(watch.presented_with_transaction_since(mark));
+
+    host->repaint();
+    mark = watch.values.size();
+    CHECK(host->present_first_frame());
+    CHECK(watch.values.size() == mark);
+
+    // A new parent composites the layer from scratch: its first frame goes
+    // out with the transaction again.
+    host->detach();
+    NSWindow* second = hidden_window();
+    mark = watch.values.size();
+    host->attach_to_parent((__bridge void*)second.contentView);
+    CHECK(watch.presented_with_transaction_since(mark));
+    host->detach();
+    [second close];
+    [window close];
+}
+
+// ── What the window server composites ────────────────────────────────────────
+//
+// Opt-in (VELLUM_TEST_COMPOSITE=1): it orders a borderless magenta window in at
+// (-30000, -30000), off every screen, attaches the editor into it the way a
+// host with its window already shown does, and reads the window server's
+// composite back every 2 ms for 250 ms per open. An image mostly in the
+// declared background is the flash. It needs a window server session.
+
+class SolidRoot : public View {
+  public:
+    void paint(vellum::canvas::Canvas& c) override {
+        // Enough draw calls that the GPU work is not trivially short.
+        for (int i = 0; i < 400; ++i) {
+            c.set_fill_color(vellum::canvas::Color::hex(0x00C000 + (i & 1)));
+            c.fill_rect(float(i % 20) * 12.0f, float(i / 20) * 8.0f, 12.0f, 8.0f);
+        }
+    }
+};
+
+bool near_rgb(const std::uint8_t* p, std::uint32_t rgb) {
+    auto near = [](int a, int b) { return std::abs(a - b) <= 2; };
+    return near(p[0], int((rgb >> 16) & 0xff)) && near(p[1], int((rgb >> 8) & 0xff)) &&
+           near(p[2], int(rgb & 0xff));
+}
+
+struct Composite {
+    double magenta = 0, background = 0, content = 0;
+};
+
+bool composite_of(NSWindow* window, Composite& out) {
+    typedef CGImageRef (*WindowImageFn)(CGRect, CGWindowListOption, CGWindowID,
+                                        CGWindowImageOption);
+    static auto fn = (WindowImageFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    if (!fn)
+        return false;
+    CGImageRef img =
+        fn(CGRectNull, kCGWindowListOptionIncludingWindow, (CGWindowID)window.windowNumber,
+           kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution);
+    if (!img)
+        return false;
+    const size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img);
+    std::vector<std::uint8_t> px(w * h * 4);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(px.data(), w, h, 8, w * 4, cs,
+                                             kCGImageAlphaPremultipliedLast);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), img);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+    CGImageRelease(img);
+    if (w == 0 || h == 0)
+        return false;
+    size_t m = 0, b = 0, c = 0;
+    for (size_t i = 0; i + 3 < px.size(); i += 4) {
+        if (near_rgb(&px[i], 0xFF00FF))
+            ++m;
+        else if (near_rgb(&px[i], 0x05070A))
+            ++b;
+        else if (px[i + 1] > 150 && px[i] < 60)
+            ++c;
+    }
+    const double n = double(w * h);
+    out = {m / n, b / n, c / n};
+    return true;
+}
+
+void spin_main(double seconds) {
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+
+FRAMEWORK_TEST(an_in_window_attach_composites_the_frame_not_the_backing_colour) {
+    const char* opt_in = std::getenv("VELLUM_TEST_COMPOSITE");
+    if (opt_in == nullptr || std::string(opt_in) != "1")
+        return;
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    int opens = 20;
+    if (const char* n = std::getenv("VELLUM_TEST_COMPOSITE_OPENS"))
+        opens = std::max(1, std::min(200, std::atoi(n)));
+    int measured = 0, opens_with_background = 0, background_images = 0, content_images = 0;
+    for (int i = 0; i < opens; ++i) {
+        SolidRoot root;
+        PluginViewHost::Options options;
+        options.size = {240, 160};
+        options.use_gpu = true;
+        options.background_rgb = 0x05070A;
+        auto host = PluginViewHost::create(root, options);
+        if (!has_gpu(host.get()))
+            return;
+        NSWindow* window =
+            [[NSWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 240, 160)
+                                        styleMask:NSWindowStyleMaskBorderless
+                                          backing:NSBackingStoreBuffered
+                                            defer:NO];
+        window.releasedWhenClosed = NO;
+        window.animationBehavior = NSWindowAnimationBehaviorNone;
+        window.backgroundColor = [NSColor colorWithSRGBRed:1 green:0 blue:1 alpha:1];
+        [window orderFrontRegardless];
+        Composite before;
+        const auto shown = std::chrono::steady_clock::now();
+        while ((!composite_of(window, before) || before.magenta < 0.99) &&
+               std::chrono::steady_clock::now() - shown < std::chrono::seconds(2))
+            spin_main(0.01);
+        if (before.magenta < 0.99) {
+            [window orderOut:nil];
+            [window close];
+            std::printf("COMPOSITE skipped: no window server composite in this session\n");
+            return;
+        }
+        host->attach_to_parent((__bridge void*)window.contentView);
+        ++measured;
+        int here = 0;
+        const auto start = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(250)) {
+            Composite c;
+            if (composite_of(window, c)) {
+                if (c.background > 0.5)
+                    ++here;
+                if (c.content > 0.5)
+                    ++content_images;
+            }
+            spin_main(0.002);
+        }
+        background_images += here;
+        opens_with_background += here > 0 ? 1 : 0;
+        host->detach();
+        host.reset();
+        [window orderOut:nil];
+        [window close];
+    }
+    std::printf("COMPOSITE vellum opens=%d opens_with_background=%d background_images=%d "
+                "content_images=%d\n",
+                measured, opens_with_background, background_images, content_images);
+    CHECK(content_images >= measured);
+    CHECK(background_images == 0);
+}
+
+} // namespace
+
+int main() {
+    std::string bootstrap_error;
+    if (framework_test::gpu_forced_unavailable())
+        return framework_test::gpu_unavailable("forced by the required-GPU negative control");
+    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
+        return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        return framework_test::run_all();
+    }
+}

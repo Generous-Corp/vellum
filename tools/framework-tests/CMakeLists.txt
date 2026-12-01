@@ -357,6 +357,17 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "-framework AppKit")
         set_tests_properties(vellum.framework.plugin-view-host-offscreen PROPERTIES TIMEOUT 120)
         vellum_framework_gpu_probe(plugin-view-host-offscreen)
+        # The first frame after attach, and a resize before any ordinary frame,
+        # are presented with the Core Animation transaction. Never ordered in.
+        vellum_add_framework_test(plugin-view-host-first-frame
+            SOURCES plugin_view_host_first_frame_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-first-frame-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_link_libraries(vellum-framework-plugin-view-host-first-frame-test PRIVATE
+            "-framework AppKit" "-framework QuartzCore")
+        set_tests_properties(vellum.framework.plugin-view-host-first-frame PROPERTIES TIMEOUT 120)
+        vellum_framework_gpu_probe(plugin-view-host-first-frame)
         # A presentable surface on a CAMetalLayer no window hosts: swapchain
         # configuration, the acquired texture's size, and fractional-scale readback.
         vellum_add_framework_test(gpu-surface-swapchain-macos
@@ -370,11 +381,13 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
         vellum_framework_gpu_probe(gpu-surface-swapchain-macos)
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-            "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm")
+            "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
+            "plugin_view_host_first_frame_test.mm")
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm")
+        "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
+        "plugin_view_host_first_frame_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
