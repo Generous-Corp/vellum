@@ -356,40 +356,72 @@ int run(const std::vector<std::string>& argv) {
 
 // Executes generated JavaScript under node with every free name resolving
 // to a permissive stub, except `injected`, which counts calls. Exits 2 on a
-// syntax error, 3 when a script throws or times out before its end, and 1
-// when `injected` was called. A `with` scope supplies the
+// syntax error; 3 when a script throws or times out before its end, a
+// callback it registered throws or rejects, or a rejection goes unhandled;
+// and 1 when `injected` was called. A `with` scope supplies the
 // stubs, so the generated code runs in sloppy mode.
 constexpr const char* kJsRunner = R"JS(
 const fs = require('fs');
+const vm = require('vm');
 let injectedCalls = 0;
-// Every call into the stub also calls each function it was handed, once, so
-// handlers and thunks the generated code registers run too.
+let failed = 0;
+const describe = (e) => {
+  try { return e instanceof Error ? e.message : String(e); } catch (_) { return '<unprintable>'; }
+};
+const fail = (message) => { console.log(message); failed = failed || 3; };
+
+// Every free name resolves to a stub, named by the path that reached it. A
+// call or `new` on a stub calls each function it was handed, once, so the
+// handlers, thunks and timer callbacks the generated code registers run too
+// (a stub timer runs its callback at once). A callback that throws, or
+// returns a promise that rejects, fails the run.
+const stubs = new WeakSet();
 let depth = 0;
-const stub = new Proxy(function () {}, {
-  get: (t, k) => (k === Symbol.toPrimitive ? () => 0
-                  : k === Symbol.iterator ? function* () {}
-                  : k === 'then' ? undefined : stub),
-  apply: (t, self, args) => {
-    if (depth < 4) {
-      depth++;
-      for (const arg of args) {
-        if (typeof arg === 'function' && arg !== stub) { try { arg(stub, stub, stub); } catch (e) {} }
+function invokeCallbacks(where, args) {
+  if (depth >= 4) return;
+  depth++;
+  try {
+    for (const arg of args) {
+      if (typeof arg !== 'function' || stubs.has(arg)) continue;
+      const name = 'callback ' + (arg.name || '<anonymous>') + ' passed to ' + where;
+      try {
+        const result = arg(makeStub('arg'), makeStub('arg'), makeStub('arg'));
+        if (result instanceof Promise)
+          result.then(undefined, (e) => fail('REJECTED ' + name + ': ' + describe(e)));
+      } catch (e) {
+        fail('THREW ' + name + ': ' + describe(e));
       }
-      depth--;
     }
-    return stub;
-  },
-  construct: () => stub, set: () => true, has: () => true,
-});
+  } finally {
+    depth--;
+  }
+}
+function makeStub(path) {
+  const stub = new Proxy(function () {}, {
+    get: (t, k) => (k === Symbol.toPrimitive ? () => 0
+                    : k === Symbol.iterator ? function* () {}
+                    : k === 'then' ? undefined
+                    : makeStub(typeof k === 'symbol' ? path : (path + '.' + k).slice(-120))),
+    apply: (t, self, args) => { invokeCallbacks(path, args); return makeStub(path + '()'); },
+    construct: (t, args) => { invokeCallbacks('new ' + path, args); return makeStub('new ' + path); },
+    set: () => true, has: () => true,
+  });
+  stubs.add(stub);
+  return stub;
+}
 const scope = new Proxy({}, {
   has: () => true,
   get: (t, k) => (k === 'injected' ? () => { injectedCalls++; }
-                  : k === Symbol.unscopables ? undefined : stub),
+                  : k === Symbol.unscopables ? undefined : makeStub(String(k))),
   set: () => true,
 });
 globalThis.__codegenScope = scope;
-const vm = require('vm');
-let failed = 0;
+
+// Async work the generated code starts on its own fails the run too: a
+// rejection nothing handles, or an exception thrown outside any script.
+process.on('unhandledRejection', (e) => fail('UNHANDLED REJECTION: ' + describe(e)));
+process.on('uncaughtException', (e) => fail('UNCAUGHT: ' + describe(e)));
+
 for (const file of process.argv.slice(2)) {
   const source = fs.readFileSync(file, 'utf8');
   let script;
@@ -398,10 +430,14 @@ for (const file of process.argv.slice(2)) {
   // A script must run to its end: an exception or a timeout stops it before
   // later statements (and any injected call among them) run, so it fails.
   try { script.runInThisContext({ timeout: 2000 }); }
-  catch (e) { console.log('STOPPED ' + file + ': ' + e.message); failed = failed || 3; }
+  catch (e) { fail('STOPPED ' + file + ': ' + describe(e)); }
 }
-if (injectedCalls) { console.log('injected() ran ' + injectedCalls + ' time(s)'); failed = failed || 1; }
-process.exit(failed);
+// Let the microtasks the scripts queued settle, so a later rejection or
+// injected call is counted, then exit.
+setImmediate(() => setImmediate(() => {
+  if (injectedCalls) { console.log('injected() ran ' + injectedCalls + ' time(s)'); failed = failed || 1; }
+  process.exit(failed);
+}));
 )JS";
 
 // Generated files the tools check.
@@ -710,9 +746,12 @@ FRAMEWORK_TEST(non_finite_document_numbers_never_reach_generated_code) {
     fs::remove_all(dir);
 }
 
-// The node runner fails a script that does not run to its end: one that
-// throws, and one the 2 s timeout stops. A script that ends passes.
-FRAMEWORK_TEST(node_runner_fails_a_script_that_stops_before_its_end) {
+// The node runner fails a script that does not run to its end (one that
+// throws, one the 2 s timeout stops) and any callback or promise it starts
+// that throws or rejects: a registered callback, an async callback, a promise
+// of its own, a timer callback and a microtask. Scripts and callbacks that
+// end pass.
+FRAMEWORK_TEST(node_runner_fails_a_script_or_callback_that_stops_early) {
     if (!std::getenv("CODEGEN_NODE") || !*std::getenv("CODEGEN_NODE")) {
         std::fprintf(stderr, "  SKIP: CODEGEN_NODE is not set\n");
         return;
@@ -721,10 +760,34 @@ FRAMEWORK_TEST(node_runner_fails_a_script_that_stops_before_its_end) {
     write(dir / "ends.js", "setValue('a', 1);\n");
     write(dir / "throws.js", "setValue('a', 1);\nthrow new Error('stops here');\ninjected();\n");
     write(dir / "loops.js", "for (;;) {}\ninjected();\n");
+    // A registered callback that throws before its end.
+    write(dir / "callback_throws.js",
+          "setOnClick('a', function onClick() { throw new Error('x'); injected(); });\n");
+    // An async callback whose promise rejects.
+    write(dir / "callback_rejects.js",
+          "setOnClick('a', async function onClick() { await 0; throw new Error('x'); });\n");
+    // A promise the script starts itself that rejects with nothing handling it.
+    write(dir / "promise_rejects.js", "(async function load() { throw new Error('x'); })();\n");
+    // A timer callback (run at once by the stub timer) that throws.
+    write(dir / "timer_throws.js", "setTimeout(function later() { throw new Error('x'); }, 0);\n");
+    // A real microtask that throws after the script has ended.
+    write(dir / "microtask_throws.js",
+          "(async () => {})().then(function after() { throw new Error('x'); });\n");
+    // Callbacks that return normally, sync and async, pass.
+    write(dir / "callbacks_end.js",
+          "setOnClick('a', function onClick() { setValue('a', 1); });\n"
+          "setOnClick('b', async function onClick() { await 0; setValue('b', 1); });\n"
+          "setTimeout(function later() {}, 0);\n");
     CHECK(run_node(dir, {dir / "ends.js"}) == 0);
+    CHECK(run_node(dir, {dir / "callbacks_end.js"}) == 0);
     CHECK(run_node(dir, {dir / "throws.js"}) == 3);
     CHECK(run_node(dir, {dir / "loops.js"}) == 3);
     CHECK(run_node(dir, {dir / "ends.js", dir / "throws.js"}) == 3);
+    CHECK(run_node(dir, {dir / "callback_throws.js"}) == 3);
+    CHECK(run_node(dir, {dir / "callback_rejects.js"}) == 3);
+    CHECK(run_node(dir, {dir / "promise_rejects.js"}) == 3);
+    CHECK(run_node(dir, {dir / "timer_throws.js"}) == 3);
+    CHECK(run_node(dir, {dir / "microtask_throws.js"}) == 3);
     fs::remove_all(dir);
 }
 
