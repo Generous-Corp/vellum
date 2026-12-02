@@ -521,8 +521,11 @@ void deliver_host_pointer_motion(View& root, Point root_pt, uint16_t modifiers,
     deliver_hover_move(root, root_pt, modifiers);
 }
 
-void cancel_host_press(View& root, Point root_pt, uint16_t modifiers, View* capture,
-                       MouseButton capture_button, int click_count, bool buttons_lost) {
+namespace {
+// Tells a gesture recognizer and the captured view that the press is over
+// without a release. Runs callbacks; touches no press record of its own.
+void cancel_captured_press(View& root, Point root_pt, uint16_t modifiers, View* capture,
+                           MouseButton capture_button, int click_count) {
     if (capture_button == MouseButton::left) {
         MouseEvent event;
         event.position = root_pt;
@@ -533,9 +536,16 @@ void cancel_host_press(View& root, Point root_pt, uint16_t modifiers, View* capt
     }
     if (capture)
         deliver_mouse_cancel(root, capture, root_pt, modifiers, click_count, capture_button);
-    if (buttons_lost) {
-        clear_pointer_presses(root, 0);
-    } else if (capture_button != MouseButton::none) {
+}
+}  // namespace
+
+void cancel_host_press(View& root, Point root_pt, uint16_t modifiers, View* capture,
+                       MouseButton capture_button, int click_count, bool buttons_lost) {
+    // Lost buttons are up before any callback runs, so whatever a callback
+    // destroys, no press record outlives them.
+    if (buttons_lost) clear_pointer_presses(root, 0);
+    cancel_captured_press(root, root_pt, modifiers, capture, capture_button, click_count);
+    if (!buttons_lost && capture_button != MouseButton::none) {
         // The cancel ended the view's press; the button itself is still down.
         note_pointer_press(root, root_pt, modifiers, capture_button, PointerAttributes{});
     }
@@ -658,13 +668,15 @@ bool HostPointerSession::motion(Point root_pt, uint16_t modifiers, std::uint8_t 
             capture_ended = true;
         }
         const int clicks = click_count_;
-        if (capture_ended) {
-            cancel_host_press(root, root_pt, modifiers, target, cancelled, clicks, false);
-            if (session_gone(alive)) return false;
-        }
+        // The lost buttons are up: end their presses before any callback runs,
+        // so they end even if a callback destroys this session.
         for (MouseButton button : {MouseButton::left, MouseButton::right, MouseButton::middle})
             if (lost & button_bit(button))
                 end_pointer_press(root, button, PointerAttributes{});
+        if (capture_ended) {
+            cancel_captured_press(root, root_pt, modifiers, target, cancelled, clicks);
+            if (session_gone(alive)) return false;
+        }
     }
     motion(root_pt, modifiers);
     if (session_gone(alive)) return false;

@@ -10,11 +10,10 @@
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/view.hpp>
 
-#include <malloc/malloc.h>
-
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -25,52 +24,8 @@
 #define SESSION_TEST_ASAN 1
 #endif
 #endif
-
-// A use of a destroyed session must fault rather than read stale bytes that
-// still look valid. Under AddressSanitizer the sanitizer reports it.
-// Otherwise this test replaces operator delete: while a callback destroys the
-// session's owner, every block freed is filled with 0x01 bytes and kept, so a
-// pointer read from it faults when followed.
-namespace {
-
-bool g_keep_freed_blocks = false;
-const void* g_watched_block = nullptr;
-bool g_watched_block_kept = false;
-
-void release_block(void* block) noexcept {
-    if (!block) return;
-    if (g_keep_freed_blocks) {
-        std::memset(block, 0x01, malloc_size(block));
-        // Keep the optimizer from dropping the fill as a store to dead storage.
-        asm volatile("" : : "r"(block) : "memory");
-        if (block == g_watched_block) g_watched_block_kept = true;
-        return;
-    }
-    std::free(block);
-}
-
-void* acquire_block(std::size_t size) {
-    if (void* block = std::malloc(size ? size : 1)) return block;
-    throw std::bad_alloc();
-}
-
-} // namespace
-
-#ifndef SESSION_TEST_ASAN
-void* operator new(std::size_t size) { return acquire_block(size); }
-void* operator new[](std::size_t size) { return acquire_block(size); }
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
-    return std::malloc(size ? size : 1);
-}
-void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
-    return std::malloc(size ? size : 1);
-}
-void operator delete(void* block) noexcept { release_block(block); }
-void operator delete[](void* block) noexcept { release_block(block); }
-void operator delete(void* block, std::size_t) noexcept { release_block(block); }
-void operator delete[](void* block, std::size_t) noexcept { release_block(block); }
-void operator delete(void* block, const std::nothrow_t&) noexcept { release_block(block); }
-void operator delete[](void* block, const std::nothrow_t&) noexcept { release_block(block); }
+#if defined(__SANITIZE_ADDRESS__) && !defined(SESSION_TEST_ASAN)
+#define SESSION_TEST_ASAN 1
 #endif
 
 namespace {
@@ -235,37 +190,84 @@ struct Owner {
     HostPointerSession session;
 };
 
-// Destroys `owner` from inside a callback, poisoning its storage.
-void destroy_owner(Owner*& owner) {
-    g_watched_block = owner;
-    g_watched_block_kept = false;
-    g_keep_freed_blocks = true;
-    delete owner;
-    g_keep_freed_blocks = false;
-    owner = nullptr;
-}
+// Where an Owner lives, so a use of it after a callback destroyed it is
+// caught. Under AddressSanitizer it is an ordinary heap object, really freed,
+// and the sanitizer reports any use. Otherwise it lives in storage this test
+// owns: destroying it runs the destructor and fills the storage with 0x01, so
+// a pointer read from it faults when followed, and any later write to it shows
+// up as a changed byte.
+class OwnerSlot {
+public:
+    static constexpr unsigned char kPoison = 0x01;
+
+    Owner* create(View& root) {
+#ifdef SESSION_TEST_ASAN
+        owner_ = new Owner(root);
+#else
+        owner_ = new (storage_.data()) Owner(root);
+#endif
+        return owner_;
+    }
+
+    void destroy() {
+#ifdef SESSION_TEST_ASAN
+        delete owner_;
+#else
+        owner_->~Owner();
+        std::memset(storage_.data(), kPoison, storage_.size());
+        // Keep the compiler from treating the fill as a dead store.
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+#endif
+        owner_ = nullptr;
+    }
+
+    bool destroyed() const { return owner_ == nullptr; }
+
+    // True when nothing wrote to the storage after `destroy`.
+    bool untouched_since_destroy() const {
+#ifdef SESSION_TEST_ASAN
+        return true;
+#else
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        for (unsigned char byte : storage_)
+            if (byte != kPoison) return false;
+        return true;
+#endif
+    }
+
+private:
+    alignas(Owner) std::array<unsigned char, sizeof(Owner)> storage_{};
+    Owner* owner_ = nullptr;
+};
 
 // A lost release cancels the captured view, and its cancel callback closes the
-// host. The session must stop there, and report that it did, without
-// touching itself again.
+// host. The session must stop there without touching itself again, and the
+// lost button's press must still have ended, so the next settle hovers the
+// content now under the still pointer.
 FRAMEWORK_TEST(a_cancel_that_destroys_the_owner_during_a_resync_motion_ends_it) {
     View root;
     root.set_bounds({0, 0, 200, 100});
     Cell* a = add<Cell>(root, {0, 0, 100, 100});
-    Owner* owner = new Owner(root);
+    Cell* b = add<Cell>(root, {100, 0, 100, 100});
+    OwnerSlot slot;
+    Owner* owner = slot.create(root);
     deliver_hover_move(root, {50, 50});
     CHECK(owner->session.press({50, 50}, MouseButton::left, 0, 1));
 
-    a->on_cancel = [&owner] { destroy_owner(owner); };
+    a->on_cancel = [&slot] { slot.destroy(); };
     HostPointerSession* session = &owner->session;
     const auto alive = session->alive_token();
     session->motion({50, 50}, 0, 0);  // the left button is up
-    CHECK(owner == nullptr);
+    CHECK(slot.destroyed());
     CHECK(!alive->load());
     CHECK(a->cancels == 1);
-#ifndef SESSION_TEST_ASAN
-    CHECK(g_watched_block_kept);
-#endif
+    CHECK(slot.untouched_since_destroy());
+
+    CHECK(!has_press_record(root));
+    a->set_bounds({100, 0, 100, 100});
+    b->set_bounds({0, 0, 100, 100});
+    CHECK(reevaluate_stationary_hover(root));
+    CHECK(b->is_hovered());
 }
 
 // The same through cancel(): focus is lost, and the captured view's cancel
@@ -274,19 +276,25 @@ FRAMEWORK_TEST(a_cancel_that_destroys_the_owner_ends_cancel) {
     View root;
     root.set_bounds({0, 0, 200, 100});
     Cell* a = add<Cell>(root, {0, 0, 100, 100});
-    Owner* owner = new Owner(root);
+    Cell* b = add<Cell>(root, {100, 0, 100, 100});
+    OwnerSlot slot;
+    Owner* owner = slot.create(root);
+    deliver_hover_move(root, {50, 50});
     CHECK(owner->session.press({50, 50}, MouseButton::left, 0, 1));
 
-    a->on_cancel = [&owner] { destroy_owner(owner); };
+    a->on_cancel = [&slot] { slot.destroy(); };
     HostPointerSession* session = &owner->session;
     const auto alive = session->alive_token();
     session->cancel(0, true);
-    CHECK(owner == nullptr);
+    CHECK(slot.destroyed());
     CHECK(!alive->load());
+    CHECK(slot.untouched_since_destroy());
+
     CHECK(!has_press_record(root));
-#ifndef SESSION_TEST_ASAN
-    CHECK(g_watched_block_kept);
-#endif
+    a->set_bounds({100, 0, 100, 100});
+    b->set_bounds({0, 0, 100, 100});
+    CHECK(reevaluate_stationary_hover(root));
+    CHECK(b->is_hovered());
 }
 
 } // namespace
