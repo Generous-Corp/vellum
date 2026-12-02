@@ -1,0 +1,57 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "capture-primitives",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-11-28T22:40:21Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-a26e7d173eac5078fb275df9748a8c79c22b22eb",
+  "include_dependency_deltas": [
+    "authoring/design_pipeline/CMakeLists.txt",
+    "authoring/design_pipeline/include/vellum/authoring/import_detect.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "capture-primitives",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "apps/app-host/test_agent_workflow.py",
+    "authoring/design_pipeline/CMakeLists.txt",
+    "authoring/design_pipeline/include/vellum/authoring/import_detect.hpp",
+    "authoring/design_pipeline/src/import_detect.cpp",
+    "authoring/design_pipeline/src/import_detect_report.cpp",
+    "authoring/design_pipeline/src/source_detect_cli.cpp",
+    "authoring/design_pipeline/tests/import_detect_behavior_test.cpp",
+    "authoring/design_pipeline/tests/import_detect_data_test.cpp",
+    "authoring/design_pipeline/tests/import_detect_unit_test.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "b48d2add243c40029de2f57aa83c5fa9a3dfb299",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "fc3e5b6289f9593b71456fe9e73988bcc323abb8",
+    "to_commit": "383f204933b92566772819234399e2650ff78b19"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "a26e7d173eac5078fb275df9748a8c79c22b22eb",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}

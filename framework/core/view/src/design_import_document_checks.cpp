@@ -78,17 +78,16 @@ void append_duplicate_anchor_diagnostics(const IRNode& root, std::vector<ImportD
 }
 
 bool append_undecodable_image_diagnostic(const IRNode& node, std::string_view path,
-                                         const IRAssetRef& asset, std::string_view file_uri,
+                                         const IRAssetRef& asset, std::string_view file,
+                                         const std::vector<std::uint8_t>& bytes,
                                          std::vector<ImportDiagnostic>& out) {
-    constexpr std::string_view kFileScheme = "file://";
-    if (!file_uri.starts_with(kFileScheme) || names_svg(asset, file_uri))
+    if (names_svg(asset, file))
         return false;
-    const std::string file(file_uri.substr(kFileScheme.size()));
-    if (canvas::probe_image_file(file) != canvas::ImageFileProbe::undecodable)
+    if (canvas::probe_image_data(bytes.data(), bytes.size()) != canvas::ImageFileProbe::undecodable)
         return false;
     runtime::log_warn(
         "design-import: could not decode image asset '{}' ({}); the node at {} renders blank",
-        asset.asset_id, file, path);
+        asset.asset_id, std::string(file), path);
     out.push_back(warning("asset-undecodable", path,
                           "could not decode image asset '" + asset.asset_id + "'", node,
                           ImportDiagnosticKind::unresolved_asset));

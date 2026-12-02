@@ -665,6 +665,10 @@ public:
         int pointer_id = 0;
     };
 
+    /// Headless equivalent of a platform modifier-key notification. `this`
+    /// must be the tree root. See `deliver_modifier_keys_changed`.
+    bool simulate_modifier_keys(Modifiers modifiers);
+
     // Dispatch a synthetic click to the deepest view at the given point
     void simulate_click(Point root_pos);
 
@@ -1711,6 +1715,45 @@ public:
         /// time. Which claims nest and which replace is decided in
         /// `claim_overlay()`.
         std::vector<View*> overlay_stack;
+        /// One open press: a pointer's button that went down, from the press
+        /// until that button's release or cancel. `capture` is the view the
+        /// press landed on while it still owns the gesture; a gesture handoff
+        /// ends that ownership (`captured` false) while the button is still
+        /// physically down. Lets modifier-key changes reach the view a drag is
+        /// captured by without every host tracking it.
+        struct PressRecord {
+            int pointer_id = 0;
+            MouseButton button = MouseButton::left;
+            ViewCapture capture;
+            bool captured = true;
+        };
+        std::vector<PressRecord> pressed_targets;
+        /// The pointer that last hovered this tree, kept so a later frame can
+        /// notice content that moved under it while it stood still.
+        /// `position` is its last physical position in root coordinates; hover
+        /// moves, presses, drags and releases all update it, and
+        /// `over_surface` is false before any of them and after the pointer
+        /// leaves. `modifiers` follows the newest modifier report. The device
+        /// fields identify the hovering pointer.
+        ///
+        /// The remaining fields are internal bookkeeping of
+        /// `simulate_hover` and `reevaluate_stationary_hover`; nothing else
+        /// should read or write them. `path` holds the views hover was last
+        /// brought up to date for, hit view first, and `local` is the
+        /// pointer's position in the hit view.
+        struct HoverPointer {
+            Point position{};
+            bool over_surface = false;
+            std::uint16_t modifiers = 0;
+            PointerType type = PointerType::mouse;
+            int pointer_id = 0;
+            float pressure = 0.5f;
+            float altitude_angle = 0.0f;
+            float azimuth_angle = 0.0f;
+            std::vector<ViewCapture> path;
+            Point local{};
+        };
+        HoverPointer hover_pointer;
         /// Instance id of the trigger the latest press reached (0: none); a
         /// claim with no anchor of its own adopts it. See `set_overlay_anchor`.
         std::uint64_t pending_overlay_opener = 0;
@@ -1719,6 +1762,12 @@ public:
     /// prefer this over the process-global shim statics below.
     RootInteractionState& interaction();
     const RootInteractionState& interaction() const;
+    /// This tree's own interaction state block, allocated on first use. Unlike
+    /// `interaction()` it never answers the process-global fallback a
+    /// parentless, childless view shares, so pointer state recorded for one
+    /// root cannot leak into another, and a root keeps its own record when its
+    /// last child is removed.
+    RootInteractionState& tree_interaction();
     /// Resolved interaction state WITHOUT lazily allocating — the root's slot if
     /// one exists, else the process-global fallback, else nullptr. For guarded
     /// releases and destructors (including ~ComboBox) that must not allocate a
@@ -2547,6 +2596,16 @@ public:
     virtual bool accepts_navigation_input() const {
         return scripted_navigation_input_;
     }
+
+    /// The set of held modifier keys changed (Shift, Ctrl, Alt, Meta/Cmd
+    /// pressed or released) with no other key involved. `modifiers` is the full
+    /// set now held, not a delta. Delivered to the focused view and to any view
+    /// currently captured by a pointer press, so a drag can switch to fine
+    /// adjustment when Shift goes down after the drag began. Disabled views are
+    /// skipped. Hosts report changes through `deliver_modifier_keys_changed`
+    /// in pointer_dispatch.hpp. Appended after the pre-existing View virtual
+    /// surface so older slots do not move for installed-SDK consumers.
+    virtual void on_modifier_keys_changed(Modifiers modifiers) { (void)modifiers; }
 
     /// The runtime host-parameter accessor for this view tree, or nullptr in
     /// previews/screenshots (a view degrades to local state when null, exactly

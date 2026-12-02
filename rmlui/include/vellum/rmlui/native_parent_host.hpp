@@ -62,6 +62,8 @@ class VELLUM_RMLUI_API NativeParentHost final {
     Status process_key_down(int key, int modifiers = 0);
     Status process_key_up(int key, int modifiers = 0);
     Status process_text_input(std::string_view text);
+    // True while a text field in the document has focus (see Backend).
+    [[nodiscard]] bool text_input_focused() const noexcept;
 
     [[nodiscard]] bool is_open() const noexcept;
     [[nodiscard]] void* native_view() const noexcept;

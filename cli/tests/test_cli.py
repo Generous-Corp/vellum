@@ -33,6 +33,26 @@ def invoke(*arguments: str, cwd: Path | None = None, env: dict[str, str] | None 
 
 
 class CliTests(unittest.TestCase):
+    def test_help_discovers_the_design_command_family(self) -> None:
+        """Every design-family verb is discoverable from help without an SDK."""
+        top = invoke("--help")
+        self.assertEqual(top.returncode, 0, top.stderr)
+        for verb in ("import", "reimport", "design", "ui", "compare", "capture"):
+            with self.subTest(verb=verb):
+                self.assertRegex(top.stdout, rf"\n    {verb} ")
+        design = invoke("design", "--help")
+        self.assertEqual(design.returncode, 0, design.stderr)
+        for action in ("check", "diff"):
+            self.assertIn(action, design.stdout)
+        ui = invoke("ui", "--help")
+        self.assertEqual(ui.returncode, 0, ui.stderr)
+        for action in ("build", "check", "lint"):
+            self.assertIn(f"{action}:", ui.stdout)
+        imported = invoke("import", "--help")
+        self.assertEqual(imported.returncode, 0, imported.stderr)
+        for source_type in ("fig", "figma-plugin", "pencil", "designmd", "v0", "jsx", "preconverted-svg"):
+            self.assertIn(source_type, imported.stdout)
+
     def test_html_import_without_browser_payload_reports_capability_unavailable(self) -> None:
         """An SDK built without the browser payload must not surface a traceback."""
         for source_type in ("html", "claude-design"):
@@ -60,7 +80,7 @@ class CliTests(unittest.TestCase):
     def test_version_matches_the_immutable_framework_release(self) -> None:
         completed = invoke("--version")
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(completed.stdout.strip(), "vellum 0.2.3")
+        self.assertEqual(completed.stdout.strip(), "vellum 0.2.5")
 
     def test_create_is_deterministic_and_has_maintainable_shape(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -103,7 +123,7 @@ class CliTests(unittest.TestCase):
             )
             lock = json.loads((first / "framework.lock").read_text())
             self.assertEqual(lock["project"]["id"], hashlib.sha256(b"vellum-project-v1:example-app").hexdigest()[:24])
-            self.assertEqual(lock["framework"]["version"], "0.2.3")
+            self.assertEqual(lock["framework"]["version"], "0.2.5")
             self.assertEqual(lock["framework"]["artifact"], {
                 "verified": False,
                 "sha256": None,
@@ -139,8 +159,8 @@ class CliTests(unittest.TestCase):
             }
             (sdk / "metadata.json").write_text(json.dumps({
                 "schema": "vellum.sdk-artifact.v1",
-                "framework_version": "0.2.3",
-                "cli_version": "0.2.3",
+                "framework_version": "0.2.5",
+                "cli_version": "0.2.5",
                 "cli_api": 1,
                 "source_commit": None,
                 "target": "test-host",
@@ -167,7 +187,7 @@ class CliTests(unittest.TestCase):
                 "verified": False,
                 "artifact": None,
                 "artifact_sha256": None,
-                "framework_version": "0.2.3",
+                "framework_version": "0.2.5",
                 "target": "test-host",
                 "source_commit": None,
             }), encoding="utf-8")
@@ -231,15 +251,15 @@ class CliTests(unittest.TestCase):
                 "test": False, "capture": False, "package": False,
             }
             (sdk / "metadata.json").write_text(json.dumps({
-                "schema": "vellum.sdk-artifact.v1", "framework_version": "0.2.3",
-                "cli_version": "0.2.3", "cli_api": 1, "source_commit": None,
+                "schema": "vellum.sdk-artifact.v1", "framework_version": "0.2.5",
+                "cli_version": "0.2.5", "cli_api": 1, "source_commit": None,
                 "target": "local-development",
                 "capabilities": {"authoring_cli": True, "cmake_sdk": False, "gpu_renderer": False, "custom_components": False, "commands": commands},
                 "files": [],
             }), encoding="utf-8")
             (sdk / "install-manifest.json").write_text(json.dumps({
                 "schema": "vellum.sdk-install.v1", "verified": False,
-                "artifact": None, "artifact_sha256": None, "framework_version": "0.2.3",
+                "artifact": None, "artifact_sha256": None, "framework_version": "0.2.5",
                 "target": "local-development", "source_commit": None,
             }), encoding="utf-8")
             backend = root / "backend"
@@ -395,8 +415,8 @@ class CliTests(unittest.TestCase):
             }
             (sdk / "metadata.json").write_text(json.dumps({
                 "schema": "vellum.sdk-artifact.v1",
-                "framework_version": "0.2.3",
-                "cli_version": "0.2.3",
+                "framework_version": "0.2.5",
+                "cli_version": "0.2.5",
                 "cli_api": 1,
                 "source_commit": None,
                 "target": "dual-target-test",
@@ -418,7 +438,7 @@ class CliTests(unittest.TestCase):
                 "verified": False,
                 "artifact": None,
                 "artifact_sha256": None,
-                "framework_version": "0.2.3",
+                "framework_version": "0.2.5",
                 "target": "dual-target-test",
                 "source_commit": None,
             }), encoding="utf-8")
@@ -538,10 +558,169 @@ class CliTests(unittest.TestCase):
                 payload["data"]["backend"]["data"]["argv"],
                 [
                     "build", "--project", str(project.resolve()), "--json",
-                    "--framework-version", "0.2.3", "--cli-api", "1",
+                    "--framework-version", "0.2.5", "--cli-api", "1",
                     "--target", "web",
                 ],
             )
+
+    def stub_adapter(self, root: Path, code: int, stdout: str) -> Path:
+        """A source adapter that records its argv and answers with `stdout`."""
+        adapter = root / "vellum-source-adapter"
+        adapter.write_text(
+            f"#!{sys.executable}\n"
+            "import json, pathlib, sys\n"
+            f"pathlib.Path({str(root / 'argv.json')!r}).write_text(json.dumps(sys.argv[1:]))\n"
+            f"sys.stdout.write({stdout!r})\n"
+            f"sys.exit({code})\n",
+            encoding="utf-8",
+        )
+        adapter.chmod(0o755)
+        return adapter
+
+    def test_detect_only_reports_the_detected_source(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "export"
+            source.mkdir()
+            report = {"source": "stitch", "format_version": "2025.04", "confidence_pct": 100}
+            adapter = self.stub_adapter(root, 0, json.dumps(report))
+            completed = invoke("import", "--detect-only", str(source), "--compat",
+                               str(root / "compat.json"), "--json", cwd=root,
+                               env={"VELLUM_SOURCE_ADAPTER": str(adapter)})
+            self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            payload = json.loads(completed.stdout)
+            self.assertEqual(payload["status"], "detected")
+            self.assertEqual(payload["data"], report)
+            self.assertEqual(json.loads((root / "argv.json").read_text()), [
+                "detect", "--compat", str(root / "compat.json"), "--json", str(source)])
+
+    def test_detect_only_without_a_match_is_not_ok(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            page = root / "page.html"
+            page.write_text("<html></html>", encoding="utf-8")
+            adapter = self.stub_adapter(root, 2, json.dumps({"source": ""}))
+            completed = invoke("import", "--detect-only", str(page), "--json", cwd=root,
+                               env={"VELLUM_SOURCE_ADAPTER": str(adapter)})
+            self.assertEqual(completed.returncode, 3, completed.stdout)
+            self.assertEqual(json.loads(completed.stdout)["status"], "no_detected_source")
+            text = invoke("import", "--detect-only", str(page), cwd=root,
+                          env={"VELLUM_SOURCE_ADAPTER": str(adapter)})
+            self.assertEqual(text.returncode, 3)
+            self.assertNotIn("--json", json.loads((root / "argv.json").read_text()))
+
+    def test_detect_only_rejects_malformed_json_result(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "export"
+            source.mkdir()
+            adapter = self.stub_adapter(root, 0, "{}")
+            completed = invoke("import", "--detect-only", str(source), "--json", cwd=root,
+                               env={"VELLUM_SOURCE_ADAPTER": str(adapter)})
+            self.assertEqual(completed.returncode, 3, completed.stdout)
+            self.assertEqual(json.loads(completed.stdout)["status"], "detect_failed")
+
+    def test_report_new_format_implies_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            report = {"candidate-source": "stitch", "fingerprint-additions": []}
+            adapter = self.stub_adapter(root, 0, json.dumps(report))
+            completed = invoke("import", "--report-new-format", str(root), "--json", cwd=root,
+                               env={"VELLUM_SOURCE_ADAPTER": str(adapter)})
+            self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            payload = json.loads(completed.stdout)
+            self.assertEqual((payload["status"], payload["data"]), ("new_format_report", report))
+            self.assertEqual(json.loads((root / "argv.json").read_text()),
+                             ["detect", "--report-new-format", str(root)])
+
+    def test_detect_only_refuses_misuse_and_a_missing_adapter(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            compat_alone = invoke("import", str(root), "--compat", "x.json", "--json", cwd=root)
+            self.assertEqual(compat_alone.returncode, 2)
+            self.assertEqual(json.loads(compat_alone.stdout)["status"], "invalid_arguments")
+            with_frame = invoke("import", "--detect-only", str(root), "--frame", "A", "--json",
+                                cwd=root)
+            self.assertEqual(with_frame.returncode, 2)
+            for option in (("--emit", "cpp"), ("--source-type", "figma"),
+                           ("--project", "project"), ("--output", "out"),
+                           ("--as", "alternate")):
+                with self.subTest(option=option[0]):
+                    with_import_option = invoke(
+                        "import", "--detect-only", str(root), *option, "--json", cwd=root,
+                    )
+                    self.assertEqual(with_import_option.returncode, 2)
+                    self.assertEqual(
+                        json.loads(with_import_option.stdout)["status"], "invalid_arguments",
+                    )
+            env = {"VELLUM_SOURCE_ADAPTER": "", "VELLUM_SDK_ROOT": ""}
+            missing = invoke("import", "--detect-only", str(root), "--json", cwd=root, env=env)
+            self.assertEqual(missing.returncode, 4)
+            self.assertEqual(json.loads(missing.stdout)["status"], "capability_unavailable")
+            failing = self.stub_adapter(root, 1, "")
+            failed = invoke("import", "--detect-only", str(root), "--json", cwd=root,
+                            env={"VELLUM_SOURCE_ADAPTER": str(failing)})
+            self.assertEqual(failed.returncode, 3)
+            self.assertEqual(json.loads(failed.stdout)["status"], "detect_failed")
+    def recording_backend(self, root: Path) -> Path:
+        backend = root / "vellum-backend"
+        backend.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "print(json.dumps({'ok': True, 'status': 'recorded', 'message': 'recorded', "
+            "'data': {'argv': sys.argv[1:]}, 'diagnostics': []}))\n",
+            encoding="utf-8",
+        )
+        backend.chmod(0o755)
+        return backend
+
+    def test_stitch_import_is_an_explicit_native_source(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project = root / "app"
+            self.assertEqual(invoke("create", "Stitch", "-d", str(project)).returncode, 0)
+            source = root / "code.html"
+            source.write_text("<html><body><h1>Sample</h1></body></html>", encoding="utf-8")
+            env = {"VELLUM_BACKEND": str(self.recording_backend(root))}
+            for arguments in (("stitch", str(source)), (str(source), "--source-type", "stitch")):
+                completed = invoke("import", *arguments, "--json", cwd=project, env=env)
+                self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+                argv = json.loads(completed.stdout)["data"]["backend"]["data"]["argv"]
+                self.assertEqual(argv[0], "import")
+                self.assertEqual(argv[argv.index("--source-type") + 1], "stitch")
+                self.assertIn(str(source), argv)
+
+    def test_stitch_reimport_stays_on_the_locked_native_adapter(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project = root / "app"
+            self.assertEqual(invoke("create", "Stitch", "-d", str(project)).returncode, 0)
+            source = root / "code.html"
+            source.write_text("<html><body><h1>Sample</h1></body></html>", encoding="utf-8")
+            lock = project / "design/import.lock.json"
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            # A pinned-provenance requirement with no pinned browser makes the
+            # browser capture route refuse before any browser could start.
+            env = {
+                "VELLUM_BACKEND": str(self.recording_backend(root)),
+                "VELLUM_REQUIRE_CHROME_PROVENANCE": "1",
+                "VELLUM_CHROME_PATH": "",
+            }
+            for adapter, routed_natively in (("stitch", True), ("html", False)):
+                lock.write_text(json.dumps({
+                    "schema": "vellum.design-import-lock.v1",
+                    "sources": {"main": {"adapter": adapter}},
+                }), encoding="utf-8")
+                completed = invoke("reimport", "--source", str(source), "--json",
+                                   cwd=project, env=env)
+                payload = json.loads(completed.stdout)
+                if routed_natively:
+                    self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+                    self.assertEqual(payload["data"]["backend"]["data"]["argv"][0], "reimport")
+                    self.assertIn(str(source), payload["data"]["backend"]["data"]["argv"])
+                else:
+                    self.assertNotEqual(completed.returncode, 0, completed.stdout)
+                    self.assertNotEqual(payload["status"], "recorded")
 
     def test_design_check_and_diff_use_stable_nested_cli_protocol(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -577,7 +756,7 @@ class CliTests(unittest.TestCase):
                     payload["data"]["backend"]["data"]["argv"],
                     [
                         expected_backend, "--project", str(project.resolve()), "--json",
-                        "--framework-version", "0.2.3", "--cli-api", "1",
+                        "--framework-version", "0.2.5", "--cli-api", "1",
                         "--as", "shell",
                     ],
                 )
@@ -743,8 +922,8 @@ class CliTests(unittest.TestCase):
             shutil.copytree(REPO / "packages/vellum-ui", sdk / "ui")
             (sdk / "metadata.json").write_text(json.dumps({
                 "schema": "vellum.sdk-artifact.v1",
-                "framework_version": "0.2.3",
-                "cli_version": "0.2.3",
+                "framework_version": "0.2.5",
+                "cli_version": "0.2.5",
                 "cli_api": 1,
                 "source_commit": None,
                 "target": "local-development",
@@ -760,7 +939,7 @@ class CliTests(unittest.TestCase):
             (sdk / "install-manifest.json").write_text(json.dumps({
                 "schema": "vellum.sdk-install.v1", "verified": False,
                 "artifact": None, "artifact_sha256": None,
-                "framework_version": "0.2.3", "target": "local-development",
+                "framework_version": "0.2.5", "target": "local-development",
                 "source_commit": None,
             }), encoding="utf-8")
             project = root / "app"
@@ -842,8 +1021,8 @@ class CliTests(unittest.TestCase):
             }
             metadata = {
                 "schema": "vellum.sdk-artifact.v1",
-                "framework_version": "0.2.3",
-                "cli_version": "0.2.3",
+                "framework_version": "0.2.5",
+                "cli_version": "0.2.5",
                 "cli_api": 1,
                 "source_commit": "a" * 40,
                 "target": "test-host",
@@ -852,9 +1031,9 @@ class CliTests(unittest.TestCase):
             manifest = {
                 "schema": "vellum.sdk-install.v1",
                 "verified": True,
-                "artifact": "vellum-sdk-0.2.3-test-host.tar.gz",
+                "artifact": "vellum-sdk-0.2.5-test-host.tar.gz",
                 "artifact_sha256": "b" * 64,
-                "framework_version": "0.2.3",
+                "framework_version": "0.2.5",
                 "target": "test-host",
                 "source_commit": "a" * 40,
             }
@@ -881,7 +1060,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(invoke("create", "Compatibility", "-d", str(project)).returncode, 0)
             lock_path = project / "framework.lock"
             lock = json.loads(lock_path.read_text())
-            lock["framework"]["version"] = "0.2.3"
+            lock["framework"]["version"] = "0.2.5"
             lock_path.write_text(json.dumps(lock), encoding="utf-8")
             compatible = invoke("build", "--json", cwd=project)
             self.assertEqual(compatible.returncode, 4)

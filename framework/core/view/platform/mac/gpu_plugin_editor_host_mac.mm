@@ -1,29 +1,325 @@
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/input_events.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
+#include <vellum/view/overlay_dismissal.hpp>
+#include <vellum/view/script_event_dispatch.hpp>
+#include <vellum/view/accessibility.hpp>
+#include <vellum/view/text_accessibility.hpp>
 #include <vellum/view/window_host.hpp>
 #include <vellum/render/gpu_surface.hpp>
+#include <vellum/runtime/log.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/canvas/canvas.hpp>
+#include <vellum/render/frame_trace_adapter.hpp>
+#include <vellum/runtime/trace.hpp>
 #include "mac_gpu_host_config.h"
+#include "window_host_mac_internal.hpp"
 #include "window_host_mac_metal_view.h"
 
 #import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
 #include <objc/runtime.h>
+#include <objc/message.h>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <memory>
+#include <string>
+#include <vector>
+
+// Provided by the accessibility units compiled into this image: the window-host
+// element tree and the painted-text element lookup.
+namespace vellum::view {
+NSArray* build_accessibility_elements(View& root, NSView* host);
+}
+extern "C" NSArray* vellum_text_accessibility_elements_for_host_macos(const void* host);
 
 namespace vellum::view::detail {
 namespace {
 class MacPluginViewHost;
-Class host_class();
+Class host_class(bool shares_keyboard);
+
+// Mirrors the order build_accessibility_elements() walks: every descendant of
+// the root, parents before children, keeping the views that pass the shared
+// exposure gate. Each entry records whether the view and all its ancestors are
+// visible and accessibility-exposed, so hidden subtrees stay out of the tree.
+void collect_exposure_flags(const View& parent, bool parent_visible, std::vector<bool>& out) {
+    for (std::size_t i = 0; i < parent.child_count(); ++i) {
+        const View* child = parent.child_at(i);
+        const bool visible = parent_visible && child->visible() && child->access_hidden() != "true";
+        if (is_accessibility_element(*child)) out.push_back(visible);
+        collect_exposure_flags(*child, visible, out);
+    }
+}
+
+NSArray* editor_accessibility_children(VellumMirrorView* host) {
+    NSMutableArray* children = [NSMutableArray array];
+    if (host.isHiddenOrHasHiddenAncestor ||
+        (host.rootView && (!host.rootView->visible() || host.rootView->access_hidden() == "true")))
+        return children;
+
+    // Start at the class that supplied the inherited implementation, not at the
+    // runtime subclass (Metal hosts inherit this override too).
+    objc_super parent{host, class_getSuperclass([VellumMirrorView class])};
+    auto inherited_children = reinterpret_cast<NSArray* (*)(objc_super*, SEL)>(objc_msgSendSuper);
+    for (id child in inherited_children(&parent, @selector(accessibilityChildren))) {
+        if ([child isKindOfClass:[NSView class]] && [(NSView*)child isHiddenOrHasHiddenAncestor])
+            continue;
+        [children addObject:child];
+    }
+    if (View* root = host.rootView) {
+        NSArray* elements = build_accessibility_elements(*root, host);
+        std::vector<bool> shown;
+        collect_exposure_flags(*root, root->visible() && root->access_hidden() != "true", shown);
+        const bool aligned = shown.size() == elements.count;
+        for (NSUInteger i = 0; i < elements.count; ++i) {
+            if (!aligned || !shown[i]) continue;
+            [elements[i] setAccessibilityParent:host];
+            [children addObject:elements[i]];
+        }
+    }
+    // Painted text is registered apart from the view tree; without this merge a
+    // screen reader never reaches it.
+    if (!host.rootView || !host.rootView->visible() || host.rootView->access_hidden() == "true")
+        return children;
+    for (NSAccessibilityElement* element in vellum_text_accessibility_elements_for_host_macos((__bridge const void*)host)) {
+        [element setAccessibilityParent:host];
+        [children addObject:element];
+    }
+    return children;
+}
+
+// CPU and Metal hosts share the same accessibility tree. The methods are added
+// to their common view class once when this image loads.
+void add_method(Class cls, SEL selector, const char* return_type, id block) {
+    char types[8];
+    std::snprintf(types, sizeof types, "%s@:", return_type);
+    class_addMethod(cls, selector, imp_implementationWithBlock(block), types);
+}
+
+// Same, for a method that takes arguments: `types` is the full encoding.
+void add_typed_method(Class cls, SEL selector, const std::string& types, id block) {
+    class_addMethod(cls, selector, imp_implementationWithBlock(block), types.c_str());
+}
+
+void install_view_accessibility() {
+    Class cls = [VellumMirrorView class];
+    add_method(cls, @selector(isAccessibilityElement), @encode(BOOL), ^BOOL(id) { return YES; });
+    add_method(cls, @selector(accessibilityRole), @encode(id), ^NSAccessibilityRole(id) {
+        return NSAccessibilityGroupRole;
+    });
+    add_method(cls, @selector(accessibilityLabel), @encode(id), ^NSString*(NSView* host) {
+        NSString* title = host.window.title;
+        return title.length > 0 ? title : @"UI";
+    });
+    add_method(cls, @selector(accessibilityChildren), @encode(id), ^NSArray*(VellumMirrorView* host) {
+        return editor_accessibility_children(host);
+    });
+}
+
+__attribute__((constructor)) void install_view_accessibility_at_load() {
+    install_view_accessibility();
+}
+
+
+// ── Keyboard ownership ───────────────────────────────────────────────────────
+//
+// An embedded editor shares the keyboard with its DAW. It takes first responder
+// only while a text field, a navigation interaction or an overlay that owns
+// Escape needs it; with nothing of that kind it stays out of the responder
+// chain, so the host's own handling (transport, Musical Typing, accelerators)
+// sees every key. Merely having a focused knob or button never qualifies.
+
+View* focused_under(View* root) { return root ? focused_input_under_root(*root) : nullptr; }
+
+bool text_input_focused(View* root) {
+    View* focus = focused_under(root);
+    return focus != nullptr && focus->accepts_text_input();
+}
+
+bool editor_should_hold_keyboard(View* root) {
+    View* focus = focused_under(root);
+    if (focus != nullptr && (focus->accepts_text_input() || focus->accepts_navigation_input()))
+        return true;
+    return root != nullptr && root_overlay_owns_keyboard(*root);
+}
+
+constexpr char kPriorResponderKey = 0;
+
+// True while forward_key_to_host briefly hands first responder to the host's
+// view. That handoff is transient and must not release the focused field.
+bool g_forwarding_key_to_host = false;
+
+// The responder to restore is kept as an address only and never dereferenced:
+// it is looked up again in the window's live view tree before use.
+NSResponder* live_prior_responder(NSNumber* saved, NSWindow* win) {
+    if (win.contentView == nil) return nil;
+    const auto address = static_cast<uintptr_t>(saved.unsignedLongLongValue);
+    // Handing the keyboard to nil makes the window the first responder, and a
+    // window is the end of the responder chain: the host never sees the key.
+    // Put it back inside the host's own chain instead.
+    if (address == 0 || address == reinterpret_cast<uintptr_t>(win)) return win.contentView;
+    NSMutableArray<NSView*>* stack = [NSMutableArray arrayWithObject:win.contentView];
+    while (stack.count > 0) {
+        NSView* v = stack.lastObject;
+        [stack removeLastObject];
+        if (reinterpret_cast<uintptr_t>(v) == address) return v;
+        [stack addObjectsFromArray:v.subviews];
+    }
+    return win.contentView;
+}
+
+// Take the keyboard when the editor needs it and give it back when it does not.
+// A frame (`from_frame`) only takes the keyboard for a focused text or
+// navigation view. An open overlay alone never pulls it back from a host that
+// moved it elsewhere (the overlay stays open after the resign); an input event
+// inside the editor does.
+void sync_key_focus(NSView* host, bool from_frame = false) {
+    NSWindow* win = host.window;
+    View* root = ((VellumMirrorView*)host).rootView;
+    if (win == nil) return;
+    View* focus = focused_under(root);
+    const bool focus_needs_keys =
+        focus != nullptr && (focus->accepts_text_input() || focus->accepts_navigation_input());
+    const bool wants = editor_should_hold_keyboard(root);
+    if (from_frame && wants && !focus_needs_keys && win.firstResponder != host) return;
+    if (wants && win.firstResponder != host) {
+        objc_setAssociatedObject(host, &kPriorResponderKey,
+            @(reinterpret_cast<uintptr_t>(win.firstResponder)), OBJC_ASSOCIATION_RETAIN);
+        [win makeFirstResponder:host];
+    } else if (!wants && win.firstResponder == host) {
+        NSNumber* saved = objc_getAssociatedObject(host, &kPriorResponderKey);
+        objc_setAssociatedObject(host, &kPriorResponderKey, nil, OBJC_ASSOCIATION_RETAIN);
+        [win makeFirstResponder:live_prior_responder(saved, win)];
+    }
+}
+
+// Hand a key this editor does not consume to the host. While the editor holds
+// first responder the host's view must briefly hold it to see the key.
+void forward_key_to_host(NSView* self, NSEvent* event, bool is_down) {
+    static NSTimeInterval forwarding_timestamp = -1.0;
+    NSView* host_view = self.superview;
+    NSWindow* win = self.window;
+    if (win != nil && win.firstResponder == self && host_view != nil &&
+        event.timestamp != forwarding_timestamp) {
+        const NSTimeInterval previous = forwarding_timestamp;
+        forwarding_timestamp = event.timestamp;
+        g_forwarding_key_to_host = true;
+        [win makeFirstResponder:host_view];
+        g_forwarding_key_to_host = false;
+        if (is_down) [host_view keyDown:event]; else [host_view keyUp:event];
+        if (self.superview != nil && self.window != nil) [self.window makeFirstResponder:self];
+        forwarding_timestamp = previous;
+        return;
+    }
+    NSResponder* next = self.nextResponder;
+    if (next == nil) return;
+    if (is_down) [next keyDown:event]; else [next keyUp:event];
+}
+
+bool is_command_or_control(NSEvent* event) {
+    return (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0;
+}
+
+void super_event(id self, SEL selector, NSEvent* event) {
+    objc_super sup{self, [VellumMirrorMetalView class]};
+    reinterpret_cast<void (*)(objc_super*, SEL, NSEvent*)>(objc_msgSendSuper)(&sup, selector, event);
+}
+
+BOOL super_bool(id self, SEL selector) {
+    objc_super sup{self, [VellumMirrorMetalView class]};
+    return reinterpret_cast<BOOL (*)(objc_super*, SEL)>(objc_msgSendSuper)(&sup, selector);
+}
+
+BOOL super_bool_event(id self, SEL selector, NSEvent* event) {
+    objc_super sup{self, [VellumMirrorMetalView class]};
+    return reinterpret_cast<BOOL (*)(objc_super*, SEL, NSEvent*)>(objc_msgSendSuper)(&sup, selector, event);
+}
+
+void install_key_ownership(Class cls) {
+    add_typed_method(cls, @selector(acceptsFirstResponder), std::string(@encode(BOOL)) + "@:", ^BOOL(VellumMirrorView* host) {
+        return editor_should_hold_keyboard(host.rootView);
+    });
+    add_typed_method(cls, @selector(syncKeyFocus), "v@:", ^(NSView* host) { sync_key_focus(host); });
+    // The host moved the keyboard elsewhere: a text field left open would
+    // otherwise take it straight back.
+    add_typed_method(cls, @selector(resignFirstResponder), std::string(@encode(BOOL)) + "@:", ^BOOL(VellumMirrorView* host) {
+        if (g_forwarding_key_to_host)
+            return super_bool(host, @selector(resignFirstResponder));
+        objc_setAssociatedObject(host, &kPriorResponderKey, nil, OBJC_ASSOCIATION_RETAIN);
+        if (View* root = host.rootView) {
+            if (View* focus = focused_under(root)) {
+                if (focus->accepts_text_input() || focus->accepts_navigation_input()) {
+                    focus->release_input_focus();
+                    focus->on_focus_changed(false);
+                    [host setNeedsDisplay:YES];
+                }
+            }
+        }
+        return super_bool(host, @selector(resignFirstResponder));
+    });
+    add_typed_method(cls, @selector(keyDown:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
+        View* root = host.rootView;
+        if (!editor_should_hold_keyboard(root)) {
+            if (NSResponder* next = host.nextResponder) [next keyDown:event];
+            return;
+        }
+        if (text_input_focused(root) && is_command_or_control(event))
+            forward_key_to_host(host, event, true);
+        else
+            super_event(host, @selector(keyDown:), event);
+        sync_key_focus(host);
+    });
+    add_typed_method(cls, @selector(keyUp:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
+        View* root = host.rootView;
+        if (!editor_should_hold_keyboard(root)) {
+            if (NSResponder* next = host.nextResponder) [next keyUp:event];
+            return;
+        }
+        if (text_input_focused(root) && is_command_or_control(event))
+            forward_key_to_host(host, event, false);
+        else
+            super_event(host, @selector(keyUp:), event);
+        sync_key_focus(host);
+    });
+    // AppKit offers a key to every view in the key window's hierarchy here
+    // before keyDown:, first responder or not. Only a focused text field may
+    // claim a plain key; a Command chord reaches the root's global hook.
+    add_typed_method(cls, @selector(performKeyEquivalent:), std::string(@encode(BOOL)) + "@:@", ^BOOL(VellumMirrorView* host, NSEvent* event) {
+        View* root = host.rootView;
+        if (root == nullptr || text_input_focused(root))
+            return super_bool_event(host, @selector(performKeyEquivalent:), event);
+        if ((event.modifierFlags & NSEventModifierFlagCommand) == 0) return NO;
+        KeyEvent key;
+        key.key = mac_geometry::key_code_from_ns(event.keyCode);
+        key.modifiers = mac_geometry::modifiers_from_ns_flags(event.modifierFlags);
+        key.is_down = true;
+        key.is_repeat = event.isARepeat;
+        if (root->on_global_key && root->on_global_key(key)) {
+            [host setNeedsDisplay:YES];
+            return YES;
+        }
+        script_events::dispatch_global_key(static_cast<int>(key.key), key.modifiers, true);
+        return NO;
+    });
+    // A press or release may have focused a text field or ended one.
+    for (SEL selector : {@selector(mouseDown:), @selector(mouseUp:)}) {
+        add_typed_method(cls, selector, "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
+            super_event(host, selector, event);
+            sync_key_focus(host);
+        });
+    }
+}
 
 class MacPluginViewHost final : public PluginViewHost {
 public:
     MacPluginViewHost(View& root, const Options& o)
-        : root_(root), size_(o.size), background_rgb_(o.background_rgb) {
+        : root_(root), size_(o.size), background_rgb_(o.background_rgb),
+          shares_keyboard_(o.keyboard == Options::Keyboard::shared_with_host) {
         mark_gpu_surface_pending();
-        view_ = [[host_class() alloc] initWithFrame:NSMakeRect(0, 0, size_.width, size_.height)];
+        view_ = [[host_class(shares_keyboard_) alloc]
+            initWithFrame:NSMakeRect(0, 0, size_.width, size_.height)];
         view_.rootView = &root_;
         view_.backgroundRGB = background_rgb_;
         view_.hostOwnsRootLayout = YES;
@@ -36,7 +332,10 @@ public:
             const CGFloat scale = view_.metalLayer.contentsScale;
             c.width = static_cast<uint32_t>(size_.width * scale);
             c.height = static_cast<uint32_t>(size_.height * scale);
-            c.native_surface_handle = (__bridge void*)view_.metalLayer;
+            // Offscreen keeps the layer for its backing scale but gives Dawn
+            // no surface to present to.
+            c.native_surface_handle =
+                o.offscreen ? nullptr : (__bridge void*)view_.metalLayer;
             if (gpu_->initialize(c)) {
                 render::SkiaSurface::Config sc;
                 sc.width = size_.width; sc.height = size_.height;
@@ -54,6 +353,7 @@ public:
         }
     }
     ~MacPluginViewHost() override {
+        alive_->store(false, std::memory_order_release);
         view_.repaintBlock = nil;
         view_.backingChangedBlock = nil;
         view_.pointTransform = nil;
@@ -68,7 +368,26 @@ public:
     NativeViewHandle native_handle() override { return (__bridge void*)view_; }
     void attach_to_parent(NativeViewHandle parent) override {
         NSView* p = (__bridge NSView*)parent;
-        if (p && view_ && view_.superview != p) { [view_ removeFromSuperview]; [p addSubview:view_]; }
+        if (p && view_ && view_.superview != p) {
+            [view_ removeFromSuperview];
+            // A new parent composites this layer from scratch: its first
+            // frame goes out with the transaction that inserts it.
+            live_frame_presented_ = false;
+            parented_at_ = std::chrono::steady_clock::now();
+            const Settling settling(*this);
+            {
+                // Moving into a window redraws the view several times (backing
+                // scale, frame, display) before it settles. One frame, painted
+                // once the move is done, is the one that is presented.
+                const PaintHold hold(*this);
+                [p addSubview:view_];
+            }
+            // Painted here, inside the settling scope, rather than through
+            // setNeedsDisplay: a display AppKit runs later would present
+            // outside it, without the transaction.
+            paint();
+            return;
+        }
         repaint();
     }
     bool is_attached() const noexcept override { return view_ && view_.superview != nil; }
@@ -76,9 +395,16 @@ public:
     void repaint() override { [view_ setNeedsDisplay:YES]; }
     void set_size(uint32_t w, uint32_t h) override {
         size_ = {w,h};
-        [view_ setFrameSize:NSMakeSize(w,h)];
-        resize_surfaces();
-        repaint();
+        const Settling settling(*this);
+        {
+            // AppKit asks the view to redraw while its frame changes, before
+            // the surfaces have the new size; that frame would be presented
+            // at the old size. The repaint below paints the new one.
+            const PaintHold hold(*this);
+            [view_ setFrameSize:NSMakeSize(w,h)];
+            resize_surfaces();
+        }
+        paint();
     }
     Size get_size() const override { return size_; }
     void set_fixed_aspect_ratio(float ratio) override {
@@ -107,9 +433,33 @@ public:
             size_.width, size_.height, design_width_, design_height_, sx, sy, tx, ty,
             design_top_align_);
     }
+    // Native children (a WKWebView from WebViewPanel, any platform control)
+    // are subviews of the host's own view, so AppKit hit-tests them ahead of
+    // the Metal view and the window server composites them over the frame.
+    bool attach_native_child_view(NativeViewHandle child, float x, float y, float width,
+                                  float height) override {
+        return mac_geometry::attach_child_view_to_host(view_, child, x, y, width, height);
+    }
+    bool set_native_child_view_bounds(NativeViewHandle child, float x, float y, float width,
+                                      float height) override {
+        return mac_geometry::set_child_view_bounds_in_host(view_, child, x, y, width, height);
+    }
+    void detach_native_child_view(NativeViewHandle child) override {
+        mac_geometry::detach_child_view_from_host(view_, child);
+    }
+    bool set_native_child_view_clip(NativeViewHandle child, bool has_clip, float x, float y,
+                                    float width, float height) override {
+        return mac_geometry::clip_child_view_in_host(view_, child, has_clip, x, y, width, height);
+    }
     bool is_gpu_backed() const override { return gpu_ready_; }
     render::GpuSurface* gpu_surface() const override { return gpu_.get(); }
-    bool present_first_frame() override { return paint(); }
+    // The frame goes out with the Core Animation transaction, so the first
+    // image composited for this view is that frame. Outside the open's
+    // settle window (see paint()) this is an ordinary paint.
+    bool present_first_frame() override {
+        const Settling settling(*this);
+        return paint();
+    }
     std::size_t presented_frame_count() const override { return presented_frame_count_; }
     std::vector<uint8_t> capture_back_buffer_png() override {
         if (!gpu_ready_ || !gpu_->begin_frame()) return {};
@@ -123,21 +473,79 @@ public:
         return render::HeadlessSurface::encode_png(rgba);
     }
     bool paint() {
-        if (!root_presentation_allowed()) return false;
+        // Layout runs widget callbacks, and one may destroy this host: keep the
+        // view alive across them and touch nothing of the host once its token
+        // says it is gone.
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+#if !__has_feature(objc_arc)
+        [[view_ retain] autorelease];
+#endif
+        // Focus can change without an input event (a script focuses or blurs a
+        // field); a frame is where that is noticed.
+        if (shares_keyboard_) sync_key_focus(view_, true);
+        if (!root_presentation_allowed() || paint_held_) return false;
+        // An ordinary present lands when the GPU finishes, asynchronously,
+        // while this view's insertion or resize reaches the window server with
+        // the next Core Animation commit. When the commit wins, the window
+        // server shows the layer's backing colour for a vsync. Until an
+        // ordinary frame has gone out since the view was parented, the frames
+        // the host paints itself (attach, resize, backing change,
+        // present_first_frame) are presented with the transaction instead:
+        // the GPU work finishes first and one flush commits the layer's
+        // geometry and its contents together, window or not. The window closes
+        // at the first ordinary frame or kOpenSettleWindow after the view was
+        // parented, whichever comes first, so a later live resize of an editor
+        // that never repaints on its own does not wait on the GPU each step.
+        const bool with_transaction =
+            settling_depth_ > 0 && !live_frame_presented_ &&
+            std::chrono::steady_clock::now() - parented_at_ < kOpenSettleWindow;
+        CAMetalLayer* layer = view_.metalLayer;
+        layout_scene();
+        if (!alive->load(std::memory_order_acquire)) return false;
+        queue_stationary_hover_settle();
         if (!gpu_ready_ || !gpu_->begin_frame()) return false;
         auto* c = skia_->begin_frame();
         if (!c) { gpu_->end_frame(); return false; }
+        // One span per painted editor frame. `frame` counts frames that
+        // reached output, so an editor's first presented frame is frame 0;
+        // `root_children` is what the root holds, and `width`/`height` are the
+        // logical size the frame is laid out at.
+        VELLUM_TRACE_SPAN_ARGS("render", "plugin_editor_frame",
+                                    "frame", static_cast<int64_t>(presented_frame_count_),
+                                    "root_children", static_cast<int64_t>(root_.child_count()),
+                                    "width", static_cast<int64_t>(size_.width),
+                                    "height", static_cast<int64_t>(size_.height));
         paint_scene(*c);
         const auto outcome = skia_->end_frame();
+        if (with_transaction) {
+            skia_->wait_for_submitted_work();
+            layer.presentsWithTransaction = YES;
+        }
         gpu_->end_frame();
+        if (with_transaction) {
+            [CATransaction flush];
+            layer.presentsWithTransaction = NO;
+        }
         const bool reached = render::frame_reached_output(outcome);
-        if (reached) ++presented_frame_count_;
+        if (reached) {
+            const bool first_present = presented_frame_count_++ == 0;
+            // The end of an editor open, for a trace that compares editor
+            // stacks: the first frame this host presents. A plug-in editor
+            // marks the start with `editor_attach_begin` when it attaches.
+            if (first_present)
+                vellum_native_trace_instant("editor_first_present", "");
+            // A frame painted before the view has a parent is composited
+            // nowhere; the attach that parents it presents again.
+            if (settling_depth_ == 0 && view_.superview != nil)
+                live_frame_presented_ = true;
+        }
         clear_pending_dirty();
         return reached;
     }
     void handle_backing_change() {
+        const Settling settling(*this);
         resize_surfaces();
-        repaint();
+        paint();
     }
     void resize_surfaces() {
         if (!gpu_) return;
@@ -151,6 +559,80 @@ private:
     bool has_design_viewport() const {
         return design_width_ > 0.0f && design_height_ > 0.0f;
     }
+    // Complete the layout this frame paints. Under a design viewport the host
+    // owns the root's size and layout; otherwise the embedding lays the root
+    // out and this does nothing.
+    void layout_scene() {
+        float sx, sy, tx, ty;
+        if (!design_viewport_transform(sx, sy, tx, ty)) return;
+        root_.set_bounds({0, 0, design_width_, design_height_});
+        root_.layout_children_if_needed();
+    }
+    // Content may have moved under a pointer that did not, and no pointer
+    // event will say so. This host paints synchronously whenever anything asks
+    // for a repaint, so a frame can run inside any handler: a pointer, key,
+    // context-menu or timer callback, a script task, a drop. Settling hover
+    // there would run hover callbacks inside that handler's stack. The frame
+    // therefore queues the settle on the main queue, at most one at a time,
+    // and the queued block repaints when hover changed.
+    void queue_stationary_hover_settle() {
+        // A frame something else asked for (input, a script, an animation)
+        // starts a new chain; a frame a settle painted continues one, and the
+        // chain ends at its bound until the next such outside frame.
+        if (!in_hover_settle_frame_)
+            chained_hover_settles_ = 0;
+        else if (chained_hover_settles_ >= kMaxChainedHoverSettles)
+            return;
+        if (settle_queued_) return;
+        settle_queued_ = true;
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        MacPluginViewHost* host = this;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            // The host may be gone by the time the queue gets here.
+            if (!alive->load(std::memory_order_acquire)) return;
+            host->settle_stationary_hover(alive);
+        });
+    }
+    // Runs from the main queue. Layout, hover and paint callbacks all run in
+    // here, and any of them may throw or destroy this host: a throw is logged
+    // rather than let out of a block the main queue runs, and nothing of the
+    // host is touched once its token says it is gone.
+    void settle_stationary_hover(const std::shared_ptr<std::atomic<bool>>& alive) {
+        settle_queued_ = false;
+#if __has_feature(objc_arc)
+        VellumMirrorMetalView* view = view_;
+#else
+        VellumMirrorMetalView* view = [[view_ retain] autorelease];
+#endif
+        // Every frame painted during the settle, by its own repaint or by a
+        // callback asking for one, was caused by it.
+        in_hover_settle_frame_ = true;
+        try {
+            layout_scene();
+            if (!alive->load(std::memory_order_acquire)) return;
+            const bool changed = [view reconcileStationaryHover];
+            if (!alive->load(std::memory_order_acquire)) return;
+            // AppKit re-asks which cursor to show on pointer motion only, so the
+            // content now under the still pointer publishes its cursor here.
+            [view refreshHoverCursor];
+            if (!alive->load(std::memory_order_acquire)) return;
+            if (!changed) {
+                chained_hover_settles_ = 0;
+            } else {
+                // When layout depends on hover (a hovered cell resizes and the
+                // pointer lands on its neighbour) each frame a settle paints
+                // could change hover again, forever; paint() stops queuing
+                // after a bounded chain.
+                ++chained_hover_settles_;
+                repaint();
+            }
+        } catch (const std::exception& e) {
+            runtime::log_warn("plug-in editor hover settle failed: {}", e.what());
+        } catch (...) {
+            runtime::log_warn("plug-in editor hover settle failed: unknown exception");
+        }
+        if (alive->load(std::memory_order_acquire)) in_hover_settle_frame_ = false;
+    }
     void paint_scene(canvas::Canvas& canvas) {
         canvas.set_fill_color(canvas::Color::hex(background_rgb_));
         canvas.fill_rect(0, 0, size_.width, size_.height);
@@ -159,6 +641,9 @@ private:
 
         float sx, sy, tx, ty;
         if (!design_viewport_transform(sx, sy, tx, ty)) {
+            // The editor owns the root's bounds here; anything its document
+            // added since the last frame still has to be laid out.
+            root_.layout_children_if_needed();
             root_.paint_all(canvas);
             return;
         }
@@ -174,19 +659,66 @@ private:
     }
 
     View& root_; VellumMirrorMetalView* view_ = nil; Size size_{};
-    uint32_t background_rgb_ = kEditorHostClearRgb; bool gpu_ready_ = false;
+    uint32_t background_rgb_ = kEditorHostClearRgb; bool shares_keyboard_ = true;
+    bool gpu_ready_ = false;
     float fixed_aspect_ratio_ = 0.0f;
     float design_width_ = 0.0f;
     float design_height_ = 0.0f;
     bool design_top_align_ = false;
     std::unique_ptr<render::GpuSurface> gpu_; std::unique_ptr<render::SkiaSurface> skia_;
     std::size_t presented_frame_count_ = 0;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    bool settle_queued_ = false;
+    // Consecutive settles that changed hover, each settling a frame the
+    // previous one painted; bounded so hover-dependent layout cannot repaint
+    // forever.
+    static constexpr int kMaxChainedHoverSettles = 2;
+    int chained_hover_settles_ = 0;
+    bool in_hover_settle_frame_ = false;
+    // See paint(): which frames are presented with the transaction.
+    struct Settling {
+        explicit Settling(MacPluginViewHost& host) : host_(host) { ++host_.settling_depth_; }
+        ~Settling() { --host_.settling_depth_; }
+        Settling(const Settling&) = delete;
+        Settling& operator=(const Settling&) = delete;
+        MacPluginViewHost& host_;
+    };
+    // Drops the paints AppKit requests while the host moves or resizes the
+    // view; the host paints once afterwards.
+    struct PaintHold {
+        explicit PaintHold(MacPluginViewHost& host) : host_(host), was_(host.paint_held_) {
+            host_.paint_held_ = true;
+        }
+        ~PaintHold() { host_.paint_held_ = was_; }
+        PaintHold(const PaintHold&) = delete;
+        PaintHold& operator=(const PaintHold&) = delete;
+        MacPluginViewHost& host_;
+        bool was_;
+    };
+    static constexpr std::chrono::milliseconds kOpenSettleWindow{1000};
+    int settling_depth_ = 0;
+    std::chrono::steady_clock::time_point parented_at_{};
+    bool live_frame_presented_ = false;
+    bool paint_held_ = false;
 };
 
-Class host_class() {
-    static Class c=[] { char n[96]; std::snprintf(n,sizeof n,"VellumPluginViewHost_%p",reinterpret_cast<void*>(&host_class));
-        if (Class old=objc_getClass(n)) return old; Class x=objc_allocateClassPair([VellumMirrorMetalView class],n,0);
-        objc_registerClassPair(x); return x; }(); return c;
+// One class per keyboard policy. Only the plug-in class shares the keyboard
+// with its host; the owned class keeps the window view's full key delivery.
+Class make_host_class(const char* name, bool shares_keyboard) {
+    char n[128];
+    std::snprintf(n, sizeof n, "%s_%p", name, reinterpret_cast<void*>(&make_host_class));
+    if (Class old = objc_getClass(n)) return old;
+    Class x = objc_allocateClassPair([VellumMirrorMetalView class], n, 0);
+    add_method(x, @selector(accessibilityLabel), @encode(id), ^NSString*(id) { return @"Plugin UI"; });
+    if (shares_keyboard) install_key_ownership(x);
+    objc_registerClassPair(x);
+    return x;
+}
+
+Class host_class(bool shares_keyboard) {
+    static Class shared = make_host_class("VellumPluginViewHost", true);
+    static Class owned = make_host_class("VellumOwnedKeyboardViewHost", false);
+    return shares_keyboard ? shared : owned;
 }
 }
 

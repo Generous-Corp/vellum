@@ -24,6 +24,7 @@
 // SwiftUI is generated as source, so only what its binding manifest declares
 // (which anchors bind to what) is compared for that lane.
 
+#include <vellum/runtime/crypto.hpp>
 #include <vellum/state/store.hpp>
 #include <vellum/view/buttons.hpp>
 #include <vellum/view/data_display.hpp>
@@ -1249,6 +1250,89 @@ TEST_CASE("staged assets never write outside the staging directory",
         CHECK_FALSE(fs::exists(escaped));
     }
     CHECK_FALSE(fs::exists(escaped));
+}
+
+// Recovery by content hash names a file from the document's own hash text, so
+// it must not become a way to read a file the document could not name directly.
+TEST_CASE("an asset recovered by content hash stays inside its root and matches its hash",
+          "[view][import][asset-resolution]") {
+    const StagedAssets scratch(DesignIR{});
+    const auto document = scratch.dir() / "doc";
+    fs::create_directories(document);
+    const std::string bytes(reinterpret_cast<const char*>(kTinyPng), sizeof(kTinyPng));
+    const auto hash = vellum::runtime::sha256_hex(bytes);
+    const auto write = [](const fs::path& path, const std::string& content) {
+        fs::create_directories(path.parent_path());
+        std::ofstream(path, std::ios::binary) << content;
+    };
+    const auto source_for = [&](const std::string& content_hash) {
+        DesignIR ir;
+        ir.root.type = "image";
+        ir.root.attributes["srcAssetId"] = "art";
+        ir.root.style.width = 4.0f;
+        ir.root.style.height = 4.0f;
+        IRAssetRef asset;
+        asset.asset_id = "art";
+        asset.original_uri = "vellum-capture:///art.png";
+        asset.local_path = "missing.png";  // never resolves, so recovery runs
+        asset.content_hash = content_hash;
+        asset.mime = "image/png";
+        ir.asset_manifest.assets.push_back(std::move(asset));
+        auto root = build_native_view_tree(ir, ir.asset_manifest,
+                                           {.asset_base_directory = document});
+        REQUIRE(root != nullptr);
+        auto* image = dynamic_cast<ImageView*>(root.get());
+        return image ? image->image_source() : std::string{};
+    };
+
+    SECTION("a matching hash-named file inside the document is recovered") {
+        const auto file = document / (hash + ".png");
+        write(file, bytes);
+        CHECK(source_for(hash) == "file://" + file.lexically_normal().generic_string());
+        fs::remove(file);
+    }
+    SECTION("a hash that is not a bare digest is never used as a file name") {
+        // Never looked up at all, so not even a refusal names the outside file.
+        write(scratch.dir() / "outside.png", bytes);
+        for (const char* crafted : {"../outside", "sha256:../outside"}) {
+            const auto log = scratch.dir() / "stderr.log";
+            std::fflush(stderr);
+            const int saved = dup(fileno(stderr));
+            REQUIRE(std::freopen(log.c_str(), "w", stderr) != nullptr);
+            const auto source = source_for(crafted);
+            std::fflush(stderr);
+            dup2(saved, fileno(stderr));
+            close(saved);
+            std::ifstream in(log);
+            const std::string logged((std::istreambuf_iterator<char>(in)), {});
+            CHECK(source.find("outside.png") == std::string::npos);
+            CHECK(logged.find("outside.png") == std::string::npos);
+        }
+    }
+    SECTION("a hash-named file whose bytes do not match is refused") {
+        write(document / (hash + ".png"), "different-bytes");
+        CHECK(source_for(hash).find(hash) == std::string::npos);
+        fs::remove(document / (hash + ".png"));
+    }
+    SECTION("a packaged asset symlink pointing outside the document is refused") {
+        // Packaged recovery looks in assets/ by the manifest's leaf name.
+        write(scratch.dir() / "packaged-secret.png", bytes);
+        fs::create_directories(document / "assets");
+        std::error_code ec;
+        fs::create_symlink(scratch.dir() / "packaged-secret.png", document / "assets" / "missing.png",
+                           ec);
+        REQUIRE_FALSE(ec);
+        CHECK(source_for(hash).find("missing.png") == std::string::npos);
+        fs::remove(document / "assets" / "missing.png");
+    }
+    SECTION("a hash-named symlink pointing outside the document is refused") {
+        write(scratch.dir() / "secret.png", bytes);
+        std::error_code ec;
+        fs::create_symlink(scratch.dir() / "secret.png", document / (hash + ".png"), ec);
+        REQUIRE_FALSE(ec);
+        CHECK(source_for(hash).find(hash) == std::string::npos);
+        fs::remove(document / (hash + ".png"));
+    }
 }
 
 TEST_CASE("every generated fixture is compared, by exact name", "[emitter-conformance]") {

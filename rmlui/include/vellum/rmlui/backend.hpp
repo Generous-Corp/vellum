@@ -240,6 +240,11 @@ class VELLUM_RMLUI_API Backend {
     // loads; rejected for an unknown id, or an empty or whitespace-containing
     // class name.
     Status set_element_class(std::string_view element_id, std::string_view class_name, bool on);
+    // True while the document's focused element takes typed text: an editable
+    // `input` of a text-like type, or a `textarea`. A host that shares the
+    // keyboard with another application uses this to decide whether it needs
+    // keys at all.
+    [[nodiscard]] bool text_input_focused() const noexcept;
     [[nodiscard]] bool mouse_interacting() const noexcept;
     // Installs, or with an empty function removes, this Backend's log sink. It
     // stays in effect across close() and open(). Installing a sink never hides

@@ -674,6 +674,22 @@ Status Backend::process_text_input(std::string_view text) {
     return Status::ok;
 }
 
+bool Backend::text_input_focused() const noexcept {
+    if (!open_ || !runtime_ || !runtime_->context)
+        return false;
+    Rml::Element* focus = runtime_->context->GetFocusElement();
+    if (focus == nullptr || focus->HasAttribute("disabled") || focus->HasAttribute("readonly"))
+        return false;
+    const Rml::String& tag = focus->GetTagName();
+    if (tag == "textarea")
+        return true;
+    if (tag != "input")
+        return false;
+    const Rml::String type = focus->GetAttribute<Rml::String>("type", "text");
+    return type == "text" || type == "password" || type == "search" || type == "number" ||
+           type == "email" || type == "url" || type == "tel" || type.empty();
+}
+
 bool Backend::mouse_interacting() const noexcept {
     return open_ && runtime_ && runtime_->context && runtime_->context->IsMouseInteracting();
 }

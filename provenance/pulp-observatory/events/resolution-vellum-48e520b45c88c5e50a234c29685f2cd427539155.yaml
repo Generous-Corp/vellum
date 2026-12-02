@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-48e520b45c88c5e50a234c29685f2cd427539155",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:40:04Z",
+  "resolves": "vellum-48e520b45c88c5e50a234c29685f2cd427539155",
+  "disposition": "not-applicable",
+  "rationale": "Adds Vellum's detector behaviour test. 660 of its 707 non-trivial lines are verbatim in Pulp's test/test_cli_import_detect.cpp, so it is Pulp's own test carried with the ported detector. Nothing is owed to Pulp. Ruled by the Vellum lead under the owner's delegation recorded in pulp-planning vellum-move/DECISIONS.md, \"2026-11-30: owner delegates rulings to the Vellum lead\" (57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "48e520b45c88c5e50a234c29685f2cd427539155"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#803"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}

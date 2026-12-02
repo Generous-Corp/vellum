@@ -7,7 +7,23 @@ on:
         description: Extra installed HTML imports to time (measurement runs only)
         required: false
         default: '0'
+      ctest_parallel:
+        description: >-
+          Run ctest in parallel: `split` runs the gpu-labelled tests beside the
+          pr-fast and slow ones in the full proof; `on` also runs the cheap
+          lane's pr-fast tests with -j4. Default `off` (the repository variable
+          VELLUM_CTEST_PARALLEL sets the same levels for every other event).
+        required: false
+        type: choice
+        options: ['off', 'split', 'on']
+        default: 'off'
   pull_request:
+  # The nightly run is the reproducibility backstop: a pull request or queue
+  # run whose changed paths cannot alter the SDK link builds it once, and
+  # merge-queue proofs are reused by the push to main, so this run builds the
+  # SDK twice on main's tip when nothing else did.
+  schedule:
+    - cron: '23 9 * * *'
   # Merge-queue builds: the queue merges main's tip with the PR head on a
   # gh-readonly-queue/* ref and needs every required check on that commit.
   merge_group:
@@ -76,16 +92,21 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         timeout-minutes: 5
         shell: bash
-        env:
-          # A queue entry's first parent is the entry ahead of it in a batch;
-          # judge it against main's tip, so every batched change is classified.
-          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -uo pipefail
-          base="${QUEUE_BASE:-$GITHUB_SHA^1}"
+          # A queue entry is judged against main's tip. Its first parent, like the
+          # base the merge_group event names, can be an unlanded entry's group.
+          # Unless main's tip is strictly below this commit, the base stays empty
+          # and nothing is skipped.
+          base="$GITHUB_SHA^1"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+          fi
           classifier="$RUNNER_TEMP/base-classify-gpu-proof.py"
           verdict=""
-          if { [ "$GITHUB_EVENT_NAME" != merge_group ] || [ -n "$QUEUE_BASE" ]; } &&
+          if [ -n "$base" ] &&
              git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
              git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
                > "$RUNNER_TEMP/changed-paths" &&
@@ -162,7 +183,43 @@ jobs:
       # Set only in a pull-request run that proves the cheap lane in place of
       # the full GPU proof, which the merge group then runs on the merged tree.
       cheap: ${{ steps.depth.outputs.cheap }}
+      # Set only while VELLUM_STERILE_CONSUMER_MODE is `shadow` or `proof-vm`
+      # in a pull-request or queue run: the mode, the outcome of the
+      # sterile-consumer journey this job ran in its own VM, and `true` when
+      # that journey passed in `proof-vm` mode and stands for sterile-consumer.
+      sterile_vm_mode: ${{ steps.sterile-in-vm.outputs.mode }}
+      sterile_vm_result: ${{ steps.sterile-in-vm.outputs.result }}
+      sterile_in_proof_vm: ${{ steps.sterile-in-vm.outputs.reported }}
     steps:
+      # VELLUM_STERILE_CONSUMER_MODE chooses where a pull-request or queue
+      # run's sterile-consumer journey runs. Unset, any other value, and every
+      # other event: none of the sterile steps in this job run, and
+      # sterile-consumer boots its own VM exactly as before. `shadow` also runs
+      # the journey at the end of this job, and sterile-consumer still runs it
+      # in its own VM and reports any disagreement. `proof-vm` lets a passing
+      # in-VM journey stand for sterile-consumer, which then only verifies its
+      # evidence; an in-VM failure sends sterile-consumer to its own VM as
+      # before. The environment is recorded here, before checkout, so the
+      # journey starts from what a fresh job on this runner starts with.
+      - name: Record the starting environment for the in-VM sterile journey
+        if: (vars.VELLUM_STERILE_CONSUMER_MODE == 'shadow' || vars.VELLUM_STERILE_CONSUMER_MODE == 'proof-vm') && (github.event_name == 'merge_group' || github.event_name == 'pull_request')
+        # Never fails the proof: without the recording the seal refuses and
+        # sterile-consumer runs the journey in its own VM.
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/vellum-sterile-vm"
+          (umask 077 && env -0 > "$RUNNER_TEMP/vellum-sterile-vm/baseline.env")
+
+      - name: Choose where the sterile-consumer journey runs
+        id: sterile-mode
+        if: (vars.VELLUM_STERILE_CONSUMER_MODE == 'shadow' || vars.VELLUM_STERILE_CONSUMER_MODE == 'proof-vm') && (github.event_name == 'merge_group' || github.event_name == 'pull_request')
+        continue-on-error: true
+        env:
+          MODE: ${{ vars.VELLUM_STERILE_CONSUMER_MODE }}
+        run: echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+
       - name: Check out full preserved Vellum history without credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -206,16 +263,21 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         timeout-minutes: 5
         shell: bash
-        env:
-          # A queue entry's first parent is the entry ahead of it in a batch;
-          # judge it against main's tip, so every batched change is classified.
-          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -uo pipefail
-          base="${QUEUE_BASE:-$GITHUB_SHA^1}"
+          # A queue entry is judged against main's tip. Its first parent, like the
+          # base the merge_group event names, can be an unlanded entry's group.
+          # Unless main's tip is strictly below this commit, the base stays empty
+          # and nothing is skipped.
+          base="$GITHUB_SHA^1"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+          fi
           classifier="$RUNNER_TEMP/base-classify-gpu-proof.py"
           verdict=""
-          if { [ "$GITHUB_EVENT_NAME" != merge_group ] || [ -n "$QUEUE_BASE" ]; } &&
+          if [ -n "$base" ] &&
              git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
              git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
                > "$RUNNER_TEMP/changed-paths" &&
@@ -397,6 +459,36 @@ jobs:
           jobs=$(( jobs < 1 ? 1 : jobs > 16 ? 16 : jobs ))
           echo "VELLUM_BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
           echo "Building with $jobs jobs ($cores cores, $(( memory_bytes / 1024 / 1024 / 1024 )) GiB)"
+          # The cheap, release GPU and ASan configures compile through ccache
+          # only on a fleet VM whose ccache write layer is attached: the shared
+          # store mounted read-only, new entries in a guest-local job layer that
+          # the host promotes only for a green merge_group or push to main job,
+          # judged from its own GitHub receipt. Anywhere else (a hosted runner,
+          # a lane that still mounts a writable cache, a release tag, the
+          # nightly, a dispatch) the builds run exactly as before. The launcher
+          # goes to those three configures as -D, never through the
+          # environment, so the reproducibility and archive builds, which run
+          # with CCACHE_DISABLE=1, can never pick it up.
+          launcher=""
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            pull_request:*|merge_group:*|push:refs/heads/main)
+              if command -v ccache >/dev/null 2>&1 &&
+                 [ "${CCACHE_REMOTE_ONLY:-}" = true ] &&
+                 case "${CCACHE_REMOTE_STORAGE:-}" in
+                   *"/.tartci-ccache/shared|read-only "*) true ;;
+                   *) false ;;
+                 esac; then
+                launcher="$(command -v ccache)"
+              fi
+              ;;
+          esac
+          if [ -n "$launcher" ]; then
+            echo "VELLUM_CCACHE_LAUNCHER=$launcher" >> "$GITHUB_ENV"
+            echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+            echo "Compiling through $("$launcher" --version | head -n 1) with the tartci write layer"
+          else
+            echo "Compiling without ccache"
+          fi
 
 
       - name: Download and verify the locked Skia and Dawn archive
@@ -488,11 +580,29 @@ jobs:
           cache: npm
           cache-dependency-path: packages/vellum-ui/package-lock.json
 
-      - name: Verify the exact release source contract
+      - name: Start the exact release source contract
         if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
+        shell: bash
         run: |
-          python3 -I scripts/run_ci_lane.py --lane release-source
+          set -euo pipefail
+          # A pull request or merge group skips the entries a required Linux
+          # check (product-quality, provenance-verify) runs on the same event
+          # (`linux_covered` in scripts/ci_lanes.json, proved by
+          # scripts/test_ci_lanes.py). When this step runs, pushes, tags and
+          # dispatches run every entry. A main push that reuses a queue proof
+          # keeps the existing reuse path above and does not execute this step.
+          #
+          # The Python tests are single-threaded and read only tracked source,
+          # so they run from a detached worktree beside the builds below and
+          # are joined before the first step that needs their verdict
+          # (scripts/background_lane.sh). The separate tree keeps a build
+          # directory out of the tests' view of the repository.
           npm run check --prefix packages/vellum-design-ir
+          tree="$RUNNER_TEMP/release-source-tree"
+          if [ -e "$tree" ]; then git worktree remove --force "$tree"; fi
+          git worktree add --detach "$tree" HEAD
+          bash scripts/background_lane.sh start release-source "$tree" -- \
+            python3 -I scripts/run_ci_lane.py --lane release-source --event "$GITHUB_EVENT_NAME"
 
       - name: Build the installed TypeScript and JSX Phase 3 fixture
         if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
@@ -532,6 +642,20 @@ jobs:
           printf 'VELLUM_PHASE3_TEST_BUNDLE=%s\n' "$bundle" \
             >> "$GITHUB_ENV"
 
+      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/mirror/fetch_view_audio_archive.py \
+            --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp \
+            --output-dir "$RUNNER_TEMP/pulp-view-audio" \
+            --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
+          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
+            "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
+
       # The cheap pull-request lane: the same configure as the full proof
       # (the pinned Skia/Dawn archive, mirror and RmlUi included) without the
       # GPU adapter, so a compile or link error anywhere in the GPU backend
@@ -540,6 +664,10 @@ jobs:
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
         run: |
           cmake -S . -B build-cheap \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJC_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJCXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
             -DCMAKE_BUILD_TYPE=Release \
             -DVELLUM_BUILD_TESTS=ON \
             -DVELLUM_REQUIRE_GPU=ON \
@@ -548,13 +676,55 @@ jobs:
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
             -DVELLUM_ENABLE_MIRROR=ON \
             -DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR" \
+            -DVELLUM_ENABLE_DRACO=ON \
+            -DVELLUM_VIEW_AUDIO_ARCHIVE="$VELLUM_VIEW_AUDIO_ARCHIVE" \
             -DVELLUM_ENABLE_RMLUI=ON \
             -DVELLUM_RMLUI_VELLUM_RENDERER=ON
           cmake --build build-cheap --parallel "$VELLUM_BUILD_JOBS"
+          if [ -n "${VELLUM_CCACHE_LAUNCHER:-}" ]; then "$VELLUM_CCACHE_LAUNCHER" --show-stats || true; fi
 
       - name: Run the pr-fast tests
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
-        run: ctest --test-dir build-cheap -L pr-fast --no-tests=error --output-on-failure
+        env:
+          CTEST_PARALLEL_SETTING: ${{ (github.event_name == 'workflow_dispatch' && inputs.ctest_parallel) || vars.VELLUM_CTEST_PARALLEL || 'off' }}
+        run: |
+          # Only the level `on` runs the pr-fast tests in parallel; any other
+          # value, including an unknown one, keeps the serial run.
+          parallel=""
+          if [ "$CTEST_PARALLEL_SETTING" = on ]; then parallel=yes; fi
+          status=0
+          ctest --test-dir build-cheap -L pr-fast --no-tests=error --output-on-failure ${parallel:+-j4} || status=$?
+          # The slow-class tests the base lists in scripts/ctest_classes.json
+          # under cheap-lane-extra also run here: the cheap configure passes
+          # them the view-audio archive, so they no longer first meet a change
+          # in the merge group. The list and the script that reads it come from
+          # the base, so a pull request cannot drop a test from this lane. A
+          # base without them (or without a git history to read) adds none.
+          base="$GITHUB_SHA^1"
+          selector="$RUNNER_TEMP/base-ctest-selection.py"
+          classes="$RUNNER_TEMP/base-ctest-classes.json"
+          extra=""
+          if git show "$base:scripts/ctest_selection.py" > "$selector" 2>/dev/null &&
+             git show "$base:scripts/ctest_classes.json" > "$classes" 2>/dev/null; then
+            extra="$(python3 -I "$selector" cheap-lane-extra "$classes" --regex)" || { echo "::error::the base's cheap-lane-extra list is malformed"; status=1; extra=""; }
+          fi
+          if [ -n "$extra" ]; then
+            # Every listed test must exist in this build: a regex that matches
+            # fewer tests than the list names would silently run less.
+            want="$(python3 -I "$selector" cheap-lane-extra "$classes" | wc -l | tr -d ' ')"
+            have="$(ctest --test-dir build-cheap -N -R "$extra" | sed -n 's/^Total Tests: //p')"
+            if [ "$have" != "$want" ]; then
+              echo "::error::the cheap lane found $have of the $want tests the base lists in cheap-lane-extra"
+              status=1
+            else
+              ctest --test-dir build-cheap -R "$extra" --no-tests=error --output-on-failure ${parallel:+-j4} || status=$?
+            fi
+          fi
+          exit "$status"
+
+      - name: Verify the exact release source contract
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
+        run: bash scripts/background_lane.sh join release-source
 
       # Re-derive the verdict from scratch: the cheap lane may stand in for the
       # full proof only on a pull request, for a change the base's classifier
@@ -579,24 +749,14 @@ jobs:
             exit 1
           fi
 
-      - name: Fetch and verify the pinned Pulp view-audio archive
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          python3 tools/mirror/fetch_view_audio_archive.py \
-            --root "$GITHUB_WORKSPACE" \
-            --repository Generous-Corp/pulp \
-            --output-dir "$RUNNER_TEMP/pulp-view-audio" \
-            --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
-          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
-            "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
-
       - name: Build the release GPU slice
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         run: |
           cmake -S . -B build-gpu \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJC_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJCXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
             -DCMAKE_BUILD_TYPE=Release \
             -DVELLUM_BUILD_TESTS=ON \
             -DVELLUM_REQUIRE_GPU=ON \
@@ -605,6 +765,7 @@ jobs:
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
             -DVELLUM_ENABLE_MIRROR=ON \
             -DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR" \
+            -DVELLUM_ENABLE_DRACO=ON \
             -DVELLUM_VIEW_AUDIO_ARCHIVE="$VELLUM_VIEW_AUDIO_ARCHIVE" \
             -DVELLUM_GPU_RUNTIME_PREFIX="$RUNNER_TEMP/gpu-runtime-prefix" \
             -DVELLUM_ENABLE_V8=ON \
@@ -612,6 +773,7 @@ jobs:
             -DVELLUM_ENABLE_RMLUI=ON \
             -DVELLUM_RMLUI_VELLUM_RENDERER=ON
           cmake --build build-gpu --parallel "$VELLUM_BUILD_JOBS"
+          if [ -n "${VELLUM_CCACHE_LAUNCHER:-}" ]; then "$VELLUM_CCACHE_LAUNCHER" --show-stats || true; fi
 
       - name: Stress parallel text shaping in Release
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
@@ -625,6 +787,10 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S . -B build-gpu-asan \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJC_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJCXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
             -DCMAKE_BUILD_TYPE=Release \
             -DVELLUM_BUILD_TESTS=ON \
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
@@ -634,6 +800,7 @@ jobs:
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE"
           cmake --build build-gpu-asan \
             --target vellum-text-shaping-concurrency-test --parallel "$VELLUM_BUILD_JOBS"
+          if [ -n "${VELLUM_CCACHE_LAUNCHER:-}" ]; then "$VELLUM_CCACHE_LAUNCHER" --show-stats || true; fi
           ASAN_OPTIONS=abort_on_error=1:detect_leaks=0:halt_on_error=1 \
           VELLUM_TEXT_STRESS_ROUNDS=20 \
             ./build-gpu-asan/vellum-text-shaping-concurrency-test
@@ -704,78 +871,61 @@ jobs:
             --fixture phase3 \
             > "$RUNNER_TEMP/phase3-browser-evidence.json"
 
-      - name: Verify renderer provenance and byte identity
+      - name: Verify the exact release source contract
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
-        run: |
-          python3 -I tools/provenance/verify_renderer_dependency.py \
-            --archive "$VELLUM_SKIA_ARCHIVE" \
-            --require-macho
+        run: bash scripts/background_lane.sh join release-source
 
-      - name: Prove and install the gpu-runtime package for mirror consumers
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The installed native-editor consumer uses the separately published
-          # runtime package, so prepare that exact prefix before ctest runs.
-          for build in first second; do
-            python3 scripts/build_gpu_runtime_artifact.py \
-              --renderer-archive "$VELLUM_SKIA_ARCHIVE" \
-              --source-commit "$GITHUB_SHA" \
-              --output-dir "$RUNNER_TEMP/gpu-runtime-$build" \
-              --json > "$RUNNER_TEMP/gpu-runtime-$build.json"
-          done
-          archive="vellum-gpu-runtime-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz"
-          cmp "$RUNNER_TEMP/gpu-runtime-first/$archive" "$RUNNER_TEMP/gpu-runtime-second/$archive"
-          cp "$RUNNER_TEMP/gpu-runtime-first/$archive" "$RUNNER_TEMP/$archive"
-          runtime_prefix="$RUNNER_TEMP/gpu-runtime-prefix"
-          mkdir -p "$runtime_prefix"
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$runtime_prefix"
-          test -f "$runtime_prefix/lib/cmake/VellumGpuRuntime/VellumGpuRuntimeConfig.cmake"
-          python3 scripts/verify_gpu_runtime_artifact.py \
-            --archive "$RUNNER_TEMP/$archive" \
-            --repo "$GITHUB_WORKSPACE" \
-            --renderer-archive "$VELLUM_SKIA_ARCHIVE" \
-            --consumer --require-adapter \
-            --output "$RUNNER_TEMP/gpu-runtime-verification.json"
-          (cd "$RUNNER_TEMP" && shasum -a 256 "$archive" > vellum-gpu-runtime.sha256)
-
-      - name: Run native, capture, and sterile-consumer tests
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
-        run: |
-          VELLUM_MIRROR_LIVE_GPU=1 \
-            ctest --test-dir build-gpu --output-on-failure
-          ./build-gpu/apps/gpu-native/vellum-gpu-native.app/Contents/MacOS/vellum-gpu-native \
-            --self-test --capture "$RUNNER_TEMP/vellum-gpu-proof.png" \
-            | tee "$RUNNER_TEMP/vellum-gpu-proof.txt"
-          file "$RUNNER_TEMP/vellum-gpu-proof.png"
-          shasum -a 256 "$RUNNER_TEMP/vellum-gpu-proof.png" \
-            > "$RUNNER_TEMP/vellum-gpu-proof.sha256"
-
-      - name: Execute every declared parity proof
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && hashFiles('provenance/authority/expansions/full-design-import-render-v1/parity-completion-1.json') != ''
-        run: |
-          python3 scripts/run_parity_proofs.py \
-            --completion provenance/authority/expansions/full-design-import-render-v1/parity-completion-1.json \
-            --web-payload "$RUNNER_TEMP/web-payload" \
-            --output "$RUNNER_TEMP/vellum-parity-proof-execution.json"
-
-      - name: Upload parity proof execution receipt
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && hashFiles('provenance/authority/expansions/full-design-import-render-v1/parity-completion-1.json') != ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: vellum-parity-proof-execution
-          path: ${{ runner.temp }}/vellum-parity-proof-execution.json
-          if-no-files-found: error
-          retention-days: 14
-
+      # Runs before the long ctest pass: it reads only the pinned Skia archive,
+      # the web payload above, and the mirror dependencies the GPU build fetched,
+      # and nothing ctest produces, so a reproducibility failure now ends the run
+      # before the serial test pass instead of after it. Later steps read the
+      # archive, checksums and installer copies it leaves in RUNNER_TEMP.
       - name: Prove the installed SDK artifact is reproducible
+        id: sdk-reproducible
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         shell: bash
+        env:
+          # A byte comparison must never compare a cached object with itself.
+          CCACHE_DISABLE: "1"
         run: |
           set -euo pipefail
           first="$RUNNER_TEMP/sdk-first"
           second="$RUNNER_TEMP/sdk-second"
+          # Building the SDK twice and comparing the bytes is the
+          # reproducibility proof. A pull request or queue run builds it once
+          # only when every changed path is known documentation
+          # (scripts/sdk_repro_inputs.py, read from the base, never from the
+          # change). Pushes to main, release tags, the nightly run and
+          # dispatches always build twice, and so does any doubt: no base, an
+          # unreadable diff, an unexpected answer.
+          single_build=false
+          case "$GITHUB_EVENT_NAME" in
+            pull_request|merge_group)
+              # A queue entry is judged against main's tip. Its first parent, like the
+              # base the merge_group event names, can be an unlanded entry's group.
+              # Unless main's tip is strictly below this commit, the base stays empty
+              # and nothing is skipped.
+              base="$GITHUB_SHA^1"
+              if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+                base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+                  [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+                  git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+              fi
+              decider="$RUNNER_TEMP/base-sdk-repro-inputs.py"
+              repro_verdict=""
+              if [ -n "$base" ] &&
+                 git show "$base:scripts/sdk_repro_inputs.py" > "$decider" 2>/dev/null &&
+                 git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
+                   > "$RUNNER_TEMP/sdk-repro-paths" &&
+                 repro_verdict="$(python3 -I "$decider" --files0-from "$RUNNER_TEMP/sdk-repro-paths")" &&
+                 [ "$repro_verdict" = not-required ]; then
+                single_build=true
+                echo "::notice::Only known documentation changed; building the SDK once"
+              else
+                echo "::notice::Building the SDK twice (verdict: ${repro_verdict:-unavailable})"
+              fi
+              ;;
+          esac
           node_binary="$(command -v node)"
           node_version="$(node -p 'process.versions.node')"
           node_platform="$(node -p 'process.platform')"
@@ -828,7 +978,10 @@ jobs:
           # building serially, minutes apart, so a wall-clock byte two
           # simultaneous builds would share still fails the comparison before
           # any release.
-          if [ "$VELLUM_BUILD_JOBS" -ge 4 ] && {
+          if [ "$single_build" = true ]; then
+            build_sdk first "$first" "$RUNNER_TEMP/sdk-first.json" \
+              "$VELLUM_MIRROR_DEPS_DIR" "$VELLUM_BUILD_JOBS"
+          elif [ "$VELLUM_BUILD_JOBS" -ge 4 ] && {
             [ "$GITHUB_EVENT_NAME" = pull_request ] ||
             [ "$GITHUB_EVENT_NAME" = merge_group ] ||
             [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]
@@ -872,8 +1025,10 @@ jobs:
           archive="$VELLUM_RELEASE_ARCHIVE"
           test "$archive" = \
             "vellum-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz"
-          python3 scripts/compare_sdk_archives.py "$first/$archive" "$second/$archive"
-          cmp "$first/SHA256SUMS" "$second/SHA256SUMS"
+          if [ "$single_build" != true ]; then
+            python3 scripts/compare_sdk_archives.py "$first/$archive" "$second/$archive"
+            cmp "$first/SHA256SUMS" "$second/SHA256SUMS"
+          fi
           (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
           shasum -a 256 "$first/$archive" > "$RUNNER_TEMP/vellum-sdk.sha256"
           cp "$first/$archive" "$RUNNER_TEMP/$archive"
@@ -896,9 +1051,185 @@ jobs:
             --output "$RUNNER_TEMP/vellum-sterile-acceptance.tar.gz" \
             --json > "$RUNNER_TEMP/sterile-acceptance-bundle.json"
 
+      # The two SDK builds are compared byte for byte, and nothing kept either
+      # build when they differed, so an intermittent difference in one member
+      # (the Skia/Dawn provider dylib) could not be examined afterwards.
+      - name: Keep both SDK builds when they differ
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && failure() && steps.sdk-reproducible.outcome == 'failure'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-sdk-reproducibility-mismatch
+          path: |
+            ${{ runner.temp }}/sdk-first/*.tar.gz
+            ${{ runner.temp }}/sdk-second/*.tar.gz
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # A fresh VM has none of the builder's directories, so an SDK file that
+      # names one only works where it was built; the in-VM sterile journey
+      # would not notice, because the path still resolves here. Fail on the
+      # builder's exact roots: the runner directory, the tool cache, the
+      # per-user Darwin directory and the home's Library and dot entries.
+      # Not a generic /Users/ rule: the bundled node and the Skia provider
+      # carry /Users/ strings from their own build machines. The roots come
+      # from the runner (see scripts/scan_sdk_builder_paths.py), and the scan
+      # fails if it read nothing.
+      - name: Scan the SDK archive for the builder's own paths
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/scan_sdk_builder_paths.py \
+            --archive "$RUNNER_TEMP/$VELLUM_RELEASE_ARCHIVE" \
+            --builder-roots-from-env \
+            --output "$RUNNER_TEMP/sdk-builder-paths.json"
+
+      - name: Verify renderer provenance and byte identity
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        run: |
+          python3 -I tools/provenance/verify_renderer_dependency.py \
+            --archive "$VELLUM_SKIA_ARCHIVE" \
+            --require-macho
+
+      - name: Prove and install the gpu-runtime package for mirror consumers
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        shell: bash
+        env:
+          # A byte comparison must never compare a cached object with itself.
+          CCACHE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          # The installed native-editor consumer uses the separately published
+          # runtime package, so prepare that exact prefix before ctest runs.
+          for build in first second; do
+            python3 scripts/build_gpu_runtime_artifact.py \
+              --renderer-archive "$VELLUM_SKIA_ARCHIVE" \
+              --source-commit "$GITHUB_SHA" \
+              --output-dir "$RUNNER_TEMP/gpu-runtime-$build" \
+              --json > "$RUNNER_TEMP/gpu-runtime-$build.json"
+          done
+          archive="vellum-gpu-runtime-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz"
+          cmp "$RUNNER_TEMP/gpu-runtime-first/$archive" "$RUNNER_TEMP/gpu-runtime-second/$archive"
+          cp "$RUNNER_TEMP/gpu-runtime-first/$archive" "$RUNNER_TEMP/$archive"
+          runtime_prefix="$RUNNER_TEMP/gpu-runtime-prefix"
+          mkdir -p "$runtime_prefix"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$runtime_prefix"
+          test -f "$runtime_prefix/lib/cmake/VellumGpuRuntime/VellumGpuRuntimeConfig.cmake"
+          python3 scripts/verify_gpu_runtime_artifact.py \
+            --archive "$RUNNER_TEMP/$archive" \
+            --repo "$GITHUB_WORKSPACE" \
+            --renderer-archive "$VELLUM_SKIA_ARCHIVE" \
+            --consumer --require-adapter \
+            --output "$RUNNER_TEMP/gpu-runtime-verification.json"
+          (cd "$RUNNER_TEMP" && shasum -a 256 "$archive" > vellum-gpu-runtime.sha256)
+
+      - name: Run native, capture, and sterile-consumer tests
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        env:
+          CTEST_PARALLEL_SETTING: ${{ (github.event_name == 'workflow_dispatch' && inputs.ctest_parallel) || vars.VELLUM_CTEST_PARALLEL || 'off' }}
+        run: |
+          set -uo pipefail
+          export VELLUM_MIRROR_LIVE_GPU=1
+          # The levels `split` and `on` run two ctest processes at once: the
+          # gpu-labelled tests (one at a time, as before) beside the pr-fast
+          # and slow ones (also one at a time). The labels are the classes of
+          # scripts/ctest_classes.json, disjoint and complete by construction,
+          # and the counts are checked here too: any gap runs the serial pass.
+          gpu_label='^gpu$'
+          other_label='^(pr-fast|slow)$'
+          # The tests the manifest lists under run-first run before the rest,
+          # so the ones that most often fail end the job early instead of
+          # after the whole pass. They are left out of every later selection,
+          # so each still runs exactly once.
+          excl=()
+          first="$(python3 -I scripts/ctest_selection.py run-first scripts/ctest_classes.json --regex)" || exit 1
+          if [ -n "$first" ]; then
+            first_want="$(python3 -I scripts/ctest_selection.py run-first scripts/ctest_classes.json | wc -l | tr -d ' ')"
+            first_have="$(ctest --test-dir build-gpu -N -R "$first" | sed -n 's/^Total Tests: //p')"
+            if [ "$first_have" != "$first_want" ]; then
+              echo "::error::ctest found $first_have of the $first_want tests the manifest lists in run-first"
+              exit 1
+            fi
+            ctest --test-dir build-gpu -R "$first" --no-tests=error --output-on-failure || exit 1
+            excl=(-E "$first")
+          fi
+          serial=true
+          if [ "$CTEST_PARALLEL_SETTING" = split ] || [ "$CTEST_PARALLEL_SETTING" = on ]; then
+            count() { ctest --test-dir build-gpu -N ${excl[@]+"${excl[@]}"} "$@" | sed -n 's/^Total Tests: //p'; }
+            all="$(count || true)"; gpu="$(count -L "$gpu_label" || true)"
+            other="$(count -L "$other_label" || true)"
+            # The overlap is counted by test name, so the check does not depend
+            # on how CTest combines repeated -L options.
+            names() { ctest --test-dir build-gpu -N ${excl[@]+"${excl[@]}"} "$@" | sed -n 's/^ *Test *#[0-9]*: //p' | sort -u; }
+            both="$(comm -12 <(names -L "$gpu_label") <(names -L "$other_label") | wc -l | tr -d ' ' || true)"
+            if [[ "$all" =~ ^[0-9]+$ && "$gpu" =~ ^[0-9]+$ && "$other" =~ ^[0-9]+$ && "$both" =~ ^[0-9]+$ ]] &&
+               [ "$all" -gt 0 ] && [ "$gpu" -gt 0 ] && [ "$other" -gt 0 ] &&
+               [ "$both" -eq 0 ] && [ $(( gpu + other )) -eq "$all" ]; then
+              serial=false
+            else
+              echo "::warning::ctest labels do not partition the tests (all=$all gpu=$gpu other=$other both=$both); running them serially"
+            fi
+          fi
+          if [ "$serial" = true ]; then
+            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} --output-on-failure
+          else
+            # Each process keeps its own log: both would otherwise write
+            # build-gpu/Testing/Temporary/LastTest.log. ctest has no option to
+            # move its other bookkeeping (LastTestsFailed.log, CTestCostData.txt)
+            # out of the shared build tree; nothing in this workflow reads
+            # them, and ctest ignores a cost file it cannot parse, so the
+            # processes can overwrite each other's copies without changing a
+            # result. The trial run checks the logs for ctest errors.
+            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} -L "$gpu_label" --no-tests=error --output-on-failure \
+              --output-log "$RUNNER_TEMP/ctest-gpu.log" > "$RUNNER_TEMP/ctest-gpu.out" 2>&1 &
+            gpu_pid=$!
+            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
+              --output-log "$RUNNER_TEMP/ctest-other.log" > "$RUNNER_TEMP/ctest-other.out" 2>&1 &
+            other_pid=$!
+            gpu_status=0
+            other_status=0
+            wait "$gpu_pid" || gpu_status=$?
+            wait "$other_pid" || other_status=$?
+            for part in gpu other; do
+              echo "::group::ctest $part tests"
+              cat "$RUNNER_TEMP/ctest-$part.out"
+              echo "::endgroup::"
+            done
+            if [ "$gpu_status" -ne 0 ] || [ "$other_status" -ne 0 ]; then
+              echo "::error::ctest exited $gpu_status (gpu tests) and $other_status (pr-fast and slow tests)"
+              exit 1
+            fi
+          fi
+          ./build-gpu/apps/gpu-native/vellum-gpu-native.app/Contents/MacOS/vellum-gpu-native \
+            --self-test --capture "$RUNNER_TEMP/vellum-gpu-proof.png" \
+            | tee "$RUNNER_TEMP/vellum-gpu-proof.txt"
+          file "$RUNNER_TEMP/vellum-gpu-proof.png"
+          shasum -a 256 "$RUNNER_TEMP/vellum-gpu-proof.png" \
+            > "$RUNNER_TEMP/vellum-gpu-proof.sha256"
+
+      - name: Execute every declared parity proof
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && hashFiles('provenance/authority/expansions/full-design-import-render-v1/parity-completion-1.json') != ''
+        run: |
+          python3 scripts/run_parity_proofs.py \
+            --completion provenance/authority/expansions/full-design-import-render-v1/parity-completion-1.json \
+            --web-payload "$RUNNER_TEMP/web-payload" \
+            --output "$RUNNER_TEMP/vellum-parity-proof-execution.json"
+
+      - name: Upload parity proof execution receipt
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && hashFiles('provenance/authority/expansions/full-design-import-render-v1/parity-completion-1.json') != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-parity-proof-execution
+          path: ${{ runner.temp }}/vellum-parity-proof-execution.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Prove the RmlUi SDK archive is reproducible and consumable
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         shell: bash
+        env:
+          # A byte comparison must never compare a cached object with itself.
+          CCACHE_DISABLE: "1"
         run: |
           set -euo pipefail
           # vellum-rmlui-sdk-<version>-darwin-arm64.tar.gz, the optional
@@ -937,6 +1268,19 @@ jobs:
           cmake --build "$build" --parallel "$VELLUM_BUILD_JOBS"
           "$build/vellum-rmlui-native-metal-consumer"
           "$build/vellum-rmlui-core-consumer"
+
+      # The gpu-runtime and RmlUi archives ship beside the SDK, so they are
+      # held to the same builder-path scan.
+      - name: Scan the gpu-runtime and RmlUi archives for the builder's own paths
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/scan_sdk_builder_paths.py \
+            --archive "$RUNNER_TEMP/vellum-gpu-runtime-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz" \
+            --archive "$RUNNER_TEMP/vellum-rmlui-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz" \
+            --builder-roots-from-env \
+            --output "$RUNNER_TEMP/runtime-builder-paths.json"
 
       - name: Verify the binary deployment boundary
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
@@ -1245,17 +1589,24 @@ jobs:
       - name: Prove a skipped proof was allowed
         if: always() && steps.classify.outputs.unaffected == 'true'
         shell: bash
-        env:
-          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           case "$GITHUB_EVENT_NAME" in pull_request|merge_group) ;; *)
             echo "::error::a $GITHUB_EVENT_NAME run may not skip the proof"; exit 1 ;;
           esac
-          if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -z "$QUEUE_BASE" ]; then
-            echo "::error::a queue run without merge_group.base_sha may not skip the proof"; exit 1
+          # A queue entry is judged against main's tip. Its first parent, like the
+          # base the merge_group event names, can be an unlanded entry's group.
+          # Unless main's tip is strictly below this commit, the base stays empty
+          # and nothing is skipped.
+          base="$GITHUB_SHA^1"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
           fi
-          base="${QUEUE_BASE:-$GITHUB_SHA^1}"
+          if [ -z "$base" ]; then
+            echo "::error::a queue run without main's tip below it may not skip the proof"; exit 1
+          fi
           guard="$RUNNER_TEMP/guard-classify-gpu-proof.py"
           git show "$base:scripts/classify_gpu_proof.py" > "$guard"
           git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/guard-paths"
@@ -1264,6 +1615,7 @@ jobs:
             echo "::error::the proof was skipped, but the base's classifier says: $verdict"
             exit 1
           fi
+          printf '%s\n' "$base" > "$RUNNER_TEMP/guard-base"
           tr '\0' '\n' < "$RUNNER_TEMP/guard-paths"
 
       # What a later push to main needs to prove it may report this skipped
@@ -1275,8 +1627,6 @@ jobs:
       - name: Record the classifier-skip equivalence receipt
         if: steps.classify.outputs.unaffected == 'true' && github.event_name == 'merge_group'
         shell: bash
-        env:
-          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/gpu-classifier-skip"
@@ -1285,7 +1635,8 @@ jobs:
           def git(*args):
               return subprocess.run(["git", *args], check=True, text=True,
                                     capture_output=True).stdout.strip()
-          base, sha = os.environ["QUEUE_BASE"], os.environ["GITHUB_SHA"]
+          sha = os.environ["GITHUB_SHA"]
+          base = open(os.path.join(os.environ["RUNNER_TEMP"], "guard-base")).read().strip()
           paths = open(os.path.join(os.environ["RUNNER_TEMP"], "guard-paths"), "rb").read()
           receipt = {
               "schema": "vellum.gpu-classifier-skip.v1",
@@ -1355,6 +1706,8 @@ jobs:
             ${{ runner.temp }}/sdk-second.json
             ${{ runner.temp }}/sdk-build-memory.log
             ${{ runner.temp }}/sdk-verification.json
+            ${{ runner.temp }}/sdk-builder-paths.json
+            ${{ runner.temp }}/runtime-builder-paths.json
             ${{ runner.temp }}/vellum-gpu-runtime-${{ env.VELLUM_RELEASE_VERSION }}-darwin-arm64.tar.gz
             ${{ runner.temp }}/vellum-gpu-runtime.sha256
             ${{ runner.temp }}/gpu-runtime-first.json
@@ -1378,6 +1731,208 @@ jobs:
             ${{ runner.temp }}/pulp-view-audio-archive.json
           if-no-files-found: warn
           retention-days: 90
+
+      # The in-VM sterile-consumer journey (VELLUM_STERILE_CONSUMER_MODE above).
+      # It runs last, after every proof step passed and the evidence above is
+      # uploaded. scripts/sterile_proof_vm.py moves the checkout and every
+      # build output in RUNNER_TEMP into an unreadable quarantine outside the
+      # roots the journey searches, leaves the empty workspace a fresh job
+      # has, and stops build processes still running; it first proves its own
+      # check finds the checkout, the build outputs and the leaked environment
+      # before they are moved. Each journey command then runs in the job's
+      # starting environment with a fresh HOME and TMPDIR, after the same
+      # check passes. The inputs come from the uploaded evidence artifact, as
+      # in sterile-consumer. None of these steps can fail this job: the
+      # outcome goes to sterile-consumer through the job outputs.
+      - name: Seal the checkout and build outputs away from the journey
+        id: sterile-seal
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-mode.outputs.mode != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/vellum-sterile-vm"
+          cp "$GITHUB_WORKSPACE/scripts/sterile_proof_vm.py" "$stage/sterile_proof_vm.py"
+          python3 -I "$stage/sterile_proof_vm.py" seal \
+            --workspace "$GITHUB_WORKSPACE" \
+            --runner-temp "$RUNNER_TEMP" \
+            --runner-workspace "$RUNNER_WORKSPACE" \
+            --quarantine "$(dirname "$RUNNER_TEMP")/_vellum-sterile-quarantine-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --keep vellum-sterile-vm \
+            --baseline "$stage/baseline.env" \
+            --receipt "$stage/quarantine.json"
+          mkdir -m 700 "$stage/home" "$stage/tmp" "$stage/out"
+
+      - name: Download only the release-shaped inputs
+        id: sterile-input
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-seal.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: vellum-gpu-macos-arm64-evidence
+          path: ${{ runner.temp }}/vellum-sterile-vm/input
+
+      - name: Run the complete installed journey without a framework checkout
+        id: sterile-journey
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-input.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/vellum-sterile-vm"
+          input="$stage/input"
+          root="$stage/sterile/vellum-sterile-acceptance"
+          # The variables sterile-consumer's journey has at each point: its
+          # job env and what its steps add to GITHUB_ENV, in the same order.
+          sets=(--set "VELLUM_RELEASE_ARCHIVE=$VELLUM_RELEASE_ARCHIVE"
+                --set "VELLUM_CHROME_PATH=$VELLUM_CHROME_PATH")
+          sterile() {
+            python3 -I "$stage/sterile_proof_vm.py" exec \
+              --baseline "$stage/baseline.env" --receipt "$stage/quarantine.json" \
+              --home "$stage/home" --tmpdir "$stage/tmp" \
+              --report "$stage/out/isolation-checks.json" "${sets[@]}" -- "$@" || {
+              status=$?
+              # 3: the isolation check refused to run the command. That is
+              # the tool, not the consumer, so the result is `error`.
+              if [ "$status" -eq 3 ]; then touch "$stage/out/isolation-refused"; fi
+              return "$status"
+            }
+          }
+          # The same pinned browser sterile-consumer provisions, installed by
+          # this job's own setup-chrome step.
+          sterile test -x "$VELLUM_CHROME_PATH"
+          sterile python3 "$input/create_browser_provenance.py" \
+            --browser "$VELLUM_CHROME_PATH" \
+            --requested-version 151.0.7922.47 \
+            --source-action browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd \
+            --output "$stage/browser-provenance.json"
+          sets+=(--set "VELLUM_CHROME_PROVENANCE=$stage/browser-provenance.json"
+                 --set VELLUM_REQUIRE_CHROME_PROVENANCE=1)
+          expected="$(sterile python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' \
+            "$input/sterile-acceptance-bundle.json")"
+          actual="$(sterile shasum -a 256 "$input/vellum-sterile-acceptance.tar.gz" | awk '{print $1}')"
+          test "$actual" = "$expected"
+          view_audio_expected="$(sterile python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive_sha256"])' \
+            "$input/pulp-view-audio-archive.json")"
+          view_audio_actual="$(sterile shasum -a 256 "$input/pulp-view-audio/libpulp-view-audio.a" | awk '{print $1}')"
+          test "$view_audio_actual" = "$view_audio_expected"
+          mkdir -p "$stage/sterile"
+          sterile tar -xzf "$input/vellum-sterile-acceptance.tar.gz" -C "$stage/sterile"
+          sets+=(--set "VELLUM_STERILE_ROOT=$root")
+          # The checkout-contamination negative control, as in sterile-consumer.
+          fake="$stage/negative-control/vellum"
+          mkdir -p "$fake/.git" "$fake/provenance"
+          printf '{}\n' > "$fake/provenance/pulp-extraction.json"
+          sterile env VELLUM_VALIDATOR="$root/validate_installed_sdk.py" \
+            SEARCH_ROOT="$stage/negative-control" python3 - <<'PY'
+          import importlib.util
+          import os
+          from pathlib import Path
+          spec = importlib.util.spec_from_file_location(
+              "validator", os.environ["VELLUM_VALIDATOR"]
+          )
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          findings = module.checkout_contamination_findings(
+              [Path(os.environ["SEARCH_ROOT"])]
+          )
+          if len(findings) != 1 or not findings[0].endswith("/vellum"):
+              raise SystemExit(f"negative control did not fail closed: {findings}")
+          PY
+          rm -rf "$stage/negative-control"
+          test ! -e "$GITHUB_WORKSPACE/.git"
+          sterile python3 "$root/validate_installed_sdk.py" \
+            --archive "$input/$VELLUM_RELEASE_ARCHIVE" \
+            --checksums "$input/SHA256SUMS" \
+            --forbid-path "$GITHUB_WORKSPACE" \
+            --runner-search-root "$RUNNER_WORKSPACE" \
+            --view-audio-archive "$input/pulp-view-audio/libpulp-view-audio.a" \
+            --require-gpu-claims \
+            --output "$stage/out/sdk-installed-validation.json" \
+            --json > "$stage/out/sdk-installed-validation.stdout.json"
+
+      - name: Retain the in-VM journey evidence
+        id: sterile-evidence
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-seal.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-sterile-consumer-in-proof-vm-evidence
+          path: |
+            ${{ runner.temp }}/vellum-sterile-vm/out/sdk-installed-validation.json
+            ${{ runner.temp }}/vellum-sterile-vm/out/sdk-installed-validation.stdout.json
+            ${{ runner.temp }}/vellum-sterile-vm/out/isolation-checks.json
+            ${{ runner.temp }}/vellum-sterile-vm/quarantine.json
+            ${{ runner.temp }}/vellum-sterile-vm/browser-provenance.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Restore the sealed checkout and build outputs
+        id: sterile-restore
+        # continue-on-error: the seal's conclusion is success whenever it ran.
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-seal.conclusion == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/vellum-sterile-vm"
+          if [ -f "$stage/quarantine.json" ]; then
+            python3 -I "$stage/sterile_proof_vm.py" restore --receipt "$stage/quarantine.json"
+          fi
+
+      - name: Record where the sterile-consumer journey ran
+        id: sterile-in-vm
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-mode.outputs.mode != ''
+        # A broken record leaves the outputs empty: sterile-consumer then runs
+        # in its own VM, and the proof is not turned red.
+        continue-on-error: true
+        shell: bash
+        env:
+          MODE: ${{ steps.sterile-mode.outputs.mode }}
+          SEAL: ${{ steps.sterile-seal.outcome }}
+          INPUT: ${{ steps.sterile-input.outcome }}
+          JOURNEY: ${{ steps.sterile-journey.outcome }}
+          EVIDENCE: ${{ steps.sterile-evidence.outcome }}
+          RESTORE: ${{ steps.sterile-restore.outcome }}
+        run: |
+          set -euo pipefail
+          # `error` is the tool or the runner (a refused seal, a failed
+          # download, an isolation check that refused a command, an evidence
+          # upload that failed), never a consumer failure; `failure` is the
+          # journey itself failing.
+          if [ "$SEAL" = skipped ] || [ -z "$SEAL" ]; then
+            result=skipped
+          elif [ "$SEAL" != success ] || [ "$INPUT" != success ]; then
+            result=error
+          elif [ -e "$RUNNER_TEMP/vellum-sterile-vm/out/isolation-refused" ]; then
+            result=error
+          elif [ "$JOURNEY" != success ]; then
+            result=failure
+          elif [ "$EVIDENCE" != success ]; then
+            result=error
+          else
+            result=success
+          fi
+          {
+            echo "mode=$MODE"
+            echo "result=$result"
+            # Only a merge group may stand in for the separate VM: a queue
+            # run can reuse a pull-request proof and a push to main reuses
+            # the queue proof, so a pull-request stand-in would drop the
+            # separate VM from the whole chain.
+            if [ "$MODE" = proof-vm ] && [ "$result" = success ] &&
+               [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+              echo "reported=true"
+            fi
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice::In-VM sterile-consumer journey: $result (mode $MODE; seal $SEAL, journey $JOURNEY, evidence $EVIDENCE, restore $RESTORE)"
   sterile-consumer:
     name: sterile-consumer
     needs: gpu-macos-arm64
@@ -1389,7 +1944,10 @@ jobs:
     if: ${{ !cancelled() && needs.gpu-macos-arm64.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON == '') }}
     # When gpu-macos-arm64 reported a reused proof or a change the proof does
     # not cover, every step below but a notice is skipped, so the job runs on
-    # a hosted runner rather than waiting for a scarce Mac to print it. It
+    # a hosted runner rather than waiting for a scarce Mac to print it. The
+    # same holds when gpu-macos-arm64 ran the journey itself in `proof-vm`
+    # mode and it passed (sterile_in_proof_vm): the job then only verifies
+    # that journey's evidence. It
     # still runs and reports exactly as before. Otherwise, while the local
     # selector is set, the journey takes its own fleet runner class when
     # VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON is set, for every event: a VM
@@ -1403,7 +1961,7 @@ jobs:
     # proof is not handed to whichever PR-head or push job GitHub picks, and
     # push (main, release tags) stays on the generic class. Unset, every event
     # selects exactly what it did before.
-    runs-on: ${{ fromJSON(((needs.gpu-macos-arm64.outputs.reused_run != '' || needs.gpu-macos-arm64.outputs.unaffected == 'true' || needs.gpu-macos-arm64.outputs.cheap == 'true') && '["ubuntu-24.04"]') || (vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON != '' && vars.VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON) || (github.event_name == 'merge_group' && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(((needs.gpu-macos-arm64.outputs.reused_run != '' || needs.gpu-macos-arm64.outputs.unaffected == 'true' || needs.gpu-macos-arm64.outputs.cheap == 'true' || needs.gpu-macos-arm64.outputs.sterile_in_proof_vm == 'true') && '["ubuntu-24.04"]') || (vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON != '' && vars.VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON) || (github.event_name == 'merge_group' && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     env:
       VELLUM_RELEASE_ARCHIVE: ${{ needs.gpu-macos-arm64.outputs.release_archive }}
     steps:
@@ -1425,18 +1983,77 @@ jobs:
         if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap == 'true'
         run: echo "::notice::gpu-macos-arm64 ran the cheap pull-request lane; the merge group runs the sterile-consumer journey on the merged tree"
 
+      # gpu-macos-arm64 ran the journey in its own VM, behind the quarantine
+      # scripts/sterile_proof_vm.py builds, and it passed. Hold its evidence to
+      # the bar the separate journey meets: the validator's own result for
+      # this run's archive and commit with every check passed, an isolation
+      # check before every journey command that found nothing, and a
+      # negative control that found the checkout, the build outputs and the
+      # leaked environment before they were moved.
+      - name: Download the journey evidence of the proof VM
+        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm == 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: vellum-sterile-consumer-in-proof-vm-evidence
+          path: ${{ runner.temp }}/in-proof-vm
+
+      - name: Verify the journey the proof VM ran
+        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - "$RUNNER_TEMP/in-proof-vm" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          read = lambda name: json.loads((root / name).read_text(encoding="utf-8"))
+          value = read("out/sdk-installed-validation.json")
+          expected = {
+              "schema": "vellum.installed-sdk-validation.v1",
+              "ok": True,
+              "artifact": os.environ["VELLUM_RELEASE_ARCHIVE"],
+              "source_commit": os.environ["GITHUB_SHA"],
+              "gpu_claims_required": True,
+          }
+          for key, wanted in expected.items():
+              if value.get(key) != wanted:
+                  raise SystemExit(f"in-VM journey {key} is {value.get(key)!r}, not {wanted!r}")
+          if not value.get("checks") or not all(value["checks"].values()):
+              raise SystemExit("in-VM journey checks are incomplete")
+          if value["checks"].get("runner_has_no_framework_checkout") is not True:
+              raise SystemExit("in-VM journey saw a framework checkout")
+          if not value.get("mirror") or value["mirror"]["inertness"].get("inert") is not True:
+              raise SystemExit("in-VM journey has no mirror inertness proof")
+          checks = read("out/isolation-checks.json")
+          if not isinstance(checks, list) or len(checks) < 2 or not all(
+                  isinstance(check, dict) and check.get("ok") is True and check.get("findings") == []
+                  for check in checks):
+              raise SystemExit(f"in-VM isolation check failed or did not run: {checks}")
+          receipt = read("quarantine.json")
+          if receipt.get("schema") != "vellum.sterile-proof-vm-receipt.v1" or \
+                  receipt.get("state") not in ("sealed", "restored"):
+              raise SystemExit("in-VM quarantine receipt is missing or the tree was never sealed")
+          if not {"build-output-reachable", "checkout-present", "env-leak"} <= set(
+                  receipt.get("negative_control", [])):
+              raise SystemExit("in-VM negative control did not find the unsealed tree")
+          if not receipt.get("moves") or not all(move.get("done") for move in receipt["moves"]):
+              raise SystemExit("in-VM quarantine did not move every planned path")
+          print(f"In-VM sterile-consumer journey verified: {len(checks)} isolated commands, "
+                f"{len(receipt['moves'])} paths sealed")
+          PY
+
       # The sterile journey drives a browser fixture, and job environments do
       # not inherit. Provision the same pinned browser the proof job uses, so
       # this lane never depends on one happening to exist on the runner.
       - name: Install the pinned Chrome browser
-        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == ''
+        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
         id: setup-chrome
         uses: browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd
         with:
           chrome-version: 151.0.7922.47
 
       - name: Export the pinned Chrome browser path
-        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == ''
+        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
         shell: bash
         env:
           CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
@@ -1446,14 +2063,14 @@ jobs:
           printf 'VELLUM_CHROME_PATH=%s\n' "$CHROME_PATH" >> "$GITHUB_ENV"
 
       - name: Download only the release-shaped inputs
-        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == ''
+        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: vellum-gpu-macos-arm64-evidence
           path: ${{ runner.temp }}/vellum-input
 
       - name: Record exact Chrome browser provenance
-        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == ''
+        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
         shell: bash
         env:
           CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
@@ -1468,7 +2085,7 @@ jobs:
           printf 'VELLUM_REQUIRE_CHROME_PROVENANCE=1\n' >> "$GITHUB_ENV"
 
       - name: Verify and extract the source-free acceptance bundle
-        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == ''
+        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -1494,7 +2111,7 @@ jobs:
             "$RUNNER_TEMP/sterile/vellum-sterile-acceptance" >> "$GITHUB_ENV"
 
       - name: Demonstrate the checkout-contamination negative control
-        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == ''
+        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -1520,7 +2137,8 @@ jobs:
           rm -rf "$RUNNER_TEMP/negative-control"
 
       - name: Run the complete installed journey without a framework checkout
-        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == ''
+        id: journey
+        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -1537,7 +2155,7 @@ jobs:
             --json > "$RUNNER_TEMP/sdk-installed-validation.stdout.json"
 
       - name: Retain the source-free journey evidence
-        if: always() && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == ''
+        if: always() && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-sterile-consumer-evidence
@@ -1547,14 +2165,72 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      # Stop-rule evidence for the in-VM journey. Whenever gpu-macos-arm64 ran
+      # it and this job also ran the journey in its own VM (`shadow`, or a
+      # `proof-vm` journey that did not pass), this records both outcomes as
+      # one pair: this job's whole outcome so far (job.status, so a failure in
+      # any Mac step counts, not only the validator's), and the proof VM's
+      # result. A pair counts toward the stop rule only when both journeys
+      # actually ran (each `success` or `failure`; an in-VM `error` is the
+      # tool or the runner). The record goes to the job summary, an annotation
+      # and the vellum-sterile-journey-pair artifact. It never changes this
+      # job's result.
+      - name: Compare with the journey the proof VM ran
+        id: compare
+        # Recording a pair must never turn the required sterile check red.
+        continue-on-error: true
+        if: always() && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true' && needs.gpu-macos-arm64.outputs.sterile_vm_mode != ''
+        shell: bash
+        env:
+          MODE: ${{ needs.gpu-macos-arm64.outputs.sterile_vm_mode }}
+          IN_VM: ${{ needs.gpu-macos-arm64.outputs.sterile_vm_result }}
+          SEPARATE: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          counted=false
+          case "$IN_VM" in success|failure)
+            case "$SEPARATE" in success|failure) counted=true ;; esac ;;
+          esac
+          agree=false
+          if [ "$IN_VM" = "$SEPARATE" ]; then agree=true; fi
+          record="$(python3 -I -c 'import json, os, sys
+          e = os.environ
+          print(json.dumps({
+              "schema": "vellum.sterile-journey-pair.v1",
+              "run_id": e["GITHUB_RUN_ID"], "run_attempt": e["GITHUB_RUN_ATTEMPT"],
+              "event": e["GITHUB_EVENT_NAME"], "sha": e["GITHUB_SHA"], "mode": e["MODE"],
+              "in_proof_vm": e["IN_VM"], "separate_vm": e["SEPARATE"],
+              "counted": sys.argv[1] == "true", "agree": sys.argv[2] == "true",
+          }, sort_keys=True, separators=(",", ":")))' "$counted" "$agree")"
+          printf '%s\n' "$record" > "$RUNNER_TEMP/sterile-journey-pair.json"
+          printf 'sterile-journey-pair: %s\n' "$record" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$counted" = true ] && [ "$agree" = false ]; then
+            echo "::warning title=sterile-consumer journeys disagree::$record"
+          else
+            echo "::notice title=sterile-consumer journey pair::$record"
+          fi
+
+      - name: Retain the journey pair record
+        if: always() && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true' && steps.compare.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-sterile-journey-pair
+          path: ${{ runner.temp }}/sterile-journey-pair.json
+          if-no-files-found: error
+          retention-days: 90
+
   cancel-destroyed-groups:
     name: cancel-destroyed-groups
     # A merge group GitHub rebuilt for the same entry destroys the old one,
     # and Actions sends no event for that, so the old group's proof would keep
     # its place in the Mac queue or keep building. The newer group cancels it.
+    # On the push to main it does the opposite cleanup: a passing group merges
+    # every entry ahead of it and leaves their own groups running, so it
+    # cancels the unfinished proofs of groups that are now ancestors of main.
     # This job is independent of the proof jobs: nothing it concludes can
     # skip or satisfy them.
-    if: github.event_name == 'merge_group'
+    if: github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -1565,10 +2241,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/cancel_destroyed_queue_proofs.py
+          sparse-checkout: |
+            scripts/cancel_destroyed_queue_proofs.py
+            scripts/cancel_merged_queue_proofs.py
           sparse-checkout-cone-mode: false
 
       - name: Cancel older proofs of this queue entry
+        if: github.event_name == 'merge_group'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1576,3 +2255,12 @@ jobs:
             --repository "$GITHUB_REPOSITORY" \
             --ref "$GITHUB_REF" \
             --run-id "$GITHUB_RUN_ID"
+
+      - name: Cancel proofs of queue entries that are already in main
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I scripts/cancel_merged_queue_proofs.py \
+            --repository "$GITHUB_REPOSITORY" \
+            --sha "$GITHUB_SHA"

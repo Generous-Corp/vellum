@@ -343,10 +343,11 @@ CHEAP_KEPT_STEPS = {
     "Size builds to this runner",
     "Download and verify the locked Skia and Dawn archive",
     "Set up the authoring toolchain",
-    "Verify the exact release source contract",
+    "Start the exact release source contract",
     "Build the installed TypeScript and JSX Phase 3 fixture",
 }
 # Run only in a cheap pull-request lane, which is never a reused queue run.
+JOIN_STEP = "Verify the exact release source contract"
 CHEAP_ONLY_STEPS = {
     "Build the cheap pull-request slice": "steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'",
     "Run the pr-fast tests": "steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'",
@@ -367,6 +368,25 @@ STERILE_GATE = (
     "needs.gpu-macos-arm64.outputs.cheap != 'true' && "
     "needs.gpu-macos-arm64.outputs.reused_run == ''"
 )
+# The in-VM sterile journey (VELLUM_STERILE_CONSUMER_MODE): two leading steps
+# under the switch, and trailing steps that only keep evidence, restore the
+# sealed tree or record the outcome. The seal, download and journey steps carry
+# GPU_GATE like every proof step.
+STERILE_VM_SCOPE = (
+    "(vars.VELLUM_STERILE_CONSUMER_MODE == 'shadow' || vars.VELLUM_STERILE_CONSUMER_MODE == 'proof-vm') "
+    "&& (github.event_name == 'merge_group' || github.event_name == 'pull_request')"
+)
+STERILE_VM_LEADING_STEPS = (
+    "Record the starting environment for the in-VM sterile journey",
+    "Choose where the sterile-consumer journey runs",
+)
+STERILE_VM_TRAILING_STEPS = {
+    "Retain the in-VM journey evidence": f"always() && {GPU_GATE} && steps.sterile-seal.outcome == 'success'",
+    "Restore the sealed checkout and build outputs":
+        f"always() && {GPU_GATE} && steps.sterile-seal.conclusion == 'success'",
+    "Record where the sterile-consumer journey ran":
+        f"always() && {GPU_GATE} && steps.sterile-mode.outputs.mode != ''",
+}
 # The classifier's own trailing guard (scripts/test_classify_gpu_proof.py).
 GUARD_STEP = "Prove a skipped proof was allowed"
 # Run only when the classifier skipped the proof (so never in a reused run) to
@@ -380,6 +400,13 @@ SKIP_RECEIPT_IF = "steps.classify.outputs.unaffected == 'true' && github.event_n
 
 def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
     steps = job_steps(text, "gpu-macos-arm64")
+    # The in-VM sterile journey's starting environment is recorded before
+    # checkout, only under its switch; the steps prove nothing.
+    for name, condition in steps[:len(STERILE_VM_LEADING_STEPS)]:
+        test.assertEqual(condition, STERILE_VM_SCOPE, name)
+    test.assertEqual([name for name, _ in steps[:len(STERILE_VM_LEADING_STEPS)]],
+                     list(STERILE_VM_LEADING_STEPS))
+    steps = steps[len(STERILE_VM_LEADING_STEPS):]
     names = [name for name, _ in steps]
     reuse = names.index("Reuse an identical-tree proof")
     test.assertEqual(
@@ -412,11 +439,18 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
         if name in CHEAP_ONLY_STEPS:
             test.assertEqual(condition, CHEAP_ONLY_STEPS[name], name)
             continue
+        if name == JOIN_STEP:
+            # Joined once per lane: the cheap lane's join, then the full proof's.
+            test.assertIn(condition, (CHEAP_ONLY_STEPS["Build the cheap pull-request slice"], GPU_GATE), name)
+            continue
         if name in CHEAP_KEPT_STEPS:
             test.assertEqual(condition, CHEAP_KEPT_GATE, name)
             continue
         if name == GUARD_STEP:
             test.assertEqual(condition, "always() && steps.classify.outputs.unaffected == 'true'", name)
+            continue
+        if name in STERILE_VM_TRAILING_STEPS:
+            test.assertEqual(condition, STERILE_VM_TRAILING_STEPS[name], name)
             continue
         # No subTest here: a mutation test must see this failure raised.
         test.assertNotIn("||", condition, f"gpu-macos-arm64 {name!r}")
@@ -450,13 +484,74 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
         "Report the cheap pull-request lane",
         "needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap == 'true'"))
     for name, condition in sterile[3:]:
+        test.assertNotIn("||", condition, f"sterile-consumer {name!r}")
         test.assertTrue(
-            condition in (STERILE_GATE, f"always() && {STERILE_GATE}"),
+            condition.startswith(f"{STERILE_GATE} && ")
+            or condition.startswith(f"always() && {STERILE_GATE} && ")
+            or condition in (STERILE_GATE, f"always() && {STERILE_GATE}"),
             f"sterile-consumer {name!r} runs in a reused queue run: if: {condition!r}",
         )
 
 
+def assert_sdk_mismatch_wiring(test: unittest.TestCase, text: str) -> None:
+    job = text.split("\n  gpu-macos-arm64:\n", 1)[1].split("\n  sterile-consumer:\n", 1)[0]
+    blocks = re.split(r"^      - name: ", job, flags=re.M)[1:]
+    steps = {block.split("\n", 1)[0]: block for block in blocks}
+    proof_name = "Prove the installed SDK artifact is reproducible"
+    upload_name = "Keep both SDK builds when they differ"
+    test.assertIn(proof_name, steps)
+    test.assertIn(upload_name, steps)
+    proof, upload = steps[proof_name], steps[upload_name]
+    test.assertRegex(proof, r"(?m)^        id: sdk-reproducible$")
+    test.assertLess(list(steps).index(proof_name), list(steps).index(upload_name))
+    test.assertEqual(
+        dict(job_steps(text, "gpu-macos-arm64"))[upload_name],
+        f"{GPU_GATE} && failure() && steps.sdk-reproducible.outcome == 'failure'",
+    )
+    test.assertRegex(upload, r"(?m)^        uses: actions/upload-artifact@[0-9a-f]{40}$")
+    test.assertIn("          name: vellum-sdk-reproducibility-mismatch\n", upload)
+    paths = re.search(r"(?m)^          path: \|\n((?:            .+\n)+)", upload)
+    test.assertIsNotNone(paths)
+    test.assertEqual([line.strip() for line in paths.group(1).splitlines()], [
+        "${{ runner.temp }}/sdk-first/*.tar.gz",
+        "${{ runner.temp }}/sdk-second/*.tar.gz",
+    ])
+    for build in ("first", "second"):
+        test.assertIn(f'{build}="$RUNNER_TEMP/sdk-{build}"', proof)
+    test.assertIn("          retention-days: 7\n", upload)
+
+
 class WorkflowWiringTests(unittest.TestCase):
+    def test_sdk_mismatch_keeps_both_archives_only_after_a_failed_proof(self) -> None:
+        assert_sdk_mismatch_wiring(self, WORKFLOW.read_text(encoding="utf-8"))
+
+    def test_sdk_mismatch_wiring_mutations_fail(self) -> None:
+        text = WORKFLOW.read_text(encoding="utf-8")
+        upload = text.split("      - name: Keep both SDK builds when they differ\n", 1)[1]
+        upload = "      - name: Keep both SDK builds when they differ\n" + upload.split("\n      - name:", 1)[0]
+        mutations = {"removed upload": text.replace(upload, "", 1)}
+        for old, new in (
+            ("id: sdk-reproducible", "id: wrong-proof"),
+            ("failure()", "success()"),
+            ("steps.sdk-reproducible.outcome == 'failure'", "steps.sdk-reproducible.outcome == 'skipped'"),
+            ("steps.sdk-reproducible.outcome", "steps.other-proof.outcome"),
+            ("steps.classify.outputs.unaffected != 'true' && ", ""),
+            ("steps.depth.outputs.cheap != 'true' && ", ""),
+            ("steps.reuse.outputs.run_id == '' && ", ""),
+            ("${{ runner.temp }}/sdk-first/*.tar.gz", "${{ runner.temp }}/wrong-first/*.tar.gz"),
+            ("${{ runner.temp }}/sdk-second/*.tar.gz", "${{ runner.temp }}/wrong-second/*.tar.gz"),
+        ):
+            if old.startswith("id:"):
+                mutations[old] = text.replace(old, new, 1)
+            else:
+                self.assertIn(old, upload)
+                mutations[old] = text.replace(upload, upload.replace(old, new, 1), 1)
+        for name, mutated in mutations.items():
+            with self.subTest(mutation=name):
+                self.assertNotEqual(mutated, text)
+                with self.assertRaises(AssertionError):
+                    assert_sdk_mismatch_wiring(self, mutated)
+
     def test_every_proof_step_is_skipped_only_by_a_reuse_decision(self) -> None:
         assert_reuse_wiring(self, WORKFLOW.read_text(encoding="utf-8"))
 
@@ -476,9 +571,16 @@ class WorkflowWiringTests(unittest.TestCase):
                 "        if: github.event_name != 'pull_request'\n",
             ),
             "ungated sterile journey": text.replace(
-                "      - name: Run the complete installed journey without a framework checkout\n"
-                f"        if: {STERILE_GATE}\n",
-                "      - name: Run the complete installed journey without a framework checkout\n", 1,
+                "        id: journey\n"
+                f"        if: {STERILE_GATE} && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'\n",
+                "        id: journey\n", 1,
+            ),
+            "ungated in-VM sterile journey": text.replace(
+                f"        if: {GPU_GATE} && steps.sterile-input.outcome == 'success'\n",
+                "        if: steps.sterile-input.outcome == 'success'\n", 1,
+            ),
+            "in-VM journey outside its switch": text.replace(
+                f"        if: {STERILE_VM_SCOPE}\n", "        if: github.event_name != 'push'\n", 1,
             ),
             "no external-state re-check": text.replace(
                 f"      - name: {RECHECK_STEP}\n", "      - name: Re-check nothing\n", 1,

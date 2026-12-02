@@ -60,14 +60,7 @@ bool png_structure_intact(const std::uint8_t* p, std::size_t size) {
     return false;
 }
 
-} // namespace
-#endif
-
-ImageFileProbe probe_image_file(const std::string& path) {
-#ifdef PULP_HAS_SKIA
-    if (path.empty())
-        return ImageFileProbe::undecodable;
-    auto data = SkData::MakeFromFileName(path.c_str());
+ImageFileProbe probe_sk_data(const sk_sp<SkData>& data) {
     if (!data)
         return ImageFileProbe::undecodable;
     if (!png_structure_intact(data->bytes(), data->size()))
@@ -78,10 +71,21 @@ ImageFileProbe probe_image_file(const std::string& path) {
     auto [image, result] = codec->getImage();
     return image && result == SkCodec::kSuccess ? ImageFileProbe::decodes
                                                 : ImageFileProbe::undecodable;
-#else
-    (void)path;
-    return ImageFileProbe::unavailable;
-#endif
 }
+
+} // namespace
+#endif
+
+#ifdef PULP_HAS_SKIA
+ImageFileProbe probe_image_data(const std::uint8_t* data, std::size_t size) {
+    if (data == nullptr || size == 0)
+        return ImageFileProbe::undecodable;
+    return probe_sk_data(SkData::MakeWithCopy(data, size));
+}
+#else
+ImageFileProbe probe_image_data(const std::uint8_t*, std::size_t) {
+    return ImageFileProbe::unavailable;
+}
+#endif
 
 } // namespace vellum::canvas

@@ -12,8 +12,10 @@
 #include <vellum/view/overlay_dismissal.hpp>
 #include <vellum/view/view.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 
 namespace vellum::view {
@@ -174,6 +176,19 @@ bool deliver_key_event(View& target, const KeyEvent& event);
 /// disabled-input contract. Returns true when the text was delivered.
 bool deliver_text_input(View& target, const TextInputEvent& event);
 
+/// Report that the set of held modifier keys changed. Call it from the
+/// platform's modifier notification (macOS flagsChanged, a Windows modifier
+/// virtual-key press or release, X11 or Wayland modifier key events, a DOM
+/// `keydown`/`keyup` of a modifier key) with the full set now held.
+///
+/// The change reaches `View::on_modifier_keys_changed` on the view holding
+/// input focus and on every view a pointer press is currently captured by,
+/// each at most once, skipping disabled views. A drag therefore sees Shift go
+/// down or up mid-drag with no pointer movement. Returns true when at least
+/// one view was notified. The call does not de-duplicate; a host should not
+/// report key auto-repeat as a change.
+bool deliver_modifier_keys_changed(View& root, Modifiers modifiers);
+
 /// Deliver one BUTTONLESS pointer move — a hover — to the view under
 /// `root_pt`, which is in root-view space.
 ///
@@ -206,6 +221,156 @@ void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers = 0);
 /// (a trackpad/stylus hover) or reports movement deltas.
 void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers,
                         const PointerAttributes& pointer);
+
+/// Bring hover state back in line with what is on screen after a frame in
+/// which content may have moved under a pointer that did not.
+///
+/// Scrolling, an animation, a layout change or a list reorder can slide a
+/// different view under a stationary pointer, and no pointer event arrives to
+/// say so. Call this once per frame after layout has completed and before
+/// paint, so the frame paints the hover state it established. It hit-tests the
+/// pointer's last position once and:
+///   - if the hit view or any view on its path to the root changed (a view
+///     reparented under the pointer counts), runs the full hover pass
+///     (`deliver_hover_move`): exits, enters, the positioned move and the
+///     script pointermove. The move carries the hovering pointer's type and
+///     id, the newest modifiers, and no movement delta;
+///   - if the path is unchanged but the pointer's position inside the hit view
+///     moved (the view moved), delivers a positioned `on_hover_move` only;
+///   - otherwise does nothing.
+/// It does nothing while any button of the hovering pointer is held, before
+/// any pointer event, and after the pointer has left the surface. After a drag
+/// it works from the release point.
+///
+/// It runs hover callbacks, so a host calls it where no other handler is on
+/// the stack: a host that paints synchronously when asked to repaint (a
+/// plug-in editor) must queue it rather than call it from inside the frame.
+/// Returns true when anything was delivered.
+bool reevaluate_stationary_hover(View& root);
+
+/// One host frame's stationary-hover step, for a frame loop that paints only
+/// when a repaint is owed: settles hover (`reevaluate_stationary_hover`) and
+/// returns whether the frame now owes a repaint, which is `needs_repaint` or
+/// a hover change. A hover change alters what the frame paints, so a host that
+/// dropped it would leave the new hover state unpainted.
+[[nodiscard]] bool settle_stationary_hover_for_frame(View& root, bool needs_repaint);
+
+/// One mouse motion for a host that keeps which buttons are physically held
+/// apart from which view a press captured. With a captured view it is a drag
+/// on `capture_button`. With a button held but nothing captured (a press an
+/// overlay consumed, one that hit nothing, one a context menu took) it only
+/// records where the pointer is: it is no hover, and the press record stays,
+/// so no stationary hover runs until the release. With no button held it is a
+/// hover move.
+void deliver_host_pointer_motion(View& root, Point root_pt, uint16_t modifiers,
+                                 View* capture, MouseButton capture_button,
+                                 int click_count, bool button_held);
+
+/// A host ends its captured press without a release: a gesture recognizer
+/// sees the cancel, and `capture` (when still in the tree) gets
+/// `deliver_mouse_cancel`. `buttons_lost` says whether the buttons are still
+/// known to be down:
+///   - false (the press was refused, but the button is still held): the
+///     button keeps its press record, so no stationary hover runs until its
+///     release;
+///   - true (focus went elsewhere, so the releases may never arrive): every
+///     button of the pointer counts as up, all its press records end, and
+///     stationary hover can resume. The host forgets its held buttons too.
+void cancel_host_press(View& root, Point root_pt, uint16_t modifiers, View* capture,
+                       MouseButton capture_button, int click_count, bool buttons_lost);
+
+/// Press, motion, release and cancel routing for one mouse pointer, for a
+/// window host with no platform routing of its own. The host converts its
+/// platform events to root coordinates and calls these; the session owns which
+/// buttons are physically held, which view a press captured and which button
+/// holds that capture. The host keeps only its platform work: capturing the
+/// platform pointer while `press` reports a capture, and scheduling repaints.
+///
+/// A press is routed, in order, to an open dropdown under it, to an open
+/// overlay (which may consume it), to a gesture recognizer that claims it, to
+/// a context menu for the right button, or to the view under it. Whatever it
+/// reaches, its button counts as held from the press until that button's
+/// release, a motion whose button state shows it up, or a cancel with the
+/// buttons lost, so no stationary hover runs meanwhile.
+class HostPointerSession {
+public:
+    explicit HostPointerSession(View& root)
+        : root_(&root), root_alive_(root.import_binding_lifetime_token()) {}
+    ~HostPointerSession();
+    HostPointerSession(const HostPointerSession&) = delete;
+    HostPointerSession& operator=(const HostPointerSession&) = delete;
+
+    /// Destroying the session ends every press record it opened on its root
+    /// and has not ended, while that root is alive.
+    ///
+    /// Cleared when the session is destroyed. Every routing call below runs
+    /// widget, script and recognizer callbacks, and one may destroy the host
+    /// that owns this session. A host copies this token before a call and,
+    /// when the call returns with it cleared, touches nothing of its own: the
+    /// session already stopped without touching itself.
+    std::shared_ptr<const std::atomic<bool>> alive_token() const noexcept { return alive_; }
+
+    /// The bit `button` has in a held-buttons mask; 0 for `none`.
+    static std::uint8_t button_bit(MouseButton button) noexcept;
+
+    /// A button went down at `root_pt`. Returns true when the host should
+    /// capture the platform pointer: a view captured the press, or a gesture
+    /// recognizer claimed it.
+    bool press(Point root_pt, MouseButton button, uint16_t modifiers, int click_count);
+
+    /// The pointer moved. With a captured view it is a drag, with a button
+    /// held but nothing captured only a position update, otherwise a hover.
+    void motion(Point root_pt, uint16_t modifiers);
+
+    /// As above, for a platform that reports with each motion which buttons
+    /// are down (`held_mask`, in `button_bit` bits). A held button the mask
+    /// shows up lost its release: it is no longer held and its press ends,
+    /// and when it held the capture, the captured view gets a cancel, not a
+    /// release, so no click fires. Returns true when that ended the capture,
+    /// so the host should release the platform pointer.
+    bool motion(Point root_pt, uint16_t modifiers, std::uint8_t held_mask);
+
+    /// A button came up at `root_pt`; ends its press however it was routed.
+    /// Returns true when it ended the capture.
+    bool release(Point root_pt, MouseButton button, uint16_t modifiers);
+
+    /// Ends the captured press without a release; see `cancel_host_press`.
+    /// With `buttons_lost` (focus went elsewhere, so releases may never come)
+    /// no button counts as held any more.
+    void cancel(uint16_t modifiers, bool buttons_lost);
+
+    /// The button holding the capture, or `none`.
+    MouseButton button() const noexcept { return button_; }
+    /// Whether any button is physically held.
+    bool any_held() const noexcept { return held_ != 0; }
+
+private:
+    bool gesture_owns(MousePhase phase, uint16_t modifiers);
+    void open_press(MouseButton button, Point root_pt, uint16_t modifiers);
+    void close_press(MouseButton button);
+
+    View* root_;
+    std::weak_ptr<const std::uint64_t> root_alive_;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    ViewCapture capture_;
+    MouseButton button_ = MouseButton::none;
+    std::uint8_t held_ = 0;
+    // Press records this session opened on its root and has not ended, as
+    // `button_bit` bits; its destructor ends them.
+    std::uint8_t opened_ = 0;
+    Point point_{};
+    int click_count_ = 1;
+};
+
+/// A mouse or pen button went down at `root_pt`, whatever the press reaches:
+/// nothing, a disabled view, an overlay that consumes it, or a recognizer
+/// that claims it. Records the button as physically down, owned by no view,
+/// until `end_pointer_press`, `deliver_mouse_up`, `deliver_mouse_cancel` or a
+/// buttonless move ends it, so no stationary hover runs meanwhile. A host
+/// calls it first on every press; `deliver_mouse_down` then gives the press
+/// its view.
+void note_pointer_press(View& root, Point root_pt, uint16_t modifiers,
+                        MouseButton button, const PointerAttributes& pointer);
 
 /// The open ComboBox dropdown in `root` while its combo is effectively enabled,
 /// else null. Hosts route press, wheel and hover straight to an open dropdown
@@ -256,6 +421,20 @@ void deliver_mouse_wheel(View& root, Point root_pt,
 void deliver_mouse_wheel(View& root, Point root_pt,
                          float scroll_delta_x, float scroll_delta_y,
                          uint16_t modifiers, const WheelHost& host);
+
+/// What a host knows about a wheel event beyond its deltas. Every MouseEvent
+/// the routing builds carries these (`MouseEvent::modifiers`,
+/// `MouseEvent::scroll_precise`).
+struct WheelAttributes {
+    uint16_t modifiers = 0;
+    /// False when the deltas count discrete wheel lines rather than points.
+    bool precise = true;
+};
+
+/// Wheel delivery with every attribute the host knows; the overloads above
+/// forward here with `precise = true`.
+void deliver_mouse_wheel(View& root, Point root_pt, float scroll_delta_x, float scroll_delta_y,
+                         const WheelAttributes& attributes, const WheelHost& host);
 
 /// Deliver a press to an already-resolved `target` (the host has done the
 /// hit_test, any combo/overlay pre-routing, and the focus protocol before
@@ -415,5 +594,18 @@ void deliver_mouse_cancel(View& root, View* target, Point root_pt,
 /// No-op when `target` is null or no longer in the tree.
 void deliver_gesture_handoff(View& root, View* target, Point root_pt,
                              uint16_t modifiers, int click_count);
+
+/// Handoff for a known button and pointer. Only that pointer's press on that
+/// button ends; the overload above is the primary pointer's left button.
+void deliver_gesture_handoff(View& root, View* target, Point root_pt, uint16_t modifiers,
+                             int click_count, MouseButton button,
+                             const PointerAttributes& pointer);
+
+/// The pointer's `button` came back up, and no release is being delivered for
+/// it: the pressed view already left the tree, a gesture took the press over,
+/// or the press was refused. Ends the press record `deliver_mouse_down` opened
+/// so modifier-key changes stop reaching that view. `deliver_mouse_up` and
+/// `deliver_mouse_cancel` end it themselves.
+void end_pointer_press(View& root, MouseButton button, const PointerAttributes& pointer);
 
 }  // namespace vellum::view

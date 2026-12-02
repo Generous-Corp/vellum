@@ -80,8 +80,9 @@ job completes. That bounded exposure is recorded in the fleet evidence.
 When the proof job reports a reused or uncovered proof, `sterile-consumer`
 only prints a notice and runs on a hosted `ubuntu-24.04` runner. On
 `merge_group` runs, the hosted `cancel-destroyed-groups` job cancels the
-proofs of merge groups that the queue has destroyed (see
-`decisions/0008-merge-commits-are-load-bearing.md`).
+proofs of merge groups that the queue has destroyed, and on the push to main
+it cancels the proofs of groups that have since merged. The first is
+described in `decisions/0008-merge-commits-are-load-bearing.md`.
 
 `VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON` is optional. When it is set,
 only `merge_group` runs of these two jobs select it; `push` and
@@ -90,6 +91,22 @@ never queue ahead of a merge-queue entry. The only reviewed value is
 `["self-hosted","macOS","ARM64","vellum-build-macos-merge-group"]`, the class
 label TartCI's Vellum lanes register for their merge-group tier. Unset it to
 roll back; every event then selects the generic class again.
+
+### Proofs of entries already in main
+
+A passing merge group merges every entry ahead of it and leaves their own
+groups running, although their commits are now ancestors of main. On the push
+to main, the same job runs `scripts/cancel_merged_queue_proofs.py`. It cancels
+each unfinished `merge_group` run of `gpu-macos.yml` from this repository, on a
+`gh-readonly-queue/main` ref, whose commit GitHub's compare endpoint reports as
+strictly behind the pushed commit. It leaves alone the run on the pushed commit
+(the push run may be reusing its result), groups that have not merged, and
+every `push` and `pull_request` run.
+
+A check run belongs to the commit its run was created for, and branch
+protection reads a group's own commit, so cancelling the run of an entry
+already in main touches no other group's contexts. All reads finish before the
+first cancel, and any error cancels nothing and warns.
 
 ### Deciding reporting runs before a Mac is leased
 
@@ -148,6 +165,59 @@ exactly what the proof job selects. The job name, its `needs`, its steps and
 its artifact do not change, so `sdk-release.yml`, `authority-release.yml` and
 `release-tag.yml` read the same `sterile-consumer` result.
 
+`VELLUM_STERILE_CONSUMER_MODE` moves the sterile-consumer journey of a
+pull-request or queue run into the proof VM. Unset, or any value other than
+the two below, nothing changes: `gpu-macos-arm64` runs none of its sterile
+steps and `sterile-consumer` boots its own VM. Only a merge-group run's
+in-VM journey can stand in for the separate VM. Tag, schedule and dispatch
+runs keep the separate VM, and `sdk-release.yml` still runs its own trusted
+journey on its own runner before any release. A push to `main` that reuses a
+merge-group proof also reuses that proof's `sterile-consumer` result, which
+under `proof-vm` can be the in-VM journey; a push that builds its own proof
+keeps the separate VM.
+
+- `shadow`: after every proof step passes, `gpu-macos-arm64` also runs the
+  journey in its own VM. `scripts/sterile_proof_vm.py` moves the checkout and
+  every build output in `RUNNER_TEMP` into an unreadable quarantine outside
+  the roots the journey searches, leaves the empty workspace a fresh job has,
+  stops build processes still running, and runs each journey command in the
+  environment the job started with, recorded before checkout, plus the
+  variables `sterile-consumer` sets and a fresh `HOME` and `TMPDIR`. Before it
+  moves anything it proves that its isolation check finds the checkout, the
+  build outputs and the leaked environment, and it repeats the check before
+  every journey command. `sterile-consumer` still runs the journey in its own
+  VM, stays the result that counts, and annotates any disagreement between the
+  two.
+- `proof-vm`: the same in-VM journey, and when it passes `sterile-consumer`
+  runs on the hosted Linux runner and only verifies its evidence (the
+  validator's result for this commit's archive with every check passed, a
+  clean isolation check before every command, and the negative control).
+  When the in-VM journey fails, `sterile-consumer` runs the journey in its own
+  VM exactly as before and annotates the disagreement if that run passes.
+
+No in-VM step can fail `gpu-macos-arm64`: each has `continue-on-error`, and
+the seal, download, journey, evidence and restore steps have timeouts. To roll
+back, unset the variable.
+
+Whenever both journeys ran, `sterile-consumer` records the pair: the proof
+VM's result (`success`, `failure`, or `error` for the tool or the runner) and
+its own whole outcome. The record is a `sterile-journey-pair:` JSON line in the
+job summary, an annotation, and the `vellum-sterile-journey-pair` artifact. A
+pair counts only when both journeys ran (`success` or `failure` each). Stop
+the trial (unset the variable) on any counted pair that disagrees, in either
+direction; those carry the annotation "sterile-consumer journeys disagree".
+`proof-vm` is for merge-group runs only, and only after the hardening and the
+seeded-fault trial listed in the pull request that added it. Tag, nightly,
+dispatch, `sdk-release.yml` and any push that builds its own proof keep the
+separate VM permanently; a push that reuses a merge-group proof inherits it.
+
+In every mode, `Scan the SDK archive for the builder's own paths` and the
+matching step for the gpu-runtime and RmlUi archives
+(`scripts/scan_sdk_builder_paths.py`) fail the proof when an archive names
+one of the builder's exact roots (the runner directory, the tool cache, the
+per-user Darwin directory, or the home's `Library/` and dot entries), or when
+the scan read nothing.
+
 `VELLUM_MACOS_RUNS_ON_JSON` remains the hosted selector used by
 `readme-quick-start.yml` and the hosted portion of `sdk-release.yml`; it is not
 the selector for these two required GPU jobs.
@@ -157,8 +227,14 @@ the selector for these two required GPU jobs.
 A pull request does not run the full GPU proof by default. `gpu-macos-arm64`
 (the same required context, the same job) runs the cheap lane instead: the
 release-source contract, a configure and build with the same flags as the full
-proof (the pinned Skia/Dawn archive, mirror and RmlUi included), and
-`ctest -L pr-fast`. `sterile-consumer` prints a notice on a hosted runner. The
+proof (the pinned Skia/Dawn archive, mirror, RmlUi and the pinned Pulp
+view-audio archive included), and `ctest -L pr-fast`, then the slow-class
+tests the base lists as `cheap-lane-extra` in `scripts/ctest_classes.json`
+(the mirror install consumer and the design emitter conformance test, which
+need that archive). The list and the script that reads it come from the base,
+so a pull request cannot drop a test from the lane. The full proof runs the
+manifest's `run-first` tests before the rest of ctest, so the tests that most
+often fail end the job early. `sterile-consumer` prints a notice on a hosted runner. The
 merge group runs the full GPU proof and `sterile-consumer` exactly as before,
 on the merged tree, so `main` keeps its guarantee. The cheap lane writes no
 `vellum-gpu-proof-tree` receipt, so the merge group never reuses a cheap run in

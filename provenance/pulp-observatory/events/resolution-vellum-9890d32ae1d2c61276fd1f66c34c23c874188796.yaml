@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-9890d32ae1d2c61276fd1f66c34c23c874188796",
+  "kind": "resolution",
+  "created_at": "2026-11-30T07:50:05Z",
+  "resolves": "vellum-9890d32ae1d2c61276fd1f66c34c23c874188796",
+  "disposition": "not-applicable",
+  "rationale": "Adds the offline vellum design verbs (lint, diff, compile, adherence, ledger, token export) by porting Pulp's: 335 of the 477 non-trivial lines of design_tool_verbs.cpp are verbatim in Pulp's tools/cli/cmd_design_subcommands.cpp and cmd_design.cpp. Pulp already has the verbs. Later Vellum fixes to this code are classified on their own commits. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "9890d32ae1d2c61276fd1f66c34c23c874188796"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#774"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}
