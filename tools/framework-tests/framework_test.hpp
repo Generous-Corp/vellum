@@ -48,10 +48,31 @@ inline void record_failure(const char* expression, const char* file, int line) {
     std::fprintf(stderr, "  %s:%d: CHECK(%s) failed\n", file, line, expression);
 }
 
-inline int run_all() {
+// The comma-separated names in `list`.
+inline std::vector<std::string> split_case_names(const char* list) {
+    std::vector<std::string> names;
+    std::string current;
+    for (const char* c = list; *c; ++c) {
+        if (*c == ',') {
+            if (!current.empty()) names.push_back(current);
+            current.clear();
+        } else {
+            current += *c;
+        }
+    }
+    if (!current.empty()) names.push_back(current);
+    return names;
+}
+
+// Runs the cases `selected` accepts.
+template <typename Selected>
+int run_selected(Selected selected) {
     int failed = 0;
     int skipped = 0;
+    int ran = 0;
     for (const auto& test : cases()) {
+        if (!selected(std::string(test.name))) continue;
+        ++ran;
         failures_in_case() = 0;
         skip_reason_in_case().clear();
         try {
@@ -73,9 +94,40 @@ inline int run_all() {
         if (!passed)
             ++failed;
     }
-    std::printf("%zu cases, %d failed, %d skipped\n", cases().size(), failed, skipped);
-    if (cases().empty() || failed != 0) return 1;
+    std::printf("%d cases, %d failed, %d skipped\n", ran, failed, skipped);
+    if (ran == 0 || failed != 0) return 1;
     return skipped != 0 ? 77 : 0;
+}
+
+inline int run_all() {
+    return run_selected([](const std::string&) { return true; });
+}
+
+// As run_all(), with an optional selection, so one binary can back several
+// ctest entries: `--cases a,b` runs only those cases and `--except a,b` runs
+// every other. A name that matches no case fails the run.
+inline int run_all(int argc, char** argv) {
+    if (argc < 3) return run_all();
+    const std::string mode = argv[1];
+    const auto names = split_case_names(argv[2]);
+    if (argc != 3 || (mode != "--cases" && mode != "--except")) {
+        std::printf("usage: [--cases|--except] name,name\n");
+        return 1;
+    }
+    for (const auto& name : names) {
+        bool known = false;
+        for (const auto& test : cases()) known = known || name == test.name;
+        if (!known) {
+            std::printf("no case named %s\n", name.c_str());
+            return 1;
+        }
+    }
+    const bool only = mode == "--cases";
+    return run_selected([&](const std::string& name) {
+        bool listed = false;
+        for (const auto& n : names) listed = listed || n == name;
+        return listed == only;
+    });
 }
 
 } // namespace framework_test

@@ -4,6 +4,7 @@
 #include <vellum/view/design_sources.hpp>
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <locale>
@@ -19,6 +20,8 @@ namespace {
 
 constexpr int kApiVersion = 1;
 constexpr int kJsonSchemaVersion = 1;
+// The largest design document load_design_file() reads.
+constexpr std::uint64_t kMaxDesignDocumentBytes = 256ull * 1024 * 1024;
 
 namespace view = vellum::view;
 
@@ -317,6 +320,24 @@ const char* emit_target_name(EmitTarget target) noexcept {
     return "unknown";
 }
 
+std::optional<LoadedDesign> load_design_file(const std::filesystem::path& file) noexcept {
+    try {
+        std::error_code ec;
+        const auto absolute = std::filesystem::absolute(file, ec);
+        if (ec || absolute.parent_path().empty()) return std::nullopt;
+        LoadedDesign loaded;
+        loaded.asset_dir = absolute.parent_path();
+        loaded.directory = view::open_design_directory(loaded.asset_dir);
+        auto payload = view::read_file_in_design_directory(*loaded.directory, absolute,
+                                                           kMaxDesignDocumentBytes);
+        if (!payload) return std::nullopt;
+        loaded.payload = std::move(*payload);
+        return loaded;
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
 ImportResult import_design(const ImportInput& input) noexcept {
     ImportResult result;
     result.source = input.source;
@@ -329,10 +350,11 @@ ImportResult import_design(const ImportInput& input) noexcept {
             fail(result, "import.empty-payload", "the design payload is empty");
             return result;
         }
-        // The design's directory is opened before the design is read, so the
-        // assets collected below come from the directory that held the design
-        // then, and not from whatever is renamed onto its path meanwhile.
-        const auto asset_directory = input.asset_dir.empty()
+        // Assets are collected through the directory the payload was read
+        // from when the caller opened it (load_design_file()); otherwise the
+        // directory is opened now, before the design is parsed.
+        const auto asset_directory = input.asset_directory ? input.asset_directory
+                                     : input.asset_dir.empty()
                                          ? nullptr
                                          : view::open_design_directory(input.asset_dir);
         std::vector<Diagnostic> parser_diagnostics;

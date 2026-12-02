@@ -34,6 +34,7 @@
 #include <vellum/view/design_ir.hpp>
 
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -86,6 +87,11 @@ struct ImportInput {
     // this directory into the IR's asset manifest. Nothing is fetched.
     std::filesystem::path asset_dir;
     float low_confidence_threshold = 0.6f;
+    // The design's directory as opened when the payload was read
+    // (load_design_file()). When set, local assets are collected through it,
+    // so they come from the directory the payload was read from; otherwise
+    // import_design() opens asset_dir when it starts.
+    std::shared_ptr<const vellum::view::DesignDirectory> asset_directory;
 };
 
 struct ImportResult {
@@ -99,6 +105,21 @@ struct ImportResult {
 };
 
 ImportResult import_design(const ImportInput& input) noexcept;
+
+// A design document read through its directory.
+struct LoadedDesign {
+    std::string payload;
+    // The directory the document was read through, held open, and its path.
+    std::shared_ptr<const vellum::view::DesignDirectory> directory;
+    std::filesystem::path asset_dir;
+};
+
+// Opens the directory holding `file` first, then reads `file` through it, so
+// the document and the assets it names come from one directory. Pass both on
+// in ImportInput (payload, asset_dir, asset_directory). nullopt when the file
+// cannot be read through its directory, including a file that is a symlink to
+// somewhere outside it.
+std::optional<LoadedDesign> load_design_file(const std::filesystem::path& file) noexcept;
 
 enum class EmitTarget { js, cpp, swift };
 

@@ -816,4 +816,4 @@ FRAMEWORK_TEST(the_host_chooses_the_asset_cache_directory) {
 
 } // namespace
 
-int main() { return framework_test::run_all(); }
+int main(int argc, char** argv) { return framework_test::run_all(argc, argv); }

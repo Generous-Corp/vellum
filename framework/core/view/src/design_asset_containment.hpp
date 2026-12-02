@@ -36,7 +36,7 @@ struct ContainedAsset {
 
 /// A design's directory, opened once (open_design_directory()). On macOS and
 /// Linux it holds the directory open and records its device and inode; every
-/// read through it walks from that descriptor and is refused unless the
+/// read through it opens beneath that descriptor and is refused unless the
 /// directory's path still names it. Elsewhere it records the path, and reads
 /// go by name.
 struct DesignDirectory {
@@ -55,6 +55,11 @@ struct DesignDirectory {
     DesignDirectory& operator=(const DesignDirectory&) = delete;
     ~DesignDirectory();
 };
+
+/// Whether reads beneath a design directory are confined by the kernel here
+/// (O_RESOLVE_BENEATH on macOS, openat2 RESOLVE_BENEATH on Linux), as probed
+/// once per process. When not, the reader walks one component at a time.
+bool contained_read_kernel_beneath();
 
 /// The largest design asset read when a caller names no smaller limit.
 inline constexpr std::uint64_t kMaxDesignAssetBytes = 256ull * 1024 * 1024;
@@ -95,14 +100,26 @@ ContainedAsset read_contained_asset(const std::filesystem::path& path,
 
 /// Reads the file `path` names only when it resolves inside `directory`, the
 /// design's directory as opened. The path is judged against the path the
-/// directory was opened at, as above. On macOS and Linux the read then
-/// requires that path to still name the opened directory (same device and
-/// inode), opens the file beneath the held descriptor one component at a time
-/// without following a symlink, and requires the file's kernel path to lie
-/// strictly beneath the directory's current kernel path, and the directory to
-/// still be at its path, both before the read and after it; a check that fails
-/// discards what was read and the result is `outside`. Without a kernel path
-/// for a descriptor the read is refused.
+/// directory was opened at, as above, whether or not the directory opened;
+/// a directory that did not open then refuses the read. On macOS and Linux the
+/// read requires that path to still name the opened directory (same device
+/// and inode) and opens the file beneath the held descriptor:
+///  - where the kernel confines the lookup (contained_read_kernel_beneath():
+///    O_RESOLVE_BENEATH on macOS, openat2 RESOLVE_BENEATH on Linux other than
+///    Android), in one call the kernel keeps inside the directory's tree, so a
+///    component renamed or swapped during the lookup cannot lead out;
+///  - elsewhere, one component at a time without following a symlink. That
+///    walk is best effort against a concurrent rename inside the tree: a
+///    directory moved out and back between the checks below is not seen. A
+///    static design package cannot race the walk, and a process of the same
+///    user that can rename inside the tree already has that user's access to
+///    the files it could point the read at.
+/// Either way, as defence in depth, the file's kernel path must lie strictly
+/// beneath the directory's current kernel path, and the directory must still
+/// be at its path, before the read and after it; a check that fails discards
+/// what was read and the result is `outside`. Without a kernel path for a
+/// descriptor the read is refused. Other platforms read the judged path by
+/// name and do not check the directory's identity.
 ContainedAsset read_contained_asset(const std::filesystem::path& path,
                                     const DesignDirectory& directory,
                                     std::uint64_t max_bytes = kMaxDesignAssetBytes);

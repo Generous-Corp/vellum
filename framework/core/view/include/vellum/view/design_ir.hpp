@@ -812,9 +812,10 @@ struct DesignIrJsonOptions {
     bool include_asset_manifest = true;
 };
 
-/// A design's directory, opened once when the design is opened. It holds the
-/// directory open and records which directory it is, so the assets collected
-/// later are read from that directory and no other.
+/// A design's directory, opened once when the design is opened. On macOS and
+/// Linux it holds the directory open and records which directory it is, so
+/// the files read through it later come from that directory and no other.
+/// Other platforms record the path only.
 struct DesignDirectory;
 
 /// Opens `directory` as the design's directory. The handle is always
@@ -822,6 +823,15 @@ struct DesignDirectory;
 /// refused.
 std::shared_ptr<const DesignDirectory> open_design_directory(
     const std::filesystem::path& directory);
+
+/// Reads the file `path` names through `directory`, as asset collection reads
+/// a design's assets: nullopt when it lies outside the directory, is missing,
+/// or is larger than `max_bytes`. Open a design's directory first and read the
+/// design document itself through it, so the document and its assets come
+/// from the same directory.
+std::optional<std::string> read_file_in_design_directory(const DesignDirectory& directory,
+                                                         const std::filesystem::path& path,
+                                                         std::uint64_t max_bytes);
 
 struct DesignIrAssetOptions {
     bool allow_network_fetch = false;
@@ -831,9 +841,13 @@ struct DesignIrAssetOptions {
     std::string base_url;
     std::unordered_map<std::string, std::string> expected_hash_by_uri;
     /// The design's directory as opened with open_design_directory(). When
-    /// set, local assets are read through it: the directory its path names at
-    /// collection must still be the one opened, or every local asset is
-    /// refused as outside the design. `base_directory` defaults to its path.
+    /// set, local assets are read through it. On macOS and Linux the
+    /// directory its path names at collection must still be the one opened,
+    /// or every local asset is refused as outside the design; where the
+    /// kernel confines lookups beneath a directory (macOS O_RESOLVE_BENEATH,
+    /// Linux openat2 other than Android) a rename during a read cannot lead it
+    /// out either. Other platforms read by path. `base_directory` defaults to
+    /// its path.
     std::shared_ptr<const DesignDirectory> directory;
 };
 

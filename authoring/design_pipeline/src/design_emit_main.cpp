@@ -113,12 +113,6 @@ void usage(std::ostream& out) {
            "                          [--no-tokens] [--json]\n";
 }
 
-std::optional<std::string> read_file(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return std::nullopt;
-    return std::string(std::istreambuf_iterator<char>(in), {});
-}
-
 bool write_file(const fs::path& path, const std::string& content) {
     std::error_code ec;
     if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
@@ -218,14 +212,17 @@ int run(const Options& options) {
                           (swift ? "SwiftUI view" : "C++ view"),
                       {}, {});
     }
-    const auto payload = read_file(options.input);
-    if (!payload)
+    // The document's directory is opened first and the document read through
+    // it, so the assets it names come from the same directory.
+    const auto loaded = da::load_design_file(options.input);
+    if (!loaded)
         return report(options, 1, "source_not_found", "cannot read " + options.input.string(), {}, {});
+    const auto& payload = loaded->payload;
 
     vellum::view::DesignIR ir;
     if (options.source_type == "design-ir") {
         try {
-            ir = vellum::view::parse_design_ir_json(*payload);
+            ir = vellum::view::parse_design_ir_json(payload);
         } catch (const std::exception& error) {
             return report(options, 1, "import_failed",
                           std::string("cannot parse DesignIR: ") + error.what(), {}, {});
@@ -238,8 +235,9 @@ int run(const Options& options) {
         }
         da::ImportInput input;
         input.source = *source;
-        input.payload = *payload;
-        input.asset_dir = fs::absolute(options.input).parent_path();
+        input.payload = payload;
+        input.asset_dir = loaded->asset_dir;
+        input.asset_directory = loaded->directory;
         auto imported = da::import_design(input);
         if (imported.status == da::Status::failed || !imported.ir) {
             std::string message = "import failed";

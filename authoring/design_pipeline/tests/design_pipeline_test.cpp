@@ -2,10 +2,15 @@
 
 #include <vellum/view/design_codegen.hpp>
 
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <sstream>
+#include <string_view>
+#include <system_error>
+
+#include <unistd.h>
 
 namespace {
 
@@ -253,6 +258,75 @@ void test_designmd_diagnostics_are_mapped() {
     CHECK(has_code(result.diagnostics, "designmd.no-frontmatter"));
 }
 
+namespace fs = std::filesystem;
+
+void write_text(const fs::path& path, const std::string& text) {
+    fs::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary) << text;
+}
+
+// The content hashes of the image assets an import collected, and whether
+// any was refused as outside the design.
+struct CollectedImages {
+    std::vector<std::string> hashes;
+    bool refused = false;
+};
+
+CollectedImages collected_images(const da::ImportResult& result) {
+    CollectedImages out;
+    if (!result.ir) return out;
+    for (const auto& asset : result.ir->asset_manifest.assets) {
+        if (!asset.content_hash.empty()) out.hashes.push_back(asset.content_hash);
+        for (const auto& d : asset.diagnostics)
+            if (d.code == "asset-outside-design") out.refused = true;
+    }
+    return out;
+}
+
+// A design file read with load_design_file() is imported with the directory it
+// was read through: a directory renamed onto the design's path between the
+// read and the import is not where its assets come from; they are refused.
+void test_assets_come_from_the_directory_the_design_was_read_from() {
+    const auto root = fs::temp_directory_path() /
+                      ("vellum-design-pipeline-dir-" + std::to_string(::getpid()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const auto design = root / "design";
+    const std::string png = std::string("\x89PNG\r\n\x1a\n", 8);
+    write_text(design / "page.html",
+               "<html><body><img src=\"art.png\" width=\"10\" height=\"10\"></body></html>");
+    write_text(design / "art.png", png + "design-bytes");
+    write_text(root / "out" / "art.png", png + "secret-bytes");
+
+    const auto import_loaded = [&](const da::LoadedDesign& loaded) {
+        da::ImportInput input;
+        input.source = da::DesignSource::stitch_html;
+        input.payload = loaded.payload;
+        input.asset_dir = loaded.asset_dir;
+        input.asset_directory = loaded.directory;
+        return da::import_design(input);
+    };
+
+    // Unchanged, the design's image is collected.
+    const auto unchanged = da::load_design_file(design / "page.html");
+    CHECK(unchanged.has_value());
+    if (!unchanged) return;
+    const auto before = collected_images(import_loaded(*unchanged));
+    CHECK(before.hashes.size() == 1 && !before.refused);
+
+    const auto loaded = da::load_design_file(design / "page.html");
+    CHECK(loaded.has_value());
+    if (!loaded) return;
+    fs::rename(design, root / "was-design", ec);
+    CHECK(!ec);
+    fs::rename(root / "out", design, ec);
+    CHECK(!ec);
+    const auto after = collected_images(import_loaded(*loaded));
+    CHECK(after.hashes.empty());
+    CHECK(after.refused);
+    fs::remove_all(root, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -265,6 +339,7 @@ int main() {
     test_json_escapes_text();
     test_json_counts_alternate_frames_and_keeps_numbers_finite();
     test_asset_dir_collects_local_assets_without_failing();
+    test_assets_come_from_the_directory_the_design_was_read_from();
     test_malformed_payload_fails_without_throwing();
     test_empty_payload_and_unknown_source_fail();
     test_unsupported_feature_is_partial_with_a_loss();

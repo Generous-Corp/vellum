@@ -40,6 +40,9 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <sys/syscall.h>
+#endif
 #endif
 
 // The contained reader's own tests compile a second copy of this file with
@@ -47,6 +50,9 @@
 // read. The library is built without it and carries no seam.
 #if defined(VELLUM_CONTAINMENT_TEST_SEAM)
 extern "C" void vellum_contained_read_test_seam(const char* stage);
+// The seam build can also turn the kernel-enforced open off (0) to exercise
+// the walk that stands in for it; -1 leaves the probe's answer.
+extern "C" int vellum_contained_read_test_seam_beneath();
 #define VELLUM_CONTAINED_READ_STAGE(stage) vellum_contained_read_test_seam(stage)
 #else
 #define VELLUM_CONTAINED_READ_STAGE(stage) ((void)0)
@@ -1116,13 +1122,104 @@ bool still_beneath(const DesignDirectory& root, int fd) {
            path_names_directory(root.resolved, root.device, root.inode);
 }
 
+// ── Kernel-enforced lookup beneath the design directory ──
+//
+// Where the kernel offers it, the whole relative path is looked up in one call
+// that the kernel confines to the held directory's tree: macOS's
+// O_RESOLVE_BENEATH, and openat2's RESOLVE_BENEATH with RESOLVE_NO_SYMLINKS and
+// RESOLVE_NO_MAGICLINKS on Linux. The kernel refuses any step that leaves the
+// tree, through `..`, an absolute path or a symlink, during the lookup itself,
+// so a component swapped mid-lookup cannot lead out. Android does not use
+// openat2: below API 36 the zygote's seccomp filter traps it with SIGSYS
+// rather than failing with ENOSYS, so Android always walks.
+//
+// A kernel that predates the flag may ignore it (macOS reuses an internal flag
+// value for O_RESOLVE_BENEATH), so the flag is trusted only after a probe, once
+// per process, sees it refuse a `..` that escapes. Without it the reader walks
+// one component at a time and relies on the descriptor path checks before and
+// after the read, which narrow but cannot close a rename race inside the tree.
+
+#if defined(__linux__) && !defined(__ANDROID__) && defined(SYS_openat2)
+struct OpenHow {
+    std::uint64_t flags;
+    std::uint64_t mode;
+    std::uint64_t resolve;
+};
+constexpr std::uint64_t kResolveNoMagicLinks = 0x02;
+constexpr std::uint64_t kResolveNoSymlinks = 0x04;
+constexpr std::uint64_t kResolveBeneath = 0x08;
+#endif
+
+// Opens `relative` beneath `dir_fd` with the kernel confining the lookup.
+// Returns -1 with errno set; ENOSYS when this build has no such open.
+int open_kernel_beneath(int dir_fd, const char* relative, int flags) {
+#if defined(__APPLE__) && defined(O_RESOLVE_BENEATH)
+    return ::openat(dir_fd, relative, flags | O_RESOLVE_BENEATH);
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(SYS_openat2)
+    OpenHow how{static_cast<std::uint64_t>(flags), 0,
+                kResolveBeneath | kResolveNoSymlinks | kResolveNoMagicLinks};
+    return static_cast<int>(::syscall(SYS_openat2, dir_fd, relative, &how, sizeof how));
+#else
+    (void)dir_fd, (void)relative, (void)flags;
+    errno = ENOSYS;
+    return -1;
+#endif
+}
+
+// True when `error` is the kernel refusing a lookup that would leave the tree.
+bool kernel_refused_escape(int error) {
+#if defined(__APPLE__) && defined(ENOTCAPABLE)
+    return error == ENOTCAPABLE;
+#else
+    return error == EXDEV;
+#endif
+}
+
+// Whether the kernel enforces the beneath lookup here. Probed once: a `..`
+// from a directory that has a parent must be refused as an escape.
+bool kernel_beneath_enforced() {
+    static const bool enforced = [] {
+        const int dir_fd = ::open("/dev", kDirectoryOpenFlags);
+        if (dir_fd < 0) return false;
+        errno = 0;
+        const int fd = open_kernel_beneath(dir_fd, "..", O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+        const int error = errno;
+        if (fd >= 0) ::close(fd);
+        ::close(dir_fd);
+        return fd < 0 && kernel_refused_escape(error);
+    }();
+#if defined(VELLUM_CONTAINMENT_TEST_SEAM)
+    if (vellum_contained_read_test_seam_beneath() == 0) return false;
+#endif
+    return enforced;
+}
+
+// Opens `relative` beneath the held directory in one kernel-confined lookup.
+int open_beneath_in_kernel(int base_fd, const fs::path& relative, ContainedAssetStatus& status) {
+    VELLUM_CONTAINED_READ_STAGE("before-leaf-open");
+    const int fd = open_kernel_beneath(base_fd, relative.c_str(), kLeafOpenFlags | O_NOFOLLOW);
+    if (fd >= 0) return fd;
+    const int error = errno;
+    if (kernel_refused_escape(error)) {
+        VELLUM_CONTAINED_READ_STAGE("kernel-refused");
+        status = ContainedAssetStatus::outside;
+    } else {
+        // A symlink at the leaf, or anywhere on Linux, was not there when the
+        // path was judged: the tree changed since, and it is refused.
+        status = error == ELOOP ? ContainedAssetStatus::outside : ContainedAssetStatus::missing;
+    }
+    return -1;
+}
+
 // Reads `relative` beneath the held design directory. The directory's path
-// must still name it, and the file is opened through its descriptor one
-// component at a time. Before the read and again after it, the file must still
-// lie beneath the directory (still_beneath): a directory on the way moved out
-// of the tree while the walk held it, or moved out between the check and the
-// read, is refused and the bytes are discarded. A subtree moved out and back
-// between the two checks is not seen. On macOS, F_GETPATH on a file with more
+// must still name it. The file is opened beneath its descriptor: in one
+// kernel-confined lookup where the kernel enforces one, else one component at
+// a time. Before the read and again after it, the file must still lie beneath
+// the directory (still_beneath), as defence in depth: a directory on the way
+// moved out of the tree, or moved out between the check and the read, is
+// refused and the bytes are discarded. On the walk, a subtree moved out and
+// back between those checks is not seen; the kernel-confined lookup does not
+// depend on them. On macOS, F_GETPATH on a file with more
 // than one hard link can report another link's path while that link is being
 // looked up, so a hard-linked asset whose other name lies outside can rarely
 // be refused; the check fails closed and nothing outside is returned.
@@ -1134,7 +1231,8 @@ ContainedAssetStatus read_beneath(const DesignDirectory& root, const fs::path& r
     // The design directory itself is not a file.
     if (relative == ".") return ContainedAssetStatus::missing;
     ContainedAssetStatus status = ContainedAssetStatus::missing;
-    const int fd = open_beneath(root.fd, relative, status);
+    const int fd = kernel_beneath_enforced() ? open_beneath_in_kernel(root.fd, relative, status)
+                                             : open_beneath(root.fd, relative, status);
     if (fd < 0) return status;
     FdCloser closer{fd};
     VELLUM_CONTAINED_READ_STAGE("leaf-opened");
@@ -1237,6 +1335,14 @@ bool has_nul(const fs::path& p) {
 
 DesignDirectory::~DesignDirectory() { close_root(*this); }
 
+bool contained_read_kernel_beneath() {
+#if defined(__APPLE__) || defined(__linux__)
+    return kernel_beneath_enforced();
+#else
+    return false;
+#endif
+}
+
 std::shared_ptr<const DesignDirectory> open_design_directory(const fs::path& directory) {
     auto root = std::make_shared<DesignDirectory>();
     // A NUL would end the name the kernel sees early, so the directory opened
@@ -1254,18 +1360,23 @@ ContainedAsset read_contained_asset(const fs::path& path, const DesignDirectory&
     if (path.empty()) return out;
     // An embedded NUL would end the name the kernel sees early, so the file
     // opened would not be the one judged. Such a path names nothing.
-    if (has_nul(path) || !directory.opened) {
+    if (has_nul(path) || directory.resolved.empty()) {
         out.status = has_nul(path) ? ContainedAssetStatus::outside : directory.failure;
         return out;
     }
     // Judged before anything is opened, on the path's text and its symlinks
     // whether or not their targets exist, so the verdict for a file outside
-    // the directory says nothing about whether it exists. A relative path
-    // resolves against the working directory; the path is never joined to
-    // the directory, because callers pass it joined.
+    // the directory says nothing about whether it exists, or whether the
+    // directory opened. A relative path resolves against the working
+    // directory; the path is never joined to the directory, because callers
+    // pass it joined.
     const auto resolved = resolve_asset_path_components(path);
     if (resolved.empty() || !resolved_path_within(resolved, directory.resolved)) {
         out.status = ContainedAssetStatus::outside;
+        return out;
+    }
+    if (!directory.opened) {
+        out.status = directory.failure;
         return out;
     }
     const auto relative = resolved.lexically_relative(directory.resolved);
@@ -1277,6 +1388,14 @@ ContainedAsset read_contained_asset(const fs::path& path, const DesignDirectory&
         out.bytes.clear();
     }
     return out;
+}
+
+std::optional<std::string> read_file_in_design_directory(const DesignDirectory& directory,
+                                                         const fs::path& path,
+                                                         std::uint64_t max_bytes) {
+    auto read = read_contained_asset(path, directory, max_bytes);
+    if (read.status != ContainedAssetStatus::ok) return std::nullopt;
+    return std::string(read.bytes.begin(), read.bytes.end());
 }
 
 ContainedAsset read_contained_asset(const fs::path& path, const fs::path& directory,

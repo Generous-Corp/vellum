@@ -37,9 +37,15 @@ std::function<void(std::string_view)>& seam_action() {
 
 } // namespace
 
+// -1 leaves the reader's probe to decide whether the kernel confines the
+// lookup; 0 makes it walk one component at a time instead.
+int g_beneath = -1;
+
 extern "C" void vellum_contained_read_test_seam(const char* stage) {
     if (seam_action()) seam_action()(stage);
 }
+
+extern "C" int vellum_contained_read_test_seam_beneath() { return g_beneath; }
 
 namespace {
 
@@ -54,6 +60,7 @@ struct TempDir {
     }
     ~TempDir() {
         seam_action() = nullptr;
+        g_beneath = -1;
         std::error_code ec;
         fs::remove_all(path, ec);
     }
@@ -132,8 +139,10 @@ FRAMEWORK_TEST(a_directory_exchanged_just_before_it_is_opened_is_refused) {
     CHECK(as_string(again.bytes) == "design-bytes");
 }
 
+// The walk that stands in where the kernel does not confine the lookup.
 FRAMEWORK_TEST(a_directory_moved_out_while_the_walk_holds_it_is_refused) {
     TempDir tmp("moved");
+    g_beneath = 0;
     const auto design = tmp.path / "design";
     write_bytes(design / "a" / "b" / "art.png", "design-bytes");
     write_bytes(tmp.path / "sb" / "art.png", "secret-bytes");
@@ -211,6 +220,39 @@ FRAMEWORK_TEST(the_design_directory_moved_between_the_check_and_the_read_is_refu
     CHECK(read.bytes.empty());
 }
 
+// Where the kernel confines the lookup, a component swapped for an outward
+// symlink in the middle of the lookup is refused by the kernel itself, not
+// left for the checks after the open.
+FRAMEWORK_TEST(an_outward_symlink_swapped_in_before_the_lookup_is_refused_by_the_kernel) {
+    const bool confined = contained_read_kernel_beneath();
+    std::fprintf(stderr, "  kernel-confined lookup beneath a directory: %s\n",
+                 confined ? "yes" : "no");
+    if (!confined) {
+        framework_test::skip_case("the kernel does not confine lookups beneath a directory here");
+        return;
+    }
+    TempDir tmp("kernel");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "sub" / "art.png", "design-bytes");
+    write_bytes(tmp.path / "out" / "art.png", "secret-bytes");
+    bool swapped = false;
+    bool kernel_refused = false;
+    seam_action() = [&](std::string_view stage) {
+        if (stage == "kernel-refused") kernel_refused = true;
+        if (stage != "before-leaf-open" || swapped) return;
+        std::error_code ec;
+        fs::rename(design / "sub", design / ".sub-moved", ec);
+        if (!ec) fs::create_directory_symlink("../out", design / "sub", ec);
+        swapped = !ec;
+    };
+    const auto read = read_contained_asset(design / "sub" / "art.png", design);
+    seam_action() = nullptr;
+    CHECK(swapped);
+    CHECK(kernel_refused);
+    CHECK(read.status == ContainedAssetStatus::outside);
+    CHECK(read.bytes.empty());
+}
+
 FRAMEWORK_TEST(a_path_with_a_nul_byte_names_nothing) {
     TempDir tmp("nul");
     const auto design = tmp.path / "design";
@@ -235,4 +277,4 @@ FRAMEWORK_TEST(a_path_with_a_nul_byte_names_nothing) {
 
 } // namespace
 
-int main() { return framework_test::run_all(); }
+int main(int argc, char** argv) { return framework_test::run_all(argc, argv); }

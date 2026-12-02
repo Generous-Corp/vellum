@@ -197,19 +197,38 @@ vellum_add_framework_test(design-import-designmd
     SOURCES design_import_designmd_test.cpp
     UNITS Vellum::MirrorDesign_import)
 
+# The race cases that need an atomic exchange run as their own entry, which
+# exits 77 (skipped) where the filesystem has none, so a skip there never
+# reports the deterministic cases as skipped.
+set(_design_ir_assets_exchange_cases
+    "a_directory_swapped_for_an_outward_symlink_is_never_read_through,renaming_the_design_directory_during_a_read_never_reads_outside,a_directory_moved_out_of_the_design_mid_read_is_never_read_through")
 vellum_add_framework_test(design-ir-assets
     SOURCES design_ir_assets_test.cpp
-    UNITS Vellum::MirrorDesign_import)
-# The race cases exit 77 (skipped) where the filesystem has no atomic exchange.
-set_tests_properties(vellum.framework.design-ir-assets PROPERTIES SKIP_RETURN_CODE 77)
+    UNITS Vellum::MirrorDesign_import
+    ARGS --except "${_design_ir_assets_exchange_cases}")
+add_test(NAME vellum.framework.design-ir-assets-exchange
+    COMMAND vellum-framework-design-ir-assets-test --cases "${_design_ir_assets_exchange_cases}")
+set_tests_properties(vellum.framework.design-ir-assets-exchange PROPERTIES
+    LABELS framework SKIP_RETURN_CODE 77)
 
 # The contained asset reader compiled a second time, with its test seam, so a
 # test can change the tree at an exact point inside one read. Only this test
 # carries the seam; the check below proves the shipped library does not.
 if(TARGET pulp-design-import AND (APPLE OR UNIX))
+    # Cases that need an atomic exchange, or a kernel that confines lookups
+    # beneath a directory, run as their own entry, which exits 77 (skipped)
+    # where the platform offers neither.
+    set(_containment_seam_platform_cases
+        "a_directory_exchanged_just_before_it_is_opened_is_refused,a_directory_moved_out_while_the_walk_holds_it_is_refused,an_outward_symlink_swapped_in_before_the_lookup_is_refused_by_the_kernel")
     vellum_add_framework_test(design-asset-containment-seam
         SOURCES design_asset_containment_seam_test.cpp
-        UNITS Vellum::MirrorDesign_import)
+        UNITS Vellum::MirrorDesign_import
+        ARGS --except "${_containment_seam_platform_cases}")
+    add_test(NAME vellum.framework.design-asset-containment-seam-platform
+        COMMAND vellum-framework-design-asset-containment-seam-test
+            --cases "${_containment_seam_platform_cases}")
+    set_tests_properties(vellum.framework.design-asset-containment-seam-platform PROPERTIES
+        LABELS framework SKIP_RETURN_CODE 77)
     target_sources(vellum-framework-design-asset-containment-seam-test PRIVATE
         "${PROJECT_SOURCE_DIR}/framework/core/view/src/design_import.cpp")
     target_include_directories(vellum-framework-design-asset-containment-seam-test PRIVATE
@@ -221,10 +240,7 @@ if(TARGET pulp-design-import AND (APPLE OR UNIX))
         "$<TARGET_PROPERTY:pulp-design-import,INTERFACE_COMPILE_DEFINITIONS>")
     target_compile_options(vellum-framework-design-asset-containment-seam-test PRIVATE
         "$<TARGET_PROPERTY:pulp-design-import,COMPILE_OPTIONS>")
-    # A case that needs an atomic exchange this filesystem does not offer
-    # skips itself, and the run then reports 77.
-    set_tests_properties(vellum.framework.design-asset-containment-seam PROPERTIES
-        SKIP_RETURN_CODE 77)
+
     # The seam must be provably absent wherever the seam test builds, so a
     # missing nm or library is a configure error rather than a skipped check.
     if(NOT CMAKE_NM OR NOT TARGET vellum-skia-dawn-provider)
