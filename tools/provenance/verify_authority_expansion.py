@@ -208,9 +208,10 @@ RELEASE_PIPELINE_ATTESTER = "release-pipeline:Generous-Corp/vellum"
 # (owner decision 2026-11-01, ruling 1). The parity re-freeze gates every later
 # release.
 # Exceptions: the owner also waived v0.2.0, which carries the same parity
-# state v0.1.11 was waived for, and v0.2.1, v0.2.2, v0.2.3, v0.2.4 and v0.2.5,
-# which ship the same way while the parity re-freeze remains open. The set is
-# exact names, never a pattern, and every release after v0.2.5 needs
+# state v0.1.11 was waived for, and v0.2.1, v0.2.2, v0.2.3 and v0.2.4, which
+# ship the same way while the parity re-freeze remains open. v0.2.5 ships the
+# same way by a Vellum lead ruling under the owner's 2026-11-30 delegation. The
+# set is exact names, never a pattern, and every release after v0.2.5 needs
 # parity-completion-1.json at its release commit.
 AUTHORITY_PROMOTION_KIND = "vellum-authority-promotion-attestation"
 MIRROR_PROMOTION_KIND = "vellum-mirror-promotion-attestation"
