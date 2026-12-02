@@ -13555,14 +13555,38 @@
       ],
       "source_commit": "d8598867d3e5b3ea6319e8d91036a8107c1047f5",
       "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "correctness",
+      "deadline": "2026-12-04T07:54:25Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-322a443017d0e1cb570585d74a38d1645e75fb93",
+      "mapped_contracts": [
+        "retained-ui-kernel"
+      ],
+      "source_commit": "322a443017d0e1cb570585d74a38d1645e75fb93",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "correctness",
+      "deadline": "2026-12-04T15:09:17Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-ba151b8ae050fecc37f007c58196fa21ffa366aa",
+      "mapped_contracts": [
+        "retained-ui-kernel"
+      ],
+      "source_commit": "ba151b8ae050fecc37f007c58196fa21ffa366aa",
+      "source_repository": "Generous-Corp/vellum"
     }
   ],
-  "generated_at": "2026-12-01T06:49:42Z",
+  "generated_at": "2026-12-02T06:42:47Z",
   "health": "pass",
-  "maximum_pending_age_days": 0.825,
+  "maximum_pending_age_days": 1.82,
   "observatory_effort_percent": 0.0,
   "overdue": 0,
-  "pending": 4,
+  "pending": 6,
   "release_blockers": [],
   "repeated_generic_fixes": {},
   "schema_version": 2,

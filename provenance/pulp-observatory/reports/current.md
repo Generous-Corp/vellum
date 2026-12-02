@@ -2,7 +2,7 @@
 
 - State: `active`
 - Health: `pass`
-- Pending events: 4
+- Pending events: 6
 - Overdue events: 0
 - Release blockers: 0
 - Observatory effort: 0.0% of framework effort
@@ -1048,6 +1048,8 @@
 | `vellum-51ece9cff921a8c76c21bbf4ed6215fb03adab2c` | framework-to-Pulp | test | pending | 2026-12-07T11:43:34Z |
 | `vellum-9756d0c8766c218698e368fcb8f7562f2cfb00d9` | framework-to-Pulp | test | pending | 2026-12-07T11:43:34Z |
 | `vellum-d8598867d3e5b3ea6319e8d91036a8107c1047f5` | framework-to-Pulp | platform | pending | 2026-12-03T23:22:34Z |
+| `vellum-322a443017d0e1cb570585d74a38d1645e75fb93` | framework-to-Pulp | correctness | pending | 2026-12-04T07:54:25Z |
+| `vellum-ba151b8ae050fecc37f007c58196fa21ffa366aa` | framework-to-Pulp | correctness | pending | 2026-12-04T15:09:17Z |
 
 ## Release blockers
 
