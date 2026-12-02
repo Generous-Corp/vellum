@@ -1198,6 +1198,16 @@
       "pulp_commits": [],
       "framework_blob": null,
       "reason": "Convert editor accessibility bounds with the live host viewport map."
+    },
+    {
+      "framework_path": "framework/core/view/src/design_asset_containment.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "Declares the contained reader every design-named asset read goes through: it judges a path against the document directory, symlinks included, and returns the bytes of the file it judged. Defined in design_import.cpp, which every platform's design-import closure compiles. Written for Vellum; Pulp's asset containment (commits 403b2209c0 and b96ee7e02c) checks a resolved path and opens it again."
     }
   ]
 }

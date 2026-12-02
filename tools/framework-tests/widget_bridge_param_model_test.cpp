@@ -9,6 +9,7 @@
 #include <vellum/state/store.hpp>
 #include <vellum/value/in_memory_param_model.hpp>
 #include <vellum/value/param_metadata.hpp>
+#include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/script_engine.hpp>
 #include <vellum/view/view.hpp>
 #include <vellum/view/widget_bridge.hpp>
@@ -252,6 +253,168 @@ FRAMEWORK_TEST(a_model_plain_value_comes_from_metadata_when_it_has_it) {
     bridge.service_param_subscriptions();
     CHECK(std::abs(engine.evaluate("seen[0]").getWithDefault<double>(-1.0) -
                    static_cast<float>(inner.plain(inner.resolve("cutoff"), 0.3))) < 1e-3);
+}
+
+// A scripted control that sets a parameter on every pointer move, with no
+// gesture of its own: the bare drag a host must still see as one gesture.
+struct ScriptedDrag {
+    ModelHarness h;
+    int begins = 0;
+    int ends = 0;
+    view::View* pad = nullptr;
+
+    explicit ScriptedDrag(const std::string& extra = "") {
+        h.model.set_gesture_observer(
+            [this](value::ParamHandle, bool begun) { (begun ? begins : ends) += 1; });
+        h.bridge.load_script(
+            "createPanel('pad', '');"
+            "globalThis.moves = 0;"
+            "on('pad', 'pointerdown', function () {});"
+            "on('pad', 'pointermove', function () { moves += 1; setParam('cutoff', moves / 10); });" +
+            extra);
+        pad = h.bridge.widget("pad");
+        if (pad != nullptr)
+            pad->set_bounds({0, 0, 200, 200});
+    }
+    void press(int pointer = 0) {
+        view::PointerAttributes a;
+        a.pointer_id = pointer;
+        view::deliver_mouse_down(h.root, pad, {20, 20}, 0, 1, true, view::MouseButton::left, {}, a);
+    }
+    void move(int steps, int pointer = 0) {
+        view::PointerAttributes a;
+        a.pointer_id = pointer;
+        for (int i = 1; i <= steps; ++i)
+            view::deliver_mouse_drag(h.root, pad, {20.0f + i, 20.0f}, 0, 1,
+                                     view::MouseButton::left, a);
+    }
+    void release(int pointer = 0) {
+        view::PointerAttributes a;
+        a.pointer_id = pointer;
+        view::deliver_mouse_up(h.root, pad, {28, 20}, 0, 1, {}, view::MouseButton::left, a);
+    }
+};
+
+FRAMEWORK_TEST(a_bare_scripted_drag_reaches_the_model_as_one_gesture) {
+    ScriptedDrag d;
+    CHECK(d.pad != nullptr);
+    if (d.pad == nullptr)
+        return;
+    d.press();
+    d.move(8);
+    CHECK(d.h.number("moves") == 8);  // control: the handler ran for every move
+    CHECK(d.begins == 1);
+    CHECK(d.ends == 0);
+    d.release();
+    CHECK(d.begins == 1);
+    CHECK(d.ends == 1);
+    CHECK(d.h.model.gesture_depth(d.h.model.resolve("cutoff")) == 0);
+}
+
+FRAMEWORK_TEST(a_set_param_with_no_pointer_down_opens_no_gesture) {
+    ScriptedDrag d;
+    d.h.bridge.load_script("setParam('cutoff', 0.3); setParam('cutoff', 0.4);");
+    CHECK(near(d.h.model.normalized(d.h.model.resolve("cutoff")), 0.4));
+    CHECK(d.begins == 0);
+    // After a drag ends, a later bare edit is bare again.
+    d.press();
+    d.move(2);
+    d.release();
+    d.h.bridge.load_script("setParam('cutoff', 0.9);");
+    CHECK(d.begins == 1);
+    CHECK(d.ends == 1);
+}
+
+FRAMEWORK_TEST(a_cancelled_scripted_drag_ends_its_gesture) {
+    ScriptedDrag d;
+    d.press();
+    d.move(3);
+    CHECK(d.begins == 1);
+    view::deliver_mouse_cancel(d.h.root, d.pad, {23, 20}, 0, 1, view::MouseButton::left);
+    CHECK(d.ends == 1);
+    CHECK(d.h.model.gesture_depth(d.h.model.resolve("cutoff")) == 0);
+}
+
+FRAMEWORK_TEST(losing_pointer_capture_ends_a_scripted_drag) {
+    ScriptedDrag d;
+    d.press();
+    d.move(3);
+    CHECK(d.begins == 1);
+    d.h.bridge.load_script("nativeSetPointerCapture('pad', 0); nativeReleasePointerCapture('pad', 0);");
+    CHECK(d.ends == 1);
+    CHECK(d.h.model.gesture_depth(d.h.model.resolve("cutoff")) == 0);
+    // The release that follows finds nothing open.
+    d.release();
+    CHECK(d.ends == 1);
+}
+
+FRAMEWORK_TEST(a_scripted_drag_on_two_parameters_is_one_gesture_each) {
+    ScriptedDrag d("on('pad', 'pointerup', function () { setParam('mode', 1); });");
+    d.press();
+    d.move(4);
+    d.release();
+    CHECK(d.begins == 2);
+    CHECK(d.ends == 2);
+}
+
+FRAMEWORK_TEST(a_scripted_drag_composes_with_an_explicit_gesture) {
+    ScriptedDrag d;
+    const auto cutoff = d.h.model.resolve("cutoff");
+    d.press();
+    d.h.model.begin(cutoff);  // something else holds the same parameter
+    d.move(4);
+    d.release();
+    CHECK(d.begins == 1);
+    CHECK(d.ends == 0);
+    d.h.model.end(cutoff);
+    CHECK(d.ends == 1);
+}
+
+FRAMEWORK_TEST(a_second_pointer_keeps_the_drag_open_until_both_release) {
+    ScriptedDrag d;
+    d.press(0);
+    d.press(1);
+    d.move(3, 0);
+    d.release(0);
+    CHECK(d.ends == 0);
+    d.release(1);
+    CHECK(d.begins == 1);
+    CHECK(d.ends == 1);
+}
+
+FRAMEWORK_TEST(a_realm_replacement_mid_drag_defers_the_scripted_gesture) {
+    ScriptedDrag d;
+    d.press();
+    d.move(2);
+    CHECK(d.begins == 1);
+    d.h.bridge.clear_for_realm_replacement([] {});
+    CHECK(d.ends == 0);
+    d.h.bridge.deliver_deferred_model_gesture_ends();
+    CHECK(d.ends == 1);
+}
+
+FRAMEWORK_TEST(destroying_the_bridge_mid_drag_ends_the_scripted_gesture) {
+    auto model = make_model();
+    int ends = 0;
+    model.set_gesture_observer([&](value::ParamHandle, bool begun) { ends += begun ? 0 : 1; });
+    {
+        view::ScriptEngine engine;
+        view::View root;
+        root.set_bounds({0, 0, 400, 300});
+        view::WidgetBridge bridge(engine, root, model);
+        bridge.load_script("createPanel('pad', '');"
+                           "on('pad', 'pointermove', function () { setParam('cutoff', 0.6); });");
+        auto* pad = bridge.widget("pad");
+        CHECK(pad != nullptr);
+        if (pad == nullptr)
+            return;
+        pad->set_bounds({0, 0, 200, 200});
+        view::deliver_mouse_down(root, pad, {20, 20}, 0);
+        view::deliver_mouse_drag(root, pad, {30, 20}, 0);
+        CHECK(model.gesture_depth(model.resolve("cutoff")) == 1);
+    }
+    CHECK(ends == 1);
+    CHECK(model.gesture_depth(model.resolve("cutoff")) == 0);
 }
 
 FRAMEWORK_TEST(a_realm_replacement_defers_a_model_drag) {

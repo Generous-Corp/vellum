@@ -297,6 +297,7 @@ void BridgeRegistrars::register_pointer_event_api(WidgetBridge& self) {
             auto alive = self.callback_alive_;
             auto* engine = &self.engine_;
             auto previous_pointer = w->on_pointer_event;
+            auto* bridge = &self;
             w->on_pointer_event =
                 [w, previous_pointer](const MouseEvent& me) {
                     if (previous_pointer) previous_pointer(me);
@@ -313,7 +314,7 @@ void BridgeRegistrars::register_pointer_event_api(WidgetBridge& self) {
                     if (callback) callback(me, true);
                 };
             w->on_dom_pointer_event =
-                [alive, engine, id](const MouseEvent& me, bool is_dom_origin) {
+                [alive, engine, id, bridge](const MouseEvent& me, bool is_dom_origin) {
                     BridgeCallbackScope scope(alive);
                     if (me.is_wheel || me.phase == MousePhase::drag ||
                         me.phase == MousePhase::hover)
@@ -321,6 +322,13 @@ void BridgeRegistrars::register_pointer_event_api(WidgetBridge& self) {
 
                     std::string type = me.is_down ? "pointerdown" : "pointerup";
                     if (me.is_cancelled) type = "pointercancel";
+                    // The press is recorded before the handlers run, so a
+                    // setParam in a pointerdown handler is part of the drag.
+                    // Every registered view on the press path sees it; the
+                    // bridge counts each pointer once.
+                    const bool press = me.is_down && !me.is_cancelled;
+                    if (press && alive && alive->load(std::memory_order_acquire))
+                        bridge->note_pointer_down(me.pointer_id);
                     const auto data = pointer_payload(me, false);
                     if (is_dom_origin)
                         dispatch_event(alive, engine, id, type, data);
@@ -339,6 +347,11 @@ void BridgeRegistrars::register_pointer_event_api(WidgetBridge& self) {
                         if (is_dom_origin)
                             dispatch_event(alive, engine, "__global__", mouse_type, data);
                     }
+                    // The release after the handlers, so a setParam in a
+                    // pointerup handler still lands inside the drag. A handler
+                    // may have retired the bridge, so it is checked again.
+                    if (!press && alive && alive->load(std::memory_order_acquire))
+                        bridge->note_pointer_released(me.pointer_id);
                 };
 
             w->on_dom_pointer_move_event =
@@ -609,6 +622,8 @@ void BridgeRegistrars::register_pointer_event_api(WidgetBridge& self) {
             it->second->release_pointer_capture(pointerId);
             dispatch_event(self.engine_, id, "lostpointercapture",
                            "{pointerId:" + std::to_string(pointerId) + "}");
+            // Losing capture ends the drag that pointer was making.
+            self.note_pointer_released(pointerId);
         }
         return choc::value::Value();
     });

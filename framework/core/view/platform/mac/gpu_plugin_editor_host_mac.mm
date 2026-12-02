@@ -11,13 +11,16 @@
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/render/frame_trace_adapter.hpp>
+#include <vellum/runtime/trace.hpp>
 #include "mac_gpu_host_config.h"
 #include "window_host_mac_internal.hpp"
 #include "window_host_mac_metal_view.h"
 
 #import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
 #include <objc/runtime.h>
 #include <objc/message.h>
+#include <chrono>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -32,7 +35,7 @@ extern "C" NSArray* vellum_text_accessibility_elements_for_host_macos(const void
 namespace vellum::view::detail {
 namespace {
 class MacPluginViewHost;
-Class host_class();
+Class host_class(bool shares_keyboard);
 
 // Mirrors the order build_accessibility_elements() walks: every descendant of
 // the root, parents before children, keeping the views that pass the shared
@@ -309,9 +312,11 @@ void install_key_ownership(Class cls) {
 class MacPluginViewHost final : public PluginViewHost {
 public:
     MacPluginViewHost(View& root, const Options& o)
-        : root_(root), size_(o.size), background_rgb_(o.background_rgb) {
+        : root_(root), size_(o.size), background_rgb_(o.background_rgb),
+          shares_keyboard_(o.keyboard == Options::Keyboard::shared_with_host) {
         mark_gpu_surface_pending();
-        view_ = [[host_class() alloc] initWithFrame:NSMakeRect(0, 0, size_.width, size_.height)];
+        view_ = [[host_class(shares_keyboard_) alloc]
+            initWithFrame:NSMakeRect(0, 0, size_.width, size_.height)];
         view_.rootView = &root_;
         view_.backgroundRGB = background_rgb_;
         view_.hostOwnsRootLayout = YES;
@@ -359,7 +364,26 @@ public:
     NativeViewHandle native_handle() override { return (__bridge void*)view_; }
     void attach_to_parent(NativeViewHandle parent) override {
         NSView* p = (__bridge NSView*)parent;
-        if (p && view_ && view_.superview != p) { [view_ removeFromSuperview]; [p addSubview:view_]; }
+        if (p && view_ && view_.superview != p) {
+            [view_ removeFromSuperview];
+            // A new parent composites this layer from scratch: its first
+            // frame goes out with the transaction that inserts it.
+            live_frame_presented_ = false;
+            parented_at_ = std::chrono::steady_clock::now();
+            const Settling settling(*this);
+            {
+                // Moving into a window redraws the view several times (backing
+                // scale, frame, display) before it settles. One frame, painted
+                // once the move is done, is the one that is presented.
+                const PaintHold hold(*this);
+                [p addSubview:view_];
+            }
+            // Painted here, inside the settling scope, rather than through
+            // setNeedsDisplay: a display AppKit runs later would present
+            // outside it, without the transaction.
+            paint();
+            return;
+        }
         repaint();
     }
     bool is_attached() const noexcept override { return view_ && view_.superview != nil; }
@@ -367,9 +391,16 @@ public:
     void repaint() override { [view_ setNeedsDisplay:YES]; }
     void set_size(uint32_t w, uint32_t h) override {
         size_ = {w,h};
-        [view_ setFrameSize:NSMakeSize(w,h)];
-        resize_surfaces();
-        repaint();
+        const Settling settling(*this);
+        {
+            // AppKit asks the view to redraw while its frame changes, before
+            // the surfaces have the new size; that frame would be presented
+            // at the old size. The repaint below paints the new one.
+            const PaintHold hold(*this);
+            [view_ setFrameSize:NSMakeSize(w,h)];
+            resize_surfaces();
+        }
+        paint();
     }
     Size get_size() const override { return size_; }
     void set_fixed_aspect_ratio(float ratio) override {
@@ -418,7 +449,13 @@ public:
     }
     bool is_gpu_backed() const override { return gpu_ready_; }
     render::GpuSurface* gpu_surface() const override { return gpu_.get(); }
-    bool present_first_frame() override { return paint(); }
+    // The frame goes out with the Core Animation transaction, so the first
+    // image composited for this view is that frame. Outside the open's
+    // settle window (see paint()) this is an ordinary paint.
+    bool present_first_frame() override {
+        const Settling settling(*this);
+        return paint();
+    }
     std::size_t presented_frame_count() const override { return presented_frame_count_; }
     std::vector<uint8_t> capture_back_buffer_png() override {
         if (!gpu_ready_ || !gpu_->begin_frame()) return {};
@@ -434,27 +471,67 @@ public:
     bool paint() {
         // Focus can change without an input event (a script focuses or blurs a
         // field); a frame is where that is noticed.
-        sync_key_focus(view_, true);
-        if (!root_presentation_allowed()) return false;
+        if (shares_keyboard_) sync_key_focus(view_, true);
+        if (!root_presentation_allowed() || paint_held_) return false;
+        // An ordinary present lands when the GPU finishes, asynchronously,
+        // while this view's insertion or resize reaches the window server with
+        // the next Core Animation commit. When the commit wins, the window
+        // server shows the layer's backing colour for a vsync. Until an
+        // ordinary frame has gone out since the view was parented, the frames
+        // the host paints itself (attach, resize, backing change,
+        // present_first_frame) are presented with the transaction instead:
+        // the GPU work finishes first and one flush commits the layer's
+        // geometry and its contents together, window or not. The window closes
+        // at the first ordinary frame or kOpenSettleWindow after the view was
+        // parented, whichever comes first, so a later live resize of an editor
+        // that never repaints on its own does not wait on the GPU each step.
+        const bool with_transaction =
+            settling_depth_ > 0 && !live_frame_presented_ &&
+            std::chrono::steady_clock::now() - parented_at_ < kOpenSettleWindow;
+        CAMetalLayer* layer = view_.metalLayer;
         if (!gpu_ready_ || !gpu_->begin_frame()) return false;
         auto* c = skia_->begin_frame();
         if (!c) { gpu_->end_frame(); return false; }
+        // One span per painted editor frame. `frame` counts frames that
+        // reached output, so an editor's first presented frame is frame 0;
+        // `root_children` is what the root holds, and `width`/`height` are the
+        // logical size the frame is laid out at.
+        VELLUM_TRACE_SPAN_ARGS("render", "plugin_editor_frame",
+                                    "frame", static_cast<int64_t>(presented_frame_count_),
+                                    "root_children", static_cast<int64_t>(root_.child_count()),
+                                    "width", static_cast<int64_t>(size_.width),
+                                    "height", static_cast<int64_t>(size_.height));
         paint_scene(*c);
         const auto outcome = skia_->end_frame();
+        if (with_transaction) {
+            skia_->wait_for_submitted_work();
+            layer.presentsWithTransaction = YES;
+        }
         gpu_->end_frame();
+        if (with_transaction) {
+            [CATransaction flush];
+            layer.presentsWithTransaction = NO;
+        }
         const bool reached = render::frame_reached_output(outcome);
-        if (reached && presented_frame_count_++ == 0) {
+        if (reached) {
+            const bool first_present = presented_frame_count_++ == 0;
             // The end of an editor open, for a trace that compares editor
             // stacks: the first frame this host presents. A plug-in editor
             // marks the start with `editor_attach_begin` when it attaches.
-            vellum_native_trace_instant("editor_first_present", "");
+            if (first_present)
+                vellum_native_trace_instant("editor_first_present", "");
+            // A frame painted before the view has a parent is composited
+            // nowhere; the attach that parents it presents again.
+            if (settling_depth_ == 0 && view_.superview != nil)
+                live_frame_presented_ = true;
         }
         clear_pending_dirty();
         return reached;
     }
     void handle_backing_change() {
+        const Settling settling(*this);
         resize_surfaces();
-        repaint();
+        paint();
     }
     void resize_surfaces() {
         if (!gpu_) return;
@@ -476,6 +553,9 @@ private:
 
         float sx, sy, tx, ty;
         if (!design_viewport_transform(sx, sy, tx, ty)) {
+            // The editor owns the root's bounds here; anything its document
+            // added since the last frame still has to be laid out.
+            root_.layout_children_if_needed();
             root_.paint_all(canvas);
             return;
         }
@@ -491,21 +571,58 @@ private:
     }
 
     View& root_; VellumMirrorMetalView* view_ = nil; Size size_{};
-    uint32_t background_rgb_ = kEditorHostClearRgb; bool gpu_ready_ = false;
+    uint32_t background_rgb_ = kEditorHostClearRgb; bool shares_keyboard_ = true;
+    bool gpu_ready_ = false;
     float fixed_aspect_ratio_ = 0.0f;
     float design_width_ = 0.0f;
     float design_height_ = 0.0f;
     bool design_top_align_ = false;
     std::unique_ptr<render::GpuSurface> gpu_; std::unique_ptr<render::SkiaSurface> skia_;
     std::size_t presented_frame_count_ = 0;
+    // See paint(): which frames are presented with the transaction.
+    struct Settling {
+        explicit Settling(MacPluginViewHost& host) : host_(host) { ++host_.settling_depth_; }
+        ~Settling() { --host_.settling_depth_; }
+        Settling(const Settling&) = delete;
+        Settling& operator=(const Settling&) = delete;
+        MacPluginViewHost& host_;
+    };
+    // Drops the paints AppKit requests while the host moves or resizes the
+    // view; the host paints once afterwards.
+    struct PaintHold {
+        explicit PaintHold(MacPluginViewHost& host) : host_(host), was_(host.paint_held_) {
+            host_.paint_held_ = true;
+        }
+        ~PaintHold() { host_.paint_held_ = was_; }
+        PaintHold(const PaintHold&) = delete;
+        PaintHold& operator=(const PaintHold&) = delete;
+        MacPluginViewHost& host_;
+        bool was_;
+    };
+    static constexpr std::chrono::milliseconds kOpenSettleWindow{1000};
+    int settling_depth_ = 0;
+    std::chrono::steady_clock::time_point parented_at_{};
+    bool live_frame_presented_ = false;
+    bool paint_held_ = false;
 };
 
-Class host_class() {
-    static Class c=[] { char n[96]; std::snprintf(n,sizeof n,"VellumPluginViewHost_%p",reinterpret_cast<void*>(&host_class));
-        if (Class old=objc_getClass(n)) return old; Class x=objc_allocateClassPair([VellumMirrorMetalView class],n,0);
-        add_method(x, @selector(accessibilityLabel), @encode(id), ^NSString*(id) { return @"Plugin UI"; });
-        install_key_ownership(x);
-        objc_registerClassPair(x); return x; }(); return c;
+// One class per keyboard policy. Only the plug-in class shares the keyboard
+// with its host; the owned class keeps the window view's full key delivery.
+Class make_host_class(const char* name, bool shares_keyboard) {
+    char n[128];
+    std::snprintf(n, sizeof n, "%s_%p", name, reinterpret_cast<void*>(&make_host_class));
+    if (Class old = objc_getClass(n)) return old;
+    Class x = objc_allocateClassPair([VellumMirrorMetalView class], n, 0);
+    add_method(x, @selector(accessibilityLabel), @encode(id), ^NSString*(id) { return @"Plugin UI"; });
+    if (shares_keyboard) install_key_ownership(x);
+    objc_registerClassPair(x);
+    return x;
+}
+
+Class host_class(bool shares_keyboard) {
+    static Class shared = make_host_class("VellumPluginViewHost", true);
+    static Class owned = make_host_class("VellumOwnedKeyboardViewHost", false);
+    return shares_keyboard ? shared : owned;
 }
 }
 

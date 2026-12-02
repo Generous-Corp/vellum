@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace vellum::view {
@@ -24,7 +25,11 @@ public:
     /// in-memory RGBA8 path; `image_file` defers decoding to Skia via the
     /// file path stored in path_ (added for Track A1 figma-plugin imports —
     /// avoids round-tripping the decoded bytes through the JS bridge).
-    enum class Source { raw_pixels, image_file };
+    /// `encoded_image` holds the encoded bytes of one image (PNG, JPEG...)
+    /// that the canvas decodes by content key; it is drawn with the same
+    /// geometry as `image_file`, so art read once at load time never needs
+    /// its file again.
+    enum class Source { raw_pixels, image_file, encoded_image };
 
     SpriteStrip() = default;
 
@@ -65,6 +70,29 @@ public:
         compute_frame_dimensions();
     }
 
+    /// Load from the encoded bytes of an image file (PNG/JPEG/etc.) already
+    /// read into memory. The canvas decodes them lazily, keyed by their
+    /// SHA-256. Caller MUST pass the strip's total pixel width/height.
+    void load_encoded(std::vector<uint8_t> encoded, int total_width, int total_height,
+                      int frame_count, Orientation orientation = Orientation::vertical) {
+        data_ = std::move(encoded);
+        data_key_ = data_.empty() ? std::string{} : runtime::sha256_hex(data_.data(), data_.size());
+        decoded_size_known_ = false;
+        decoded_width_ = decoded_height_ = 0;
+        path_.clear();
+        source_ = Source::encoded_image;
+        total_width_ = total_width;
+        total_height_ = total_height;
+        frame_count_ = frame_count;
+        orientation_ = orientation;
+        compute_frame_dimensions();
+    }
+
+    /// True when the strip holds one encoded image, by path or by bytes.
+    bool holds_encoded_image() const {
+        return source_ == Source::image_file || source_ == Source::encoded_image;
+    }
+
     /// Get the frame index for a normalized value [0.0–1.0].
     int frame_for_value(float value) const {
         if (frame_count_ <= 0) return 0;
@@ -85,7 +113,7 @@ public:
 
     bool loaded() const {
         if (frame_count_ <= 0) return false;
-        return source_ == Source::raw_pixels ? !data_.empty() : !path_.empty();
+        return source_ == Source::image_file ? !path_.empty() : !data_.empty();
     }
     Source source() const { return source_; }
     const std::string& path() const { return path_; }

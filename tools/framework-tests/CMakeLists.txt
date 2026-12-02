@@ -82,6 +82,10 @@ add_test(NAME vellum.framework.font-container-route
 set_tests_properties(vellum.framework.font-container-route PROPERTIES LABELS framework)
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES font_container_route_test.cpp)
 
+vellum_add_framework_test(modifier-keys
+    SOURCES modifier_keys_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 vellum_add_framework_test(pointer-input
     SOURCES pointer_input_test.cpp
     UNITS Vellum::MirrorView_core)
@@ -200,6 +204,9 @@ vellum_add_framework_test(native-materializer-part3
 vellum_add_framework_test(native-materializer-part4
     SOURCES native_materializer_part4_test.cpp
     UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
+# The shipped-font containment cases copy a real face into the design.
+target_compile_definitions(vellum-framework-native-materializer-part4-test PRIVATE
+    VELLUM_TEST_FONT_PATH="${PROJECT_SOURCE_DIR}/framework/external/fonts/Jost-Regular.ttf")
 
 vellum_add_framework_test(param-model-binding
     SOURCES param_model_binding_test.cpp
@@ -353,6 +360,28 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "-framework AppKit")
         set_tests_properties(vellum.framework.plugin-view-host-offscreen PROPERTIES TIMEOUT 120)
         vellum_framework_gpu_probe(plugin-view-host-offscreen)
+        # The first frame after attach, and a resize before any ordinary frame,
+        # are presented with the Core Animation transaction. Never ordered in.
+        vellum_add_framework_test(plugin-view-host-first-frame
+            SOURCES plugin_view_host_first_frame_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-first-frame-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_link_libraries(vellum-framework-plugin-view-host-first-frame-test PRIVATE
+            "-framework AppKit" "-framework QuartzCore")
+        set_tests_properties(vellum.framework.plugin-view-host-first-frame PROPERTIES TIMEOUT 120)
+        vellum_framework_gpu_probe(plugin-view-host-first-frame)
+        # The editor trace slices: emitted by a tracing build (read back from
+        # the trace file) and absent from an untraced one.
+        vellum_add_framework_test(editor-trace-slices
+            SOURCES editor_trace_slices_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-editor-trace-slices-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_link_libraries(vellum-framework-editor-trace-slices-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.editor-trace-slices PROPERTIES TIMEOUT 120)
+        vellum_framework_gpu_probe(editor-trace-slices)
         # A presentable surface on a CAMetalLayer no window hosts: swapchain
         # configuration, the acquired texture's size, and fractional-scale readback.
         vellum_add_framework_test(gpu-surface-swapchain-macos
@@ -366,11 +395,13 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
         vellum_framework_gpu_probe(gpu-surface-swapchain-macos)
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-            "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm")
+            "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
+            "plugin_view_host_first_frame_test.mm" "editor_trace_slices_test.mm")
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm")
+        "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
+        "plugin_view_host_first_frame_test.mm" "editor_trace_slices_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
@@ -677,6 +708,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(vellum-framework-plugin-view-host-key-ownership-test PRIVATE
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-key-ownership PROPERTIES TIMEOUT 60)
+
+    # Modifier-key changes through the plug-in
+    # view host; the window is never ordered in.
+    vellum_add_framework_test(plugin-view-host-modifier-keys
+        SOURCES plugin_view_host_modifier_keys_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-modifier-keys-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-modifier-keys PROPERTIES TIMEOUT 60)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         main_thread_timer_test.mm native_dialog_delivery_test.cpp
@@ -684,7 +724,8 @@ else()
         macos_window_host_accessibility_test.mm
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
         plugin_view_host_native_child_test.mm
-        plugin_view_host_key_ownership_test.mm)
+        plugin_view_host_key_ownership_test.mm
+        plugin_view_host_modifier_keys_test.mm)
 endif()
 
 # iOS-only: compiled by tools/mirror/consumer/ios-auv3 against the iOS simulator

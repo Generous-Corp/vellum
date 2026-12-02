@@ -3,6 +3,15 @@
 
 #include "native_materializer_support.hpp"
 
+#include <vellum/view/design_ir_io.hpp>
+
+#include <cstdlib>
+#include <sys/stat.h>
+#include <optional>
+#include <sstream>
+#include <string_view>
+#include <utility>
+
 // Precedence when a node carries BOTH an explicit margin and a constraint that
 // wants an auto margin on the same side.
 //
@@ -428,5 +437,402 @@ FRAMEWORK_TEST(generated_js_registers_a_captured_face_with_its_declared_weight_r
                       "'/fonts/Jost.ttf', 400, 400);") != std::string::npos);
 }
 
+
+// Every file a design names at materialize time is read through the contained
+// reader: a path outside the document directory, an outward symlink and a
+// dangling outward symlink load nothing, and a file inside still loads.
+namespace {
+
+struct ContainmentFixture {
+    TempDir tmp{"materializer-containment"};
+    fs::path design = tmp.path / "design";
+    fs::path outside = tmp.path / "outside.bin";
+
+    ContainmentFixture() {
+        fs::create_directories(design);
+        std::ofstream(outside, std::ios::binary) << "outside-secret-bytes";
+        fs::create_symlink(outside, design / "link.bin");
+        fs::create_symlink(tmp.path / "absent.bin", design / "dangling.bin");
+    }
+
+    // Paths a design may not read, each spelled as the design would name it.
+    std::vector<std::string> refused() const {
+        return {"../outside.bin", outside.string(), "link.bin", "dangling.bin"};
+    }
+};
+
+std::string file_bytes(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream bytes;
+    bytes << in.rdbuf();
+    return bytes.str();
+}
+
+Knob* materialized_knob(std::unique_ptr<View>& root, const IRNode& knob,
+                        const fs::path& base) {
+    DesignIR ir;
+    ir.root.type = "frame";
+    ir.root.stable_anchor_id = "root";
+    ir.root.style.width = 100.0f;
+    ir.root.style.height = 100.0f;
+    ir.root.children.push_back(knob);
+    NativeMaterializeOptions options;
+    options.asset_base_directory = base;
+    root = build_native_view_tree(ir, {}, options);
+    require(root != nullptr && root->child_count() == 1);
+    return dynamic_cast<Knob*>(root->child_at(0));
+}
+
+IRNode captured_knob(const std::string& asset_path) {
+    IRNode knob;
+    knob.type = "frame";
+    knob.stable_anchor_id = "knob";
+    knob.audio_widget = AudioWidgetType::knob;
+    knob.style.width = 30.0f;
+    knob.style.height = 30.0f;
+    knob.attributes["asset_path"] = asset_path;
+    knob.attributes["png_natural_w"] = "60";
+    knob.attributes["png_natural_h"] = "60";
+    return knob;
+}
+
+bool knob_holds_bytes(Knob* knob, const std::string& bytes) {
+    if (knob == nullptr || !knob->sprite_strip() || !knob->sprite_strip()->loaded())
+        return false;
+    const auto& strip = *knob->sprite_strip();
+    return strip.source() == SpriteStrip::Source::encoded_image && strip.path().empty() &&
+           std::string(reinterpret_cast<const char*>(strip.data()), strip.data_size()) == bytes;
+}
+
+} // namespace
+
+FRAMEWORK_TEST(captured_knob_art_outside_the_design_is_never_read) {
+    ContainmentFixture fixture;
+    for (const auto& path : fixture.refused()) {
+        std::unique_ptr<View> root;
+        auto* knob = materialized_knob(root, captured_knob(path), fixture.design);
+        require(knob != nullptr);
+        CHECK(!knob->sprite_strip());
+    }
+}
+
+FRAMEWORK_TEST(captured_knob_art_inside_the_design_loads_as_bytes_read_once) {
+    ContainmentFixture fixture;
+    const auto disc = write_asset_file(fixture.design / "art" / "disc.png");
+    for (const auto& path : {std::string("art/disc.png"), disc.string()}) {
+        std::unique_ptr<View> root;
+        auto* knob = materialized_knob(root, captured_knob(path), fixture.design);
+        CHECK(knob_holds_bytes(knob, file_bytes(disc)));
+    }
+}
+
+FRAMEWORK_TEST(captured_knob_art_in_the_host_cache_loads_only_under_its_digest) {
+    ContainmentFixture fixture;
+    // The default cache lives under HOME, so a temporary HOME keeps the test
+    // file out of the real one unless the host names another cache.
+    const char* prior_home = std::getenv("HOME");
+    const std::optional<std::string> saved =
+        prior_home ? std::optional<std::string>(prior_home) : std::nullopt;
+    fs::create_directories(fixture.tmp.path / "home");
+    ::setenv("HOME", (fixture.tmp.path / "home").c_str(), 1);
+    const auto cache = effective_asset_cache_directory();
+    const auto disc = write_asset_file(cache / "knobclean_containment_probe.png");
+    const auto bytes = file_bytes(disc);
+    const auto digest = vellum::runtime::sha256_hex(std::string_view(bytes));
+
+    auto with_digest = [&](std::optional<std::string> sha) {
+        auto node = captured_knob(disc.string());
+        if (sha) node.attributes["asset_sha256"] = *sha;
+        std::unique_ptr<View> root;
+        return knob_holds_bytes(materialized_knob(root, node, fixture.design), bytes);
+    };
+    const bool declared = with_digest(digest);
+    const bool undeclared = with_digest(std::nullopt);
+    const bool wrong = with_digest(std::string(64, 'a'));
+
+    std::error_code ec;
+    fs::remove(disc, ec);
+    if (saved) ::setenv("HOME", saved->c_str(), 1);
+    else ::unsetenv("HOME");
+    CHECK(declared);
+    CHECK(!undeclared);
+    CHECK(!wrong);
+}
+
+namespace {
+
+Fader* materialized_fader(std::unique_ptr<View>& root, const std::string& body,
+                          const std::string& indicator, const fs::path& base) {
+    DesignIR ir;
+    ir.root.type = "frame";
+    ir.root.stable_anchor_id = "root";
+    ir.root.style.width = 100.0f;
+    ir.root.style.height = 200.0f;
+    IRNode fader;
+    fader.type = "frame";
+    fader.stable_anchor_id = "fader";
+    fader.audio_widget = AudioWidgetType::fader;
+    fader.style.width = 30.0f;
+    fader.style.height = 160.0f;
+    fader.attributes["fader_body_asset_path"] = body;
+    fader.attributes["fader_indicator_asset_path"] = indicator;
+    fader.attributes["fader_body_natural_w"] = "30";
+    fader.attributes["fader_body_natural_h"] = "160";
+    fader.attributes["fader_indicator_natural_w"] = "30";
+    fader.attributes["fader_indicator_natural_h"] = "12";
+    ir.root.children.push_back(std::move(fader));
+    NativeMaterializeOptions options;
+    options.asset_base_directory = base;
+    root = build_native_view_tree(ir, {}, options);
+    require(root != nullptr && root->child_count() == 1);
+    return dynamic_cast<Fader*>(root->child_at(0));
+}
+
+} // namespace
+
+FRAMEWORK_TEST(captured_fader_art_outside_the_design_is_never_read) {
+    ContainmentFixture fixture;
+    write_asset_file(fixture.design / "body.png");
+    write_asset_file(fixture.design / "cap.png");
+    // The refused piece is dropped; the other piece stands alone and loads.
+    for (const auto& path : fixture.refused()) {
+        std::unique_ptr<View> body_root;
+        auto* body_refused = materialized_fader(body_root, path, "cap.png", fixture.design);
+        require(body_refused != nullptr);
+        CHECK(!body_refused->has_captured_body_art());
+        CHECK(body_refused->has_captured_indicator_art());
+        std::unique_ptr<View> indicator_root;
+        auto* indicator_refused =
+            materialized_fader(indicator_root, "body.png", path, fixture.design);
+        require(indicator_refused != nullptr);
+        CHECK(indicator_refused->has_captured_body_art());
+        CHECK(!indicator_refused->has_captured_indicator_art());
+    }
+}
+
+FRAMEWORK_TEST(captured_fader_art_inside_the_design_still_loads) {
+    ContainmentFixture fixture;
+    write_asset_file(fixture.design / "body.png");
+    write_asset_file(fixture.design / "cap.png");
+    std::unique_ptr<View> root;
+    auto* fader = materialized_fader(root, "body.png", "cap.png", fixture.design);
+    require(fader != nullptr);
+    CHECK(fader->has_captured_body_art());
+    CHECK(fader->has_captured_indicator_art());
+}
+
+namespace {
+
+// The draw_image commands a paint recorded with `bytes` as their image and a
+// source rect. RecordingCanvas records a byte-backed draw's encoded bytes as
+// its text and a file-backed draw's path, so the text names the branch taken.
+int recorded_byte_draws(const vellum::canvas::RecordingCanvas& canvas, const std::string& bytes) {
+    int count = 0;
+    for (const auto& command : canvas.commands())
+        if (command.type == vellum::canvas::DrawCommand::Type::draw_image &&
+            command.text == bytes && command.floats.size() == 4)
+            ++count;
+    return count;
+}
+
+} // namespace
+
+FRAMEWORK_TEST(captured_knob_art_paints_from_the_bytes_it_read) {
+    ContainmentFixture fixture;
+    fs::create_directories(fixture.design / "art");
+    std::ofstream(fixture.design / "art" / "disc.png", std::ios::binary) << "knob-disc-bytes";
+    std::unique_ptr<View> root;
+    auto* knob = materialized_knob(root, captured_knob("art/disc.png"), fixture.design);
+    require(knob != nullptr);
+    knob->set_bounds({0.0f, 0.0f, 30.0f, 30.0f});
+    vellum::canvas::RecordingCanvas canvas;
+    knob->paint(canvas);
+    CHECK(recorded_byte_draws(canvas, "knob-disc-bytes") == 1);
+}
+
+FRAMEWORK_TEST(captured_fader_art_paints_from_the_bytes_it_read) {
+    ContainmentFixture fixture;
+    std::ofstream(fixture.design / "body.png", std::ios::binary) << "fader-body-bytes";
+    std::ofstream(fixture.design / "cap.png", std::ios::binary) << "fader-cap-bytes";
+    std::unique_ptr<View> root;
+    auto* fader = materialized_fader(root, "body.png", "cap.png", fixture.design);
+    require(fader != nullptr);
+    fader->set_bounds({0.0f, 0.0f, 30.0f, 160.0f});
+    vellum::canvas::RecordingCanvas canvas;
+    fader->paint(canvas);
+    CHECK(recorded_byte_draws(canvas, "fader-body-bytes") == 1);
+    CHECK(recorded_byte_draws(canvas, "fader-cap-bytes") == 1);
+}
+
+namespace {
+
+std::vector<ImportDiagnostic> materialize_with_font(const std::string& path, const fs::path& base) {
+    DesignIR ir;
+    ir.root.type = "text";
+    ir.root.stable_anchor_id = "root";
+    ir.root.text_content = "Probe";
+    ir.root.style.width = 100.0f;
+    ir.root.style.height = 40.0f;
+    ir.root.style.font_family = "Containment Probe";
+    IRFontAsset face;
+    face.family = "Containment Probe";
+    face.asset_id = "probe-font";
+    face.resolved_path = path;
+    face.weight = 400;
+    ir.font_family_assets.push_back(face);
+    std::vector<ImportDiagnostic> diagnostics;
+    NativeMaterializeOptions options;
+    options.asset_base_directory = base;
+    options.diagnostics_out = &diagnostics;
+    auto root = build_native_view_tree(ir, {}, options);
+    require(root != nullptr);
+    return diagnostics;
+}
+
+} // namespace
+
+FRAMEWORK_TEST(a_shipped_font_outside_the_design_is_never_read) {
+    ContainmentFixture fixture;
+    fs::copy_file(VELLUM_TEST_FONT_PATH, fixture.outside, fs::copy_options::overwrite_existing);
+    for (const auto& path : fixture.refused())
+        CHECK(diagnostics_contain(materialize_with_font(path, fixture.design),
+                                  "font-asset-unavailable"));
+}
+
+FRAMEWORK_TEST(a_shipped_font_inside_the_design_still_registers) {
+    ContainmentFixture fixture;
+    fs::create_directories(fixture.design / "fonts");
+    fs::copy_file(VELLUM_TEST_FONT_PATH, fixture.design / "fonts" / "probe.ttf");
+    CHECK(!diagnostics_contain(materialize_with_font("fonts/probe.ttf", fixture.design),
+                               "font-asset-unavailable"));
+}
+
+namespace {
+
+ImageView* materialized_image(std::unique_ptr<View>& root, const std::string& local_path,
+                              const fs::path& base) {
+    DesignIR ir;
+    ir.root.type = "image";
+    ir.root.stable_anchor_id = "logo";
+    ir.root.attributes["srcAssetId"] = "asset-logo";
+    ir.root.style.width = 64.0f;
+    ir.root.style.height = 32.0f;
+    IRAssetRef asset;
+    asset.asset_id = "asset-logo";
+    asset.original_uri = "logo.png";
+    asset.local_path = local_path;
+    asset.mime = "image/png";
+    ir.asset_manifest.assets.push_back(asset);
+    NativeMaterializeOptions options;
+    options.asset_base_directory = base;
+    root = build_native_view_tree(ir, {}, options);
+    require(root != nullptr);
+    return dynamic_cast<ImageView*>(root.get());
+}
+
+} // namespace
+
+FRAMEWORK_TEST(an_image_asset_outside_the_design_is_never_read) {
+    ContainmentFixture fixture;
+    for (const auto& path : fixture.refused()) {
+        std::unique_ptr<View> root;
+        CHECK(materialized_image(root, path, fixture.design) == nullptr);
+    }
+}
+
+FRAMEWORK_TEST(an_image_asset_inside_the_design_names_the_file_it_read) {
+    ContainmentFixture fixture;
+    const auto logo = write_asset_file(fixture.design / "art" / "logo.png");
+    std::unique_ptr<View> root;
+    auto* image = materialized_image(root, "art/logo.png", fixture.design);
+    require(image != nullptr);
+    CHECK(image->image_source() == "file://" + logo.lexically_normal().generic_string());
+}
+
+FRAMEWORK_TEST(captured_knob_art_loads_from_a_relative_design_directory) {
+    ContainmentFixture fixture;
+    fs::create_directories(fixture.design / "art");
+    std::ofstream(fixture.design / "art" / "disc.png", std::ios::binary) << "relative-disc";
+    const materializer_test::ScopedCurrentPath cwd(fixture.tmp.path);
+    std::unique_ptr<View> root;
+    auto* knob = materialized_knob(root, captured_knob("art/disc.png"), "design");
+    CHECK(knob_holds_bytes(knob, "relative-disc"));
+}
+
+FRAMEWORK_TEST(captured_knob_art_through_an_in_design_symlink_still_loads) {
+    ContainmentFixture fixture;
+    fs::create_directories(fixture.design / "art");
+    std::ofstream(fixture.design / "art" / "disc.png", std::ios::binary) << "linked-disc";
+    fs::create_symlink(fixture.design / "art" / "disc.png", fixture.design / "disc-link.png");
+    std::unique_ptr<View> root;
+    auto* knob = materialized_knob(root, captured_knob("disc-link.png"), fixture.design);
+    CHECK(knob_holds_bytes(knob, "linked-disc"));
+}
+
+FRAMEWORK_TEST(captured_knob_art_at_a_fifo_or_directory_leaf_loads_nothing) {
+    ContainmentFixture fixture;
+    fs::create_directories(fixture.design / "folder.png");
+    require(::mkfifo((fixture.design / "pipe.png").c_str(), 0600) == 0);
+    for (const char* leaf : {"pipe.png", "folder.png"}) {
+        std::unique_ptr<View> root;
+        auto* knob = materialized_knob(root, captured_knob(leaf), fixture.design);
+        require(knob != nullptr);
+        CHECK(!knob->sprite_strip());
+    }
+}
+
+FRAMEWORK_TEST(cleaned_knob_art_with_no_recorded_digest_is_reported) {
+    ContainmentFixture fixture;
+    const char* prior_home = std::getenv("HOME");
+    const std::optional<std::string> saved =
+        prior_home ? std::optional<std::string>(prior_home) : std::nullopt;
+    fs::create_directories(fixture.tmp.path / "home");
+    ::setenv("HOME", (fixture.tmp.path / "home").c_str(), 1);
+    const auto cache = effective_asset_cache_directory();
+    const auto disc = write_asset_file(cache / "knobclean_digest_probe.png");
+    const auto digest = vellum::runtime::sha256_hex(std::string_view(file_bytes(disc)));
+
+    auto diagnostics_for = [&](std::optional<std::string> sha) {
+        auto node = captured_knob(disc.string());
+        if (sha) node.attributes["asset_sha256"] = *sha;
+        DesignIR ir;
+        ir.root.type = "frame";
+        ir.root.stable_anchor_id = "root";
+        ir.root.children.push_back(node);
+        std::vector<ImportDiagnostic> diagnostics;
+        NativeMaterializeOptions options;
+        options.asset_base_directory = fixture.design;
+        options.diagnostics_out = &diagnostics;
+        auto root = build_native_view_tree(ir, {}, options);
+        require(root != nullptr);
+        return diagnostics;
+    };
+    const auto undeclared = diagnostics_for(std::nullopt);
+    const auto declared = diagnostics_for(digest);
+
+    std::error_code ec;
+    fs::remove(disc, ec);
+    if (saved) ::setenv("HOME", saved->c_str(), 1);
+    else ::unsetenv("HOME");
+    CHECK(diagnostics_contain(undeclared, "captured-art-digest-missing"));
+    CHECK(!diagnostics_contain(declared, "captured-art-digest-missing"));
+}
+
+FRAMEWORK_TEST(a_shipped_font_over_the_size_limit_is_refused_as_too_large) {
+    ContainmentFixture fixture;
+    const auto font = fixture.design / "fonts" / "huge.ttf";
+    fs::create_directories(font.parent_path());
+    {
+        std::ofstream out(font, std::ios::binary);
+        out.write("\0\1\0\0", 4);
+    }
+    fs::resize_file(font, std::uintmax_t{33} * 1024 * 1024);
+    const auto diagnostics = materialize_with_font("fonts/huge.ttf", fixture.design);
+    bool too_large = false;
+    for (const auto& d : diagnostics)
+        too_large = too_large || (d.code == "font-asset-unavailable" &&
+                                  d.message.find("larger than the 32 MB") != std::string::npos);
+    CHECK(too_large);
+}
 
 int main() { return framework_test::run_all(); }

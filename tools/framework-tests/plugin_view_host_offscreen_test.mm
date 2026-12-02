@@ -49,6 +49,37 @@ FRAMEWORK_TEST(an_offscreen_host_creates_no_presentable_surface) {
     CHECK(!host->capture_back_buffer_png().empty());
 }
 
+// Without a design viewport the editor sizes the root itself; a child added
+// after the first frame (a document's requestAnimationFrame or a React commit)
+// must still be laid out before the next frame paints it.
+FRAMEWORK_TEST(a_child_added_after_the_first_frame_is_laid_out_without_a_design_viewport) {
+    View root;
+    root.set_bounds({0, 0, 200, 100});
+    root.flex().direction = FlexDirection::column;
+    auto host = make_host(root, true);
+    CHECK(host != nullptr);
+    if (!host || host->gpu_surface() == nullptr) {
+        CHECK(host != nullptr && host->gpu_surface() != nullptr);
+        return;
+    }
+    auto add_row = [&root] {
+        auto row = std::make_unique<View>();
+        row->flex().preferred_height = 20;
+        View* raw = row.get();
+        CHECK(root.add_child(std::move(row)) == nullptr);
+        return raw;
+    };
+    View* first = add_row();
+    root.layout_children_if_needed();
+    CHECK(host->present_first_frame());
+    View* second = add_row();
+    CHECK(second->bounds().height == 0.0f); // control: nothing has laid it out yet
+    CHECK(host->present_first_frame());
+    CHECK(first->bounds().y == 0.0f);
+    CHECK(second->bounds().y == 20.0f);
+    CHECK(second->bounds().height == 20.0f);
+}
+
 FRAMEWORK_TEST(a_default_host_presents_to_its_metal_layer) {
     View root;
     auto host = make_host(root, false);
