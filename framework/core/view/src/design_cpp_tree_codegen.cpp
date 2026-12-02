@@ -777,7 +777,7 @@ bool emit_faithful_frame(std::ostringstream& out,
     if (svg.empty()) {
         if (ctx.opts.include_comments)
             emit_line(out, depth, ctx.opts.indent_spaces,
-                      "// faithful_svg asset '" + *node.svg_asset_id +
+                      "// faithful_svg asset '" + codegen_comment_text(*node.svg_asset_id) +
                       "' unresolved at codegen time — falling back to native widgets");
         return false;
     }
@@ -812,7 +812,8 @@ bool emit_faithful_frame(std::ostringstream& out,
         else if (ctx.opts.include_comments)
             emit_line(out, depth, ctx.opts.indent_spaces,
                       "// frame " + std::to_string(i + 1) + ": " +
-                      (frame.name.empty() ? std::string("alternate state") : frame.name));
+                      (frame.name.empty() ? std::string("alternate state")
+                                          : codegen_comment_text(frame.name)));
         emit_frame_svg(out, depth, ctx, var + "_svg" + suffix, frame_svg);
         emit_frame_elements(out, depth, ctx, var + "_els" + suffix, frame);
         emit_line(out, depth, ctx.opts.indent_spaces,
@@ -843,11 +844,11 @@ void emit_node(std::ostringstream& out,
     const std::string var = "node_" + std::to_string(counter++);
     if (ctx.opts.include_comments) {
         if (node.stable_anchor_id && !node.stable_anchor_id->empty()) {
-            std::string comment = "// anchor: " + *node.stable_anchor_id;
-            if (!node.name.empty()) comment += " - " + node.name;
+            std::string comment = "// anchor: " + codegen_comment_text(*node.stable_anchor_id);
+            if (!node.name.empty()) comment += " - " + codegen_comment_text(node.name);
             emit_line(out, depth, ctx.opts.indent_spaces, comment);
         } else if (!node.name.empty()) {
-            emit_line(out, depth, ctx.opts.indent_spaces, "// " + node.name);
+            emit_line(out, depth, ctx.opts.indent_spaces, "// " + codegen_comment_text(node.name));
         }
     }
     // A faithful_svg node renders its own SVG via DesignFrameView; the SVG is the
@@ -986,7 +987,7 @@ void emit_function(std::ostringstream& out,
                    std::optional<LayoutDirection> parent_direction,
                    std::string_view comment) {
     if (ctx.opts.include_comments && !comment.empty())
-        out << "// " << comment << "\n";
+        out << "// " << codegen_comment_text(comment) << "\n";
     out << "std::unique_ptr<vellum::view::View> " << function_name
         << "(const std::filesystem::path& asset_base_directory) {\n";
     int counter = 0;

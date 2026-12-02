@@ -28,11 +28,12 @@ PLUGIN_FIXTURE = REPO / "fixtures/emitter-conformance/fidelity-scene-no-display.
 TOOL = os.environ.get("VELLUM_DESIGN_EMIT", "")
 
 
-def vellum(*arguments: str, env: dict[str, str] | None = None) -> tuple[int, dict]:
+def vellum(*arguments: str, env: dict[str, str] | None = None,
+           cwd: Path | None = None) -> tuple[int, dict]:
     completed = subprocess.run(
         [sys.executable, str(CLI), "--json", "import", *arguments],
         text=True, capture_output=True, check=False,
-        env={**os.environ, **(env or {})},
+        env={**os.environ, **(env or {})}, cwd=cwd,
     )
     return completed.returncode, json.loads(completed.stdout)
 
@@ -216,6 +217,50 @@ class BakedEmitTests(unittest.TestCase):
         preview = self.assert_preview_matches_write(source)
         generated = next(f["content"] for f in preview["data"]["files"] if f["role"] == "cpp.source")
         self.assertIn(base64.b64encode(svg.encode()).decode(), generated)
+
+    def test_svg_embedding_reads_relative_to_the_document_not_the_working_directory(self) -> None:
+        # Input, output and working directories are all different. A faithful
+        # SVG is read relative to the document's directory: a file there is
+        # embedded, one that leaves it is refused, and a name the document
+        # directory lacks is never read from the working directory instead.
+        doc, out, work = self.out / "document", self.out / "gen", self.out / "work"
+        doc.mkdir()
+        work.mkdir()
+        inside = '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="red"/></svg>'
+        outside = '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="blue"/></svg>'
+        shadow = '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="green"/></svg>'
+        (doc / "inside.svg").write_text(inside)
+        (self.out / "outside.svg").write_text(outside)
+        (work / "shadow.svg").write_text(shadow)
+
+        def emit(local_path: str) -> tuple[int, dict]:
+            document = json.loads(IR_FIXTURE.read_text())
+            document["root"].update(render_mode="faithful_svg", svg_asset_id="frame")
+            document["assetManifest"]["assets"] = [{
+                "asset_id": "frame", "original_uri": "figma://frame", "mime": "image/svg+xml",
+                "local_path": local_path,
+            }]
+            source = doc / "input.ir.json"
+            source.write_text(json.dumps(document))
+            return vellum("--source-type", "design-ir", str(source), "--mode", "baked",
+                          "--emit", "cpp", "--out", str(out / "ui.cpp"), cwd=work)
+
+        code, payload = emit("inside.svg")
+        self.assertEqual(code, 0, payload)
+        generated = (out / "ui.cpp").read_text(encoding="utf-8")
+        self.assertIn(base64.b64encode(inside.encode()).decode(), generated)
+
+        code, payload = emit("../outside.svg")
+        self.assertEqual(payload["status"], "asset_localization_failed", payload)
+        self.assertNotIn(base64.b64encode(outside.encode()).decode(),
+                         (out / "ui.cpp").read_text(encoding="utf-8"))
+
+        # shadow.svg is not in the document directory; it is in the working
+        # directory the emitter runs from. It is refused, never read from there.
+        code, payload = emit("shadow.svg")
+        self.assertEqual(payload["status"], "asset_localization_failed", payload)
+        self.assertNotIn(base64.b64encode(shadow.encode()).decode(),
+                         (out / "ui.cpp").read_text(encoding="utf-8"))
 
     def test_cpp_refuses_conflicting_duplicate_hashes_in_preview_and_write(self) -> None:
         source = self.ir_with_absolute_asset()

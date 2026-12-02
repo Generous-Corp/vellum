@@ -621,6 +621,37 @@ inline std::string read_asset_text(
 
 // ── Pure helpers ─────────────────────────────────────────────────────────
 
+// Document text (a name, ID, label, path) made safe to write into a generated
+// line or block comment in C++, Swift or JavaScript. Printable ASCII passes
+// through. Everything else is written as `\xNN`: control characters and
+// every line terminator (`\n`, `\r`, and U+2028/U+2029 as their UTF-8 bytes)
+// so the text cannot end the comment's line, and a backslash so a trailing
+// one cannot splice the next generated line into a C++ comment. A `*/` or a
+// `??` has its second character escaped, so the text cannot close a block
+// comment or form a trigraph. The result is readable for ordinary names and
+// never ends the comment it is written into.
+inline std::string codegen_comment_text(std::string_view text) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(text.size());
+    char previous = 0;
+    for (const char ch : text) {
+        const auto c = static_cast<unsigned char>(ch);
+        const bool closes_block = c == '/' && previous == '*';
+        const bool trigraph = c == '?' && previous == '?';
+        if (c < 0x20 || c >= 0x7F || c == '\\' || closes_block || trigraph) {
+            out += "\\x";
+            out += kHex[c >> 4];
+            out += kHex[c & 0xF];
+            previous = 0;
+        } else {
+            out += ch;
+            previous = ch;
+        }
+    }
+    return out;
+}
+
 // ASCII lowercase. Byte-wise, so a UTF-8 multibyte sequence passes through
 // unchanged — the design-IR keywords these compare against are all ASCII.
 inline std::string lower_copy(std::string_view value) {

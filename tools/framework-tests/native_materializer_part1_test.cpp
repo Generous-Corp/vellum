@@ -659,6 +659,112 @@ FRAMEWORK_TEST(baked_cpp_reads_a_faithful_svg_relative_to_the_document_directory
     fs::remove_all(root);
 }
 
+namespace {
+// Every document-controlled string a design can carry, set to `payload`.
+DesignIR ir_carrying(const std::string& payload) {
+    DesignIR ir;
+    ir.source_file = payload;
+    ir.root.type = "frame";
+    ir.root.name = payload;
+    ir.root.stable_anchor_id = payload;
+    ir.tokens.colors[payload] = "#112233";
+    ir.tokens.strings[payload] = payload;
+    ir.tokens.dimensions[payload] = 4.0f;
+
+    IRAssetRef image;
+    image.asset_id = payload;
+    image.original_uri = payload;
+    image.local_path = payload;
+    image.mime = "image/png";
+    ir.asset_manifest.assets.push_back(image);
+    IRAssetRef font;
+    font.asset_id = payload + "-font";
+    font.original_uri = payload;
+    font.local_path = payload;
+    font.font_family = payload;
+    font.mime = "font/ttf";
+    ir.asset_manifest.assets.push_back(font);
+
+    const auto child = [&](const std::string& type) {
+        IRNode node;
+        node.type = type;
+        node.name = payload;
+        node.stable_anchor_id = payload;
+        node.text_content = payload;
+        node.audio_label = payload;
+        node.style.font_family = payload;
+        for (const char* key : {"label", "placeholder", "value", "title", "id", "class",
+                                "href", "src", "asset_path", "asset_ref", "param", "pulpParam",
+                                "pulpBind", "binding", "aria-label", "role", "data-param"})
+            node.attributes[key] = payload;
+        return node;
+    };
+    for (const char* type : {"text", "image", "button", "input", "slider", "frame"})
+        ir.root.children.push_back(child(type));
+
+    // A faithful frame whose SVG cannot be resolved takes the refusal path, and
+    // one alternate frame carries a name of its own.
+    IRNode faithful = child("frame");
+    faithful.render_mode = NodeRenderMode::faithful_svg;
+    faithful.svg_asset_id = payload;
+    faithful.alternate_frames.push_back(child("frame"));
+    ir.root.children.push_back(faithful);
+    return ir;
+}
+
+// True when generated `text` has a line that starts with the injected
+// statement, or, in C++ (`splices`), a line comment ending in a backslash,
+// which would splice the next generated line into the comment.
+bool generated_text_was_broken_out_of(const std::string& text, const char* emitter,
+                                      bool splices = false) {
+    std::size_t start = 0;
+    std::string_view previous;
+    bool broken = false;
+    while (start <= text.size()) {
+        auto end = text.find('\n', start);
+        if (end == std::string::npos) end = text.size();
+        std::string_view line(text.data() + start, end - start);
+        const auto first = line.find_first_not_of(" \t");
+        const auto body = first == std::string_view::npos ? std::string_view{} : line.substr(first);
+        if (body.rfind("int injected", 0) == 0 ||
+            (splices && body.rfind("//", 0) == 0 && body.back() == '\\')) {
+            std::fprintf(stderr, "  %s emitted: %.*s\n    after: %.*s\n", emitter,
+                         static_cast<int>(line.size()), line.data(),
+                         static_cast<int>(previous.size()), previous.data());
+            broken = true;
+        }
+        previous = line;
+        start = end + 1;
+    }
+    return broken;
+}
+}  // namespace
+
+FRAMEWORK_TEST(document_text_cannot_break_out_of_generated_code) {
+    // Names, IDs, text, URIs, paths and font families come from the design
+    // document. Wherever an emitter writes them, into a comment, a literal or
+    // an identifier, none may end that construct and start code of its own.
+    for (const std::string payload :
+         {std::string("x\nint injected = 1;//"), std::string("x\rint injected = 1;//"),
+          std::string("x\xE2\x80\xA8int injected = 1;//"),
+          std::string("x*/\nint injected = 1;/*"), std::string("x\\")}) {
+        const DesignIR ir = ir_carrying(payload);
+        const auto cpp = generate_pulp_cpp(ir, ir.asset_manifest, {});
+        CHECK(!generated_text_was_broken_out_of(cpp.header, "cpp header", true));
+        CHECK(!generated_text_was_broken_out_of(cpp.source, "cpp source", true));
+        CHECK(!generated_text_was_broken_out_of(cpp.binding_manifest, "cpp binding manifest"));
+        const auto swift = generate_pulp_swift(ir, ir.asset_manifest, {});
+        CHECK(!generated_text_was_broken_out_of(swift.view_source, "swift view"));
+        CHECK(!generated_text_was_broken_out_of(swift.theme_source, "swift theme"));
+        CHECK(!generated_text_was_broken_out_of(swift.binding_manifest, "swift binding manifest"));
+        for (const auto mode : {CodeGenMode::web_compat, CodeGenMode::bridge_native_js}) {
+            CodeGenOptions js;
+            js.mode = mode;
+            CHECK(!generated_text_was_broken_out_of(generate_pulp_js(ir, js), "js"));
+        }
+    }
+}
+
 FRAMEWORK_TEST(baked_native_materializer_falls_back_when_a_faithful_svg_asset_is_unresolved) {
     // A faithful_svg node whose SVG asset is missing must NOT blank out: it
     // emits a diagnostic and falls back to normal materialization (a plain View
