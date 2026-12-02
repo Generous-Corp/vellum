@@ -41,6 +41,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#if defined(__linux__) && __has_include(<linux/openat2.h>)
+#include <linux/openat2.h>
+#include <sys/syscall.h>
+#define VELLUM_HAS_OPENAT2 1
+#endif
 
 namespace vellum::view {
 namespace fs = std::filesystem;
@@ -947,51 +952,15 @@ namespace {
 
 struct FdCloser {
     int fd;
-    ~FdCloser() { ::close(fd); }
+    ~FdCloser() {
+        if (fd >= 0) ::close(fd);
+    }
 };
 
-// True when the descriptor's own path has `real_base` as an ancestor. Compared
-// by directory identity, not spelling: the descriptor's path can differ in
-// case from the base on a case-insensitive volume. The descriptor's path names
-// no symlinks, so an ancestor that has become one since the walk is not
-// followed back into the base.
-bool descriptor_within(int fd, const fs::path& real_base) {
-#if defined(__APPLE__)
-    char opened[PATH_MAX] = {};
-    if (::fcntl(fd, F_GETPATH, opened) != 0) return false;
-    const fs::path opened_path(opened);
-#else
-    std::error_code ec;
-    const fs::path opened_path = fs::read_symlink("/proc/self/fd/" + std::to_string(fd), ec);
-    if (ec) return false;
-#endif
-    struct stat base_info {};
-    if (::stat(real_base.c_str(), &base_info) != 0) return false;
-    for (fs::path dir = opened_path.parent_path(); !dir.empty(); dir = dir.parent_path()) {
-        struct stat dir_info {};
-        if (::lstat(dir.c_str(), &dir_info) == 0 && S_ISDIR(dir_info.st_mode) &&
-            dir_info.st_dev == base_info.st_dev && dir_info.st_ino == base_info.st_ino)
-            return true;
-        if (dir == dir.root_path()) break;
-    }
-    return false;
-}
-
-// Opens `resolved` without following a final symlink and reads it whole.
-// With a non-empty `real_base` the descriptor must lie inside it.
-ContainedAssetStatus read_descriptor(const fs::path& resolved, const fs::path& real_base,
-                                     bool follow_final_link, std::uint64_t max_bytes,
-                                     std::vector<std::uint8_t>& bytes) {
-    // O_NONBLOCK keeps a FIFO planted at the path from stalling the open; a
-    // regular file reads the same with it.
-    const int flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK | (follow_final_link ? 0 : O_NOFOLLOW);
-    const int fd = ::open(resolved.c_str(), flags);
-    if (fd < 0)
-        return !follow_final_link && errno == ELOOP ? ContainedAssetStatus::outside
-                                                    : ContainedAssetStatus::missing;
-    FdCloser closer{fd};
-    if (!real_base.empty() && !descriptor_within(fd, real_base))
-        return ContainedAssetStatus::outside;
+// Reads the open regular file `fd` whole, within `max_bytes`. A FIFO, a
+// directory or any other non-regular file is missing.
+ContainedAssetStatus read_open_file(int fd, std::uint64_t max_bytes,
+                                    std::vector<std::uint8_t>& bytes) {
     struct stat info {};
     if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) return ContainedAssetStatus::missing;
     if (static_cast<std::uint64_t>(info.st_size) > max_bytes)
@@ -1017,12 +986,108 @@ ContainedAssetStatus read_descriptor(const fs::path& resolved, const fs::path& r
     return ContainedAssetStatus::ok;
 }
 
+// O_NONBLOCK keeps a FIFO planted at the path from stalling the open; a
+// regular file reads the same with it.
+constexpr int kLeafOpenFlags = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
+
+// Reads `path` as named, following every symlink in it.
+ContainedAssetStatus read_named_file(const fs::path& path, std::uint64_t max_bytes,
+                                     std::vector<std::uint8_t>& bytes) {
+    const int fd = ::open(path.c_str(), kLeafOpenFlags);
+    if (fd < 0) return ContainedAssetStatus::missing;
+    FdCloser closer{fd};
+    return read_open_file(fd, max_bytes, bytes);
+}
+
+// The verdict for a component that would not open beneath `dir_fd`. A symlink
+// there was not one when the path was judged, so the tree changed since and
+// the link could lead anywhere: it is refused. Anything else is missing.
+ContainedAssetStatus failed_component_status(int dir_fd, const char* name, int open_errno) {
+    if (open_errno == ELOOP) return ContainedAssetStatus::outside;
+    struct stat info {};
+    if (::fstatat(dir_fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(info.st_mode))
+        return ContainedAssetStatus::outside;
+    return ContainedAssetStatus::missing;
+}
+
+// Opens `relative` beneath the open directory `base_fd` one component at a
+// time: each directory with O_DIRECTORY and the leaf as a file, all without
+// following a symlink. `relative` is already free of symlinks and `..`, so no
+// component is looked up by any path but its parent's descriptor, and what is
+// opened is reached only through entries of the base directory's own tree.
+int open_beneath_by_walk(int base_fd, const fs::path& relative, ContainedAssetStatus& status) {
+    const std::vector<fs::path> parts(relative.begin(), relative.end());
+    for (const auto& part : parts) {
+        if (part.empty() || part == "." || part == "..") {
+            status = ContainedAssetStatus::outside;
+            return -1;
+        }
+    }
+    if (parts.empty()) {
+        status = ContainedAssetStatus::missing;
+        return -1;
+    }
+    FdCloser held{-1};
+    int dir_fd = base_fd;
+    for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
+        const char* name = parts[i].c_str();
+        const int next = ::openat(dir_fd, name, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+        if (next < 0) {
+            status = failed_component_status(dir_fd, name, errno);
+            return -1;
+        }
+        if (held.fd >= 0) ::close(held.fd);
+        held.fd = next;
+        dir_fd = next;
+    }
+    const char* leaf = parts.back().c_str();
+    const int fd = ::openat(dir_fd, leaf, kLeafOpenFlags | O_NOFOLLOW);
+    if (fd < 0) status = failed_component_status(dir_fd, leaf, errno);
+    return fd;
+}
+
+// The same open as `open_beneath_by_walk`, done by the kernel in one call
+// where it can: RESOLVE_BENEATH keeps the lookup under `base_fd` and
+// RESOLVE_NO_SYMLINKS refuses a link anywhere on the way. Any other failure,
+// including a kernel or sandbox without openat2, falls back to the walk, which
+// also tells a missing component from a link.
+int open_beneath(int base_fd, const fs::path& relative, ContainedAssetStatus& status) {
+#if defined(VELLUM_HAS_OPENAT2) && defined(SYS_openat2)
+    struct open_how how {};
+    how.flags = static_cast<std::uint64_t>(kLeafOpenFlags | O_NOFOLLOW);
+    how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS;
+    const long fd = ::syscall(SYS_openat2, base_fd, relative.c_str(), &how, sizeof how);
+    if (fd >= 0) return static_cast<int>(fd);
+    if (errno == ELOOP || errno == EXDEV) {
+        status = ContainedAssetStatus::outside;
+        return -1;
+    }
+#endif
+    return open_beneath_by_walk(base_fd, relative, status);
+}
+
+// Reads `relative` beneath the directory `real_base`. The directory is opened
+// once and the file is opened through that descriptor, so nothing is looked up
+// by its full path after the path was judged.
+ContainedAssetStatus read_beneath(const fs::path& real_base, const fs::path& relative,
+                                  const fs::path&, std::uint64_t max_bytes,
+                                  std::vector<std::uint8_t>& bytes) {
+    const int base_fd = ::open(real_base.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+    if (base_fd < 0) return ContainedAssetStatus::missing;
+    FdCloser base_closer{base_fd};
+    ContainedAssetStatus status = ContainedAssetStatus::missing;
+    const int fd = open_beneath(base_fd, relative, status);
+    if (fd < 0) return status;
+    FdCloser closer{fd};
+    return read_open_file(fd, max_bytes, bytes);
+}
+
 #else
 
-// No descriptor-path query on this platform: the walk's verdict stands for the
-// read, which still happens once.
-ContainedAssetStatus read_descriptor(const fs::path& resolved, const fs::path&, bool,
-                                     std::uint64_t max_bytes, std::vector<std::uint8_t>& bytes) {
+// No descriptor-relative open on this platform: the walk's verdict stands for
+// the read, which still happens once.
+ContainedAssetStatus read_named_file(const fs::path& resolved, std::uint64_t max_bytes,
+                                     std::vector<std::uint8_t>& bytes) {
     std::error_code ec;
     if (!fs::is_regular_file(resolved, ec)) return ContainedAssetStatus::missing;
     std::ifstream in(resolved, std::ios::binary);
@@ -1044,6 +1109,11 @@ ContainedAssetStatus read_descriptor(const fs::path& resolved, const fs::path&, 
     return ContainedAssetStatus::ok;
 }
 
+ContainedAssetStatus read_beneath(const fs::path&, const fs::path&, const fs::path& resolved,
+                                  std::uint64_t max_bytes, std::vector<std::uint8_t>& bytes) {
+    return read_named_file(resolved, max_bytes, bytes);
+}
+
 #endif
 
 } // namespace
@@ -1053,7 +1123,7 @@ ContainedAsset read_contained_asset(const fs::path& path, const fs::path& direct
     ContainedAsset out;
     if (path.empty()) return out;
     if (directory.empty()) {
-        out.status = read_descriptor(path, {}, true, max_bytes, out.bytes);
+        out.status = read_named_file(path, max_bytes, out.bytes);
         if (out.status == ContainedAssetStatus::ok)
             out.resolved = path.lexically_normal();
         return out;
@@ -1069,10 +1139,11 @@ ContainedAsset read_contained_asset(const fs::path& path, const fs::path& direct
         out.status = ContainedAssetStatus::outside;
         return out;
     }
-    out.status = read_descriptor(resolved, real_base, false, max_bytes, out.bytes);
+    const auto relative = resolved.lexically_relative(real_base);
+    out.status = read_beneath(real_base, relative, resolved, max_bytes, out.bytes);
     if (out.status == ContainedAssetStatus::ok) {
         out.resolved = resolved;
-        out.resolved_relative = resolved.lexically_relative(real_base);
+        out.resolved_relative = relative;
     } else {
         out.bytes.clear();
     }

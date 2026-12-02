@@ -2,9 +2,10 @@
 
 // The one reader for files a design names. A design document chooses the
 // paths of its own assets, so every such path is judged against the directory
-// the document may read from, and the bytes returned are the bytes of the file
-// that judgement was made on: the file is opened once and checked through its
-// descriptor, never checked by name and then opened again.
+// the document may read from, and the bytes returned are the bytes of a file
+// beneath that directory: the directory is opened once and the file is opened
+// through it, one component at a time, never checked by name and then opened
+// again by name.
 
 #include <cstdint>
 #include <filesystem>
@@ -51,11 +52,13 @@ bool resolved_path_within(const std::filesystem::path& resolved,
 /// passes the path already joined. The verdict is reached on the path's
 /// text and its symlinks before any read, so an existing and a missing file
 /// outside the directory are both `outside`, and a dangling symlink pointing
-/// out is `outside` too. The file is then opened without following a final
-/// symlink and the opened descriptor's own location is checked again, so a
-/// component swapped after the walk is refused rather than read. With an
-/// empty `directory` there is nothing to escape: the file is read as named,
-/// still through one descriptor.
+/// out is `outside` too. The directory is then opened once, and the judged
+/// path is opened beneath it one component at a time without following any
+/// symlink (openat2 with RESOLVE_BENEATH on Linux where available), so a
+/// component swapped for a symlink after the walk is refused rather than
+/// followed, and renaming the directory or its ancestors cannot point the read
+/// elsewhere. With an empty `directory` there is nothing to escape: the file is
+/// read as named, still through one descriptor.
 ContainedAsset read_contained_asset(const std::filesystem::path& path,
                                     const std::filesystem::path& directory,
                                     std::uint64_t max_bytes = kMaxDesignAssetBytes);
