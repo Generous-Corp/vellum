@@ -26,6 +26,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -621,16 +622,25 @@ inline std::string read_asset_text(
 
 // ── Pure helpers ─────────────────────────────────────────────────────────
 
-// Document text (a name, ID, label, path) made safe to write into a generated
-// line or block comment in C++, Swift or JavaScript. Printable ASCII passes
-// through. Everything else is written as `\xNN`: control characters and
-// every line terminator (`\n`, `\r`, and U+2028/U+2029 as their UTF-8 bytes)
-// so the text cannot end the comment's line, and a backslash so a trailing
-// one cannot splice the next generated line into a C++ comment. A `*/` or a
-// `??` has its second character escaped, so the text cannot close a block
-// comment or form a trigraph. The result is readable for ordinary names and
-// never ends the comment it is written into.
-inline std::string codegen_comment_text(std::string_view text) {
+// ── Writing document values into generated code ──────────────────────────
+//
+// Names, IDs, labels, colors, paths and numbers in a design document are
+// untrusted text. Every emitter writes them into generated code through one of
+// these four, never by concatenating them into the output itself:
+//   emit_comment     text inside a `//` line comment (C++, Swift, JavaScript)
+//   emit_cpp_string  a C++ string literal
+//   emit_js_string   a JavaScript string literal
+//   emit_js_number   a JavaScript or C++ numeric operand
+
+// Document text made safe inside a generated `//` line comment, in C++, Swift
+// or JavaScript. Printable ASCII passes through. Everything else is written as
+// `\xNN`: control characters and every line terminator (`\n`, `\r`, and
+// U+2028/U+2029 as their UTF-8 bytes), so the text cannot end the comment's
+// line, and a backslash, so a trailing one cannot splice the next generated
+// line into a C++ comment. The `/` of a `*/` and the second `?` of a `??` are
+// escaped too, so the text stays inert if a comment is ever written as a
+// block. Ordinary names stay readable.
+inline std::string emit_comment(std::string_view text) {
     static constexpr char kHex[] = "0123456789ABCDEF";
     std::string out;
     out.reserve(text.size());
@@ -650,6 +660,103 @@ inline std::string codegen_comment_text(std::string_view text) {
         }
     }
     return out;
+}
+
+// The escaped body of a C++ string literal: backslash, double quote and every
+// control byte escaped (named escapes, else three-digit octal, which cannot
+// absorb a following digit).
+inline std::string cpp_string_escape_text(std::string_view input) {
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (unsigned char c : input) {
+        switch (c) {
+            case '\\': out += "\\\\"; break;
+            case '"': out += "\\\""; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (c < 0x20 || c == 0x7F) {
+                    static constexpr char kOctal[] = "01234567";
+                    out += "\\";
+                    out += kOctal[(c >> 6) & 0x7];
+                    out += kOctal[(c >> 3) & 0x7];
+                    out += kOctal[c & 0x7];
+                } else {
+                    out += static_cast<char>(c);
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+// `text` as a complete C++ string literal, quotes included.
+inline std::string emit_cpp_string(std::string_view text) {
+    return "\"" + cpp_string_escape_text(text) + "\"";
+}
+
+// The escaped body of a JavaScript single-quoted string literal: backslash,
+// both quotes and every control byte escaped. U+2028 and U+2029 are legal in
+// string literals and pass through.
+inline std::string js_string_escape_text(std::string_view input) {
+    std::string out;
+    out.reserve(input.size() + 4);
+    for (unsigned char c : input) {
+        switch (c) {
+            case '\\': out += "\\\\"; break;
+            case '\'': out += "\\'"; break;
+            case '"': out += "\\\""; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (c < 0x20 || c == 0x7F) {
+                    static constexpr char kHex[] = "0123456789abcdef";
+                    out += "\\x";
+                    out += kHex[c >> 4];
+                    out += kHex[c & 0xF];
+                } else {
+                    out += static_cast<char>(c);
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+// `text` as a complete JavaScript string literal, single quotes included.
+inline std::string emit_js_string(std::string_view text) {
+    return "'" + js_string_escape_text(text) + "'";
+}
+
+// A finite number as a numeric operand; "0" for NaN or an infinity, which
+// would otherwise reach the output as `nan` or `inf`.
+inline std::string emit_js_number(double value) {
+    if (!std::isfinite(value)) return "0";
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.9g", value);
+    return buf;
+}
+
+// Document text that should hold a number, as a numeric operand: the parsed
+// finite value, or nullopt when the whole text is not one finite number, so
+// the caller omits the property.
+inline std::optional<std::string> emit_js_number(std::string_view text) {
+    std::string trimmed(text);
+    const auto first = trimmed.find_first_not_of(" \t");
+    const auto last = trimmed.find_last_not_of(" \t");
+    if (first == std::string::npos) return std::nullopt;
+    trimmed = trimmed.substr(first, last - first + 1);
+    char* end = nullptr;
+    const double value = std::strtod(trimmed.c_str(), &end);
+    if (end != trimmed.c_str() + trimmed.size() || !std::isfinite(value))
+        return std::nullopt;
+    return emit_js_number(value);
 }
 
 // ASCII lowercase. Byte-wise, so a UTF-8 multibyte sequence passes through

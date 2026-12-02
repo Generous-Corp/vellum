@@ -96,18 +96,6 @@ std::string swift_string_literal(std::string_view input) {
     return "\"" + swift_string_escape(input) + "\"";
 }
 
-// Make arbitrary text (e.g. an imported node name) safe to drop into a single
-// `// ...` line comment: collapse CR/LF and other control chars to spaces so a
-// hostile name like "Panel\nnotSwift(" can't terminate the comment and inject
-// source. Used for every node-derived comment in the generated Swift.
-std::string swift_comment_safe(std::string_view input) {
-    std::string out;
-    out.reserve(input.size());
-    for (char c : input)
-        out += (static_cast<unsigned char>(c) < 0x20) ? ' ' : c;
-    return out;
-}
-
 std::string json_string_escape(std::string_view input) {
     std::string out;
     out.reserve(input.size() + 8);
@@ -1633,7 +1621,7 @@ void emit_node(std::ostringstream& out, const SwiftEmitCtx& ctx,
                const IRNode& node, const ResolvedNativeNode& resolved, int depth) {
     const int s = ctx.opts.indent_spaces;
     if (ctx.opts.include_comments && !node.name.empty())
-        emit_line(out, depth, s, "// " + swift_comment_safe(node.name));
+        emit_line(out, depth, s, "// " + emit_comment(node.name));
 
     const NativeWidgetKind kind = resolved.kind;
     // This precedes the bound-control fast path: PulpKnob/PulpSlider return

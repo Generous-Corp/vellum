@@ -25,32 +25,7 @@ static std::string indent(int depth, int spaces) {
 }
 
 static std::string cpp_string_escape(std::string_view input) {
-    std::string out;
-    out.reserve(input.size() + 8);
-    for (unsigned char c : input) {
-        switch (c) {
-            case '\\': out += "\\\\"; break;
-            case '"': out += "\\\""; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\0': out += "\\000"; break;
-            default:
-                if (c < 0x20) {
-                    static constexpr char kOctal[] = "01234567";
-                    out += "\\";
-                    out += kOctal[(c >> 6) & 0x7];
-                    out += kOctal[(c >> 3) & 0x7];
-                    out += kOctal[c & 0x7];
-                } else {
-                    out += static_cast<char>(c);
-                }
-                break;
-        }
-    }
-    return out;
+    return cpp_string_escape_text(input);
 }
 
 std::string cpp_string_literal(std::string_view input) {
@@ -58,6 +33,9 @@ std::string cpp_string_literal(std::string_view input) {
 }
 
 std::string format_float(float value) {
+    // NaN or an infinity would reach the source as `nan`/`inf`, which is not
+    // a C++ literal.
+    if (!std::isfinite(value)) return "0.0f";
     std::ostringstream out;
     out << std::setprecision(7) << value;
     auto text = out.str();

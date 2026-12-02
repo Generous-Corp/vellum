@@ -1,5 +1,6 @@
 #include "design_js_capture_lowering.hpp"
 
+#include "design_ir_helpers.hpp"
 #include "design_ua_form_control_state.hpp"
 
 #include <cmath>
@@ -8,9 +9,6 @@
 #include <optional>
 
 namespace vellum::view {
-
-// Defined in design_codegen.cpp: escapes text for a single-quoted JS literal.
-std::string js_single_quote_escape(const std::string& s);
 
 namespace {
 
@@ -67,8 +65,8 @@ bool emit_js_ua_form_control(std::ostream& out, const IRNode& node, const std::s
     out << indent << "setUaSkin(" << target << ", 'chromium_refresh', '"
         << ua_color_scheme_name(state->scheme) << "');\n";
     if (state->accent)
-        out << indent << "setAccentColor(" << target << ", '"
-            << js_single_quote_escape(*state->accent) << "');\n";
+        out << indent << "setAccentColor(" << target << ", "
+            << emit_js_string(*state->accent) << ");\n";
     if (range) {
         // As make_ua_range_slider(): the range is set before the step and the
         // value, so neither is quantised against the 0..1 default on the way in.
