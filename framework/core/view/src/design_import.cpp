@@ -1096,7 +1096,10 @@ int open_beneath(int base_fd, const fs::path& relative, ContainedAssetStatus& st
 // directory: a directory on the way that was moved out of the tree while the
 // walk held it is refused. That narrows, but cannot close, a rename race inside
 // the tree by someone with rename rights there, since the two paths are read
-// one after the other.
+// one after the other. On macOS, F_GETPATH on a file with more than one hard
+// link can report another link's path while that link is being looked up, so
+// a hard-linked asset whose other name lies outside can rarely be refused; the
+// check fails closed and nothing outside is read.
 ContainedAssetStatus read_beneath(const fs::path& real_base, const fs::path& relative,
                                   const fs::path&, std::uint64_t max_bytes,
                                   std::vector<std::uint8_t>& bytes) {
