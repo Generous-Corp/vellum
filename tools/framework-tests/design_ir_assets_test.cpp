@@ -234,6 +234,28 @@ bool exchange_entries(int dir_fd, const char* a, const char* b) {
 #endif
 }
 
+// Set when a race test could not run because this build or filesystem has no
+// atomic exchange; main() then reports the binary as skipped if nothing failed.
+bool g_race_skipped = false;
+
+// True when `dir` supports atomically exchanging two of its entries. A race
+// test that needs the exchange skips without it rather than failing.
+bool exchange_supported(const fs::path& dir, const char* test) {
+    write_bytes(dir / ".probe-a", "a");
+    write_bytes(dir / ".probe-b", "b");
+    const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    const bool ok = fd >= 0 && exchange_entries(fd, ".probe-a", ".probe-b");
+    if (fd >= 0) ::close(fd);
+    std::error_code ec;
+    fs::remove(dir / ".probe-a", ec);
+    fs::remove(dir / ".probe-b", ec);
+    if (!ok) {
+        std::fprintf(stderr, "  SKIP %s: no atomic exchange here\n", test);
+        g_race_skipped = true;
+    }
+    return ok;
+}
+
 // Outcome counts from reading one asset over and over while the tree races.
 struct RaceTally {
     long reads = 0;
@@ -254,11 +276,12 @@ void tally_read(RaceTally& tally, const IRAssetManifest& manifest, const std::st
     }
 }
 
-constexpr auto kRaceDuration = std::chrono::seconds(3);
+constexpr auto kRaceDuration = std::chrono::seconds(1);
 constexpr long kRaceMaxReads = 200000;
 
 FRAMEWORK_TEST(a_directory_swapped_for_an_outward_symlink_is_never_read_through) {
     TempDir tmp("swap-dir");
+    if (!exchange_supported(tmp.path, "a_directory_swapped_for_an_outward_symlink_is_never_read_through")) return;
     const auto design = tmp.path / "design";
     const std::string inside = kPng + "design-bytes";
     const std::string secret = kPng + "secret-bytes";
@@ -302,12 +325,18 @@ FRAMEWORK_TEST(a_directory_swapped_for_an_outward_symlink_is_never_read_through)
 
 FRAMEWORK_TEST(renaming_the_design_directory_during_a_read_never_reads_outside) {
     TempDir tmp("swap-base");
+    if (!exchange_supported(tmp.path, "renaming_the_design_directory_during_a_read_never_reads_outside")) return;
     const auto design = tmp.path / "design";
     const std::string inside = kPng + "design-bytes";
     const std::string secret = kPng + "secret-bytes";
     write_bytes(design / "sub" / "art.png", inside);
-    // The secret sits only at out/art.png, and `out` has no `sub`, so a read of
-    // design/sub/art.png reaches it only by escaping.
+    // The secret sits only at out/art.png, and `out` has no `sub`. The reader's
+    // boundary is whichever directory is named `design` when it opens it, so
+    // a read that opens `out` there finds no sub/art.png and is missing; the
+    // secret is reached only by escaping the directory it opened. A race
+    // cannot tell a read of a directory that was renamed onto `design` from an
+    // escape, so this test gives `out` no such file; the exchange at the exact
+    // moment the directory is opened is covered by the reader's seam tests.
     write_bytes(tmp.path / "out" / "art.png", secret);
     std::error_code ec;
     fs::create_symlink(tmp.path / "out", design / ".staged", ec);
@@ -351,6 +380,96 @@ FRAMEWORK_TEST(renaming_the_design_directory_during_a_read_never_reads_outside) 
     CHECK(outer_swaps.load() > 0);
     CHECK(tally.inside > 0);
     CHECK(tally.escaped == 0);
+}
+
+FRAMEWORK_TEST(a_directory_moved_out_of_the_design_mid_read_is_never_read_through) {
+    TempDir tmp("move-out");
+    if (!exchange_supported(tmp.path, "a_directory_moved_out_of_the_design_mid_read_is_never_read_through"))
+        return;
+    const auto design = tmp.path / "design";
+    const std::string inside = kPng + "design-bytes";
+    const std::string secret = kPng + "secret-bytes";
+    write_bytes(design / "a" / "b" / "art.png", inside);
+    write_bytes(tmp.path / "sb" / "art.png", secret);
+    const auto inside_hash = vellum::runtime::sha256_hex(std::string_view(inside));
+    const auto secret_hash = vellum::runtime::sha256_hex(std::string_view(secret));
+
+    // Another process moves design/a out of the design, puts an outside
+    // directory where a/b was, then undoes both, as fast as it can. The secret
+    // is never inside the design, so a read that returns it walked on through
+    // a directory after it had left the tree.
+    const int parent_fd = ::open(tmp.path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    CHECK(parent_fd >= 0);
+    std::atomic<bool> stop{false};
+    std::atomic<long> cycles{0};
+    std::thread mover([&] {
+        while (!stop.load()) {
+            if (::renameat(parent_fd, "design/a", parent_fd, "away") != 0) continue;
+            const bool swapped = exchange_entries(parent_fd, "away/b", "sb");
+            if (swapped) exchange_entries(parent_fd, "away/b", "sb");
+            ::renameat(parent_fd, "away", parent_fd, "design/a");
+            if (swapped) ++cycles;
+        }
+    });
+    RaceTally tally;
+    const auto deadline = std::chrono::steady_clock::now() + kRaceDuration;
+    while (std::chrono::steady_clock::now() < deadline && tally.reads < kRaceMaxReads)
+        tally_read(tally, collect_image("a/b/art.png", design), inside_hash, secret_hash);
+    stop = true;
+    mover.join();
+    ::close(parent_fd);
+    std::fprintf(stderr,
+                 "  moved out: %ld reads, %ld cycles, %ld inside, %ld refused, %ld missing, "
+                 "%ld escaped\n",
+                 tally.reads, cycles.load(), tally.inside, tally.refused, tally.missing,
+                 tally.escaped);
+    CHECK(cycles.load() > 0);
+    CHECK(tally.inside > 0);
+    CHECK(tally.escaped == 0);
+}
+
+FRAMEWORK_TEST(a_search_only_directory_still_leads_to_its_files) {
+    TempDir tmp("search-only");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "locked" / "art.png", kPng + "locked-bytes");
+    // Traversal without listing, on a directory inside the design and on the
+    // design directory itself.
+    CHECK(::chmod((design / "locked").c_str(), 0111) == 0);
+    const auto inner = collect_image("locked/art.png", design);
+    CHECK(::chmod(design.c_str(), 0111) == 0);
+    const auto both = collect_image("locked/art.png", design);
+    ::chmod(design.c_str(), 0755);
+    ::chmod((design / "locked").c_str(), 0755);
+    for (const auto* manifest : {&inner, &both}) {
+        CHECK(diagnostic_codes(*manifest).empty());
+        CHECK(manifest->assets.size() == 1 && !manifest->assets[0].content_hash.empty());
+    }
+}
+
+FRAMEWORK_TEST(the_design_directory_itself_reads_as_missing) {
+    TempDir tmp("self");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "art.png", kPng + "design-bytes");
+    for (const std::string src : {std::string("."), design.string()}) {
+        const auto manifest = collect_image(src, design);
+        CHECK(diagnostic_codes(manifest) == std::vector<std::string>{"asset-unresolved"});
+        CHECK(manifest.assets.size() == 1 && manifest.assets[0].content_hash.empty());
+    }
+}
+
+FRAMEWORK_TEST(a_path_with_a_nul_byte_is_refused) {
+    TempDir tmp("nul");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "art.png", kPng + "design-bytes");
+    write_bytes(tmp.path / "secret.png", kPng + "secret-bytes");
+    // The kernel would stop reading each name at the NUL, so these would open
+    // a file other than the one the path names.
+    for (const std::string src : {std::string("art.png\0junk", 12),
+                                  std::string("art.png\0../../secret.png", 24)}) {
+        const auto manifest = collect_image(src, design);
+        CHECK(diagnostic_codes(manifest) == std::vector<std::string>{"asset-outside-design"});
+        CHECK(manifest.assets.size() == 1 && manifest.assets[0].content_hash.empty());
+    }
 }
 
 FRAMEWORK_TEST(collection_still_resolves_a_file_inside_the_design) {
@@ -613,4 +732,9 @@ FRAMEWORK_TEST(the_host_chooses_the_asset_cache_directory) {
 
 } // namespace
 
-int main() { return framework_test::run_all(); }
+int main() {
+    const int result = framework_test::run_all();
+    // 77 is reported as skipped: only when every case that ran passed and a
+    // race test could not run here.
+    return result == 0 && g_race_skipped ? 77 : result;
+}

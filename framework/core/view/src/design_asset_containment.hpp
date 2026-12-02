@@ -3,9 +3,9 @@
 // The one reader for files a design names. A design document chooses the
 // paths of its own assets, so every such path is judged against the directory
 // the document may read from, and the bytes returned are the bytes of a file
-// beneath that directory: the directory is opened once and the file is opened
-// through it, one component at a time, never checked by name and then opened
-// again by name.
+// beneath that directory. On macOS and Linux the directory is opened by name
+// once and the file is opened through it, one component at a time, never
+// checked by name and then opened again by name.
 
 #include <cstdint>
 #include <filesystem>
@@ -52,13 +52,18 @@ bool resolved_path_within(const std::filesystem::path& resolved,
 /// passes the path already joined. The verdict is reached on the path's
 /// text and its symlinks before any read, so an existing and a missing file
 /// outside the directory are both `outside`, and a dangling symlink pointing
-/// out is `outside` too. The directory is then opened once, and the judged
-/// path is opened beneath it one component at a time without following any
-/// symlink (openat2 with RESOLVE_BENEATH on Linux where available), so a
-/// component swapped for a symlink after the walk is refused rather than
-/// followed, and renaming the directory or its ancestors cannot point the read
-/// elsewhere. With an empty `directory` there is nothing to escape: the file is
-/// read as named, still through one descriptor.
+/// out is `outside` too. A path or directory holding a NUL byte is refused
+/// the same way. On macOS and Linux the directory is then opened by name,
+/// once, and must be the directory found at that name just before; the judged
+/// path is opened beneath that descriptor one component at a time without
+/// following any symlink, and the file's kernel path must still lie beneath the
+/// directory's. Once the directory is open, a component swapped for a symlink
+/// is refused rather than followed, and renaming the directory or its
+/// ancestors cannot point the read outside it. The boundary is whatever
+/// directory `directory` names when it is opened. Other platforms read the
+/// judged path by name, so the verdict stands for the read but a component
+/// swapped after it is not caught. With an empty `directory` there is nothing
+/// to escape: the file is read as named, still through one descriptor.
 ContainedAsset read_contained_asset(const std::filesystem::path& path,
                                     const std::filesystem::path& directory,
                                     std::uint64_t max_bytes = kMaxDesignAssetBytes);

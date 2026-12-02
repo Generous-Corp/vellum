@@ -200,6 +200,37 @@ vellum_add_framework_test(design-import-designmd
 vellum_add_framework_test(design-ir-assets
     SOURCES design_ir_assets_test.cpp
     UNITS Vellum::MirrorDesign_import)
+# The race cases exit 77 (skipped) where the filesystem has no atomic exchange.
+set_tests_properties(vellum.framework.design-ir-assets PROPERTIES SKIP_RETURN_CODE 77)
+
+# The contained asset reader compiled a second time, with its test seam, so a
+# test can change the tree at an exact point inside one read. Only this test
+# carries the seam; the check below proves the shipped library does not.
+if(TARGET pulp-design-import AND (APPLE OR UNIX))
+    vellum_add_framework_test(design-asset-containment-seam
+        SOURCES design_asset_containment_seam_test.cpp
+        UNITS Vellum::MirrorDesign_import)
+    target_sources(vellum-framework-design-asset-containment-seam-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/src/design_import.cpp")
+    target_include_directories(vellum-framework-design-asset-containment-seam-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/src"
+        "$<TARGET_PROPERTY:pulp-design-import,INCLUDE_DIRECTORIES>")
+    target_compile_definitions(vellum-framework-design-asset-containment-seam-test PRIVATE
+        VELLUM_CONTAINMENT_TEST_SEAM=1
+        "$<TARGET_PROPERTY:pulp-design-import,COMPILE_DEFINITIONS>")
+    target_compile_options(vellum-framework-design-asset-containment-seam-test PRIVATE
+        "$<TARGET_PROPERTY:pulp-design-import,COMPILE_OPTIONS>")
+    if(CMAKE_NM AND TARGET vellum-skia-dawn-provider)
+        add_test(NAME vellum.framework.design-asset-containment-seam-absent
+            COMMAND "${CMAKE_COMMAND}"
+                "-DNM=${CMAKE_NM}"
+                "-DLIBRARY=$<TARGET_FILE:vellum-skia-dawn-provider>"
+                "-DSEAM_BUILD=$<TARGET_FILE:vellum-framework-design-asset-containment-seam-test>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/check_containment_seam_absent.cmake")
+        set_tests_properties(vellum.framework.design-asset-containment-seam-absent
+            PROPERTIES LABELS framework)
+    endif()
+endif()
 
 vellum_add_framework_test(native-materializer-part3
     SOURCES native_materializer_part3_test.cpp

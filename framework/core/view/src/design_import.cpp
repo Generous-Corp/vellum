@@ -41,10 +41,15 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
-#if defined(__linux__) && __has_include(<linux/openat2.h>)
-#include <linux/openat2.h>
-#include <sys/syscall.h>
-#define VELLUM_HAS_OPENAT2 1
+
+// The contained reader's own tests compile a second copy of this file with
+// VELLUM_CONTAINMENT_TEST_SEAM, so a test can act at a named point inside one
+// read. The library is built without it and carries no seam.
+#if defined(VELLUM_CONTAINMENT_TEST_SEAM)
+extern "C" void vellum_contained_read_test_seam(const char* stage);
+#define VELLUM_CONTAINED_READ_STAGE(stage) vellum_contained_read_test_seam(stage)
+#else
+#define VELLUM_CONTAINED_READ_STAGE(stage) ((void)0)
 #endif
 
 namespace vellum::view {
@@ -999,6 +1004,42 @@ ContainedAssetStatus read_named_file(const fs::path& path, std::uint64_t max_byt
     return read_open_file(fd, max_bytes, bytes);
 }
 
+// Directories on the way are opened for lookup only, so one that grants search
+// but not listing still leads to its files, as it does for a path lookup.
+#if defined(O_SEARCH)
+constexpr int kDirectoryAccessFlag = O_SEARCH;
+#elif defined(O_EXEC)
+constexpr int kDirectoryAccessFlag = O_EXEC;
+#elif defined(O_PATH)
+constexpr int kDirectoryAccessFlag = O_PATH;
+#else
+constexpr int kDirectoryAccessFlag = O_RDONLY;
+#endif
+constexpr int kDirectoryOpenFlags = kDirectoryAccessFlag | O_CLOEXEC | O_DIRECTORY;
+
+// The kernel's current path for an open descriptor.
+bool descriptor_path(int fd, fs::path& out) {
+#if defined(__APPLE__)
+    char opened[PATH_MAX] = {};
+    if (::fcntl(fd, F_GETPATH, opened) != 0) return false;
+    out = fs::path(opened);
+#else
+    std::error_code ec;
+    out = fs::read_symlink("/proc/self/fd/" + std::to_string(fd), ec);
+    if (ec) return false;
+#endif
+    return out.is_absolute();
+}
+
+// True when `inner` lies strictly beneath `outer`, compared component by
+// component.
+bool path_strictly_beneath(const fs::path& inner, const fs::path& outer) {
+    auto in = inner.begin();
+    for (auto out = outer.begin(); out != outer.end(); ++out, ++in)
+        if (in == inner.end() || *in != *out) return false;
+    return in != inner.end();
+}
+
 // The verdict for a component that would not open beneath `dir_fd`. A symlink
 // there was not one when the path was judged, so the tree changed since and
 // the link could lead anywhere: it is refused. Anything else is missing.
@@ -1015,7 +1056,7 @@ ContainedAssetStatus failed_component_status(int dir_fd, const char* name, int o
 // following a symlink. `relative` is already free of symlinks and `..`, so no
 // component is looked up by any path but its parent's descriptor, and what is
 // opened is reached only through entries of the base directory's own tree.
-int open_beneath_by_walk(int base_fd, const fs::path& relative, ContainedAssetStatus& status) {
+int open_beneath(int base_fd, const fs::path& relative, ContainedAssetStatus& status) {
     const std::vector<fs::path> parts(relative.begin(), relative.end());
     for (const auto& part : parts) {
         if (part.empty() || part == "." || part == "..") {
@@ -1031,7 +1072,7 @@ int open_beneath_by_walk(int base_fd, const fs::path& relative, ContainedAssetSt
     int dir_fd = base_fd;
     for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
         const char* name = parts[i].c_str();
-        const int next = ::openat(dir_fd, name, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+        const int next = ::openat(dir_fd, name, kDirectoryOpenFlags | O_NOFOLLOW);
         if (next < 0) {
             status = failed_component_status(dir_fd, name, errno);
             return -1;
@@ -1039,6 +1080,7 @@ int open_beneath_by_walk(int base_fd, const fs::path& relative, ContainedAssetSt
         if (held.fd >= 0) ::close(held.fd);
         held.fd = next;
         dir_fd = next;
+        VELLUM_CONTAINED_READ_STAGE("directory-opened");
     }
     const char* leaf = parts.back().c_str();
     const int fd = ::openat(dir_fd, leaf, kLeafOpenFlags | O_NOFOLLOW);
@@ -1046,39 +1088,41 @@ int open_beneath_by_walk(int base_fd, const fs::path& relative, ContainedAssetSt
     return fd;
 }
 
-// The same open as `open_beneath_by_walk`, done by the kernel in one call
-// where it can: RESOLVE_BENEATH keeps the lookup under `base_fd` and
-// RESOLVE_NO_SYMLINKS refuses a link anywhere on the way. Any other failure,
-// including a kernel or sandbox without openat2, falls back to the walk, which
-// also tells a missing component from a link.
-int open_beneath(int base_fd, const fs::path& relative, ContainedAssetStatus& status) {
-#if defined(VELLUM_HAS_OPENAT2) && defined(SYS_openat2)
-    struct open_how how {};
-    how.flags = static_cast<std::uint64_t>(kLeafOpenFlags | O_NOFOLLOW);
-    how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS;
-    const long fd = ::syscall(SYS_openat2, base_fd, relative.c_str(), &how, sizeof how);
-    if (fd >= 0) return static_cast<int>(fd);
-    if (errno == ELOOP || errno == EXDEV) {
-        status = ContainedAssetStatus::outside;
-        return -1;
-    }
-#endif
-    return open_beneath_by_walk(base_fd, relative, status);
-}
-
 // Reads `relative` beneath the directory `real_base`. The directory is opened
-// once and the file is opened through that descriptor, so nothing is looked up
-// by its full path after the path was judged.
+// by name once, and the descriptor must be the directory that was at that name
+// just before (same device and inode), so an exchange in between is refused.
+// The file is then opened through that descriptor one component at a time.
+// Last, the kernel's path for the file must still lie beneath its path for the
+// directory: a directory on the way that was moved out of the tree while the
+// walk held it is refused. That narrows, but cannot close, a rename race inside
+// the tree by someone with rename rights there, since the two paths are read
+// one after the other.
 ContainedAssetStatus read_beneath(const fs::path& real_base, const fs::path& relative,
                                   const fs::path&, std::uint64_t max_bytes,
                                   std::vector<std::uint8_t>& bytes) {
-    const int base_fd = ::open(real_base.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+    struct stat named {};
+    if (::lstat(real_base.c_str(), &named) != 0 || !S_ISDIR(named.st_mode))
+        return ContainedAssetStatus::missing;
+    VELLUM_CONTAINED_READ_STAGE("before-base-open");
+    const int base_fd = ::open(real_base.c_str(), kDirectoryOpenFlags);
     if (base_fd < 0) return ContainedAssetStatus::missing;
     FdCloser base_closer{base_fd};
+    struct stat opened {};
+    if (::fstat(base_fd, &opened) != 0) return ContainedAssetStatus::missing;
+    if (opened.st_dev != named.st_dev || opened.st_ino != named.st_ino)
+        return ContainedAssetStatus::outside;
+    // The design directory itself is not a file.
+    if (relative == ".") return ContainedAssetStatus::missing;
     ContainedAssetStatus status = ContainedAssetStatus::missing;
     const int fd = open_beneath(base_fd, relative, status);
     if (fd < 0) return status;
     FdCloser closer{fd};
+    VELLUM_CONTAINED_READ_STAGE("leaf-opened");
+    fs::path base_path;
+    fs::path file_path;
+    if (!descriptor_path(base_fd, base_path) || !descriptor_path(fd, file_path) ||
+        !path_strictly_beneath(file_path, base_path))
+        return ContainedAssetStatus::outside;
     return read_open_file(fd, max_bytes, bytes);
 }
 
@@ -1122,6 +1166,16 @@ ContainedAsset read_contained_asset(const fs::path& path, const fs::path& direct
                                     std::uint64_t max_bytes) {
     ContainedAsset out;
     if (path.empty()) return out;
+    // An embedded NUL would end the name the kernel sees early, so the file
+    // opened would not be the one judged. Such a path names nothing.
+    const auto has_nul = [](const fs::path& p) {
+        return p.native().find(fs::path::value_type{}) != fs::path::string_type::npos;
+    };
+    if (has_nul(path) || has_nul(directory)) {
+        out.status = directory.empty() ? ContainedAssetStatus::missing
+                                       : ContainedAssetStatus::outside;
+        return out;
+    }
     if (directory.empty()) {
         out.status = read_named_file(path, max_bytes, out.bytes);
         if (out.status == ContainedAssetStatus::ok)
