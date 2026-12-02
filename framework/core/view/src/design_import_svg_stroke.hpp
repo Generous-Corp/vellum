@@ -46,7 +46,7 @@ inline SvgStrokeStyleAttributes svg_stroke_style_attributes(const IRNode& node) 
     }
     if (const auto limit = attr(node, "svg_stroke_miterlimit")) {
         char* end = nullptr;
-        const float value = std::strtof(limit->c_str(), &end);
+        const float value = c_strtof(limit->c_str(), &end);
         if (end == limit->c_str() + limit->size() && std::isfinite(value) && value >= 1.0f)
             out.miter_limit = value;
     }

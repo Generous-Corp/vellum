@@ -127,10 +127,9 @@ std::string format_float(float value) {
     // degenerate source dimension can be non-finite too. Clamp to 0 — a safe,
     // visible-no-op default — rather than emit broken Swift.
     if (!std::isfinite(value)) value = 0.0f;
-    // Trim trailing zeros so emitted Swift reads naturally (4 not 4.000000).
-    std::ostringstream ss;
-    ss << value;
-    return ss.str();
+    // Six significant digits, so emitted Swift reads naturally (4 not
+    // 4.000000), with a '.' decimal whatever the locale.
+    return format_number(value, std::chars_format::general, 6);
 }
 
 // Map an arbitrary token path / node name to a lowerCamelCase Swift
@@ -223,7 +222,7 @@ std::optional<std::array<unsigned, 4>> parse_rgb_color(std::string_view value) {
     // WHOLE token: "1px" (idx 1 != 3) is malformed, not 1. (Percentages remain
     // intentionally unhandled — documented above.)
     auto to_u8 = [](const std::string& t, bool* ok) -> unsigned {
-        try { std::size_t idx = 0; double d = std::stod(t, &idx);
+        try { std::size_t idx = 0; double d = c_stod(t, &idx);
               if (idx != t.size()) { *ok = false; return 0; }
               *ok = true;
               return static_cast<unsigned>(std::clamp<long>(std::lround(d), 0, 255)); }
@@ -235,7 +234,7 @@ std::optional<std::array<unsigned, 4>> parse_rgb_color(std::string_view value) {
     unsigned b = to_u8(parts[2], &ok); if (!ok) return std::nullopt;
     unsigned a = 255;
     if (parts.size() >= 4) {
-        try { std::size_t idx = 0; double af = std::stod(parts[3], &idx);
+        try { std::size_t idx = 0; double af = c_stod(parts[3], &idx);
               if (idx != parts[3].size()) return std::nullopt;
               a = static_cast<unsigned>(std::clamp(af, 0.0, 1.0) * 255.0 + 0.5); }
         catch (...) { return std::nullopt; }
@@ -252,10 +251,7 @@ std::optional<std::array<unsigned, 4>> parse_css_color(std::string_view value) {
 // Swift `Color(.sRGB, red:…, green:…, blue:…, opacity:…)` for an RGBA quad.
 std::string swift_color_from_rgba(const std::array<unsigned, 4>& c) {
     auto comp = [](unsigned v) {
-        // An 8-bit channel over 255 is always finite, so it streams directly.
-        std::ostringstream ss;
-        ss << (static_cast<double>(v) / 255.0);
-        return ss.str();
+        return format_number(static_cast<double>(v) / 255.0, std::chars_format::general, 6);
     };
     CodeStream ss;
     ss << "Color(.sRGB, red: " << comp(c[0]) << ", green: " << comp(c[1])
@@ -530,7 +526,7 @@ void report_captured_raster_fidelity(const SwiftEmitCtx& ctx,
         const auto value = attr(node, key);
         if (!value || value->empty()) return std::nullopt;
         char* end = nullptr;
-        const double parsed = std::strtod(value->c_str(), &end);
+        const double parsed = c_strtod(value->c_str(), &end);
         if (end != value->c_str() + value->size() || !std::isfinite(parsed))
             return std::nullopt;
         return parsed;
@@ -789,7 +785,7 @@ bool is_full_box_size_component(std::string_view component) {
     if (!compact.ends_with('%')) return false;
     const std::string number = compact.substr(0, compact.size() - 1);
     char* end = nullptr;
-    return std::strtof(number.c_str(), &end) == 100.0f &&
+    return c_strtof(number.c_str(), &end) == 100.0f &&
         end == number.c_str() + number.size();
 }
 
@@ -830,7 +826,7 @@ bool has_nonzero_absolute_length(std::string_view value) {
             }
             const std::string number(lower.substr(number_start, search - number_start));
             char* end = nullptr;
-            const float parsed = std::strtof(number.c_str(), &end);
+            const float parsed = c_strtof(number.c_str(), &end);
             if (end == number.c_str() + number.size() && parsed != 0.0f) return true;
             search += unit.size();
         }
@@ -845,7 +841,7 @@ bool is_zero_position_component(std::string_view value) {
     const auto zero_number = [](std::string_view number) {
         char* end = nullptr;
         const std::string text(number);
-        return std::strtof(text.c_str(), &end) == 0.0f &&
+        return c_strtof(text.c_str(), &end) == 0.0f &&
             end == text.c_str() + text.size();
     };
     if (compact.ends_with("px") || compact.ends_with('%'))
@@ -858,7 +854,7 @@ bool is_nonzero_percent(std::string_view value) {
     if (!compact.ends_with('%')) return false;
     const std::string number = compact.substr(0, compact.size() - 1);
     char* end = nullptr;
-    return std::strtof(number.c_str(), &end) != 0.0f &&
+    return c_strtof(number.c_str(), &end) != 0.0f &&
         end == number.c_str() + number.size();
 }
 
@@ -922,7 +918,7 @@ std::pair<std::string, std::string> gradient_unit_points(const std::string& dir)
     const std::size_t deg = d.find("deg");
     if (deg != std::string::npos) {
         try {
-            double a = std::stod(d.substr(0, deg));
+            double a = c_stod(d.substr(0, deg));
             a = std::fmod(std::fmod(a, 360.0) + 360.0, 360.0);
             const int oct = static_cast<int>(std::lround(a / 45.0)) % 8;  // 0=up
             static const std::pair<const char*, const char*> ring[8] = {
@@ -1011,17 +1007,17 @@ std::vector<std::string> swift_transform_modifiers(const SwiftEmitCtx& ctx,
     if (auto a = fn_args(css, "rotate")) {
         std::string v = *a; std::size_t deg = v.find("deg");
         std::string num = (deg == std::string::npos) ? v : v.substr(0, deg);
-        try { mods.push_back(".rotationEffect(.degrees(" + format_float((float)std::stod(num)) + "))"); }
+        try { mods.push_back(".rotationEffect(.degrees(" + format_float((float)c_stod(num)) + "))"); }
         catch (...) {}
     }
     if (auto a = fn_args(css, "scale")) {
         auto comps = split_top_level_commas(*a);
         try {
             if (comps.size() >= 2)
-                mods.push_back(".scaleEffect(x: " + format_float((float)std::stod(comps[0]))
-                               + ", y: " + format_float((float)std::stod(comps[1])) + ")");
+                mods.push_back(".scaleEffect(x: " + format_float((float)c_stod(comps[0]))
+                               + ", y: " + format_float((float)c_stod(comps[1])) + ")");
             else if (comps.size() == 1)
-                mods.push_back(".scaleEffect(" + format_float((float)std::stod(comps[0])) + ")");
+                mods.push_back(".scaleEffect(" + format_float((float)c_stod(comps[0])) + ")");
         } catch (...) {}
     }
     auto px = [](std::string t) {
@@ -1030,15 +1026,15 @@ std::vector<std::string> swift_transform_modifiers(const SwiftEmitCtx& ctx,
     if (auto a = fn_args(css, "translate")) {
         auto comps = split_top_level_commas(*a);
         try {
-            float x = comps.size() >= 1 ? (float)std::stod(px(comps[0])) : 0.0f;
-            float y = comps.size() >= 2 ? (float)std::stod(px(comps[1])) : 0.0f;
+            float x = comps.size() >= 1 ? (float)c_stod(px(comps[0])) : 0.0f;
+            float y = comps.size() >= 2 ? (float)c_stod(px(comps[1])) : 0.0f;
             mods.push_back(".offset(x: " + format_float(x) + ", y: " + format_float(y) + ")");
         } catch (...) {}
     }
     if (auto a = fn_args(css, "translatex"))
-        try { mods.push_back(".offset(x: " + format_float((float)std::stod(px(*a))) + ")"); } catch (...) {}
+        try { mods.push_back(".offset(x: " + format_float((float)c_stod(px(*a))) + ")"); } catch (...) {}
     if (auto a = fn_args(css, "translatey"))
-        try { mods.push_back(".offset(y: " + format_float((float)std::stod(px(*a))) + ")"); } catch (...) {}
+        try { mods.push_back(".offset(y: " + format_float((float)c_stod(px(*a))) + ")"); } catch (...) {}
     std::string lower;
     for (char c : css) lower += (char)std::tolower((unsigned char)c);
     if (lower.find("skew") != std::string::npos || lower.find("matrix") != std::string::npos ||

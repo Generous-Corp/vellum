@@ -16,9 +16,7 @@ namespace {
 /// receives is the one the native lane computed; "0" for NaN or an infinity.
 std::string js_number(float value) {
     if (!std::isfinite(value)) return "0";
-    char buffer[32];
-    std::snprintf(buffer, sizeof(buffer), "%.9g", static_cast<double>(value));
-    return buffer;
+    return format_number(value, std::chars_format::general, 9);
 }
 
 std::optional<float> attribute_number(const IRNode& node, const char* key) {
@@ -26,7 +24,7 @@ std::optional<float> attribute_number(const IRNode& node, const char* key) {
     if (it == node.attributes.end() || it->second.empty())
         return std::nullopt;
     char* end = nullptr;
-    const float value = std::strtof(it->second.c_str(), &end);
+    const float value = c_strtof(it->second.c_str(), &end);
     if (end == it->second.c_str())
         return std::nullopt;
     return value;

@@ -2051,9 +2051,7 @@ namespace {
 std::string svg_num(float v) {
     // NaN and the infinities are not SVG numbers; a path never carries them.
     if (v == 0.0f || !std::isfinite(v)) return "0";  // also normalizes -0
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "%.3f", v);
-    std::string s(buf);
+    std::string s = format_number(v, std::chars_format::fixed, 3);
     const auto dot = s.find('.');
     if (dot != std::string::npos) {
         auto last = s.find_last_not_of('0');

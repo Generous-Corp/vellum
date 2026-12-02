@@ -22,21 +22,30 @@
 #include <vellum/view/design_codegen.hpp>
 #include <vellum/view/design_ir.hpp>
 
+#include <cerrno>
+#include <clocale>
 #include <cstdio>
+#include <cmath>
 #include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <regex>
+#include <stdexcept>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include <fcntl.h>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+extern char** environ;
 
 namespace {
 
@@ -301,29 +310,54 @@ Outputs generate(const std::string& payload, std::size_t index) {
     return generate_from(hostile_ir(payload), payload, "hostile_" + std::to_string(index));
 }
 
+// A private scratch directory, created atomically.
 fs::path scratch_dir() {
-    const auto dir = fs::temp_directory_path() /
-                     ("vellum-codegen-breakout-" + std::to_string(::getpid()));
-    fs::create_directories(dir);
-    return dir;
+    std::string pattern = (fs::temp_directory_path() / "vellum-codegen-breakout-XXXXXX").string();
+    if (::mkdtemp(pattern.data()) == nullptr)
+        throw std::runtime_error("mkdtemp failed: " + std::string(std::strerror(errno)));
+    return pattern;
 }
 
+// Writes `text` to a new file at `path`; an existing entry or any I/O error
+// fails the case.
 void write(const fs::path& path, const std::string& text) {
-    std::ofstream(path, std::ios::binary) << text;
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0)
+        throw std::runtime_error("cannot create " + path.string() + ": " + std::strerror(errno));
+    std::size_t written = 0;
+    while (written < text.size()) {
+        const auto n = ::write(fd, text.data() + written, text.size() - written);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            ::close(fd);
+            throw std::runtime_error("cannot write " + path.string());
+        }
+        written += static_cast<std::size_t>(n);
+    }
+    if (::close(fd) != 0) throw std::runtime_error("cannot close " + path.string());
 }
 
-// Runs `command`, echoing it, and returns its exit status.
-int run(const std::string& command) {
-    std::fprintf(stderr, "  $ %s\n", command.c_str());
-    const int status = std::system(command.c_str());
-    return status == -1 ? -1 : WEXITSTATUS(status);
+// Runs `argv` (no shell), echoing it, and returns its exit status; -1 when it
+// could not start or did not exit normally (a signal).
+int run(const std::vector<std::string>& argv) {
+    std::string shown = " ";
+    for (const auto& arg : argv) shown += " " + arg;
+    std::fprintf(stderr, " $%s\n", shown.c_str());
+    std::vector<char*> args;
+    for (const auto& arg : argv) args.push_back(const_cast<char*>(arg.c_str()));
+    args.push_back(nullptr);
+    pid_t pid = 0;
+    if (::posix_spawnp(&pid, args[0], nullptr, nullptr, args.data(), environ) != 0) return -1;
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0)
+        if (errno != EINTR) return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
-
-std::string quote(const fs::path& path) { return "'" + path.string() + "'"; }
 
 // Executes generated JavaScript under node with every free name resolving
 // to a permissive stub, except `injected`, which counts calls. Exits 2 on a
-// syntax error and 1 when `injected` was called. A `with` scope supplies the
+// syntax error, 3 when a script throws or times out before its end, and 1
+// when `injected` was called. A `with` scope supplies the
 // stubs, so the generated code runs in sloppy mode.
 constexpr const char* kJsRunner = R"JS(
 const fs = require('fs');
@@ -361,10 +395,10 @@ for (const file of process.argv.slice(2)) {
   let script;
   try { script = new vm.Script('with (globalThis.__codegenScope) {\n' + source + '\n}', { filename: file }); }
   catch (e) { console.log('SYNTAX ' + file + ': ' + e.message); failed = 2; continue; }
-  // A stub misused at run time, or a loop the stubs never end, stops the run;
-  // the source parsed, and any injected call before that point was counted.
+  // A script must run to its end: an exception or a timeout stops it before
+  // later statements (and any injected call among them) run, so it fails.
   try { script.runInThisContext({ timeout: 2000 }); }
-  catch (e) { console.log('stopped ' + file + ': ' + e.message); }
+  catch (e) { console.log('STOPPED ' + file + ': ' + e.message); failed = failed || 3; }
 }
 if (injectedCalls) { console.log('injected() ran ' + injectedCalls + ' time(s)'); failed = failed || 1; }
 process.exit(failed);
@@ -394,41 +428,56 @@ struct ToolInputs {
 
 // Runs node, the C++ compiler and swiftc over `files`, each when the build
 // named it.
-void run_tools(const fs::path& dir, const ToolInputs& files) {
-    if (const char* node = std::getenv("CODEGEN_NODE"); node && *node) {
-        write(dir / "runner.js", kJsRunner);
-        std::string command = std::string("'") + node + "' " + quote(dir / "runner.js");
-        for (const auto& file : files.js) command += " " + quote(file);
-        CHECK(run(command) == 0);
-    } else {
-        std::fprintf(stderr, "  SKIP JavaScript execution: CODEGEN_NODE is not set\n");
+// The compiler arguments the build passes in CODEGEN_CXX_ARGS (include paths,
+// defines, sysroot), `|`-separated.
+std::vector<std::string> cxx_arguments() {
+    std::vector<std::string> out;
+    if (const char* args = std::getenv("CODEGEN_CXX_ARGS")) {
+        const std::string list = args;
+        for (std::size_t at = 0; at <= list.size();) {
+            const auto bar = list.find('|', at);
+            const auto item = list.substr(at, bar == std::string::npos ? std::string::npos : bar - at);
+            if (!item.empty()) out.push_back(item);
+            if (bar == std::string::npos) break;
+            at = bar + 1;
+        }
     }
+    return out;
+}
+
+// Runs the node runner over `js`; its exit status, or nullopt when the build
+// named no node.
+std::optional<int> run_node(const fs::path& dir, const std::vector<fs::path>& js) {
+    const char* node = std::getenv("CODEGEN_NODE");
+    if (!node || !*node) return std::nullopt;
+    const auto runner = dir / "runner.js";
+    if (!fs::exists(runner)) write(runner, kJsRunner);
+    std::vector<std::string> argv{node, runner.string()};
+    for (const auto& file : js) argv.push_back(file.string());
+    return run(argv);
+}
+
+// Runs node, the C++ compiler and swiftc over `files`, each when the build
+// named it.
+void run_tools(const fs::path& dir, const ToolInputs& files) {
+    if (const auto status = run_node(dir, files.js))
+        CHECK(*status == 0);
+    else
+        std::fprintf(stderr, "  SKIP JavaScript execution: CODEGEN_NODE is not set\n");
 
     if (const char* cxx = std::getenv("CODEGEN_CXX"); cxx && *cxx) {
-        std::string command = std::string("'") + cxx + "' -std=c++20 -fsyntax-only -I" +
-                              quote(dir);
-        // Compiler arguments (include paths, defines, sysroot), `|`-separated.
-        if (const char* args = std::getenv("CODEGEN_CXX_ARGS")) {
-            const std::string list = args;
-            for (std::size_t at = 0; at <= list.size();) {
-                const auto bar = list.find('|', at);
-                const auto item = list.substr(at, bar == std::string::npos ? std::string::npos
-                                                                            : bar - at);
-                if (!item.empty()) command += " '" + item + "'";
-                if (bar == std::string::npos) break;
-                at = bar + 1;
-            }
-        }
-        for (const auto& file : files.cpp) command += " " + quote(file);
-        CHECK(run(command) == 0);
+        std::vector<std::string> argv{cxx, "-std=c++20", "-fsyntax-only", "-I" + dir.string()};
+        for (auto& arg : cxx_arguments()) argv.push_back(std::move(arg));
+        for (const auto& file : files.cpp) argv.push_back(file.string());
+        CHECK(run(argv) == 0);
     } else {
         std::fprintf(stderr, "  SKIP C++ compile: CODEGEN_CXX is not set\n");
     }
 
     if (const char* swiftc = std::getenv("CODEGEN_SWIFTC"); swiftc && *swiftc) {
-        std::string command = std::string("'") + swiftc + "' -parse";
-        for (const auto& file : files.swift) command += " " + quote(file);
-        CHECK(run(command) == 0);
+        std::vector<std::string> argv{swiftc, "-parse"};
+        for (const auto& file : files.swift) argv.push_back(file.string());
+        CHECK(run(argv) == 0);
     } else {
         std::fprintf(stderr, "  SKIP Swift parse: CODEGEN_SWIFTC is not set\n");
     }
@@ -641,6 +690,11 @@ FRAMEWORK_TEST(non_finite_document_numbers_never_reach_generated_code) {
     for (std::size_t i = 0; i < std::size(values); ++i) {
         const auto stem = "floats_" + std::to_string(i);
         const Outputs out = generate_from(float_ir(values[i]), "Escape", stem);
+        // A non-finite typed float reaches the baked C++ as format_float's
+        // 0.0f fallback. (FLT_MAX matches the dimension token and is written
+        // as its name.)
+        if (!std::isfinite(values[i]))
+            CHECK(out.cpp_source.find("->set_opacity(0.0f);") != std::string::npos);
         CHECK(check_finite(out.cpp_header, "cpp header"));
         CHECK(check_finite(out.cpp_source, "cpp source"));
         CHECK(check_finite(out.cpp_manifest, "cpp binding manifest"));
@@ -652,6 +706,143 @@ FRAMEWORK_TEST(non_finite_document_numbers_never_reach_generated_code) {
         CHECK(check_finite(out.js_web, "js web-compat"));
         files.add(dir, stem, out);
     }
+    run_tools(dir, files);
+    fs::remove_all(dir);
+}
+
+// The node runner fails a script that does not run to its end: one that
+// throws, and one the 2 s timeout stops. A script that ends passes.
+FRAMEWORK_TEST(node_runner_fails_a_script_that_stops_before_its_end) {
+    if (!std::getenv("CODEGEN_NODE") || !*std::getenv("CODEGEN_NODE")) {
+        std::fprintf(stderr, "  SKIP: CODEGEN_NODE is not set\n");
+        return;
+    }
+    const auto dir = scratch_dir();
+    write(dir / "ends.js", "setValue('a', 1);\n");
+    write(dir / "throws.js", "setValue('a', 1);\nthrow new Error('stops here');\ninjected();\n");
+    write(dir / "loops.js", "for (;;) {}\ninjected();\n");
+    CHECK(run_node(dir, {dir / "ends.js"}) == 0);
+    CHECK(run_node(dir, {dir / "throws.js"}) == 3);
+    CHECK(run_node(dir, {dir / "loops.js"}) == 3);
+    CHECK(run_node(dir, {dir / "ends.js", dir / "throws.js"}) == 3);
+    fs::remove_all(dir);
+}
+
+// Sets LC_NUMERIC for the scope, and restores it.
+class NumericLocale {
+public:
+    explicit NumericLocale(const char* name) {
+        if (const char* current = std::setlocale(LC_NUMERIC, nullptr)) saved_ = current;
+        active_ = std::setlocale(LC_NUMERIC, name) != nullptr;
+    }
+    ~NumericLocale() { std::setlocale(LC_NUMERIC, saved_.c_str()); }
+    bool active() const { return active_; }
+
+private:
+    std::string saved_ = "C";
+    bool active_ = false;
+};
+
+// Generated code writes numbers with a '.' decimal and reads document numbers
+// that way under a decimal-comma C locale too: a typed fraction stays one
+// argument and a document "3.5" is still 3.5. The output still compiles,
+// parses and runs.
+FRAMEWORK_TEST(numbers_keep_a_point_decimal_under_a_decimal_comma_locale) {
+    std::optional<NumericLocale> locale;
+    for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8", "fr_FR.utf8"}) {
+        locale.emplace(name);
+        if (locale->active()) break;
+    }
+    if (!locale->active()) {
+        locale.reset();
+        std::fprintf(stderr, "  SKIP: no decimal-comma locale is installed\n");
+        return;
+    }
+    char probe[16];
+    std::snprintf(probe, sizeof(probe), "%.1f", 3.5);
+    CHECK(std::string(probe) == "3,5");  // the locale really writes a comma
+
+    DesignIR ir;
+    ir.root.type = "frame";
+    IRNode fader;
+    fader.type = "frame";
+    fader.name = "Level";
+    fader.audio_widget = AudioWidgetType::fader;
+    fader.style.opacity = 0.5f;
+    fader.style.width = 12.25f;
+    fader.style.height = 80.0f;
+    fader.attributes["skin_track_color"] = "#112233";
+    fader.attributes["skin_track_width"] = "3.5";
+    ir.root.children.push_back(fader);
+    IRNode panel;
+    panel.type = "frame";
+    panel.name = "Panel";
+    panel.style.opacity = 0.5f;
+    panel.style.width = 40.0f;
+    panel.style.height = 20.0f;
+    ir.root.children.push_back(panel);
+    const Outputs out = generate_from(ir, "Escape", "comma_locale");
+
+    CHECK(single_call_argument(out.js_bridge, "setFaderTrackWidth") == "3.5");
+    CHECK(out.js_bridge.find(", 0.5);") != std::string::npos);
+    CHECK(out.js_bridge.find("0,5") == std::string::npos);
+    CHECK(out.cpp_source.find("->set_opacity(0.5f);") != std::string::npos);
+    CHECK(out.swift_view.find(".opacity(0.5)") != std::string::npos);
+
+    const auto dir = scratch_dir();
+    ToolInputs files;
+    files.add(dir, "comma_locale", out);
+    locale.reset();  // the tools run as their own processes either way
+    run_tools(dir, files);
+    fs::remove_all(dir);
+}
+
+// An alternate frame whose SVG does not resolve, on a frame that does, keeps
+// its frame slot (so swap targets keep their indices) and is added as the
+// empty string, with no zero-length kParts array, which is not valid C++.
+FRAMEWORK_TEST(an_unresolved_alternate_frame_keeps_its_slot_without_svg_parts) {
+    DesignIR ir;
+    ir.root.type = "frame";
+    IRAssetRef svg;
+    svg.asset_id = "svg-frame";
+    svg.original_uri = svg_data_uri();
+    svg.mime = "image/svg+xml";
+    ir.asset_manifest.assets.push_back(svg);
+    IRNode faithful;
+    faithful.type = "frame";
+    faithful.name = "Switch";
+    faithful.render_mode = NodeRenderMode::faithful_svg;
+    faithful.svg_asset_id = "svg-frame";
+    IRNode missing = faithful;
+    missing.name = "Missing";
+    missing.svg_asset_id = "not-in-the-manifest";
+    IRNode resolved = faithful;
+    resolved.name = "On";
+    faithful.alternate_frames = {missing, resolved};
+    ir.root.children.push_back(faithful);
+
+    const Outputs out = generate_from(ir, "Escape", "blank_alternate");
+    const std::string& cpp = out.cpp_source;
+    const auto count = [&](const std::string& needle) {
+        std::size_t n = 0;
+        for (auto at = cpp.find(needle); at != std::string::npos; at = cpp.find(needle, at + 1)) ++n;
+        return n;
+    };
+    CHECK(cpp.find("// frame 1 SVG unresolved at codegen time") != std::string::npos);
+    CHECK(cpp.find("// frame 2: On") != std::string::npos);
+    CHECK(count("->add_frame(") == 2);                            // both alternates keep a slot
+    CHECK(count("static const char* const kParts[] = {") == 2);  // frame 0 and frame 2 only
+    // The blank frame's string is declared and then used, with nothing between.
+    const auto blank = cpp.find("_svg_f1;");
+    CHECK(blank != std::string::npos);
+    if (blank != std::string::npos) {
+        const auto next = cpp.find_first_not_of(" \n", blank + std::strlen("_svg_f1;"));
+        CHECK(next != std::string::npos && cpp.compare(next, 1, "{") != 0);
+    }
+
+    const auto dir = scratch_dir();
+    ToolInputs files;
+    files.add(dir, "blank_alternate", out);
     run_tools(dir, files);
     fs::remove_all(dir);
 }

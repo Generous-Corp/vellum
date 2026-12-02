@@ -29,16 +29,14 @@ static std::string cpp_string_escape(std::string_view input) {
 }
 
 std::string cpp_string_literal(std::string_view input) {
-    return "\"" + cpp_string_escape(input) + "\"";
+    return emit_cpp_string(input);
 }
 
 std::string format_float(float value) {
     // NaN or an infinity would reach the source as `nan`/`inf`, which is not
     // a C++ literal.
     if (!std::isfinite(value)) return "0.0f";
-    std::ostringstream out;
-    out << std::setprecision(7) << value;
-    auto text = out.str();
+    auto text = format_number(value, std::chars_format::general, 7);
     if (text.find_first_of(".eE") == std::string::npos)
         text += ".0";
     text += "f";
@@ -158,7 +156,7 @@ static std::optional<std::array<unsigned, 4>> parse_rgb_color(std::string_view v
     parts.push_back(cur);
     if (parts.size() < 3) return std::nullopt;
     auto to_u8 = [](const std::string& t, bool* ok) -> unsigned {
-        try { std::size_t idx = 0; double d = std::stod(t, &idx);
+        try { std::size_t idx = 0; double d = c_stod(t, &idx);
               if (idx != t.size()) { *ok = false; return 0; }
               *ok = true;
               return static_cast<unsigned>(std::clamp<long>(std::lround(d), 0, 255)); }
@@ -170,7 +168,7 @@ static std::optional<std::array<unsigned, 4>> parse_rgb_color(std::string_view v
     unsigned b = to_u8(parts[2], &ok); if (!ok) return std::nullopt;
     unsigned a = 255;
     if (parts.size() >= 4) {
-        try { std::size_t idx = 0; double af = std::stod(parts[3], &idx);
+        try { std::size_t idx = 0; double af = c_stod(parts[3], &idx);
               if (idx != parts[3].size()) return std::nullopt;
               a = static_cast<unsigned>(std::clamp(af, 0.0, 1.0) * 255.0 + 0.5); }
         catch (...) { return std::nullopt; }
@@ -201,7 +199,7 @@ static std::optional<float> parse_float(std::string_view value) {
     std::string text(value);
     char* parsed_end = nullptr;
     errno = 0;
-    const float out = std::strtof(text.c_str(), &parsed_end);
+    const float out = c_strtof(text.c_str(), &parsed_end);
     if (parsed_end != text.c_str() + text.size() || errno == ERANGE || !std::isfinite(out))
         return std::nullopt;
     return out;

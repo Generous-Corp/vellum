@@ -82,7 +82,7 @@ static double finite_numeric_attribute(const IRNode& node,
     if (it == node.attributes.end()) return fallback;
     try {
         std::size_t consumed = 0;
-        const double value = std::stod(it->second, &consumed);
+        const double value = c_stod(it->second, &consumed);
         // Callers narrow to float, so a value float cannot hold is refused too.
         if (consumed == it->second.size() && std::isfinite(value) &&
             std::fabs(value) <= std::numeric_limits<float>::max())
@@ -90,6 +90,16 @@ static double finite_numeric_attribute(const IRNode& node,
     } catch (const std::exception&) {
     }
     return fallback;
+}
+
+// A captured layout size (`_layoutWidth` / `_layoutHeight`, whole pixels), or
+// nullopt when the node has none or its text is not one finite number, so the
+// caller falls back to the style or computed size.
+static std::optional<int> captured_layout_size(const IRNode& node, const char* key) {
+    const double value =
+        finite_numeric_attribute(node, key, std::numeric_limits<double>::quiet_NaN());
+    if (std::isnan(value)) return std::nullopt;
+    return static_cast<int>(std::clamp(value, 0.0, 1.0e6));
 }
 
 // The generated call that hands a fader its captured art, or "" when neither
@@ -388,10 +398,9 @@ static void emit_js_param_binding(CodeStream& ss, const std::string& ind,
                 // not have written for the same segment. It still selects the
                 // right segment either way, which is exactly why the drift
                 // would never be noticed.
-                char literal[32] = {};
-                std::snprintf(literal, sizeof(literal), "%.9g",
-                              static_cast<double>(selector_segment_value(i, count)));
-                ss << (i ? "," : "") << literal;
+                ss << (i ? "," : "")
+                   << format_number(selector_segment_value(i, count),
+                                    std::chars_format::general, 9);
             }
             ss << "][i] || 0); });\n";
             return;
@@ -1267,7 +1276,7 @@ static void emit_js_visual_overrides(const NativeEmit& e, const std::string& tar
     if (st.backdrop_filter && !st.backdrop_filter->empty()) {
         const auto bp = st.backdrop_filter->find("blur(");
         if (bp != std::string::npos) {
-            const float px = std::strtof(st.backdrop_filter->c_str() + bp + 5, nullptr);
+            const float px = c_strtof(st.backdrop_filter->c_str() + bp + 5, nullptr);
             if (px > 0.0f)
                 ss << ind << "setBackdropFilter('" << target_id << "', " << emit_js_number(px) << ");\n";
         }
@@ -1399,15 +1408,10 @@ static void emit_js_audio_widget(const NativeEmit& e) {
     // one decimal (-6.0). Generalizable — no per-instance hardcoding.
     auto fmt_audio_value = [](float v) -> std::string {
         if (!std::isfinite(v)) return "0";  // NaN and the infinities print as no number
-        std::ostringstream os;
+        if (std::fabs(v) >= 1.0e15f) return format_number(v, std::chars_format::general, 6);
         if (std::fabs(v - std::round(v)) < 0.05f)
-            os << static_cast<long long>(std::llround(v));
-        else {
-            os.setf(std::ios::fixed);
-            os.precision(1);
-            os << v;
-        }
-        return os.str();
+            return std::to_string(std::llround(v));
+        return format_number(v, std::chars_format::fixed, 1);
     };
 
     // The figma-plugin export carries each widget's value / range / unit /
@@ -1653,7 +1657,7 @@ static void emit_js_audio_widget(const NativeEmit& e) {
                 auto kattr_f = [&](const char* k) -> float {
                     auto a = node.attributes.find(k);
                     return a != node.attributes.end()
-                               ? std::strtof(a->second.c_str(), nullptr) : 0.0f;
+                               ? c_strtof(a->second.c_str(), nullptr) : 0.0f;
                 };
                 const float cw = kattr_f("art_core_w");
                 const float ch = kattr_f("art_core_h");
@@ -2061,7 +2065,7 @@ static bool emit_js_svg_path_node(const NativeEmit& e) {
         char* end = nullptr;
         float vals[4]; int got = 0;
         while (got < 4) {
-            float v = std::strtof(p, &end);
+            float v = c_strtof(p, &end);
             if (end == p) break;
             vals[got++] = v; p = end;
         }
@@ -2195,7 +2199,7 @@ static void emit_js_image_node(const NativeEmit& e) {
     const float box_h = node.style.height.value_or(0.0f);
     auto attr_f = [&](const char* k) -> float {
         auto it = node.attributes.find(k);
-        return it != node.attributes.end() ? std::strtof(it->second.c_str(), nullptr) : 0.0f;
+        return it != node.attributes.end() ? c_strtof(it->second.c_str(), nullptr) : 0.0f;
     };
     const float png_w = attr_f("png_natural_w");
     const float png_h = attr_f("png_natural_h");
@@ -2627,9 +2631,8 @@ static void emit_js_container(const NativeEmit& e, int& var_counter,
     // Yoga: every container MUST have explicit height
     // Priority: _layoutHeight (from snapshot_layout) > style.height > fill > computed
     float fidelity_emitted_h = 0.0f;  // captured for the gross-size self-check
-    if (node.attributes.count("_layoutHeight")) {
-        const int lh = static_cast<int>(std::clamp(
-            finite_numeric_attribute(node, "_layoutHeight", 0.0), 0.0, 1.0e6));
+    if (const auto captured = captured_layout_size(node, "_layoutHeight")) {
+        const int lh = *captured;
         if (lh > 0) {
             ss << ind << "setFlex('" << id << "', 'height', " << lh << ");\n";
             fidelity_emitted_h = static_cast<float>(lh);
@@ -2647,9 +2650,8 @@ static void emit_js_container(const NativeEmit& e, int& var_counter,
 
     // Width: use _layoutWidth if available, then style.width
     float fidelity_emitted_w = 0.0f;  // captured for the gross-size self-check
-    if (node.attributes.count("_layoutWidth")) {
-        const int lw = static_cast<int>(std::clamp(
-            finite_numeric_attribute(node, "_layoutWidth", 0.0), 0.0, 1.0e6));
+    if (const auto captured = captured_layout_size(node, "_layoutWidth")) {
+        const int lw = *captured;
         if (lw > 0) {
             ss << ind << "setFlex('" << id << "', 'width', " << lw << ");\n";
             fidelity_emitted_w = static_cast<float>(lw);
