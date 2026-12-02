@@ -217,19 +217,24 @@ if(TARGET pulp-design-import AND (APPLE OR UNIX))
         "$<TARGET_PROPERTY:pulp-design-import,INCLUDE_DIRECTORIES>")
     target_compile_definitions(vellum-framework-design-asset-containment-seam-test PRIVATE
         VELLUM_CONTAINMENT_TEST_SEAM=1
-        "$<TARGET_PROPERTY:pulp-design-import,COMPILE_DEFINITIONS>")
+        "$<TARGET_PROPERTY:pulp-design-import,COMPILE_DEFINITIONS>"
+        "$<TARGET_PROPERTY:pulp-design-import,INTERFACE_COMPILE_DEFINITIONS>")
     target_compile_options(vellum-framework-design-asset-containment-seam-test PRIVATE
         "$<TARGET_PROPERTY:pulp-design-import,COMPILE_OPTIONS>")
-    if(CMAKE_NM AND TARGET vellum-skia-dawn-provider)
-        add_test(NAME vellum.framework.design-asset-containment-seam-absent
-            COMMAND "${CMAKE_COMMAND}"
-                "-DNM=${CMAKE_NM}"
-                "-DLIBRARY=$<TARGET_FILE:vellum-skia-dawn-provider>"
-                "-DSEAM_BUILD=$<TARGET_FILE:vellum-framework-design-asset-containment-seam-test>"
-                -P "${PROJECT_SOURCE_DIR}/cmake/CheckContainmentSeamAbsent.cmake")
-        set_tests_properties(vellum.framework.design-asset-containment-seam-absent
-            PROPERTIES LABELS framework)
+    # The seam must be provably absent wherever the seam test builds, so a
+    # missing nm or library is a configure error rather than a skipped check.
+    if(NOT CMAKE_NM OR NOT TARGET vellum-skia-dawn-provider)
+        message(FATAL_ERROR "design-asset-containment-seam-absent needs CMAKE_NM and the "
+            "vellum-skia-dawn-provider target")
     endif()
+    add_test(NAME vellum.framework.design-asset-containment-seam-absent
+        COMMAND "${CMAKE_COMMAND}"
+            "-DNM=${CMAKE_NM}"
+            "-DLIBRARIES=$<TARGET_FILE:vellum-skia-dawn-provider>;$<TARGET_FILE:pulp-design-import>"
+            "-DSEAM_BUILD=$<TARGET_FILE:vellum-framework-design-asset-containment-seam-test>"
+            -P "${PROJECT_SOURCE_DIR}/cmake/CheckContainmentSeamAbsent.cmake")
+    set_tests_properties(vellum.framework.design-asset-containment-seam-absent
+        PROPERTIES LABELS framework)
 endif()
 
 vellum_add_framework_test(native-materializer-part3

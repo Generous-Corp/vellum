@@ -65,7 +65,10 @@ bool resolved_path_within(const std::filesystem::path& resolved,
 /// directory's. Once the directory is open, a component swapped for a symlink
 /// is refused rather than followed, and renaming the directory or its
 /// ancestors cannot point the read outside it. The boundary is whatever
-/// directory `directory` names when it is opened. Other platforms read the
+/// directory `directory` names when it is opened, so a directory renamed onto
+/// that name before the read is read as the design. On Linux and Android the
+/// kernel paths come from /proc/self/fd; without /proc mounted every contained
+/// read is refused. Other platforms read the
 /// judged path by name, so the verdict stands for the read but a component
 /// swapped after it is not caught. With an empty `directory` there is nothing
 /// to escape: the file is read as named, still through one descriptor.
