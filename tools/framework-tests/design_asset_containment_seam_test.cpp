@@ -9,6 +9,7 @@
 #include "design_asset_containment.hpp"
 #include "design_ir_helpers.hpp"
 
+#include <cerrno>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -76,6 +77,28 @@ bool exchange_paths(const fs::path& a, const fs::path& b) {
 #endif
 }
 
+// The outcome of an exchange the seam attempted: 1 done, 0 not attempted,
+// -1 failed with `error`.
+struct Exchange {
+    int done = 0;
+    int error = 0;
+    void attempt(const fs::path& a, const fs::path& b) {
+        errno = 0;
+        if (exchange_paths(a, b)) {
+            done = 1;
+        } else {
+            done = -1;
+            error = errno;
+        }
+    }
+    // True when the exchange failed only because this platform or filesystem
+    // does not offer it; the case is then skipped. Any other failure is not.
+    bool unsupported() const {
+        return done == -1 && (error == 0 || error == ENOTSUP || error == EOPNOTSUPP ||
+                              error == EINVAL || error == ENOSYS);
+    }
+};
+
 std::string as_string(const std::vector<std::uint8_t>& bytes) {
     return std::string(bytes.begin(), bytes.end());
 }
@@ -87,14 +110,18 @@ FRAMEWORK_TEST(a_directory_exchanged_just_before_it_is_opened_is_refused) {
     // The outside directory has the same relative file, so reading from the
     // wrong root would return its bytes.
     write_bytes(tmp.path / "out" / "sub" / "art.png", "secret-bytes");
-    int exchanged = 0;
+    Exchange exchanged;
     seam_action() = [&](std::string_view stage) {
-        if (stage == "before-base-open" && exchanged == 0)
-            exchanged = exchange_paths(design, tmp.path / "out") ? 1 : -1;
+        if (stage == "before-base-open" && exchanged.done == 0)
+            exchanged.attempt(design, tmp.path / "out");
     };
     const auto read = read_contained_asset(design / "sub" / "art.png", design);
     seam_action() = nullptr;
-    CHECK(exchanged == 1);
+    if (exchanged.unsupported()) {
+        framework_test::skip_case("no atomic exchange here");
+        return;
+    }
+    CHECK(exchanged.done == 1);
     CHECK(read.status == ContainedAssetStatus::outside);
     CHECK(read.bytes.empty());
 
@@ -113,16 +140,73 @@ FRAMEWORK_TEST(a_directory_moved_out_while_the_walk_holds_it_is_refused) {
     // Once the walk holds design/a, move it out of the design and put an
     // outside directory where a/b was. The walk's next lookup goes through
     // the moved directory.
-    int moved = 0;
+    bool renamed = false;
+    Exchange exchanged;
     seam_action() = [&](std::string_view stage) {
-        if (stage != "directory-opened" || moved != 0) return;
+        if (stage != "directory-opened" || exchanged.done != 0) return;
         std::error_code ec;
         fs::rename(design / "a", tmp.path / "away", ec);
-        moved = !ec && exchange_paths(tmp.path / "away" / "b", tmp.path / "sb") ? 1 : -1;
+        renamed = !ec;
+        if (renamed) exchanged.attempt(tmp.path / "away" / "b", tmp.path / "sb");
     };
     const auto read = read_contained_asset(design / "a" / "b" / "art.png", design);
     seam_action() = nullptr;
-    CHECK(moved == 1);
+    CHECK(renamed);
+    if (exchanged.unsupported()) {
+        framework_test::skip_case("no atomic exchange here");
+        return;
+    }
+    CHECK(exchanged.done == 1);
+    CHECK(read.status == ContainedAssetStatus::outside);
+    CHECK(read.bytes.empty());
+}
+
+// The file was opened and checked inside the design, then the directory
+// holding it is moved out of the design before the read. What was read is
+// discarded and the read is refused.
+FRAMEWORK_TEST(a_subtree_moved_out_between_the_check_and_the_read_is_refused) {
+    TempDir tmp("checked");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "a" / "art.png", "moved-bytes");
+    bool moved = false;
+    seam_action() = [&](std::string_view stage) {
+        if (stage != "checked" || moved) return;
+        std::error_code ec;
+        fs::rename(design / "a", tmp.path / "away", ec);
+        moved = !ec;
+    };
+    const auto read = read_contained_asset(design / "a" / "art.png", design);
+    seam_action() = nullptr;
+    CHECK(moved);
+    CHECK(read.status == ContainedAssetStatus::outside);
+    CHECK(read.bytes.empty());
+
+    // Back in place, the same read succeeds.
+    std::error_code ec;
+    fs::rename(tmp.path / "away", design / "a", ec);
+    CHECK(!ec);
+    const auto again = read_contained_asset(design / "a" / "art.png", design);
+    CHECK(again.status == ContainedAssetStatus::ok);
+    CHECK(as_string(again.bytes) == "moved-bytes");
+}
+
+// The design directory itself is moved off its path between the check and
+// the read, through a design opened earlier: refused, and nothing returned.
+FRAMEWORK_TEST(the_design_directory_moved_between_the_check_and_the_read_is_refused) {
+    TempDir tmp("root-moved");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "art.png", "design-bytes");
+    const auto opened = open_design_directory(design);
+    bool moved = false;
+    seam_action() = [&](std::string_view stage) {
+        if (stage != "checked" || moved) return;
+        std::error_code ec;
+        fs::rename(design, tmp.path / "elsewhere", ec);
+        moved = !ec;
+    };
+    const auto read = read_contained_asset(design / "art.png", *opened);
+    seam_action() = nullptr;
+    CHECK(moved);
     CHECK(read.status == ContainedAssetStatus::outside);
     CHECK(read.bytes.empty());
 }

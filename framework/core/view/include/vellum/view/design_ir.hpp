@@ -812,6 +812,17 @@ struct DesignIrJsonOptions {
     bool include_asset_manifest = true;
 };
 
+/// A design's directory, opened once when the design is opened. It holds the
+/// directory open and records which directory it is, so the assets collected
+/// later are read from that directory and no other.
+struct DesignDirectory;
+
+/// Opens `directory` as the design's directory. The handle is always
+/// returned; when the directory could not be opened, every read through it is
+/// refused.
+std::shared_ptr<const DesignDirectory> open_design_directory(
+    const std::filesystem::path& directory);
+
 struct DesignIrAssetOptions {
     bool allow_network_fetch = false;
     int network_timeout_ms = 30000;
@@ -819,6 +830,11 @@ struct DesignIrAssetOptions {
     std::filesystem::path base_directory;
     std::string base_url;
     std::unordered_map<std::string, std::string> expected_hash_by_uri;
+    /// The design's directory as opened with open_design_directory(). When
+    /// set, local assets are read through it: the directory its path names at
+    /// collection must still be the one opened, or every local asset is
+    /// refused as outside the design. `base_directory` defaults to its path.
+    std::shared_ptr<const DesignDirectory> directory;
 };
 
 } // namespace vellum::view

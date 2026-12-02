@@ -221,6 +221,10 @@ if(TARGET pulp-design-import AND (APPLE OR UNIX))
         "$<TARGET_PROPERTY:pulp-design-import,INTERFACE_COMPILE_DEFINITIONS>")
     target_compile_options(vellum-framework-design-asset-containment-seam-test PRIVATE
         "$<TARGET_PROPERTY:pulp-design-import,COMPILE_OPTIONS>")
+    # A case that needs an atomic exchange this filesystem does not offer
+    # skips itself, and the run then reports 77.
+    set_tests_properties(vellum.framework.design-asset-containment-seam PROPERTIES
+        SKIP_RETURN_CODE 77)
     # The seam must be provably absent wherever the seam test builds, so a
     # missing nm or library is a configure error rather than a skipped check.
     if(NOT CMAKE_NM OR NOT TARGET vellum-skia-dawn-provider)

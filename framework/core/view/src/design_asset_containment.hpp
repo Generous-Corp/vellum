@@ -3,9 +3,12 @@
 // The one reader for files a design names. A design document chooses the
 // paths of its own assets, so every such path is judged against the directory
 // the document may read from, and the bytes returned are the bytes of a file
-// beneath that directory. On macOS and Linux the directory is opened by name
-// once and the file is opened through it, one component at a time, never
-// checked by name and then opened again by name.
+// beneath that directory. On macOS and Linux the directory is opened once,
+// when the design is opened or else by name for the one read, and the file is
+// opened through it, one component at a time, never checked by name and then
+// opened again by name.
+
+#include <vellum/view/design_ir.hpp>
 
 #include <cstdint>
 #include <filesystem>
@@ -31,6 +34,28 @@ struct ContainedAsset {
     std::filesystem::path resolved_relative;
 };
 
+/// A design's directory, opened once (open_design_directory()). On macOS and
+/// Linux it holds the directory open and records its device and inode; every
+/// read through it walks from that descriptor and is refused unless the
+/// directory's path still names it. Elsewhere it records the path, and reads
+/// go by name.
+struct DesignDirectory {
+    /// The symlink-free absolute path the directory was opened at.
+    std::filesystem::path resolved;
+    /// Whether the directory opened. When not, every read is `failure`.
+    bool opened = false;
+    ContainedAssetStatus failure = ContainedAssetStatus::outside;
+    int fd = -1;
+    std::uint64_t device = 0;
+    std::uint64_t inode = 0;
+
+    // Explicit, so `{}` passed as a directory still means an empty path.
+    explicit DesignDirectory() = default;
+    DesignDirectory(const DesignDirectory&) = delete;
+    DesignDirectory& operator=(const DesignDirectory&) = delete;
+    ~DesignDirectory();
+};
+
 /// The largest design asset read when a caller names no smaller limit.
 inline constexpr std::uint64_t kMaxDesignAssetBytes = 256ull * 1024 * 1024;
 
@@ -53,22 +78,33 @@ bool resolved_path_within(const std::filesystem::path& resolved,
 /// text and its symlinks before any read, so an existing and a missing file
 /// outside the directory are both `outside`, and a dangling symlink pointing
 /// out is `outside` too. A path or directory holding a NUL byte is refused
-/// the same way. On macOS and Linux the directory is then opened by name,
-/// once, and must be the directory found at that name just before; the judged
-/// path is opened beneath that descriptor one component at a time without
-/// following any symlink, and the file's kernel path must still lie beneath the
-/// directory's. Once the directory is open, a component swapped for a symlink
-/// is refused rather than followed, and renaming the directory or its
-/// ancestors cannot point the read outside it. The boundary is whatever
-/// directory `directory` names when it is opened, so a directory renamed onto
-/// that name before the read is read as the design. On Linux and Android the
-/// kernel paths come from /proc/self/fd; without /proc mounted every contained
-/// read is refused. Other platforms read the
-/// judged path by name, so the verdict stands for the read but a component
-/// swapped after it is not caught. With an empty `directory` there is nothing
-/// to escape: the file is read as named, still through one descriptor.
+/// the same way. The directory is opened by name for this one read, as with
+/// open_design_directory(), and read through as the overload below reads; it
+/// must be the directory found at that name just before it is opened. The
+/// boundary is therefore whatever directory `directory` names when this read
+/// opens it; a caller that opened the design earlier passes its
+/// DesignDirectory instead, which binds the read to that directory. On Linux
+/// and Android the kernel paths come from /proc/self/fd; without /proc mounted
+/// every contained read is refused. Other platforms read the judged path by
+/// name, so the verdict stands for the read but a component swapped after it
+/// is not caught. With an empty `directory` there is nothing to escape: the
+/// file is read as named, still through one descriptor.
 ContainedAsset read_contained_asset(const std::filesystem::path& path,
                                     const std::filesystem::path& directory,
+                                    std::uint64_t max_bytes = kMaxDesignAssetBytes);
+
+/// Reads the file `path` names only when it resolves inside `directory`, the
+/// design's directory as opened. The path is judged against the path the
+/// directory was opened at, as above. On macOS and Linux the read then
+/// requires that path to still name the opened directory (same device and
+/// inode), opens the file beneath the held descriptor one component at a time
+/// without following a symlink, and requires the file's kernel path to lie
+/// strictly beneath the directory's current kernel path, and the directory to
+/// still be at its path, both before the read and after it; a check that fails
+/// discards what was read and the result is `outside`. Without a kernel path
+/// for a descriptor the read is refused.
+ContainedAsset read_contained_asset(const std::filesystem::path& path,
+                                    const DesignDirectory& directory,
                                     std::uint64_t max_bytes = kMaxDesignAssetBytes);
 
 /// Reads a file from a host-chosen cache directory. The cache is shared by

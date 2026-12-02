@@ -329,11 +329,18 @@ ImportResult import_design(const ImportInput& input) noexcept {
             fail(result, "import.empty-payload", "the design payload is empty");
             return result;
         }
+        // The design's directory is opened before the design is read, so the
+        // assets collected below come from the directory that held the design
+        // then, and not from whatever is renamed onto its path meanwhile.
+        const auto asset_directory = input.asset_dir.empty()
+                                         ? nullptr
+                                         : view::open_design_directory(input.asset_dir);
         std::vector<Diagnostic> parser_diagnostics;
         result.ir = parse_source(input, parser_diagnostics);
-        if (!input.asset_dir.empty()) {
+        if (asset_directory) {
             view::DesignIrAssetOptions assets;
             assets.base_directory = input.asset_dir;
+            assets.directory = asset_directory;
             view::refresh_design_ir_asset_manifest(*result.ir, assets);
         }
         result.diagnostics = std::move(parser_diagnostics);

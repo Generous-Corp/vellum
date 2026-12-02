@@ -1088,45 +1088,98 @@ int open_beneath(int base_fd, const fs::path& relative, ContainedAssetStatus& st
     return fd;
 }
 
-// Reads `relative` beneath the directory `real_base`. The directory is opened
-// by name once, and the descriptor must be the directory that was at that name
-// just before (same device and inode), so an exchange in between is refused.
-// The file is then opened through that descriptor one component at a time.
-// Last, the kernel's path for the file must still lie beneath its path for the
-// directory: a directory on the way that was moved out of the tree while the
-// walk held it is refused. That narrows, but cannot close, a rename race inside
-// the tree by someone with rename rights there, since the two paths are read
-// one after the other. On macOS, F_GETPATH on a file with more than one hard
-// link can report another link's path while that link is being looked up, so
-// a hard-linked asset whose other name lies outside can rarely be refused; the
-// check fails closed and nothing outside is read.
-ContainedAssetStatus read_beneath(const fs::path& real_base, const fs::path& relative,
+// True when the directory at `path` is the one with `device` and `inode`, and
+// is a directory: the name still names what was opened.
+bool path_names_directory(const fs::path& path, std::uint64_t device, std::uint64_t inode) {
+    struct stat named {};
+    return ::lstat(path.c_str(), &named) == 0 && S_ISDIR(named.st_mode) &&
+           static_cast<std::uint64_t>(named.st_dev) == device &&
+           static_cast<std::uint64_t>(named.st_ino) == inode;
+}
+
+// True when the open file `fd` still lies strictly beneath the design
+// directory: the file's kernel path is beneath the directory's current kernel
+// path, the directory is still the one opened (its descriptor's device and
+// inode), and its own path still names it. Without a kernel path for either
+// descriptor the answer is no.
+bool still_beneath(const DesignDirectory& root, int fd) {
+    struct stat held {};
+    if (::fstat(root.fd, &held) != 0 ||
+        static_cast<std::uint64_t>(held.st_dev) != root.device ||
+        static_cast<std::uint64_t>(held.st_ino) != root.inode)
+        return false;
+    fs::path root_path;
+    fs::path file_path;
+    if (!descriptor_path(root.fd, root_path) || !descriptor_path(fd, file_path))
+        return false;
+    return path_strictly_beneath(file_path, root_path) &&
+           path_names_directory(root.resolved, root.device, root.inode);
+}
+
+// Reads `relative` beneath the held design directory. The directory's path
+// must still name it, and the file is opened through its descriptor one
+// component at a time. Before the read and again after it, the file must still
+// lie beneath the directory (still_beneath): a directory on the way moved out
+// of the tree while the walk held it, or moved out between the check and the
+// read, is refused and the bytes are discarded. A subtree moved out and back
+// between the two checks is not seen. On macOS, F_GETPATH on a file with more
+// than one hard link can report another link's path while that link is being
+// looked up, so a hard-linked asset whose other name lies outside can rarely
+// be refused; the check fails closed and nothing outside is returned.
+ContainedAssetStatus read_beneath(const DesignDirectory& root, const fs::path& relative,
                                   const fs::path&, std::uint64_t max_bytes,
                                   std::vector<std::uint8_t>& bytes) {
-    struct stat named {};
-    if (::lstat(real_base.c_str(), &named) != 0 || !S_ISDIR(named.st_mode))
-        return ContainedAssetStatus::missing;
-    VELLUM_CONTAINED_READ_STAGE("before-base-open");
-    const int base_fd = ::open(real_base.c_str(), kDirectoryOpenFlags);
-    if (base_fd < 0) return ContainedAssetStatus::missing;
-    FdCloser base_closer{base_fd};
-    struct stat opened {};
-    if (::fstat(base_fd, &opened) != 0) return ContainedAssetStatus::missing;
-    if (opened.st_dev != named.st_dev || opened.st_ino != named.st_ino)
+    if (!path_names_directory(root.resolved, root.device, root.inode))
         return ContainedAssetStatus::outside;
     // The design directory itself is not a file.
     if (relative == ".") return ContainedAssetStatus::missing;
     ContainedAssetStatus status = ContainedAssetStatus::missing;
-    const int fd = open_beneath(base_fd, relative, status);
+    const int fd = open_beneath(root.fd, relative, status);
     if (fd < 0) return status;
     FdCloser closer{fd};
     VELLUM_CONTAINED_READ_STAGE("leaf-opened");
-    fs::path base_path;
-    fs::path file_path;
-    if (!descriptor_path(base_fd, base_path) || !descriptor_path(fd, file_path) ||
-        !path_strictly_beneath(file_path, base_path))
+    if (!still_beneath(root, fd)) return ContainedAssetStatus::outside;
+    VELLUM_CONTAINED_READ_STAGE("checked");
+    status = read_open_file(fd, max_bytes, bytes);
+    VELLUM_CONTAINED_READ_STAGE("read");
+    if (!still_beneath(root, fd)) {
+        bytes.clear();
         return ContainedAssetStatus::outside;
-    return read_open_file(fd, max_bytes, bytes);
+    }
+    return status;
+}
+
+// Opens the design directory at `real_base` by name, once. The descriptor
+// must be the directory that was at that name just before (same device and
+// inode), so an exchange in between is refused.
+void open_root(DesignDirectory& root, const fs::path& real_base) {
+    struct stat named {};
+    if (::lstat(real_base.c_str(), &named) != 0 || !S_ISDIR(named.st_mode)) {
+        root.failure = ContainedAssetStatus::missing;
+        return;
+    }
+    VELLUM_CONTAINED_READ_STAGE("before-base-open");
+    const int fd = ::open(real_base.c_str(), kDirectoryOpenFlags);
+    if (fd < 0) {
+        root.failure = ContainedAssetStatus::missing;
+        return;
+    }
+    struct stat opened {};
+    if (::fstat(fd, &opened) != 0 || opened.st_dev != named.st_dev ||
+        opened.st_ino != named.st_ino) {
+        ::close(fd);
+        root.failure = ContainedAssetStatus::outside;
+        return;
+    }
+    root.fd = fd;
+    root.device = static_cast<std::uint64_t>(opened.st_dev);
+    root.inode = static_cast<std::uint64_t>(opened.st_ino);
+    root.opened = true;
+}
+
+void close_root(DesignDirectory& root) {
+    if (root.fd >= 0) ::close(root.fd);
+    root.fd = -1;
 }
 
 #else
@@ -1156,24 +1209,80 @@ ContainedAssetStatus read_named_file(const fs::path& resolved, std::uint64_t max
     return ContainedAssetStatus::ok;
 }
 
-ContainedAssetStatus read_beneath(const fs::path&, const fs::path&, const fs::path& resolved,
-                                  std::uint64_t max_bytes, std::vector<std::uint8_t>& bytes) {
+ContainedAssetStatus read_beneath(const DesignDirectory&, const fs::path&,
+                                  const fs::path& resolved, std::uint64_t max_bytes,
+                                  std::vector<std::uint8_t>& bytes) {
     return read_named_file(resolved, max_bytes, bytes);
 }
 
+// The directory is recorded by path; reads go by name.
+void open_root(DesignDirectory& root, const fs::path& real_base) {
+    std::error_code ec;
+    if (!fs::is_directory(real_base, ec)) {
+        root.failure = ContainedAssetStatus::missing;
+        return;
+    }
+    root.opened = true;
+}
+
+void close_root(DesignDirectory&) {}
+
 #endif
+
+bool has_nul(const fs::path& p) {
+    return p.native().find(fs::path::value_type{}) != fs::path::string_type::npos;
+}
 
 } // namespace
 
-ContainedAsset read_contained_asset(const fs::path& path, const fs::path& directory,
+DesignDirectory::~DesignDirectory() { close_root(*this); }
+
+std::shared_ptr<const DesignDirectory> open_design_directory(const fs::path& directory) {
+    auto root = std::make_shared<DesignDirectory>();
+    // A NUL would end the name the kernel sees early, so the directory opened
+    // would not be the one named.
+    if (directory.empty() || has_nul(directory)) return root;
+    root->resolved = resolve_asset_path_components(directory);
+    if (root->resolved.empty()) return root;
+    open_root(*root, root->resolved);
+    return root;
+}
+
+ContainedAsset read_contained_asset(const fs::path& path, const DesignDirectory& directory,
                                     std::uint64_t max_bytes) {
     ContainedAsset out;
     if (path.empty()) return out;
     // An embedded NUL would end the name the kernel sees early, so the file
     // opened would not be the one judged. Such a path names nothing.
-    const auto has_nul = [](const fs::path& p) {
-        return p.native().find(fs::path::value_type{}) != fs::path::string_type::npos;
-    };
+    if (has_nul(path) || !directory.opened) {
+        out.status = has_nul(path) ? ContainedAssetStatus::outside : directory.failure;
+        return out;
+    }
+    // Judged before anything is opened, on the path's text and its symlinks
+    // whether or not their targets exist, so the verdict for a file outside
+    // the directory says nothing about whether it exists. A relative path
+    // resolves against the working directory; the path is never joined to
+    // the directory, because callers pass it joined.
+    const auto resolved = resolve_asset_path_components(path);
+    if (resolved.empty() || !resolved_path_within(resolved, directory.resolved)) {
+        out.status = ContainedAssetStatus::outside;
+        return out;
+    }
+    const auto relative = resolved.lexically_relative(directory.resolved);
+    out.status = read_beneath(directory, relative, resolved, max_bytes, out.bytes);
+    if (out.status == ContainedAssetStatus::ok) {
+        out.resolved = resolved;
+        out.resolved_relative = relative;
+    } else {
+        out.bytes.clear();
+    }
+    return out;
+}
+
+ContainedAsset read_contained_asset(const fs::path& path, const fs::path& directory,
+                                    std::uint64_t max_bytes) {
+    ContainedAsset out;
+    if (path.empty()) return out;
     if (has_nul(path) || has_nul(directory)) {
         out.status = directory.empty() ? ContainedAssetStatus::missing
                                        : ContainedAssetStatus::outside;
@@ -1185,26 +1294,18 @@ ContainedAsset read_contained_asset(const fs::path& path, const fs::path& direct
             out.resolved = path.lexically_normal();
         return out;
     }
-    // Judged before anything is opened, on the path's text and its symlinks
-    // whether or not their targets exist, so the verdict for a file outside
-    // the directory says nothing about whether it exists. A relative path and
-    // a relative directory both resolve against the working directory; the
-    // path is never joined to the directory, because callers pass it joined.
+    // Judge the path before the directory is opened, so a path outside is
+    // refused the same whether or not the directory exists.
     const auto real_base = resolve_asset_path_components(directory);
     const auto resolved = resolve_asset_path_components(path);
     if (real_base.empty() || resolved.empty() || !resolved_path_within(resolved, real_base)) {
         out.status = ContainedAssetStatus::outside;
         return out;
     }
-    const auto relative = resolved.lexically_relative(real_base);
-    out.status = read_beneath(real_base, relative, resolved, max_bytes, out.bytes);
-    if (out.status == ContainedAssetStatus::ok) {
-        out.resolved = resolved;
-        out.resolved_relative = relative;
-    } else {
-        out.bytes.clear();
-    }
-    return out;
+    DesignDirectory root;
+    root.resolved = real_base;
+    open_root(root, real_base);
+    return read_contained_asset(path, root, max_bytes);
 }
 
 ContainedAsset read_cached_asset(const fs::path& path, const fs::path& cache_directory,
@@ -1228,9 +1329,13 @@ static void add_outside_design_diagnostic(IRAssetRef& asset) {
         ImportDiagnosticKind::unresolved_asset));
 }
 
+// Reads a design-named local file. With `directory` (the design's directory
+// as opened) the read is bound to that directory; otherwise to whatever
+// `base_directory` names when the read opens it.
 static std::optional<std::vector<uint8_t>> resolve_local_asset(
     const std::string& uri,
     const fs::path& base_directory,
+    const DesignDirectory* directory,
     IRAssetRef& asset) {
     fs::path path;
     if (has_prefix(uri, "file://")) {
@@ -1251,7 +1356,8 @@ static std::optional<std::vector<uint8_t>> resolve_local_asset(
     // With a base directory, an existing and a missing outside file are
     // refused alike, so a dry run reveals nothing about either. Without one
     // there is nothing to escape, and the file is still read only once.
-    auto read = read_contained_asset(path, base_directory);
+    auto read = directory ? read_contained_asset(path, *directory)
+                          : read_contained_asset(path, base_directory);
     switch (read.status) {
         case ContainedAssetStatus::outside:
             add_outside_design_diagnostic(asset);
@@ -1646,6 +1752,11 @@ IRAssetManifest collect_design_ir_assets(const DesignIR& ir,
 
     std::unordered_map<std::string, size_t> asset_index_by_key;
     const auto cache_dir = effective_asset_cache_directory(options);
+    // Relative paths join to the design's directory: as given, or else the
+    // path the design's directory was opened at.
+    const fs::path base_directory =
+        !options.base_directory.empty() || !options.directory ? options.base_directory
+                                                              : options.directory->resolved;
 
     for (const auto& uri : uris) {
         const auto resolved_uri = (!is_data_uri(uri) && !is_network_url(uri)
@@ -1681,7 +1792,8 @@ IRAssetManifest collect_design_ir_assets(const DesignIR& ir,
             bytes = fetch_network_asset(resolved_uri, cache_dir, options.network_timeout_ms,
                                         options.allow_network_fetch, asset);
         } else {
-            bytes = resolve_local_asset(resolved_uri, options.base_directory, asset);
+            bytes = resolve_local_asset(resolved_uri, base_directory, options.directory.get(),
+                                        asset);
         }
 
         if (bytes && !bytes->empty()) {
