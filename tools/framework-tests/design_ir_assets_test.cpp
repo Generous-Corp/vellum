@@ -277,6 +277,9 @@ void tally_read(RaceTally& tally, const IRAssetManifest& manifest, const std::st
 }
 
 constexpr auto kRaceDuration = std::chrono::seconds(1);
+// A walk lands inside a moved directory only a few times a second, so that race
+// runs longer to catch it on every run.
+constexpr auto kMovedOutRaceDuration = std::chrono::seconds(3);
 constexpr long kRaceMaxReads = 200000;
 
 FRAMEWORK_TEST(a_directory_swapped_for_an_outward_symlink_is_never_read_through) {
@@ -389,15 +392,20 @@ FRAMEWORK_TEST(a_directory_moved_out_of_the_design_mid_read_is_never_read_throug
     const auto design = tmp.path / "design";
     const std::string inside = kPng + "design-bytes";
     const std::string secret = kPng + "secret-bytes";
-    write_bytes(design / "a" / "b" / "art.png", inside);
-    write_bytes(tmp.path / "sb" / "art.png", secret);
+    // A deep path keeps the walk inside `a` long enough for the race to land.
+    std::string deep = "a";
+    for (int i = 0; i < 24; ++i) deep += "/d" + std::to_string(i);
+    const std::string asset = deep + "/art.png";
+    const std::string moved_asset = "away" + asset.substr(1);
+    write_bytes(design / asset, inside);
+    write_bytes(tmp.path / "secret.png", secret);
     const auto inside_hash = vellum::runtime::sha256_hex(std::string_view(inside));
     const auto secret_hash = vellum::runtime::sha256_hex(std::string_view(secret));
 
-    // Another process moves design/a out of the design, puts an outside
-    // directory where a/b was, then undoes both, as fast as it can. The secret
-    // is never inside the design, so a read that returns it walked on through
-    // a directory after it had left the tree.
+    // Another process moves design/a out of the design, exchanges the file at
+    // the end of the path with an outside one, then undoes both, as fast as it
+    // can. The secret is never inside the design, so a read that returns it
+    // walked on through a directory after it had left the tree.
     const int parent_fd = ::open(tmp.path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     CHECK(parent_fd >= 0);
     std::atomic<bool> stop{false};
@@ -405,16 +413,16 @@ FRAMEWORK_TEST(a_directory_moved_out_of_the_design_mid_read_is_never_read_throug
     std::thread mover([&] {
         while (!stop.load()) {
             if (::renameat(parent_fd, "design/a", parent_fd, "away") != 0) continue;
-            const bool swapped = exchange_entries(parent_fd, "away/b", "sb");
-            if (swapped) exchange_entries(parent_fd, "away/b", "sb");
+            const bool swapped = exchange_entries(parent_fd, moved_asset.c_str(), "secret.png");
+            if (swapped) exchange_entries(parent_fd, moved_asset.c_str(), "secret.png");
             ::renameat(parent_fd, "away", parent_fd, "design/a");
             if (swapped) ++cycles;
         }
     });
     RaceTally tally;
-    const auto deadline = std::chrono::steady_clock::now() + kRaceDuration;
+    const auto deadline = std::chrono::steady_clock::now() + kMovedOutRaceDuration;
     while (std::chrono::steady_clock::now() < deadline && tally.reads < kRaceMaxReads)
-        tally_read(tally, collect_image("a/b/art.png", design), inside_hash, secret_hash);
+        tally_read(tally, collect_image(asset, design), inside_hash, secret_hash);
     stop = true;
     mover.join();
     ::close(parent_fd);
