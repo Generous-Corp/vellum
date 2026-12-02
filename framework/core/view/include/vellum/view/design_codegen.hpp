@@ -8,6 +8,7 @@
 #include <vellum/view/design_ir.hpp>
 #include <vellum/view/design_shortcuts.hpp>  // DetectedShortcut (CodeGenOptions::shortcuts)
 #include <vellum/view/design_fidelity.hpp>   // FidelityIssue + run_fidelity_checks (sink)
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -92,6 +93,12 @@ struct CppExportOptions {
     bool extract_named_components = true;
     bool emit_binding_context_helpers = true;
     int indent_spaces = 4;
+
+    /// The directory the DesignIR document was loaded from. Code generation
+    /// reads a faithful SVG node's file to embed it, and resolves that file
+    /// relative to this directory: a path that leaves it is refused, not read.
+    /// Empty means no document directory.
+    std::filesystem::path asset_base_directory;
 
     /// Optional fidelity-report sink, matching `CodeGenOptions` and
     /// `SwiftExportOptions`. When non-null, the baked-C++ lane appends a

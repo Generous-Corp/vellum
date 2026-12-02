@@ -641,7 +641,7 @@ const char* frame_element_kind_token(InteractiveElementKind kind) {
 std::string resolve_frame_svg(EmitContext& ctx, const IRNode& node) {
     if (!node.svg_asset_id) return {};
     const IRAssetRef* asset = ctx.manifest.resolve(*node.svg_asset_id);
-    return asset ? resolve_svg_document(*asset) : std::string{};
+    return asset ? resolve_svg_document(*asset, ctx.opts.asset_base_directory) : std::string{};
 }
 
 // Emit `std::string <name>;` holding one frame's SVG, as chunked base64 joined
