@@ -12,8 +12,10 @@
 #include <vellum/view/overlay_dismissal.hpp>
 #include <vellum/view/view.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 
 namespace vellum::view {
@@ -292,7 +294,17 @@ void cancel_host_press(View& root, Point root_pt, uint16_t modifiers, View* capt
 /// buttons lost, so no stationary hover runs meanwhile.
 class HostPointerSession {
 public:
-    explicit HostPointerSession(View& root) noexcept : root_(&root) {}
+    explicit HostPointerSession(View& root) : root_(&root) {}
+    ~HostPointerSession();
+    HostPointerSession(const HostPointerSession&) = delete;
+    HostPointerSession& operator=(const HostPointerSession&) = delete;
+
+    /// Cleared when the session is destroyed. Every routing call below runs
+    /// widget, script and recognizer callbacks, and one may destroy the host
+    /// that owns this session. A host copies this token before a call and,
+    /// when the call returns with it cleared, touches nothing of its own: the
+    /// session already stopped without touching itself.
+    std::shared_ptr<const std::atomic<bool>> alive_token() const noexcept { return alive_; }
 
     /// The bit `button` has in a held-buttons mask; 0 for `none`.
     static std::uint8_t button_bit(MouseButton button) noexcept;
@@ -331,6 +343,7 @@ private:
     bool gesture_owns(MousePhase phase, uint16_t modifiers);
 
     View* root_;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     ViewCapture capture_;
     MouseButton button_ = MouseButton::none;
     std::uint8_t held_ = 0;

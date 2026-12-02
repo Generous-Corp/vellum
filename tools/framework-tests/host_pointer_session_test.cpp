@@ -10,8 +10,68 @@
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/view.hpp>
 
+#include <malloc/malloc.h>
+
+#include <atomic>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
 #include <memory>
+#include <new>
+
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SESSION_TEST_ASAN 1
+#endif
+#endif
+
+// A use of a destroyed session must fault rather than read stale bytes that
+// still look valid. Under AddressSanitizer the sanitizer reports it.
+// Otherwise this test replaces operator delete: while a callback destroys the
+// session's owner, every block freed is filled with 0x01 bytes and kept, so a
+// pointer read from it faults when followed.
+namespace {
+
+bool g_keep_freed_blocks = false;
+const void* g_watched_block = nullptr;
+bool g_watched_block_kept = false;
+
+void release_block(void* block) noexcept {
+    if (!block) return;
+    if (g_keep_freed_blocks) {
+        std::memset(block, 0x01, malloc_size(block));
+        // Keep the optimizer from dropping the fill as a store to dead storage.
+        asm volatile("" : : "r"(block) : "memory");
+        if (block == g_watched_block) g_watched_block_kept = true;
+        return;
+    }
+    std::free(block);
+}
+
+void* acquire_block(std::size_t size) {
+    if (void* block = std::malloc(size ? size : 1)) return block;
+    throw std::bad_alloc();
+}
+
+} // namespace
+
+#ifndef SESSION_TEST_ASAN
+void* operator new(std::size_t size) { return acquire_block(size); }
+void* operator new[](std::size_t size) { return acquire_block(size); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+    return std::malloc(size ? size : 1);
+}
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
+    return std::malloc(size ? size : 1);
+}
+void operator delete(void* block) noexcept { release_block(block); }
+void operator delete[](void* block) noexcept { release_block(block); }
+void operator delete(void* block, std::size_t) noexcept { release_block(block); }
+void operator delete[](void* block, std::size_t) noexcept { release_block(block); }
+void operator delete(void* block, const std::nothrow_t&) noexcept { release_block(block); }
+void operator delete[](void* block, const std::nothrow_t&) noexcept { release_block(block); }
+#endif
 
 namespace {
 
@@ -22,7 +82,11 @@ public:
     void on_mouse_enter() override { ++enters; }
     void on_mouse_down(Point) override { ++presses; }
     void on_mouse_up(Point) override { ++releases; }
-    void on_mouse_cancel(Point) override { ++cancels; }
+    void on_mouse_cancel(Point) override {
+        ++cancels;
+        if (on_cancel) on_cancel();
+    }
+    std::function<void()> on_cancel;
     int enters = 0;
     int presses = 0;
     int releases = 0;
@@ -162,6 +226,67 @@ FRAMEWORK_TEST(a_motion_showing_an_unseen_release_cancels_the_captured_press) {
     b->set_bounds({0, 0, 100, 100});
     CHECK(reevaluate_stationary_hover(root));
     CHECK(b->is_hovered());
+}
+
+// Stands in for a window host: it owns the session, and a callback may
+// destroy it.
+struct Owner {
+    explicit Owner(View& root) : session(root) {}
+    HostPointerSession session;
+};
+
+// Destroys `owner` from inside a callback, poisoning its storage.
+void destroy_owner(Owner*& owner) {
+    g_watched_block = owner;
+    g_watched_block_kept = false;
+    g_keep_freed_blocks = true;
+    delete owner;
+    g_keep_freed_blocks = false;
+    owner = nullptr;
+}
+
+// A lost release cancels the captured view, and its cancel callback closes the
+// host. The session must stop there, and report that it did, without
+// touching itself again.
+FRAMEWORK_TEST(a_cancel_that_destroys_the_owner_during_a_resync_motion_ends_it) {
+    View root;
+    root.set_bounds({0, 0, 200, 100});
+    Cell* a = add<Cell>(root, {0, 0, 100, 100});
+    Owner* owner = new Owner(root);
+    deliver_hover_move(root, {50, 50});
+    CHECK(owner->session.press({50, 50}, MouseButton::left, 0, 1));
+
+    a->on_cancel = [&owner] { destroy_owner(owner); };
+    HostPointerSession* session = &owner->session;
+    const auto alive = session->alive_token();
+    session->motion({50, 50}, 0, 0);  // the left button is up
+    CHECK(owner == nullptr);
+    CHECK(!alive->load());
+    CHECK(a->cancels == 1);
+#ifndef SESSION_TEST_ASAN
+    CHECK(g_watched_block_kept);
+#endif
+}
+
+// The same through cancel(): focus is lost, and the captured view's cancel
+// callback closes the host.
+FRAMEWORK_TEST(a_cancel_that_destroys_the_owner_ends_cancel) {
+    View root;
+    root.set_bounds({0, 0, 200, 100});
+    Cell* a = add<Cell>(root, {0, 0, 100, 100});
+    Owner* owner = new Owner(root);
+    CHECK(owner->session.press({50, 50}, MouseButton::left, 0, 1));
+
+    a->on_cancel = [&owner] { destroy_owner(owner); };
+    HostPointerSession* session = &owner->session;
+    const auto alive = session->alive_token();
+    session->cancel(0, true);
+    CHECK(owner == nullptr);
+    CHECK(!alive->load());
+    CHECK(!has_press_record(root));
+#ifndef SESSION_TEST_ASAN
+    CHECK(g_watched_block_kept);
+#endif
 }
 
 } // namespace

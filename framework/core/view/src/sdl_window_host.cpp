@@ -232,7 +232,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
                         break;
                     case SDL_EVENT_WINDOW_FOCUS_LOST:
                         // The releases may never arrive: every button counts as up.
-                        cancel_pointer(/*buttons_lost=*/true);
+                        if (!cancel_pointer(/*buttons_lost=*/true)) return;
                         break;
                     case SDL_EVENT_WINDOW_MOUSE_ENTER: {
                         float x = 0, y = 0;
@@ -248,21 +248,24 @@ class SdlWindowHostImpl : public SdlWindowHost {
                         needs_repaint_ = true;
                         break;
                     case SDL_EVENT_MOUSE_BUTTON_DOWN:
-                        pointer_down(event.button);
+                        if (!pointer_down(event.button)) return;
                         break;
                     case SDL_EVENT_MOUSE_MOTION: {
                         const Point point = window_to_root(event.motion.x, event.motion.y);
                         hover_cursor_.set_pointer(point);
                         // The motion's own button state also catches a release
-                        // SDL never delivered.
-                        if (pointer_.motion(point, modifiers(SDL_GetModState()),
-                                            held_mask(event.motion.state)))
-                            SDL_CaptureMouse(false);
+                        // SDL never delivered. Its callbacks may destroy this
+                        // host; then the loop stops without touching it.
+                        const auto alive = alive_;
+                        const bool capture_ended = pointer_.motion(
+                            point, modifiers(SDL_GetModState()), held_mask(event.motion.state));
+                        if (!*alive) return;
+                        if (capture_ended) SDL_CaptureMouse(false);
                         needs_repaint_ = true;
                         break;
                     }
                     case SDL_EVENT_MOUSE_BUTTON_UP:
-                        pointer_up(event.button);
+                        if (!pointer_up(event.button)) return;
                         break;
                     case SDL_EVENT_MOUSE_WHEEL: {
                         const auto point = window_to_root(event.wheel.mouse_x, event.wheel.mouse_y);
@@ -381,7 +384,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
             SDL_Delay(16); // ~60fps
         }
 
-        cancel_pointer(/*buttons_lost=*/true);
+        if (!cancel_pointer(/*buttons_lost=*/true)) return;
         SDL_StopTextInput(window_);
         shutdown_accessibility(accessibility_handle_);
         accessibility_handle_ = nullptr;
@@ -522,26 +525,42 @@ private:
 
     // Ends the captured press. `buttons_lost` when the window lost focus and
     // releases may never arrive.
-    void cancel_pointer(bool buttons_lost = false) {
+    // Each of these runs widget and script callbacks, and one may destroy
+    // this host. They return false when it did, having touched nothing of it;
+    // the event loop then stops at once.
+
+    // Ends the captured press. `buttons_lost` when the window lost focus and
+    // releases may never arrive.
+    bool cancel_pointer(bool buttons_lost = false) {
+        const auto alive = alive_;
         pointer_.cancel(modifiers(SDL_GetModState()), buttons_lost);
+        if (!*alive) return false;
         SDL_CaptureMouse(false);
         needs_repaint_ = true;
+        return true;
     }
 
-    void pointer_down(const SDL_MouseButtonEvent& event) {
+    bool pointer_down(const SDL_MouseButtonEvent& event) {
+        const auto alive = alive_;
         const Point point = window_to_root(event.x, event.y);
         if (pointer_.button() == MouseButton::none) hover_cursor_.set_pointer(point);
-        if (pointer_.press(point, mouse_button(event.button), modifiers(SDL_GetModState()),
-                           event.clicks))
-            SDL_CaptureMouse(true);
+        const bool captured = pointer_.press(point, mouse_button(event.button),
+                                             modifiers(SDL_GetModState()), event.clicks);
+        if (!*alive) return false;
+        if (captured) SDL_CaptureMouse(true);
         needs_repaint_ = true;
+        return true;
     }
 
-    void pointer_up(const SDL_MouseButtonEvent& event) {
-        if (pointer_.release(window_to_root(event.x, event.y), mouse_button(event.button),
-                             modifiers(SDL_GetModState())))
-            SDL_CaptureMouse(false);
+    bool pointer_up(const SDL_MouseButtonEvent& event) {
+        const auto alive = alive_;
+        const bool ended = pointer_.release(window_to_root(event.x, event.y),
+                                            mouse_button(event.button),
+                                            modifiers(SDL_GetModState()));
+        if (!*alive) return false;
+        if (ended) SDL_CaptureMouse(false);
         needs_repaint_ = true;
+        return true;
     }
 
     void publish_cursor() {
