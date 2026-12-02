@@ -1,0 +1,495 @@
+// Document text cannot break out of generated code.
+//
+// Names, IDs, text, colors, paths, numbers-as-text and token names all come
+// from the design document. Every emitter (baked C++, SwiftUI, and both
+// JavaScript modes) writes them into comments, string literals and numeric
+// operands. This test fills every string a design can carry with hostile
+// payloads (newline, carriage return and U+2028 line breaks, a block-comment
+// close, a trailing backslash, and quote and numeric breakouts that call
+// `injected()`) and checks the generated code three ways:
+//   - no generated line starts with injected code;
+//   - the comments that carry document text hold it encoded;
+//   - each output still parses, and the injected call never runs: the
+//     JavaScript is executed by node in a sandbox that records any call to
+//     `injected`, the C++ is compiled with -fsyntax-only (an injected
+//     `injected()` is an undeclared name), and the Swift is parsed by
+//     `swiftc -parse`. The build names each tool in CODEGEN_NODE,
+//     CODEGEN_CXX (with CODEGEN_CXX_ARGS) and CODEGEN_SWIFTC; a tool it
+//     could not find is skipped with a message.
+
+#include "framework_test.hpp"
+
+#include <vellum/view/design_codegen.hpp>
+#include <vellum/view/design_ir.hpp>
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace {
+
+using namespace vellum::view;
+namespace fs = std::filesystem;
+
+const std::vector<std::string>& payloads() {
+    static const std::vector<std::string> list = {
+        "x\nint injected = 1;//",
+        "x\rint injected = 1;//",
+        "x\xE2\x80\xA8int injected = 1;//",
+        "x*/\nint injected = 1;/*",
+        "x\\",
+        "x');injected();//",
+        "x\");injected();//",
+        "1);injected();//",
+    };
+    return list;
+}
+
+// A small valid SVG, inline, so faithful frames resolve and their comments
+// are written.
+std::string svg_data_uri() {
+    return "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22"
+           "%20width%3D%2210%22%20height%3D%2210%22%3E%3Crect%20width%3D%2210%22"
+           "%20height%3D%2210%22%2F%3E%3C%2Fsvg%3E";
+}
+
+// Attribute keys that move a node onto a different emitter branch (an SVG
+// path, an image, a designed body, a sprite strip, a value readout). Each is
+// set on a node of its own, so the branch it opens does not hide the others.
+const std::vector<const char*>& branch_keys() {
+    static const std::vector<const char*> keys = {"path_data", "asset_path", "designed_body",
+                                                  "sprite_strip_frame_count", "control_value_of"};
+    return keys;
+}
+
+// Every other attribute an emitter reads.
+const std::vector<const char*>& attribute_keys() {
+    static const std::vector<const char*> keys = {
+        "label", "placeholder", "value", "title", "id", "class", "href", "src", "asset_ref",
+        "binding", "param", "pulpParam", "pulpBind", "aria-label", "role", "data-param",
+        "_layoutHeight", "_layoutWidth", "art_core_h", "art_core_w", "art_core_x", "art_core_y",
+        "asset_bleed", "column_end", "row_end", "design_accent", "design_indicator",
+        "design_track", "fader_body_includes_static_track", "fader_body_natural_h",
+        "fader_ind_color", "fader_indicator_natural_h", "knob_ind_color",
+        "knob_ind_outline_color", "margin_bottom", "margin_left", "margin_right", "margin_top",
+        "png_natural_h", "png_natural_w", "pulpChoices", "pulpGridTemplateColumns",
+        "pulpGridTemplateRows", "pulpHitTestable", "pulpRouteId", "shape_height", "shape_width",
+        "skin_fill_color", "skin_fill_level", "skin_meter_background", "skin_meter_bar_ratio",
+        "skin_meter_gradient", "skin_thumb_border_color", "skin_thumb_color",
+        "skin_thumb_position", "skin_track_border_color", "skin_track_color", "skin_track_width",
+        "stroke_color", "svg_fill_gradient", "svg_fill_rule", "svg_fill",
+        "svg_preserve_aspect_ratio", "svg_stroke_gradient", "svg_stroke_width", "svg_stroke",
+        "svg_viewbox", "units"};
+    return keys;
+}
+
+// How much of a node is hostile: every field, or only the common paint and
+// text fields (so a branch that one of the rarer fields opens does not hide
+// the common sinks).
+enum class Coverage { every_field, common_fields };
+
+IRNode hostile_node(const std::string& type, const std::string& payload,
+                    Coverage coverage = Coverage::every_field, const char* branch_key = nullptr) {
+    static int anchors = 0;
+    IRNode node;
+    node.type = type;
+    node.name = payload;
+    node.stable_anchor_id = payload + std::to_string(++anchors);
+    node.text_content = payload;
+    node.audio_label = payload;
+    node.has_audio_range = true;
+    auto& s = node.style;
+    s.border_width = 1.0f;
+    s.width = 40.0f;
+    s.height = 20.0f;
+    if (coverage == Coverage::common_fields) {
+        for (auto* field : {&s.background_color, &s.color, &s.border_color, &s.border_style,
+                            &s.font_family, &s.text_align})
+            *field = payload;
+        for (const char* key : {"label", "binding", "param", "design_track", "design_accent",
+                                "stroke_color", "skin_track_width", "skin_meter_bar_ratio",
+                                "svg_stroke_width"})
+            node.attributes[key] = payload;
+    } else {
+        for (auto* field : {&s.background_color, &s.background_gradient, &s.background_image,
+                            &s.background_repeat, &s.background_position, &s.background_size,
+                            &s.background_origin, &s.object_fit, &s.color, &s.mix_blend_mode,
+                            &s.border, &s.border_color, &s.border_style, &s.border_top_color,
+                            &s.border_right_color, &s.border_bottom_color, &s.border_left_color,
+                            &s.filter, &s.backdrop_filter, &s.clip_path, &s.mask, &s.mask_image,
+                            &s.mask_size, &s.font_family, &s.font_style, &s.text_align,
+                            &s.vertical_align, &s.text_transform, &s.text_decoration,
+                            &s.white_space, &s.text_overflow, &s.overflow, &s.cursor,
+                            &s.pointer_events, &s.position, &s.transform})
+            *field = payload;
+        auto& l = node.layout;
+        for (auto* field : {&l.display, &l.align_self, &l.align_content, &l.flex_basis,
+                            &l.overflow_x, &l.overflow_y, &l.h_constraint, &l.v_constraint,
+                            &l.grid_template_columns, &l.grid_template_rows, &l.grid_auto_flow,
+                            &l.grid_column, &l.grid_row})
+            *field = payload;
+        for (const char* key : attribute_keys()) node.attributes[key] = payload;
+    }
+    if (branch_key) node.attributes[branch_key] = payload;
+    return node;
+}
+
+DesignIR hostile_ir(const std::string& payload) {
+    DesignIR ir;
+    ir.source_file = payload;
+    ir.root.type = "frame";
+    ir.root.name = payload;
+    ir.root.stable_anchor_id = payload;
+    ir.tokens.colors[payload] = payload;
+    ir.tokens.strings[payload] = payload;
+    ir.tokens.dimensions[payload] = 4.0f;
+
+    IRAssetRef image;
+    image.asset_id = payload;
+    image.original_uri = payload;
+    image.local_path = payload;
+    image.mime = "image/png";
+    ir.asset_manifest.assets.push_back(image);
+    IRAssetRef font;
+    font.asset_id = payload + "-font";
+    font.original_uri = payload;
+    font.local_path = payload;
+    font.font_family = payload;
+    font.mime = "font/ttf";
+    ir.asset_manifest.assets.push_back(font);
+    IRAssetRef svg;
+    svg.asset_id = "svg-frame";
+    svg.original_uri = svg_data_uri();
+    svg.mime = "image/svg+xml";
+    ir.asset_manifest.assets.push_back(svg);
+
+    std::vector<IRNode> shapes;
+    for (const char* type :
+         {"frame", "text", "label", "image", "button", "input", "slider", "canvas", "vector",
+          "path", "rect", "rectangle", "line", "ellipse", "circle", "polygon", "star"}) {
+        IRNode node;
+        node.type = type;
+        shapes.push_back(node);
+    }
+    for (AudioWidgetType widget :
+         {AudioWidgetType::knob, AudioWidgetType::fader, AudioWidgetType::meter,
+          AudioWidgetType::toggle, AudioWidgetType::selector, AudioWidgetType::xy_pad,
+          AudioWidgetType::waveform, AudioWidgetType::spectrum}) {
+        IRNode node;
+        node.type = "frame";
+        node.audio_widget = widget;
+        shapes.push_back(node);
+    }
+    for (const IRNode& shape : shapes) {
+        const auto add = [&](Coverage coverage, const char* branch_key) {
+            IRNode node = hostile_node(shape.type, payload, coverage, branch_key);
+            node.audio_widget = shape.audio_widget;
+            ir.root.children.push_back(std::move(node));
+        };
+        add(Coverage::every_field, nullptr);
+        add(Coverage::common_fields, nullptr);
+        for (const char* key : branch_keys()) add(Coverage::common_fields, key);
+    }
+
+    // A faithful frame that resolves, so its own comment and its alternate
+    // frame's comment (which carries the alternate's name) are both written,
+    // and one whose SVG is refused, which writes the refusal comment.
+    IRNode faithful = hostile_node("frame", payload);
+    faithful.render_mode = NodeRenderMode::faithful_svg;
+    faithful.svg_asset_id = "svg-frame";
+    IRNode alternate = hostile_node("frame", payload);
+    alternate.svg_asset_id = "svg-frame";
+    faithful.alternate_frames.push_back(alternate);
+    ir.root.children.push_back(faithful);
+    IRNode refused = hostile_node("frame", payload);
+    refused.render_mode = NodeRenderMode::faithful_svg;
+    refused.svg_asset_id = payload;
+    ir.root.children.push_back(refused);
+    return ir;
+}
+
+// Lines of generated `text` that start injected code; for C++ (`splices`)
+// also line comments that end in a backslash, which would splice the next
+// line into the comment.
+std::vector<std::string> broken_lines(const std::string& text, bool splices) {
+    std::vector<std::string> broken;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        const auto first = line.find_first_not_of(" \t");
+        const std::string_view body =
+            first == std::string::npos ? std::string_view{} : std::string_view(line).substr(first);
+        if (body.rfind("int injected", 0) == 0 || body.rfind("injected()", 0) == 0 ||
+            (splices && body.rfind("//", 0) == 0 && body.back() == '\\'))
+            broken.push_back(line);
+    }
+    return broken;
+}
+
+bool check_lines(const std::string& text, const char* what, bool splices = false) {
+    const auto broken = broken_lines(text, splices);
+    for (const auto& line : broken) std::fprintf(stderr, "  %s: %s\n", what, line.c_str());
+    return broken.empty();
+}
+
+struct Outputs {
+    std::string cpp_header, cpp_source, cpp_manifest, swift_view, swift_theme, swift_manifest;
+    std::string js_bridge, js_bridge_plain_knobs, js_web;
+};
+
+Outputs generate(const std::string& payload, std::size_t index) {
+    const DesignIR ir = hostile_ir(payload);
+    Outputs out;
+    CppExportOptions cpp;
+    cpp.function_name = "build_hostile_" + std::to_string(index);
+    cpp.header_filename = "hostile_" + std::to_string(index) + ".hpp";
+    const auto c = generate_pulp_cpp(ir, ir.asset_manifest, cpp);
+    out.cpp_header = c.header;
+    out.cpp_source = c.source;
+    out.cpp_manifest = c.binding_manifest;
+    const auto swift = generate_pulp_swift(ir, ir.asset_manifest, {});
+    out.swift_view = swift.view_source;
+    out.swift_theme = swift.theme_source;
+    out.swift_manifest = swift.binding_manifest;
+    CodeGenOptions js;
+    DetectedShortcut unmapped;  // written as a skipped-shortcut comment
+    unmapped.key = payload;
+    unmapped.pattern = payload;
+    unmapped.handler_excerpt = payload;
+    js.shortcuts.push_back(unmapped);
+    DetectedShortcut mapped = unmapped;  // registered, with its source text alongside
+    mapped.key = "Escape";
+    js.shortcuts.push_back(mapped);
+    js.mode = CodeGenMode::bridge_native_js;
+    out.js_bridge = generate_pulp_js(ir, js);
+    js.use_silver_knobs = false;  // the knob drawn from the document's own colors
+    out.js_bridge_plain_knobs = generate_pulp_js(ir, js);
+    js.use_silver_knobs = true;
+    js.mode = CodeGenMode::web_compat;
+    out.js_web = generate_pulp_js(ir, js);
+    return out;
+}
+
+fs::path scratch_dir() {
+    const auto dir = fs::temp_directory_path() /
+                     ("vellum-codegen-breakout-" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    return dir;
+}
+
+void write(const fs::path& path, const std::string& text) {
+    std::ofstream(path, std::ios::binary) << text;
+}
+
+// Runs `command`, echoing it, and returns its exit status.
+int run(const std::string& command) {
+    std::fprintf(stderr, "  $ %s\n", command.c_str());
+    const int status = std::system(command.c_str());
+    return status == -1 ? -1 : WEXITSTATUS(status);
+}
+
+std::string quote(const fs::path& path) { return "'" + path.string() + "'"; }
+
+// Executes generated JavaScript under node with every free name resolving
+// to a permissive stub, except `injected`, which counts calls. Exits 2 on a
+// syntax error and 1 when `injected` was called. A `with` scope supplies the
+// stubs, so the generated code runs in sloppy mode.
+constexpr const char* kJsRunner = R"JS(
+const fs = require('fs');
+let injectedCalls = 0;
+// Every call into the stub also calls each function it was handed, once, so
+// handlers and thunks the generated code registers run too.
+let depth = 0;
+const stub = new Proxy(function () {}, {
+  get: (t, k) => (k === Symbol.toPrimitive ? () => 0
+                  : k === Symbol.iterator ? function* () {}
+                  : k === 'then' ? undefined : stub),
+  apply: (t, self, args) => {
+    if (depth < 4) {
+      depth++;
+      for (const arg of args) {
+        if (typeof arg === 'function' && arg !== stub) { try { arg(stub, stub, stub); } catch (e) {} }
+      }
+      depth--;
+    }
+    return stub;
+  },
+  construct: () => stub, set: () => true, has: () => true,
+});
+const scope = new Proxy({}, {
+  has: () => true,
+  get: (t, k) => (k === 'injected' ? () => { injectedCalls++; }
+                  : k === Symbol.unscopables ? undefined : stub),
+  set: () => true,
+});
+globalThis.__codegenScope = scope;
+const vm = require('vm');
+let failed = 0;
+for (const file of process.argv.slice(2)) {
+  const source = fs.readFileSync(file, 'utf8');
+  let script;
+  try { script = new vm.Script('with (globalThis.__codegenScope) {\n' + source + '\n}', { filename: file }); }
+  catch (e) { console.log('SYNTAX ' + file + ': ' + e.message); failed = 2; continue; }
+  // A stub misused at run time, or a loop the stubs never end, stops the run;
+  // the source parsed, and any injected call before that point was counted.
+  try { script.runInThisContext({ timeout: 2000 }); }
+  catch (e) { console.log('stopped ' + file + ': ' + e.message); }
+}
+if (injectedCalls) { console.log('injected() ran ' + injectedCalls + ' time(s)'); failed = failed || 1; }
+process.exit(failed);
+)JS";
+
+FRAMEWORK_TEST(document_text_cannot_break_out_of_generated_code) {
+    const auto dir = scratch_dir();
+    std::vector<fs::path> js_files, cpp_files, swift_files;
+    for (std::size_t i = 0; i < payloads().size(); ++i) {
+        const auto& payload = payloads()[i];
+        const Outputs out = generate(payload, i);
+        CHECK(check_lines(out.cpp_header, "cpp header", true));
+        CHECK(check_lines(out.cpp_source, "cpp source", true));
+        CHECK(check_lines(out.cpp_manifest, "cpp binding manifest"));
+        CHECK(check_lines(out.swift_view, "swift view"));
+        CHECK(check_lines(out.swift_manifest, "swift binding manifest"));
+        CHECK(check_lines(out.swift_theme, "swift theme"));
+        CHECK(check_lines(out.js_bridge, "js bridge-native"));
+        CHECK(check_lines(out.js_bridge_plain_knobs, "js bridge-native, plain knobs"));
+        CHECK(check_lines(out.js_web, "js web-compat"));
+
+        const auto name = "hostile_" + std::to_string(i);
+        write(dir / (name + ".hpp"), out.cpp_header);
+        write(dir / (name + ".cpp"), out.cpp_source);
+        write(dir / (name + ".swift"), out.swift_view);
+        write(dir / (name + "_theme.swift"), out.swift_theme);
+        write(dir / (name + "_bridge.js"), out.js_bridge);
+        write(dir / (name + "_plain_knobs.js"), out.js_bridge_plain_knobs);
+        write(dir / (name + "_web.js"), out.js_web);
+        cpp_files.push_back(dir / (name + ".cpp"));
+        swift_files.push_back(dir / (name + ".swift"));
+        swift_files.push_back(dir / (name + "_theme.swift"));
+        js_files.push_back(dir / (name + "_bridge.js"));
+        js_files.push_back(dir / (name + "_plain_knobs.js"));
+        js_files.push_back(dir / (name + "_web.js"));
+    }
+
+    if (const char* node = std::getenv("CODEGEN_NODE"); node && *node) {
+        write(dir / "runner.js", kJsRunner);
+        std::string command = std::string("'") + node + "' " + quote(dir / "runner.js");
+        for (const auto& file : js_files) command += " " + quote(file);
+        CHECK(run(command) == 0);
+    } else {
+        std::fprintf(stderr, "  SKIP JavaScript execution: CODEGEN_NODE is not set\n");
+    }
+
+    if (const char* cxx = std::getenv("CODEGEN_CXX"); cxx && *cxx) {
+        std::string command = std::string("'") + cxx + "' -std=c++20 -fsyntax-only -I" +
+                              quote(dir);
+        // Compiler arguments (include paths, defines, sysroot), `|`-separated.
+        if (const char* args = std::getenv("CODEGEN_CXX_ARGS")) {
+            const std::string list = args;
+            for (std::size_t at = 0; at <= list.size();) {
+                const auto bar = list.find('|', at);
+                const auto item = list.substr(at, bar == std::string::npos ? std::string::npos
+                                                                            : bar - at);
+                if (!item.empty()) command += " '" + item + "'";
+                if (bar == std::string::npos) break;
+                at = bar + 1;
+            }
+        }
+        for (const auto& file : cpp_files) command += " " + quote(file);
+        CHECK(run(command) == 0);
+    } else {
+        std::fprintf(stderr, "  SKIP C++ compile: CODEGEN_CXX is not set\n");
+    }
+
+    if (const char* swiftc = std::getenv("CODEGEN_SWIFTC"); swiftc && *swiftc) {
+        std::string command = std::string("'") + swiftc + "' -parse";
+        for (const auto& file : swift_files) command += " " + quote(file);
+        CHECK(run(command) == 0);
+    } else {
+        std::fprintf(stderr, "  SKIP Swift parse: CODEGEN_SWIFTC is not set\n");
+    }
+    fs::remove_all(dir);
+}
+
+// The comments that carry a document name keep it, encoded: an escape that
+// silently stopped running would leave the raw text, and this would see it.
+FRAMEWORK_TEST(comments_carry_document_text_encoded) {
+    const std::string payload = "x\nint injected = 1;//";
+    const std::string encoded = "x\\x0Aint injected = 1;//";
+    const Outputs out = generate(payload, 99);
+    CHECK(out.cpp_source.find("// frame 1: " + encoded) != std::string::npos);
+    CHECK(out.cpp_source.find("// anchor: " + encoded) != std::string::npos);
+    CHECK(out.js_bridge.find("skipped: unmapped key \"" + encoded) != std::string::npos);
+    CHECK(out.js_bridge.find("(handler: " + encoded + ")") != std::string::npos);
+}
+
+// The value passed to the one `call(` line in `js`, or "" when the call is
+// absent. Fails the case when the call appears more than once.
+std::string single_call_argument(const std::string& js, const std::string& call) {
+    const auto at = js.find(call + "(");
+    if (at == std::string::npos) return {};
+    CHECK(js.find(call + "(", at + 1) == std::string::npos);
+    const auto comma = js.find(", ", at);
+    const auto close = js.find(");\n", at);
+    if (comma == std::string::npos || close == std::string::npos || close < comma) return "?";
+    return js.substr(comma + 2, close - comma - 2);
+}
+
+// A design holding one fader, one meter and one vector path, each carrying
+// `text` in its numeric skin attribute.
+std::string js_for_numeric_attributes(const std::string& text) {
+    DesignIR ir;
+    ir.root.type = "frame";
+    IRNode fader;
+    fader.type = "frame";
+    fader.audio_widget = AudioWidgetType::fader;
+    fader.attributes["skin_track_color"] = "#112233";
+    fader.attributes["skin_track_width"] = text;
+    ir.root.children.push_back(fader);
+    IRNode meter;
+    meter.type = "frame";
+    meter.audio_widget = AudioWidgetType::meter;
+    meter.attributes["skin_meter_gradient"] = "#00ff00,#ff0000";
+    meter.attributes["skin_meter_bar_ratio"] = text;
+    ir.root.children.push_back(meter);
+    IRNode path;
+    path.type = "path";
+    path.attributes["path_data"] = "M0 0L10 10";
+    path.attributes["svg_stroke_width"] = text;
+    path.style.border_color = "#445566";
+    path.style.border_width = 1.5f;
+    ir.root.children.push_back(path);
+    return generate_pulp_js(ir, {});
+}
+
+// The three numeric skin attributes reach the generated script as numbers.
+// Text that is not entirely one finite number omits the fader and meter
+// calls and lets the path fall back to its border width.
+FRAMEWORK_TEST(numeric_skin_attributes_are_written_as_parsed_numbers) {
+    const std::string valid = js_for_numeric_attributes(" 3.5 ");
+    CHECK(single_call_argument(valid, "setFaderTrackWidth") == "3.5");
+    CHECK(single_call_argument(valid, "setMeterBarRatio") == "3.5");
+    CHECK(single_call_argument(valid, "setSvgStrokeWidth") == "3.5");
+
+    for (const std::string text :
+         {std::string("1);injected();//"), std::string("x');injected();//"), std::string("nan"),
+          std::string("inf"), std::string("1e999"), std::string("3px"), std::string("")}) {
+        const std::string js = js_for_numeric_attributes(text);
+        CHECK(single_call_argument(js, "setFaderTrackWidth").empty());
+        CHECK(single_call_argument(js, "setMeterBarRatio").empty());
+        CHECK(single_call_argument(js, "setSvgStrokeWidth") == "1.5");
+        CHECK(js.find("injected") == std::string::npos);
+    }
+}
+
+} // namespace
+
+int main() { return framework_test::run_all(); }

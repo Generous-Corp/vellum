@@ -56,6 +56,7 @@
       "vellum.framework.accessibility-provider",
       "vellum.framework.accessibility-tree",
       "vellum.framework.canvas-raster-parity",
+      "vellum.framework.codegen-breakout",
       "vellum.framework.design-codegen-web-grid",
       "vellum.framework.design-frame-host-param",
       "vellum.framework.design-import-designmd",

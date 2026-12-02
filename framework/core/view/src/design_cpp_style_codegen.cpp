@@ -581,7 +581,8 @@ void emit_svg_paint(std::ostringstream& out,
                     const EmitContext& ctx,
                     std::string_view var,
                     const IRNode& node,
-                    bool supports_fill) {
+                    bool supports_fill,
+                    bool supports_gradients) {
     const auto& opts = ctx.opts;
     if (supports_fill) {
         for (const char* key : {"svg_fill", "fill"}) {
@@ -595,6 +596,7 @@ void emit_svg_paint(std::ostringstream& out,
             }
         }
         for (const char* key : {"svg_fill_gradient", "fillGradient"}) {
+            if (!supports_gradients) break;
             if (auto gradient = attr(node, key)) {
                 if (!gradient->empty()) {
                     emit_line(out, depth, opts.indent_spaces,
@@ -616,6 +618,7 @@ void emit_svg_paint(std::ostringstream& out,
         }
     }
     for (const char* key : {"svg_stroke_gradient", "strokeGradient"}) {
+        if (!supports_gradients) break;
         if (auto gradient = attr(node, key)) {
             if (!gradient->empty()) {
                 emit_line(out, depth, opts.indent_spaces,

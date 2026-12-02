@@ -583,7 +583,7 @@ void emit_widget_specific(std::ostringstream& out,
                     break;
                 }
             }
-            emit_svg_paint(out, depth, ctx, var, node, true);
+            emit_svg_paint(out, depth, ctx, var, node, true, true);
             break;
         case NativeWidgetKind::svg_rect:
             emit_line(out, depth, opts.indent_spaces,
@@ -592,7 +592,7 @@ void emit_widget_specific(std::ostringstream& out,
                       float_expr(ctx, attr_float(node, "y").value_or(0.0f)) + ", " +
                       float_expr(ctx, attr_float(node, "width").value_or(node.style.width.value_or(0.0f))) + ", " +
                       float_expr(ctx, attr_float(node, "height").value_or(node.style.height.value_or(0.0f))) + ");");
-            emit_svg_paint(out, depth, ctx, var, node, true);
+            emit_svg_paint(out, depth, ctx, var, node, true, false);
             break;
         case NativeWidgetKind::svg_line:
             emit_line(out, depth, opts.indent_spaces,
@@ -601,7 +601,7 @@ void emit_widget_specific(std::ostringstream& out,
                       float_expr(ctx, attr_float(node, "y1").value_or(0.0f)) + ", " +
                       float_expr(ctx, attr_float(node, "x2").value_or(0.0f)) + ", " +
                       float_expr(ctx, attr_float(node, "y2").value_or(0.0f)) + ");");
-            emit_svg_paint(out, depth, ctx, var, node, false);
+            emit_svg_paint(out, depth, ctx, var, node, false, false);
             break;
         default:
             break;

@@ -161,6 +161,43 @@ vellum_add_framework_test(native-materializer-part1
     SOURCES native_materializer_part1_test.cpp
     UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
 
+# Document text cannot break out of generated code. Besides inspecting the
+# generated text, the test runs each output through a real tool when the build
+# found one: node executes the JavaScript, the C++ compiler checks the baked
+# C++ against the framework headers, and swiftc parses the Swift. The tool
+# runner is POSIX.
+if(UNIX)
+    vellum_add_framework_test(codegen-breakout
+        SOURCES codegen_breakout_test.cpp
+        UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import)
+    find_program(VELLUM_CODEGEN_NODE node)
+    find_program(VELLUM_CODEGEN_SWIFTC swiftc)
+    set(_codegen_cxx_args)
+    if(CMAKE_OSX_SYSROOT)
+        list(APPEND _codegen_cxx_args -isysroot "${CMAKE_OSX_SYSROOT}")
+    endif()
+    if(APPLE)
+        list(APPEND _codegen_cxx_args -arch arm64)
+    endif()
+    foreach(_include IN LISTS _vellum_framework_test_includes)
+        list(APPEND _codegen_cxx_args "-I${_include}")
+    endforeach()
+    string(JOIN "|" _codegen_cxx_args ${_codegen_cxx_args})
+    set(_codegen_environment
+        "CODEGEN_CXX=${CMAKE_CXX_COMPILER}"
+        "CODEGEN_CXX_ARGS=${_codegen_cxx_args}")
+    if(VELLUM_CODEGEN_NODE)
+        list(APPEND _codegen_environment "CODEGEN_NODE=${VELLUM_CODEGEN_NODE}")
+    endif()
+    if(VELLUM_CODEGEN_SWIFTC)
+        list(APPEND _codegen_environment "CODEGEN_SWIFTC=${VELLUM_CODEGEN_SWIFTC}")
+    endif()
+    set_tests_properties(vellum.framework.codegen-breakout PROPERTIES
+        ENVIRONMENT "${_codegen_environment}")
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES codegen_breakout_test.cpp)
+endif()
+
 vellum_add_framework_test(native-materializer-part2
     SOURCES native_materializer_part2_test.cpp
     UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)

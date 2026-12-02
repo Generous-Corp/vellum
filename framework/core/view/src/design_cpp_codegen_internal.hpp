@@ -94,12 +94,15 @@ void emit_label_style(std::ostringstream& out,
                       const EmitContext& ctx,
                       std::string_view var,
                       const IRStyle& style);
+// Writes an SVG widget's fill and stroke. Only SvgPathWidget takes CSS
+// gradients; a rect or line drops them.
 void emit_svg_paint(std::ostringstream& out,
                     int depth,
                     const EmitContext& ctx,
                     std::string_view var,
                     const IRNode& node,
-                    bool supports_fill);
+                    bool supports_fill,
+                    bool supports_gradients);
 
 void emit_function(std::ostringstream& out,
                    EmitContext& ctx,

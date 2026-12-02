@@ -36,6 +36,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <sstream>
 #include <unordered_map>
 
@@ -72,7 +73,8 @@ static std::string format_px(float v) {
 
 // IR attributes are strings and may originate in a hand-authored .pulp.json.
 // Numeric bridge arguments must be parsed before emission; copying raw text
-// here would turn an attribute into executable JavaScript.
+// here would turn an attribute into executable JavaScript. Text that is not
+// entirely one finite number yields `fallback`.
 static double finite_numeric_attribute(const IRNode& node,
                                        const char* key,
                                        double fallback) {
@@ -81,7 +83,10 @@ static double finite_numeric_attribute(const IRNode& node,
     try {
         std::size_t consumed = 0;
         const double value = std::stod(it->second, &consumed);
-        if (consumed == it->second.size() && std::isfinite(value)) return value;
+        // Callers narrow to float, so a value float cannot hold is refused too.
+        if (consumed == it->second.size() && std::isfinite(value) &&
+            std::fabs(value) <= std::numeric_limits<float>::max())
+            return value;
     } catch (const std::exception&) {
     }
     return fallback;
@@ -1500,10 +1505,8 @@ static void emit_js_audio_widget(const NativeEmit& e) {
         // stretched or allowed to overlap neighboring widgets.
         float shape_w = node.style.width.value_or(kMinKnobSize);
         float shape_h = node.style.height.value_or(kMinKnobSize);
-        if (node.attributes.count("shape_width"))
-            shape_w = std::stof(node.attributes.at("shape_width"));
-        if (node.attributes.count("shape_height"))
-            shape_h = std::stof(node.attributes.at("shape_height"));
+        shape_w = static_cast<float>(finite_numeric_attribute(node, "shape_width", shape_w));
+        shape_h = static_cast<float>(finite_numeric_attribute(node, "shape_height", shape_h));
         float frame_w = shape_w;
         float col_h = shape_h + 20 + (value_text.empty() ? 0 : 16) + value_stack_h;
         if (needs_label_wrapper) {
@@ -1712,10 +1715,8 @@ static void emit_js_audio_widget(const NativeEmit& e) {
         float frame_w = node.style.width.value_or(kMinFaderWidth);
         float shape_w = frame_w;
         float shape_h = node.style.height.value_or(kMinFaderHeight);
-        if (node.attributes.count("shape_width"))
-            shape_w = std::stof(node.attributes.at("shape_width"));
-        if (node.attributes.count("shape_height"))
-            shape_h = std::stof(node.attributes.at("shape_height"));
+        shape_w = static_cast<float>(finite_numeric_attribute(node, "shape_width", shape_w));
+        shape_h = static_cast<float>(finite_numeric_attribute(node, "shape_height", shape_h));
         // Use frame width for column, but ensure widget is at least usable
         float widget_w = std::max(shape_w, 6.0f);
         float col_h = shape_h + 20 + value_stack_h;
@@ -1744,9 +1745,9 @@ static void emit_js_audio_widget(const NativeEmit& e) {
         // an audio fader's value→position map is non-linear, so the
         // linear seed above lands the thumb wrong; the captured position
         // reproduces where the design drew it.
-        if (auto pit = node.attributes.find("skin_thumb_position");
-            pit != node.attributes.end() && !pit->second.empty())
-            fader_norm = std::clamp(std::stof(pit->second), 0.0f, 1.0f);
+        fader_norm = std::clamp(
+            static_cast<float>(finite_numeric_attribute(node, "skin_thumb_position", fader_norm)),
+            0.0f, 1.0f);
         ss << ind << "setValue('" << id << "', " << fader_norm << ");\n";
         if (const auto call = fader_captured_art_call(node, "'" + id + "'"); !call.empty()) {
             ss << ind << "if (typeof setFaderCapturedArt === 'function') {\n";
@@ -1829,10 +1830,8 @@ static void emit_js_audio_widget(const NativeEmit& e) {
         float shape_w = frame_w;
         // Honor the node's design height so a tall meter stays tall.
         float shape_h = node.style.height.value_or(kMinMeterHeight);
-        if (node.attributes.count("shape_width"))
-            shape_w = std::stof(node.attributes.at("shape_width"));
-        if (node.attributes.count("shape_height"))
-            shape_h = std::stof(node.attributes.at("shape_height"));
+        shape_w = static_cast<float>(finite_numeric_attribute(node, "shape_width", shape_w));
+        shape_h = static_cast<float>(finite_numeric_attribute(node, "shape_height", shape_h));
         float widget_w = std::max(shape_w, 8.0f);
         float col_h = shape_h + 20 + value_stack_h;
         ss << ind << "setFlex('" << col_id << "', 'height', " << col_h << ");\n";
@@ -1852,9 +1851,9 @@ static void emit_js_audio_widget(const NativeEmit& e) {
         }
         // Prefer the captured fill level when recovered; it matches where
         // the design filled the meter rather than a linear dB map.
-        if (auto lit = node.attributes.find("skin_fill_level");
-            lit != node.attributes.end() && !lit->second.empty())
-            meter_norm = std::clamp(std::stof(lit->second), 0.0f, 1.0f);
+        meter_norm = std::clamp(
+            static_cast<float>(finite_numeric_attribute(node, "skin_fill_level", meter_norm)),
+            0.0f, 1.0f);
         ss << ind << "setMeterLevel('" << id << "', " << meter_norm << ", " << meter_norm << ");\n";
         // Value-driven gradient skin sampled from the captured meter PNG.
         // setMeterColors hands the meter the recovered gradient stops
@@ -2626,7 +2625,8 @@ static void emit_js_container(const NativeEmit& e, int& var_counter,
     // Priority: _layoutHeight (from snapshot_layout) > style.height > fill > computed
     float fidelity_emitted_h = 0.0f;  // captured for the gross-size self-check
     if (node.attributes.count("_layoutHeight")) {
-        int lh = std::stoi(node.attributes.at("_layoutHeight"));
+        const int lh = static_cast<int>(std::clamp(
+            finite_numeric_attribute(node, "_layoutHeight", 0.0), 0.0, 1.0e6));
         if (lh > 0) {
             ss << ind << "setFlex('" << id << "', 'height', " << lh << ");\n";
             fidelity_emitted_h = static_cast<float>(lh);
@@ -2645,7 +2645,8 @@ static void emit_js_container(const NativeEmit& e, int& var_counter,
     // Width: use _layoutWidth if available, then style.width
     float fidelity_emitted_w = 0.0f;  // captured for the gross-size self-check
     if (node.attributes.count("_layoutWidth")) {
-        int lw = std::stoi(node.attributes.at("_layoutWidth"));
+        const int lw = static_cast<int>(std::clamp(
+            finite_numeric_attribute(node, "_layoutWidth", 0.0), 0.0, 1.0e6));
         if (lw > 0) {
             ss << ind << "setFlex('" << id << "', 'width', " << lw << ");\n";
             fidelity_emitted_w = static_cast<float>(lw);
