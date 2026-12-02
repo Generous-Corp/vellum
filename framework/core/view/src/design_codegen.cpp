@@ -286,11 +286,11 @@ static void emit_web_text_runs(std::ostringstream& ss, const std::string& ind,
         if (i) ss << ", ";
         ss << "{ start: " << r.start << ", end: " << r.end;
         if (r.font_weight) ss << ", fontWeight: " << *r.font_weight;
-        if (r.font_size) ss << ", fontSize: " << *r.font_size;
+        if (r.font_size) ss << ", fontSize: " << emit_js_number(*r.font_size);
         if (r.font_family) ss << ", fontFamily: " << emit_js_string(*r.font_family) << "";
         if (r.font_style) ss << ", fontStyle: " << emit_js_string(*r.font_style) << "";
         if (r.color) ss << ", color: " << emit_js_string(*r.color) << "";
-        if (r.letter_spacing) ss << ", letterSpacing: " << *r.letter_spacing;
+        if (r.letter_spacing) ss << ", letterSpacing: " << emit_js_number(*r.letter_spacing);
         if (r.text_decoration) ss << ", textDecoration: " << emit_js_string(*r.text_decoration) << "";
         ss << " }";
     }
@@ -1018,7 +1018,7 @@ static void emit_js_layout_constraints(const NativeEmit& e, const std::string& t
     // default of 1 without a word. An importer replaying an already-solved
     // layout needs shrink:0 to keep the sizes it emitted.
     if (L.flex_shrink)
-        ss << ind << "setFlex('" << target_id << "', 'flex_shrink', " << *L.flex_shrink << ");\n";
+        ss << ind << "setFlex('" << target_id << "', 'flex_shrink', " << emit_js_number(*L.flex_shrink) << ");\n";
     // Imported browser/design captures carry already-solved heights. In a
     // column parent Yoga's default flex-shrink:1 compresses those authored
     // boxes to the host viewport (for example, a tall panel rendered into a
@@ -1035,7 +1035,7 @@ static void emit_js_layout_constraints(const NativeEmit& e, const std::string& t
     // grow_done/stretch_done record what has already been said.
     bool grow_done = false, stretch_done = false;
     if (L.flex_grow && *L.flex_grow > 0.0f) {
-        ss << ind << "setFlex('" << target_id << "', 'flex_grow', " << *L.flex_grow << ");\n";
+        ss << ind << "setFlex('" << target_id << "', 'flex_grow', " << emit_js_number(*L.flex_grow) << ");\n";
         grow_done = true;
     }
     if (L.align_self && !L.align_self->empty()) {
@@ -1046,7 +1046,7 @@ static void emit_js_layout_constraints(const NativeEmit& e, const std::string& t
         stretch_done = true;
     }
     if (L.aspect_ratio && *L.aspect_ratio > 0.0f)
-        ss << ind << "setFlex('" << target_id << "', 'aspect_ratio', " << *L.aspect_ratio << ");\n";
+        ss << ind << "setFlex('" << target_id << "', 'aspect_ratio', " << emit_js_number(*L.aspect_ratio) << ");\n";
     // Explicit per-child margins. The fig lane reconciles a flowing vector's
     // stroke-inflated ink box back to Figma's node layout box with (usually
     // negative) margins; dropping them here let the inflated ink ride the flex
@@ -1054,13 +1054,13 @@ static void emit_js_layout_constraints(const NativeEmit& e, const std::string& t
     // fallbacks below: a flowing auto-layout child never carries constraints,
     // and a constrained child never carries these margins.
     if (L.margin_top)
-        ss << ind << "setFlex('" << target_id << "', 'margin_top', " << *L.margin_top << ");\n";
+        ss << ind << "setFlex('" << target_id << "', 'margin_top', " << emit_js_number(*L.margin_top) << ");\n";
     if (L.margin_right)
-        ss << ind << "setFlex('" << target_id << "', 'margin_right', " << *L.margin_right << ");\n";
+        ss << ind << "setFlex('" << target_id << "', 'margin_right', " << emit_js_number(*L.margin_right) << ");\n";
     if (L.margin_bottom)
-        ss << ind << "setFlex('" << target_id << "', 'margin_bottom', " << *L.margin_bottom << ");\n";
+        ss << ind << "setFlex('" << target_id << "', 'margin_bottom', " << emit_js_number(*L.margin_bottom) << ");\n";
     if (L.margin_left)
-        ss << ind << "setFlex('" << target_id << "', 'margin_left', " << *L.margin_left << ");\n";
+        ss << ind << "setFlex('" << target_id << "', 'margin_left', " << emit_js_number(*L.margin_left) << ");\n";
     auto grow = [&] {
         if (grow_done) return;
         ss << ind << "setFlex('" << target_id << "', 'flex_grow', 1);\n";
@@ -1230,7 +1230,7 @@ static void emit_js_visual_overrides(const NativeEmit& e, const std::string& tar
     if (st.transform) {
         if (const auto deg = css_transform_rotation(*st.transform);
             deg && *deg != 0.0f)
-            ss << ind << "setRotation('" << target_id << "', " << *deg << ");\n";
+            ss << ind << "setRotation('" << target_id << "', " << emit_js_number(*deg) << ");\n";
     }
     // A shadow is a visual override like any other here, and it belongs on
     // EVERY kind of node — not just frames. Before this lived here, a shadow
@@ -1277,7 +1277,7 @@ static void emit_js_visual_overrides(const NativeEmit& e, const std::string& tar
     // ghosted placeholder label came out as solid as the live text beside
     // it. Every kind of node can be faded; only two kinds were honoring it.
     if (st.opacity)
-        ss << ind << "setOpacity('" << target_id << "', " << *st.opacity << ");\n";
+        ss << ind << "setOpacity('" << target_id << "', " << emit_js_number(*st.opacity) << ");\n";
 
     // Overflow is a View compositing property too: a decoder emits `clip` for
     // a Figma container whose "Clip content" is on, and a component master
@@ -2235,9 +2235,9 @@ static void emit_js_image_node(const NativeEmit& e) {
         const float pad_y = (box_h - core_box_h) * 0.5f;
         if (node.style.position && *node.style.position == "absolute") {
             if (node.style.left)
-                ss << ind << "setLeft('" << id << "', " << (*node.style.left - core_x * s + pad_x) << ");\n";
+                ss << ind << "setLeft('" << id << "', " << emit_js_number(*node.style.left - core_x * s + pad_x) << ");\n";
             if (node.style.top)
-                ss << ind << "setTop('" << id << "', " << (*node.style.top - core_y * s + pad_y) << ");\n";
+                ss << ind << "setTop('" << id << "', " << emit_js_number(*node.style.top - core_y * s + pad_y) << ");\n";
         }
     } else if (is_bleed_sprite && png_w > 0.0f && png_h > 0.0f &&
                box_w > 0.0f && box_h > 0.0f) {
@@ -2263,9 +2263,9 @@ static void emit_js_image_node(const NativeEmit& e) {
             const float pad_x = (box_w - ew) * 0.5f;
             const float pad_y = (box_h - eh) * 0.5f;
             if (node.style.left)
-                ss << ind << "setLeft('" << id << "', " << (*node.style.left + pad_x) << ");\n";
+                ss << ind << "setLeft('" << id << "', " << emit_js_number(*node.style.left + pad_x) << ");\n";
             if (node.style.top)
-                ss << ind << "setTop('" << id << "', " << (*node.style.top + pad_y) << ");\n";
+                ss << ind << "setTop('" << id << "', " << emit_js_number(*node.style.top + pad_y) << ");\n";
         }
     } else {
         // Ordinary image (no bleed) or unknown dims → keep the declared box.
@@ -2393,11 +2393,11 @@ static void emit_js_text_node(const NativeEmit& e) {
             if (ri) ss << ", ";
             ss << "{ start: " << r.start << ", end: " << r.end;
             if (r.font_weight) ss << ", fontWeight: " << *r.font_weight;
-            if (r.font_size) ss << ", fontSize: " << *r.font_size;
+            if (r.font_size) ss << ", fontSize: " << emit_js_number(*r.font_size);
             if (r.font_family) ss << ", fontFamily: " << emit_js_string(*r.font_family) << "";
             if (r.font_style) ss << ", fontStyle: " << emit_js_string(*r.font_style) << "";
             if (r.color) ss << ", color: " << emit_js_string(*r.color) << "";
-            if (r.letter_spacing) ss << ", letterSpacing: " << *r.letter_spacing;
+            if (r.letter_spacing) ss << ", letterSpacing: " << emit_js_number(*r.letter_spacing);
             if (r.text_decoration) ss << ", textDecoration: " << emit_js_string(*r.text_decoration) << "";
             ss << " }";
         }
@@ -2669,10 +2669,10 @@ static void emit_js_container(const NativeEmit& e, int& var_counter,
     // Figma wrap emits the cross-axis track gap here (counterAxisSpacing).
     if (node.layout.row_gap)
         ss << ind << (is_grid ? "setGrid('" : "setFlex('") << id
-           << "', 'row_gap', " << *node.layout.row_gap << ");\n";
+           << "', 'row_gap', " << emit_js_number(*node.layout.row_gap) << ");\n";
     if (node.layout.column_gap)
         ss << ind << (is_grid ? "setGrid('" : "setFlex('") << id
-           << "', 'column_gap', " << *node.layout.column_gap << ");\n";
+           << "', 'column_gap', " << emit_js_number(*node.layout.column_gap) << ");\n";
     // Multi-line flex: wrap plus the cross-axis line distribution. Grid owns
     // its own track flow, so both are flex-only.
     if (!is_grid && node.layout.wrap)
