@@ -14,8 +14,12 @@
 //     `injected`, the C++ is compiled with -fsyntax-only (an injected
 //     `injected()` is an undeclared name), and the Swift is parsed by
 //     `swiftc -parse`. The build names each tool in CODEGEN_NODE,
-//     CODEGEN_CXX (with CODEGEN_CXX_ARGS) and CODEGEN_SWIFTC; a tool it
-//     could not find is skipped with a message.
+//     CODEGEN_CXX (with CODEGEN_CXX_ARGS) and CODEGEN_SWIFTC. Node is
+//     required, since only running the JavaScript catches a breakout within
+//     one line: without it the cases fail, unless the build set
+//     CODEGEN_NODE_OPTIONAL=1, which skips them. A missing compiler or
+//     swiftc is skipped with a message.
+// CODEGEN_BREAKOUT_CASE, when set, runs only the case it names.
 
 #include "framework_test.hpp"
 
@@ -24,7 +28,9 @@
 #include <vellum/view/design_ir.hpp>
 
 #include <cerrno>
+#include <chrono>
 #include <clocale>
+#include <cstdint>
 #include <cstdio>
 #include <cmath>
 #include <cstring>
@@ -35,15 +41,18 @@
 #include <limits>
 #include <locale>
 #include <optional>
+#include <random>
 #include <regex>
 #include <stdexcept>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include <fcntl.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -209,6 +218,16 @@ DesignIR hostile_ir(const std::string& payload) {
         const auto add = [&](Coverage coverage, const char* branch_key) {
             IRNode node = hostile_node(shape.type, payload, coverage, branch_key);
             node.audio_widget = shape.audio_widget;
+            // An audio widget reads its stroke color from a child ellipse or
+            // rectangle.
+            if (shape.audio_widget != AudioWidgetType::none) {
+                for (const char* type : {"ellipse", "rectangle"}) {
+                    IRNode child;
+                    child.type = type;
+                    child.attributes["stroke_color"] = payload;
+                    node.children.push_back(child);
+                }
+            }
             ir.root.children.push_back(std::move(node));
         };
         add(Coverage::every_field, nullptr);
@@ -341,44 +360,98 @@ void write(const fs::path& path, const std::string& text) {
 }
 
 // Runs `argv` (no shell), echoing it, and returns its exit status; -1 when it
-// could not start or did not exit normally (a signal).
-int run(const std::vector<std::string>& argv) {
+// could not start, did not exit normally (a signal), or was still running at
+// `deadline`, when it is killed.
+int run(const std::vector<std::string>& argv,
+        std::chrono::seconds deadline = std::chrono::seconds(900)) {
     std::string shown = " ";
     for (const auto& arg : argv) shown += " " + arg;
     std::fprintf(stderr, " $%s\n", shown.c_str());
+    if (argv.empty()) return -1;
     std::vector<char*> args;
     for (const auto& arg : argv) args.push_back(const_cast<char*>(arg.c_str()));
     args.push_back(nullptr);
     pid_t pid = 0;
-    if (::posix_spawnp(&pid, args[0], nullptr, nullptr, args.data(), environ) != 0) return -1;
+    if (::posix_spawnp(&pid, args[0], nullptr, nullptr, args.data(), environ) != 0) {
+        std::fprintf(stderr, "  could not start %s\n", args[0]);
+        return -1;
+    }
+    const auto end = std::chrono::steady_clock::now() + deadline;
     int status = 0;
-    while (::waitpid(pid, &status, 0) < 0)
-        if (errno != EINTR) return -1;
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    for (;;) {
+        const pid_t done = ::waitpid(pid, &status, WNOHANG);
+        if (done == pid) break;
+        if (done < 0 && errno != EINTR) return -1;
+        if (std::chrono::steady_clock::now() >= end) {
+            ::kill(pid, SIGKILL);
+            while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+            std::fprintf(stderr, "  KILLED after %llds: %s\n",
+                         static_cast<long long>(deadline.count()), args[0]);
+            return -1;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (!WIFEXITED(status)) {
+        std::fprintf(stderr, "  %s did not exit normally\n", args[0]);
+        return -1;
+    }
+    return WEXITSTATUS(status);
 }
 
 // Executes generated JavaScript under node with every free name resolving
-// to a permissive stub, except `injected`, which counts calls. Exits 2 on a
-// syntax error; 3 when a script throws or times out before its end, a
-// callback it registered throws or rejects, or a rejection goes unhandled;
-// and 1 when `injected` was called. A `with` scope supplies the
-// stubs, so the generated code runs in sloppy mode.
+// to a permissive stub, except `injected`, which counts calls. Its arguments
+// are a file holding this run's nonce, the result file to create, and the
+// scripts. It reads and removes the nonce file before any script runs, and
+// its last act is to write one line to the result file:
+//   codegen-runner <nonce> status=<status> scripts=<scripts handled>
+// and exit with that status: 0 when every script ran to its end; 1 when
+// `injected` was called; 2 on a syntax error; 3 when a script could not be
+// read, threw or timed out before its end, a callback or shortcut thunk it
+// registered threw or rejected or was missing, a rejection went unhandled,
+// an exception escaped, process.exit was called, or there were no scripts;
+// 4 when the runner could not set up. A `with` scope supplies the stubs, so
+// the generated code runs in sloppy mode. Each script has a scope of its own.
 constexpr const char* kJsRunner = R"JS(
 const fs = require('fs');
 const vm = require('vm');
+const realExit = process.exit.bind(process);
 let injectedCalls = 0;
 let failed = 0;
+let handled = 0;
+let finished = false;
 const describe = (e) => {
   try { return e instanceof Error ? e.message : String(e); } catch (_) { return '<unprintable>'; }
 };
-const fail = (message) => { console.log(message); failed = failed || 3; };
+const fail = (message) => {
+  console.log(message);
+  failed = failed || 3;
+  process.exitCode = failed;
+};
 
-// Every free name but the few defined below resolves to a stub, named by the
-// path that reached it. A
-// call or `new` on a stub calls each function it was handed, once, so the
-// handlers, thunks and timer callbacks the generated code registers run too
-// (a stub timer runs its callback at once). A callback that throws, or
-// returns a promise that rejects, fails the run.
+const [nonceFile, resultFile, ...inputs] = process.argv.slice(2);
+let nonce = '';
+let resultFd = -1;
+try {
+  nonce = fs.readFileSync(nonceFile, 'utf8');
+  fs.unlinkSync(nonceFile);
+  if (!/^[0-9a-f]{32}$/.test(nonce)) throw new Error('malformed nonce');
+  resultFd = fs.openSync(resultFile, 'wx', 0o600);
+} catch (e) {
+  console.log('RUNNER SETUP: ' + describe(e));
+  realExit(4);
+}
+
+// A script cannot end the run early: process.exit fails the run instead, and
+// the runner exits with its own status. An exit the runner does not make
+// leaves no result line, which the caller reads as a failure.
+process.exit = (code) => { fail('EXIT ' + code + ' called by a script'); };
+process.on('exit', () => { if (!finished) process.exitCode = failed || 3; });
+
+// Every free name but the few each scope defines resolves to a stub, named by
+// the path that reached it. A call or `new` on a stub calls each function it
+// was handed, once, so the handlers, thunks and timer callbacks the generated
+// code registers run too (a stub timer runs its callback at once). A
+// callback that throws, or returns a promise that rejects, fails the run.
 const stubs = new WeakSet();
 let depth = 0;
 function invokeCallbacks(where, args) {
@@ -413,64 +486,85 @@ function makeStub(path) {
   stubs.add(stub);
   return stub;
 }
-// `globalThis` keeps what the generated code assigns to it, so a shortcut
-// thunk it defines there can be found by name. registerShortcut calls the
-// thunk it names, once, and fails the run when there is none or it throws;
-// __dispatch__ records the key of each event a thunk sends, and
-// expectDispatchedKeys(...keys) fails the run unless those are exactly
-// `keys`, in order.
-const assigned = new Map();
-const globalObject = new Proxy(function () {}, {
-  get: (t, k) => (assigned.has(k) ? assigned.get(k)
-                  : makeStub('globalThis.' + (typeof k === 'symbol' ? '' : k))),
-  set: (t, k, v) => { assigned.set(k, v); return true; },
-  has: () => true,
-});
+
+// The keys every shortcut thunk dispatched, across the run, in order.
 const dispatchedKeys = [];
-const names = {
-  injected: () => { injectedCalls++; },
-  globalThis: globalObject,
-  expectDispatchedKeys: (...keys) => {
-    if (JSON.stringify(dispatchedKeys) !== JSON.stringify(keys))
-      fail('DISPATCHED ' + JSON.stringify(dispatchedKeys) + ', expected ' + JSON.stringify(keys));
-  },
-  __dispatch__: (target, type, event) => { dispatchedKeys.push(String(event.key)); },
-  registerShortcut: (keyCode, mask, name) => {
-    const thunk = assigned.get(name);
-    if (typeof thunk !== 'function') { fail('NO THUNK for shortcut ' + name); return; }
-    try { thunk(); } catch (e) { fail('THREW shortcut thunk ' + name + ': ' + describe(e)); }
-  },
-};
-const scope = new Proxy({}, {
-  has: () => true,
-  get: (t, k) => (k === Symbol.unscopables ? undefined
-                  : Object.prototype.hasOwnProperty.call(names, k) ? names[k]
-                  : makeStub(String(k))),
-  set: () => true,
-});
-globalThis.__codegenScope = scope;
+
+// One script's scope. Its `globalThis` keeps what that script assigns to it,
+// so a shortcut thunk the script defines there can be found by name, and
+// registerShortcut calls the thunk the same script defined under the name it
+// is given, once, failing the run when there is none or it throws: one
+// script cannot run another's thunk. __dispatch__ records the key of each
+// event a thunk sends, and expectDispatchedKeys(...keys) fails the run unless
+// the run's keys so far are exactly `keys`, in order.
+function makeScope() {
+  const assigned = new Map();
+  const globalObject = new Proxy(function () {}, {
+    get: (t, k) => (assigned.has(k) ? assigned.get(k)
+                    : makeStub('globalThis.' + (typeof k === 'symbol' ? '' : k))),
+    set: (t, k, v) => { assigned.set(k, v); return true; },
+    has: () => true,
+  });
+  const names = {
+    injected: () => { injectedCalls++; },
+    globalThis: globalObject,
+    expectDispatchedKeys: (...keys) => {
+      if (JSON.stringify(dispatchedKeys) !== JSON.stringify(keys))
+        fail('DISPATCHED ' + JSON.stringify(dispatchedKeys) + ', expected ' + JSON.stringify(keys));
+    },
+    __dispatch__: (target, type, event) => { dispatchedKeys.push(String(event.key)); },
+    registerShortcut: (keyCode, mask, name) => {
+      const thunk = assigned.get(name);
+      if (typeof thunk !== 'function') { fail('NO THUNK for shortcut ' + name); return; }
+      try { thunk(); } catch (e) { fail('THREW shortcut thunk ' + name + ': ' + describe(e)); }
+    },
+  };
+  return new Proxy({}, {
+    has: () => true,
+    get: (t, k) => (k === Symbol.unscopables ? undefined
+                    : Object.prototype.hasOwnProperty.call(names, k) ? names[k]
+                    : makeStub(String(k))),
+    set: () => true,
+  });
+}
 
 // Async work the generated code starts on its own fails the run too: a
 // rejection nothing handles, or an exception thrown outside any script.
 process.on('unhandledRejection', (e) => fail('UNHANDLED REJECTION: ' + describe(e)));
 process.on('uncaughtException', (e) => fail('UNCAUGHT: ' + describe(e)));
 
-for (const file of process.argv.slice(2)) {
-  const source = fs.readFileSync(file, 'utf8');
-  let script;
-  try { script = new vm.Script('with (globalThis.__codegenScope) {\n' + source + '\n}', { filename: file }); }
-  catch (e) { console.log('SYNTAX ' + file + ': ' + e.message); failed = 2; continue; }
-  // A script must run to its end: an exception or a timeout stops it before
-  // later statements (and any injected call among them) run, so it fails.
-  try { script.runInThisContext({ timeout: 2000 }); }
-  catch (e) { fail('STOPPED ' + file + ': ' + describe(e)); }
+function runScripts() {
+  if (inputs.length === 0) fail('NO SCRIPTS');
+  for (const file of inputs) {
+    let source;
+    try { source = fs.readFileSync(file, 'utf8'); }
+    catch (e) { fail('UNREADABLE ' + file + ': ' + describe(e)); handled++; continue; }
+    let script;
+    try { script = new vm.Script('with (globalThis.__codegenScope) {\n' + source + '\n}', { filename: file }); }
+    catch (e) { console.log('SYNTAX ' + file + ': ' + e.message); failed = 2; process.exitCode = 2; handled++; continue; }
+    globalThis.__codegenScope = makeScope();
+    // A script must run to its end: an exception or a timeout stops it before
+    // later statements (and any injected call among them) run, so it fails.
+    try { script.runInThisContext({ timeout: 2000 }); }
+    catch (e) { fail('STOPPED ' + file + ': ' + describe(e)); }
+    handled++;
+  }
 }
-// Let the microtasks the scripts queued settle, so a later rejection or
-// injected call is counted, then exit.
-setImmediate(() => setImmediate(() => {
+
+function finish() {
+  if (finished) return;
+  finished = true;
   if (injectedCalls) { console.log('injected() ran ' + injectedCalls + ' time(s)'); failed = failed || 1; }
-  process.exit(failed);
-}));
+  process.exitCode = failed;
+  fs.writeSync(resultFd, 'codegen-runner ' + nonce + ' status=' + failed + ' scripts=' + handled + '\n');
+  fs.closeSync(resultFd);
+  realExit(failed);
+}
+
+try { runScripts(); } catch (e) { fail('RUNNER: ' + describe(e)); }
+// Let the microtasks the scripts queued settle, so a later rejection or
+// injected call is counted, then finish.
+setImmediate(() => setImmediate(finish));
 )JS";
 
 // Generated files the tools check.
@@ -514,25 +608,103 @@ std::vector<std::string> cxx_arguments() {
     return out;
 }
 
-// Runs the node runner over `js`; its exit status, or nullopt when the build
-// named no node.
-std::optional<int> run_node(const fs::path& dir, const std::vector<fs::path>& js) {
+// The node the build named in CODEGEN_NODE, or "" when it named none.
+std::string node_binary() {
     const char* node = std::getenv("CODEGEN_NODE");
-    if (!node || !*node) return std::nullopt;
-    const auto runner = dir / "runner.js";
-    if (!fs::exists(runner)) write(runner, kJsRunner);
-    std::vector<std::string> argv{node, runner.string()};
-    for (const auto& file : js) argv.push_back(file.string());
-    return run(argv);
+    return node ? node : "";
 }
 
-// Runs node, the C++ compiler and swiftc over `files`, each when the build
-// named it.
+// True when node is available. Otherwise the case fails, unless the build set
+// CODEGEN_NODE_OPTIONAL=1, when it reports the skip and the caller skips.
+bool node_available(const char* what) {
+    if (!node_binary().empty()) return true;
+    const char* optional = std::getenv("CODEGEN_NODE_OPTIONAL");
+    if (optional && std::string(optional) == "1") {
+        std::fprintf(stderr, "  SKIP: node is not available (%s)\n", what);
+        return false;
+    }
+    std::fprintf(stderr,
+                 "  node is required (%s): CODEGEN_NODE is not set; configure with "
+                 "VELLUM_CODEGEN_NODE_OPTIONAL=ON to skip it\n",
+                 what);
+    ::framework_test::record_failure("node is available", __FILE__, __LINE__);
+    return false;
+}
+
+// 32 random hex digits.
+std::string make_nonce() {
+    std::random_device device;
+    std::string out;
+    static constexpr char kHex[] = "0123456789abcdef";
+    for (int i = 0; i < 4; ++i) {
+        const std::uint32_t word = device();
+        for (int shift = 28; shift >= 0; shift -= 4) out += kHex[(word >> shift) & 0xF];
+    }
+    return out;
+}
+
+// What a runner run proved: its exit status when node exited normally and
+// the result file holds exactly the line the runner writes last, for this
+// run's nonce, that same status and every input; -2 when that line is
+// missing, truncated or different (the runner did not finish, or something
+// else exited); -1 when node did not start, was killed by a signal or ran
+// past its deadline.
+int runner_verdict(int exit_status, const std::optional<std::string>& result,
+                   const std::string& nonce, std::size_t inputs) {
+    if (exit_status < 0) return -1;
+    const std::string expected = "codegen-runner " + nonce + " status=" +
+                                 std::to_string(exit_status) + " scripts=" +
+                                 std::to_string(inputs) + "\n";
+    if (!result || *result != expected) {
+        std::fprintf(stderr, "  runner result %s, exit status %d\n",
+                     result ? ("\"" + *result + "\" is not the expected line").c_str()
+                            : "file is missing",
+                     exit_status);
+        return -2;
+    }
+    return exit_status;
+}
+
+std::optional<std::string> read_file(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return std::nullopt;
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// Runs the node runner over `js` (absolute paths) with `node`, the build's by
+// default, and returns runner_verdict for the run. A relative path is refused
+// without running anything, as -1.
+int run_node(const fs::path& dir, const std::vector<fs::path>& js,
+             std::chrono::seconds deadline = std::chrono::seconds(120),
+             std::string node = node_binary()) {
+    static int runs = 0;
+    for (const auto& file : js) {
+        if (!file.is_absolute()) {
+            std::fprintf(stderr, "  refusing relative script path %s\n", file.c_str());
+            return -1;
+        }
+    }
+    const auto runner = dir / "runner.js";
+    if (!fs::exists(runner)) write(runner, kJsRunner);
+    const std::string id = std::to_string(++runs);
+    const auto nonce_file = dir / ("runner-nonce-" + id);
+    const auto result_file = dir / ("runner-result-" + id);
+    const std::string nonce = make_nonce();
+    write(nonce_file, nonce);
+    std::vector<std::string> argv{node, runner.string(), nonce_file.string(), result_file.string()};
+    for (const auto& file : js) argv.push_back(file.string());
+    const int status = run(argv, deadline);
+    const int verdict = runner_verdict(status, read_file(result_file), nonce, js.size());
+    fs::remove(nonce_file);
+    fs::remove(result_file);
+    return verdict;
+}
+
+// Runs node, the C++ compiler and swiftc over `files`. Node is required
+// (node_available); the compiler and swiftc run when the build named them.
 void run_tools(const fs::path& dir, const ToolInputs& files) {
-    if (const auto status = run_node(dir, files.js))
-        CHECK(*status == 0);
-    else
-        std::fprintf(stderr, "  SKIP JavaScript execution: CODEGEN_NODE is not set\n");
+    if (node_available("JavaScript execution"))
+        CHECK(run_node(dir, files.js) == 0);
 
     if (const char* cxx = std::getenv("CODEGEN_CXX"); cxx && *cxx) {
         std::vector<std::string> argv{cxx, "-std=c++20", "-fsyntax-only", "-I" + dir.string()};
@@ -785,10 +957,7 @@ FRAMEWORK_TEST(non_finite_document_numbers_never_reach_generated_code) {
 // of its own, a timer callback and a microtask. Scripts and callbacks that
 // end pass.
 FRAMEWORK_TEST(node_runner_fails_a_script_or_callback_that_stops_early) {
-    if (!std::getenv("CODEGEN_NODE") || !*std::getenv("CODEGEN_NODE")) {
-        std::fprintf(stderr, "  SKIP: CODEGEN_NODE is not set\n");
-        return;
-    }
+    if (!node_available("the runner's own cases")) return;
     const auto dir = scratch_dir();
     write(dir / "ends.js", "setValue('a', 1);\n");
     write(dir / "throws.js", "setValue('a', 1);\nthrow new Error('stops here');\ninjected();\n");
@@ -821,6 +990,96 @@ FRAMEWORK_TEST(node_runner_fails_a_script_or_callback_that_stops_early) {
     CHECK(run_node(dir, {dir / "promise_rejects.js"}) == 3);
     CHECK(run_node(dir, {dir / "timer_throws.js"}) == 3);
     CHECK(run_node(dir, {dir / "microtask_throws.js"}) == 3);
+    // An input that cannot be read fails the run, alone or among scripts
+    // that end, and so does an empty input list.
+    CHECK(run_node(dir, {dir / "missing.js"}) == 3);
+    CHECK(run_node(dir, {dir / "ends.js", dir / "missing.js", dir / "ends.js"}) == 3);
+    CHECK(run_node(dir, {}) == 3);
+    fs::remove_all(dir);
+}
+
+// `text` as a single-quoted JavaScript string literal.
+std::string js_quote(const std::string& text) {
+    std::string out = "'";
+    for (const char c : text) {
+        if (c == '\\' || c == '\'') out += '\\';
+        out += c;
+    }
+    return out + "'";
+}
+
+// A run counts only when node exits normally and the runner's own last line,
+// for this run's nonce, carries the same status and every input. Code that
+// escapes the stub scope (through a function's constructor) cannot end the
+// run as a pass: process.exit fails it, a changed exitCode is ignored, an
+// exit the runner does not make leaves no line (and a line on stdout is not
+// read), a signal or a hang past the deadline fails it. Neither a program
+// that is not the runner nor one that cannot start passes, and a relative
+// script path is refused.
+FRAMEWORK_TEST(a_runner_run_counts_only_with_its_own_final_line) {
+    if (!node_available("the runner's own cases")) return;
+    const auto dir = scratch_dir();
+    const auto escaped = [](const std::string& body) {
+        return "(function () {}).constructor(" + js_quote(body) + ")();\n";
+    };
+    write(dir / "ends.js", "setValue('a', 1);\n");
+    write(dir / "throws.js", "throw new Error('stops here');\n");
+    write(dir / "exits.js", escaped("process.exit(0)"));
+    write(dir / "exit_code.js", escaped("process.exitCode = 0"));
+    write(dir / "really_exits.js",
+          escaped("process.stdout.write('codegen-runner 0 status=0 scripts=1\\n'); "
+                  "process.reallyExit(0)"));
+    write(dir / "kills.js", escaped("process.kill(process.pid, 'SIGKILL')"));
+    write(dir / "spins.js", "(async () => { for (;;) await 0; })();\n");
+    CHECK(run_node(dir, {dir / "ends.js"}) == 0);
+    CHECK(run_node(dir, {dir / "exits.js"}) == 3);
+    CHECK(run_node(dir, {dir / "throws.js", dir / "exit_code.js"}) == 3);
+    CHECK(run_node(dir, {dir / "really_exits.js"}) == -2);
+    CHECK(run_node(dir, {dir / "kills.js"}) == -1);
+    CHECK(run_node(dir, {dir / "spins.js"}, std::chrono::seconds(3)) == -1);
+    CHECK(run_node(dir, {dir / "ends.js"}, std::chrono::seconds(120), "/usr/bin/true") == -2);
+    CHECK(run_node(dir, {dir / "ends.js"}, std::chrono::seconds(120),
+                   (dir / "no-such-node").string()) == -1);
+    CHECK(run_node(dir, {fs::path("ends.js")}) == -1);
+    fs::remove_all(dir);
+}
+
+// runner_verdict accepts only the exact final line for the run's nonce, exit
+// status and input count.
+FRAMEWORK_TEST(runner_verdict_accepts_only_the_exact_final_line) {
+    const std::string nonce = "0123456789abcdef0123456789abcdef";
+    const std::string line = "codegen-runner " + nonce + " status=3 scripts=2\n";
+    CHECK(runner_verdict(3, line, nonce, 2) == 3);
+    CHECK(runner_verdict(0, "codegen-runner " + nonce + " status=0 scripts=2\n", nonce, 2) == 0);
+    CHECK(runner_verdict(0, line, nonce, 2) == -2);                       // status differs
+    CHECK(runner_verdict(3, line, nonce, 3) == -2);                       // an input unhandled
+    CHECK(runner_verdict(3, line.substr(0, line.size() - 1), nonce, 2) == -2);  // truncated
+    CHECK(runner_verdict(3, line.substr(0, 20), nonce, 2) == -2);
+    CHECK(runner_verdict(3, line + line, nonce, 2) == -2);
+    CHECK(runner_verdict(3, line, "fedcba9876543210fedcba9876543210", 2) == -2);
+    CHECK(runner_verdict(3, std::nullopt, nonce, 2) == -2);                // no line
+    CHECK(runner_verdict(-1, line, nonce, 2) == -1);                      // a signal
+}
+
+// Node is there to run the JavaScript, unless the build made it optional.
+FRAMEWORK_TEST(node_is_available_unless_the_build_made_it_optional) {
+    if (!node_available("this check")) return;
+    CHECK(run({node_binary(), "--version"}) == 0);
+}
+
+// Each script has its own scope: a script that registers a shortcut name only
+// another script defined has no thunk, and fails the run.
+FRAMEWORK_TEST(a_script_cannot_run_another_scripts_shortcut_thunk) {
+    if (!node_available("shortcut thunks")) return;
+    const auto dir = scratch_dir();
+    write(dir / "defines.js",
+          "globalThis.__pulpShortcutHandler_0 = function () {\n"
+          "  __dispatch__('__global__', 'keydown', { key: 'a' });\n"
+          "};\n"
+          "registerShortcut(97, 0, '__pulpShortcutHandler_0');\n");
+    write(dir / "registers.js", "registerShortcut(97, 0, '__pulpShortcutHandler_0');\n");
+    CHECK(run_node(dir, {dir / "defines.js"}) == 0);
+    CHECK(run_node(dir, {dir / "defines.js", dir / "registers.js"}) == 3);
     fs::remove_all(dir);
 }
 
@@ -1114,10 +1373,7 @@ FRAMEWORK_TEST(a_float_attribute_out_of_float_range_is_refused) {
 // is checked at run time: printable keys that need escaping in a string
 // literal arrive as the same characters.
 FRAMEWORK_TEST(registered_shortcut_thunks_dispatch_their_key) {
-    if (!std::getenv("CODEGEN_NODE") || !*std::getenv("CODEGEN_NODE")) {
-        std::fprintf(stderr, "  SKIP: CODEGEN_NODE is not set\n");
-        return;
-    }
+    if (!node_available("shortcut thunks")) return;
     DesignIR ir;
     ir.root.type = "frame";
     CodeGenOptions js;
@@ -1140,6 +1396,69 @@ FRAMEWORK_TEST(registered_shortcut_thunks_dispatch_their_key) {
     write(dir / "no_thunk.js", "registerShortcut(27, 0, '__missing');\n");
     CHECK(run_node(dir, {dir / "no_thunk.js"}) == 3);
     fs::remove_all(dir);
+}
+
+// A knob's stroke color comes from its child ellipse and reaches the
+// plain-knob script's setBorder call as a string literal: a quote in it
+// cannot end the literal, and the script runs to its end without calling
+// injected().
+FRAMEWORK_TEST(a_knob_child_stroke_color_stays_inside_its_string) {
+    const std::string payload = "x');injected();//";
+    DesignIR ir;
+    ir.root.type = "frame";
+    IRNode knob;
+    knob.type = "frame";
+    knob.name = "Gain";
+    knob.audio_widget = AudioWidgetType::knob;
+    knob.style.width = 40.0f;
+    knob.style.height = 40.0f;
+    IRNode ring;
+    ring.type = "ellipse";
+    ring.attributes["stroke_color"] = payload;
+    knob.children.push_back(ring);
+    ir.root.children.push_back(knob);
+    CodeGenOptions js;
+    js.mode = CodeGenMode::bridge_native_js;
+    js.use_silver_knobs = false;
+    const std::string script = generate_pulp_js(ir, js);
+    const std::string border = line_with(script, "setBorder(");
+    std::fprintf(stderr, "  knob border: %s\n", border.c_str());
+    CHECK(border.find(", 'x\\');injected();//', 2.5, ") != std::string::npos);
+
+    if (!node_available("the knob script")) return;
+    const auto dir = scratch_dir();
+    write(dir / "knob.js", script);
+    CHECK(run_node(dir, {dir / "knob.js"}) == 0);
+    fs::remove_all(dir);
+}
+
+// A color whose rgb() or rgba() component is NaN or an infinity is no color
+// in the baked C++ or the Swift, where a finite one is converted.
+FRAMEWORK_TEST(a_non_finite_rgb_component_is_no_color) {
+    const auto outputs = [](const std::string& color) {
+        DesignIR ir;
+        ir.root.type = "frame";
+        IRNode panel;
+        panel.type = "frame";
+        panel.name = "Panel";
+        panel.style.width = 40.0f;
+        panel.style.height = 20.0f;
+        panel.style.background_color = color;
+        ir.root.children.push_back(panel);
+        return generate_from(ir, "Escape", "rgb_color");
+    };
+    const Outputs finite = outputs("rgba(1, 2, 3, 0.5)");
+    CHECK(finite.cpp_source.find("Color::rgba8(1, 2, 3, 128)") != std::string::npos);
+    CHECK(finite.swift_view.find("Color(.sRGB, red: ") != std::string::npos);
+    for (const char* color : {"rgba(1, 2, 3, nan)", "rgba(1, 2, 3, inf)", "rgb(nan, 2, 3)",
+                              "rgb(1, inf, 3)", "rgb(1, 2, -inf)"}) {
+        const Outputs out = outputs(color);
+        if (out.cpp_source.find("Color::rgba8(") != std::string::npos ||
+            out.swift_view.find("Color(.sRGB, red: ") != std::string::npos)
+            std::fprintf(stderr, "  %s was converted\n", color);
+        CHECK(out.cpp_source.find("Color::rgba8(") == std::string::npos);
+        CHECK(out.swift_view.find("Color(.sRGB, red: ") == std::string::npos);
+    }
 }
 
 // An alternate frame whose SVG does not resolve, on a frame that does, keeps
@@ -1194,4 +1513,10 @@ FRAMEWORK_TEST(an_unresolved_alternate_frame_keeps_its_slot_without_svg_parts) {
 
 } // namespace
 
-int main() { return framework_test::run_all(); }
+int main() {
+    if (const char* only = std::getenv("CODEGEN_BREAKOUT_CASE"); only && *only) {
+        auto& all = framework_test::cases();
+        std::erase_if(all, [&](const framework_test::Case& c) { return std::string(c.name) != only; });
+    }
+    return framework_test::run_all();
+}

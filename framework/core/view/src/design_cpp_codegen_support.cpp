@@ -157,9 +157,11 @@ static std::optional<std::array<unsigned, 4>> parse_rgb_color(std::string_view v
     if (parts.size() < 3) return std::nullopt;
     auto to_u8 = [](const std::string& t, bool* ok) -> unsigned {
         try { std::size_t idx = 0; double d = c_stod(t, &idx);
-              if (idx != t.size()) { *ok = false; return 0; }
+              // NaN or an infinity is not a channel; refusing it here keeps
+              // it out of the rounding and the conversion to unsigned.
+              if (idx != t.size() || !std::isfinite(d)) { *ok = false; return 0; }
               *ok = true;
-              return static_cast<unsigned>(std::clamp<long>(std::lround(d), 0, 255)); }
+              return static_cast<unsigned>(std::lround(std::clamp(d, 0.0, 255.0))); }
         catch (...) { *ok = false; return 0; }
     };
     bool ok = true;
@@ -169,7 +171,7 @@ static std::optional<std::array<unsigned, 4>> parse_rgb_color(std::string_view v
     unsigned a = 255;
     if (parts.size() >= 4) {
         try { std::size_t idx = 0; double af = c_stod(parts[3], &idx);
-              if (idx != parts[3].size()) return std::nullopt;
+              if (idx != parts[3].size() || !std::isfinite(af)) return std::nullopt;
               a = static_cast<unsigned>(std::clamp(af, 0.0, 1.0) * 255.0 + 0.5); }
         catch (...) { return std::nullopt; }
     }
