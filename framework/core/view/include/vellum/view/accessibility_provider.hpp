@@ -39,6 +39,53 @@ void* init_accessibility(View& root, void* native_window);
 /// Release any OS-side resources acquired in init_accessibility.
 void shutdown_accessibility(void* handle);
 
+/// Owns one provider handle from init_accessibility and shuts it down exactly
+/// once: on `release()`, or when the owner is destroyed, whichever comes
+/// first. A host can then end its provider on a normal exit and still not
+/// leak it when a callback destroys the host first. The shutdown function is
+/// a parameter so a test can observe it.
+class AccessibilityRegistration {
+public:
+    using Shutdown = void (*)(void*);
+
+    AccessibilityRegistration() = default;
+    explicit AccessibilityRegistration(void* handle, Shutdown shutdown = &shutdown_accessibility)
+        : handle_(handle), shutdown_(shutdown) {}
+    ~AccessibilityRegistration() { release(); }
+
+    AccessibilityRegistration(const AccessibilityRegistration&) = delete;
+    AccessibilityRegistration& operator=(const AccessibilityRegistration&) = delete;
+    AccessibilityRegistration(AccessibilityRegistration&& other) noexcept
+        : handle_(other.handle_), shutdown_(other.shutdown_) {
+        other.handle_ = nullptr;
+    }
+    AccessibilityRegistration& operator=(AccessibilityRegistration&& other) noexcept {
+        if (this != &other) {
+            release();
+            handle_ = other.handle_;
+            shutdown_ = other.shutdown_;
+            other.handle_ = nullptr;
+        }
+        return *this;
+    }
+
+    /// The handle for the provider calls (pump, geometry, notifications), or
+    /// nullptr when there is none or it was released.
+    void* get() const noexcept { return handle_; }
+
+    /// Shuts the provider down now; later calls, and the destructor, do
+    /// nothing.
+    void release() noexcept {
+        void* handle = handle_;
+        handle_ = nullptr;
+        if (handle && shutdown_) shutdown_(handle);
+    }
+
+private:
+    void* handle_ = nullptr;
+    Shutdown shutdown_ = &shutdown_accessibility;
+};
+
 /// Request the provider to re-walk the View tree. Call after large
 /// structural changes (tabs switched, panels added, etc.). Focus /
 /// value updates don't need this — those fire per-property events.

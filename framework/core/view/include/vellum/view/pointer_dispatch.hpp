@@ -294,11 +294,15 @@ void cancel_host_press(View& root, Point root_pt, uint16_t modifiers, View* capt
 /// buttons lost, so no stationary hover runs meanwhile.
 class HostPointerSession {
 public:
-    explicit HostPointerSession(View& root) : root_(&root) {}
+    explicit HostPointerSession(View& root)
+        : root_(&root), root_alive_(root.import_binding_lifetime_token()) {}
     ~HostPointerSession();
     HostPointerSession(const HostPointerSession&) = delete;
     HostPointerSession& operator=(const HostPointerSession&) = delete;
 
+    /// Destroying the session ends the press records of every button it holds
+    /// on its root, while that root is alive.
+    ///
     /// Cleared when the session is destroyed. Every routing call below runs
     /// widget, script and recognizer callbacks, and one may destroy the host
     /// that owns this session. A host copies this token before a call and,
@@ -309,8 +313,9 @@ public:
     /// The bit `button` has in a held-buttons mask; 0 for `none`.
     static std::uint8_t button_bit(MouseButton button) noexcept;
 
-    /// A button went down at `root_pt`. Returns true when a view captured the
-    /// press, so the host should capture the platform pointer.
+    /// A button went down at `root_pt`. Returns true when the host should
+    /// capture the platform pointer: a view captured the press, or a gesture
+    /// recognizer claimed it.
     bool press(Point root_pt, MouseButton button, uint16_t modifiers, int click_count);
 
     /// The pointer moved. With a captured view it is a drag, with a button
@@ -343,6 +348,7 @@ private:
     bool gesture_owns(MousePhase phase, uint16_t modifiers);
 
     View* root_;
+    std::weak_ptr<const std::uint64_t> root_alive_;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     ViewCapture capture_;
     MouseButton button_ = MouseButton::none;

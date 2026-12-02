@@ -7,6 +7,7 @@
 
 #include "framework_test.hpp"
 
+#include <vellum/view/accessibility_provider.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/view.hpp>
 
@@ -183,11 +184,18 @@ FRAMEWORK_TEST(a_motion_showing_an_unseen_release_cancels_the_captured_press) {
     CHECK(b->is_hovered());
 }
 
-// Stands in for a window host: it owns the session, and a callback may
-// destroy it.
+// A fake accessibility provider: shutting it down only counts.
+int g_provider_shutdowns = 0;
+int g_provider_handle = 0;
+void count_provider_shutdown(void*) { ++g_provider_shutdowns; }
+
+// Stands in for a window host: it owns the session and an accessibility
+// provider, and a callback may destroy it.
 struct Owner {
-    explicit Owner(View& root) : session(root) {}
+    explicit Owner(View& root)
+        : session(root), accessibility(&g_provider_handle, &count_provider_shutdown) {}
     HostPointerSession session;
+    AccessibilityRegistration accessibility;
 };
 
 // Where an Owner lives, so a use of it after a callback destroyed it is
@@ -253,11 +261,15 @@ FRAMEWORK_TEST(a_cancel_that_destroys_the_owner_during_a_resync_motion_ends_it) 
     Owner* owner = slot.create(root);
     deliver_hover_move(root, {50, 50});
     CHECK(owner->session.press({50, 50}, MouseButton::left, 0, 1));
+    // A second button is held through it all, and its release never comes
+    // either: the session that held it ends its press when destroyed.
+    CHECK(!owner->session.press({50, 50}, MouseButton::right, 0, 1));
 
     a->on_cancel = [&slot] { slot.destroy(); };
     HostPointerSession* session = &owner->session;
     const auto alive = session->alive_token();
-    session->motion({50, 50}, 0, 0);  // the left button is up
+    // Only the left button is up.
+    session->motion({50, 50}, 0, HostPointerSession::button_bit(MouseButton::right));
     CHECK(slot.destroyed());
     CHECK(!alive->load());
     CHECK(a->cancels == 1);
@@ -295,6 +307,68 @@ FRAMEWORK_TEST(a_cancel_that_destroys_the_owner_ends_cancel) {
     b->set_bounds({0, 0, 100, 100});
     CHECK(reevaluate_stationary_hover(root));
     CHECK(b->is_hovered());
+}
+
+// A cancel while the buttons are still held, with a second button held too.
+// The cancel callback destroys the owner: the session must end both presses
+// and must not record the cancelled button again after the callback.
+FRAMEWORK_TEST(a_cancel_that_destroys_the_owner_while_buttons_are_held_ends_their_presses) {
+    View root;
+    root.set_bounds({0, 0, 200, 100});
+    Cell* a = add<Cell>(root, {0, 0, 100, 100});
+    Cell* b = add<Cell>(root, {100, 0, 100, 100});
+    OwnerSlot slot;
+    Owner* owner = slot.create(root);
+    deliver_hover_move(root, {50, 50});
+    CHECK(owner->session.press({50, 50}, MouseButton::left, 0, 1));
+    CHECK(!owner->session.press({50, 50}, MouseButton::right, 0, 1));
+
+    a->on_cancel = [&slot] { slot.destroy(); };
+    HostPointerSession* session = &owner->session;
+    const auto alive = session->alive_token();
+    session->cancel(0, false);
+    CHECK(slot.destroyed());
+    CHECK(!alive->load());
+    CHECK(slot.untouched_since_destroy());
+
+    CHECK(!has_press_record(root));
+    a->set_bounds({100, 0, 100, 100});
+    b->set_bounds({0, 0, 100, 100});
+    CHECK(reevaluate_stationary_hover(root));
+    CHECK(b->is_hovered());
+}
+
+// The host shuts its accessibility provider down at the end of its loop and
+// is destroyed later: the provider is shut down once.
+FRAMEWORK_TEST(an_accessibility_provider_ended_on_exit_is_shut_down_once) {
+    View root;
+    root.set_bounds({0, 0, 200, 100});
+    g_provider_shutdowns = 0;
+    OwnerSlot slot;
+    Owner* owner = slot.create(root);
+    CHECK(owner->accessibility.get() == &g_provider_handle);
+    owner->accessibility.release();  // the loop's normal exit
+    CHECK(g_provider_shutdowns == 1);
+    CHECK(owner->accessibility.get() == nullptr);
+    slot.destroy();
+    CHECK(g_provider_shutdowns == 1);
+}
+
+// A pointer callback destroys the host before its loop could end: the
+// provider is still shut down, once.
+FRAMEWORK_TEST(an_accessibility_provider_is_shut_down_when_a_pointer_callback_destroys_its_host) {
+    View root;
+    root.set_bounds({0, 0, 200, 100});
+    Cell* a = add<Cell>(root, {0, 0, 100, 100});
+    g_provider_shutdowns = 0;
+    OwnerSlot slot;
+    Owner* owner = slot.create(root);
+    CHECK(owner->session.press({50, 50}, MouseButton::left, 0, 1));
+
+    a->on_cancel = [&slot] { slot.destroy(); };
+    owner->session.motion({50, 50}, 0, 0);  // the release was lost
+    CHECK(slot.destroyed());
+    CHECK(g_provider_shutdowns == 1);
 }
 
 } // namespace

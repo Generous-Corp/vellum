@@ -117,6 +117,8 @@ class SdlWindowHostImpl : public SdlWindowHost {
 
     ~SdlWindowHostImpl() {
         *alive_ = false;
+        // Before SDL and the window go: the provider walks this root.
+        accessibility_.release();
         root_.set_frame_clock(nullptr);
         shutdown_dispatcher();
 #ifdef PULP_HAS_SKIA
@@ -196,7 +198,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
         // host today) init_accessibility / accessibility_pump are honest no-ops.
         // The handle is sentinel-or-null when no a11y bus is reachable; pump and
         // shutdown both tolerate that.
-        accessibility_handle_ = init_accessibility(root_, nullptr);
+        accessibility_ = AccessibilityRegistration(init_accessibility(root_, nullptr));
 
         bool running = true;
         needs_repaint_ = true;
@@ -354,12 +356,12 @@ class SdlWindowHostImpl : public SdlWindowHost {
                 int origin_x = 0, origin_y = 0;
                 if (SDL_GetWindowPosition(window_, &origin_x, &origin_y)) {
                     const ViewportTransform t = viewport_transform();
-                    accessibility_set_window_geometry(accessibility_handle_, origin_x, origin_y,
+                    accessibility_set_window_geometry(accessibility_.get(), origin_x, origin_y,
                                                       t.scale, t.tx, t.ty);
                 }
             }
 #endif
-            accessibility_pump(accessibility_handle_);
+            accessibility_pump(accessibility_.get());
 
             if (idle_callback_)
                 idle_callback_();
@@ -386,8 +388,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
 
         if (!cancel_pointer(/*buttons_lost=*/true)) return;
         SDL_StopTextInput(window_);
-        shutdown_accessibility(accessibility_handle_);
-        accessibility_handle_ = nullptr;
+        accessibility_.release();
         shutdown_dispatcher();
         if (close_callback_) close_callback_();
     }
@@ -449,11 +450,12 @@ private:
     // Measured-dt source for the loop (SDL_GetPerformanceCounter).
     HostFramePump frame_pump_;
 
-    // Opaque OS-accessibility provider handle (Linux AT-SPI today). Owned for
-    // the lifetime of run_event_loop(): created after the window is shown,
-    // pumped each iteration, torn down on exit. Null / sentinel when no
-    // provider attaches (honest-fail), which pump + shutdown both tolerate.
-    void* accessibility_handle_ = nullptr;
+    // OS-accessibility provider (Linux AT-SPI today): created after the window
+    // is shown and pumped each iteration. Shut down exactly once, at the end
+    // of a normal event loop or when this host is destroyed, including by a
+    // callback that leaves the loop early. Null / sentinel when no provider
+    // attaches (honest-fail), which pump and shutdown both tolerate.
+    AccessibilityRegistration accessibility_;
 
     // Files accumulated across an in-flight native drag-drop sequence
     // (SDL_EVENT_DROP_BEGIN … DROP_FILE* … DROP_COMPLETE) and the last reported
