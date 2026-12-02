@@ -277,7 +277,9 @@ int run(const Options& options) {
         emit_options.cpp.emit_named_tokens = options.include_tokens;
         emit_options.cpp.emit_asset_constants = true;
         // Code generation reads what a faithful SVG node names relative to the
-        // document's own directory, as import and localization do.
+        // document's own directory, as import and localization do. Defence in
+        // depth for direct emit_design/generate_pulp_cpp callers; the CLI
+        // localizes and inlines faithful SVGs first.
         emit_options.cpp.asset_base_directory = fs::absolute(options.input).parent_path();
         targets = {{"cpp.header", paths.header}, {"cpp.source", paths.source},
                    {"cpp.binding_manifest", paths.binding_manifest}};
