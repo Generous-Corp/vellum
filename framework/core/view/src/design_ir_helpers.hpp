@@ -69,6 +69,10 @@ inline _locale_t c_numeric_locale() {
 inline double c_strtod(const char* text, char** end) {
     return _strtod_l(text, end, c_numeric_locale());
 }
+// strtof in the "C" locale.
+inline float c_strtof(const char* text, char** end) {
+    return _strtof_l(text, end, c_numeric_locale());
+}
 #else
 inline locale_t c_numeric_locale() {
     static const locale_t locale = newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(0));
@@ -78,12 +82,13 @@ inline locale_t c_numeric_locale() {
 inline double c_strtod(const char* text, char** end) {
     return strtod_l(text, end, c_numeric_locale());
 }
-#endif
-
-// strtof in the "C" locale.
+// strtof in the "C" locale. It parses at float precision, so a value float
+// cannot hold sets errno to ERANGE, whether it overflows or underflows,
+// rather than narrowing from a double to an infinity or to zero.
 inline float c_strtof(const char* text, char** end) {
-    return static_cast<float>(c_strtod(text, end));
+    return strtof_l(text, end, c_numeric_locale());
 }
+#endif
 
 // std::stod in the "C" locale: the number at the start of `text` (after
 // leading whitespace), with the count of characters read in `consumed`.
@@ -712,9 +717,11 @@ inline std::string read_asset_text(
 // `\xNN`: control characters and every line terminator (`\n`, `\r`, and
 // U+2028/U+2029 as their UTF-8 bytes), so the text cannot end the comment's
 // line, and a backslash, so a trailing one cannot splice the next generated
-// line into a C++ comment. The `/` of a `*/` and the second `?` of a `??` are
-// escaped too, so the text stays inert if a comment is ever written as a
-// block. Ordinary names stay readable.
+// line into a C++ comment. The second `?` of a `??` is escaped too, so no
+// trigraph (`??/` is a backslash before C++17) can do the same, and so is the
+// `/` of a `*/`. The output is for line comments only: it is not inert inside
+// a block comment, since a `/*` passes through and Swift nests block
+// comments. Ordinary names stay readable.
 inline std::string emit_comment(std::string_view text) {
     static constexpr char kHex[] = "0123456789ABCDEF";
     std::string out;

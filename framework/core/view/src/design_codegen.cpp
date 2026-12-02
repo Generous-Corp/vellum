@@ -93,13 +93,16 @@ static double finite_numeric_attribute(const IRNode& node,
 }
 
 // A captured layout size (`_layoutWidth` / `_layoutHeight`, whole pixels), or
-// nullopt when the node has none or its text is not one finite number, so the
-// caller falls back to the style or computed size.
+// nullopt when the node has none, its text is not one finite number, or it
+// comes to less than one whole pixel, so the caller falls back to the style or
+// computed size.
 static std::optional<int> captured_layout_size(const IRNode& node, const char* key) {
     const double value =
         finite_numeric_attribute(node, key, std::numeric_limits<double>::quiet_NaN());
     if (std::isnan(value)) return std::nullopt;
-    return static_cast<int>(std::clamp(value, 0.0, 1.0e6));
+    const int pixels = static_cast<int>(std::clamp(value, 0.0, 1.0e6));
+    if (pixels < 1) return std::nullopt;
+    return pixels;
 }
 
 // The generated call that hands a fader its captured art, or "" when neither
@@ -2632,11 +2635,8 @@ static void emit_js_container(const NativeEmit& e, int& var_counter,
     // Priority: _layoutHeight (from snapshot_layout) > style.height > fill > computed
     float fidelity_emitted_h = 0.0f;  // captured for the gross-size self-check
     if (const auto captured = captured_layout_size(node, "_layoutHeight")) {
-        const int lh = *captured;
-        if (lh > 0) {
-            ss << ind << "setFlex('" << id << "', 'height', " << lh << ");\n";
-            fidelity_emitted_h = static_cast<float>(lh);
-        }
+        ss << ind << "setFlex('" << id << "', 'height', " << *captured << ");\n";
+        fidelity_emitted_h = static_cast<float>(*captured);
     } else if (node.style.height) {
         ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(*node.style.height) << ");\n";
         fidelity_emitted_h = *node.style.height;
@@ -2651,11 +2651,8 @@ static void emit_js_container(const NativeEmit& e, int& var_counter,
     // Width: use _layoutWidth if available, then style.width
     float fidelity_emitted_w = 0.0f;  // captured for the gross-size self-check
     if (const auto captured = captured_layout_size(node, "_layoutWidth")) {
-        const int lw = *captured;
-        if (lw > 0) {
-            ss << ind << "setFlex('" << id << "', 'width', " << lw << ");\n";
-            fidelity_emitted_w = static_cast<float>(lw);
-        }
+        ss << ind << "setFlex('" << id << "', 'width', " << *captured << ");\n";
+        fidelity_emitted_w = static_cast<float>(*captured);
     } else if (node.style.width) {
         ss << ind << "setFlex('" << id << "', 'width', " << emit_js_number(*node.style.width) << ");\n";
         fidelity_emitted_w = *node.style.width;
@@ -3227,9 +3224,8 @@ std::string generate_pulp_js(const DesignIR& ir, const CodeGenOptions& opts) {
         // physical chord we're intercepting — so the bundled React
         // handler's `e.ctrlKey`, `e.metaKey`, `e.metaKey || e.ctrlKey`
         // checks all see the right state.
-        // Escape a key string for a single-quoted JS literal. Printable keys can
-        // include characters like `'` and `\`; escape them at emission time so
-        // generated shortcut thunks remain valid JS.
+        // A printable key can be `'` or `\`, so the key reaches the thunk
+        // through emit_js_string.
 
         auto emit_binding = [&](int kc, int mask, const std::string& key_str,
                                 const std::string& handler) {

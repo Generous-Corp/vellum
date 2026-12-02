@@ -544,6 +544,9 @@ void emit_widget_specific(CodeStream& out,
                 for (const char* key : {"svg_viewbox", "viewBox"}) {
                     if (auto viewbox = attr(node, key)) {
                         std::istringstream input(*viewbox);
+                        // Design text uses a '.' decimal whatever the global
+                        // C++ locale is.
+                        input.imbue(std::locale::classic());
                         float min_x = 0.0f, min_y = 0.0f, width = 0.0f, height = 0.0f;
                         if (input >> min_x >> min_y >> width >> height) {
                             emit_line(out, depth, opts.indent_spaces,

@@ -2090,7 +2090,7 @@ std::optional<float> float_attr(const IRNode& n, std::initializer_list<const cha
         auto it = n.attributes.find(k);
         if (it == n.attributes.end() || it->second.empty()) continue;
         char* end = nullptr;
-        const float v = std::strtof(it->second.c_str(), &end);
+        const float v = c_strtof(it->second.c_str(), &end);
         if (end != it->second.c_str()) return v;
     }
     return std::nullopt;

@@ -20,6 +20,7 @@
 #include "framework_test.hpp"
 
 #include <vellum/view/design_codegen.hpp>
+#include <vellum/view/design_import.hpp>
 #include <vellum/view/design_ir.hpp>
 
 #include <cerrno>
@@ -32,12 +33,14 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <locale>
 #include <optional>
 #include <regex>
 #include <stdexcept>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
@@ -370,7 +373,8 @@ const describe = (e) => {
 };
 const fail = (message) => { console.log(message); failed = failed || 3; };
 
-// Every free name resolves to a stub, named by the path that reached it. A
+// Every free name but the few defined below resolves to a stub, named by the
+// path that reached it. A
 // call or `new` on a stub calls each function it was handed, once, so the
 // handlers, thunks and timer callbacks the generated code registers run too
 // (a stub timer runs its callback at once). A callback that throws, or
@@ -409,10 +413,39 @@ function makeStub(path) {
   stubs.add(stub);
   return stub;
 }
+// `globalThis` keeps what the generated code assigns to it, so a shortcut
+// thunk it defines there can be found by name. registerShortcut calls the
+// thunk it names, once, and fails the run when there is none or it throws;
+// __dispatch__ records the key of each event a thunk sends, and
+// expectDispatchedKeys(...keys) fails the run unless those are exactly
+// `keys`, in order.
+const assigned = new Map();
+const globalObject = new Proxy(function () {}, {
+  get: (t, k) => (assigned.has(k) ? assigned.get(k)
+                  : makeStub('globalThis.' + (typeof k === 'symbol' ? '' : k))),
+  set: (t, k, v) => { assigned.set(k, v); return true; },
+  has: () => true,
+});
+const dispatchedKeys = [];
+const names = {
+  injected: () => { injectedCalls++; },
+  globalThis: globalObject,
+  expectDispatchedKeys: (...keys) => {
+    if (JSON.stringify(dispatchedKeys) !== JSON.stringify(keys))
+      fail('DISPATCHED ' + JSON.stringify(dispatchedKeys) + ', expected ' + JSON.stringify(keys));
+  },
+  __dispatch__: (target, type, event) => { dispatchedKeys.push(String(event.key)); },
+  registerShortcut: (keyCode, mask, name) => {
+    const thunk = assigned.get(name);
+    if (typeof thunk !== 'function') { fail('NO THUNK for shortcut ' + name); return; }
+    try { thunk(); } catch (e) { fail('THREW shortcut thunk ' + name + ': ' + describe(e)); }
+  },
+};
 const scope = new Proxy({}, {
   has: () => true,
-  get: (t, k) => (k === 'injected' ? () => { injectedCalls++; }
-                  : k === Symbol.unscopables ? undefined : makeStub(String(k))),
+  get: (t, k) => (k === Symbol.unscopables ? undefined
+                  : Object.prototype.hasOwnProperty.call(names, k) ? names[k]
+                  : makeStub(String(k))),
   set: () => true,
 });
 globalThis.__codegenScope = scope;
@@ -806,24 +839,49 @@ private:
     bool active_ = false;
 };
 
-// Generated code writes numbers with a '.' decimal and reads document numbers
-// that way under a decimal-comma C locale too: a typed fraction stays one
-// argument and a document "3.5" is still 3.5. The output still compiles,
-// parses and runs.
-FRAMEWORK_TEST(numbers_keep_a_point_decimal_under_a_decimal_comma_locale) {
-    std::optional<NumericLocale> locale;
-    for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8", "fr_FR.utf8"}) {
+const std::vector<const char*>& comma_locale_names() {
+    static const std::vector<const char*> names = {"de_DE.UTF-8", "de_DE.utf8", "de_DE",
+                                                   "fr_FR.UTF-8", "fr_FR.utf8"};
+    return names;
+}
+
+// Sets LC_NUMERIC to an installed decimal-comma locale in `locale`, and checks
+// that it writes a comma; false, after reporting the skip, when none is
+// installed.
+bool enter_comma_locale(std::optional<NumericLocale>& locale) {
+    for (const char* name : comma_locale_names()) {
         locale.emplace(name);
         if (locale->active()) break;
     }
     if (!locale->active()) {
         locale.reset();
         std::fprintf(stderr, "  SKIP: no decimal-comma locale is installed\n");
-        return;
+        return false;
     }
     char probe[16];
     std::snprintf(probe, sizeof(probe), "%.1f", 3.5);
     CHECK(std::string(probe) == "3,5");  // the locale really writes a comma
+    return true;
+}
+
+// The line of `text` holding `needle`, or "" when there is none.
+std::string line_with(const std::string& text, const std::string& needle) {
+    const auto at = text.find(needle);
+    if (at == std::string::npos) return {};
+    const auto begin = text.rfind('\n', at);
+    const auto end = text.find('\n', at);
+    return text.substr(begin == std::string::npos ? 0 : begin + 1,
+                       end == std::string::npos ? std::string::npos
+                                                : end - (begin == std::string::npos ? 0 : begin + 1));
+}
+
+// Generated code writes numbers with a '.' decimal and reads document numbers
+// that way under a decimal-comma C locale too: a typed fraction stays one
+// argument, and a document "3.5" (a fader track width, a path's miter limit)
+// is still 3.5. The output still compiles, parses and runs.
+FRAMEWORK_TEST(numbers_keep_a_point_decimal_under_a_decimal_comma_locale) {
+    std::optional<NumericLocale> locale;
+    if (!enter_comma_locale(locale)) return;
 
     DesignIR ir;
     ir.root.type = "frame";
@@ -844,8 +902,21 @@ FRAMEWORK_TEST(numbers_keep_a_point_decimal_under_a_decimal_comma_locale) {
     panel.style.width = 40.0f;
     panel.style.height = 20.0f;
     ir.root.children.push_back(panel);
+    IRNode stroked;
+    stroked.type = "path";
+    stroked.name = "Stroked";
+    stroked.attributes["path_data"] = "M0 0L10 10L20 0";
+    stroked.attributes["svg_stroke"] = "#445566";
+    stroked.attributes["svg_stroke_linecap"] = "round";
+    stroked.attributes["svg_stroke_linejoin"] = "miter";
+    stroked.attributes["svg_stroke_miterlimit"] = "3.5";
+    ir.root.children.push_back(stroked);
     const Outputs out = generate_from(ir, "Escape", "comma_locale");
 
+    const std::string stroke_style = line_with(out.js_bridge, "setSvgStrokeStyle(");
+    std::fprintf(stderr, "  stroke style: %s\n", stroke_style.c_str());
+    CHECK(stroke_style.find("', 'round', 'miter', 3.5);") != std::string::npos);
+    CHECK(out.cpp_source.find("->set_stroke_miter_limit(3.5f);") != std::string::npos);
     CHECK(single_call_argument(out.js_bridge, "setFaderTrackWidth") == "3.5");
     CHECK(out.js_bridge.find(", 0.5);") != std::string::npos);
     CHECK(out.js_bridge.find("0,5") == std::string::npos);
@@ -857,6 +928,217 @@ FRAMEWORK_TEST(numbers_keep_a_point_decimal_under_a_decimal_comma_locale) {
     files.add(dir, "comma_locale", out);
     locale.reset();  // the tools run as their own processes either way
     run_tools(dir, files);
+    fs::remove_all(dir);
+}
+
+// A path for one `type` primitive with `attributes`, from the same synthesis
+// the importers run; "" when it gets none.
+std::string synthesized_path(const std::string& type, float width, float height,
+                             const std::vector<std::pair<std::string, std::string>>& attributes = {}) {
+    IRNode root;
+    root.type = "frame";
+    IRNode shape;
+    shape.type = type;
+    shape.style.width = width;
+    shape.style.height = height;
+    shape.style.background_color = "#ff0000";
+    for (const auto& [key, value] : attributes) shape.attributes[key] = value;
+    root.children.push_back(shape);
+    synthesize_primitive_paths(root);
+    const auto& node = root.children.front();
+    const auto it = node.attributes.find("path_data");
+    return it == node.attributes.end() ? std::string{} : it->second;
+}
+
+// A primitive whose width or height is NaN or an infinity gets no synthesized
+// path; the same primitive with a finite size gets one.
+FRAMEWORK_TEST(a_primitive_with_a_non_finite_extent_gets_no_synthesized_path) {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    for (const char* type : {"ellipse", "circle", "polygon", "star"}) {
+        CHECK(!synthesized_path(type, 40.0f, 20.0f).empty());
+        CHECK(synthesized_path(type, nan, 20.0f).empty());
+        CHECK(synthesized_path(type, 40.0f, nan).empty());
+        CHECK(synthesized_path(type, inf, 20.0f).empty());
+        CHECK(synthesized_path(type, 40.0f, inf).empty());
+    }
+}
+
+// A star's inner radius reads as written under a decimal-comma C locale: its
+// path matches the one synthesized in the "C" locale.
+FRAMEWORK_TEST(a_star_inner_radius_reads_the_same_under_a_decimal_comma_locale) {
+    const std::vector<std::pair<std::string, std::string>> radius = {{"innerRadius", "0.25"}};
+    const std::string expected = synthesized_path("star", 40.0f, 40.0f, radius);
+    CHECK(!expected.empty());
+    // The radius changes the path, so a misread one would show.
+    CHECK(expected != synthesized_path("star", 40.0f, 40.0f, {{"innerRadius", "0"}}));
+    std::optional<NumericLocale> locale;
+    if (!enter_comma_locale(locale)) return;
+    CHECK(synthesized_path("star", 40.0f, 40.0f, radius) == expected);
+}
+
+// Sets the global C++ locale for the scope, and restores it.
+class GlobalLocale {
+public:
+    explicit GlobalLocale(const char* name) {
+        try {
+            saved_ = std::locale::global(std::locale(name));
+            active_ = true;
+        } catch (const std::runtime_error&) {
+        }
+    }
+    ~GlobalLocale() {
+        if (active_) std::locale::global(saved_);
+    }
+    bool active() const { return active_; }
+
+private:
+    std::locale saved_;
+    bool active_ = false;
+};
+
+// Under a global C++ locale with a decimal comma and digit grouping, the baked
+// C++ still reads an SVG viewBox's '.' decimals, and the script writes a
+// captured size with no grouping.
+FRAMEWORK_TEST(generated_code_ignores_the_global_cpp_locale) {
+    std::optional<GlobalLocale> locale;
+    for (const char* name : comma_locale_names()) {
+        locale.emplace(name);
+        if (locale->active()) break;
+    }
+    if (!locale->active()) {
+        locale.reset();
+        std::fprintf(stderr, "  SKIP: no decimal-comma locale is installed\n");
+        return;
+    }
+    {
+        std::istringstream in("12.5");
+        float value = 0.0f;
+        in >> value;
+        std::ostringstream grouped;
+        grouped << 1200;
+        // The locale really reads a '.' differently and groups digits.
+        CHECK(!(in && value == 12.5f));
+        CHECK(grouped.str() != "1200");
+    }
+
+    DesignIR ir;
+    ir.root.type = "frame";
+    IRNode path;
+    path.type = "path";
+    path.name = "Shape";
+    path.attributes["path_data"] = "M0 0L10 10";
+    path.attributes["svg_viewbox"] = "0 0 12.5 7.25";
+    ir.root.children.push_back(path);
+    IRNode panel;
+    panel.type = "frame";
+    panel.name = "Panel";
+    panel.attributes["_layoutHeight"] = "1200";
+    ir.root.children.push_back(panel);
+    const Outputs out = generate_from(ir, "Escape", "global_locale");
+    locale.reset();
+
+    CHECK(out.cpp_source.find("->set_viewbox(12.5f, 7.25f);") != std::string::npos);
+    CHECK(out.js_bridge.find("'height', 1200);") != std::string::npos);
+}
+
+// A captured size that is not at least one whole pixel (a fraction, zero, a
+// negative or non-numeric text) is no override: the container falls back to
+// its style size. A usable captured size wins over the style.
+FRAMEWORK_TEST(an_unusable_captured_size_falls_back_to_the_style_size) {
+    DesignIR ir;
+    ir.root.type = "frame";
+    int style_size = 30;
+    for (const char* captured : {"0.4", "0", "-3", "abc"}) {
+        IRNode node;
+        node.type = "frame";
+        node.name = std::string("Captured ") + captured;
+        node.attributes["_layoutHeight"] = captured;
+        node.attributes["_layoutWidth"] = captured;
+        node.style.height = static_cast<float>(style_size);
+        node.style.width = static_cast<float>(style_size + 100);
+        ir.root.children.push_back(node);
+        ++style_size;
+    }
+    IRNode usable;
+    usable.type = "frame";
+    usable.name = "Usable";
+    usable.attributes["_layoutHeight"] = "48";
+    usable.attributes["_layoutWidth"] = "148";
+    usable.style.height = 34.0f;
+    usable.style.width = 134.0f;
+    ir.root.children.push_back(usable);
+    const Outputs out = generate_from(ir, "Escape", "captured_size");
+
+    for (int size = 30; size < 34; ++size) {
+        CHECK(out.js_bridge.find("'height', " + std::to_string(size) + ");") != std::string::npos);
+        CHECK(out.js_bridge.find("'width', " + std::to_string(size + 100) + ");") !=
+              std::string::npos);
+    }
+    CHECK(out.js_bridge.find("'height', 48);") != std::string::npos);
+    CHECK(out.js_bridge.find("'width', 148);") != std::string::npos);
+    CHECK(out.js_bridge.find("'height', 34);") == std::string::npos);
+    CHECK(out.js_bridge.find("'height', 0);") == std::string::npos);
+}
+
+// The baked C++ for one path whose stroke width is `text`.
+std::string cpp_for_stroke_width(const std::string& text) {
+    DesignIR ir;
+    ir.root.type = "frame";
+    IRNode path;
+    path.type = "path";
+    path.name = "Stroked";
+    path.attributes["path_data"] = "M0 0L10 10";
+    path.attributes["svg_stroke"] = "#445566";
+    path.attributes["svg_stroke_width"] = text;
+    ir.root.children.push_back(path);
+    CppExportOptions cpp;
+    cpp.function_name = "build_stroke";
+    cpp.header_filename = "stroke.hpp";
+    return generate_pulp_cpp(ir, ir.asset_manifest, cpp).source;
+}
+
+// A document number a float cannot hold is refused, whether it overflows or
+// underflows, rather than written as an infinity's fallback or as zero.
+FRAMEWORK_TEST(a_float_attribute_out_of_float_range_is_refused) {
+    CHECK(cpp_for_stroke_width("2.5").find("->set_stroke_width(2.5f);") != std::string::npos);
+    for (const char* text : {"1e60", "-1e60", "1e-60", "-1e-60"}) {
+        const std::string cpp = cpp_for_stroke_width(text);
+        const std::string line = line_with(cpp, "->set_stroke_width(");
+        if (!line.empty()) std::fprintf(stderr, "  %s: %s\n", text, line.c_str());
+        CHECK(line.empty());
+    }
+}
+
+// The runner calls each registered shortcut thunk, so the key it dispatches
+// is checked at run time: printable keys that need escaping in a string
+// literal arrive as the same characters.
+FRAMEWORK_TEST(registered_shortcut_thunks_dispatch_their_key) {
+    if (!std::getenv("CODEGEN_NODE") || !*std::getenv("CODEGEN_NODE")) {
+        std::fprintf(stderr, "  SKIP: CODEGEN_NODE is not set\n");
+        return;
+    }
+    DesignIR ir;
+    ir.root.type = "frame";
+    CodeGenOptions js;
+    js.mode = CodeGenMode::bridge_native_js;
+    for (const char* key : {"'", "\\", "\"", "Escape"}) {
+        DetectedShortcut shortcut;
+        shortcut.key = key;
+        shortcut.pattern = key;
+        shortcut.handler_excerpt = "handler";
+        js.shortcuts.push_back(shortcut);
+    }
+    const auto dir = scratch_dir();
+    write(dir / "shortcuts.js", generate_pulp_js(ir, js));
+    write(dir / "check.js", R"JS(expectDispatchedKeys("'", "\\", "\"", "Escape");
+)JS");
+    CHECK(run_node(dir, {dir / "shortcuts.js", dir / "check.js"}) == 0);
+    // The check fails when no thunk ran.
+    CHECK(run_node(dir, {dir / "check.js"}) == 3);
+    // A registered name with no thunk fails the run.
+    write(dir / "no_thunk.js", "registerShortcut(27, 0, '__missing');\n");
+    CHECK(run_node(dir, {dir / "no_thunk.js"}) == 3);
     fs::remove_all(dir);
 }
 
