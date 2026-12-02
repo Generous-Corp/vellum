@@ -8,6 +8,7 @@
 #include "framework_test.hpp"
 
 #include <vellum/view/accessibility_provider.hpp>
+#include <vellum/view/gesture.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/view.hpp>
 
@@ -369,6 +370,239 @@ FRAMEWORK_TEST(an_accessibility_provider_is_shut_down_when_a_pointer_callback_de
     owner->session.motion({50, 50}, 0, 0);  // the release was lost
     CHECK(slot.destroyed());
     CHECK(g_provider_shutdowns == 1);
+}
+
+// ── Owner destroyed inside each routing callback ─────────────────────────
+//
+// Every place HostPointerSession runs a callback, a callback may destroy the
+// host that owns it. Wherever that happens, the root must be left with no
+// press the dead session opened, so stationary hover resumes on the next
+// settle. One fixture drives each site; only the hook that destroys the owner
+// differs.
+
+// A view whose handlers run a hook.
+class HookCell : public View {
+public:
+    void on_mouse_down(Point) override { if (on_down) on_down(); }
+    void on_mouse_drag(Point) override { if (on_drag) on_drag(); }
+    void on_mouse_up(Point) override { if (on_up) on_up(); }
+    void on_mouse_cancel(Point) override { if (on_cancel) on_cancel(); }
+    void on_mouse_enter() override { if (on_enter) on_enter(); }
+    void on_focus_changed(bool gained) override {
+        View::on_focus_changed(gained);
+        if (on_focus) on_focus();
+    }
+    std::function<void()> on_down, on_drag, on_up, on_cancel, on_enter, on_focus;
+};
+
+// A root whose hit test runs a hook.
+class HookRoot : public View {
+public:
+    View* hit_test(vellum::view::Point p) override {
+        if (on_hit) on_hit();
+        return View::hit_test(p);
+    }
+    std::function<void()> on_hit;
+};
+
+// Moves to `began` on the phase it is told and to `ended` on release; its
+// callbacks run inside the session's gesture check.
+class PhaseRecognizer : public GestureRecognizer {
+public:
+    explicit PhaseRecognizer(MousePhase phase) : phase_(phase) {}
+
+protected:
+    void on_pointer_event(const MouseEvent& event, const GestureContext&) override {
+        if (event.phase == phase_ && state() == GestureState::possible)
+            transition_to(phase_ == MousePhase::release ? GestureState::ended
+                                                        : GestureState::began);
+    }
+
+private:
+    MousePhase phase_;
+};
+
+enum class Site {
+    press_overlay_dismissal,
+    press_hit_test,
+    press_focus,
+    press_recognizer,
+    press_context_menu,
+    press_mouse_down,
+    motion_recognizer,
+    motion_drag,
+    release_recognizer,
+    release_mouse_up,
+    cancel_still_held,
+    cancel_buttons_lost,
+    resync_cancel,
+    resync_follow_on_hover,
+};
+
+struct SiteScene {
+    HookRoot root;
+    HookCell* a = nullptr;  // the press target
+    HookCell* b = nullptr;  // a second view beside it
+    View* popup = nullptr;
+    OwnerSlot slot;
+    Owner* owner = nullptr;
+    std::function<void()> kill;
+
+    SiteScene() {
+        root.set_bounds({0, 0, 200, 100});
+        a = add<HookCell>(root, {0, 0, 100, 100});
+        b = add<HookCell>(root, {100, 0, 100, 100});
+        popup = add<View>(root, {180, 80, 20, 20});
+        owner = slot.create(root);
+        kill = [this] {
+            if (!slot.destroyed()) slot.destroy();
+        };
+        deliver_hover_move(root, {50, 50});
+    }
+};
+
+// Drives one site until the owner is destroyed inside its callback.
+void drive(SiteScene& s, Site site) {
+    HostPointerSession& session = s.owner->session;
+    const auto left = MouseButton::left;
+    switch (site) {
+        case Site::press_overlay_dismissal:
+            s.popup->set_overlay_consumes_outside_click(true);
+            s.popup->on_overlay_dismissed = s.kill;
+            s.popup->claim_overlay();
+            session.press({50, 50}, left, 0, 1);
+            break;
+        case Site::press_hit_test:
+            s.root.on_hit = s.kill;
+            session.press({50, 50}, left, 0, 1);
+            break;
+        case Site::press_focus:
+            s.a->set_focusable(true);
+            s.a->on_focus = s.kill;
+            session.press({50, 50}, left, 0, 1);
+            break;
+        case Site::press_recognizer: {
+            auto& r = s.root.add_gesture_recognizer(
+                std::make_unique<PhaseRecognizer>(MousePhase::press));
+            r.on_began = [&s](GestureRecognizer&) { s.kill(); };
+            session.press({50, 50}, left, 0, 1);
+            break;
+        }
+        case Site::press_context_menu:
+            s.a->on_context_menu = [&s](vellum::view::Point) { s.kill(); };
+            session.press({50, 50}, MouseButton::right, 0, 1);
+            break;
+        case Site::press_mouse_down:
+            s.a->on_down = s.kill;
+            session.press({50, 50}, left, 0, 1);
+            break;
+        case Site::motion_recognizer: {
+            auto& r = s.root.add_gesture_recognizer(
+                std::make_unique<PhaseRecognizer>(MousePhase::drag));
+            r.on_began = [&s](GestureRecognizer&) { s.kill(); };
+            CHECK(session.press({50, 50}, left, 0, 1));
+            session.motion({55, 50}, 0);
+            break;
+        }
+        case Site::motion_drag:
+            s.a->on_drag = s.kill;
+            CHECK(session.press({50, 50}, left, 0, 1));
+            session.motion({55, 50}, 0);
+            break;
+        case Site::release_recognizer: {
+            auto& r = s.root.add_gesture_recognizer(
+                std::make_unique<PhaseRecognizer>(MousePhase::release));
+            r.on_ended = [&s](GestureRecognizer&) { s.kill(); };
+            CHECK(session.press({50, 50}, left, 0, 1));
+            session.release({50, 50}, left, 0);
+            break;
+        }
+        case Site::release_mouse_up:
+            s.a->on_up = s.kill;
+            CHECK(session.press({50, 50}, left, 0, 1));
+            session.release({50, 50}, left, 0);
+            break;
+        case Site::cancel_still_held:
+            s.a->on_cancel = s.kill;
+            CHECK(session.press({50, 50}, left, 0, 1));
+            CHECK(!session.press({50, 50}, MouseButton::right, 0, 1));
+            session.cancel(0, false);
+            break;
+        case Site::cancel_buttons_lost:
+            s.a->on_cancel = s.kill;
+            CHECK(session.press({50, 50}, left, 0, 1));
+            session.cancel(0, true);
+            break;
+        case Site::resync_cancel:
+            s.a->on_cancel = s.kill;
+            CHECK(session.press({50, 50}, left, 0, 1));
+            CHECK(!session.press({50, 50}, MouseButton::right, 0, 1));
+            session.motion({50, 50}, 0, HostPointerSession::button_bit(MouseButton::right));
+            break;
+        case Site::resync_follow_on_hover:
+            // Every button is up; the motion that reports it is then a hover
+            // onto the other view.
+            s.b->on_enter = s.kill;
+            CHECK(session.press({50, 50}, left, 0, 1));
+            session.motion({150, 50}, 0, 0);
+            break;
+    }
+}
+
+// The owner died inside `site`: no press it opened remains, and a view slid
+// under the still pointer is hovered on the next settle.
+void check_site(Site site) {
+    SiteScene s;
+    drive(s, site);
+    CHECK(s.slot.destroyed());
+    CHECK(s.slot.untouched_since_destroy());
+    CHECK(!has_press_record(s.root));
+    HookCell* fresh = add<HookCell>(s.root, {0, 0, 200, 100});
+    CHECK(reevaluate_stationary_hover(s.root));
+    CHECK(fresh->is_hovered());
+}
+
+FRAMEWORK_TEST(owner_destroyed_in_an_overlay_dismissal_on_press_leaves_no_press) {
+    check_site(Site::press_overlay_dismissal);
+}
+FRAMEWORK_TEST(owner_destroyed_in_a_hit_test_on_press_leaves_no_press) {
+    check_site(Site::press_hit_test);
+}
+FRAMEWORK_TEST(owner_destroyed_in_a_focus_change_on_press_leaves_no_press) {
+    check_site(Site::press_focus);
+}
+FRAMEWORK_TEST(owner_destroyed_inside_a_recognizer_callback_on_press_leaves_no_press) {
+    check_site(Site::press_recognizer);
+}
+FRAMEWORK_TEST(owner_destroyed_in_a_context_menu_on_press_leaves_no_press) {
+    check_site(Site::press_context_menu);
+}
+FRAMEWORK_TEST(owner_destroyed_in_mouse_down_leaves_no_press) {
+    check_site(Site::press_mouse_down);
+}
+FRAMEWORK_TEST(owner_destroyed_inside_a_recognizer_callback_on_motion_leaves_no_press) {
+    check_site(Site::motion_recognizer);
+}
+FRAMEWORK_TEST(owner_destroyed_in_a_drag_leaves_no_press) {
+    check_site(Site::motion_drag);
+}
+FRAMEWORK_TEST(owner_destroyed_inside_a_recognizer_callback_on_release_leaves_no_press) {
+    check_site(Site::release_recognizer);
+}
+FRAMEWORK_TEST(owner_destroyed_in_mouse_up_leaves_no_press) {
+    check_site(Site::release_mouse_up);
+}
+FRAMEWORK_TEST(owner_destroyed_in_a_cancel_with_buttons_held_leaves_no_press) {
+    check_site(Site::cancel_still_held);
+}
+FRAMEWORK_TEST(owner_destroyed_in_a_cancel_with_buttons_lost_leaves_no_press) {
+    check_site(Site::cancel_buttons_lost);
+}
+FRAMEWORK_TEST(owner_destroyed_in_a_resync_cancel_leaves_no_press) {
+    check_site(Site::resync_cancel);
+}
+FRAMEWORK_TEST(owner_destroyed_in_the_hover_after_a_resync_leaves_no_press) {
+    check_site(Site::resync_follow_on_hover);
 }
 
 } // namespace

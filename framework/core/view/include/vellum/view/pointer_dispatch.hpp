@@ -300,8 +300,8 @@ public:
     HostPointerSession(const HostPointerSession&) = delete;
     HostPointerSession& operator=(const HostPointerSession&) = delete;
 
-    /// Destroying the session ends the press records of every button it holds
-    /// on its root, while that root is alive.
+    /// Destroying the session ends every press record it opened on its root
+    /// and has not ended, while that root is alive.
     ///
     /// Cleared when the session is destroyed. Every routing call below runs
     /// widget, script and recognizer callbacks, and one may destroy the host
@@ -346,6 +346,8 @@ public:
 
 private:
     bool gesture_owns(MousePhase phase, uint16_t modifiers);
+    void open_press(MouseButton button, Point root_pt, uint16_t modifiers);
+    void close_press(MouseButton button);
 
     View* root_;
     std::weak_ptr<const std::uint64_t> root_alive_;
@@ -353,6 +355,9 @@ private:
     ViewCapture capture_;
     MouseButton button_ = MouseButton::none;
     std::uint8_t held_ = 0;
+    // Press records this session opened on its root and has not ended, as
+    // `button_bit` bits; its destructor ends them.
+    std::uint8_t opened_ = 0;
     Point point_{};
     int click_count_ = 1;
 };
