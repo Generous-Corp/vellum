@@ -436,6 +436,7 @@ enum class Site {
     cancel_still_held,
     cancel_buttons_lost,
     resync_cancel,
+    resync_cancel_both_lost,
     resync_follow_on_hover,
 };
 
@@ -539,6 +540,14 @@ void drive(SiteScene& s, Site site) {
             CHECK(!session.press({50, 50}, MouseButton::right, 0, 1));
             session.motion({50, 50}, 0, HostPointerSession::button_bit(MouseButton::right));
             break;
+        case Site::resync_cancel_both_lost:
+            // Both releases were lost; the right button's press is not the
+            // captured one, so only the session can end it.
+            s.a->on_cancel = s.kill;
+            CHECK(session.press({50, 50}, left, 0, 1));
+            CHECK(!session.press({50, 50}, MouseButton::right, 0, 1));
+            session.motion({50, 50}, 0, 0);
+            break;
         case Site::resync_follow_on_hover:
             // Every button is up; the motion that reports it is then a hover
             // onto the other view.
@@ -600,6 +609,9 @@ FRAMEWORK_TEST(owner_destroyed_in_a_cancel_with_buttons_lost_leaves_no_press) {
 }
 FRAMEWORK_TEST(owner_destroyed_in_a_resync_cancel_leaves_no_press) {
     check_site(Site::resync_cancel);
+}
+FRAMEWORK_TEST(owner_destroyed_in_a_resync_cancel_with_both_releases_lost_leaves_no_press) {
+    check_site(Site::resync_cancel_both_lost);
 }
 FRAMEWORK_TEST(owner_destroyed_in_the_hover_after_a_resync_leaves_no_press) {
     check_site(Site::resync_follow_on_hover);
