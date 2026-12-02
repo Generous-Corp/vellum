@@ -7,6 +7,7 @@
 #include <vellum/view/text_accessibility.hpp>
 #include <vellum/view/window_host.hpp>
 #include <vellum/render/gpu_surface.hpp>
+#include <vellum/runtime/log.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/canvas/canvas.hpp>
@@ -19,8 +20,10 @@
 #import <QuartzCore/QuartzCore.h>
 #include <objc/runtime.h>
 #include <objc/message.h>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -349,6 +352,7 @@ public:
         }
     }
     ~MacPluginViewHost() override {
+        alive_->store(false, std::memory_order_release);
         view_.repaintBlock = nil;
         view_.backingChangedBlock = nil;
         view_.pointTransform = nil;
@@ -468,6 +472,13 @@ public:
         return render::HeadlessSurface::encode_png(rgba);
     }
     bool paint() {
+        // Layout runs widget callbacks, and one may destroy this host: keep the
+        // view alive across them and touch nothing of the host once its token
+        // says it is gone.
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+#if !__has_feature(objc_arc)
+        [[view_ retain] autorelease];
+#endif
         // Focus can change without an input event (a script focuses or blurs a
         // field); a frame is where that is noticed.
         if (shares_keyboard_) sync_key_focus(view_, true);
@@ -488,6 +499,9 @@ public:
             settling_depth_ > 0 && !live_frame_presented_ &&
             std::chrono::steady_clock::now() - parented_at_ < kOpenSettleWindow;
         CAMetalLayer* layer = view_.metalLayer;
+        layout_scene();
+        if (!alive->load(std::memory_order_acquire)) return false;
+        queue_stationary_hover_settle();
         if (!gpu_ready_ || !gpu_->begin_frame()) return false;
         auto* c = skia_->begin_frame();
         if (!c) { gpu_->end_frame(); return false; }
@@ -539,6 +553,80 @@ private:
     bool has_design_viewport() const {
         return design_width_ > 0.0f && design_height_ > 0.0f;
     }
+    // Complete the layout this frame paints. Under a design viewport the host
+    // owns the root's size and layout; otherwise the embedding lays the root
+    // out and this does nothing.
+    void layout_scene() {
+        float sx, sy, tx, ty;
+        if (!design_viewport_transform(sx, sy, tx, ty)) return;
+        root_.set_bounds({0, 0, design_width_, design_height_});
+        root_.layout_children_if_needed();
+    }
+    // Content may have moved under a pointer that did not, and no pointer
+    // event will say so. This host paints synchronously whenever anything asks
+    // for a repaint, so a frame can run inside any handler: a pointer, key,
+    // context-menu or timer callback, a script task, a drop. Settling hover
+    // there would run hover callbacks inside that handler's stack. The frame
+    // therefore queues the settle on the main queue, at most one at a time,
+    // and the queued block repaints when hover changed.
+    void queue_stationary_hover_settle() {
+        // A frame something else asked for (input, a script, an animation)
+        // starts a new chain; a frame a settle painted continues one, and the
+        // chain ends at its bound until the next such outside frame.
+        if (!in_hover_settle_frame_)
+            chained_hover_settles_ = 0;
+        else if (chained_hover_settles_ >= kMaxChainedHoverSettles)
+            return;
+        if (settle_queued_) return;
+        settle_queued_ = true;
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        MacPluginViewHost* host = this;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            // The host may be gone by the time the queue gets here.
+            if (!alive->load(std::memory_order_acquire)) return;
+            host->settle_stationary_hover(alive);
+        });
+    }
+    // Runs from the main queue. Layout, hover and paint callbacks all run in
+    // here, and any of them may throw or destroy this host: a throw is logged
+    // rather than let out of a block the main queue runs, and nothing of the
+    // host is touched once its token says it is gone.
+    void settle_stationary_hover(const std::shared_ptr<std::atomic<bool>>& alive) {
+        settle_queued_ = false;
+#if __has_feature(objc_arc)
+        VellumMirrorMetalView* view = view_;
+#else
+        VellumMirrorMetalView* view = [[view_ retain] autorelease];
+#endif
+        // Every frame painted during the settle, by its own repaint or by a
+        // callback asking for one, was caused by it.
+        in_hover_settle_frame_ = true;
+        try {
+            layout_scene();
+            if (!alive->load(std::memory_order_acquire)) return;
+            const bool changed = [view reconcileStationaryHover];
+            if (!alive->load(std::memory_order_acquire)) return;
+            // AppKit re-asks which cursor to show on pointer motion only, so the
+            // content now under the still pointer publishes its cursor here.
+            [view refreshHoverCursor];
+            if (!alive->load(std::memory_order_acquire)) return;
+            if (!changed) {
+                chained_hover_settles_ = 0;
+            } else {
+                // When layout depends on hover (a hovered cell resizes and the
+                // pointer lands on its neighbour) each frame a settle paints
+                // could change hover again, forever; paint() stops queuing
+                // after a bounded chain.
+                ++chained_hover_settles_;
+                repaint();
+            }
+        } catch (const std::exception& e) {
+            runtime::log_warn("plug-in editor hover settle failed: {}", e.what());
+        } catch (...) {
+            runtime::log_warn("plug-in editor hover settle failed: unknown exception");
+        }
+        if (alive->load(std::memory_order_acquire)) in_hover_settle_frame_ = false;
+    }
     void paint_scene(canvas::Canvas& canvas) {
         canvas.set_fill_color(canvas::Color::hex(background_rgb_));
         canvas.fill_rect(0, 0, size_.width, size_.height);
@@ -573,6 +661,14 @@ private:
     bool design_top_align_ = false;
     std::unique_ptr<render::GpuSurface> gpu_; std::unique_ptr<render::SkiaSurface> skia_;
     std::size_t presented_frame_count_ = 0;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    bool settle_queued_ = false;
+    // Consecutive settles that changed hover, each settling a frame the
+    // previous one painted; bounded so hover-dependent layout cannot repaint
+    // forever.
+    static constexpr int kMaxChainedHoverSettles = 2;
+    int chained_hover_settles_ = 0;
+    bool in_hover_settle_frame_ = false;
     // See paint(): which frames are presented with the transaction.
     struct Settling {
         explicit Settling(MacPluginViewHost& host) : host_(host) { ++host_.settling_depth_; }

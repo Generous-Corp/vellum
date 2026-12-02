@@ -2663,39 +2663,87 @@ void View::simulate_hover(Point root_pos) {
         if (view == this) break;
     }
 
-    std::function<void(View*)> clear_stale_hover = [&](View* view) {
+    // Every exit and enter runs widget and script callbacks, and a callback may
+    // remove, destroy or replace any view, including one this pass has yet to
+    // visit. So every view the pass will touch is captured before the first
+    // callback runs, each callback runs under a dispatch lease, and each view is
+    // re-resolved in this tree before it is touched.
+    std::vector<ViewCapture> path_captures;  // hit view first
+    path_captures.reserve(hover_path.size());
+    for (View* view : hover_path) {
+        ViewCapture capture;
+        capture.set(view);
+        path_captures.push_back(capture);
+    }
+    std::vector<ViewCapture> stale;
+    std::function<void(View*)> collect_stale = [&](View* view) {
         for (size_t i = 0; i < view->child_count(); ++i)
-            clear_stale_hover(view->child_at(i));
+            collect_stale(view->child_at(i));
         if (view->hovered_
-            && std::find(hover_path.begin(), hover_path.end(), view)
-                == hover_path.end())
-            view->set_hovered(false);
+            && std::find(hover_path.begin(), hover_path.end(), view) == hover_path.end()) {
+            ViewCapture capture;
+            capture.set(view);
+            stale.push_back(capture);
+        }
     };
-    clear_stale_hover(this);
+    collect_stale(this);
 
-    for (auto it = hover_path.rbegin(); it != hover_path.rend(); ++it)
-        (*it)->set_hovered(true);
+    // Record where the pointer now is before any callback runs, and forget the
+    // path hover was last established on. A frame a callback paints, which
+    // re-evaluates hover, then looks at the new position and finds no path to
+    // reuse, rather than re-hovering what lies under the old one.
+    {
+        auto& hover = tree_interaction().hover_pointer;
+        hover.position = root_pos;
+        hover.over_surface = local_bounds().contains(root_pos);
+        hover.path.clear();
+    }
+
+    for (const auto& capture : stale) {
+        if (View* view = capture.live_in(*this)) {
+            DispatchLease lease(*view);
+            view->set_hovered(false);
+        }
+    }
+    for (auto it = path_captures.rbegin(); it != path_captures.rend(); ++it) {
+        if (View* view = it->live_in(*this)) {
+            DispatchLease lease(*view);
+            view->set_hovered(true);
+        }
+    }
+
+    // Record the path this pass established, so a later frame can tell
+    // whether the content under a still pointer has changed. A hit view that a
+    // callback removed is not recorded, so the next frame looks again. A
+    // callback may also have moved the pointer on (a nested hover pass); the
+    // path describes this pass's position only while that is still current.
+    View* live_target = target ? path_captures.front().live_in(*this) : nullptr;
+    {
+        auto& hover = tree_interaction().hover_pointer;
+        const bool still_here =
+            hover.position.x == root_pos.x && hover.position.y == root_pos.y;
+        if (live_target && still_here) hover.path = path_captures;
+    }
 
     if (vellum::view::motion::input_recording_enabled()) {
-        const std::string id = target ? target->id() : std::string();
+        const std::string id = live_target ? live_target->id() : std::string();
         std::vector<std::pair<std::string, double>> coords;
         coords.emplace_back("x", static_cast<double>(root_pos.x));
         coords.emplace_back("y", static_cast<double>(root_pos.y));
         vellum::view::motion::record_simulated_input("hover", id, std::move(coords));
     }
-    if (target) {
+    if (live_target) {
         // Also deliver a positioned hover sample so a widget can track which
         // sub-region of itself the pointer is over (e.g. the
         // inspector ToolStrip's per-button tooltip, which set_hovered() alone
         // can't drive because on_mouse_enter carries no coordinate). Convert
-        // the root-space point into the target's local space by subtracting
-        // its accumulated bounds origin up the parent chain.
-        float ox = 0.0f, oy = 0.0f;
-        for (View* v = target; v; v = v->parent()) {
-            ox += v->bounds().x;
-            oy += v->bounds().y;
-        }
-        target->on_hover_move(Point{root_pos.x - ox, root_pos.y - oy});
+        // the root-space point with the same scale- and scroll-aware walk the
+        // press and move verbs use, so a row inside a scrolled list sees where
+        // the pointer is in the row, not in the unscrolled content.
+        const Point local = point_to_local(root_pos, live_target, this);
+        tree_interaction().hover_pointer.local = local;
+        DispatchLease lease(*live_target);
+        live_target->on_hover_move(local);
     }
 }
 

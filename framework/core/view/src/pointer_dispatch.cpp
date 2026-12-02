@@ -7,6 +7,7 @@
 #include "pointer_dispatch_internal.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace vellum::view {
@@ -323,6 +324,43 @@ void clear_pointer_presses(View& root, int pointer_id) {
                   records.end());
 }
 
+// A press, drag or release puts a mouse or pen at `root_pt`: it is where the
+// pointer hovers once its buttons are up. A finger that lifts hovers nowhere,
+// so touch leaves the record alone.
+void note_physical_pointer(View& root, Point root_pt, uint16_t modifiers,
+                           const PointerAttributes& pointer) {
+    if (pointer.type == PointerType::touch) return;
+    auto& hover = root.tree_interaction().hover_pointer;
+    hover.position = root_pt;
+    hover.over_surface = root.local_bounds().contains(root_pt);
+    hover.modifiers = modifiers;
+    hover.type = pointer.type;
+    hover.pointer_id = pointer.pointer_id;
+    hover.pressure = pointer.pressure;
+    hover.altitude_angle = pointer.altitude_angle;
+    hover.azimuth_angle = pointer.azimuth_angle;
+}
+
+// True while any button of `pointer_id` is physically down, whether or not a
+// view still owns the press.
+bool pointer_has_button_down(View& root, int pointer_id) {
+    for (const auto& record : root.tree_interaction().pressed_targets)
+        if (record.pointer_id == pointer_id) return true;
+    return false;
+}
+
+// True when `target` and its ancestors up to `root` are exactly the views in
+// `path`, hit view first.
+bool same_hover_path(View& root, const std::vector<ViewCapture>& path, View* target) {
+    std::size_t i = 0;
+    for (View* view = target; view; view = view->parent()) {
+        if (i >= path.size() || path[i].live_in(root) != view) return false;
+        ++i;
+        if (view == &root) break;
+    }
+    return i == path.size();
+}
+
 // A recognizer took the press over: the view no longer owns the gesture, but
 // the button is still down.
 void end_press_capture(View& root, int pointer_id, MouseButton button) {
@@ -342,6 +380,9 @@ View* focused_input_under_root(View& root) {
 }
 
 bool deliver_modifier_keys_changed(View& root, Modifiers modifiers) {
+    // A hover synthesized for a still pointer carries the keys held now, not
+    // the ones its last move carried.
+    root.tree_interaction().hover_pointer.modifiers = modifiers;
     std::vector<ViewCapture> receivers;
     {
         ViewCapture focused;
@@ -390,6 +431,18 @@ void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers,
     // A buttonless move means this pointer's button is up. Dropping its press
     // record here heals a host that lost the release.
     clear_pointer_presses(root, pointer.pointer_id);
+    {
+        // The device and keys this hover came from, so a hover synthesized
+        // later for the same still pointer can say the same. simulate_hover
+        // records the position and the hovered path.
+        auto& hover = root.tree_interaction().hover_pointer;
+        hover.modifiers = modifiers;
+        hover.type = pointer.type;
+        hover.pointer_id = pointer.pointer_id;
+        hover.pressure = pointer.pressure;
+        hover.altitude_angle = pointer.altitude_angle;
+        hover.azimuth_angle = pointer.azimuth_angle;
+    }
     root.simulate_hover(root_pt);
 
     // 2. Hit-test AFTER the state pass: an `on_hover_move` handler is allowed
@@ -423,6 +476,107 @@ void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers,
     dispatch_dom_pointer_event(root, target, me, /*moving=*/true);
 }
 
+namespace {
+// Two hover positions in a view are the same when each coordinate is equal or
+// both are not finite. A position that cannot be resolved (a non-finite
+// geometry on the path) therefore changes once and then settles, instead of
+// differing from itself on every frame.
+bool same_coordinate(float a, float b) {
+    return a == b || (!std::isfinite(a) && !std::isfinite(b));
+}
+}  // namespace
+
+void note_pointer_press(View& root, Point root_pt, uint16_t modifiers,
+                        MouseButton button, const PointerAttributes& pointer) {
+    note_physical_pointer(root, root_pt, modifiers, pointer);
+    auto& records = root.tree_interaction().pressed_targets;
+    for (const auto& record : records)
+        if (record.pointer_id == pointer.pointer_id && record.button == button) return;
+    PressRecord record;
+    record.pointer_id = pointer.pointer_id;
+    record.button = button;
+    record.captured = false;
+    records.push_back(record);
+}
+
+void deliver_host_pointer_motion(View& root, Point root_pt, uint16_t modifiers,
+                                 View* capture, MouseButton capture_button,
+                                 int click_count, bool button_held) {
+    if (capture) {
+        deliver_mouse_drag(root, capture, root_pt, modifiers, click_count,
+                           PointerType::mouse, 0.5f, capture_button);
+        return;
+    }
+    if (button_held) {
+        // A buttonless move would read the held button as up and drop its
+        // press record; this one only moves the pointer.
+        note_physical_pointer(root, root_pt, modifiers, PointerAttributes{});
+        return;
+    }
+    deliver_hover_move(root, root_pt, modifiers);
+}
+
+void cancel_host_press(View& root, Point root_pt, uint16_t modifiers, View* capture,
+                       MouseButton capture_button, int click_count, bool buttons_lost) {
+    if (capture_button == MouseButton::left) {
+        MouseEvent event;
+        event.position = root_pt;
+        event.window_position = root_pt;
+        event.phase = MousePhase::release;
+        event.is_cancelled = true;
+        root.dispatch_gesture_pointer_event(event);
+    }
+    if (capture)
+        deliver_mouse_cancel(root, capture, root_pt, modifiers, click_count, capture_button);
+    if (buttons_lost) {
+        clear_pointer_presses(root, 0);
+    } else if (capture_button != MouseButton::none) {
+        // The cancel ended the view's press; the button itself is still down.
+        note_pointer_press(root, root_pt, modifiers, capture_button, PointerAttributes{});
+    }
+}
+
+bool settle_stationary_hover_for_frame(View& root, bool needs_repaint) {
+    const bool hover_changed = reevaluate_stationary_hover(root);
+    return needs_repaint || hover_changed;
+}
+
+bool reevaluate_stationary_hover(View& root) {
+    auto& hover = root.tree_interaction().hover_pointer;
+    if (!hover.over_surface) return false;
+    // A held button owns the pointer, captured or handed off; hover waits for
+    // every button of it to come up.
+    if (pointer_has_button_down(root, hover.pointer_id)) return false;
+
+    const Point pointer = hover.position;
+    View* target = hover_target_at(root, pointer);
+    if (!same_hover_path(root, hover.path, target)) {
+        // The view under the pointer, or its path to the root, changed: run the
+        // full hover pass so exit, enter, the positioned move and the script
+        // pointermove all fire, as the same device with the keys held now. The
+        // pointer did not move, so the move carries no movement delta.
+        PointerAttributes device;
+        device.type = hover.type;
+        device.pointer_id = hover.pointer_id;
+        device.pressure = hover.pressure;
+        device.altitude_angle = hover.altitude_angle;
+        device.azimuth_angle = hover.azimuth_angle;
+        deliver_hover_move(root, pointer, hover.modifiers, device);
+        return true;
+    }
+    if (!target) return false;
+
+    // Same view on the same path, but it may have moved under the pointer (a
+    // scrolled list row slides past a still pointer).
+    const Point local = point_to_local(pointer, target, &root);
+    if (same_coordinate(local.x, hover.local.x) && same_coordinate(local.y, hover.local.y))
+        return false;
+    hover.local = local;
+    DispatchLease lease(*target);
+    target->on_hover_move(local);
+    return true;
+}
+
 void deliver_mouse_drag(View& root, View* target, Point root_pt,
                         uint16_t modifiers, int click_count,
                         PointerType pointer_type, float pressure) {
@@ -441,6 +595,7 @@ void deliver_mouse_drag(View& root, View* target, Point root_pt,
 void deliver_mouse_drag(View& root, View* target, Point root_pt,
                         uint16_t modifiers, int click_count,
                         MouseButton button, const PointerAttributes& pointer) {
+    note_physical_pointer(root, root_pt, modifiers, pointer);
     if (!still_in_tree(target, &root)) return;
     // A drag in flight on a view that has since been disabled gets no further
     // moves; the release that ends the drag is still delivered.
@@ -524,6 +679,8 @@ bool deliver_mouse_down(View& root, View* target, Point root_pt,
                         uint16_t modifiers, int click_count, bool bubble,
                         MouseButton button, const MouseDownHost& host,
                         const PointerAttributes& pointer) {
+    // The button is down whatever the press reaches.
+    note_pointer_press(root, root_pt, modifiers, button, pointer);
     if (!still_in_tree(target, &root)) return false;
     // A disabled view takes no press and no double-click.
     if (!target->effectively_enabled())
@@ -618,6 +775,7 @@ void deliver_pointer_terminal(View& root, View* target, Point root_pt,
                               const MouseUpHost& host, MouseButton button,
                               const PointerAttributes& pointer,
                               PointerTerminalKind kind) {
+    note_physical_pointer(root, root_pt, modifiers, pointer);
     // The press is over, or for a handoff no longer the view's, whether or not
     // the target is still around to be told.
     if (kind == PointerTerminalKind::handoff)

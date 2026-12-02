@@ -220,6 +220,73 @@ void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers = 0);
 void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers,
                         const PointerAttributes& pointer);
 
+/// Bring hover state back in line with what is on screen after a frame in
+/// which content may have moved under a pointer that did not.
+///
+/// Scrolling, an animation, a layout change or a list reorder can slide a
+/// different view under a stationary pointer, and no pointer event arrives to
+/// say so. Call this once per frame after layout has completed and before
+/// paint, so the frame paints the hover state it established. It hit-tests the
+/// pointer's last position once and:
+///   - if the hit view or any view on its path to the root changed (a view
+///     reparented under the pointer counts), runs the full hover pass
+///     (`deliver_hover_move`): exits, enters, the positioned move and the
+///     script pointermove. The move carries the hovering pointer's type and
+///     id, the newest modifiers, and no movement delta;
+///   - if the path is unchanged but the pointer's position inside the hit view
+///     moved (the view moved), delivers a positioned `on_hover_move` only;
+///   - otherwise does nothing.
+/// It does nothing while any button of the hovering pointer is held, before
+/// any pointer event, and after the pointer has left the surface. After a drag
+/// it works from the release point.
+///
+/// It runs hover callbacks, so a host calls it where no other handler is on
+/// the stack: a host that paints synchronously when asked to repaint (a
+/// plug-in editor) must queue it rather than call it from inside the frame.
+/// Returns true when anything was delivered.
+bool reevaluate_stationary_hover(View& root);
+
+/// One host frame's stationary-hover step, for a frame loop that paints only
+/// when a repaint is owed: settles hover (`reevaluate_stationary_hover`) and
+/// returns whether the frame now owes a repaint, which is `needs_repaint` or
+/// a hover change. A hover change alters what the frame paints, so a host that
+/// dropped it would leave the new hover state unpainted.
+[[nodiscard]] bool settle_stationary_hover_for_frame(View& root, bool needs_repaint);
+
+/// One mouse motion for a host that keeps which buttons are physically held
+/// apart from which view a press captured. With a captured view it is a drag
+/// on `capture_button`. With a button held but nothing captured (a press an
+/// overlay consumed, one that hit nothing, one a context menu took) it only
+/// records where the pointer is: it is no hover, and the press record stays,
+/// so no stationary hover runs until the release. With no button held it is a
+/// hover move.
+void deliver_host_pointer_motion(View& root, Point root_pt, uint16_t modifiers,
+                                 View* capture, MouseButton capture_button,
+                                 int click_count, bool button_held);
+
+/// A host ends its captured press without a release: a gesture recognizer
+/// sees the cancel, and `capture` (when still in the tree) gets
+/// `deliver_mouse_cancel`. `buttons_lost` says whether the buttons are still
+/// known to be down:
+///   - false (the press was refused, but the button is still held): the
+///     button keeps its press record, so no stationary hover runs until its
+///     release;
+///   - true (focus went elsewhere, so the releases may never arrive): every
+///     button of the pointer counts as up, all its press records end, and
+///     stationary hover can resume. The host forgets its held buttons too.
+void cancel_host_press(View& root, Point root_pt, uint16_t modifiers, View* capture,
+                       MouseButton capture_button, int click_count, bool buttons_lost);
+
+/// A mouse or pen button went down at `root_pt`, whatever the press reaches:
+/// nothing, a disabled view, an overlay that consumes it, or a recognizer
+/// that claims it. Records the button as physically down, owned by no view,
+/// until `end_pointer_press`, `deliver_mouse_up`, `deliver_mouse_cancel` or a
+/// buttonless move ends it, so no stationary hover runs meanwhile. A host
+/// calls it first on every press; `deliver_mouse_down` then gives the press
+/// its view.
+void note_pointer_press(View& root, Point root_pt, uint16_t modifiers,
+                        MouseButton button, const PointerAttributes& pointer);
+
 /// The open ComboBox dropdown in `root` while its combo is effectively enabled,
 /// else null. Hosts route press, wheel and hover straight to an open dropdown
 /// ahead of hit testing; a disabled combo must not take them.

@@ -79,7 +79,8 @@ public:
     /// Re-resolve at the remembered pointer position and report a change.
     /// `nullopt` when no pointer is over the surface or the style is unchanged.
     /// This is the stationary-pointer path: it takes no event and no new
-    /// coordinates, so a content change alone can move the cursor.
+    /// coordinates, so a content change alone can move the cursor. It runs no
+    /// callbacks; a host settles hover first (`reevaluate_stationary_hover`).
     std::optional<View::CursorStyle> poll(View& root);
 
 private:

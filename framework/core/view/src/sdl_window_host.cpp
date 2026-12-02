@@ -116,6 +116,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
     }
 
     ~SdlWindowHostImpl() {
+        *alive_ = false;
         root_.set_frame_clock(nullptr);
         shutdown_dispatcher();
 #ifdef PULP_HAS_SKIA
@@ -230,7 +231,8 @@ class SdlWindowHostImpl : public SdlWindowHost {
                         needs_repaint_ = true;
                         break;
                     case SDL_EVENT_WINDOW_FOCUS_LOST:
-                        cancel_pointer();
+                        // The releases may never arrive: every button counts as up.
+                        cancel_pointer(/*buttons_lost=*/true);
                         break;
                     case SDL_EVENT_WINDOW_MOUSE_ENTER: {
                         float x = 0, y = 0;
@@ -252,12 +254,11 @@ class SdlWindowHostImpl : public SdlWindowHost {
                         pointer_point_ = window_to_root(event.motion.x, event.motion.y);
                         hover_cursor_.set_pointer(pointer_point_);
                         if (gesture_owns(MousePhase::drag)) break;
-                        if (auto* target = pointer_capture_.live_in(root_))
-                            deliver_mouse_drag(root_, target, pointer_point_,
-                                               modifiers(SDL_GetModState()), click_count_,
-                                               PointerType::mouse, 0.5f, pointer_button_);
-                        else
-                            deliver_hover_move(root_, pointer_point_, modifiers(SDL_GetModState()));
+                        deliver_host_pointer_motion(root_, pointer_point_,
+                                                    modifiers(SDL_GetModState()),
+                                                    pointer_capture_.live_in(root_),
+                                                    pointer_button_, click_count_,
+                                                    held_buttons_ != 0);
                         needs_repaint_ = true;
                         break;
                     }
@@ -328,6 +329,17 @@ class SdlWindowHostImpl : public SdlWindowHost {
             }
 
             drain_dispatcher_tasks();
+            // Content may have moved under a still pointer: settle hover before
+            // resolving the cursor. A hover callback may destroy this host, and
+            // then the loop must stop without touching it.
+            // A hover change alters what this iteration paints, so it owes a
+            // frame; the frame gate below reads needs_repaint_.
+            {
+                const auto alive = alive_;
+                const bool repaint_owed = settle_stationary_hover_for_frame(root_, needs_repaint_);
+                if (!*alive) return;
+                needs_repaint_ = repaint_owed;
+            }
             publish_cursor();
 
             // Service inbound accessibility IPC (Linux AT-SPI registry / Orca
@@ -370,7 +382,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
             SDL_Delay(16); // ~60fps
         }
 
-        cancel_pointer();
+        cancel_pointer(/*buttons_lost=*/true);
         SDL_StopTextInput(window_);
         shutdown_accessibility(accessibility_handle_);
         accessibility_handle_ = nullptr;
@@ -453,7 +465,13 @@ private:
     Point pointer_point_{};
     int click_count_ = 1;
     HoverCursorTracker hover_cursor_;
+    // Mouse buttons physically down, one bit each, apart from which view (if
+    // any) a press captured: set by every press, cleared by its own release.
+    std::uint8_t held_buttons_ = 0;
     SDL_Cursor* cursor_ = nullptr;
+    // Cleared by the destructor; a hover callback may destroy the host from
+    // inside its own event loop.
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 
     static uint16_t modifiers(SDL_Keymod state) {
         uint16_t result = 0;
@@ -489,6 +507,15 @@ private:
         }
     }
 
+    static std::uint8_t button_bit(MouseButton button) {
+        switch (button) {
+            case MouseButton::left: return 1u << 0;
+            case MouseButton::right: return 1u << 1;
+            case MouseButton::middle: return 1u << 2;
+            default: return 0;
+        }
+    }
+
     static MouseButton mouse_button(Uint8 button) {
         switch (button) {
             case SDL_BUTTON_LEFT: return MouseButton::left;
@@ -498,28 +525,30 @@ private:
         }
     }
 
-    void cancel_pointer() {
+    // Ends the captured press. `buttons_lost` when the window lost focus and
+    // releases may never arrive; otherwise the button is still held.
+    void cancel_pointer(bool buttons_lost = false) {
         auto* target = pointer_capture_.live_in(root_);
         pointer_capture_.reset();
         const auto button = std::exchange(pointer_button_, MouseButton::none);
-        if (button == MouseButton::left) {
-            MouseEvent event;
-            event.position = pointer_point_;
-            event.window_position = pointer_point_;
-            event.phase = MousePhase::release;
-            event.is_cancelled = true;
-            root_.dispatch_gesture_pointer_event(event);
-        }
-        if (target)
-            deliver_mouse_cancel(root_, target, pointer_point_, modifiers(SDL_GetModState()),
-                                 click_count_, button);
+        cancel_host_press(root_, pointer_point_, modifiers(SDL_GetModState()), target, button,
+                          click_count_, buttons_lost);
+        if (buttons_lost) held_buttons_ = 0;
         SDL_CaptureMouse(false);
         needs_repaint_ = true;
     }
 
     void pointer_down(const SDL_MouseButtonEvent& event) {
         const auto button = mouse_button(event.button);
-        if (button == MouseButton::none || pointer_button_ != MouseButton::none) return;
+        if (button == MouseButton::none) return;
+        // The button is down whatever this press reaches (nothing, an overlay
+        // that consumes it, a recognizer that claims it, or a second button
+        // pressed while another is held): no stationary hover runs until
+        // pointer_up ends it.
+        note_pointer_press(root_, window_to_root(event.x, event.y),
+                           modifiers(SDL_GetModState()), button, PointerAttributes{});
+        held_buttons_ |= button_bit(button);
+        if (pointer_button_ != MouseButton::none) return;
         pointer_point_ = window_to_root(event.x, event.y);
         hover_cursor_.set_pointer(pointer_point_);
         if (auto* combo = enabled_open_popup_in(root_)) {
@@ -565,7 +594,16 @@ private:
     }
 
     void pointer_up(const SDL_MouseButtonEvent& event) {
-        if (mouse_button(event.button) != pointer_button_) return;
+        const auto released = mouse_button(event.button);
+        // Only this button's own release says it is no longer held.
+        held_buttons_ &= static_cast<std::uint8_t>(~button_bit(released));
+        if (released != pointer_button_) {
+            // A press no view owned (consumed by an overlay, claimed, or aimed
+            // at nothing) has no delivery to end it: the button is up.
+            if (released != MouseButton::none)
+                end_pointer_press(root_, released, PointerAttributes{});
+            return;
+        }
         pointer_point_ = window_to_root(event.x, event.y);
         const bool claimed = gesture_owns(MousePhase::release);
         auto* target = claimed ? nullptr : pointer_capture_.live_in(root_);
@@ -578,6 +616,8 @@ private:
             };
         deliver_mouse_up(root_, target, pointer_point_, modifiers(SDL_GetModState()),
                          click_count_, host, button);
+        // Ends the press when no delivery did (a claimed or vanished target).
+        end_pointer_press(root_, button, PointerAttributes{});
         SDL_CaptureMouse(false);
         needs_repaint_ = true;
     }

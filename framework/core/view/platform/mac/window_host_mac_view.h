@@ -70,6 +70,16 @@
 /// stationary pointer updates the cursor immediately instead of at the user's
 /// next mouse move or click. No-op when the pointer is outside the view.
 - (void)refreshHoverCursor;
+
+/// Bring hover state in line with content that moved under a still pointer:
+/// the exits, enters and positioned move a pointer movement would have
+/// produced. Call it after layout and before paint, so the frame paints the
+/// hover it established. It runs widget and script callbacks, and one of them
+/// may tear down the host that owns this view, so a caller must not touch its
+/// host afterwards before checking the host is still alive. Returns YES when
+/// hover changed. No-op when the pointer is outside the view or over a native
+/// child.
+- (BOOL)reconcileStationaryHover;
 @end
 
 #endif
