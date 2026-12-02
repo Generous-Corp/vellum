@@ -23,6 +23,7 @@
 #include <vellum/view/design_ir.hpp>
 
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -44,6 +45,7 @@ const std::vector<std::string>& payloads() {
         "x\nint injected = 1;//",
         "x\rint injected = 1;//",
         "x\xE2\x80\xA8int injected = 1;//",
+        "x\xE2\x80\xA9int injected = 1;//",
         "x*/\nint injected = 1;/*",
         "x\\",
         "x');injected();//",
@@ -216,10 +218,22 @@ DesignIR hostile_ir(const std::string& payload) {
     return ir;
 }
 
-// Lines of generated `text` that start injected code; for C++ (`splices`)
-// also line comments that end in a backslash, which would splice the next
-// line into the comment.
-std::vector<std::string> broken_lines(const std::string& text, bool splices) {
+// Where generated text ends a line: Swift and the JSON manifests at `\n`;
+// C++ there too, and a C++ comment also splices the next line on a trailing
+// backslash; JavaScript also at `\r`, U+2028 and U+2029, which end a line in
+// engines before ES2019 even inside a string literal.
+enum class Lines { newline, cpp, js };
+
+// Lines of generated `text` that start injected code; for C++ also line
+// comments that end in a backslash, which would splice the next line into
+// the comment.
+std::vector<std::string> broken_lines(std::string text, Lines lines) {
+    if (lines == Lines::js) {
+        for (const char* terminator : {"\r", "\xE2\x80\xA8", "\xE2\x80\xA9"}) {
+            for (std::size_t at = 0; (at = text.find(terminator, at)) != std::string::npos;)
+                text.replace(at, std::strlen(terminator), "\n");
+        }
+    }
     std::vector<std::string> broken;
     std::istringstream in(text);
     std::string line;
@@ -228,14 +242,14 @@ std::vector<std::string> broken_lines(const std::string& text, bool splices) {
         const std::string_view body =
             first == std::string::npos ? std::string_view{} : std::string_view(line).substr(first);
         if (body.rfind("int injected", 0) == 0 || body.rfind("injected()", 0) == 0 ||
-            (splices && body.rfind("//", 0) == 0 && body.back() == '\\'))
+            (lines == Lines::cpp && body.rfind("//", 0) == 0 && body.back() == '\\'))
             broken.push_back(line);
     }
     return broken;
 }
 
-bool check_lines(const std::string& text, const char* what, bool splices = false) {
-    const auto broken = broken_lines(text, splices);
+bool check_lines(const std::string& text, const char* what, Lines lines) {
+    const auto broken = broken_lines(text, lines);
     for (const auto& line : broken) std::fprintf(stderr, "  %s: %s\n", what, line.c_str());
     return broken.empty();
 }
@@ -353,15 +367,15 @@ FRAMEWORK_TEST(document_text_cannot_break_out_of_generated_code) {
     for (std::size_t i = 0; i < payloads().size(); ++i) {
         const auto& payload = payloads()[i];
         const Outputs out = generate(payload, i);
-        CHECK(check_lines(out.cpp_header, "cpp header", true));
-        CHECK(check_lines(out.cpp_source, "cpp source", true));
-        CHECK(check_lines(out.cpp_manifest, "cpp binding manifest"));
-        CHECK(check_lines(out.swift_view, "swift view"));
-        CHECK(check_lines(out.swift_manifest, "swift binding manifest"));
-        CHECK(check_lines(out.swift_theme, "swift theme"));
-        CHECK(check_lines(out.js_bridge, "js bridge-native"));
-        CHECK(check_lines(out.js_bridge_plain_knobs, "js bridge-native, plain knobs"));
-        CHECK(check_lines(out.js_web, "js web-compat"));
+        CHECK(check_lines(out.cpp_header, "cpp header", Lines::cpp));
+        CHECK(check_lines(out.cpp_source, "cpp source", Lines::cpp));
+        CHECK(check_lines(out.cpp_manifest, "cpp binding manifest", Lines::newline));
+        CHECK(check_lines(out.swift_view, "swift view", Lines::newline));
+        CHECK(check_lines(out.swift_manifest, "swift binding manifest", Lines::newline));
+        CHECK(check_lines(out.swift_theme, "swift theme", Lines::newline));
+        CHECK(check_lines(out.js_bridge, "js bridge-native", Lines::js));
+        CHECK(check_lines(out.js_bridge_plain_knobs, "js bridge-native, plain knobs", Lines::js));
+        CHECK(check_lines(out.js_web, "js web-compat", Lines::js));
 
         const auto name = "hostile_" + std::to_string(i);
         write(dir / (name + ".hpp"), out.cpp_header);

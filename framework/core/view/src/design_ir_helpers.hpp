@@ -699,12 +699,22 @@ inline std::string emit_cpp_string(std::string_view text) {
 }
 
 // The escaped body of a JavaScript single-quoted string literal: backslash,
-// both quotes and every control byte escaped. U+2028 and U+2029 are legal in
-// string literals and pass through.
+// both quotes and every control byte escaped, and U+2028 and U+2029 written as
+// `\u2028` and `\u2029`. Those two are legal in a string literal since
+// ES2019 but end the line in earlier engines, so they never reach the output
+// raw.
 inline std::string js_string_escape_text(std::string_view input) {
     std::string out;
     out.reserve(input.size() + 4);
-    for (unsigned char c : input) {
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        const auto c = static_cast<unsigned char>(input[i]);
+        if (c == 0xE2 && i + 2 < input.size() && static_cast<unsigned char>(input[i + 1]) == 0x80 &&
+            (static_cast<unsigned char>(input[i + 2]) == 0xA8 ||
+             static_cast<unsigned char>(input[i + 2]) == 0xA9)) {
+            out += static_cast<unsigned char>(input[i + 2]) == 0xA8 ? "\\u2028" : "\\u2029";
+            i += 2;
+            continue;
+        }
         switch (c) {
             case '\\': out += "\\\\"; break;
             case '\'': out += "\\'"; break;
@@ -735,11 +745,13 @@ inline std::string emit_js_string(std::string_view text) {
 }
 
 // A finite number as a numeric operand; "0" for NaN or an infinity, which
-// would otherwise reach the output as `nan` or `inf`.
+// would otherwise reach the output as `nan` or `inf`. Formatted as a stream
+// writes a number by default (six significant digits), so a finite value
+// reads the same as when it was streamed directly.
 inline std::string emit_js_number(double value) {
     if (!std::isfinite(value)) return "0";
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "%.9g", value);
+    std::snprintf(buf, sizeof(buf), "%g", value);
     return buf;
 }
 
