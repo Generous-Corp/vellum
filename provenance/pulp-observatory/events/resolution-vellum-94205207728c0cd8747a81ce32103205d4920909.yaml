@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-94205207728c0cd8747a81ce32103205d4920909",
+  "kind": "resolution",
+  "created_at": "2026-11-30T07:50:11Z",
+  "resolves": "vellum-94205207728c0cd8747a81ce32103205d4920909",
+  "disposition": "not-applicable",
+  "rationale": "Ports Pulp's design-debug runner with its identifiers renamed: 574 of the 596 non-trivial lines of design_debug_main.cpp are verbatim in Pulp's tools/design/pulp_design_debug.cpp. Pulp already has it. The schema/API delta is the renamed Vellum surface. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "94205207728c0cd8747a81ce32103205d4920909"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#796"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}

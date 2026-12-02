@@ -555,7 +555,8 @@ static std::optional<IRConfidence> parse_confidence(const std::string& value);
 bool is_asset_reference_key(std::string_view key) {
     static constexpr const char* kAssetKeys[] = {
         "src", "href", "image", "imageSrc", "source", "backgroundImage",
-        "background-image", "fontUrl", "fontURL", "asset", "url"
+        "background-image", "fontUrl", "fontURL", "asset", "url",
+        "fader_body_asset_path", "fader_indicator_asset_path"
     };
     for (const char* asset_key : kAssetKeys) {
         if (key == asset_key) return true;

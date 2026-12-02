@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-f01e3a76ca67272863fc4f9667a93cb894adf0de",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:30:00Z",
+  "resolves": "vellum-f01e3a76ca67272863fc4f9667a93cb894adf0de",
+  "disposition": "port-required",
+  "rationale": "Adds design_tool_io.hpp (read_stream_checked: a complete-read check that fails on ferror or an early stop) plus a fault-injected test and routes read_text_file_checked through it. This is the test and helper behind d8b055229, whose Pulp counterpart read_text_file (tools/cli/cmd_design_subcommands.cpp line 77) has no checked read. Debt to port: the checked-read helper and its fault-injection test together with d8b055229. Evidence at Pulp main aa630815630c (full clone): [absent] `git -C <pulp> grep -l -w -e read_stream_checked aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e design_tool_io aa630815630c --` = 0 files; [present] `git -C <pulp> grep -l -w -e read_text_file aa630815630c --` = 17 files. [control] the read_text_file search shows the instrument finds the Pulp counterpart. Removed-line evidence: 4 of 6 removed lines still verbatim in Pulp's tools/cli/cmd_design_subcommands.cpp at aa630815630c. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "f01e3a76ca67272863fc4f9667a93cb894adf0de"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#774"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}

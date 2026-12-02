@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-479b243d90ee40173408a3fee3a9b162571fb4cb",
+  "kind": "resolution",
+  "created_at": "2026-11-30T07:30:07Z",
+  "resolves": "vellum-479b243d90ee40173408a3fee3a9b162571fb4cb",
+  "disposition": "port-required",
+  "rationale": "directory-files should count only regular files, so a subdirectory named code.html does not count as a file. This fix was dropped at merge 0c5e1742b (only 1 of its 5 added lines is on main). Vellum main's import_detect.cpp still adds every directory entry's basename before its regular-file check, and so does Pulp's tools/import-design/import_detect.cpp. Pulp needs the fix, and Vellum needs it re-landed on main, tracked in https://github.com/Generous-Corp/vellum/issues/878. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "0c5e1742b97c86561e7004ed6738cf2dbac9f45a",
+    "479b243d90ee40173408a3fee3a9b162571fb4cb"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#811"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}

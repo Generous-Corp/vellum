@@ -62,7 +62,7 @@ def _build_verified_fixture(
     *,
     fixture_name: str = "test",
     source_commit: str = "a" * 40,
-    framework_version: str = "0.2.3",
+    framework_version: str = "0.2.5",
     target: str = "test",
 ) -> tuple[Path, Path, str]:
     payload = root / f"{fixture_name}-payload"
@@ -91,7 +91,7 @@ def _build_verified_fixture(
         json.dumps({
             "schema": "vellum.sdk-artifact.v1",
             "framework_version": framework_version,
-            "cli_version": "0.2.3",
+            "cli_version": "0.2.5",
             "cli_api": 1,
             "source_commit": source_commit,
             "source_tree_clean": True,
@@ -252,7 +252,7 @@ class InstallerTests(unittest.TestCase):
             sw_vers.chmod(0o755)
             rejected = _run_installer(
                 root / "rejected-prefix",
-                "--version", "0.2.3",
+                "--version", "0.2.5",
                 env=environment,
             )
             self.assertNotEqual(rejected.returncode, 0)
@@ -268,7 +268,7 @@ class InstallerTests(unittest.TestCase):
             )
             accepted_boundary = _run_installer(
                 root / "accepted-prefix",
-                "--version", "0.2.3",
+                "--version", "0.2.5",
                 env=environment,
             )
             self.assertNotEqual(accepted_boundary.returncode, 0)
@@ -371,7 +371,7 @@ class InstallerTests(unittest.TestCase):
             }
             rejected = _run_installer(
                 root / "prefix",
-                "--version", "0.2.3",
+                "--version", "0.2.5",
                 env=environment,
             )
             self.assertNotEqual(rejected.returncode, 0)
@@ -427,6 +427,52 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(installed.returncode, 0, installed.stderr)
             self._assert_installed_illustrator(root, prefix)
 
+    def _assert_installed_ui_snapshot(self, root: Path, prefix: Path) -> None:
+        source = root / "app" / "native-ui" / "src"
+        source.mkdir(parents=True)
+        (source / "Panel.tsx").write_text(
+            "export function Panel({value}: {value: number}) {\n"
+            "  return <button data-action=\"value\">{value}</button>;\n"
+            "}\n", encoding="utf-8")
+        for action in ("build", "check", "lint"):
+            completed = subprocess.run(
+                [str(prefix / "bin/vellum"), "--json", "ui", action],
+                cwd=root / "app", text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            self.assertEqual(json.loads(completed.stdout)["status"], f"ui_{action}_ok")
+        self.assertTrue((root / "app/build/native-ui/ui-build-manifest.json").is_file())
+
+    def test_local_install_includes_ui_snapshot_tool(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            prefix = root / "prefix"
+            installed = _run_installer(prefix, "--local", str(REPO))
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            self._assert_installed_ui_snapshot(root, prefix)
+
+    def test_built_artifact_installs_ui_snapshot_tool(self) -> None:
+        sys.path.insert(0, str(REPO / "scripts"))
+        try:
+            import build_sdk_artifact as builder
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            payload = root / "payload"
+            payload.mkdir()
+            sdk = root / "sdk"
+            sdk.mkdir()
+            builder.copy_payload(REPO, sdk, payload, "a" * 40, True, "test", include_ui=False)
+            archive = root / "vellum-test.tar.gz"
+            _write_fixture_archive(payload, archive)
+            sums = root / "SHA256SUMS"
+            sums.write_text(f"{_sha256(archive)}  {archive.name}\n", encoding="utf-8")
+            prefix = root / "prefix"
+            installed = _run_installer(prefix, "--archive", str(archive), "--checksums", str(sums))
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            self._assert_installed_ui_snapshot(root, prefix)
+
     def test_local_install_runs_and_creates_project_outside_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -457,7 +503,7 @@ class InstallerTests(unittest.TestCase):
                 "verified": False,
                 "artifact": None,
                 "artifact_sha256": None,
-                "framework_version": "0.2.3",
+                "framework_version": "0.2.5",
                 "target": "local-development",
                 "source_commit": None,
             })
@@ -745,7 +791,7 @@ class InstallerTests(unittest.TestCase):
             )
             self.assertEqual(verified.returncode, 0, verified.stderr)
             self.assertEqual(
-                json.loads(verified.stdout)["cli_version"], "0.2.3"
+                json.loads(verified.stdout)["cli_version"], "0.2.5"
             )
 
             payload = root / "test-payload"
@@ -935,7 +981,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual((prefix / "lib/vellum").resolve(), active_before)
             self.assertEqual(
                 [path.name for path in (prefix / "lib/vellum-installs").iterdir()],
-                [f"0.2.3-test-{digest}"],
+                [f"0.2.5-test-{digest}"],
             )
             self.assertEqual(
                 {
@@ -975,7 +1021,7 @@ class InstallerTests(unittest.TestCase):
             )
             self.assertEqual(first.returncode, 0, first.stderr)
             active_before = (prefix / "lib/vellum").resolve()
-            self.assertEqual(active_before.name, f"0.2.3-test-{first_digest}")
+            self.assertEqual(active_before.name, f"0.2.5-test-{first_digest}")
 
             failed = _run_installer(
                 prefix,
@@ -988,7 +1034,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual((prefix / "lib/vellum").resolve(), active_before)
             self.assertNotEqual(first_digest, second_digest)
             self.assertTrue(
-                (prefix / "lib/vellum-installs" / f"0.2.3-test-{second_digest}").is_dir()
+                (prefix / "lib/vellum-installs" / f"0.2.5-test-{second_digest}").is_dir()
             )
             version = subprocess.run(
                 [str(prefix / "bin/vellum"), "--version"],
@@ -1021,7 +1067,7 @@ class InstallerTests(unittest.TestCase):
             )
             self.assertEqual(first.returncode, 0, first.stderr)
             active_before = (prefix / "lib/vellum").resolve()
-            self.assertEqual(active_before.name, f"0.2.3-test-{first_digest}")
+            self.assertEqual(active_before.name, f"0.2.5-test-{first_digest}")
 
             interrupted = _run_installer(
                 prefix,
@@ -1037,7 +1083,7 @@ class InstallerTests(unittest.TestCase):
             staged_install = (
                 prefix
                 / "lib/vellum-installs"
-                / f"0.2.3-test-{second_digest}"
+                / f"0.2.5-test-{second_digest}"
             )
             self.assertTrue(staged_install.is_dir())
             self.assertFalse(
@@ -1145,7 +1191,7 @@ class InstallerTests(unittest.TestCase):
                     "--archive", str(archive),
                     "--checksums", str(sums),
                     "--prefix", str(prefix),
-                    "--expected-version", "0.2.3",
+                    "--expected-version", "0.2.5",
                     "--expected-target", "wrong-target",
                 ],
                 text=True,
@@ -1162,7 +1208,7 @@ class InstallerTests(unittest.TestCase):
             archive = root / "vellum-sdk-collision.tar.gz"
             metadata = json.dumps({
                 "schema": "vellum.sdk-artifact.v1",
-                "framework_version": "0.2.3",
+                "framework_version": "0.2.5",
                 "cli_api": 1,
                 "source_commit": "a" * 40,
                 "target": "test",

@@ -32,6 +32,11 @@ SPEC = importlib.util.spec_from_file_location("vellum_observatory", MODULE_PATH)
 assert SPEC and SPEC.loader
 observatory = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(observatory)
+MIRROR_SPEC = importlib.util.spec_from_file_location(
+    "vellum_verify_mirror_export", Path(__file__).with_name("verify_mirror_export.py"))
+assert MIRROR_SPEC and MIRROR_SPEC.loader
+verify_mirror_export = importlib.util.module_from_spec(MIRROR_SPEC)
+MIRROR_SPEC.loader.exec_module(verify_mirror_export)
 
 
 def run(repo: Path, *args: str) -> str:
@@ -183,6 +188,91 @@ observatory:
     write(root / observatory.REPORT_MD_PATH, observatory.render_markdown(initial))
 
 
+class QueueBaseStepTests(unittest.TestCase):
+    """provenance.yml's queue-base step, run for real against a stacked queue."""
+
+    STEP = "Judge a queue entry against main's tip"
+    WORKFLOW = observatory.ROOT / ".github/workflows/provenance.yml"
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name) / "repo"
+        self.root.mkdir()
+        self.git("init", "-q", "-b", "main")
+        (self.root / "a.txt").write_text("main\n")
+        self.git("add", "-A")
+        self.main = self.commit("main")
+        # Entry A has not landed; GitHub builds entry B's group on A's group.
+        self.git("checkout", "-q", "-b", "queue")
+        (self.root / "a.txt").write_text("entry A\n")
+        self.git("add", "-A")
+        self.group_a = self.commit("entry A")
+        (self.root / "b.txt").write_text("entry B\n")
+        self.git("add", "-A")
+        self.group_b = self.commit("entry B")
+
+    def git(self, *arguments: str) -> str:
+        return subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t",
+                               "-c", "commit.gpgsign=false", *arguments],
+                              check=True, text=True, capture_output=True).stdout.strip()
+
+    def commit(self, message: str) -> str:
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def script(self) -> str:
+        text = self.WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(text.count(f"      - name: {self.STEP}\n"), 2)
+        block = text.split(f"      - name: {self.STEP}\n", 1)[1]
+        self.assertIn("        if: github.event_name == 'merge_group'\n", block.split("run: |", 1)[0])
+        lines = []
+        for line in block.split("        run: |\n", 1)[1].splitlines():
+            if line and not line.startswith("          "):
+                break
+            lines.append(line[10:])
+        return "\n".join(lines) + "\n"
+
+    def run_step(self) -> tuple[subprocess.CompletedProcess, str]:
+        env_file = Path(self.directory.name) / "github_env"
+        env_file.write_text("")
+        done = subprocess.run(["bash", "-c", self.script()], cwd=self.root, capture_output=True, text=True,
+                              env=dict(os.environ, GITHUB_ENV=str(env_file), VELLUM_GIT_BASE=self.group_a))
+        return done, env_file.read_text()
+
+    def test_a_stacked_entry_is_judged_against_main_not_the_group_ahead(self) -> None:
+        self.git("update-ref", "refs/remotes/origin/main", self.main)
+        done, env = self.run_step()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(env, f"VELLUM_GIT_BASE={self.main}\n")
+        # The append-only judges then compare against main, so entry A's change is in view.
+        with mock.patch.dict(os.environ, {"VELLUM_GIT_BASE": self.main}):
+            base, error = verify_mirror_export.history_base(self.root)
+        self.assertEqual((base, error), (self.main, None))
+        # Control: once A is main's tip, the base is A.
+        self.git("update-ref", "refs/remotes/origin/main", self.group_a)
+        _, env = self.run_step()
+        self.assertEqual(env, f"VELLUM_GIT_BASE={self.group_a}\n")
+
+    def test_without_main_strictly_below_the_step_fails_and_sets_nothing(self) -> None:
+        self.git("checkout", "-q", "-b", "elsewhere", self.main)
+        (self.root / "c.txt").write_text("main moved elsewhere\n")
+        self.git("add", "-A")
+        elsewhere = self.commit("main moved elsewhere")
+        self.git("checkout", "-q", "queue")
+        for case, tip in (("no origin/main", None), ("main is the commit", self.group_b),
+                          ("main is beside the commit", elsewhere)):
+            with self.subTest(case=case):
+                if tip is None:
+                    subprocess.run(["git", "-C", str(self.root), "update-ref", "-d", "refs/remotes/origin/main"],
+                                   capture_output=True)
+                else:
+                    self.git("update-ref", "refs/remotes/origin/main", tip)
+                done, env = self.run_step()
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(env, "")
+
+
 class ObservatoryTests(unittest.TestCase):
     def test_markdown_surfaces_release_blockers(self) -> None:
         report = {
@@ -263,12 +353,13 @@ class ObservatoryTests(unittest.TestCase):
         self.assertIn("VELLUM_TARGET_SHA: ${{ github.sha }}", workflow)
         self.assertNotIn("github.event.pull_request.head.sha", workflow)
         # A merge-queue run verifies the queue's merge commit (github.sha) against
-        # the queue base; a push run falls back to the pre-push ref.
+        # main's tip, set by a step; a push run falls back to the pre-push ref.
         self.assertIn(
             "VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || "
-            "github.event.merge_group.base_sha || github.event.before }}",
+            "github.event.before }}",
             workflow,
         )
+        self.assertNotIn("merge_group.base_sha", workflow)
         self.assertIn("  merge_group:\n    branches: [main]\n", workflow)
         self.assertIn(
             'observatory_vellum_target="$VELLUM_TARGET_SHA"', workflow
@@ -852,6 +943,113 @@ class ObservatoryTests(unittest.TestCase):
         write(vellum / "graphics/render.cpp", "int value = 9;\n")  # the merge's own change
         evil = commit_all(vellum, "merge second with a change of its own")
         return pulp, vellum, root, pulp_head, feature, covered, second, evil
+
+    def test_events_only_batch_matches_per_path_tree_lookups(self) -> None:
+        def legacy_tree_entry(repo: Path, commit: str, path: str) -> tuple[str, str] | None:
+            line = run(repo, "git", "ls-tree", commit, "--", path)
+            if not line:
+                return None
+            mode, _kind, rest = line.split(None, 2)
+            return mode, rest.split("\t", 1)[0]
+
+        with tempfile.TemporaryDirectory() as temporary:
+            pulp, vellum, root, pulp_head, feature, covered, second, evil = self._main_with_merges(Path(temporary))
+            fixed_files = {
+                name: (root / name).read_bytes()
+                for name in (observatory.CURSOR_PATH, observatory.REPORT_JSON_PATH, observatory.REPORT_MD_PATH)
+            }
+            reconcile_args = dict(
+                root=root, pulp_repo=pulp, vellum_repo=vellum, pulp_target=pulp_head,
+                vellum_target=evil, now_text="2026-10-11T00:05:00Z", write=True, events_only=True,
+            )
+            verify_args = dict(
+                root=root, pulp_repo=pulp, vellum_repo=vellum, git_base=None,
+                allow_no_git_base=True, pulp_target=pulp_head, vellum_target=evil,
+                vellum_tail_policy="coverage",
+            )
+            events = root / observatory.EVENTS_PATH
+            existing_names = {path.name for path in events.glob("*.yaml")}
+            git_module = sys.modules[observatory.integration_merge_covered.__module__]
+            with mock.patch.object(git_module, "tree_entry_at", legacy_tree_entry), mock.patch.object(
+                observatory, "load_range_diffs"
+            ):
+                legacy = observatory.reconcile(**reconcile_args)
+                legacy_bytes = {path.name: path.read_bytes() for path in events.glob("*.yaml")}
+                legacy_report = observatory.verify(**verify_args)
+            for name in legacy_bytes.keys() - existing_names:
+                (events / name).unlink()
+
+            git_module._diffs_by_commit.cache_clear()
+            batched = observatory.reconcile(**reconcile_args)
+            self.assertEqual(batched, legacy)
+            self.assertEqual({path.name: path.read_bytes() for path in events.glob("*.yaml")}, legacy_bytes)
+            self.assertEqual(observatory.verify(**verify_args), legacy_report)
+            self.assertEqual(legacy_report["coverage_gaps"], [])
+            self.assertIn(f"vellum-{feature}", batched["new_events"])
+            self.assertIn(f"vellum-{second}", batched["new_events"])
+            self.assertIn(f"vellum-{evil}", batched["new_events"])
+            self.assertNotIn(f"vellum-{covered}", batched["new_events"])
+            for name, before in fixed_files.items():
+                self.assertEqual((root / name).read_bytes(), before)
+
+    def test_batched_first_parent_diffs_match_individual_diffs(self) -> None:
+        git_module = sys.modules[observatory.integration_merge_covered.__module__]
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "repo"
+            base, second = init_repo(repo, "graphics/render.cpp")
+            run(repo, "git", "mv", "graphics/render.cpp", "graphics/rename.cpp")
+            renamed = commit_all(repo, "rename a mapped path")
+            write(repo / "graphics/z trailing space ", "int value = 3;\n")
+            added = commit_all(repo, "add a path with a trailing space")
+            run(repo, "git", "commit", "--allow-empty", "-m", "empty")
+            empty = run(repo, "git", "rev-parse", "HEAD")
+            commits = [base, second, renamed, added, empty]
+            expected = [git_module.parse_diff_entries(repo, commit) for commit in commits]
+            git_module._diffs_by_commit.cache_clear()
+            git_module.load_range_diffs(repo, commits)
+            self.assertEqual([git_module.parse_diff_entries(repo, commit) for commit in commits], expected)
+            self.assertEqual(expected[2][0]["old_path"], "graphics/render.cpp")
+            self.assertEqual(expected[-1], [])
+
+    def test_events_only_batches_tree_ref_and_cursor_lookups(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            pulp, vellum, root, pulp_head, main, _ = self._coverage_state(Path(temporary))
+            run(vellum, "git", "checkout", "-q", "feature")
+            for index in range(32):
+                write(vellum / f"graphics/feature-{index}.cpp", f"int value = {index};\n")
+            feature = commit_all(vellum, "add many mapped paths")
+            run(vellum, "git", "checkout", "-q", "main")
+            for index in range(32):
+                write(vellum / f"graphics/main-{index}.cpp", f"int value = {index};\n")
+            main_later = commit_all(vellum, "add different mapped paths")
+            run(vellum, "git", "checkout", "-q", "feature")
+            run(vellum, "git", "merge", "--no-edit", "main")
+            head = run(vellum, "git", "rev-parse", "HEAD")
+
+            with mock.patch.object(subprocess, "run", wraps=subprocess.run) as git_run:
+                result = observatory.reconcile(
+                    root=root, pulp_repo=pulp, vellum_repo=vellum, pulp_target=pulp_head,
+                    vellum_target=head, vellum_main=main, now_text="2026-10-11T00:05:00Z",
+                    write=True, events_only=True,
+                )
+            commands = [call.args[0] for call in git_run.call_args_list if call.args[0][0] == "git"]
+            tree_calls = [cmd for cmd in commands if cmd[1] == "ls-tree" and "--" in cmd]
+            self.assertEqual(tree_calls, [])
+            self.assertFalse(any(cmd[1:5] == ["rev-list", "--parents", "-n", "1"] for cmd in commands))
+            self.assertEqual(sum(cmd[1:3] == ["diff-tree", "--stdin"] for cmd in commands), 1)
+            self.assertFalse(any(cmd[1:3] == ["diff-tree", "--no-commit-id"] for cmd in commands))
+            trees = [cmd[-1] for cmd in commands if cmd[1] == "ls-tree" and "-z" in cmd]
+            self.assertCountEqual(trees, [feature, main_later, head])
+            self.assertFalse(any(cmd[1:3] == ["cat-file", "-e"] for cmd in commands))
+            batches = [
+                call.kwargs["input"] for call in git_run.call_args_list
+                if call.args[0][0:2] == ["git", "cat-file"] and call.args[0][2].startswith("--batch-check")
+            ]
+            self.assertEqual(len(batches), 1)
+            self.assertGreater(len(batches[0].splitlines()), 2)
+            self.assertIn(["git", "rev-parse", f"{head}^{{tree}}", f"{feature}^{{tree}}", f"{main_later}^{{tree}}"],
+                          commands)
+            self.assertNotIn(f"vellum-{head}", result["new_events"])
 
     def test_the_receiver_records_no_event_for_a_covered_integration_merge(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

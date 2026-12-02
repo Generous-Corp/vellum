@@ -17,12 +17,15 @@
 #pragma once
 
 #include <vellum/view/design_import.hpp>
+#include "design_asset_containment.hpp"
 #include <vellum/runtime/crypto.hpp>
 #include <vellum/runtime/log.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -31,6 +34,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -104,6 +108,50 @@ inline std::string asset_uri(
     return {};
 }
 
+// The largest sprite dimension a document may declare for fader art. The size
+// comes from the document, so it is bounded before it becomes an int.
+inline constexpr int kMaxFaderArtDimension = 1 << 16;
+
+// A fader art dimension the document declares. `refused` means the art must
+// not load: the text names a number that is not finite or exceeds the bound.
+// Otherwise `pixels` holds the whole-pixel size, or is empty when nothing
+// usable was declared (no text, text that is not a number, or a size below
+// one pixel), in which case the asset's own size applies. Native
+// materialization and generated lowering both read declarations through it.
+struct DeclaredFaderArtDimension {
+    bool refused = false;
+    std::optional<int> pixels;
+};
+
+inline DeclaredFaderArtDimension declared_fader_art_dimension(
+    std::optional<std::string_view> text) {
+    DeclaredFaderArtDimension out;
+    if (!text)
+        return out;
+    const std::string value(*text);
+    char* end = nullptr;
+    const float parsed = std::strtof(value.c_str(), &end);
+    if (end == value.c_str())
+        return out;
+    for (; *end != '\0'; ++end)
+        if (!std::isspace(static_cast<unsigned char>(*end)))
+            return out;
+    if (!std::isfinite(parsed) || parsed > static_cast<float>(kMaxFaderArtDimension)) {
+        out.refused = true;
+        return out;
+    }
+    if (parsed >= 1.0f)
+        out.pixels = static_cast<int>(std::lround(parsed));
+    return out;
+}
+
+// A manifest asset's own size as a fader art dimension, when it is in range.
+inline std::optional<int> fader_art_dimension(std::optional<int> declared) {
+    if (!declared || *declared < 1 || *declared > kMaxFaderArtDimension)
+        return std::nullopt;
+    return *declared;
+}
+
 // Persisted DesignIR has no importer scratch path. Resolve manifest-backed
 // image identities into the self-contained URI contract consumed by emitters.
 inline void materialize_manifest_image_uris(
@@ -117,6 +165,60 @@ inline void materialize_manifest_image_uris(
             }
         }
     }
+    // A captured fader carries its body and indicator art as two identities,
+    // each with the natural size its sprite is cut at. An identity wins over a
+    // raw path left beside it, the same precedence the native materializer
+    // uses, and an identity the manifest cannot resolve leaves no path at all.
+    // Declared sizes follow the native rules too: an out-of-range declaration
+    // drops the art, a usable one is rounded to whole pixels, and a missing,
+    // empty or sub-pixel one takes the asset's own size.
+    if (node.audio_widget == AudioWidgetType::fader) {
+        struct FaderArtKeys {
+            const char* path;
+            const char* natural_w;
+            const char* natural_h;
+        };
+        for (const auto& keys :
+             {FaderArtKeys{"fader_body_asset_path", "fader_body_natural_w", "fader_body_natural_h"},
+              FaderArtKeys{"fader_indicator_asset_path", "fader_indicator_natural_w",
+                           "fader_indicator_natural_h"}}) {
+            const auto id = node.attributes.find(std::string(keys.path) + "AssetId");
+            if (id == node.attributes.end())
+                continue;
+            const auto* asset = manifest.resolve(id->second);
+            const auto uri = asset == nullptr ? std::string{} : asset_uri(*asset);
+            if (uri.empty()) {
+                node.attributes.erase(keys.path);
+                continue;
+            }
+            const auto declared = [&](const char* key) {
+                const auto found = node.attributes.find(key);
+                return declared_fader_art_dimension(
+                    found == node.attributes.end()
+                        ? std::nullopt
+                        : std::optional<std::string_view>(found->second));
+            };
+            const auto declared_w = declared(keys.natural_w);
+            const auto declared_h = declared(keys.natural_h);
+            if (declared_w.refused || declared_h.refused) {
+                node.attributes.erase(keys.path);
+                continue;
+            }
+            node.attributes[keys.path] = uri;
+            for (const auto& [key, value, fallback] :
+                 {std::tuple{keys.natural_w, declared_w, asset->width},
+                  std::tuple{keys.natural_h, declared_h, asset->height}}) {
+                // A usable declaration is written back in whole pixels, as
+                // the native loader cuts the sprite at.
+                if (value.pixels) {
+                    node.attributes[key] = std::to_string(*value.pixels);
+                    continue;
+                }
+                if (const auto size = fader_art_dimension(fallback))
+                    node.attributes[key] = std::to_string(*size);
+            }
+        }
+    }
     for (auto& child : node.children)
         materialize_manifest_image_uris(child, manifest);
     for (auto& frame : node.alternate_frames)
@@ -125,28 +227,26 @@ inline void materialize_manifest_image_uris(
 
 // ── On-disk asset resolution ─────────────────────────────────────────────
 //
-// asset_uri() above is the *compile-time* lowering: it names where the bytes
-// are supposed to be, for a generated program that will run somewhere else.
-// The functions below are the *runtime* counterpart — they only ever name a
-// file that is actually readable right now, and they recover from a manifest
-// whose local_path is wrong.
+// asset_uri() above is the compile-time lowering: it names where the bytes are
+// supposed to be, for a generated program that will run somewhere else. The
+// functions below are the runtime counterpart. They return the bytes of a file
+// that is readable now, read once through the contained reader
+// (design_asset_containment.hpp), together with the path those bytes came
+// from. Nothing here returns a path for a caller to open later, because a path
+// checked now and opened later can name a different file by then.
 //
-// The recovery matters because local_path is not always a usable path. A
-// writer that stores a bare `<content_hash>.<ext>` filename produces an entry
-// that resolves against the document's own directory, while the bytes were
+// They also recover from a manifest whose local_path is wrong. A writer that
+// stores a bare `<content_hash>.<ext>` filename produces an entry that
+// resolves against the document's own directory, while the bytes were
 // materialized into a shared, content-addressed asset folder alongside it.
-// Assets ARE content-addressed, so the hash is enough to find them again.
+// Assets are content-addressed, so the hash is enough to find them again.
 
-// True when `path` names a readable regular file. Never throws: a permission
-// or I/O failure reads as "not a candidate" rather than aborting resolution.
-inline std::optional<std::filesystem::path> existing_asset_file(
-    const std::filesystem::path& path) {
-    if (path.empty()) return std::nullopt;
-    std::error_code ec;
-    if (std::filesystem::is_regular_file(path, ec))
-        return path.lexically_normal();
-    return std::nullopt;
-}
+// The bytes of a design asset and the path they were read from, as the
+// document spelled it with `.` and `..` folded.
+struct ResolvedAssetFile {
+    std::filesystem::path path;
+    std::vector<std::uint8_t> bytes;
+};
 
 // The bare digest of a content hash: `sha256:abc…` and `abc…` both yield
 // `abc…`, which is the stem content-addressed writers name files by.
@@ -164,53 +264,50 @@ inline bool is_sha256_hex(std::string_view value) {
         });
 }
 
-// True when `file` hashes to the asset's declared SHA-256. An asset without a
-// SHA-256 declaration never verifies.
-inline bool asset_file_matches_declared_sha256(const IRAssetRef& asset,
-                                               const std::filesystem::path& file) {
-    const auto expected = asset_content_hash_stem(asset);
-    if (!is_sha256_hex(expected))
-        return false;
-    constexpr std::uint64_t kMaxPackagedAssetBytes = 256ull * 1024 * 1024;
-    const auto actual = runtime::sha256_file_hex(file, kMaxPackagedAssetBytes);
-    return actual && actual->size() == expected.size() &&
-           std::equal(
-               actual->begin(), actual->end(), expected.begin(),
-               [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); });
+// True when `bytes` hash to the asset's declared SHA-256. An asset without a
+// SHA-256 declaration never matches.
+inline bool asset_bytes_match_declared_sha256(const IRAssetRef& asset,
+                                              const std::vector<std::uint8_t>& bytes) {
+    return bytes_match_sha256(bytes, asset_content_hash_stem(asset));
 }
 
-// True when `path` lies inside `root` once symlinks in both are resolved, so
-// neither a `..` segment nor a symlinked directory can leave the document.
+// True when `path` lies inside `root` once symlinks in both are resolved. It
+// opens nothing, so it suits only a decision that reads no file, such as
+// leaving a reference unresolved for the consumer to supply.
 inline bool asset_path_within(const std::filesystem::path& path,
                               const std::filesystem::path& root) {
-    std::error_code ec;
-    const auto real_root = std::filesystem::weakly_canonical(root, ec);
-    if (ec)
-        return false;
-    const auto real_path = std::filesystem::weakly_canonical(path, ec);
-    if (ec)
-        return false;
-    const auto relative = real_path.lexically_relative(real_root);
-    return !relative.empty() && relative.is_relative() && *relative.begin() != "..";
+    const auto real_root = resolve_asset_path_components(root);
+    const auto real_path = resolve_asset_path_components(path);
+    return !real_root.empty() && !real_path.empty() && resolved_path_within(real_path, real_root);
+}
+
+inline std::optional<ResolvedAssetFile> resolved_asset_file(ContainedAsset&& read,
+                                                            std::filesystem::path spelled) {
+    if (read.status != ContainedAssetStatus::ok)
+        return std::nullopt;
+    return ResolvedAssetFile{std::move(spelled), std::move(read.bytes)};
 }
 
 // A packaged archive may carry an old producer-host local_path even though it
 // correctly includes the referenced bytes under its own assets/ directory.
 // Recovering by leaf name alone would let an unrelated same-name file satisfy
 // the manifest, so this fallback is available only for a declared SHA-256 and
-// only when the package-local candidate hashes to that exact digest.
-inline std::optional<std::filesystem::path> verified_packaged_asset_file(
+// only when the package-local bytes hash to that exact digest. A symlink in the
+// package pointing out is refused even when the declared hash matches, because
+// the document controls that hash.
+inline std::optional<ResolvedAssetFile> read_verified_packaged_asset(
     const IRAssetRef& asset,
     const std::filesystem::path& asset_base_directory) {
     if (asset_base_directory.empty() || !asset.local_path || asset.local_path->empty())
         return std::nullopt;
-
     const auto leaf = std::filesystem::path(*asset.local_path).filename();
-    if (leaf.empty()) return std::nullopt;
-    const auto candidate = existing_asset_file(asset_base_directory / "assets" / leaf);
-    if (!candidate || !asset_file_matches_declared_sha256(asset, *candidate))
+    if (leaf.empty() || leaf == "." || leaf == "..") return std::nullopt;
+    const auto spelled = (asset_base_directory / "assets" / leaf).lexically_normal();
+    auto read = read_contained_asset(spelled, asset_base_directory);
+    if (read.status != ContainedAssetStatus::ok ||
+        !asset_bytes_match_declared_sha256(asset, read.bytes))
         return std::nullopt;
-    return candidate;
+    return resolved_asset_file(std::move(read), spelled);
 }
 
 // Pulp's own asset cache: where the importer stores network-fetched assets
@@ -256,49 +353,95 @@ inline bool asset_path_lexically_within(std::string_view raw, const std::filesys
     return !relative.empty() && relative.is_relative() && *relative.begin() != "..";
 }
 
-// The file a document-loaded asset may read for the manifest text `raw`. A
-// document names its assets relative to its own directory. A path that leaves
-// it -- `..`, an absolute path, a drive or UNC root -- is refused by text,
-// before any lookup, so the refusal is identical whether or not a file is
-// there; a symlink pointing out is caught after the lookup. A declared SHA-256
-// alone does not admit an escaping path, because the document controls that
-// hash and could name a well-known file to read or probe for. The one root
-// outside the document that may be read is Pulp's own asset cache, chosen by
-// the host: an absolute path whose resolved file lies inside it AND hashes to
-// the declared SHA-256 loads, so a saved document that names a network asset
-// at its cache path keeps working. Without a document directory there is
-// nothing to escape.
-inline std::optional<std::filesystem::path>
-contained_asset_file(const IRAssetRef& asset, std::string_view raw,
-                     const std::filesystem::path& asset_base_directory, std::string_view field) {
-    std::filesystem::path candidate{std::string(raw)};
-    if (candidate.is_relative() && !asset_base_directory.empty())
-        candidate = asset_base_directory / candidate;
-    if (asset_base_directory.empty())
-        return existing_asset_file(candidate);
-    // Look up the same text-folded path the containment check judged, so a
-    // `..` is never resolved through a directory that does not exist or a
-    // symlink the check did not see.
-    candidate = candidate.lexically_normal();
-    if (asset_path_lexically_within(raw, asset_base_directory)) {
-        auto found = existing_asset_file(candidate);
-        if (!found || asset_path_within(*found, asset_base_directory))
-            return found;
-    } else if (!asset_path_names_foreign_root(raw) &&
-               std::filesystem::path(std::string(raw)).is_absolute()) {
-        // Only an absolute path may name the cache; a document-relative path
-        // that climbs into it is refused like any other escape.
-        // Root membership is decided on the resolved file against the resolved
-        // cache directory, never on the manifest's text.
-        if (auto found = existing_asset_file(candidate);
-            found && asset_path_within(*found, design_import_asset_cache_directory()) &&
-            asset_file_matches_declared_sha256(asset, *found))
-            return found;
+// What reading a design-named path came to.
+// `too_large` is a file inside the allowed directory that exceeds the caller's
+// size limit.
+enum class DesignPathRead { ok, refused, missing, too_large };
+
+// Reads the file a document names by the text `raw`. A document names its
+// assets relative to its own directory. A path that leaves it (`..`, an
+// absolute path, a drive or UNC root, or a symlink pointing out, dangling or
+// not) is refused, and the refusal is identical whether or not a file is
+// there. A declared SHA-256 alone does not admit an escaping path, because the
+// document controls that hash and could name a well-known file to read or
+// probe for. The one root outside the document that may be read is Pulp's own
+// asset cache, chosen by the host: an absolute path inside it is read only
+// when its bytes hash to `cache_sha256`, so a saved document that names a
+// network asset or derived art at its cache path keeps working. Without a
+// document directory there is nothing to escape, and the file is read as
+// named. The text is folded (`.` and `..` against the spelled directories)
+// before the walk, so `link/../a.svg` names the document's own `a.svg`
+// whatever `link` points at.
+inline DesignPathRead read_design_named_path(std::string_view raw,
+                                             const std::filesystem::path& asset_base_directory,
+                                             std::string_view cache_sha256,
+                                             ResolvedAssetFile& out,
+                                             std::uint64_t max_bytes = kMaxDesignAssetBytes) {
+    if (raw.empty())
+        return DesignPathRead::missing;
+    const std::filesystem::path named{std::string(raw)};
+    if (asset_base_directory.empty()) {
+        auto read = read_contained_asset(named, {}, max_bytes);
+        if (read.status == ContainedAssetStatus::too_large)
+            return DesignPathRead::too_large;
+        if (read.status != ContainedAssetStatus::ok)
+            return DesignPathRead::missing;
+        out = {named.lexically_normal(), std::move(read.bytes)};
+        return DesignPathRead::ok;
     }
-    runtime::log_warn("design-import: asset '{}' refused — {} '{}' resolves outside the document "
-                      "directory '{}'",
-                      asset.asset_id, field, std::string(raw),
-                      asset_base_directory.generic_string());
+    if (asset_path_names_foreign_root(raw))
+        return DesignPathRead::refused;
+    const auto spelled =
+        (named.is_relative() ? asset_base_directory / named : named).lexically_normal();
+    auto read = read_contained_asset(spelled, asset_base_directory, max_bytes);
+    if (read.status == ContainedAssetStatus::ok) {
+        out = {spelled, std::move(read.bytes)};
+        return DesignPathRead::ok;
+    }
+    if (read.status == ContainedAssetStatus::missing)
+        return DesignPathRead::missing;
+    if (read.status == ContainedAssetStatus::too_large)
+        return DesignPathRead::too_large;
+    // Only an absolute path may name the cache; a document-relative path that
+    // climbs into it is refused like any other escape.
+    if (read.status == ContainedAssetStatus::outside && named.is_absolute()) {
+        auto cached = read_cached_asset(spelled, design_import_asset_cache_directory(),
+                                        cache_sha256, max_bytes);
+        if (cached.status == ContainedAssetStatus::ok) {
+            out = {spelled, std::move(cached.bytes)};
+            return DesignPathRead::ok;
+        }
+    }
+    return DesignPathRead::refused;
+}
+
+// Logs why a design-named path loaded nothing, when the reason is a refusal
+// or the size limit; a missing file logs nothing here.
+inline void log_design_path_read(DesignPathRead result, std::string_view what,
+                                 std::string_view field, std::string_view raw,
+                                 const std::filesystem::path& asset_base_directory) {
+    if (result == DesignPathRead::refused)
+        runtime::log_warn("design-import: {} refused: {} '{}' resolves outside the document "
+                          "directory '{}'",
+                          std::string(what), std::string(field), std::string(raw),
+                          asset_base_directory.generic_string());
+    else if (result == DesignPathRead::too_large)
+        runtime::log_warn("design-import: {} refused: {} '{}' is larger than its size limit",
+                          std::string(what), std::string(field), std::string(raw));
+}
+
+// read_design_named_path for a manifest field, logging a refusal once.
+inline std::optional<ResolvedAssetFile>
+read_manifest_asset_path(const IRAssetRef& asset, std::string_view raw,
+                         const std::filesystem::path& asset_base_directory,
+                         std::string_view field) {
+    ResolvedAssetFile file;
+    const auto result =
+        read_design_named_path(raw, asset_base_directory, asset_content_hash_stem(asset), file);
+    if (result == DesignPathRead::ok)
+        return file;
+    log_design_path_read(result, "asset '" + asset.asset_id + "'", field, raw,
+                         asset_base_directory);
     return std::nullopt;
 }
 
@@ -330,41 +473,62 @@ inline std::vector<std::filesystem::path> asset_search_roots(
     return roots;
 }
 
-// The readable file backing a manifest asset, or nullopt when none of the
-// candidates exist. Order: the recorded local_path (absolute, or relative to
-// the document directory), then a `file://` original_uri — each confined to
-// the document directory (see contained_asset_file) — then the
-// content-addressed `<hash><ext>` under each search root. Recovering by hash
-// is logged — a manifest path that no longer points at its bytes is a defect
-// upstream, and one diagnosable line is what keeps it from reading as a
+// True when the search root `root` resolves to the place `asset_search_roots`
+// names it for: the canonical document directory, a `design-assets/` folder
+// inside it, or one beside it. A recovery root that is itself a symlink to
+// anywhere else is refused before any file under it is looked at, so the
+// containment check on a candidate can never be judged against an outside
+// root. A root that does not exist resolves to its expected path and simply
+// holds nothing.
+inline bool asset_search_root_in_place(const std::filesystem::path& root,
+                                       const std::filesystem::path& expected) {
+    std::error_code ec;
+    const auto real_root = std::filesystem::weakly_canonical(root, ec);
+    if (ec)
+        return false;
+    return real_root.lexically_normal() == expected.lexically_normal();
+}
+
+// The bytes backing a manifest asset, or nullopt when no candidate yields
+// them. Order: the recorded local_path (absolute, or relative to the document
+// directory), then a `file://` original_uri, each confined to the document
+// directory (see read_design_named_path); then a verified package-local copy;
+// then the content-addressed `<hash><ext>` under each search root. Recovering
+// by hash is logged: a manifest path that no longer points at its bytes is a
+// defect upstream, and one diagnosable line is what keeps it from reading as a
 // rendering bug.
-inline std::optional<std::filesystem::path> resolve_asset_file(
+inline std::optional<ResolvedAssetFile> read_asset_file(
     const IRAssetRef& asset,
     const std::filesystem::path& asset_base_directory = {}) {
     if (asset.local_path && !asset.local_path->empty()) {
         if (auto found =
-                contained_asset_file(asset, *asset.local_path, asset_base_directory, "local_path"))
+                read_manifest_asset_path(asset, *asset.local_path, asset_base_directory, "local_path"))
             return found;
     }
     if (asset.original_uri.rfind("file://", 0) == 0) {
-        if (auto found = contained_asset_file(asset, std::string_view(asset.original_uri).substr(7),
-                                              asset_base_directory, "original_uri"))
+        if (auto found = read_manifest_asset_path(
+                asset, std::string_view(asset.original_uri).substr(7), asset_base_directory,
+                "original_uri"))
             return found;
     }
 
-    if (auto found = verified_packaged_asset_file(asset, asset_base_directory)) {
+    if (auto found = read_verified_packaged_asset(asset, asset_base_directory)) {
         runtime::log_warn(
-            "design-import: asset '{}' recovered from verified package asset '{}' — "
+            "design-import: asset '{}' recovered from verified package asset '{}'; "
             "manifest local_path '{}' does not resolve under '{}'",
             asset.asset_id,
-            found->generic_string(),
+            found->path.generic_string(),
             asset.local_path.value_or(std::string{}),
             asset_base_directory.generic_string());
         return found;
     }
 
+    // The stem becomes a file name, and the document wrote it: anything but a
+    // bare SHA-256 digest could carry a separator or `..` out of the search
+    // root, so nothing else is looked up by hash.
     const auto stem = asset_content_hash_stem(asset);
-    if (stem.empty()) return std::nullopt;
+    if (!is_sha256_hex(stem))
+        return std::nullopt;
 
     std::vector<std::string> extensions;
     for (std::string_view candidate :
@@ -378,18 +542,49 @@ inline std::optional<std::filesystem::path> resolve_asset_file(
     }
     extensions.emplace_back();  // a hash-named file with no extension
 
-    for (const auto& root : asset_search_roots(asset_base_directory)) {
+    // Each search root must sit where it is expected relative to the canonical
+    // document directory; without one, nothing is recovered by hash.
+    std::error_code canonical_error;
+    const auto canonical_base =
+        std::filesystem::canonical(asset_base_directory, canonical_error);
+    if (canonical_error)
+        return std::nullopt;
+    const auto expected_roots = asset_search_roots(canonical_base);
+    const auto roots = asset_search_roots(asset_base_directory);
+    for (std::size_t index = 0; index < roots.size(); ++index) {
+        const auto& root = roots[index];
+        if (index >= expected_roots.size() ||
+            !asset_search_root_in_place(root, expected_roots[index])) {
+            runtime::log_warn("design-import: asset '{}' not recovered under '{}': the search "
+                              "root resolves outside its expected location",
+                              asset.asset_id, root.generic_string());
+            continue;
+        }
         for (const auto& extension : extensions) {
-            if (auto found = existing_asset_file(root / (stem + extension))) {
-                runtime::log_warn(
-                    "design-import: asset '{}' recovered by content hash at '{}' — "
-                    "manifest local_path '{}' does not resolve under '{}'",
-                    asset.asset_id,
-                    found->generic_string(),
-                    asset.local_path.value_or(std::string{}),
-                    asset_base_directory.generic_string());
-                return found;
+            const auto name = std::filesystem::path(stem + extension);
+            const auto spelled = (root / name).lexically_normal();
+            auto read = read_contained_asset(spelled, root);
+            if (read.status == ContainedAssetStatus::missing)
+                continue;
+            // A hash-named file is admitted only when its bytes carry that
+            // hash and it lies inside the root it was found under, so neither
+            // a mislabelled file nor a symlink pointing out can satisfy it.
+            if (read.status != ContainedAssetStatus::ok ||
+                !asset_bytes_match_declared_sha256(asset, read.bytes)) {
+                runtime::log_warn("design-import: asset '{}' refused: content-addressed file "
+                                  "'{}' does not match declared hash '{}' inside '{}'",
+                                  asset.asset_id, name.generic_string(), asset.content_hash,
+                                  root.generic_string());
+                continue;
             }
+            runtime::log_warn(
+                "design-import: asset '{}' recovered by content hash at '{}'; "
+                "manifest local_path '{}' does not resolve under '{}'",
+                asset.asset_id,
+                spelled.generic_string(),
+                asset.local_path.value_or(std::string{}),
+                asset_base_directory.generic_string());
+            return resolved_asset_file(std::move(read), spelled);
         }
     }
     return std::nullopt;
@@ -402,7 +597,7 @@ inline void log_unresolvable_asset(const IRAssetRef& asset,
                                    const std::filesystem::path& asset_base_directory) {
     if (!asset.local_path || asset.local_path->empty()) return;
     runtime::log_warn(
-        "design-import: asset '{}' is unresolvable — manifest local_path '{}' "
+        "design-import: asset '{}' is unresolvable: manifest local_path '{}' "
         "does not exist under '{}', and no content-addressed file matched hash '{}'",
         asset.asset_id,
         *asset.local_path,
@@ -410,41 +605,18 @@ inline void log_unresolvable_asset(const IRAssetRef& asset,
         asset.content_hash);
 }
 
-// A loadable URI for a manifest asset at RUNTIME: a `file://` URI only for a
-// file that exists, else an already-self-contained original URI (data /
-// resource / memory). A manifest path that resolves to nothing yields "" and a
-// logged line — never a `file://` URI naming a file that isn't there, because
-// the loader downstream drops that silently and the design just renders wrong.
-inline std::string resolved_asset_uri(
-    const IRAssetRef& asset,
-    const std::filesystem::path& asset_base_directory = {}) {
-    if (auto file = resolve_asset_file(asset, asset_base_directory))
-        return "file://" + file->generic_string();
-    if (!asset.original_uri.empty() &&
-        (asset.original_uri.rfind("data:", 0) == 0 ||
-         asset.original_uri.rfind("resource:", 0) == 0 ||
-         asset.original_uri.rfind("memory:", 0) == 0)) {
-        return asset.original_uri;
-    }
-    log_unresolvable_asset(asset, asset_base_directory);
-    return {};
-}
-
 // The backing file's bytes as text, or "" plus a logged line when nothing
-// resolves. Host-side / codegen-time only — does file I/O; never the
-// audio/render thread.
+// resolves. Host-side / codegen-time only: it does file I/O, so never on the
+// audio or render thread.
 inline std::string read_asset_text(
     const IRAssetRef& asset,
     const std::filesystem::path& asset_base_directory = {}) {
-    auto file = resolve_asset_file(asset, asset_base_directory);
+    auto file = read_asset_file(asset, asset_base_directory);
     if (!file) {
         log_unresolvable_asset(asset, asset_base_directory);
         return {};
     }
-    std::ifstream input(*file, std::ios::binary);
-    if (!input) return {};
-    return std::string(std::istreambuf_iterator<char>(input),
-                       std::istreambuf_iterator<char>());
+    return std::string(file->bytes.begin(), file->bytes.end());
 }
 
 // ── Pure helpers ─────────────────────────────────────────────────────────

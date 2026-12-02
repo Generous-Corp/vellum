@@ -2063,10 +2063,15 @@ set -euo pipefail
         {
             'if': "github.event_name != 'push'",
             'env': {
-                'BASE_SHA': '${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}',
+                'BASE_SHA': '${{ github.event.pull_request.base.sha }}',
             },
             'run': _body(r'''
 set -euo pipefail
+if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+  BASE_SHA="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')"
+  [ "$BASE_SHA" != "$(git rev-parse 'HEAD^{commit}')" ]
+  git merge-base --is-ancestor "$BASE_SHA" HEAD
+fi
 [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
 base="$RUNNER_TEMP/policy-base"
 git worktree add --detach "$base" "$BASE_SHA"

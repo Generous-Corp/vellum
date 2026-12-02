@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-38e02508e77a047ca3fef559bcf9731d5df91e75",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:30:00Z",
+  "resolves": "vellum-38e02508e77a047ca3fef559bcf9731d5df91e75",
+  "disposition": "not-applicable",
+  "rationale": "Links the Vellum Skia/Dawn provider dylib with -objc_stubs_small and adds a dyld_info duplicate-GOT test, so the link is reproducible. Pulp already carries the same linker rule for its own test links: on Pulp main db20f85fa0aa tools/cmake/PulpTestSuite.cmake (line ~435, PULP_LINKER_HAS_OBJC_STUBS_SMALL, PULP_TEST_DETERMINISTIC_LINK_OPTIONS) applies -Wl,-objc_stubs_small and tools/ci/test_link_determinism.py guards it, so there is nothing to port. The Vellum provider target and test are Vellum-only. Evidence: at the frozen cursor aa630815630c `git -C <pulp> grep -l -w -e objc_stubs_small aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e vellum-skia-dawn-provider aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e duplicate_got_binds aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e dyld_info aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e test_dawn_provider_topology aa630815630c --` = 0 files (the rule landed in Pulp after the cursor); on Pulp main db20f85fa0aa `git -C <pulp> grep -l -w -e objc_stubs_small db20f85fa0aa --` = 4 files (docs/guides/local-ci.md, tools/ci/test_link_determinism.py, tools/cmake/PulpTestSuite.cmake, tools/scripts/test_reuse_policy_replay.py). [control] `git -C <pulp> grep -l -w -e objc_msgSend aa630815630c --` = 1 file on the same instrument. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "38e02508e77a047ca3fef559bcf9731d5df91e75"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#845"
+  ],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}

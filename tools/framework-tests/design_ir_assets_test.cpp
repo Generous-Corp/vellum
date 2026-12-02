@@ -1,0 +1,469 @@
+// Checks that DesignIR asset collection keeps a design to its own directory:
+// a local path that resolves outside it is refused before anything is looked
+// up or read, the same way whether the file exists, and a file inside it still
+// resolves. Also checks which directory network-fetched assets are cached in,
+// that image enrichment reads a manifest file only inside the design, and that
+// a cleaned knob disc written to the host cache records its full digest.
+
+#include "framework_test.hpp"
+
+#include <vellum/view/design_ir.hpp>
+#include <vellum/runtime/crypto.hpp>
+#include <vellum/view/design_ir_io.hpp>
+#include <vellum/view/design_import.hpp>
+
+#include <atomic>
+#include <thread>
+
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <optional>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+using namespace vellum::view;
+namespace fs = std::filesystem;
+
+namespace {
+
+struct TempDir {
+    fs::path path;
+    explicit TempDir(const std::string& label) {
+        path = fs::temp_directory_path() /
+               ("vellum-design-ir-assets-" + label + "-" + std::to_string(::getpid()));
+        std::error_code ec;
+        fs::remove_all(path, ec);
+        fs::create_directories(path);
+    }
+    ~TempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+void write_bytes(const fs::path& path, const std::string& bytes) {
+    fs::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary);
+    out << bytes;
+}
+
+bool has_diagnostic(const IRAssetRef& asset, const std::string& code) {
+    for (const auto& diagnostic : asset.diagnostics)
+        if (diagnostic.code == code) return true;
+    return false;
+}
+
+IRAssetManifest collect_image(const std::string& src, const fs::path& base) {
+    DesignIR ir;
+    ir.root.type = "image";
+    ir.root.attributes["src"] = src;
+    DesignIrAssetOptions options;
+    options.base_directory = base;
+    return collect_design_ir_assets(ir, options);
+}
+
+const std::string kPng = std::string("\x89PNG\r\n\x1a\n", 8);
+
+FRAMEWORK_TEST(collection_refuses_a_path_outside_the_design_before_reading_it) {
+    TempDir tmp("escape");
+    const auto design = tmp.path / "design";
+    fs::create_directories(design);
+    write_bytes(tmp.path / "outside.png", kPng + "secret-bytes");
+    write_bytes(tmp.path / "design-evil" / "art.png", kPng + "evil-bytes");
+
+    // An existing outside file, a missing one, an absolute path, a file:// URI
+    // and a sibling sharing the design's name prefix are all refused alike.
+    const std::vector<std::string> sources = {
+        "../outside.png",
+        "../absent.png",
+        (tmp.path / "outside.png").string(),
+        "file://" + (tmp.path / "outside.png").string(),
+        (tmp.path / "design-evil" / "art.png").string(),
+    };
+    for (const auto& src : sources) {
+        const auto manifest = collect_image(src, design);
+        CHECK(manifest.assets.size() == 1);
+        if (manifest.assets.size() != 1) continue;
+        const auto& asset = manifest.assets[0];
+        CHECK(has_diagnostic(asset, "asset-outside-design"));
+        CHECK(!has_diagnostic(asset, "asset-unresolved"));
+        CHECK(asset.content_hash.empty());
+        CHECK(!asset.local_path.has_value());
+    }
+}
+
+FRAMEWORK_TEST(collection_refuses_a_symlink_inside_the_design_that_points_out) {
+    TempDir tmp("symlink");
+    const auto design = tmp.path / "design";
+    fs::create_directories(design);
+    write_bytes(tmp.path / "outside.png", kPng + "secret-bytes");
+    std::error_code ec;
+    fs::create_symlink(tmp.path / "outside.png", design / "link.png", ec);
+    CHECK(!ec);
+
+    const auto manifest = collect_image("link.png", design);
+    CHECK(manifest.assets.size() == 1);
+    if (manifest.assets.size() != 1) return;
+    CHECK(has_diagnostic(manifest.assets[0], "asset-outside-design"));
+    CHECK(manifest.assets[0].content_hash.empty());
+}
+
+std::vector<std::string> diagnostic_codes(const IRAssetManifest& manifest) {
+    std::vector<std::string> codes;
+    for (const auto& asset : manifest.assets)
+        for (const auto& diagnostic : asset.diagnostics) codes.push_back(diagnostic.code);
+    return codes;
+}
+
+FRAMEWORK_TEST(a_dangling_outward_symlink_is_refused_like_an_existing_one) {
+    TempDir tmp("dangling");
+    const auto design = tmp.path / "design";
+    fs::create_directories(design);
+    write_bytes(tmp.path / "outside.png", kPng + "secret-bytes");
+    std::error_code ec;
+    fs::create_symlink(tmp.path / "outside.png", design / "present.png", ec);
+    CHECK(!ec);
+    fs::create_symlink(tmp.path / "absent.png", design / "dangling.png", ec);
+    CHECK(!ec);
+
+    const auto present = collect_image("present.png", design);
+    const auto dangling = collect_image("dangling.png", design);
+    CHECK(diagnostic_codes(present) == std::vector<std::string>{"asset-outside-design"});
+    CHECK(diagnostic_codes(dangling) == std::vector<std::string>{"asset-outside-design"});
+}
+
+FRAMEWORK_TEST(a_symlinked_directory_inside_the_design_cannot_lead_out) {
+    TempDir tmp("intermediate");
+    const auto design = tmp.path / "design";
+    fs::create_directories(design);
+    write_bytes(tmp.path / "elsewhere" / "deep" / "art.png", kPng + "secret-bytes");
+    write_bytes(tmp.path / "elsewhere" / "inside.png", kPng + "secret-bytes");
+    write_bytes(design / "inside.png", kPng + "design-bytes");
+    std::error_code ec;
+    fs::create_symlink(tmp.path / "elsewhere" / "deep", design / "sub", ec);
+    CHECK(!ec);
+
+    // `sub/art.png` walks through the link; `sub/../inside.png` reads as the
+    // design's own file when spelled, but `..` applies to the link's target.
+    for (const std::string src : {std::string("sub/art.png"), std::string("sub/../inside.png"),
+                                  std::string("sub/missing.png")}) {
+        const auto manifest = collect_image(src, design);
+        CHECK(diagnostic_codes(manifest) == std::vector<std::string>{"asset-outside-design"});
+        CHECK(manifest.assets.size() == 1 && manifest.assets[0].content_hash.empty());
+    }
+}
+
+FRAMEWORK_TEST(dot_dot_past_a_real_subdirectory_is_refused_whether_or_not_the_file_exists) {
+    TempDir tmp("dotdot");
+    const auto design = tmp.path / "design";
+    fs::create_directories(design / "sub");
+    write_bytes(tmp.path / "x.png", kPng + "secret-bytes");
+
+    const auto present = collect_image("sub/../../x.png", design);
+    const auto absent = collect_image("sub/../../y.png", design);
+    CHECK(diagnostic_codes(present) == std::vector<std::string>{"asset-outside-design"});
+    CHECK(diagnostic_codes(absent) == std::vector<std::string>{"asset-outside-design"});
+    CHECK(present.assets.size() == 1 && present.assets[0].content_hash.empty());
+    CHECK(present.assets.size() == 1 && !present.assets[0].local_path.has_value());
+}
+
+FRAMEWORK_TEST(a_file_uri_with_a_host_is_refused) {
+    TempDir tmp("file-host");
+    const auto design = tmp.path / "design";
+    fs::create_directories(design);
+    const auto manifest = collect_image("file://server/share/art.png", design);
+    CHECK(diagnostic_codes(manifest) == std::vector<std::string>{"asset-outside-design"});
+}
+
+FRAMEWORK_TEST(a_file_swapped_for_an_outward_symlink_is_never_read) {
+    TempDir tmp("swap");
+    const auto design = tmp.path / "design";
+    fs::create_directories(design);
+    const std::string secret = kPng + "secret-bytes";
+    write_bytes(tmp.path / "secret.png", secret);
+    write_bytes(design / "swap.png", kPng + "design-bytes");
+    const auto secret_hash = vellum::runtime::sha256_hex(std::string_view(secret));
+
+    // Another process replaces the design's file with an outward symlink and
+    // back, as fast as it can, while the importer checks and reads it.
+    std::atomic<bool> stop{false};
+    std::thread swapper([&] {
+        std::error_code ec;
+        while (!stop.load()) {
+            fs::create_symlink(tmp.path / "secret.png", design / ".link", ec);
+            fs::rename(design / ".link", design / "swap.png", ec);
+            write_bytes(design / ".file", kPng + "design-bytes");
+            fs::rename(design / ".file", design / "swap.png", ec);
+        }
+    });
+    int leaked = 0;
+    for (int i = 0; i < 3000; ++i) {
+        const auto manifest = collect_image("swap.png", design);
+        for (const auto& asset : manifest.assets)
+            if (asset.content_hash == secret_hash) ++leaked;
+    }
+    stop = true;
+    swapper.join();
+    CHECK(leaked == 0);
+}
+
+FRAMEWORK_TEST(collection_still_resolves_a_file_inside_the_design) {
+    TempDir tmp("inside");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "art" / "knob.png", kPng + "knob-bytes");
+
+    for (const std::string src : {std::string("art/knob.png"), (design / "art/knob.png").string()}) {
+        const auto manifest = collect_image(src, design);
+        CHECK(manifest.assets.size() == 1);
+        if (manifest.assets.size() != 1) continue;
+        const auto& asset = manifest.assets[0];
+        CHECK(!has_diagnostic(asset, "asset-outside-design"));
+        CHECK(!asset.content_hash.empty());
+        CHECK(asset.local_path.value_or("") == "art/knob.png");
+    }
+}
+
+FRAMEWORK_TEST(collection_without_a_design_directory_records_the_absolute_path) {
+    TempDir tmp("no-base");
+    const auto file = tmp.path / "loose.png";
+    write_bytes(file, kPng + "loose-bytes");
+
+    const auto manifest = collect_image(file.string(), {});
+    CHECK(manifest.assets.size() == 1);
+    if (manifest.assets.size() != 1) return;
+    CHECK(!has_diagnostic(manifest.assets[0], "asset-outside-design"));
+    CHECK(!manifest.assets[0].content_hash.empty());
+}
+
+// A minimal valid RGBA PNG: one stored (uncompressed) deflate block, so the
+// importer's own decoder reads it without any encoder in the test.
+std::string tiny_rgba_png(int width, int height, std::uint8_t alpha) {
+    auto crc32 = [](const std::string& data) {
+        std::uint32_t c = 0xFFFFFFFFu;
+        for (unsigned char byte : data) {
+            c ^= byte;
+            for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+        }
+        return c ^ 0xFFFFFFFFu;
+    };
+    auto be32 = [](std::uint32_t v) {
+        return std::string{static_cast<char>(v >> 24), static_cast<char>(v >> 16),
+                           static_cast<char>(v >> 8), static_cast<char>(v)};
+    };
+    auto chunk = [&](const std::string& type, const std::string& data) {
+        return be32(static_cast<std::uint32_t>(data.size())) + type + data + be32(crc32(type + data));
+    };
+    std::string raw;
+    for (int y = 0; y < height; ++y) {
+        raw.push_back('\0');
+        for (int x = 0; x < width; ++x) {
+            raw.push_back(static_cast<char>(200));
+            raw.push_back(static_cast<char>(120));
+            raw.push_back(static_cast<char>(40));
+            raw.push_back(static_cast<char>(alpha));
+        }
+    }
+    std::uint32_t a = 1, b = 0;
+    for (unsigned char byte : raw) {
+        a = (a + byte) % 65521;
+        b = (b + a) % 65521;
+    }
+    const auto len = static_cast<std::uint16_t>(raw.size());
+    std::string zlib = {static_cast<char>(0x78), static_cast<char>(0x01), static_cast<char>(0x01),
+                        static_cast<char>(len & 0xFF), static_cast<char>(len >> 8),
+                        static_cast<char>(~len & 0xFF), static_cast<char>((~len >> 8) & 0xFF)};
+    zlib += raw + be32((b << 16) | a);
+    std::string ihdr = be32(static_cast<std::uint32_t>(width)) +
+                       be32(static_cast<std::uint32_t>(height));
+    ihdr += std::string{8, 6, 0, 0, 0};
+    return std::string("\x89PNG\r\n\x1a\n", 8) + chunk("IHDR", ihdr) + chunk("IDAT", zlib) +
+           chunk("IEND", "");
+}
+
+// An image node naming manifest asset "art", whose recorded local_path is `local_path`.
+std::optional<std::string> enriched_asset_path(const std::string& local_path, const fs::path& base,
+                                               DesignIR* out = nullptr) {
+    DesignIR ir;
+    ir.root.type = "frame";
+    IRNode image;
+    image.type = "image";
+    image.attributes["asset_ref"] = "art";
+    ir.root.children.push_back(image);
+    IRAssetManifest manifest;
+    IRAssetRef asset;
+    asset.asset_id = "art";
+    asset.local_path = local_path;
+    manifest.assets.push_back(asset);
+    enrich_imported_image_asset_metadata(ir, manifest, base.string());
+    const auto& node = ir.root.children[0];
+    std::optional<std::string> found;
+    if (auto it = node.attributes.find("asset_path"); it != node.attributes.end())
+        found = it->second;
+    if (out != nullptr) *out = ir;
+    return found;
+}
+
+FRAMEWORK_TEST(enrichment_reads_no_manifest_file_outside_the_design) {
+    TempDir tmp("enrich-escape");
+    const auto design = tmp.path / "design";
+    fs::create_directories(design);
+    write_bytes(tmp.path / "outside.png", tiny_rgba_png(4, 4, 255));
+    std::error_code ec;
+    fs::create_symlink(tmp.path / "outside.png", design / "link.png", ec);
+    CHECK(!ec);
+    fs::create_symlink(tmp.path / "absent.png", design / "dangling.png", ec);
+    CHECK(!ec);
+
+    // An outside path, an outward symlink and a dangling outward symlink all
+    // leave the node without an asset path or anything read from the file.
+    for (const std::string local : {std::string("../outside.png"),
+                                    (tmp.path / "outside.png").string(), std::string("link.png"),
+                                    std::string("dangling.png")}) {
+        DesignIR ir;
+        CHECK(!enriched_asset_path(local, design, &ir).has_value());
+        CHECK(!ir.root.children[0].attributes.contains("png_natural_w"));
+    }
+}
+
+FRAMEWORK_TEST(enrichment_still_reads_a_manifest_file_inside_the_design) {
+    TempDir tmp("enrich-inside");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "art" / "disc.png", tiny_rgba_png(6, 5, 255));
+
+    DesignIR ir;
+    const auto path = enriched_asset_path("art/disc.png", design, &ir);
+    CHECK(path.has_value());
+    CHECK(path && fs::path(*path).filename() == "disc.png");
+    CHECK(ir.root.children[0].attributes["png_natural_w"] == "6");
+    CHECK(ir.root.children[0].attributes["png_natural_h"] == "5");
+}
+
+// Points HOME at `path` for the scope, restoring the previous value after.
+struct ScopedHome {
+    std::optional<std::string> saved;
+    explicit ScopedHome(const fs::path& path) {
+        if (const char* prior = std::getenv("HOME")) saved = prior;
+        fs::create_directories(path);
+        ::setenv("HOME", path.c_str(), 1);
+    }
+    ~ScopedHome() {
+        if (saved) ::setenv("HOME", saved->c_str(), 1);
+        else ::unsetenv("HOME");
+    }
+};
+
+FRAMEWORK_TEST(a_cleaned_knob_disc_in_the_host_cache_records_its_full_digest) {
+    TempDir tmp("knob-clean");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "disc.png", tiny_rgba_png(8, 8, 255));
+    // The default cache lives under HOME, so a temporary HOME keeps the
+    // cleaned disc out of the real one unless the host names another cache.
+    const ScopedHome home(tmp.path / "home");
+    const auto cache = effective_asset_cache_directory();
+
+    DesignIR ir;
+    ir.root.type = "frame";
+    IRNode knob;
+    knob.type = "frame";
+    knob.audio_widget = AudioWidgetType::knob;
+    knob.attributes["asset_ref"] = "disc";
+    knob.attributes["knob_ind_r_out"] = "0.9";
+    knob.style.render_bounds = IRStyle::RenderBounds{8, 8, 0, 0};
+    ir.root.children.push_back(knob);
+    IRAssetManifest manifest;
+    IRAssetRef asset;
+    asset.asset_id = "disc";
+    asset.local_path = "disc.png";
+    manifest.assets.push_back(asset);
+    enrich_imported_image_asset_metadata(ir, manifest, design.string());
+
+    const auto& node = ir.root.children[0];
+    const auto path = node.attributes.find("asset_path");
+    const auto digest = node.attributes.find("asset_sha256");
+    CHECK(path != node.attributes.end() && digest != node.attributes.end());
+    if (path == node.attributes.end() || digest == node.attributes.end()) return;
+    CHECK(fs::path(path->second).parent_path() == cache);
+    CHECK(fs::path(path->second).filename().string().rfind("knobclean_", 0) == 0);
+    std::ifstream in(path->second, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), {});
+    CHECK(digest->second.size() == 64);
+    CHECK(digest->second == vellum::runtime::sha256_hex(std::string_view(bytes)));
+    in.close();
+    std::error_code ec;
+    fs::remove(path->second, ec);
+}
+
+// Restores the working directory when the scope ends.
+struct ScopedCwd {
+    fs::path saved = fs::current_path();
+    explicit ScopedCwd(const fs::path& path) { fs::current_path(path); }
+    ~ScopedCwd() {
+        std::error_code ec;
+        fs::current_path(saved, ec);
+    }
+};
+
+FRAMEWORK_TEST(a_relative_design_directory_still_reads_inside_files) {
+    TempDir tmp("relative-base");
+    write_bytes(tmp.path / "design" / "art" / "knob.png", kPng + "knob-bytes");
+    write_bytes(tmp.path / "design" / "art" / "disc.png", tiny_rgba_png(6, 5, 255));
+    const ScopedCwd cwd(tmp.path);
+
+    // Collection, with the base spelled relative to the working directory.
+    const auto manifest = collect_image("art/knob.png", "design");
+    CHECK(manifest.assets.size() == 1);
+    if (manifest.assets.size() == 1) {
+        CHECK(!manifest.assets[0].content_hash.empty());
+        CHECK(manifest.assets[0].local_path.value_or("") == "art/knob.png");
+    }
+    // Manifest resolution through image enrichment.
+    DesignIR ir;
+    CHECK(enriched_asset_path("art/disc.png", "design", &ir).has_value());
+    CHECK(ir.root.children[0].attributes["png_natural_w"] == "6");
+}
+
+FRAMEWORK_TEST(an_in_design_symlink_to_an_in_design_file_still_resolves) {
+    TempDir tmp("inside-link");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "art" / "knob.png", kPng + "knob-bytes");
+    std::error_code ec;
+    fs::create_symlink(design / "art" / "knob.png", design / "link.png", ec);
+    CHECK(!ec);
+    const auto manifest = collect_image("link.png", design);
+    CHECK(diagnostic_codes(manifest).empty());
+    CHECK(manifest.assets.size() == 1 && !manifest.assets[0].content_hash.empty());
+}
+
+FRAMEWORK_TEST(a_fifo_or_directory_leaf_inside_the_design_reads_as_missing) {
+    TempDir tmp("special-leaf");
+    const auto design = tmp.path / "design";
+    fs::create_directories(design / "folder.png");
+    CHECK(::mkfifo((design / "pipe.png").c_str(), 0600) == 0);
+    // Neither blocks, and neither is read as an asset.
+    for (const std::string src : {std::string("pipe.png"), std::string("folder.png")}) {
+        const auto manifest = collect_image(src, design);
+        CHECK(diagnostic_codes(manifest) == std::vector<std::string>{"asset-unresolved"});
+        CHECK(manifest.assets.size() == 1 && manifest.assets[0].content_hash.empty());
+    }
+}
+
+FRAMEWORK_TEST(the_host_chooses_the_asset_cache_directory) {
+    DesignIrAssetOptions options;
+    options.cache_directory = "/host/chosen/cache";
+    CHECK(effective_asset_cache_directory(options) == fs::path("/host/chosen/cache"));
+
+    options.cache_directory.clear();
+    CHECK(!effective_asset_cache_directory(options).empty());
+    CHECK(effective_asset_cache_directory(options) != fs::path("/host/chosen/cache"));
+}
+
+} // namespace
+
+int main() { return framework_test::run_all(); }
