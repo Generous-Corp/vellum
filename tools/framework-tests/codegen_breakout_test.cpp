@@ -27,6 +27,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <limits>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -259,12 +262,14 @@ struct Outputs {
     std::string js_bridge, js_bridge_plain_knobs, js_web;
 };
 
-Outputs generate(const std::string& payload, std::size_t index) {
-    const DesignIR ir = hostile_ir(payload);
+// Every output for `ir`. `shortcut_text` fills an unmapped and a mapped
+// shortcut; `stem` names the C++ function and header.
+Outputs generate_from(const DesignIR& ir, const std::string& shortcut_text,
+                      const std::string& stem) {
     Outputs out;
     CppExportOptions cpp;
-    cpp.function_name = "build_hostile_" + std::to_string(index);
-    cpp.header_filename = "hostile_" + std::to_string(index) + ".hpp";
+    cpp.function_name = "build_" + stem;
+    cpp.header_filename = stem + ".hpp";
     const auto c = generate_pulp_cpp(ir, ir.asset_manifest, cpp);
     out.cpp_header = c.header;
     out.cpp_source = c.source;
@@ -275,9 +280,9 @@ Outputs generate(const std::string& payload, std::size_t index) {
     out.swift_manifest = swift.binding_manifest;
     CodeGenOptions js;
     DetectedShortcut unmapped;  // written as a skipped-shortcut comment
-    unmapped.key = payload;
-    unmapped.pattern = payload;
-    unmapped.handler_excerpt = payload;
+    unmapped.key = shortcut_text;
+    unmapped.pattern = shortcut_text;
+    unmapped.handler_excerpt = shortcut_text;
     js.shortcuts.push_back(unmapped);
     DetectedShortcut mapped = unmapped;  // registered, with its source text alongside
     mapped.key = "Escape";
@@ -290,6 +295,10 @@ Outputs generate(const std::string& payload, std::size_t index) {
     js.mode = CodeGenMode::web_compat;
     out.js_web = generate_pulp_js(ir, js);
     return out;
+}
+
+Outputs generate(const std::string& payload, std::size_t index) {
+    return generate_from(hostile_ir(payload), payload, "hostile_" + std::to_string(index));
 }
 
 fs::path scratch_dir() {
@@ -361,42 +370,35 @@ if (injectedCalls) { console.log('injected() ran ' + injectedCalls + ' time(s)')
 process.exit(failed);
 )JS";
 
-FRAMEWORK_TEST(document_text_cannot_break_out_of_generated_code) {
-    const auto dir = scratch_dir();
-    std::vector<fs::path> js_files, cpp_files, swift_files;
-    for (std::size_t i = 0; i < payloads().size(); ++i) {
-        const auto& payload = payloads()[i];
-        const Outputs out = generate(payload, i);
-        CHECK(check_lines(out.cpp_header, "cpp header", Lines::cpp));
-        CHECK(check_lines(out.cpp_source, "cpp source", Lines::cpp));
-        CHECK(check_lines(out.cpp_manifest, "cpp binding manifest", Lines::newline));
-        CHECK(check_lines(out.swift_view, "swift view", Lines::newline));
-        CHECK(check_lines(out.swift_manifest, "swift binding manifest", Lines::newline));
-        CHECK(check_lines(out.swift_theme, "swift theme", Lines::newline));
-        CHECK(check_lines(out.js_bridge, "js bridge-native", Lines::js));
-        CHECK(check_lines(out.js_bridge_plain_knobs, "js bridge-native, plain knobs", Lines::js));
-        CHECK(check_lines(out.js_web, "js web-compat", Lines::js));
+// Generated files the tools check.
+struct ToolInputs {
+    std::vector<fs::path> js, cpp, swift;
 
-        const auto name = "hostile_" + std::to_string(i);
-        write(dir / (name + ".hpp"), out.cpp_header);
-        write(dir / (name + ".cpp"), out.cpp_source);
-        write(dir / (name + ".swift"), out.swift_view);
-        write(dir / (name + "_theme.swift"), out.swift_theme);
-        write(dir / (name + "_bridge.js"), out.js_bridge);
-        write(dir / (name + "_plain_knobs.js"), out.js_bridge_plain_knobs);
-        write(dir / (name + "_web.js"), out.js_web);
-        cpp_files.push_back(dir / (name + ".cpp"));
-        swift_files.push_back(dir / (name + ".swift"));
-        swift_files.push_back(dir / (name + "_theme.swift"));
-        js_files.push_back(dir / (name + "_bridge.js"));
-        js_files.push_back(dir / (name + "_plain_knobs.js"));
-        js_files.push_back(dir / (name + "_web.js"));
+    // Writes `out` into `dir` under `stem` and records each file.
+    void add(const fs::path& dir, const std::string& stem, const Outputs& out) {
+        write(dir / (stem + ".hpp"), out.cpp_header);
+        write(dir / (stem + ".cpp"), out.cpp_source);
+        write(dir / (stem + ".swift"), out.swift_view);
+        write(dir / (stem + "_theme.swift"), out.swift_theme);
+        write(dir / (stem + "_bridge.js"), out.js_bridge);
+        write(dir / (stem + "_plain_knobs.js"), out.js_bridge_plain_knobs);
+        write(dir / (stem + "_web.js"), out.js_web);
+        cpp.push_back(dir / (stem + ".cpp"));
+        swift.push_back(dir / (stem + ".swift"));
+        swift.push_back(dir / (stem + "_theme.swift"));
+        js.push_back(dir / (stem + "_bridge.js"));
+        js.push_back(dir / (stem + "_plain_knobs.js"));
+        js.push_back(dir / (stem + "_web.js"));
     }
+};
 
+// Runs node, the C++ compiler and swiftc over `files`, each when the build
+// named it.
+void run_tools(const fs::path& dir, const ToolInputs& files) {
     if (const char* node = std::getenv("CODEGEN_NODE"); node && *node) {
         write(dir / "runner.js", kJsRunner);
         std::string command = std::string("'") + node + "' " + quote(dir / "runner.js");
-        for (const auto& file : js_files) command += " " + quote(file);
+        for (const auto& file : files.js) command += " " + quote(file);
         CHECK(run(command) == 0);
     } else {
         std::fprintf(stderr, "  SKIP JavaScript execution: CODEGEN_NODE is not set\n");
@@ -417,7 +419,7 @@ FRAMEWORK_TEST(document_text_cannot_break_out_of_generated_code) {
                 at = bar + 1;
             }
         }
-        for (const auto& file : cpp_files) command += " " + quote(file);
+        for (const auto& file : files.cpp) command += " " + quote(file);
         CHECK(run(command) == 0);
     } else {
         std::fprintf(stderr, "  SKIP C++ compile: CODEGEN_CXX is not set\n");
@@ -425,11 +427,32 @@ FRAMEWORK_TEST(document_text_cannot_break_out_of_generated_code) {
 
     if (const char* swiftc = std::getenv("CODEGEN_SWIFTC"); swiftc && *swiftc) {
         std::string command = std::string("'") + swiftc + "' -parse";
-        for (const auto& file : swift_files) command += " " + quote(file);
+        for (const auto& file : files.swift) command += " " + quote(file);
         CHECK(run(command) == 0);
     } else {
         std::fprintf(stderr, "  SKIP Swift parse: CODEGEN_SWIFTC is not set\n");
     }
+}
+
+FRAMEWORK_TEST(document_text_cannot_break_out_of_generated_code) {
+    const auto dir = scratch_dir();
+    ToolInputs files;
+    for (std::size_t i = 0; i < payloads().size(); ++i) {
+        const auto& payload = payloads()[i];
+        const Outputs out = generate(payload, i);
+        CHECK(check_lines(out.cpp_header, "cpp header", Lines::cpp));
+        CHECK(check_lines(out.cpp_source, "cpp source", Lines::cpp));
+        CHECK(check_lines(out.cpp_manifest, "cpp binding manifest", Lines::newline));
+        CHECK(check_lines(out.swift_view, "swift view", Lines::newline));
+        CHECK(check_lines(out.swift_manifest, "swift binding manifest", Lines::newline));
+        CHECK(check_lines(out.swift_theme, "swift theme", Lines::newline));
+        CHECK(check_lines(out.js_bridge, "js bridge-native", Lines::js));
+        CHECK(check_lines(out.js_bridge_plain_knobs, "js bridge-native, plain knobs", Lines::js));
+        CHECK(check_lines(out.js_web, "js web-compat", Lines::js));
+
+        files.add(dir, "hostile_" + std::to_string(i), out);
+    }
+    run_tools(dir, files);
     fs::remove_all(dir);
 }
 
@@ -502,6 +525,135 @@ FRAMEWORK_TEST(numeric_skin_attributes_are_written_as_parsed_numbers) {
         CHECK(single_call_argument(js, "setSvgStrokeWidth") == "1.5");
         CHECK(js.find("injected") == std::string::npos);
     }
+}
+
+// Every float a node can carry set to `value`, on a node of `type`.
+IRNode node_with_floats(const std::string& type, float value) {
+    static int anchors = 0;
+    IRNode node;
+    node.type = type;
+    node.name = "n";
+    node.stable_anchor_id = "float-node-" + std::to_string(++anchors);
+    node.text_content = "abc";
+    node.audio_label = "Gain";
+    node.has_audio_range = true;
+    node.audio_min = node.audio_max = node.audio_default = value;
+    auto& s = node.style;
+    for (auto* field :
+         {&s.opacity, &s.border_radius, &s.border_width, &s.border_top_width,
+          &s.border_right_width, &s.border_bottom_width, &s.border_left_width,
+          &s.border_top_left_radius, &s.border_top_right_radius, &s.border_bottom_right_radius,
+          &s.border_bottom_left_radius, &s.font_size, &s.letter_spacing, &s.line_height, &s.top,
+          &s.left, &s.right, &s.bottom, &s.width, &s.height, &s.min_width, &s.min_height,
+          &s.max_width, &s.max_height})
+        *field = value;
+    s.color = "#ffffff";
+    s.background_color = "#101010";
+    s.border_color = "#202020";
+    s.border_style = "solid";
+    s.position = "absolute";
+    // Text the emitters parse into numbers: a rotation, a scale, an offset
+    // and a blur that overflow a float.
+    s.transform = "rotate(1e999deg) scale(1e40) translate(1e999px, 1e999px)";
+    s.filter = "blur(1e999px)";
+    IRBoxShadow shadow;
+    shadow.offset_x = shadow.offset_y = shadow.blur = shadow.spread = value;
+    shadow.color = "#000000";
+    s.box_shadow.push_back(shadow);
+    IRStyle::ClipRect clip;
+    clip.x = clip.y = clip.width = clip.height = value;
+    clip.radius_tl = clip.radius_tr = clip.radius_br = clip.radius_bl = value;
+    s.clip_rect = clip;
+    auto& l = node.layout;
+    l.gap = l.padding_top = l.padding_right = l.padding_bottom = l.padding_left = value;
+    for (auto* field : {&l.row_gap, &l.column_gap, &l.margin_top, &l.margin_right,
+                        &l.margin_bottom, &l.margin_left, &l.flex_grow, &l.flex_shrink,
+                        &l.aspect_ratio})
+        *field = value;
+    IRTextRun run;
+    run.end = 3;
+    run.font_size = value;
+    run.letter_spacing = value;
+    node.text_runs.push_back(run);
+    return node;
+}
+
+DesignIR float_ir(float value) {
+    DesignIR ir;
+    ir.root = node_with_floats("frame", value);
+    ir.tokens.dimensions["space"] = value;
+    std::vector<IRNode> shapes;
+    for (const char* type :
+         {"frame", "text", "label", "image", "button", "input", "slider", "canvas", "vector",
+          "path", "rect", "rectangle", "line", "ellipse", "circle", "polygon", "star"})
+        shapes.push_back(node_with_floats(type, value));
+    for (AudioWidgetType widget :
+         {AudioWidgetType::knob, AudioWidgetType::fader, AudioWidgetType::meter,
+          AudioWidgetType::toggle, AudioWidgetType::selector, AudioWidgetType::xy_pad,
+          AudioWidgetType::waveform, AudioWidgetType::spectrum}) {
+        IRNode node = node_with_floats("frame", value);
+        node.audio_widget = widget;
+        shapes.push_back(node);
+    }
+    for (IRNode& node : shapes) {
+        ir.root.children.push_back(node);
+        // The same node on the vector-path branch.
+        node.attributes["path_data"] = "M0 0L10 10";
+        ir.root.children.push_back(node);
+    }
+    // A row container, so children take the row layout paths.
+    IRNode row = node_with_floats("frame", value);
+    row.layout.direction = LayoutDirection::row;
+    row.children.push_back(node_with_floats("text", value));
+    ir.root.children.push_back(row);
+    return ir;
+}
+
+// Lines of `text` holding a non-finite number as a token: `nan`, `inf`
+// (either sign), `NaN` or `Infinity`.
+std::vector<std::string> non_finite_lines(const std::string& text) {
+    static const std::regex token(R"((^|[^A-Za-z0-9_$.])-?(nan|inf|NaN|Infinity)([^A-Za-z0-9_$]|$))");
+    std::vector<std::string> found;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line))
+        if (std::regex_search(line, token)) found.push_back(line);
+    return found;
+}
+
+bool check_finite(const std::string& text, const char* what) {
+    const auto found = non_finite_lines(text);
+    for (const auto& line : found) std::fprintf(stderr, "  %s: %s\n", what, line.c_str());
+    return found.empty();
+}
+
+// A non-finite or overflowing number in the document never reaches generated
+// code as `nan` or `inf`, which no target reads as a number: every float sink
+// checks it is finite first, including the values computed from document
+// floats. The output still compiles, parses and runs.
+FRAMEWORK_TEST(non_finite_document_numbers_never_reach_generated_code) {
+    const auto dir = scratch_dir();
+    ToolInputs files;
+    const float values[] = {std::numeric_limits<float>::quiet_NaN(),
+                            std::numeric_limits<float>::infinity(),
+                            -std::numeric_limits<float>::infinity(),
+                            std::numeric_limits<float>::max()};
+    for (std::size_t i = 0; i < std::size(values); ++i) {
+        const auto stem = "floats_" + std::to_string(i);
+        const Outputs out = generate_from(float_ir(values[i]), "Escape", stem);
+        CHECK(check_finite(out.cpp_header, "cpp header"));
+        CHECK(check_finite(out.cpp_source, "cpp source"));
+        CHECK(check_finite(out.cpp_manifest, "cpp binding manifest"));
+        CHECK(check_finite(out.swift_view, "swift view"));
+        CHECK(check_finite(out.swift_theme, "swift theme"));
+        CHECK(check_finite(out.swift_manifest, "swift binding manifest"));
+        CHECK(check_finite(out.js_bridge, "js bridge-native"));
+        CHECK(check_finite(out.js_bridge_plain_knobs, "js bridge-native, plain knobs"));
+        CHECK(check_finite(out.js_web, "js web-compat"));
+        files.add(dir, stem, out);
+    }
+    run_tools(dir, files);
+    fs::remove_all(dir);
 }
 
 } // namespace

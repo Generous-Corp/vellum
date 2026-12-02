@@ -186,7 +186,7 @@ static std::string color_literal_expr(std::string_view value) {
     auto color = parse_hex_color(value);
     if (!color) color = parse_rgb_color(value);
     if (color) {
-        std::ostringstream out;
+        CodeStream out;
         out << "vellum::view::Color::rgba8("
             << (*color)[0] << ", " << (*color)[1] << ", "
             << (*color)[2] << ", " << (*color)[3] << ")";
@@ -335,11 +335,11 @@ void collect_components(const IRNode& node,
         collect_components(node.children[i], resolved.children[i], ctx, node.layout.direction);
 }
 
-void emit_line(std::ostringstream& out, int depth, int spaces, std::string_view text) {
+void emit_line(CodeStream& out, int depth, int spaces, std::string_view text) {
     out << indent(depth, spaces) << text << "\n";
 }
 
-void emit_optional_float(std::ostringstream& out,
+void emit_optional_float(CodeStream& out,
                          int depth,
                          const CppExportOptions& opts,
                          std::string_view target,
@@ -442,12 +442,12 @@ std::optional<std::string> flex_align_value_expr(std::string_view value) {
 }
 
 
-void emit_namespace_open(std::ostringstream& out, std::string_view ns) {
+void emit_namespace_open(CodeStream& out, std::string_view ns) {
     if (!ns.empty())
         out << "namespace " << ns << " {\n\n";
 }
 
-void emit_namespace_close(std::ostringstream& out, std::string_view ns) {
+void emit_namespace_close(CodeStream& out, std::string_view ns) {
     if (!ns.empty())
         out << "}  // namespace " << ns << "\n";
 }
@@ -468,7 +468,7 @@ static std::string token_basename(std::string_view symbol) {
     return std::string(symbol);
 }
 
-void emit_tokens(std::ostringstream& out, const DesignIR& ir, const EmitContext& ctx) {
+void emit_tokens(CodeStream& out, const DesignIR& ir, const EmitContext& ctx) {
     const auto& opts = ctx.opts;
     if (!opts.emit_named_tokens)
         return;
@@ -503,7 +503,7 @@ void emit_tokens(std::ostringstream& out, const DesignIR& ir, const EmitContext&
     out << "}  // namespace tokens\n\n";
 }
 
-void emit_asset_constants(std::ostringstream& out, const IRAssetManifest& manifest, const EmitContext& ctx) {
+void emit_asset_constants(CodeStream& out, const IRAssetManifest& manifest, const EmitContext& ctx) {
     const auto& opts = ctx.opts;
     if (!opts.emit_asset_constants || manifest.assets.empty())
         return;
@@ -518,7 +518,7 @@ void emit_asset_constants(std::ostringstream& out, const IRAssetManifest& manife
     out << "}  // namespace assets\n\n";
 }
 
-void emit_manifest(std::ostringstream& out, const IRAssetManifest& manifest, const EmitContext& ctx) {
+void emit_manifest(CodeStream& out, const IRAssetManifest& manifest, const EmitContext& ctx) {
     const auto& opts = ctx.opts;
     out << "vellum::view::IRAssetManifest bake_asset_manifest() {\n";
     emit_line(out, 1, opts.indent_spaces, "vellum::view::IRAssetManifest manifest;");

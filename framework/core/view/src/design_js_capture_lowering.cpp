@@ -13,8 +13,9 @@ namespace vellum::view {
 namespace {
 
 /// Shortest text that reads back as the same float, so the value the bridge
-/// receives is the one the native lane computed.
+/// receives is the one the native lane computed; "0" for NaN or an infinity.
 std::string js_number(float value) {
+    if (!std::isfinite(value)) return "0";
     char buffer[32];
     std::snprintf(buffer, sizeof(buffer), "%.9g", static_cast<double>(value));
     return buffer;
@@ -33,7 +34,7 @@ std::optional<float> attribute_number(const IRNode& node, const char* key) {
 
 } // namespace
 
-bool emit_js_ua_form_control(std::ostream& out, const IRNode& node, const std::string& indent,
+bool emit_js_ua_form_control(CodeStream& out, const IRNode& node, const std::string& indent,
                              const std::string& id, const std::string& parent) {
     const auto state = ua_form_control_state(node);
     if (!state)
@@ -87,7 +88,7 @@ bool emit_js_ua_form_control(std::ostream& out, const IRNode& node, const std::s
     return true;
 }
 
-bool emit_js_ua_button_surface(std::ostream& out, const IRNode& node, const std::string& indent,
+bool emit_js_ua_button_surface(CodeStream& out, const IRNode& node, const std::string& indent,
                                const std::string& id, const std::string& parent, bool row) {
     const auto state = ua_form_control_state(node);
     if (!state || state->control != UaFormControlState::Control::button)
@@ -104,7 +105,7 @@ bool emit_js_ua_button_surface(std::ostream& out, const IRNode& node, const std:
     return true;
 }
 
-void emit_js_captured_paint_rect(std::ostream& out, const IRNode& node, const std::string& indent,
+void emit_js_captured_paint_rect(CodeStream& out, const IRNode& node, const std::string& indent,
                                  const std::string& id) {
     const float dpr = attribute_number(node, "browser_box_paint_dpr").value_or(0.0f);
     const float left = attribute_number(node, "browser_box_paint_left_px").value_or(0.0f);

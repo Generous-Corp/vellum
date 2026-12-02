@@ -23,7 +23,7 @@ bool body_is_painted_beneath(const IRNode& node) {
            (it->second == "underlay" || it->second == "capture");
 }
 
-void emit_captured_raster_origin(std::ostringstream& out,
+void emit_captured_raster_origin(CodeStream& out,
                                  int depth,
                                  const EmitContext& ctx,
                                  std::string_view var,
@@ -44,7 +44,7 @@ void emit_captured_raster_origin(std::ostringstream& out,
               float_expr(ctx, *dpr) + ");");
 }
 
-void emit_captured_knob_indicator(std::ostringstream& out,
+void emit_captured_knob_indicator(CodeStream& out,
                                   int depth,
                                   const EmitContext& ctx,
                                   std::string_view var,
@@ -154,7 +154,7 @@ std::string span_color_expr(const EmitContext& ctx, canvas::Color color) {
            float_expr(ctx, color.a) + ")";
 }
 
-void emit_attributed_text(std::ostringstream& out,
+void emit_attributed_text(CodeStream& out,
                           int depth,
                           const EmitContext& ctx,
                           std::string_view var,
@@ -220,7 +220,7 @@ void emit_attributed_text(std::ostringstream& out,
                   attributed_var + "));");
 }
 
-void emit_captured_text_layout(std::ostringstream& out,
+void emit_captured_text_layout(CodeStream& out,
                                int depth,
                                const EmitContext& ctx,
                                std::string_view var,
@@ -258,7 +258,7 @@ void emit_captured_text_layout(std::ostringstream& out,
 
 // The same state the native lane applies in design_import_form_controls.cpp,
 // so a baked panel builds the identical theme-painted control.
-void emit_ua_form_control(std::ostringstream& out, int depth, const EmitContext& ctx,
+void emit_ua_form_control(CodeStream& out, int depth, const EmitContext& ctx,
                           std::string_view var, const IRNode& node) {
     const auto state = ua_form_control_state(node);
     if (!state)
@@ -295,7 +295,7 @@ void emit_ua_form_control(std::ostringstream& out, int depth, const EmitContext&
         line("set_enabled(false)");
 }
 
-void emit_widget_specific(std::ostringstream& out,
+void emit_widget_specific(CodeStream& out,
                           int depth,
                           const EmitContext& ctx,
                           std::string_view var,
@@ -647,7 +647,7 @@ std::string resolve_frame_svg(EmitContext& ctx, const IRNode& node) {
 // Emit `std::string <name>;` holding one frame's SVG, as chunked base64 joined
 // and decoded once. Each call scopes its own kParts, so a multi-frame node can
 // call this per frame without colliding.
-void emit_frame_svg(std::ostringstream& out,
+void emit_frame_svg(CodeStream& out,
                     int depth,
                     EmitContext& ctx,
                     const std::string& name,
@@ -680,7 +680,7 @@ void emit_frame_svg(std::ostringstream& out,
 
 // Emit `std::vector<DesignFrameElement> <name>;` holding one frame's interactive
 // overlays (knob / dropdown / text_field / tab_group / stepper / swap / ...).
-void emit_frame_elements(std::ostringstream& out,
+void emit_frame_elements(CodeStream& out,
                          int depth,
                          EmitContext& ctx,
                          const std::string& name,
@@ -769,7 +769,7 @@ bool frame_set_has_bound_control(const IRNode& node) {
 // Returns false when the node is not faithful, has no svg_asset_id, or the asset
 // can't be resolved at codegen time — the caller then falls back to the normal
 // native-widget emit so the output always compiles and renders something.
-bool emit_faithful_frame(std::ostringstream& out,
+bool emit_faithful_frame(CodeStream& out,
                          int depth,
                          EmitContext& ctx,
                          const std::string& var,
@@ -832,7 +832,7 @@ bool emit_faithful_frame(std::ostringstream& out,
     return true;
 }
 
-void emit_node(std::ostringstream& out,
+void emit_node(CodeStream& out,
                EmitContext& ctx,
                const IRNode& node,
                const ResolvedNativeNode& resolved,
@@ -982,7 +982,7 @@ void emit_node(std::ostringstream& out,
 
 }  // namespace
 
-void emit_function(std::ostringstream& out,
+void emit_function(CodeStream& out,
                    EmitContext& ctx,
                    std::string_view function_name,
                    const IRNode& node,

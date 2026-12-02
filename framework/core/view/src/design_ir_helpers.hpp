@@ -32,10 +32,12 @@
 #include <fstream>
 #include <iterator>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -754,6 +756,30 @@ inline std::string emit_js_number(double value) {
     std::snprintf(buf, sizeof(buf), "%g", value);
     return buf;
 }
+
+// A text stream for generated code that refuses floating-point operands. A
+// stream writes NaN and the infinities as `nan` and `inf`, which no target
+// reads as a number, so a float reaches the output only through a formatter
+// that checks it is finite (emit_js_number). Everything else streams as it
+// would into a std::ostringstream.
+class CodeStream {
+public:
+    template <typename T>
+        requires(!std::is_floating_point_v<T>)
+    CodeStream& operator<<(const T& value) {
+        out_ << value;
+        return *this;
+    }
+    // Deleted, so each place that streams a float fails to compile there:
+    // write it through emit_js_number instead.
+    CodeStream& operator<<(float) = delete;
+    CodeStream& operator<<(double) = delete;
+    CodeStream& operator<<(long double) = delete;
+    std::string str() const { return out_.str(); }
+
+private:
+    std::ostringstream out_;
+};
 
 // Document text that should hold a number, as a numeric operand: the parsed
 // finite value, or nullopt when the whole text is not one finite number, so
