@@ -11,6 +11,7 @@
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/canvas/canvas.hpp>
+#include <vellum/render/frame_trace_adapter.hpp>
 #include <vellum/runtime/trace.hpp>
 #include "mac_gpu_host_config.h"
 #include "window_host_mac_internal.hpp"
@@ -527,7 +528,12 @@ public:
         }
         const bool reached = render::frame_reached_output(outcome);
         if (reached) {
-            ++presented_frame_count_;
+            const bool first_present = presented_frame_count_++ == 0;
+            // The end of an editor open, for a trace that compares editor
+            // stacks: the first frame this host presents. A plug-in editor
+            // marks the start with `editor_attach_begin` when it attaches.
+            if (first_present)
+                vellum_native_trace_instant("editor_first_present", "");
             // A frame painted before the view has a parent is composited
             // nowhere; the attach that parents it presents again.
             if (settling_depth_ == 0 && view_.superview != nil)
