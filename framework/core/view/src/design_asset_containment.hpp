@@ -29,6 +29,11 @@ struct ContainedAsset {
     /// `resolved` relative to the symlink-free directory; empty unless ok
     /// and a directory was given.
     std::filesystem::path resolved_relative;
+    /// The number of names the file read has (st_nlink), from the descriptor
+    /// the bytes came from; 0 unless ok, and 0 where it is not reported. More
+    /// than one means another name, possibly outside the directory, holds the
+    /// same bytes.
+    std::uint64_t link_count = 0;
 };
 
 /// The largest design asset read when a caller names no smaller limit.

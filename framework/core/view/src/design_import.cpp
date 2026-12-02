@@ -962,12 +962,15 @@ struct FdCloser {
     }
 };
 
-// Reads the open regular file `fd` whole, within `max_bytes`. A FIFO, a
-// directory or any other non-regular file is missing.
+// Reads the open regular file `fd` whole, within `max_bytes`, and reports how
+// many names it has. A FIFO, a directory or any other non-regular file is
+// missing.
 ContainedAssetStatus read_open_file(int fd, std::uint64_t max_bytes,
-                                    std::vector<std::uint8_t>& bytes) {
+                                    std::vector<std::uint8_t>& bytes,
+                                    std::uint64_t& link_count) {
     struct stat info {};
     if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) return ContainedAssetStatus::missing;
+    link_count = static_cast<std::uint64_t>(info.st_nlink);
     if (static_cast<std::uint64_t>(info.st_size) > max_bytes)
         return ContainedAssetStatus::too_large;
     bytes.clear();
@@ -997,11 +1000,12 @@ constexpr int kLeafOpenFlags = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
 
 // Reads `path` as named, following every symlink in it.
 ContainedAssetStatus read_named_file(const fs::path& path, std::uint64_t max_bytes,
-                                     std::vector<std::uint8_t>& bytes) {
+                                     std::vector<std::uint8_t>& bytes,
+                                     std::uint64_t& link_count) {
     const int fd = ::open(path.c_str(), kLeafOpenFlags);
     if (fd < 0) return ContainedAssetStatus::missing;
     FdCloser closer{fd};
-    return read_open_file(fd, max_bytes, bytes);
+    return read_open_file(fd, max_bytes, bytes, link_count);
 }
 
 // Directories on the way are opened for lookup only, so one that grants search
@@ -1099,7 +1103,7 @@ int open_beneath(int base_fd, const fs::path& relative, ContainedAssetStatus& st
 // one after the other.
 ContainedAssetStatus read_beneath(const fs::path& real_base, const fs::path& relative,
                                   const fs::path&, std::uint64_t max_bytes,
-                                  std::vector<std::uint8_t>& bytes) {
+                                  std::vector<std::uint8_t>& bytes, std::uint64_t& link_count) {
     struct stat named {};
     if (::lstat(real_base.c_str(), &named) != 0 || !S_ISDIR(named.st_mode))
         return ContainedAssetStatus::missing;
@@ -1123,7 +1127,7 @@ ContainedAssetStatus read_beneath(const fs::path& real_base, const fs::path& rel
     if (!descriptor_path(base_fd, base_path) || !descriptor_path(fd, file_path) ||
         !path_strictly_beneath(file_path, base_path))
         return ContainedAssetStatus::outside;
-    return read_open_file(fd, max_bytes, bytes);
+    return read_open_file(fd, max_bytes, bytes, link_count);
 }
 
 #else
@@ -1131,7 +1135,7 @@ ContainedAssetStatus read_beneath(const fs::path& real_base, const fs::path& rel
 // No descriptor-relative open on this platform: the walk's verdict stands for
 // the read, which still happens once.
 ContainedAssetStatus read_named_file(const fs::path& resolved, std::uint64_t max_bytes,
-                                     std::vector<std::uint8_t>& bytes) {
+                                     std::vector<std::uint8_t>& bytes, std::uint64_t&) {
     std::error_code ec;
     if (!fs::is_regular_file(resolved, ec)) return ContainedAssetStatus::missing;
     std::ifstream in(resolved, std::ios::binary);
@@ -1154,8 +1158,9 @@ ContainedAssetStatus read_named_file(const fs::path& resolved, std::uint64_t max
 }
 
 ContainedAssetStatus read_beneath(const fs::path&, const fs::path&, const fs::path& resolved,
-                                  std::uint64_t max_bytes, std::vector<std::uint8_t>& bytes) {
-    return read_named_file(resolved, max_bytes, bytes);
+                                  std::uint64_t max_bytes, std::vector<std::uint8_t>& bytes,
+                                  std::uint64_t& link_count) {
+    return read_named_file(resolved, max_bytes, bytes, link_count);
 }
 
 #endif
@@ -1177,9 +1182,11 @@ ContainedAsset read_contained_asset(const fs::path& path, const fs::path& direct
         return out;
     }
     if (directory.empty()) {
-        out.status = read_named_file(path, max_bytes, out.bytes);
+        out.status = read_named_file(path, max_bytes, out.bytes, out.link_count);
         if (out.status == ContainedAssetStatus::ok)
             out.resolved = path.lexically_normal();
+        else
+            out.link_count = 0;
         return out;
     }
     // Judged before anything is opened, on the path's text and its symlinks
@@ -1194,12 +1201,13 @@ ContainedAsset read_contained_asset(const fs::path& path, const fs::path& direct
         return out;
     }
     const auto relative = resolved.lexically_relative(real_base);
-    out.status = read_beneath(real_base, relative, resolved, max_bytes, out.bytes);
+    out.status = read_beneath(real_base, relative, resolved, max_bytes, out.bytes, out.link_count);
     if (out.status == ContainedAssetStatus::ok) {
         out.resolved = resolved;
         out.resolved_relative = relative;
     } else {
         out.bytes.clear();
+        out.link_count = 0;
     }
     return out;
 }
@@ -1272,6 +1280,8 @@ static std::optional<std::vector<uint8_t>> resolve_local_asset(
         case ContainedAssetStatus::ok:
             break;
     }
+    if (contained_read_is_hard_linked(read))
+        asset.diagnostics.push_back(hard_linked_asset_diagnostic(asset.original_uri));
     auto bytes = std::move(read.bytes);
     // A packaged DesignIR loads its document directory as the asset base, so
     // the recorded path is the checked one, relative to that directory.

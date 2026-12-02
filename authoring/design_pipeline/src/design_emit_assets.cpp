@@ -104,6 +104,15 @@ bool localize_ir_assets(
             fail("referenced asset is missing or outside the document directory: " + path_ref);
             return;
         }
+        // Emit copies the bytes into a bundle that ships. A file with other
+        // hard links may hold the bytes of a file outside the design, and no
+        // path or descriptor check can tell, so it is not copied. A file in
+        // the host's asset cache is exempt; it is read under its digest.
+        if (contained->hard_linked) {
+            fail("referenced asset is a file with other hard links and may belong to a file "
+                 "outside the document directory; copy it into the design instead: " + path_ref);
+            return;
+        }
         src = contained->path;
         auto bytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(contained->bytes));
         std::error_code lec;

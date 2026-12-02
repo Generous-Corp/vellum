@@ -480,6 +480,26 @@ FRAMEWORK_TEST(a_path_with_a_nul_byte_is_refused) {
     }
 }
 
+FRAMEWORK_TEST(a_hard_linked_design_file_loads_with_a_warning) {
+    TempDir tmp("hard-link");
+    const auto design = tmp.path / "design";
+    write_bytes(tmp.path / "outside.png", kPng + "outside-bytes");
+    write_bytes(design / "single.png", kPng + "single-bytes");
+    fs::create_directories(design);
+    std::error_code ec;
+    fs::create_hard_link(tmp.path / "outside.png", design / "linked.png", ec);
+    CHECK(!ec);
+
+    // No path or descriptor check can tell a hard link from an ordinary file,
+    // so it loads, and says its bytes may come from outside the design.
+    const auto linked = collect_image("linked.png", design);
+    CHECK(diagnostic_codes(linked) == std::vector<std::string>{"asset-hard-linked"});
+    CHECK(linked.assets.size() == 1 && !linked.assets[0].content_hash.empty());
+    const auto single = collect_image("single.png", design);
+    CHECK(diagnostic_codes(single).empty());
+    CHECK(single.assets.size() == 1 && !single.assets[0].content_hash.empty());
+}
+
 FRAMEWORK_TEST(collection_still_resolves_a_file_inside_the_design) {
     TempDir tmp("inside");
     const auto design = tmp.path / "design";
