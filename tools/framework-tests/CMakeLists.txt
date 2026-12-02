@@ -226,7 +226,7 @@ if(TARGET pulp-design-import AND (APPLE OR UNIX))
                 "-DNM=${CMAKE_NM}"
                 "-DLIBRARY=$<TARGET_FILE:vellum-skia-dawn-provider>"
                 "-DSEAM_BUILD=$<TARGET_FILE:vellum-framework-design-asset-containment-seam-test>"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/check_containment_seam_absent.cmake")
+                -P "${PROJECT_SOURCE_DIR}/cmake/CheckContainmentSeamAbsent.cmake")
         set_tests_properties(vellum.framework.design-asset-containment-seam-absent
             PROPERTIES LABELS framework)
     endif()
