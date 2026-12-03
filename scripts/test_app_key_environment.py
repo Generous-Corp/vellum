@@ -271,7 +271,27 @@ def analyze(text: str) -> tuple[dict[str, tuple[bool, str | None, bool]], list[s
     return jobs, problems, dispatch
 
 
+EXACT = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+def check_pending(pending) -> None:
+    """PENDING must be a mapping of exact (workflow file, job id) to a known ref state.
+
+    A missing or malformed list is an error, never an empty baseline.
+    """
+    if not isinstance(pending, dict):
+        raise WorkflowError(f"PENDING must be a dict, not {type(pending).__name__}")
+    for entry, refs in pending.items():
+        if (not isinstance(entry, tuple) or len(entry) != 2
+                or not all(isinstance(part, str) and EXACT.fullmatch(part) for part in entry)
+                or not entry[0].endswith((".yml", ".yaml"))):
+            raise WorkflowError(f"PENDING entry {entry!r} is not an exact (workflow file, job id)")
+        if refs not in (ANY_REF, MAIN_REFS):
+            raise WorkflowError(f"PENDING entry {entry!r} has an unknown ref state {refs!r}")
+
+
 def violations(workflows: dict[str, str], pending: dict[tuple[str, str], str]) -> list[str]:
+    check_pending(pending)
     found = []
     seen_pending = set()
     for workflow, text in sorted(workflows.items()):
@@ -411,6 +431,25 @@ class AppKeyEnvironment(unittest.TestCase):
                 self.assertBad(workflow(SAFE, on=on), job="safe")
         self.assertEqual(violations({"w.yml": workflow(SAFE, on="on:\n  push:\n    branches: [main]\n  schedule:\n    - cron: '0 0 * * *'\n")}, {}), [])
 
+    def test_the_baseline_is_required(self) -> None:
+        # Without PENDING the gate is red on this tree: the baseline is what lets it land.
+        self.assertTrue(violations(tree(), {}))
+        for missing in (None, set(PENDING), list(PENDING), "PENDING"):
+            with self.subTest(missing=type(missing).__name__):
+                with self.assertRaises(WorkflowError):
+                    violations(tree(), missing)
+
+    def test_pending_entries_are_exact(self) -> None:
+        check_pending(PENDING)
+        for entry in (("*.yml", "push"), ("version-at-land.yml", "pu*"), ("version-at-land.yml", "[pq]ush"),
+                      ("version-at-land", "push"), ("version-at-land.yml",), ("a.yml", "b", "c"),
+                      ("version-at-land.yml", "")):
+            with self.subTest(entry=entry):
+                with self.assertRaises(WorkflowError):
+                    check_pending({entry: ANY_REF})
+        with self.assertRaises(WorkflowError):
+            check_pending({("version-at-land.yml", "push"): "any"})
+
     def test_pending_entries_are_held_to_their_state(self) -> None:
         bad = workflow(reader("${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}"))
         self.assertEqual(violations({"w.yml": bad}, {("w.yml", "bad"): ANY_REF}), [])
@@ -419,6 +458,10 @@ class AppKeyEnvironment(unittest.TestCase):
                          [f"w.yml:safe: declares {ENVIRONMENT}; remove it from PENDING"])
         self.assertTrue(violations({"w.yml": workflow(reader("${{ secrets.OTHER }}"))}, {("w.yml", "bad"): ANY_REF}))
         self.assertTrue(violations({"w.yml": bad}, {("w.yml", "gone"): ANY_REF}))
+        # An unlisted reader fails even when another entry is listed.
+        two = bad + reader("${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}").replace("bad:", "new:")
+        self.assertEqual(violations({"w.yml": two}, {("w.yml", "bad"): ANY_REF}),
+                         [f"w.yml:new: reads {KEY} without environment: {ENVIRONMENT}"])
 
     def test_a_reader_can_retire(self) -> None:
         two = workflow(reader("${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}")
