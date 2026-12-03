@@ -64,6 +64,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_app_key_environment.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/check_release_policy.py",
         "isolated": true,
         "args": [
