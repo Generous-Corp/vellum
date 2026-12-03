@@ -97,7 +97,12 @@ class WorkflowError(ValueError):
 
 
 def string_end(text: str, start: int) -> int:
-    """Index just past the '...' literal opening at start; '' is an escaped quote."""
+    """Index just past the '...' literal opening at start; '' is an escaped quote.
+
+    -1 when the literal never closes. GitHub rejects such an expression, so no
+    caller may read the rest of the text as the literal's content: whatever
+    follows the quote could be a real reference.
+    """
     i = start + 1
     while i < len(text):
         if text[i] == "'":
@@ -106,7 +111,7 @@ def string_end(text: str, start: int) -> int:
                 continue
             return i + 1
         i += 1
-    return len(text)  # unterminated: the rest is the literal
+    return -1
 
 
 def expressions(value: str) -> list[str]:
@@ -116,14 +121,27 @@ def expressions(value: str) -> list[str]:
     while start != -1:
         i = start + 3
         while i < len(value) and not value.startswith("}}", i):
-            i = string_end(value, i) if value[i] == "'" else i + 1
+            if value[i] != "'":
+                i += 1
+                continue
+            end = string_end(value, i)
+            if end < 0:
+                # Unterminated: the body is everything from here on, marked so
+                # tokens() sees a malformed expression, never a literal.
+                i = len(value)
+                break
+            i = end
         found.append(value[start + 3:i])
         start = value.find("${{", i + 2)
     return found
 
 
 def tokens(expression: str) -> list[tuple[str, str]]:
-    """('str', text), ('id', name) or ('op', char), with whitespace dropped."""
+    """('str', text), ('id', name) or ('op', char), with whitespace dropped.
+
+    An unterminated string literal yields one ('bad', '') token and stops, so
+    the scan can fail closed instead of swallowing what follows as text.
+    """
     result = []
     i = 0
     while i < len(expression):
@@ -132,6 +150,9 @@ def tokens(expression: str) -> list[tuple[str, str]]:
             i += 1
         elif char == "'":
             end = string_end(expression, i)
+            if end < 0:
+                result.append(("bad", ""))
+                break
             result.append(("str", expression[i + 1:end - 1].replace("''", "'")))
             i = end
         elif match := IDENTIFIER.match(expression, i):
@@ -146,11 +167,14 @@ def tokens(expression: str) -> list[tuple[str, str]]:
 def reads_key(expression: str) -> bool:
     """True when the expression can yield the key's value.
 
-    `secrets` counts only as an identifier, never inside a string literal. A
+    `secrets` counts only as an identifier, never inside a string literal. An
+    expression with an unterminated literal counts as a read. A
     use that is not `.name` or `['name']` (the whole object, a computed index)
     counts as a read of the key.
     """
     parts = tokens(expression)
+    if any(kind == "bad" for kind, _ in parts):
+        return True  # malformed: fail closed, treat it as a read of the key
     for i, (kind, text) in enumerate(parts):
         if kind != "id" or text.lower() != "secrets":
             continue
@@ -747,6 +771,32 @@ class AppKeyEnvironment(unittest.TestCase):
         self.assertEqual(violations({"w.yml": workflow(
             "  bad:\n    if: contains('secrets.SHIPYARD_APP_PRIVATE_KEY', 'x')\n    runs-on: x\n    steps:\n      - run: echo\n")}, {}), [])
         self.assertBad(workflow("  bad:\n    if: secrets.SHIPYARD_APP_PRIVATE_KEY != ''\n    runs-on: x\n    steps:\n      - run: echo\n"))
+
+    def test_unterminated_and_escaped_literals_fail_closed(self) -> None:
+        key = "secrets.SHIPYARD_APP_PRIVATE_KEY"
+        for name, read in (
+            ("an unterminated literal before the key", "${{ 'abc && " + key + " }}"),
+            ("an unterminated literal after a closed one", "${{ 'a' == 'b && " + key + " }}"),
+            ("an unterminated literal with no key at all", "${{ 'abc }}"),
+            ("an escaped quote that leaves the literal open", "${{ 'it''s && " + key + " }}"),
+            ("an unterminated literal inside format", "${{ format('{0}, " + key + ") }}"),
+            ("an unterminated literal before a later expression", "${{ 'abc }} ${{ " + key + " }}"),
+        ):
+            with self.subTest(name):
+                self.assertBad(workflow(reader(read)))
+        for name, read in (
+            ("a doubled quote stays inside the literal", "${{ 'it''s secrets.SHIPYARD_APP_PRIVATE_KEY' }}"),
+            ("a nested expression opener is only text", "${{ '${{ secrets.SHIPYARD_APP_PRIVATE_KEY' }}"),
+            ("a quoted brace in format is only text", "${{ format('{{0}}', 'secrets.SHIPYARD_APP_PRIVATE_KEY') }}"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(violations({"w.yml": workflow(reader(read))}, {}), [], read)
+        with self.subTest("a nested expression opener does not hide a real read after it"):
+            self.assertBad(workflow(reader("${{ format('${{', secrets.SHIPYARD_APP_PRIVATE_KEY) }}")))
+        with self.subTest("a quoted brace pair before the real read"):
+            self.assertBad(workflow(reader("${{ format('{0}}}', secrets.SHIPYARD_APP_PRIVATE_KEY) }}")))
+        with self.subTest("an unterminated literal in a condition"):
+            self.assertBad(workflow("  bad:\n    if: github.ref == 'x && secrets.SHIPYARD_APP_PRIVATE_KEY\n    runs-on: x\n    steps:\n      - run: echo\n"))
 
     def test_inherited_env_is_a_read(self) -> None:
         key = "${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}"
