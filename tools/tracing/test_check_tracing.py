@@ -86,6 +86,24 @@ class PackageConfig(unittest.TestCase):
             with self.subTest(text=text, expect=expect):
                 self.assertTrue(ct.package_config_errors(text, expect, pin))
 
+    def test_the_lines_configure_writes_parse_without_their_quotes(self):
+        # Verbatim from a generated VellumConfig.cmake: a quoted value is read
+        # without its closing quote, and an empty quoted value as empty.
+        generated_on = (
+            "# compiles against the same release. OFF, with empty pins, otherwise.\n"
+            "set(Vellum_TRACING ON)\n"
+            'set(Vellum_PERFETTO_VERSION "v57.2")\n'
+            'set(Vellum_PERFETTO_SHA256 "' + "c" * 64 + '")\n'
+            "\ncheck_required_components(Vellum)\n")
+        generated_off = ("set(Vellum_TRACING OFF)\n"
+                         'set(Vellum_PERFETTO_VERSION "")\n'
+                         'set(Vellum_PERFETTO_SHA256 "")\n')
+        self.assertEqual(ct.package_config_errors(generated_on, "on", PIN), [])
+        self.assertEqual(ct.package_config_errors(generated_off, "off", None), [])
+        # Control: a value that really carries a stray quote is a mismatch.
+        stray = generated_on.replace('"v57.2"', '"v57.2\\""')
+        self.assertTrue(ct.package_config_errors(stray, "on", PIN))
+
     def test_a_missing_or_repeated_setting_fails(self):
         self.assertTrue(ct.package_config_errors("set(Vellum_TRACING ON)\n", "on", PIN))
         doubled = self.config("OFF") + "set(Vellum_TRACING ON)\n"
