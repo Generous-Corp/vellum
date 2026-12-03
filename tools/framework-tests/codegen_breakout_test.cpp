@@ -418,6 +418,7 @@ const realExit = process.exit.bind(process);
 let injectedCalls = 0;
 let failed = 0;
 let handled = 0;
+let pending = 0;
 let finished = false;
 const describe = (e) => {
   try { return e instanceof Error ? e.message : String(e); } catch (_) { return '<unprintable>'; }
@@ -454,20 +455,37 @@ process.on('exit', () => { if (!finished) process.exitCode = failed || 3; });
 // callback that throws, or returns a promise that rejects, fails the run.
 const stubs = new WeakSet();
 let depth = 0;
+function trackResult(result, name) {
+  if (!result || typeof result.then !== 'function') return;
+  pending++;
+  Promise.resolve(result).then(() => {
+    pending--;
+  }, (e) => {
+    pending--;
+    fail('REJECTED ' + name + ': ' + describe(e));
+  });
+}
+function invokeOne(where, arg) {
+  if (typeof arg !== 'function' || stubs.has(arg)) return false;
+  const name = 'callback ' + (arg.name || '<anonymous>') + ' passed to ' + where;
+  try {
+    const result = arg(makeStub('arg'), makeStub('arg'), makeStub('arg'));
+    trackResult(result, name);
+  } catch (e) {
+    fail('THREW ' + name + ': ' + describe(e));
+  }
+  return true;
+}
 function invokeCallbacks(where, args) {
-  if (depth >= 4) return;
+  if (depth >= 4) {
+    if (args.some((arg) => typeof arg === 'function' && !stubs.has(arg)))
+      fail('CALLBACK DEPTH exceeded while invoking ' + where);
+    return;
+  }
   depth++;
   try {
     for (const arg of args) {
-      if (typeof arg !== 'function' || stubs.has(arg)) continue;
-      const name = 'callback ' + (arg.name || '<anonymous>') + ' passed to ' + where;
-      try {
-        const result = arg(makeStub('arg'), makeStub('arg'), makeStub('arg'));
-        if (result instanceof Promise)
-          result.then(undefined, (e) => fail('REJECTED ' + name + ': ' + describe(e)));
-      } catch (e) {
-        fail('THREW ' + name + ': ' + describe(e));
-      }
+      invokeOne(where, arg);
     }
   } finally {
     depth--;
@@ -507,6 +525,7 @@ function makeScope() {
   });
   const names = {
     injected: () => { injectedCalls++; },
+    Promise,
     globalThis: globalObject,
     expectDispatchedKeys: (...keys) => {
       if (JSON.stringify(dispatchedKeys) !== JSON.stringify(keys))
@@ -516,7 +535,7 @@ function makeScope() {
     registerShortcut: (keyCode, mask, name) => {
       const thunk = assigned.get(name);
       if (typeof thunk !== 'function') { fail('NO THUNK for shortcut ' + name); return; }
-      try { thunk(); } catch (e) { fail('THREW shortcut thunk ' + name + ': ' + describe(e)); }
+      invokeOne('shortcut ' + name, thunk);
     },
   };
   return new Proxy({}, {
@@ -542,10 +561,16 @@ function runScripts() {
     let script;
     try { script = new vm.Script('with (globalThis.__codegenScope) {\n' + source + '\n}', { filename: file }); }
     catch (e) { console.log('SYNTAX ' + file + ': ' + e.message); failed = 2; process.exitCode = 2; handled++; continue; }
-    globalThis.__codegenScope = makeScope();
+    // Evaluate each generated file in a context that has only the per-script
+    // scope. String and WebAssembly code generation stay disabled so a design
+    // cannot turn a context object or a function constructor back into the
+    // runner's process, filesystem or verdict writer.
+    const context = vm.createContext({ __codegenScope: makeScope() }, {
+      codeGeneration: { strings: false, wasm: false }
+    });
     // A script must run to its end: an exception or a timeout stops it before
     // later statements (and any injected call among them) run, so it fails.
-    try { script.runInThisContext({ timeout: 2000 }); }
+    try { script.runInContext(context, { timeout: 2000 }); }
     catch (e) { fail('STOPPED ' + file + ': ' + describe(e)); }
     handled++;
   }
@@ -554,6 +579,10 @@ function runScripts() {
 function finish() {
   if (finished) return;
   finished = true;
+  if (pending) {
+    console.log('PENDING callbacks at deadline: ' + pending);
+    failed = failed || 3;
+  }
   if (injectedCalls) { console.log('injected() ran ' + injectedCalls + ' time(s)'); failed = failed || 1; }
   process.exitCode = failed;
   fs.writeSync(resultFd, 'codegen-runner ' + nonce + ' status=' + failed + ' scripts=' + handled + '\n');
@@ -563,8 +592,12 @@ function finish() {
 
 try { runScripts(); } catch (e) { fail('RUNNER: ' + describe(e)); }
 // Let the microtasks the scripts queued settle, so a later rejection or
-// injected call is counted, then finish.
-setImmediate(() => setImmediate(finish));
+// injected call is counted. If callback or thunk promises remain pending,
+// give them a bounded deadline before failing the run.
+setImmediate(() => setImmediate(() => {
+  if (pending) setTimeout(finish, 100);
+  else finish();
+}));
 )JS";
 
 // Generated files the tools check.
@@ -968,6 +1001,25 @@ FRAMEWORK_TEST(node_runner_fails_a_script_or_callback_that_stops_early) {
     // An async callback whose promise rejects.
     write(dir / "callback_rejects.js",
           "setOnClick('a', async function onClick() { await 0; throw new Error('x'); });\n");
+    // A rejection that is created after the callback returns is still part of
+    // the callback's completion and must fail the run.
+    write(dir / "callback_late_rejects.js",
+          "setOnClick('a', function onClick() {\n"
+          "  return Promise.resolve().then(function late() { throw new Error('x'); });\n"
+          "});\n");
+    // A callback that never settles must not be mistaken for a completed run.
+    write(dir / "callback_pending.js",
+          "setOnClick('a', function onClick() {\n"
+          "  return new Promise(function pending() {});\n"
+          "});\n");
+    // Reaching the bounded callback recursion limit with work still queued is
+    // a failure, rather than silently dropping that callback.
+    write(dir / "nested_callbacks.js",
+          "setValue(function a() { setValue(function b() {\n"
+          "  setValue(function c() { setValue(function d() {\n"
+          "    setValue(function e() {});\n"
+          "  }); });\n"
+          "}); });\n");
     // A promise the script starts itself that rejects with nothing handling it.
     write(dir / "promise_rejects.js", "(async function load() { throw new Error('x'); })();\n");
     // A timer callback (run at once by the stub timer) that throws.
@@ -987,6 +1039,9 @@ FRAMEWORK_TEST(node_runner_fails_a_script_or_callback_that_stops_early) {
     CHECK(run_node(dir, {dir / "ends.js", dir / "throws.js"}) == 3);
     CHECK(run_node(dir, {dir / "callback_throws.js"}) == 3);
     CHECK(run_node(dir, {dir / "callback_rejects.js"}) == 3);
+    CHECK(run_node(dir, {dir / "callback_late_rejects.js"}) == 3);
+    CHECK(run_node(dir, {dir / "callback_pending.js"}) == 3);
+    CHECK(run_node(dir, {dir / "nested_callbacks.js"}) == 3);
     CHECK(run_node(dir, {dir / "promise_rejects.js"}) == 3);
     CHECK(run_node(dir, {dir / "timer_throws.js"}) == 3);
     CHECK(run_node(dir, {dir / "microtask_throws.js"}) == 3);
@@ -1024,6 +1079,8 @@ FRAMEWORK_TEST(a_runner_run_counts_only_with_its_own_final_line) {
     };
     write(dir / "ends.js", "setValue('a', 1);\n");
     write(dir / "throws.js", "throw new Error('stops here');\n");
+    write(dir / "evaluator_escape.js",
+          "({}).constructor.constructor('process.exitCode = 0; throw new Error(\"escape\")')();\n");
     write(dir / "exits.js", escaped("process.exit(0)"));
     write(dir / "exit_code.js", escaped("process.exitCode = 0"));
     write(dir / "really_exits.js",
@@ -1032,10 +1089,11 @@ FRAMEWORK_TEST(a_runner_run_counts_only_with_its_own_final_line) {
     write(dir / "kills.js", escaped("process.kill(process.pid, 'SIGKILL')"));
     write(dir / "spins.js", "(async () => { for (;;) await 0; })();\n");
     CHECK(run_node(dir, {dir / "ends.js"}) == 0);
+    CHECK(run_node(dir, {dir / "evaluator_escape.js"}) == 3);
     CHECK(run_node(dir, {dir / "exits.js"}) == 3);
     CHECK(run_node(dir, {dir / "throws.js", dir / "exit_code.js"}) == 3);
-    CHECK(run_node(dir, {dir / "really_exits.js"}) == -2);
-    CHECK(run_node(dir, {dir / "kills.js"}) == -1);
+    CHECK(run_node(dir, {dir / "really_exits.js"}) == 3);
+    CHECK(run_node(dir, {dir / "kills.js"}) == 3);
     CHECK(run_node(dir, {dir / "spins.js"}, std::chrono::seconds(3)) == -1);
     CHECK(run_node(dir, {dir / "ends.js"}, std::chrono::seconds(120), "/usr/bin/true") == -2);
     CHECK(run_node(dir, {dir / "ends.js"}, std::chrono::seconds(120),
