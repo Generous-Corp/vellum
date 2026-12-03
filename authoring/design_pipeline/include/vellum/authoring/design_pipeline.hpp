@@ -33,7 +33,9 @@
 #include <vellum/view/design_codegen.hpp>
 #include <vellum/view/design_ir.hpp>
 
+#include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -86,6 +88,11 @@ struct ImportInput {
     // this directory into the IR's asset manifest. Nothing is fetched.
     std::filesystem::path asset_dir;
     float low_confidence_threshold = 0.6f;
+    // The design's directory as opened when the payload was read
+    // (load_design_file()). When set, local assets are collected through it,
+    // so they come from the directory the payload was read from; otherwise
+    // import_design() opens asset_dir when it starts.
+    std::shared_ptr<const vellum::view::DesignDirectory> asset_directory;
 };
 
 struct ImportResult {
@@ -99,6 +106,40 @@ struct ImportResult {
 };
 
 ImportResult import_design(const ImportInput& input) noexcept;
+
+// A design document read through its directory.
+struct LoadedDesign {
+    std::string payload;
+    // The directory the document was read through, held open, and its path.
+    std::shared_ptr<const vellum::view::DesignDirectory> directory;
+    std::filesystem::path asset_dir;
+};
+
+// Opens the directory holding `file` first, then reads `file` through it, so
+// the document and the assets it names come from one directory. Pass both on
+// in ImportInput (payload, asset_dir, asset_directory). nullopt when the file
+// cannot be read through its directory, including a file that is a symlink to
+// somewhere outside it.
+//
+// Why a document could not be loaded, so a caller can tell a missing file from
+// one the containment refused or one over the size limit.
+// Judged by the contained read on what it opened through the design's
+// directory, so a symlink that stays inside the directory reports the file it
+// leads to.
+enum class LoadFailure {
+    none,
+    missing,   // nothing could be opened at that path (absent, or not openable)
+    too_large, // a regular file larger than the size limit
+    refused,   // outside the directory (an outward symlink, a directory that
+               // changed), or opened but not a readable regular file
+};
+
+// The largest design document load_design_file() reads unless told otherwise.
+constexpr std::uint64_t kDefaultMaxDesignDocumentBytes = 256ull * 1024 * 1024;
+
+std::optional<LoadedDesign> load_design_file(
+    const std::filesystem::path& file, LoadFailure* failure = nullptr,
+    std::uint64_t max_bytes = kDefaultMaxDesignDocumentBytes) noexcept;
 
 enum class EmitTarget { js, cpp, swift };
 
