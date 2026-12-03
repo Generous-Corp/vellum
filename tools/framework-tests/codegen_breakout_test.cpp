@@ -1515,8 +1515,10 @@ FRAMEWORK_TEST(an_unresolved_alternate_frame_keeps_its_slot_without_svg_parts) {
 
 int main() {
     if (const char* only = std::getenv("CODEGEN_BREAKOUT_CASE"); only && *only) {
-        auto& all = framework_test::cases();
-        std::erase_if(all, [&](const framework_test::Case& c) { return std::string(c.name) != only; });
+        std::vector<framework_test::Case> kept;
+        for (const auto& test : framework_test::cases())
+            if (std::string(test.name) == only) kept.push_back(test);
+        framework_test::cases() = kept;
     }
     return framework_test::run_all();
 }
