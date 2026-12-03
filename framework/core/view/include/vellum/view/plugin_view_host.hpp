@@ -139,6 +139,32 @@ public:
         /// DAW shows is the plug-in's own colour rather than a framework
         /// default.
         std::uint32_t background_rgb = kEditorHostClearRgb;
+
+        /// Render offscreen only, for a window that is never shown (a headless
+        /// capture). The host creates no presentable drawable or swapchain for
+        /// its native view; frames reach only capture_back_buffer_png(). The
+        /// native view still exists, so attach, size and backing scale behave
+        /// as usual. Other platform hosts may treat this as unsupported and
+        /// present normally.
+        bool offscreen = false;
+
+        /// Who owns the keyboard while this host's window is key.
+        enum class Keyboard {
+            /// A plug-in editor in a DAW: it takes the keyboard only while a
+            /// text field, a navigation interaction or an overlay that owns
+            /// Escape needs it. Other keys continue to the DAW (transport,
+            /// Musical Typing), and only a Command chord reaches the root's
+            /// global key hook.
+            shared_with_host,
+            /// The editor is the application (a standalone or app window):
+            /// there is no DAW to hand keys to, so every key reaches the
+            /// editor and its global key hook.
+            owned,
+        };
+        /// Defaults to a plug-in host's sharing. A standalone or app window
+        /// that embeds this host sets `owned`. macOS honours it; other
+        /// platform hosts deliver keys as before.
+        Keyboard keyboard = Keyboard::shared_with_host;
     };
 
     // Create a plugin view host for the given view tree.

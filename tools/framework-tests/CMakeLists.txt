@@ -41,6 +41,37 @@ function(vellum_add_framework_test name)
     endforeach()
 endfunction()
 
+# Keep a public-header consumer independent from the mirrored implementation
+# targets so missing standard-library includes fail at the package boundary.
+add_executable(vellum-framework-web-view-header-consumer-test
+    web_view_header_consumer_test.cpp)
+target_include_directories(vellum-framework-web-view-header-consumer-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/framework/core/view/include")
+set_target_properties(vellum-framework-web-view-header-consumer-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.web-view-header-consumer
+    COMMAND vellum-framework-web-view-header-consumer-test)
+set_tests_properties(vellum.framework.web-view-header-consumer PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    web_view_header_consumer_test.cpp)
+
+# Exercise the non-macOS stub on every test host without linking the native
+# view library, whose detector would otherwise mask a missing stub symbol.
+add_executable(vellum-framework-web-view-backend-stub-test
+    web_view_backend_stub_test.cpp
+    "${PROJECT_SOURCE_DIR}/framework/core/view/src/web_view_backend_stub.cpp")
+target_include_directories(vellum-framework-web-view-backend-stub-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/framework/core/view/include")
+set_target_properties(vellum-framework-web-view-backend-stub-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.web-view-backend-stub
+    COMMAND vellum-framework-web-view-backend-stub-test)
+set_tests_properties(vellum.framework.web-view-backend-stub PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    web_view_backend_stub_test.cpp)
+
 # The routing policy test supplies parser operations without linking a canvas library.
 add_executable(vellum-framework-font-container-route-test font_container_route_test.cpp)
 target_include_directories(vellum-framework-font-container-route-test PRIVATE
@@ -50,6 +81,24 @@ add_test(NAME vellum.framework.font-container-route
     COMMAND vellum-framework-font-container-route-test)
 set_tests_properties(vellum.framework.font-container-route PROPERTIES LABELS framework)
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES font_container_route_test.cpp)
+
+vellum_add_framework_test(modifier-keys
+    SOURCES modifier_keys_test.cpp
+    UNITS Vellum::MirrorView_core)
+
+vellum_add_framework_test(stationary-hover
+    SOURCES stationary_hover_test.cpp
+    UNITS Vellum::MirrorView_core)
+
+# The press, motion and release routing the SDL window host runs, without a
+# window.
+vellum_add_framework_test(host-pointer-session
+    SOURCES host_pointer_session_test.cpp
+    UNITS Vellum::MirrorView_core)
+
+vellum_add_framework_test(pointer-input
+    SOURCES pointer_input_test.cpp
+    UNITS Vellum::MirrorView_core)
 
 vellum_add_framework_test(widget-bridge
     SOURCES widget_bridge_test.cpp
@@ -63,6 +112,22 @@ vellum_add_framework_test(gpu-surface-lease
     UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d)
 # The test fakes a surface through the gpu_runtime header the render unit wraps.
 target_include_directories(vellum-framework-gpu-surface-lease-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+
+vellum_add_framework_test(render-surface-logic
+    SOURCES render_surface_logic_test.cpp
+    UNITS Vellum::MirrorRender_2d)
+# gpu_surface.hpp wraps the gpu_runtime header.
+target_include_directories(vellum-framework-render-surface-logic-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+
+# SkpFrameCapture records a frame and serializes a .skp without a GPU.
+vellum_add_framework_test(skp-capture
+    SOURCES skp_capture_test.cpp
+    UNITS Vellum::MirrorRender_2d)
+# The PNG fixture comes from HeadlessSurface, whose header includes the device
+# layer's.
+target_include_directories(vellum-framework-skp-capture-test PRIVATE
     "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
@@ -88,6 +153,71 @@ vellum_add_framework_test(react-materialization
     SOURCES react_materialization_test.cpp
     UNITS Vellum::MirrorView_script)
 
+vellum_add_framework_test(web-compat-react-shims
+    SOURCES web_compat_react_shims_test.cpp
+    UNITS Vellum::MirrorView_script)
+# The re-evaluation case reads the shipped prelude source itself.
+target_compile_definitions(vellum-framework-web-compat-react-shims-test PRIVATE
+    VELLUM_TEST_DOM_OPS_PRELUDE_PATH="${PROJECT_SOURCE_DIR}/framework/core/view/js/web-compat-dom-ops.js")
+vellum_add_framework_test(fader-parity
+    SOURCES fader_parity_test.cpp
+    UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
+
+vellum_add_framework_test(native-materializer-part1
+    SOURCES native_materializer_part1_test.cpp
+    UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
+
+vellum_add_framework_test(native-materializer-part2
+    SOURCES native_materializer_part2_test.cpp
+    UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
+vellum_add_framework_test(design-import-jsx-runtime
+    SOURCES design_import_jsx_runtime_test.cpp
+    UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import)
+
+vellum_add_framework_test(design-import-react-runtime
+    SOURCES design_import_react_runtime_test.cpp
+    UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import)
+target_compile_definitions(vellum-framework-design-import-react-runtime-test PRIVATE
+    VELLUM_REACT_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/fixtures/react-runtime")
+
+vellum_add_framework_test(runtime-import-parsers
+    SOURCES runtime_import_parsers_test.cpp
+    UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import)
+target_compile_definitions(vellum-framework-runtime-import-parsers-test PRIVATE
+    VELLUM_REPO_ROOT="${PROJECT_SOURCE_DIR}")
+
+# Stitch transport-bar parity gate: normalized layout IR and a headless Skia
+# raster against references produced by the same pipeline. The raster backend
+# is Apple-only in this lane, like the other raster proofs above.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    vellum_add_framework_test(stitch-transport-bar-parity
+        SOURCES stitch_transport_bar_parity_test.cpp
+        UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
+    target_compile_definitions(vellum-framework-stitch-transport-bar-parity-test PRIVATE
+        VELLUM_REPO_ROOT="${PROJECT_SOURCE_DIR}")
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES stitch_transport_bar_parity_test.cpp)
+endif()
+
+vellum_add_framework_test(design-import-designmd
+    SOURCES design_import_designmd_test.cpp
+    UNITS Vellum::MirrorDesign_import)
+
+vellum_add_framework_test(design-ir-assets
+    SOURCES design_ir_assets_test.cpp
+    UNITS Vellum::MirrorDesign_import)
+
+vellum_add_framework_test(native-materializer-part3
+    SOURCES native_materializer_part3_test.cpp
+    UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
+
+vellum_add_framework_test(native-materializer-part4
+    SOURCES native_materializer_part4_test.cpp
+    UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
+# The shipped-font containment cases copy a real face into the design.
+target_compile_definitions(vellum-framework-native-materializer-part4-test PRIVATE
+    VELLUM_TEST_FONT_PATH="${PROJECT_SOURCE_DIR}/framework/external/fonts/Jost-Regular.ttf")
+
 vellum_add_framework_test(param-model-binding
     SOURCES param_model_binding_test.cpp
     UNITS Vellum::MirrorView_core Vellum::Value)
@@ -111,6 +241,18 @@ else()
         PASS_REGULAR_EXPRESSION "PASS quickjs_is_not_reported_as_v8\n.*8 cases, 7 failed")
 endif()
 
+# The Draco decoder is built in only with VELLUM_ENABLE_DRACO. The test expects
+# the build's own answer, so a build without Draco is the control: it expects the
+# stub and fails if a decode succeeds.
+vellum_add_framework_test(draco-decoder
+    SOURCES draco_decoder_test.cpp
+    UNITS Vellum::MirrorRender_2d)
+if(VELLUM_ENABLE_DRACO)
+    target_compile_definitions(vellum-framework-draco-decoder-test PRIVATE VELLUM_TEST_EXPECT_DRACO=1)
+else()
+    target_compile_definitions(vellum-framework-draco-decoder-test PRIVATE VELLUM_TEST_EXPECT_DRACO=0)
+endif()
+
 # The scripted WebGPU binding against a headless Dawn device (the Null
 # adapter). The provider exports the gpu_runtime surface ABI, so these tests
 # use Vellum::Gpu and keep the provider's Dawn copy process-wide. They need the
@@ -124,7 +266,180 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     target_include_directories(vellum-framework-webgpu-error-scopes-test PRIVATE
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     set_tests_properties(vellum.framework.webgpu-error-scopes PROPERTIES SKIP_RETURN_CODE 77)
+    # The device layer's offscreen surface on a real Dawn device.
+    vellum_add_framework_test(gpu-surface-device
+        SOURCES gpu_surface_device_test.cpp
+        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    target_include_directories(vellum-framework-gpu-surface-device-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+    # In the GPU lane (VELLUM_REQUIRE_GPU=ON) a missing or broken device is a
+    # failure, not a skip: the probe exits 1 instead of 77.
+    if(VELLUM_REQUIRE_GPU)
+        target_compile_definitions(vellum-framework-gpu-surface-device-test PRIVATE VELLUM_REQUIRE_GPU_DEVICE=1)
+        add_test(NAME vellum.framework.gpu-surface-device-required-failure
+            COMMAND "${CMAKE_COMMAND}"
+                -DTEST_EXECUTABLE=$<TARGET_FILE:vellum-framework-gpu-surface-device-test>
+                -DTEST_ENVIRONMENT=VELLUM_TEST_FORCE_DAWN_BOOTSTRAP_FAILURE=1
+                -DEXPECTED_OUTPUT=FAIL
+                -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+        set_tests_properties(vellum.framework.gpu-surface-device-required-failure
+            PROPERTIES LABELS framework)
+    else()
+        set_tests_properties(vellum.framework.gpu-surface-device PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+    # HeadlessSurface renders on a real device and reads the pixels back.
+    vellum_add_framework_test(headless-surface-gpu
+        SOURCES headless_surface_gpu_test.cpp
+        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    target_include_directories(vellum-framework-headless-surface-gpu-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+    # In the GPU lane (VELLUM_REQUIRE_GPU=ON) a missing or broken device is a
+    # failure, not a skip: the probe exits 1 instead of 77.
+    if(VELLUM_REQUIRE_GPU)
+        target_compile_definitions(vellum-framework-headless-surface-gpu-test PRIVATE VELLUM_REQUIRE_GPU_DEVICE=1)
+        add_test(NAME vellum.framework.headless-surface-gpu-required-failure
+            COMMAND "${CMAKE_COMMAND}"
+                -DTEST_EXECUTABLE=$<TARGET_FILE:vellum-framework-headless-surface-gpu-test>
+                -DTEST_ENVIRONMENT=VELLUM_TEST_FORCE_HEADLESS_SURFACE_FAILURE=1
+                -DEXPECTED_OUTPUT=FAIL
+                -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+        set_tests_properties(vellum.framework.headless-surface-gpu-required-failure
+            PROPERTIES LABELS framework)
+    else()
+        set_tests_properties(vellum.framework.headless-surface-gpu PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+    # A GPU probe skips (exit 77) without a device, except in the GPU lane
+    # (VELLUM_REQUIRE_GPU=ON), where the same condition fails and a negative
+    # control forces it to prove the probe reports a failure, not a skip.
+    function(vellum_framework_gpu_probe name)
+        set(_target "vellum-framework-${name}-test")
+        if(VELLUM_REQUIRE_GPU)
+            target_compile_definitions(${_target} PRIVATE VELLUM_REQUIRE_GPU_DEVICE=1)
+            add_test(NAME vellum.framework.${name}-required-failure
+                COMMAND "${CMAKE_COMMAND}"
+                    -DTEST_EXECUTABLE=$<TARGET_FILE:${_target}>
+                    -DTEST_ENVIRONMENT=VELLUM_TEST_FORCE_GPU_UNAVAILABLE=1
+                    -DEXPECTED_OUTPUT=FAIL
+                    -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+            set_tests_properties(vellum.framework.${name}-required-failure
+                PROPERTIES LABELS framework)
+        else()
+            set_tests_properties(vellum.framework.${name} PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
+    endfunction()
+    # SkiaSurface frames, retained layers, the persistent scene and readback.
+    vellum_add_framework_test(skia-surface-frames
+        SOURCES skia_surface_frames_test.cpp
+        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    target_include_directories(vellum-framework-skia-surface-frames-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+    vellum_framework_gpu_probe(skia-surface-frames)
+    # Canvas path fills and strokes rasterized on the device and read back.
+    vellum_add_framework_test(canvas-path-raster
+        SOURCES canvas_path_raster_test.cpp
+        UNITS Vellum::MirrorRender_2d Vellum::MirrorView_core Vellum::DawnHeaders Vellum::Gpu)
+    target_include_directories(vellum-framework-canvas-path-raster-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+    vellum_framework_gpu_probe(canvas-path-raster)
+    # The glyph preblend every surface is created with, and that text agrees
+    # across the surface, its retained layers and its scene target.
+    vellum_add_framework_test(text-raster-policy
+        SOURCES text_raster_policy_test.cpp
+        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    target_include_directories(vellum-framework-text-raster-policy-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+    target_compile_definitions(vellum-framework-text-raster-policy-test PRIVATE
+        VELLUM_TEST_FONT_PATH="${PROJECT_SOURCE_DIR}/framework/external/fonts/JetBrainsMono-Regular.ttf")
+    vellum_framework_gpu_probe(text-raster-policy)
+    # Caller-supplied SkSL whose names match Graphite's own runtime-effect names.
+    vellum_add_framework_test(runtime-effect-names-gpu
+        SOURCES runtime_effect_names_gpu_test.cpp
+        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    target_include_directories(vellum-framework-runtime-effect-names-gpu-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+    vellum_framework_gpu_probe(runtime-effect-names-gpu)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        # The plug-in view host renders offscreen on request: no presentable
+        # surface, and capture still works. Never placed in a window.
+        vellum_add_framework_test(plugin-view-host-offscreen
+            SOURCES plugin_view_host_offscreen_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-offscreen-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_link_libraries(vellum-framework-plugin-view-host-offscreen-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-offscreen PROPERTIES TIMEOUT 120)
+        vellum_framework_gpu_probe(plugin-view-host-offscreen)
+        # The first frame after attach, and a resize before any ordinary frame,
+        # are presented with the Core Animation transaction. Never ordered in.
+        vellum_add_framework_test(plugin-view-host-first-frame
+            SOURCES plugin_view_host_first_frame_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-first-frame-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_link_libraries(vellum-framework-plugin-view-host-first-frame-test PRIVATE
+            "-framework AppKit" "-framework QuartzCore")
+        set_tests_properties(vellum.framework.plugin-view-host-first-frame PROPERTIES TIMEOUT 120)
+        vellum_framework_gpu_probe(plugin-view-host-first-frame)
+        # The editor trace slices: emitted by a tracing build (read back from
+        # the trace file) and absent from an untraced one.
+        vellum_add_framework_test(editor-trace-slices
+            SOURCES editor_trace_slices_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-editor-trace-slices-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_link_libraries(vellum-framework-editor-trace-slices-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.editor-trace-slices PROPERTIES TIMEOUT 120)
+        vellum_framework_gpu_probe(editor-trace-slices)
+        # A presentable surface on a CAMetalLayer no window hosts: swapchain
+        # configuration, the acquired texture's size, and fractional-scale readback.
+        vellum_add_framework_test(gpu-surface-swapchain-macos
+            SOURCES gpu_surface_swapchain_macos_test.mm
+            UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-gpu-surface-swapchain-macos-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_link_libraries(vellum-framework-gpu-surface-swapchain-macos-test PRIVATE
+            "-framework QuartzCore")
+        set_tests_properties(vellum.framework.gpu-surface-swapchain-macos PROPERTIES TIMEOUT 120)
+        vellum_framework_gpu_probe(gpu-surface-swapchain-macos)
+        # The GPU window host settles hover under a still pointer between a
+        # frame's layout and its paint, and survives a hover callback that
+        # destroys the host. The windows are hidden and never ordered in.
+        vellum_add_framework_test(gpu-window-host-stationary-hover
+            SOURCES gpu_window_host_stationary_hover_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-gpu-window-host-stationary-hover-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-gpu-window-host-stationary-hover-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-gpu-window-host-stationary-hover-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.gpu-window-host-stationary-hover PROPERTIES
+            TIMEOUT 60)
+        vellum_framework_gpu_probe(gpu-window-host-stationary-hover)
+    else()
+        set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+            "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
+            "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
+            "editor_trace_slices_test.mm")
+    endif()
 else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
+        "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
+        "editor_trace_slices_test.mm")
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "runtime_effect_names_gpu_test.cpp")
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "text_raster_policy_test.cpp")
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "canvas_path_raster_test.cpp")
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "skia_surface_frames_test.cpp")
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "gpu_surface_device_test.cpp")
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "headless_surface_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "webgpu_error_scopes_test.cpp")
 endif()
@@ -303,6 +618,14 @@ else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES ${_vellum_linux_host_sources})
 endif()
 
+# The cross-platform accessibility tree snapshot and the platform provider seam.
+vellum_add_framework_test(accessibility-tree
+    SOURCES accessibility_tree_test.cpp
+    UNITS Vellum::MirrorView_core)
+vellum_add_framework_test(accessibility-provider
+    SOURCES accessibility_provider_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 vellum_add_framework_test(scripted-ui-param-model
     SOURCES scripted_ui_param_model_test.cpp
     UNITS Vellum::MirrorView_script Vellum::Value)
@@ -311,11 +634,52 @@ vellum_add_framework_test(design-codegen-web-grid
     SOURCES design_codegen_web_grid_test.cpp
     UNITS Vellum::MirrorView_script)
 
+vellum_add_framework_test(design-frame-host-param
+    SOURCES design_frame_host_param_test.cpp
+    UNITS Vellum::MirrorView_core Vellum::Value)
+
 vellum_add_framework_test(host-param-surface-model
     SOURCES host_param_surface_model_test.cpp
     UNITS Vellum::MirrorView_core Vellum::Value)
 
+vellum_add_framework_test(js-bytecode-embed
+    SOURCES js_bytecode_embed_test.cpp
+    UNITS Vellum::MirrorView_script
+           js_bytecode_embed_fixture js_bytecode_embed_bridge_fixture)
+target_include_directories(vellum-framework-js-bytecode-embed-test PRIVATE
+    "${CMAKE_BINARY_DIR}")
+target_compile_definitions(vellum-framework-js-bytecode-embed-test PRIVATE
+    VELLUM_TEST_JS_BYTECODE_FIXTURE="${PROJECT_SOURCE_DIR}/fixtures/js-bytecode/bytecode_fixture.js")
+
+vellum_add_framework_test(jsx-lock
+    SOURCES jsx_lock_test.cpp
+    UNITS Vellum::MirrorView_script)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    # NSAccessibility roles, the element tree the editor view hands to AppKit and
+    # the painted-text backend, queried in process on views that are never put
+    # in a window.
+    vellum_add_framework_test(macos-accessibility-roles
+        SOURCES macos_accessibility_roles_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_compile_options(vellum-framework-macos-accessibility-roles-test PRIVATE -fobjc-arc)
+    target_link_libraries(vellum-framework-macos-accessibility-roles-test PRIVATE
+        "-framework AppKit")
+    vellum_add_framework_test(macos-text-accessibility
+        SOURCES macos_text_accessibility_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-macos-text-accessibility-test PRIVATE
+        "-framework AppKit")
+
+    # The standalone window host's content view in the accessibility tree; the
+    # window is created and never shown.
+    vellum_add_framework_test(macos-window-host-accessibility
+        SOURCES macos_window_host_accessibility_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_compile_options(vellum-framework-macos-window-host-accessibility-test PRIVATE -fobjc-arc)
+    target_link_libraries(vellum-framework-macos-window-host-accessibility-test PRIVATE
+        "-framework AppKit")
+
     vellum_add_framework_test(main-thread-timer
         SOURCES main_thread_timer_test.mm
         UNITS Vellum::MirrorFoundation)
@@ -327,15 +691,111 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         UNITS Vellum::MirrorFoundation)
     target_link_libraries(vellum-framework-native-dialog-delivery-test PRIVATE "-framework CoreFoundation")
     set_tests_properties(vellum.framework.native-dialog-delivery PROPERTIES TIMEOUT 15)
+
+    # A live WKWebView driven by the main run loop, never placed in a window.
+    vellum_add_framework_test(web-view
+        SOURCES web_view_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-web-view-test PRIVATE
+        "-framework AppKit" "-framework CoreFoundation")
+    set_tests_properties(vellum.framework.web-view PROPERTIES TIMEOUT 120)
+
+    # The plug-in view host parents a native child; never placed in a window.
+    vellum_add_framework_test(plugin-view-host-native-child
+        SOURCES plugin_view_host_native_child_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-native-child-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-native-child PROPERTIES TIMEOUT 60)
+
+    # The plug-in view host's cursor decision over a native child; the window
+    # is never ordered in.
+    vellum_add_framework_test(plugin-view-host-cursor
+        SOURCES plugin_view_host_cursor_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-cursor-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-cursor PROPERTIES TIMEOUT 60)
+
+    # Real line and pixel scroll events through the plug-in view host; the
+    # window is never ordered in.
+    vellum_add_framework_test(plugin-view-host-wheel
+        SOURCES plugin_view_host_wheel_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-wheel-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-wheel PROPERTIES TIMEOUT 60)
+
+    # The plug-in view host leaves the keyboard to the DAW unless a text field
+    # needs it; the window is never ordered in.
+    vellum_add_framework_test(plugin-view-host-key-ownership
+        SOURCES plugin_view_host_key_ownership_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-key-ownership-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-key-ownership PROPERTIES TIMEOUT 60)
+
+    # Modifier-key changes through the plug-in
+    # view host; the window is never ordered in.
+    vellum_add_framework_test(plugin-view-host-modifier-keys
+        SOURCES plugin_view_host_modifier_keys_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-modifier-keys-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-modifier-keys PROPERTIES TIMEOUT 60)
+
+    # The CPU window host settles hover under a still pointer before it paints;
+    # the window is never ordered in.
+    vellum_add_framework_test(mac-window-host-stationary-hover
+        SOURCES mac_window_host_stationary_hover_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_compile_options(vellum-framework-mac-window-host-stationary-hover-test PRIVATE -fobjc-arc)
+    target_link_libraries(vellum-framework-mac-window-host-stationary-hover-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.mac-window-host-stationary-hover PROPERTIES TIMEOUT 60)
+
+    # The plug-in view host settles hover under a still pointer in its frame,
+    # and survives a hover callback that destroys it; the window is never
+    # ordered in.
+    vellum_add_framework_test(plugin-view-host-stationary-hover
+        SOURCES plugin_view_host_stationary_hover_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_compile_options(vellum-framework-plugin-view-host-stationary-hover-test PRIVATE -fobjc-arc)
+    target_link_libraries(vellum-framework-plugin-view-host-stationary-hover-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-stationary-hover PROPERTIES TIMEOUT 60)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        main_thread_timer_test.mm native_dialog_delivery_test.cpp)
+        main_thread_timer_test.mm native_dialog_delivery_test.cpp
+        macos_accessibility_roles_test.mm macos_text_accessibility_test.mm
+        macos_window_host_accessibility_test.mm
+        web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
+        plugin_view_host_native_child_test.mm
+        plugin_view_host_key_ownership_test.mm
+        plugin_view_host_modifier_keys_test.mm
+        mac_window_host_stationary_hover_test.mm
+        plugin_view_host_stationary_hover_test.mm)
 endif()
 
 # iOS-only: compiled by tools/mirror/consumer/ios-auv3 against the iOS simulator
 # SDK, never by this macOS tree. Naming it here keeps the guard below honest.
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     ios_au_editor_controller_test.mm)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    add_executable(vellum-framework-accessibility-geometry-test accessibility_geometry_test.mm)
+    target_include_directories(vellum-framework-accessibility-geometry-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/include"
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/mac"
+        "${PROJECT_SOURCE_DIR}/framework/core/canvas/include")
+    target_link_libraries(vellum-framework-accessibility-geometry-test PRIVATE "-framework AppKit")
+    set_target_properties(vellum-framework-accessibility-geometry-test PROPERTIES
+        OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
+    add_test(NAME vellum.framework.accessibility-geometry
+        COMMAND vellum-framework-accessibility-geometry-test)
+    set_tests_properties(vellum.framework.accessibility-geometry PROPERTIES LABELS framework)
+endif()
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES accessibility_geometry_test.mm)
 
 # Every test file here must be registered above. A test file that no
 # vellum_add_framework_test() names would build nothing and run nothing while

@@ -145,6 +145,269 @@ components:
 
 
 
+def validate_installed_source_detection(prefix: Path, root: Path, env: dict[str, str]) -> None:
+    """Detect a Stitch export and an unknown page with the installed manifest."""
+
+    def command(*args: str, status: str, code: int) -> dict:
+        result = subprocess.run(
+            [str(prefix / "bin/vellum"), "import", *args, "--json"], cwd=root, env=env,
+            text=True, capture_output=True, check=False,
+        )
+        payload = json.loads(result.stdout)
+        if payload.get("status") != status or result.returncode != code:
+            raise ValidationError(f"Expected {status} ({code}), got {result.returncode} "
+                                  f"{result.stdout}{result.stderr}")
+        return payload
+
+    export = root / "stitch-export"
+    export.mkdir()
+    (export / "code.html").write_text(
+        '<html><head><script src="https://cdn.tailwindcss.com?plugins=forms,container-queries">'
+        '</script><script>tailwind.config = {theme: {extend: {colors: '
+        '{"surface-container": "#f3edf7", "on-primary": "#ffffff"}}}}</script></head>'
+        '<body><div>Sample</div></body></html>', encoding="utf-8")
+    (export / "DESIGN.md").write_text("# Sample\n", encoding="utf-8")
+    (export / "screen.png").write_text("placeholder", encoding="utf-8")
+    detected = command("--detect-only", str(export), status="detected", code=0)["data"]
+    if (detected["source"], detected["format_version"], detected["confidence_pct"]) != (
+            "stitch", "2025.04", 100):
+        raise ValidationError(f"Stitch export was not detected: {detected}")
+    if not detected["compat"].endswith("share/vellum/source-detection.json"):
+        raise ValidationError(f"Detection did not use the installed manifest: {detected}")
+
+    unknown = root / "page.html"
+    unknown.write_text("<html><body><h1>Sample</h1></body></html>", encoding="utf-8")
+    command("--detect-only", str(unknown), status="no_detected_source", code=3)
+
+    newer = root / "stitch-newer"
+    newer.mkdir()
+    for name in ("code.html", "DESIGN.md", "screen.png"):
+        (newer / name).write_bytes((export / name).read_bytes())
+    (newer / "code.html").write_text(
+        (export / "code.html").read_text(encoding="utf-8").replace(
+            '"on-primary": "#ffffff"', '"on-primary": "#ffffff", "sample-glow": "#000000"'),
+        encoding="utf-8")
+    report = command("--report-new-format", str(newer), status="new_format_report", code=0)["data"]
+    added = [token for clause in report.get("fingerprint-additions", [])
+             for token in clause.get("any-of", [])]
+    if report.get("candidate-source") != "stitch" or "sample-glow" not in added:
+        raise ValidationError(f"New-format report did not name the new token: {report}")
+
+
+def validate_installed_stitch_import(prefix: Path, root: Path, env: dict[str, str]) -> None:
+    """Import a recorded Stitch screen payload and a Stitch HTML export, then reimport both."""
+
+    def command(project: Path, *args: str, status: str, diagnostic: str = "") -> dict:
+        result = subprocess.run(
+            [str(prefix / "bin/vellum"), *args, "--json"], cwd=project, env=env,
+            text=True, capture_output=True, check=False,
+        )
+        payload = json.loads(result.stdout)
+        if payload.get("status") != status or (result.returncode == 0) != payload.get("ok"):
+            raise ValidationError(f"Expected {status}, got {result.stdout}{result.stderr}")
+        if diagnostic and diagnostic not in {item["code"] for item in payload["diagnostics"]}:
+            raise ValidationError(f"Expected diagnostic {diagnostic}, got {result.stdout}")
+        return payload
+
+    screen = {
+        "type": "frame", "name": "Sample Panel",
+        "style": {"width": 160, "height": 100, "backgroundColor": "#123456"},
+        "children": [{"type": "text", "name": "Caption", "content": "Sample Label"}],
+    }
+    project = root / "stitch-project"
+    command(root, "create", "stitch sample", "--directory", str(project), status="created")
+    source = root / "stitch-screen.json"
+    source.write_text(json.dumps(screen), encoding="utf-8")
+    command(project, "import", "stitch", str(source), status="imported")
+    lock = project / "design/import.lock.json"
+    materialized = project / "ui/generated/main.materialized.json"
+    frame = json.loads(materialized.read_text(encoding="utf-8"))["root"]
+    if (frame["name"] != "Sample Panel"
+            or frame["properties"]["layout"]["width"] != 160
+            or frame["properties"]["paint"]["backgroundColor"] != "#123456"
+            or frame["children"][0]["text"] != "Sample Label"):
+        raise ValidationError("Stitch screen import did not preserve the frame and its label")
+    command(project, "design", "check", status="design_clean")
+    command(project, "reimport", "--source", str(source), status="reimport_unchanged")
+    before = lock.read_bytes()
+    source.write_text(json.dumps({**screen, "name": "Renamed Panel"}), encoding="utf-8")
+    command(project, "reimport", "--source", str(source), status="reimported")
+    command(project, "design", "check", status="design_clean")
+    if lock.read_bytes() == before:
+        raise ValidationError("Changed Stitch screen did not advance the import lock")
+
+    html_project = root / "stitch-html-project"
+    command(root, "create", "stitch html sample", "--directory", str(html_project), status="created")
+    html = root / "code.html"
+    page = ("<!DOCTYPE html><html><head><title>Sample Screen</title>"
+            "<script>tailwind.config = {}</script></head>"
+            "<body><main><h1>Sample Title</h1><button>Sample Action</button></main></body></html>")
+    html.write_text(page, encoding="utf-8")
+    command(html_project, "import", "--source-type", "stitch", str(html), status="imported",
+            diagnostic="ir.fallback-used")
+    root_node = json.loads(
+        (html_project / "ui/generated/main.materialized.json").read_text(encoding="utf-8")
+    )["root"]
+    if [child.get("text") for child in root_node["children"]] != ["Sample Title", "Sample Action"]:
+        raise ValidationError("Stitch HTML import did not keep visible text and drop script and title")
+    html_lock = html_project / "design/import.lock.json"
+    command(html_project, "reimport", "--source", str(html), status="reimport_unchanged")
+    before = html_lock.read_bytes()
+    html.write_text(page.replace("Sample Title", "Changed Title"), encoding="utf-8")
+    command(html_project, "reimport", "--source", str(html), status="reimported")
+    if html_lock.read_bytes() == before:
+        raise ValidationError("Changed Stitch HTML did not advance the import lock")
+
+
+BAKED_EMIT_JOURNEYS = (
+    ("design-ir", "fixtures/emitter-conformance/keyed-list-18.ir.json", "cpp", "ui.cpp",
+     ("ui.cpp", "ui.hpp", "ui.bindings.json")),
+    ("figma-plugin", "fixtures/emitter-conformance/fidelity-scene-no-display.pulp.json", "swiftui",
+     "Mixer.swift", ("Mixer.swift", "MixerTheme.swift", "Mixer.bindings.json")),
+)
+
+
+def validate_installed_baked_emit(prefix: Path, root: Path, env: dict[str, str]) -> None:
+    """Emit baked C++ and SwiftUI through the installed CLI, with no emitter override.
+
+    The installed `vellum` must find the SDK's own vellum-design-emit. When
+    VELLUM_DESIGN_EMIT_REFERENCE names an emitter built from the same tree, the
+    checkout CLI runs it on the same inputs and every written file must match
+    the installed result byte for byte.
+    """
+    installed_env = {key: value for key, value in env.items() if key != "VELLUM_DESIGN_EMIT"}
+    reference_emitter = os.environ.get("VELLUM_DESIGN_EMIT_REFERENCE")
+    for source_type, fixture, emit, name, files in BAKED_EMIT_JOURNEYS:
+        def emit_with(label: str, argv: list[str], run_env: dict[str, str]) -> Path:
+            out = root / "baked-emit" / label / source_type
+            result = subprocess.run(
+                [*argv, "--json", "import", "--source-type", source_type, str(SUPPORT_ROOT / fixture),
+                 "--mode", "baked", "--emit", emit, "--out", str(out / name)],
+                cwd=root, env=run_env, text=True, capture_output=True, check=False,
+            )
+            payload = json.loads(result.stdout)
+            if result.returncode != 0 or payload.get("status") != "emitted":
+                raise ValidationError(f"{label} baked {emit} emit of {source_type} failed: {result.stdout}{result.stderr}")
+            return out
+
+        installed = emit_with("installed", [str(prefix / "bin/vellum")], installed_env)
+        for written in files:
+            path = installed / written
+            if not path.is_file() or not path.read_text(encoding="utf-8").strip():
+                raise ValidationError(f"The installed baked {emit} emit of {source_type} did not write {written}")
+            if str(root) in path.read_text(encoding="utf-8"):
+                raise ValidationError(f"{written} embeds the build directory of the installed emit")
+        if reference_emitter:
+            reference = emit_with(
+                "reference", [sys.executable, str(REPO / "cli/vellum_cli.py")],
+                {**installed_env, "VELLUM_DESIGN_EMIT": reference_emitter},
+            )
+            for written in files:
+                if (installed / written).read_bytes() != (reference / written).read_bytes():
+                    raise ValidationError(
+                        f"{written} from the installed {source_type} {emit} emit differs from the in-tree result")
+
+
+def installed_command(prefix: Path, env: dict[str, str]):
+    """Return a runner that checks one installed CLI result's status and exit code."""
+
+    def command(cwd: Path, *args: str, status: str) -> dict:
+        result = subprocess.run(
+            [str(prefix / "bin/vellum"), *args, "--json"], cwd=cwd, env=env,
+            text=True, capture_output=True, check=False,
+        )
+        payload = json.loads(result.stdout)
+        if payload.get("status") != status or (result.returncode == 0) != payload.get("ok"):
+            raise ValidationError(f"Expected {status}, got {result.stdout}{result.stderr}")
+        return payload
+
+    return command
+
+
+def validate_installed_design_ir_import(prefix: Path, root: Path, env: dict[str, str]) -> None:
+    """Import canonical DesignIR that the installed SDK itself produced, then reimport it."""
+    command = installed_command(prefix, env)
+    producer = root / "design-ir-producer"
+    command(root, "create", "design ir producer", "--directory", str(producer), status="created")
+    command(producer, "import", str(SUPPORT_ROOT / "fixtures/design-ir/revision-a.source.json"),
+            "--source-type", "figma", status="imported")
+    canonical = json.loads(
+        (producer / "design/ir/sources/main.designir.json").read_text(encoding="utf-8")
+    )
+    if canonical.get("$schema") != "https://vellum.dev/schemas/design-ir/v1":
+        raise ValidationError("The installed SDK did not write canonical DesignIR v1")
+    source = root / "canonical.designir.json"
+    source.write_text(json.dumps(canonical), encoding="utf-8")
+
+    refused = root / "design-ir-refused"
+    command(root, "create", "design ir refused", "--directory", str(refused), status="created")
+    command(refused, "import", str(source), "--source-type", "design-ir", "--as", "other",
+            status="source_key_mismatch")
+    if (refused / "design/import.lock.json").exists():
+        raise ValidationError("A mismatched DesignIR source key created an import lock")
+
+    project = root / "design-ir-project"
+    command(root, "create", "design ir sample", "--directory", str(project), status="created")
+    command(project, "import", str(source), "--source-type", "design-ir", status="imported")
+    lock = project / "design/import.lock.json"
+    materialized = json.loads(
+        (project / "ui/generated/main.materialized.json").read_text(encoding="utf-8")
+    )
+    if materialized["root"]["name"] != canonical["root"]["name"]:
+        raise ValidationError("Canonical DesignIR import did not keep the root node")
+    command(project, "design", "check", status="design_clean")
+    command(project, "reimport", "--source", str(source), status="reimport_unchanged")
+    before = lock.read_bytes()
+    changed = json.loads(json.dumps(canonical))
+    changed["root"]["name"] = "Renamed Root"
+    changed["source"]["revision"] = f"{canonical['source']['revision']}-renamed"
+    source.write_text(json.dumps(changed), encoding="utf-8")
+    command(project, "reimport", "--source", str(source), status="reimported")
+    command(project, "design", "check", status="design_clean")
+    if lock.read_bytes() == before:
+        raise ValidationError("Changed canonical DesignIR did not advance the import lock")
+
+
+def validate_installed_asset_imports(prefix: Path, root: Path, env: dict[str, str]) -> None:
+    """Emit a standalone JSX import both ways and validate a preconverted SVG sidecar."""
+    command = installed_command(prefix, env)
+    jsx = root / "panel.jsx"
+    jsx.write_text("export default function Panel() { return <div>Sample</div>; }\n", encoding="utf-8")
+    live = root / "panel.live.js"
+    baked = root / "panel.baked.json"
+    command(root, "import", "jsx", str(jsx), "--mode", "live", "--emit", "js",
+            "--out", str(live), status="imported")
+    command(root, "import", "jsx", str(jsx), "--mode", "baked", "--emit", "ir-json",
+            "--out", str(baked), status="imported")
+    if not live.is_file() or not live.read_text(encoding="utf-8").strip():
+        raise ValidationError("JSX live import did not write JavaScript")
+    json.loads(baked.read_text(encoding="utf-8"))
+    command(root, "import", "jsx", str(jsx), "--validate-only", status="asset_import_refused")
+
+    svg = root / "panel.svg"
+    svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80">'
+        '<rect id="mix" x="10" y="10" width="20" height="20"/></svg>', encoding="utf-8",
+    )
+    controls = root / "controls.json"
+
+    def sidecar(digest: str) -> None:
+        controls.write_text(json.dumps({
+            "provenance": {"source": "synthetic"},
+            "svg_sha256": digest,
+            "canvas": {"width": 100, "height": 80},
+            "elements": [{"selector": "#mix", "kind": "knob",
+                          "geometry": {"cx": 20, "cy": 20, "hit_radius": 10}}],
+        }), encoding="utf-8")
+
+    sidecar(hashlib.sha256(svg.read_bytes()).hexdigest())
+    command(root, "import", "preconverted-svg", str(svg), "--validate-only",
+            "--manifest", str(controls), status="validated")
+    sidecar(hashlib.sha256(b"different").hexdigest())
+    command(root, "import", "preconverted-svg", str(svg), "--validate-only",
+            "--manifest", str(controls), status="asset_import_refused")
+
+
 def validate_installed_frame_import(prefix: Path, root: Path, env: dict[str, str], lane: str) -> None:
     def command(project: Path, *args: str, status: str) -> None:
         result = subprocess.run(
@@ -275,6 +538,11 @@ def validate_installed_frame_import(prefix: Path, root: Path, env: dict[str, str
         raise ValidationError(f"Changed {lane} input did not advance the import lock")
 
 
+def validate_installed_v0_import(prefix: Path, root: Path, env: dict[str, str]) -> None:
+    """Run the installed SDK's dedicated v0 frame-import journey."""
+    validate_installed_frame_import(prefix, root, env, "v0")
+
+
 def installed_payload_name(relative: str) -> str:
     """The archive-payload name of an installed file.
 
@@ -354,6 +622,41 @@ def run(arguments: list[str], *, cwd: Path | None = None,
             f"{completed.stdout}{completed.stderr}"
         )
     return completed
+
+
+def validate_installed_diagnose_gpu(prefix: Path, env: dict[str, str]) -> bool:
+    """`vellum diagnose-gpu` runs the probe the SDK installed, and its control fails.
+
+    The installed probe must be the one found, and it must give a typed verdict:
+    `pass` on a host with an adapter, `unavailable` (exit 4) on one without.
+    "This SDK does not provide a GPU adapter probe" is a packaging failure.
+    """
+    expected = (prefix / "lib/vellum/sdk/bin/vellum-gpu-adapter-probe").resolve()
+    if not expected.is_file():
+        raise ValidationError("the installed SDK has no sdk/bin/vellum-gpu-adapter-probe")
+
+    def diagnose(*extra: str) -> dict:
+        completed = subprocess.run(
+            [str(prefix / "bin/vellum"), "--json", "diagnose-gpu", *extra],
+            text=True, capture_output=True, check=False, env=env)
+        try:
+            return json.loads(completed.stdout)
+        except json.JSONDecodeError as error:
+            raise ValidationError(
+                f"vellum diagnose-gpu printed no JSON: {completed.stdout}{completed.stderr}") from error
+
+    payload = diagnose()
+    data = payload.get("data") or {}
+    if data.get("probe") is None or Path(data["probe"]).resolve() != expected:
+        raise ValidationError(f"vellum diagnose-gpu did not run the installed probe: {payload}")
+    if payload.get("status") == "ok":
+        control = diagnose("--simulate-empty-adapter")
+        if control.get("ok") is not False or control.get("status") != "gpu_probe_failed":
+            raise ValidationError(f"the diagnose-gpu negative control did not fail: {control}")
+        return True
+    if payload.get("status") == "capability_unavailable" and data.get("verdict") == "unavailable":
+        return True
+    raise ValidationError(f"vellum diagnose-gpu failed on the installed probe: {payload}")
 
 
 def load_installed_native_backend(library: Path) -> object:
@@ -815,6 +1118,10 @@ def validate(
             validate_installed_phase3(prefix, root, journey_env)
             if native_claimed else True
         )
+        installed_diagnose_gpu = (
+            validate_installed_diagnose_gpu(prefix, journey_env)
+            if native_claimed else True
+        )
         web_claimed = all(
             verification["claims"]["targets"]["web"]["commands"][command]
             for command in ("build", "run", "test", "capture", "package")
@@ -964,6 +1271,8 @@ def validate(
 
         for lane in ("figma-plugin", "figma-states"):
             validate_installed_frame_import(prefix, root, journey_env, lane)
+        validate_installed_design_ir_import(prefix, root, journey_env)
+        validate_installed_asset_imports(prefix, root, journey_env)
 
         native_enabled = all(
             verification["claims"]["targets"]["macos"]["commands"][name]
@@ -981,7 +1290,10 @@ def validate(
         custom_component_produced = False
         if native_enabled:
             validate_installed_source_imports(prefix, root, journey_env)
-            validate_installed_frame_import(prefix, root, journey_env, "v0")
+            validate_installed_v0_import(prefix, root, journey_env)
+            validate_installed_source_detection(prefix, root, journey_env)
+            validate_installed_stitch_import(prefix, root, journey_env)
+            validate_installed_baked_emit(prefix, root, journey_env)
             for name, arguments in {
                 "build": ["build"],
                 "run": ["run", "--self-test", "--no-build"],
@@ -1152,6 +1464,7 @@ def validate(
         "relocatable_cmake_package": True,
         "gpu_authoring_ui_payload": not gpu_claimed or ui_present,
         "native_backend_payload": not native_claimed or native_present,
+        "installed_diagnose_gpu": installed_diagnose_gpu,
         "custom_component_abi": not verification["claims"].get("custom_components") or component_abi_present,
         "installed_mirror_units": not gpu_claimed or mirror_evidence is not None,
         "installed_mirror_consumer": not gpu_claimed or mirror_evidence["consumer_ran"],

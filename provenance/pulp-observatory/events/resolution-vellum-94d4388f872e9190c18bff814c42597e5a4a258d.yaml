@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-94d4388f872e9190c18bff814c42597e5a4a258d",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:05:00Z",
+  "resolves": "vellum-94d4388f872e9190c18bff814c42597e5a4a258d",
+  "disposition": "superseded",
+  "rationale": "Integration merge of origin/main (cb9fa9a1d, PR #822) into feature/source-contracts-registry (9cfd69a20), landed by Vellum PR #805. git show --remerge-diff resolves seven conflicts, all unions that keep both sides and introduce no line absent from both parents: CMakeLists.txt (vellum.source-contracts and source-adapter-detect tests, and vellum.design-ab and source-support-manifest tests); authoring/design_pipeline/CMakeLists.txt (import-detect and tweak-store tests); cli/tests/test_cli.py (stub_adapter tests and recording_backend tests); scripts/ci_lanes.json (test_check_source_contracts.py and test_source_support_manifest.py); scripts/ctest_classes.json (source-adapter-detect, source-contracts and source-support-manifest); scripts/validate_installed_sdk.py (validate_installed_source_detection and validate_installed_stitch_import, with both calls). cli/vellum_cli.py keeps the branch's --detect-only, --report-new-format and --compat and takes main's --source-type choices, a superset of the branch's that adds stitch. Main still carries every kept entry. The side commits carry their own observations, so this envelope is superseded.",
+  "owner": "@obs-supersede-lane",
+  "linked_commits": [
+    "94d4388f872e9190c18bff814c42597e5a4a258d",
+    "9cfd69a20ec295c43fb25872a4f38b6f5c1eb71c",
+    "cb9fa9a1de90d2a7ee90c7019d0a378d2bb9459b"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#805"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}

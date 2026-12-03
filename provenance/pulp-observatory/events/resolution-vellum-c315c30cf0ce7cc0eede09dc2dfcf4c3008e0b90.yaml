@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-c315c30cf0ce7cc0eede09dc2dfcf4c3008e0b90",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:40:11Z",
+  "resolves": "vellum-c315c30cf0ce7cc0eede09dc2dfcf4c3008e0b90",
+  "disposition": "framework-only",
+  "rationale": "One include changes from vellum/authoring/import_detect.hpp to import_detect_report.hpp in Vellum's detect entry point (source_detect_cli.cpp). Vellum layout only: import_detect_report and source_detect_cli return 0 files in Pulp (control: build_new_format_report returns 4). Ruled by the Vellum lead under the owner's delegation recorded in pulp-planning vellum-move/DECISIONS.md, \"2026-11-30: owner delegates rulings to the Vellum lead\" (57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "c315c30cf0ce7cc0eede09dc2dfcf4c3008e0b90"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#803"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}

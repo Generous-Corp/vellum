@@ -24,6 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "scripts" / "ctest_classes.json"
+SELECTION = ROOT / "scripts" / "ctest_selection.py"
 CLASSES = ("pr-fast", "gpu", "slow")
 
 ADD_TEST = re.compile(r"add_test\(\s*NAME\s+([^\s)]+)")
@@ -100,6 +101,16 @@ HAS_MANIFEST = unittest.skipUnless(
 
 
 class CtestClassesTest(unittest.TestCase):
+    def test_design_tool_verbatim_move_is_registered(self) -> None:
+        cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertRegex(
+            cmake,
+            r'add_test\(NAME\s+vellum\.design-tool-verbatim-move\s+'
+            r'COMMAND\s+"\$\{Python3_EXECUTABLE\}"\s+'
+            r'apps/design-tool/test_verify_verbatim_move\.py\s+'
+            r'WORKING_DIRECTORY\s+"\$\{CMAKE_CURRENT_SOURCE_DIR\}"\)',
+        )
+
     @HAS_MANIFEST
     def test_manifest_lists_each_test_once(self) -> None:
         classes = load_manifest()
@@ -266,6 +277,387 @@ class ClassifierConfigureTest(unittest.TestCase):
         result = self.configure(parent_test=False, listed=False, policy="gpu")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("UNLISTED TEST vellum.own", result.stderr)
+
+
+WORKFLOW = ROOT / ".github/workflows/gpu-macos.yml"
+FULL_STEP = "      - name: Run native, capture, and sterile-consumer tests\n"
+CHEAP_STEP = "      - name: Run the pr-fast tests\n"
+
+
+def workflow_step(name: str) -> str:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    return text.split(name, 1)[1].split("\n      - name: ", 1)[0]
+
+
+def split_labels() -> tuple[str, str]:
+    """The two ctest -L expressions the parallel full proof splits the tests by."""
+    step = workflow_step(FULL_STEP)
+    gpu = re.search(r"gpu_label='([^']+)'", step)
+    other = re.search(r"other_label='([^']+)'", step)
+    assert gpu and other, "the workflow no longer declares gpu_label and other_label"
+    return gpu.group(1), other.group(1)
+
+
+class ParallelSplitTest(unittest.TestCase):
+    """The parallel ctest split drops no test and runs none twice."""
+
+    @HAS_MANIFEST
+    def test_the_two_label_sets_are_disjoint_and_cover_every_class(self) -> None:
+        gpu, other = split_labels()
+        classes = load_manifest()
+        by_gpu = [name for name in CLASSES if re.search(gpu, name)]
+        by_other = [name for name in CLASSES if re.search(other, name)]
+        self.assertEqual(by_gpu, ["gpu"])
+        self.assertEqual(sorted(by_other), ["pr-fast", "slow"])
+        self.assertEqual(set(by_gpu) & set(by_other), set())
+        self.assertEqual(set(by_gpu) | set(by_other), set(CLASSES))
+        # So the union of the two runs is exactly the manifest's test set.
+        union = {test for name in by_gpu + by_other for test in classes[name]}
+        self.assertEqual(union, set(classes_by_test(classes)))
+        self.assertEqual(sum(len(classes[name]) for name in CLASSES), len(union))
+
+    @HAS_MANIFEST
+    def test_fixture_setups_share_the_class_of_the_tests_that_require_them(self) -> None:
+        # CTest adds a required fixture's setup test to any -L selection, so a
+        # setup in another class lands in both halves of the split.
+        owners = {test: name for test, names in classes_by_test(load_manifest()).items() for name in names}
+        setups: dict[str, set[str]] = {}
+        required: dict[str, set[str]] = {}
+        listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "*CMakeLists.txt", "*.cmake"],
+                                 check=True, capture_output=True, text=True).stdout
+        for relative in filter(None, listing.split("\0")):
+            text = re.sub(r"(?m)^\s*#.*$", "", (ROOT / relative).read_text(encoding="utf-8", errors="replace"))
+            for test, body in re.findall(r"set_tests_properties\(\s*(\S+)\s+PROPERTIES([^)]*)\)", text):
+                for kind, table in (("FIXTURES_SETUP", setups), ("FIXTURES_REQUIRED", required)):
+                    for value in re.findall(kind + r"\s+([^\s)]+)", body):
+                        for fixture in value.split(";"):
+                            table.setdefault(fixture, set()).add(test)
+        self.assertIn("vellum-swift-host-sdk", setups)  # control: the scan sees fixtures
+        crossing = {}
+        for fixture, users in required.items():
+            classes = {owners.get(t) for t in users | setups.get(fixture, set()) if t in owners}
+            if len(classes) > 1:
+                crossing[fixture] = sorted(classes)
+        self.assertEqual(crossing, {})
+
+    def test_a_label_expression_that_misses_or_doubles_a_class_is_caught(self) -> None:
+        # Negative control: the same property check, on a split that leaves
+        # slow out, and on one that counts pr-fast twice.
+        for gpu, other, problem in (("^gpu$", "^pr-fast$", "dropped"), ("^gpu$|^pr-fast$", "^(pr-fast|slow)$", "doubled")):
+            with self.subTest(problem=problem):
+                a = {name for name in CLASSES if re.search(gpu, name)}
+                b = {name for name in CLASSES if re.search(other, name)}
+                self.assertTrue(a & b or (a | b) != set(CLASSES))
+
+    @unittest.skipUnless(CMAKE, "cmake is required")
+    def test_workflow_runs_every_test_once_and_falls_back_when_labels_gap(self) -> None:
+        gpu, other = split_labels()
+        step = workflow_step(FULL_STEP)
+        body = step.split("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in body.splitlines())
+        script = script.split("./build-gpu/apps/gpu-native", 1)[0]
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-split-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+
+        counter = iter(range(1000))
+
+        def run(setting: str, classes: dict[str, list[str]], tests: list[str],
+                failing: str = "", fixture: tuple[str, str] | None = None,
+                run_first: list[str] | None = None) -> tuple[int, str, str]:
+            source = tmp / f"src-{next(counter)}"
+            (source / "scripts").mkdir(parents=True)
+            (source / "cmake").mkdir()
+            shutil.copy(MODULE, source / "cmake" / "VellumTestClasses.cmake")
+            (source / "scripts" / "ctest_classes.json").write_text(json.dumps(
+                {"schema": "vellum.ctest-classes.v1", "classes": classes}))
+            (source / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.24)\nproject(vellum NONE)\nenable_testing()\n"
+                + "".join(
+                    f"add_test(NAME {t} COMMAND ${{CMAKE_COMMAND}} -E "
+                    + ("false" if t == failing else f"echo ran-{t}") + ")\n"
+                    for t in tests)
+                + (f"set_tests_properties({fixture[0]} PROPERTIES FIXTURES_SETUP fx)\n"
+                   f"set_tests_properties({fixture[1]} PROPERTIES FIXTURES_REQUIRED fx)\n" if fixture else "")
+                + "include(cmake/VellumTestClasses.cmake)\n"
+                'vellum_apply_test_classes("${CMAKE_CURRENT_SOURCE_DIR}/scripts/ctest_classes.json")\n')
+            work = tmp / f"work-{source.name}"
+            (work / "scripts").mkdir(parents=True)
+            shutil.copy(SELECTION, work / "scripts" / "ctest_selection.py")
+            (work / "scripts" / "ctest_classes.json").write_text(json.dumps(
+                {"schema": "vellum.ctest-classes.v1", "classes": classes,
+                 **({"run-first": run_first} if run_first is not None else {})}))
+            subprocess.run([CMAKE, "-S", str(source), "-B", str(work / "build-gpu")], check=True,
+                           capture_output=True, env={**os.environ, "VELLUM_UNLISTED_TEST_POLICY": "fail"})
+            result = subprocess.run(
+                ["bash", "-e", "-c", script], cwd=work, capture_output=True, text=True,
+                env={**os.environ, "CTEST_PARALLEL_SETTING": setting, "RUNNER_TEMP": str(work)})
+            return result.returncode, result.stdout, result.stderr
+
+        classes = {"pr-fast": ["t.a", "t.b"], "gpu": ["t.c", "t.d"], "slow": ["t.e"]}
+        tests = ["t.a", "t.b", "t.c", "t.d", "t.e"]
+        self.assertEqual((gpu, other), ("^gpu$", "^(pr-fast|slow)$"))
+        passed = lambda out: re.search(r"100% tests passed.* out of 5", out)  # noqa: E731
+        for setting in ("split", "on"):
+            code, out, err = run(setting, classes, tests)
+            self.assertEqual(code, 0, out + err)
+            self.assertNotIn("running them serially", out + err)
+            self.assertIn("ctest gpu tests", out)  # control: the split path ran
+            # Every test ran exactly once, across the two processes.
+            for name in tests:
+                self.assertEqual(len(re.findall(rf"\b{re.escape(name)}\b \.+\s+Passed", out)), 1, name)
+        for setting in ("off", "", "bogus"):
+            code, out, err = run(setting, classes, tests)
+            self.assertEqual(code, 0, out + err)
+            self.assertTrue(passed(out), out)
+            self.assertNotIn("ctest gpu tests", out)
+        # A test the labels do not reach (no `gpu` class left) falls back to the serial run.
+        gap = {"pr-fast": tests, "gpu": [], "slow": []}
+        code, out, err = run("split", gap, tests)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("running them serially", out + err)
+        self.assertTrue(passed(out), out)
+        # A setup fixture in another class than its user lands in both halves: serial fallback.
+        crossing = {"pr-fast": ["t.a", "t.b", "t.e"], "gpu": ["t.c", "t.d"], "slow": []}
+        code, out, err = run("split", crossing, tests, fixture=("t.a", "t.c"))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("running them serially", out + err)
+        # Closed classes keep the split live with the same fixture shape.
+        closed = {"pr-fast": ["t.b", "t.e"], "gpu": ["t.a", "t.c", "t.d"], "slow": []}
+        code, out, err = run("split", closed, tests, fixture=("t.a", "t.c"))
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("running them serially", out + err)
+        self.assertIn("ctest gpu tests", out)
+        # A failing test in either process fails the step.
+        for victim in ("t.c", "t.e"):
+            code, out, err = run("split", classes, tests, failing=victim)
+            self.assertNotEqual(code, 0, out + err)
+            self.assertIn("ctest exited", out + err)
+        # run-first: the listed tests lead, and none runs twice.
+        rf_classes = {"pr-fast": ["t.a", "t.b"], "gpu": ["t.c", "t.d"], "slow": ["t.e"]}
+        rf_tests = ["t.a", "t.b", "t.c", "t.d", "t.e"]
+        for setting in ("off", "split"):
+            with self.subTest(setting=setting):
+                code, out, err = run(setting, rf_classes, rf_tests, run_first=["t.e", "t.c"])
+                self.assertEqual(code, 0, out + err)
+                self.assertNotIn("running them serially", out + err)
+                for name in rf_tests:
+                    self.assertEqual(len(re.findall(rf"\b{re.escape(name)}\b \.+\s+Passed", out)), 1, name)
+                ran = lambda t: re.search(rf"\b{re.escape(t)}\b \.+\s+Passed", out).start()  # noqa: E731
+                order = [ran(t) for t in ("t.c", "t.e")]
+                for later in ("t.a", "t.b", "t.d"):
+                    self.assertLess(max(order), ran(later), later)
+        # A failing run-first test ends the step before any other test runs.
+        code, out, err = run("off", rf_classes, rf_tests, run_first=["t.e"], failing="t.e")
+        self.assertNotEqual(code, 0, out + err)
+        for other in ("t.a", "t.b", "t.c", "t.d"):
+            self.assertNotRegex(out, rf"\b{re.escape(other)}\b \.+")
+        # A listed test the build does not have fails rather than running less.
+        code, out, err = run("off", rf_classes, rf_tests, run_first=["t.missing"])
+        self.assertNotEqual(code, 0, out + err)
+        self.assertIn("run-first", out + err)
+
+
+class CtestSelectionTest(unittest.TestCase):
+    """scripts/ctest_selection.py reads the manifest's optional test lists."""
+
+    def select(self, document, key="cheap-lane-extra", *flags):
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-select-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        manifest = tmp / "classes.json"
+        manifest.write_text(document if isinstance(document, str) else json.dumps(document))
+        result = subprocess.run([sys.executable, "-I", str(SELECTION), key, str(manifest), *flags],
+                                capture_output=True, text=True)
+        return result.returncode, result.stdout.split(), result.stderr
+
+    def test_lists_and_regex(self) -> None:
+        doc = {"schema": "vellum.ctest-classes.v1", "classes": {},
+               "cheap-lane-extra": ["vellum.a-b", "vellum.c+d"]}
+        self.assertEqual(self.select(doc)[:2], (0, ["vellum.a-b", "vellum.c+d"]))
+        self.assertEqual(self.select(doc, "cheap-lane-extra", "--regex")[:2],
+                         (0, [r"^(vellum\.a-b|vellum\.c\+d)$"]))
+
+    def test_absent_unreadable_or_foreign_manifests_select_nothing(self) -> None:
+        for document in ({"schema": "vellum.ctest-classes.v1", "classes": {}}, "", "{not json",
+                         {"schema": "other", "cheap-lane-extra": ["vellum.a"]}, []):
+            with self.subTest(document=document):
+                code, names, err = self.select(document)
+                self.assertEqual((code, names), (0, []), err)
+
+    def test_a_malformed_list_is_an_error_not_a_partial_selection(self) -> None:
+        for bad in ("vellum.a", ["vellum.a", 3], ["vellum.a", "vellum.a"], ["x y"], ["a|b"], [""]):
+            with self.subTest(bad=bad):
+                doc = {"schema": "vellum.ctest-classes.v1", "classes": {}, "cheap-lane-extra": bad}
+                self.assertEqual(self.select(doc)[0], 2)
+        self.assertEqual(self.select({"schema": "vellum.ctest-classes.v1"}, "no-such-list")[0], 2)
+
+    @HAS_MANIFEST
+    def test_the_manifest_lists_registered_slow_tests_and_a_known_failer(self) -> None:
+        document = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        extra, first = document.get("cheap-lane-extra", []), document.get("run-first", [])
+        registered = registered_tests()
+        for name in extra + first:
+            self.assertIn(name, registered, name)
+        self.assertFalse(set(extra) - set(document["classes"]["slow"]), "extras are slow-class tests")
+        self.assertTrue({"vellum.mirror-install-consumer", "vellum.design-emitter-conformance"} <= set(extra))
+        self.assertTrue(set(extra) <= set(first), "the cheap lane's extras also lead the full proof")
+        self.assertEqual(self.select(document, "run-first")[1], first)
+
+
+class CheapLaneConsumersTest(unittest.TestCase):
+    """The cheap lane runs the base's cheap-lane-extra tests after pr-fast."""
+
+    def run_step(self, base_manifest, *, built=None, failing=(), base_has_script=True):
+        step = workflow_step(CHEAP_STEP)
+        lines: list[str] = []
+        for line in step.split("        run: |\n", 1)[1].splitlines():
+            if line.strip() and not line.startswith(" " * 10):
+                break
+            lines.append(line[10:])
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-cheap-extra-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        (tmp / "base.json").write_text(base_manifest if isinstance(base_manifest, str) else json.dumps(base_manifest))
+        calls = tmp / "calls"
+        # git: only `show <base>:<path>` is read, from the base's files.
+        git = bin_dir / "git"
+        git.write_text(
+            "#!/bin/sh\n"
+            f'printf \'%s\\n\' "$2" >> {shlex_quote(str(tmp / "git-refs"))}\n'
+            'case "$2" in\n'
+            f'  *:scripts/ctest_selection.py) {"cat " + shlex_quote(str(SELECTION)) if base_has_script else "exit 1"} ;;\n'
+            f'  *:scripts/ctest_classes.json) cat {shlex_quote(str(tmp / "base.json"))} ;;\n'
+            "  *) exit 1 ;;\nesac\n")
+        # ctest: -N reports how many of the listed tests the build has.
+        ctest = bin_dir / "ctest"
+        have = len(built) if built is not None else 2
+        fail = "|".join(failing)
+        ctest.write_text(
+            "#!/bin/sh\n"
+            f'printf \'%s\\n\' "$*" >> {shlex_quote(str(calls))}\n'
+            f'case " $* " in *" -N "*) echo "Total Tests: {have}"; exit 0 ;; esac\n'
+            f'case "$*" in *{"-L pr-fast" if "pr-fast" in fail else "NEVER-MATCHES"}*) exit 1 ;; esac\n'
+            f'case "$*" in *{"-R" if "extra" in fail else "NEVER-MATCHES"}*) exit 1 ;; esac\n'
+            "exit 0\n")
+        for tool in (git, ctest):
+            tool.chmod(0o755)
+        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp),
+               "GITHUB_SHA": "deadbeef", "CTEST_PARALLEL_SETTING": "off"}
+        result = subprocess.run(["bash", "-e", "-c", "\n".join(lines)], cwd=tmp, capture_output=True,
+                                text=True, env=env)
+        refs = tmp / "git-refs"
+        self.git_refs = refs.read_text(encoding="utf-8").split() if refs.exists() else []
+        recorded = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+        return result.returncode, recorded, result.stdout + result.stderr
+
+    EXTRA = {"schema": "vellum.ctest-classes.v1", "classes": {},
+             "cheap-lane-extra": ["vellum.mirror-install-consumer", "vellum.design-emitter-conformance"]}
+
+    def test_the_base_list_runs_after_pr_fast(self) -> None:
+        code, calls, out = self.run_step(self.EXTRA)
+        self.assertEqual(code, 0, out)
+        runs = [c for c in calls if " -N " not in f" {c} "]
+        self.assertEqual(len(runs), 2, calls)
+        self.assertIn("-L pr-fast", runs[0])
+        self.assertIn(r"-R ^(vellum\.mirror-install-consumer|vellum\.design-emitter-conformance)$", runs[1])
+        self.assertIn("--no-tests=error", runs[1])
+        # Both files are read from the base (first parent), never the pull request.
+        self.assertEqual(sorted(set(self.git_refs)),
+                         ["deadbeef^1:scripts/ctest_classes.json", "deadbeef^1:scripts/ctest_selection.py"])
+
+    def test_a_base_without_the_list_or_the_script_runs_pr_fast_alone(self) -> None:
+        for kwargs in ({"base_manifest": {"schema": "vellum.ctest-classes.v1", "classes": {}}},
+                       {"base_manifest": self.EXTRA, "base_has_script": False}):
+            with self.subTest(kwargs=kwargs):
+                code, calls, out = self.run_step(**kwargs)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(len(calls), 1, calls)
+                self.assertIn("-L pr-fast", calls[0])
+
+    def test_a_failure_in_either_selection_fails_the_step(self) -> None:
+        for failing in (("pr-fast",), ("extra",)):
+            with self.subTest(failing=failing):
+                code, calls, out = self.run_step(self.EXTRA, failing=failing)
+                self.assertNotEqual(code, 0, out)
+        # pr-fast failing does not stop the consumers from running.
+        _, calls, _ = self.run_step(self.EXTRA, failing=("pr-fast",))
+        self.assertTrue(any("-R" in c and "-N" not in c.split() for c in calls), calls)
+
+    def test_a_listed_test_the_build_lacks_fails_the_step(self) -> None:
+        code, calls, out = self.run_step(self.EXTRA, built=["only-one"])
+        self.assertNotEqual(code, 0)
+        self.assertIn("1 of the 2 tests", out)
+        self.assertFalse([c for c in calls if "-R" in c and "-N" not in c.split()], calls)
+
+    def test_a_malformed_base_list_fails_the_step(self) -> None:
+        code, _, out = self.run_step({**self.EXTRA, "cheap-lane-extra": "vellum.a"})
+        self.assertNotEqual(code, 0)
+        self.assertIn("malformed", out)
+
+
+def shlex_quote(text: str) -> str:
+    import shlex
+    return shlex.quote(text)
+
+
+class CheapLaneParallelTest(unittest.TestCase):
+    """The pr-fast step runs ctest in parallel only for the level `on`."""
+
+    def run_step(self, setting: str, exit_status: int = 0, mutate=None) -> tuple[int, list[str]]:
+        step = workflow_step(CHEAP_STEP)
+        if mutate is not None:
+            step = mutate(step)
+        lines: list[str] = []
+        for line in step.split("        run: |\n", 1)[1].splitlines():
+            if line.strip() and not line.startswith(" " * 10):
+                break  # a comment or key at step indentation ends the block
+            lines.append(line[10:])
+        script = "\n".join(lines)
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-cheap-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        record = tmp / "ctest-args"
+        stub = tmp / "bin" / "ctest"
+        stub.parent.mkdir()
+        stub.write_text(f'#!/bin/sh\nprintf \'%s\\n\' "$@" > "{record}"\nexit {exit_status}\n')
+        stub.chmod(0o755)
+        env = {**os.environ, "CTEST_PARALLEL_SETTING": setting, "PATH": f"{stub.parent}{os.pathsep}{os.environ['PATH']}"}
+        result = subprocess.run(["bash", "-e", "-c", script], cwd=tmp, capture_output=True, text=True, env=env)
+        return result.returncode, record.read_text(encoding="utf-8").split() if record.exists() else []
+
+    def test_only_the_level_on_runs_four_jobs(self) -> None:
+        code, args = self.run_step("on")
+        self.assertEqual(code, 0)
+        # Control: the step really invoked the stub, and with the lane's own selection.
+        self.assertEqual(args[:5], ["--test-dir", "build-cheap", "-L", "pr-fast", "--no-tests=error"])
+        self.assertIn("--output-on-failure", args)
+        self.assertIn("-j4", args)
+        self.assertEqual(args.count("-j4"), 1)
+
+    def test_every_other_setting_stays_serial(self) -> None:
+        for setting in ("split", "off", "", "bogus", "ON", "yes"):
+            with self.subTest(setting=setting):
+                code, args = self.run_step(setting)
+                self.assertEqual(code, 0)
+                self.assertIn("pr-fast", args)  # control: ctest ran
+                self.assertFalse([a for a in args if a.startswith("-j")], args)
+
+    def test_a_failing_ctest_fails_the_step_for_every_setting(self) -> None:
+        for setting in ("on", "off", "split", ""):
+            with self.subTest(setting=setting):
+                code, args = self.run_step(setting, exit_status=3)
+                self.assertNotEqual(code, 0)
+                self.assertIn("pr-fast", args)
+
+    def test_a_step_that_always_or_never_parallelizes_is_caught(self) -> None:
+        # Negative controls: the same runs against a step with -j4 for every
+        # setting, and against one that never passes it.
+        always = lambda step: step.replace("${parallel:+-j4}", "-j4")  # noqa: E731
+        never = lambda step: step.replace("${parallel:+-j4}", "")  # noqa: E731
+        self.assertNotEqual(workflow_step(CHEAP_STEP), always(workflow_step(CHEAP_STEP)))
+        _, off_args = self.run_step("off", mutate=always)
+        self.assertIn("-j4", off_args)
+        _, on_args = self.run_step("on", mutate=never)
+        self.assertNotIn("-j4", on_args)
 
 
 if __name__ == "__main__":

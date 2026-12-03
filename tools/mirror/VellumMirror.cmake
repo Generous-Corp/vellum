@@ -70,6 +70,7 @@ set(_vellum_runtime_abi_inputs
     "mirror=${VELLUM_ENABLE_MIRROR}"
     "v8=${VELLUM_ENABLE_V8}"
     "tracing=${VELLUM_ENABLE_TRACING}"
+    "draco=${VELLUM_ENABLE_DRACO}"
     "graphics=${VELLUM_ENABLE_GRAPHICS}"
     "gpu=${VELLUM_ENABLE_GPU}"
     "asan=${VELLUM_ENABLE_ADDRESS_SANITIZER}"
@@ -137,6 +138,11 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${PROJECT_SOURCE_DIR}/tools/mirror/verify_mirror_rename_identity.py"
     "${PROJECT_SOURCE_DIR}/tools/mirror/VellumMirrorPlatform.cmake"
     "${PROJECT_SOURCE_DIR}/provenance/framework/transfer.json"
+    # A closure exported against another renderer archive is accepted only
+    # when these records attest the locked one.
+    "${PROJECT_SOURCE_DIR}/provenance/renderer-attestation.json"
+    "${PROJECT_SOURCE_DIR}/provenance/third-party-lock.json"
+    "${PROJECT_SOURCE_DIR}/tools/mirror/closure_renderer_headers.json"
     # Its mtime moves when a manifest below is added, which an absent file cannot signal.
     "${PROJECT_SOURCE_DIR}/provenance/framework")
 # Planning reads the platform index, each platform's record and its closure
@@ -525,6 +531,24 @@ if(VELLUM_ENABLE_V8)
     set(VELLUM_MIRROR_HAS_V8 ON)
 endif()
 
+# Optional Draco (VELLUM_ENABLE_DRACO). The closures build render-2d without
+# Draco, so framework/core/render/src/draco_decoder.cpp compiles as the stub that
+# reports the decoder unavailable. This is the one native addition to that
+# unit's compile: the decoder's PULP_HAS_DRACO switch and the static Draco
+# library, whose objects live in vellum-skia-dawn-provider with the rest of the
+# unit. The provider's export list keeps every Draco symbol private; only
+# decode_draco and draco_decoder_available leave it.
+if(VELLUM_ENABLE_DRACO)
+    if(NOT TARGET pulp-render)
+        message(FATAL_ERROR "Vellum: VELLUM_ENABLE_DRACO needs the mirror's render-2d unit")
+    endif()
+    target_link_libraries(pulp-render PRIVATE vellum-draco)
+    target_compile_definitions(pulp-render PRIVATE PULP_HAS_DRACO=1)
+    target_link_libraries(vellum-skia-dawn-provider PRIVATE vellum-draco)
+    install(FILES "${vellum_draco_SOURCE_DIR}/LICENSE"
+        DESTINATION "mirror/share/licenses/draco")
+endif()
+
 # A mirrored source can include Vellum's value model: one probe compiled with
 # view-core's own include directories and definitions. It fails to compile when
 # the value-model include edge above is missing.
@@ -676,6 +700,11 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
                 "-framework UniformTypeIdentifiers"
                 "-framework UserNotifications"
                 bsm)
+            # view-core's embedded WebView (web_view.cpp, the ports ledger
+            # adds it on macOS) drives WKWebView.
+            if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+                target_link_libraries(vellum-skia-dawn-provider PRIVATE "-framework WebKit")
+            endif()
         endif()
         # Retain a concrete provider binding in this otherwise empty frontend.
         # Loading the frontend must also load its re-exported provider.

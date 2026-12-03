@@ -69,24 +69,108 @@ Zstd-compressed saves require Node.js 22.15 or newer. Decoded content follows
 the materialization limits described above.
 
 The macOS native SDK also imports local v0 TSX, Pencil and OpenPencil node-tree
-JSON (including `.pen` files), and Google DESIGN.md token specifications.
+JSON (including `.pen` files), Google Stitch screens, and Google DESIGN.md token
+specifications.
 
 ```sh
 vellum import v0 ./panel.tsx
 vellum import pencil ./panel.pen
+vellum import stitch ./code.html
 vellum import designmd ./DESIGN.md
 vellum reimport --source ./DESIGN.md
 ```
 
+For DESIGN.md, the SDK also exposes token exporters next to the importer
+(`export_tailwind_v3_json`, `export_tailwind_v4_css` and `export_css_vars`).
+`export_css_vars(parsed, prefix)` writes a `:root { ... }` block of custom
+properties named `--<prefix>-<group>-<name>`, for example `--ds-color-primary`,
+`--ds-spacing-base` and `--ds-typography-body-fontFamily`. Output is sorted by
+name, and characters outside `[A-Za-z0-9_-]` in a token name become `-`. No CLI
+command calls the exporters yet. The color lint flags a `color-mix()` whose
+weight is not an explicit percentage, as DESIGN.md 0.4.0 does.
+
 The v0 route uses the static JSX parser for host elements, inline styles and
 supported Tailwind layout classes. It preserves class strings and reports
 partial capture for dynamic JSX. Pass a local TSX export.
+
+### Baked C++ and SwiftUI views
+
+`--mode baked --emit cpp` or `--emit swiftui` writes an ownable view artifact
+instead of importing into a project, so it needs no `--project`:
+
+```sh
+vellum import --source-type figma-plugin ./panel.json --mode baked --emit cpp --out src/panel_ui.cpp
+vellum import pencil ./panel.pen --mode baked --emit swiftui --out Sources/Panel.swift
+vellum import --source-type design-ir ./panel.ir.json --mode baked --emit cpp --out generated/
+```
+
+- **C++** writes `<name>.cpp`, `<name>.hpp` and `<name>.bindings.json`. A
+  directory or extensionless `--out` gets `imported_ui.cpp`; a header path names
+  the header. Available assets resolve beside the input design and are copied
+  into `assets/` beside the source. Relative names that have no local
+  file remain references to resources supplied by the consumer at runtime.
+- **SwiftUI** writes `<Name>.swift`, `<Name>Theme.swift` and
+  `<Name>.bindings.json`. The default is `ImportedPulpView.swift`.
+- Sources are `design-ir`, `figma` (JSON), `figma-plugin`, `fig`, `pencil`,
+  `v0` and, with `--offline`, `claude-design` and `html`. These
+  exports are solved in a browser by default, which the baked emit does not run;
+  `--offline` runs the bounded static parser instead (visible element text only,
+  no CSS layout or runtime DOM), and the plain form exits 2. A
+  DESIGN.md file is a token spec and is refused with exit 2. A JSX source is refused:
+  its `--emit ir-json` output is a source wrapper, not a DesignIR. A `design-ir`
+  file without a root node is refused too.
+- A local `.fig` file (`--source-type fig`, or `figma` with a `.fig` path) needs
+  `--frame <guid|name>` and takes `--page` to narrow a name. It decodes that one
+  frame with Node, then emits it as a Figma plugin envelope. Merging several
+  frames into one multi-state view is not supported.
+- `--emit cpp|swiftui` without `--mode baked` exits 2.
+- `--dry-run` validates assets and previews the same localized source without
+  creating output files or asset directories; with `--json` each
+  `data.files` entry carries its `content`.
+- Fidelity losses are reported as diagnostics and in `data.losses`.
+  `--strict-fidelity` fails a SwiftUI emit that has any (status
+  `fidelity_failed`, exit 5, nothing written). The baked C++ lane reports losses
+  without failing, so `--strict-fidelity` with `--emit cpp` exits 2.
+- Exit status follows the CLI contract: 2 for usage or a refused source, 4 only
+  when the emitter is not installed, 5 for any failed emit.
+
+The installed SDK runs `sdk/bin/vellum-design-emit`; `VELLUM_DESIGN_EMIT`
+overrides it. Without it the command exits 4 (`capability_unavailable`).
+The Stitch route accepts a recorded Stitch screen payload (DesignIR-shaped JSON)
+or a Stitch `code.html` export. A screen payload keeps its node tree. An HTML
+export goes through a text-only fallback that keeps visible element text, drops
+script, style and head content, records referenced asset URLs, and reports
+`ir.fallback-used`. Stitch is reached only through `vellum import stitch` or
+`--source-type stitch`; an untyped `.html` file is never treated as Stitch. A
+reimport of a Stitch `code.html` stays on the Stitch adapter recorded in the
+import lock. The route makes no Stitch service call.
 
 Import one source per project. Pencil produces a retained tree and a token
 file. DESIGN.md produces tokens and parser diagnostics without generating a
 screen. A reference to an unknown token stops the import before project files
 change. These routes keep the original input as a revision snapshot for
 reimport and `vellum design check`.
+
+## Detecting a source without importing
+
+`vellum import --detect-only SOURCE` reports which design tool produced a
+file or directory, its format version, and the parser version that reads it,
+without importing anything or needing a project. `--report-new-format` prints
+a draft detection entry for an export the manifest does not recognize, naming
+the tokens it has not seen.
+
+```sh
+vellum import --detect-only ./stitch-export
+vellum import --report-new-format ./stitch-export
+```
+
+The detection manifest is `--compat PATH` when given; otherwise the nearest
+`compat.json` above the source, or above the working directory; otherwise the
+installed SDK's `sdk/share/vellum/source-detection.json`. With `--json` the result carries
+the source, versions, matched and unmatched clause kinds, confidence, and the
+manifest used. A source that matches nothing exits 3 with status
+`no_detected_source`. Detection reads the files only; it does not launch a
+browser.
 
 `.pulp.zip` is unpacked by the installed Python dispatcher with no external
 unzip dependency. Before any member is written, the dispatcher rejects path

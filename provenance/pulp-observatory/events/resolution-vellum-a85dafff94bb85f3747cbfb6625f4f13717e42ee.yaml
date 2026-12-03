@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-a85dafff94bb85f3747cbfb6625f4f13717e42ee",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:30:00Z",
+  "resolves": "vellum-a85dafff94bb85f3747cbfb6625f4f13717e42ee",
+  "disposition": "port-required",
+  "rationale": "write_text_file now writes through an exclusively created, uniquely named temp file (O_EXCL, never following a symlink; Windows _wfopen 'wbx') so a pre-created symlink cannot redirect the write and concurrent runs do not share a temp path. Pulp's write_text_file (tools/cli/cmd_design_subcommands.cpp line ~91) writes a fixed sibling `<file>.pulp-tmp` with std::ofstream and then renames, so a symlink planted at that name redirects the write and two runs collide. Debt to port: the exclusive unique temp write and its test. Evidence at Pulp main aa630815630c (full clone): [absent] `git -C <pulp> grep -l -w -e vellum-tmp aa630815630c --` = 0 files; `git -C <pulp> grep -l -w -e design_tool_verbs aa630815630c --` = 0 files; [present] `git -C <pulp> grep -l -w -e write_text_file aa630815630c --` = 11 files. [control] the write_text_file search shows the instrument finds the Pulp counterpart. Removed-line evidence (the fix's removed buggy lines still verbatim in Pulp's tools/cli/cmd_design_subcommands.cpp, core/view/src/design_ledger.cpp and core/view/src/theme.cpp at aa630815630c): 6 of 7. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "a85dafff94bb85f3747cbfb6625f4f13717e42ee"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#774"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}

@@ -38,7 +38,7 @@ The macOS arm64 GPU proof uses one byte-locked prebuilt renderer artifact:
 
 | Artifact | Locked identity | Use |
 |---|---|---|
-| `skia-build-mac-universal-gpu-release.zip` | `danielraffel/skia-builder` release `chrome/m158`; SHA-256 `dca73c0eee5b0f6d129fe357d0754f7165c6b436051e0de947aeedd3e1bde250` | Build-time Skia Graphite and Dawn/Metal static libraries and headers |
+| `skia-build-mac-universal-gpu-release.zip` | `danielraffel/skia-builder` release `chrome/m158-attested.2`; SHA-256 `598c45fe77d926925c7bc37c1e5e2e3dddfe08fad26f89fb0c3e3be6788f8cba` | Build-time Skia Graphite and Dawn/Metal static libraries and headers |
 
 The pin itself is written once, in `gpu-runtime/renderer-lock.json`; this
 table, `provenance/third-party-lock.json` and the attestation must agree with
@@ -48,8 +48,8 @@ artifact's `libdawn_combined.a` unchanged, with the Dawn and Tint, Abseil and
 PartitionAlloc notices the legal inventory places in it.
 
 The artifact was built by skia-builder's `build-skia.yml` on `refs/heads/main`
-at builder commit `312f05e24a5d5a45d4a3e70ca70ff3ccff1b4d97` (run
-40626447857, attempt 1, GitHub-hosted). Its source tuple is Skia commit
+at builder commit `a9c9f37255121d4b3d0fe8931fdd81c9eca97da2` (run
+44466524149, attempt 1, GitHub-hosted). Its source tuple is Skia commit
 `be7d7c3e996e567eda7dc9774274f7a0103cdb8c` and Dawn commit
 `1716e88cc9e58398fab5d4473f7f2e858667b677`, as recorded by the release's legal
 manifest. The Dawn commit is also embedded in
@@ -228,6 +228,32 @@ this row and `provenance/third-party-lock.json` on one pin.
 | Dependency | Pinned identity | License | Used by | Notes |
 |---|---|---|---|---|
 | Perfetto | `v57.2`, `google/perfetto` release asset `perfetto-cpp-sdk-src.zip` (`perfetto.h` and `perfetto.cc`) SHA-256 `c6fa3d89aee30f7da39402c9cd178c9f2e344544fda5c2109fd8457e319c3a2f` | Apache-2.0; the amalgamation also carries BSD-2-Clause code from OpenBSD's `tree.h` | `vellum-perfetto`, compiled as one position-independent static library and whole-archive linked into `vellum-mirror-foundation`, only with `VELLUM_ENABLE_TRACING=ON` | Never linked into a default build or a release artifact. A development SDK installed by hand from a tracing-ON build does contain it (the foundation library is installed as built); do not ship one. Perfetto's `TRACE_EVENT` takes a mutex when a chunk rolls over, so it is not real-time safe: trace UI, render and process-level code, never a live audio thread. Notice in `NOTICE.md` |
+
+## Optional native Draco decoding
+
+With `VELLUM_ENABLE_DRACO=ON` (default OFF; it needs `VELLUM_ENABLE_MIRROR=ON`)
+the mirror's render-2d unit compiles `framework/core/render/src/draco_decoder.cpp`
+with its Draco switch on, so `decode_draco` decodes
+`KHR_draco_mesh_compression` meshes and `draco_decoder_available()` reports
+true. With it OFF the decoder is a stub that returns an empty mesh and reports
+itself unavailable, which is what every default build and the SDKs published
+before this option carried. The SDK build (`scripts/build_sdk_artifact.py`)
+turns the option on, so the SDK published after this change carries Draco's
+decoder; only a plain `cmake` configure stays off. The configure step
+(`cmake/VellumDraco.cmake`) downloads the source archive and refuses any other
+SHA-256. Draco's static library is built whole, as a position-independent
+archive, with the transcoder, tools and tests off (Draco 1.5.9 has no
+encoder-off switch); only the decoder objects are linked into
+`Vellum::SkiaDawnProvider` (a normal archive link, never whole-archive), and the
+provider's export list keeps every Draco symbol private.
+`tools/draco/check_draco.py` keeps the module, this row and
+`provenance/third-party-lock.json` on one pin, and a built tree is checked
+(`vellum.draco-build-state`) for exactly one decoder and no encoder symbol in
+the provider.
+
+| Dependency | Pinned identity | License | Used by | Notes |
+|---|---|---|---|---|
+| Draco | `1.5.9` (`554628821c3448319d7d4ae48db170b8c63e1aaf`), `google/draco` source archive SHA-256 `5b84e0e212ccc7b03ace681760a65a66fe2481a5f54df65154cfc8f0cbb87148` | Apache-2.0; `src/draco/compression/entropy/ans.h` says it is based on libvpx's `ans.h` (BSD-licensed; the file carries only Draco's Apache header) | `vellum-draco`, built as one position-independent static library and linked into `Vellum::SkiaDawnProvider`, only with `VELLUM_ENABLE_DRACO=ON` (the SDK build sets it) | MIT-compatible. Bytes not mirrored; the license ships under `sdk/mirror/share/licenses/draco/`. Notice in `NOTICE.md` |
 
 ## Developer prerequisites
 

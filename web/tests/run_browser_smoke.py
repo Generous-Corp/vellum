@@ -8,24 +8,21 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import threading
 
-from run_text_semantics_browser import ProofProgress, ProofTimeout, stop_browser, wait_for_proof
+from run_text_semantics_browser import (
+    ProofProgress, ProofTimeout, headless_mode_arguments, select_chrome, stop_browser,
+    wait_for_proof,
+)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", required=True, type=Path)
     args = parser.parse_args()
-    chrome = os.environ.get("VELLUM_CHROME_PATH") or shutil.which("google-chrome")
-    if chrome is None:
-        application = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-        chrome = str(application) if application.is_file() else None
-    if chrome is None or not Path(chrome).is_file():
-        raise SystemExit("Google Chrome is required for the browser proof")
+    chrome = select_chrome()
     result: dict[str, object] = {}
 
     class ProofHandler(SimpleHTTPRequestHandler):
@@ -59,7 +56,8 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix="vellum-chrome-") as profile:
             progress = ProofProgress()
             process = subprocess.Popen(
-                [chrome, "--headless=new", "--disable-gpu-sandbox", "--no-first-run",
+                [chrome, *headless_mode_arguments(chrome), "--disable-gpu-sandbox",
+                 "--no-first-run",
                  "--disable-background-networking", f"--user-data-dir={profile}",
                  f"http://127.0.0.1:{server.server_port}/index.html"],
                 text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -78,8 +76,8 @@ def main() -> int:
         initial = result.get("initial")
         after = result.get("afterAction")
         if not isinstance(initial, dict) or not isinstance(after, dict) or \
-                initial != {"commandCount": 5, "digest": 2618880820} or \
-                after != {"commandCount": 5, "digest": 1000471619} or \
+                initial != {"commandCount": 5, "digest": 825374218} or \
+                after != {"commandCount": 5, "digest": 1204337449} or \
                 result.get("authoringRuntime") != "browser JavaScript" or \
                 result.get("embeddedEngineMarkers") is not False or \
                 not isinstance(result.get("canvasDataBytes"), int) or \

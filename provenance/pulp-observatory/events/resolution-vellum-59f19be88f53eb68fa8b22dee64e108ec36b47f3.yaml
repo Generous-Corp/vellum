@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-59f19be88f53eb68fa8b22dee64e108ec36b47f3",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:40:12Z",
+  "resolves": "vellum-59f19be88f53eb68fa8b22dee64e108ec36b47f3",
+  "disposition": "port-required",
+  "rationale": "Pulp's build_new_format_report in tools/import-design/import_detect.cpp still guards additions with `if (!known.empty() && known.count(tok) == 0)` (1 file). So when the closest format has no Tailwind clause, every new token is dropped. This commit reports them, and leaves the report empty when nothing is close. Pulp should take the Tailwind half; the script and type categories exist only in Vellum's report. Ruled by the Vellum lead under the owner's delegation recorded in pulp-planning vellum-move/DECISIONS.md, \"2026-11-30: owner delegates rulings to the Vellum lead\" (57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "59f19be88f53eb68fa8b22dee64e108ec36b47f3"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#803"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}

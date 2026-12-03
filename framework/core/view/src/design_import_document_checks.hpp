@@ -6,6 +6,7 @@
 
 #include <vellum/view/design_ir.hpp>
 
+#include <cstdint>
 #include <string_view>
 #include <vector>
 
@@ -33,13 +34,14 @@ void append_unknown_node_type_diagnostic(const IRNode& node, std::string_view pa
 /// reachable.
 void append_duplicate_anchor_diagnostics(const IRNode& root, std::vector<ImportDiagnostic>& out);
 
-/// An `asset-undecodable` warning when the image file behind @p asset exists
-/// but the renderer cannot decode it (corrupt, truncated, or not an image), so
-/// the node would paint blank. Returns whether it warned. @p file_uri is the
-/// resolved `file://` URI; any other URI, an SVG, or a build without a raster
-/// decoder is not checked.
+/// An `asset-undecodable` warning when the image bytes read for @p asset
+/// cannot be decoded by the renderer (corrupt, truncated, or not an image), so
+/// the node would paint blank. Returns whether it warned. @p file is the path
+/// the bytes were read from, for the message and the SVG check; an SVG or a
+/// build without a raster decoder is not checked.
 bool append_undecodable_image_diagnostic(const IRNode& node, std::string_view path,
-                                         const IRAssetRef& asset, std::string_view file_uri,
+                                         const IRAssetRef& asset, std::string_view file,
+                                         const std::vector<std::uint8_t>& bytes,
                                          std::vector<ImportDiagnostic>& out);
 
 } // namespace vellum::view

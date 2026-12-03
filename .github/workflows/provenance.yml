@@ -47,14 +47,21 @@ jobs:
         id: classify
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         shell: bash
-        env:
-          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -uo pipefail
-          base="${QUEUE_BASE:-$GITHUB_SHA^1}"
+          # A queue entry is judged against main's tip. Its first parent, like the
+          # base the merge_group event names, can be an unlanded entry's group.
+          # Unless main's tip is strictly below this commit, the base stays empty
+          # and nothing is skipped.
+          base="$GITHUB_SHA^1"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+          fi
           classifier="$RUNNER_TEMP/base-classify-gpu-proof.py"
           verdict=""
-          if { [ "$GITHUB_EVENT_NAME" != merge_group ] || [ -n "$QUEUE_BASE" ]; } &&
+          if [ -n "$base" ] &&
              git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
              git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
                > "$RUNNER_TEMP/changed-paths" &&
@@ -147,17 +154,24 @@ jobs:
       - name: Prove a skipped job was allowed
         if: always() && steps.classify.outputs.unaffected == 'true'
         shell: bash
-        env:
-          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           case "$GITHUB_EVENT_NAME" in pull_request|merge_group) ;; *)
             echo "::error::a $GITHUB_EVENT_NAME run may not skip this job"; exit 1 ;;
           esac
-          if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -z "$QUEUE_BASE" ]; then
-            echo "::error::a queue run without merge_group.base_sha may not skip this job"; exit 1
+          # A queue entry is judged against main's tip. Its first parent, like the
+          # base the merge_group event names, can be an unlanded entry's group.
+          # Unless main's tip is strictly below this commit, the base stays empty
+          # and nothing is skipped.
+          base="$GITHUB_SHA^1"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
           fi
-          base="${QUEUE_BASE:-$GITHUB_SHA^1}"
+          if [ -z "$base" ]; then
+            echo "::error::a queue run without main's tip below it may not skip this job"; exit 1
+          fi
           guard="$RUNNER_TEMP/guard-classify-gpu-proof.py"
           git show "$base:scripts/classify_gpu_proof.py" > "$guard"
           git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/guard-paths"
@@ -166,6 +180,7 @@ jobs:
             echo "::error::the job was skipped, but the base's classifier says: $verdict"
             exit 1
           fi
+          printf '%s\n' "$base" > "$RUNNER_TEMP/guard-base"
           tr '\0' '\n' < "$RUNNER_TEMP/guard-paths"
 
   provenance-verify:
@@ -180,13 +195,33 @@ jobs:
     runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     env:
       VELLUM_TARGET_SHA: ${{ github.sha }}
-      VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+      # A queue entry's base is set by the step below, from main's tip.
+      VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
     steps:
       - name: Check out full preserved history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # A queue entry is judged against main's tip. The event's base_sha can
+      # be the group of an entry ahead that has not landed, and judging only
+      # what this entry adds to it would let that entry land unjudged. Unless
+      # main's tip is strictly below this commit, the job fails rather than
+      # judge a narrower change.
+      - name: Judge a queue entry against main's tip
+        if: github.event_name == 'merge_group'
+        run: |
+          set -euo pipefail
+          base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')"
+          [ "$base" != "$(git rev-parse 'HEAD^{commit}')" ]
+          git merge-base --is-ancestor "$base" HEAD
+          echo "VELLUM_GIT_BASE=$base" >> "$GITHUB_ENV"
+
+      - name: Test extraction and active-source quarantine
+        run: |
+          python3 -I tools/provenance/test_verify_extraction.py
+          python3 -I tools/provenance/test_verify_mirror_export.py
 
       - name: Resolve landed mirror export receipts
         id: mirror-receipts
@@ -259,11 +294,6 @@ jobs:
           git -C "$pulp_git" fetch -q --depth 1 --filter=blob:none --no-tags origin "$pin_commit"
           git -C "$pulp_git" update-ref --no-deref HEAD "$pin_commit"
           test "$(git -C "$pulp_git" rev-parse HEAD)" = "$pin_commit"
-
-      - name: Test extraction and active-source quarantine
-        run: |
-          python3 -I tools/provenance/test_verify_extraction.py
-          python3 -I tools/provenance/test_verify_mirror_export.py
 
       - name: Verify extraction and active-source quarantine
         env:
@@ -996,13 +1026,28 @@ jobs:
     runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     env:
       VELLUM_TARGET_SHA: ${{ github.sha }}
-      VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+      # A queue entry's base is set by the step below, from main's tip.
+      VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
     steps:
       - name: Check out full preserved history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # A queue entry is judged against main's tip. The event's base_sha can
+      # be the group of an entry ahead that has not landed, and judging only
+      # what this entry adds to it would let that entry land unjudged. Unless
+      # main's tip is strictly below this commit, the job fails rather than
+      # judge a narrower change.
+      - name: Judge a queue entry against main's tip
+        if: github.event_name == 'merge_group'
+        run: |
+          set -euo pipefail
+          base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')"
+          [ "$base" != "$(git rev-parse 'HEAD^{commit}')" ]
+          git merge-base --is-ancestor "$base" HEAD
+          echo "VELLUM_GIT_BASE=$base" >> "$GITHUB_ENV"
 
       - name: Resolve the authority-start commit for an authority tag
         # An authority tag is judged at its pending record's authority-start

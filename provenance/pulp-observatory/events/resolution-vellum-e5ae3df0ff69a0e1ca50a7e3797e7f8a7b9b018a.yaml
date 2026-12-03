@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-e5ae3df0ff69a0e1ca50a7e3797e7f8a7b9b018a",
+  "kind": "resolution",
+  "created_at": "2026-11-30T06:40:01Z",
+  "resolves": "vellum-e5ae3df0ff69a0e1ca50a7e3797e7f8a7b9b018a",
+  "disposition": "framework-only",
+  "rationale": "Adds --dry-run and --strict-fidelity to Vellum's baked emit (authoring/design_pipeline/src/design_emit_main.cpp, cli/vellum_cli.py, cli/tests/test_design_emit.py). Those files are Vellum's own: design_emit_main and test_design_emit return 0 files in Pulp. Control: --strict-fidelity returns 17, because Pulp's importer already has its own strict-fidelity mode. Nothing is owed to Pulp. Ruled by the Vellum lead under the owner's delegation recorded in pulp-planning vellum-move/DECISIONS.md, \"2026-11-30: owner delegates rulings to the Vellum lead\" (57a5c147c). Pulp greps are git grep -l -F on Pulp main 8651cc315e.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "e5ae3df0ff69a0e1ca50a7e3797e7f8a7b9b018a"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#782"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "effort_minutes": 10,
+  "shared_contract_release_blocker": false
+}

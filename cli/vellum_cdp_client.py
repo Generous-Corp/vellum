@@ -53,7 +53,14 @@ READINESS_EXPRESSION = (
     "document.readyState === 'complete' && "
     "(!document.fonts || document.fonts.status === 'loaded')"
 )
-FIXED_EXPRESSIONS = {READINESS_EXPRESSION}
+# A canvas that cannot be read (tainted by cross-origin pixels, or empty)
+# yields null rather than failing the whole capture.
+CANVAS_DATA_URLS_EXPRESSION = (
+    "Array.from(document.querySelectorAll('canvas')).map(canvas => { "
+    "try { return canvas.width > 0 && canvas.height > 0 ? "
+    "canvas.toDataURL('image/png') : null; } catch (error) { return null; } })"
+)
+FIXED_EXPRESSIONS = {READINESS_EXPRESSION, CANVAS_DATA_URLS_EXPRESSION}
 
 
 class CdpClientError(RuntimeError):
@@ -150,22 +157,40 @@ class CdpClient:
         except OSError as error:
             raise CdpClientError(f"CDP discovery failed: {error}") from error
 
-    def connect(self) -> None:
+    def _page_target(self, page_wait: float) -> dict[str, Any] | None:
+        """Return the page target to drive, waiting up to page_wait seconds for one.
+
+        A browser launched with a URL publishes its DevTools port before the
+        first page target is listed, so one listing can legitimately be empty.
+        """
+        deadline = time.monotonic() + page_wait
+        while True:
+            raw_targets = self._discover_path("/json/list")
+            if not isinstance(raw_targets, list):
+                raise CdpClientError("CDP target discovery did not return a target list")
+            candidates = [target for target in raw_targets if isinstance(target, dict)]
+            page_targets = [target for target in candidates if target.get("type") == "page"]
+            loopback_pages = [target for target in page_targets if isinstance(target.get("url"), str)
+                              and target["url"].startswith(("http://127.0.0.1:", "http://localhost:"))]
+            chosen = loopback_pages or page_targets
+            if chosen:
+                return chosen[-1]
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.05)
+
+    def connect(self, *, page_wait: float = 0.0) -> None:
         if self._socket is not None:
             raise CdpClientError("CDP client is already connected")
+        if page_wait < 0 or page_wait > 60:
+            raise CdpClientError("CDP page wait is outside the bounded range")
         # /json/version identifies the browser, but its WebSocket is the
         # browser-level target and does not accept page DOM/Input commands.
         # Select the contained loopback page target from /json/list instead.
-        raw_targets = self._discover_path("/json/list")
-        if not isinstance(raw_targets, list):
-            raise CdpClientError("CDP target discovery did not return a target list")
-        candidates = [target for target in raw_targets if isinstance(target, dict)]
-        page_targets = [target for target in candidates if target.get("type") == "page"]
-        loopback_pages = [target for target in page_targets if isinstance(target.get("url"), str)
-                          and target["url"].startswith(("http://127.0.0.1:", "http://localhost:"))]
-        target = (loopback_pages or page_targets)[-1] if (loopback_pages or page_targets) else None
+        target = self._page_target(page_wait)
         if target is None:
-            raise CdpClientError("CDP target discovery omitted a page target")
+            waited = f" after waiting {page_wait:g}s" if page_wait else ""
+            raise CdpClientError(f"CDP target discovery omitted a page target{waited}")
         raw_ws_url = target.get("webSocketDebuggerUrl")
         if not isinstance(raw_ws_url, str):
             raise CdpClientError("CDP discovery omitted webSocketDebuggerUrl")
@@ -303,9 +328,40 @@ class CdpClient:
 
     def capture_screenshot(self) -> dict[str, Any]:
         """Capture one bounded PNG from the current browser surface."""
-        result = self.command("Page.captureScreenshot", {
+        return self._decode_screenshot(self.command("Page.captureScreenshot", {
             "format": "png", "fromSurface": True, "captureBeyondViewport": False,
-        })
+        }))
+
+    def capture_canvas_data_urls(self) -> list[dict[str, Any] | None]:
+        """Capture each canvas's own RGBA pixels without the page behind it.
+
+        Entries follow document order; an unreadable canvas is None.
+        """
+        result = self.command("Runtime.evaluate", {
+            "expression": CANVAS_DATA_URLS_EXPRESSION, "returnByValue": True,
+        }).get("result")
+        values = result.get("value") if isinstance(result, dict) else None
+        if not isinstance(values, list) or len(values) > 128:
+            raise CdpClientError("CDP canvas capture response is malformed or unbounded")
+        captures: list[dict[str, Any] | None] = []
+        for value in values:
+            if value is None:
+                captures.append(None)
+                continue
+            if not isinstance(value, str) or not value.startswith("data:image/png;base64,"):
+                raise CdpClientError("CDP canvas capture did not return a PNG data URL")
+            encoded = value[len("data:image/png;base64,"):]
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except (ValueError, base64.binascii.Error) as error:
+                raise CdpClientError("CDP canvas capture returned invalid base64") from error
+            if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) > MAX_SCREENSHOT_BYTES:
+                raise CdpClientError("CDP canvas capture returned an invalid or oversized PNG")
+            captures.append({"mimeType": "image/png", "data": encoded})
+        return captures
+
+    @staticmethod
+    def _decode_screenshot(result: dict[str, Any]) -> dict[str, Any]:
         encoded = result.get("data")
         if not isinstance(encoded, str) or not encoded:
             raise CdpClientError("CDP screenshot response omitted PNG data")

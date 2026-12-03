@@ -67,6 +67,22 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
 
 // ── VellumMirrorView: CoreGraphics NSView (CPU rendering path) ───────────────────────
 
+namespace {
+// The mouse `button` came up. When that ends a press no delivery ended (the
+// press reached no view, or an overlay or a recognizer took it), ask for the
+// frame in which hover settles again.
+void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton button) {
+    vellum::view::View* root = view.rootView;
+    if (!root) return;
+    bool pressed = false;
+    for (const auto& record : root->tree_interaction().pressed_targets)
+        if (record.pointer_id == 0 && record.button == button) pressed = true;
+    if (!pressed) return;
+    vellum::view::end_pointer_press(*root, button, vellum::view::PointerAttributes{});
+    [view setNeedsDisplay:YES];
+}
+}  // namespace
+
 @implementation VellumMirrorView {
     vellum::view::ViewCapture _dragTargetCapture;
     // Where the pointer is and which cursor style AppKit was last told to
@@ -80,6 +96,10 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
     // be converted back once a design viewport is in effect, so it reads this
     // instead of re-hit-testing.
     BOOL _pointerOverNativeChild;
+    // Where in the window the pointer was when ownership was last noted; the
+    // pointer has not moved since, so a frame can ask again at the same point.
+    NSPoint _pointerWindowPoint;
+    BOOL _hasPointerWindowPoint;
     vellum::view::View* _focusedView;
     vellum::view::Point _relativeMouseWindowPoint;
     BOOL _relativeMouseMode;
@@ -272,10 +292,12 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
     // pump and passes a no-op).
     vellum::view::WheelHost host;
     host.request_repaint = [self] { [self setNeedsDisplay:YES]; };
-    vellum::view::deliver_mouse_wheel(
-        *self.rootView, pt, static_cast<float>(event.scrollingDeltaX),
-        static_cast<float>(-event.scrollingDeltaY),
-        modifiers_from_ns_flags(event.modifierFlags), host);
+    // A classic wheel reports line counts and a trackpad points; the view
+    // needs the difference to size its scroll step.
+    const vellum::view::WheelAttributes attributes{modifiers_from_ns_flags(event.modifierFlags),
+                                                   event.hasPreciseScrollingDeltas == YES};
+    vellum::view::deliver_mouse_wheel(*self.rootView, pt, static_cast<float>(event.scrollingDeltaX),
+                                      static_cast<float>(-event.scrollingDeltaY), attributes, host);
 }
 
 - (void)mouseDown:(NSEvent*)event {
@@ -286,6 +308,13 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
                 [self.window makeFirstResponder:self];
             }
             auto pt = [self localPoint:event];
+            // The button is down whatever this press reaches: nothing, a
+            // disabled view, an overlay that consumes it or a recognizer that
+            // claims it. -mouseUp: ends it on every path.
+            vellum::view::note_pointer_press(*self.rootView, pt,
+                                             modifiers_from_ns_flags(event.modifierFlags),
+                                             vellum::view::MouseButton::left,
+                                             vellum::view::PointerAttributes{});
 
             // The Obj-C `_focusedView` ivar is a parallel
             // pointer to `vellum::view::View::focused_input_`. The static is
@@ -635,6 +664,23 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
 }
 
 - (void)mouseUp:(NSEvent*)event {
+    // However this release is routed, the left button is now up. When that ends
+    // a press no delivery ended, ask for the frame that settles hover.
+    struct LeftButtonUp {
+        VellumMirrorView* view;
+        ~LeftButtonUp() {
+            // A destructor must not let a throw out: the repaint below can run
+            // a plug-in host's paint, and an escaping exception would end the
+            // DAW's process.
+            try {
+                end_press_and_repaint(view, vellum::view::MouseButton::left);
+            } catch (const std::exception& e) {
+                std::cerr << "MacWindowHost mouseUp release error: " << e.what() << "\n";
+            } catch (...) {
+                std::cerr << "MacWindowHost mouseUp release error: unknown exception\n";
+            }
+        }
+    } left_button_up{self};
     @try {
         try {
             // A release must never reach a handler before the motion that
@@ -677,10 +723,20 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
                     *self.rootView, handoffTarget, pt,
                     modifiers_from_ns_flags(event.modifierFlags),
                     static_cast<int>(event.clickCount));
+                // This handoff happens on the release itself: the button is up.
+                if (self.rootView)
+                    vellum::view::end_pointer_press(*self.rootView, vellum::view::MouseButton::left,
+                                                    vellum::view::PointerAttributes{});
                 [self setNeedsDisplay:YES];
                 return;
             }
             auto* dragTarget = releasedTarget.live_in(*self.rootView);
+            if (!dragTarget) {
+                // The pressed view left the tree, or a gesture already took the
+                // press over: nothing to deliver, but the button is up.
+                vellum::view::end_pointer_press(*self.rootView, vellum::view::MouseButton::left,
+                                                vellum::view::PointerAttributes{});
+            }
             if (dragTarget && self.rootView) {
                 // Routing — legacy up, modern release, the W3C pointerup bubble,
                 // and the same-target click-suppression decision (release must
@@ -765,6 +821,12 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
         try {
             if (!self.rootView) return;
             auto pt = [self localPoint:event];
+            // The right button is down until -rightMouseUp:, whatever the press
+            // opens.
+            vellum::view::note_pointer_press(*self.rootView, pt,
+                                             modifiers_from_ns_flags(event.modifierFlags),
+                                             vellum::view::MouseButton::right,
+                                             vellum::view::PointerAttributes{});
             // Through the shared verb, not a bare dispatch_context_menu: a
             // right-click must consult the generalized overlay slot the same
             // way the left button does, or it opens a context menu on the
@@ -999,6 +1061,21 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
     }
 }
 
+// A modifier key went down or up with no other key. Tell the focused view and
+// any view a pointer press is captured by, so Shift pressed mid-drag takes
+// effect without the pointer moving.
+- (void)flagsChanged:(NSEvent*)event {
+    // Drag motion held for the next frame happened before this key; deliver
+    // it first, as mouseUp does, so an older sample cannot arrive after the
+    // change and undo the mode it selected.
+    [self flushCoalescedPointerInput];
+    if (self.rootView &&
+        vellum::view::deliver_modifier_keys_changed(
+            *self.rootView, modifiers_from_ns_flags(event.modifierFlags)))
+        [self setNeedsDisplay:YES];
+    [super flagsChanged:event];
+}
+
 // Symmetric key-up so released keys reach handlers that need both edges — most
 // importantly musical-typing note-off (without this, computer-keyboard notes
 // stick). Routes the global-key hook (is_down=false) then the focused view.
@@ -1043,14 +1120,7 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
     }
     if (inspector_cursor >= 0)
         return static_cast<vellum::view::View::CursorStyle>(inspector_cursor);
-    // Nothing under the pointer leaves the current cursor alone. Anything
-    // painted there, a disabled view included, is resolved by hover_cursor_at,
-    // which answers the default cursor over a disabled view.
-    {
-        vellum::view::View::DisabledHitTestScope include_disabled;
-        if (!vellum::view::hover_target_at(*self.rootView, pt)) return std::nullopt;
-    }
-    return vellum::view::hover_cursor_at(*self.rootView, pt);
+    return vellum::view::hover_cursor_under(*self.rootView, pt);
 }
 
 // AppKit asks the owner of a NSTrackingCursorUpdate area what cursor to show
@@ -1064,8 +1134,10 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
 // Publishing a Pulp-tree answer there would wipe the child's choice on every
 // button-less move. Record ownership and leave the cursor to AppKit.
 - (BOOL)noteNativeChildOwnsEvent:(NSEvent*)event {
+    _pointerWindowPoint = event.locationInWindow;
+    _hasPointerWindowPoint = YES;
     _pointerOverNativeChild = vellum::view::mac_geometry::native_child_owns_window_point(
-        self, event.locationInWindow) ? YES : NO;
+        self, _pointerWindowPoint) ? YES : NO;
     return _pointerOverNativeChild;
 }
 
@@ -1083,7 +1155,22 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
 // A held right or middle button suppresses -mouseMoved:, so resolve like the cursor
 // pass: a context menu that press opened shows its own cursor. Dispatches nothing.
 - (void)rightMouseDragged:(NSEvent*)e { [self cursorUpdate:e]; [super rightMouseDragged:e]; }
-- (void)rightMouseUp:(NSEvent*)e { [self cursorUpdate:e]; [super rightMouseUp:e]; }
+- (void)rightMouseUp:(NSEvent*)e {
+    @try {
+        try {
+            end_press_and_repaint(self, vellum::view::MouseButton::right);
+        } catch (const std::exception& error) {
+            std::cerr << "MacWindowHost rightMouseUp error: " << error.what() << "\n";
+        } catch (...) {
+            std::cerr << "MacWindowHost rightMouseUp error: unknown exception\n";
+        }
+    } @catch (NSException* exception) {
+        std::cerr << "MacWindowHost rightMouseUp NSException: "
+                  << [[exception reason] UTF8String] << "\n";
+    }
+    [self cursorUpdate:e];
+    [super rightMouseUp:e];
+}
 - (void)otherMouseDragged:(NSEvent*)e { [self cursorUpdate:e]; [super otherMouseDragged:e]; }
 - (void)otherMouseUp:(NSEvent*)e { [self cursorUpdate:e]; [super otherMouseUp:e]; }
 
@@ -1097,6 +1184,17 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
     if (!style) return;
     if (auto changed = _hoverCursor.poll_resolved(*style))
         vellum::view::mac_geometry::set_ns_cursor_for_style(*changed);
+}
+
+- (BOOL)reconcileStationaryHover {
+    if (!self.rootView || !_hoverCursor.has_pointer()) return NO;
+    // A native child can move onto or off a pointer that stayed put, and only a
+    // pointer event re-notes ownership; ask again with this frame's geometry.
+    if (_hasPointerWindowPoint)
+        _pointerOverNativeChild = vellum::view::mac_geometry::native_child_owns_window_point(
+            self, _pointerWindowPoint) ? YES : NO;
+    if (_pointerOverNativeChild) return NO;
+    return vellum::view::reevaluate_stationary_hover(*self.rootView) ? YES : NO;
 }
 
 - (void)mouseMoved:(NSEvent*)event {
@@ -1169,6 +1267,7 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
     // The pointer is off this surface: stop re-resolving for it, and make the
     // first resolve after it returns publish unconditionally.
     _hoverCursor.clear_pointer();
+    _hasPointerWindowPoint = NO;
     @try {
         try {
             if (!self.rootView) return;
@@ -1291,20 +1390,41 @@ extern "C" void vellum_mac_text_input_client_category_anchor();
         static_cast<float>(bounds.size.height));
 
     if (self.rootView) {
+        // Layout and hover run widget callbacks, and one may tear the host down,
+        // which detaches the root. Keep this view alive across them and stop
+        // when the root is gone.
+#if !__has_feature(objc_arc)
+        [[self retain] autorelease];
+#endif
         self.rootView->set_bounds({0, 0,
             static_cast<float>(bounds.size.width),
             static_cast<float>(bounds.size.height)});
+        if (!self.rootView) return;
         self.rootView->layout_children();
+        if (!self.rootView) return;
+
+        // The layout above may have slid a different view under a pointer that
+        // never moved. Settle hover against that layout before painting, so
+        // this paint shows it. Its callbacks may tear the host down, which
+        // detaches the root; they may also change layout or start a hover
+        // animation. (VellumMirrorMetalView overrides -drawRect: to a no-op and
+        // reconciles from its frame callback instead, so this runs once per
+        // host.)
+        if ([self reconcileStationaryHover]) {
+            if (!self.rootView) return;
+            self.rootView->layout_children();
+            if (!self.rootView) return;
+            [self startAnimationTimerIfNeeded];
+        }
+        if (!self.rootView) return;
+
         self.rootView->paint_all(canvas);
         vellum::view::View::paint_overlays(canvas, self.rootView);
 
         // Inspector overlay is painted automatically via View::paint_overlays()
 
-        // The layout above may have slid a different view under a pointer that
-        // never moved. AppKit re-asks which cursor to show on pointer motion
-        // only, so re-ask here or the stale cursor survives until the user
-        // moves or clicks. (VellumMirrorMetalView overrides -drawRect: to a no-op and
-        // refreshes from its display link instead, so this fires once per host.)
+        // AppKit re-asks which cursor to show on pointer motion only, so re-ask
+        // here or the stale cursor survives until the user moves or clicks.
         [self refreshHoverCursor];
     }
 }
@@ -2311,7 +2431,11 @@ public:
 
 private:
     View& root_;
-    FrameClock frame_clock_;
+    // Shared so the frame callback can keep the clock alive while it ticks: a
+    // subscriber may destroy this host, and the clock must not die with it in
+    // the middle of its own tick.
+    std::shared_ptr<FrameClock> frame_clock_holder_ = std::make_shared<FrameClock>();
+    FrameClock& frame_clock_ = *frame_clock_holder_;
     // Measured-dt source, fed by the CVDisplayLink's own presentation timestamps.
     HostFramePump frame_pump_;
     NSWindow* window_ = nil;
@@ -2625,6 +2749,22 @@ private:
         needs_repaint_.store(true, std::memory_order_relaxed);  // next vsync renders it
     }
 
+    // Size the root for this frame and complete any pending layout. The frame
+    // callback runs it before settling hover, and paint_scene before painting;
+    // the second call does no work unless something changed layout in between.
+    void layout_scene() {
+        float sx, sy, tx, ty;
+        if (design_transform(sx, sy, tx, ty)) {
+            root_.set_bounds({0, 0, design_viewport_w_, design_viewport_h_});
+        } else {
+            root_.set_bounds({0, 0, width_, height_});
+        }
+        // A bridge geometry read or React's commit flush may already have
+        // completed layout for this exact generation. Reuse that result rather
+        // than walking the same tree again.
+        root_.layout_children_if_needed();
+    }
+
     void paint_scene(canvas::Canvas& canvas,
                      const vellum::view::Rect* clip = nullptr) {
         // When a design viewport is set, the root
@@ -2639,15 +2779,7 @@ private:
         float sx, sy, tx, ty;
         const bool has_viewport = design_transform(sx, sy, tx, ty);
 
-        if (has_viewport) {
-            root_.set_bounds({0, 0, design_viewport_w_, design_viewport_h_});
-        } else {
-            root_.set_bounds({0, 0, width_, height_});
-        }
-        // A bridge geometry read or React's commit flush may already have
-        // completed layout for this exact generation. Reuse that result rather
-        // than walking the same tree again immediately before paint.
-        root_.layout_children_if_needed();
+        layout_scene();
 
         // Paint pass: background fill + view-tree paint into the canvas. Runs
         // after layout, before the GPU submit/present in render_frame.
@@ -2914,6 +3046,22 @@ private:
                     if (!alive_token || !alive_token->load(std::memory_order_acquire))
                         return;
                     const auto frame_start = vellum::view::HostClock::now();
+                    // Nearly every step below runs widget or script callbacks
+                    // (drag delivery, the idle pump, activity probes, clock
+                    // subscribers, animations, layout, hover), and any of them
+                    // may close the window and destroy this host. Hold the view
+                    // and the frame clock for the whole frame, and check the
+                    // token after each such step before touching the host again.
+#if __has_feature(objc_arc)
+                    VellumMirrorMetalView* view = self->metal_view_;
+#else
+                    VellumMirrorMetalView* view = [[self->metal_view_ retain] autorelease];
+#endif
+                    const std::shared_ptr<vellum::view::FrameClock> clock =
+                        self->frame_clock_holder_;
+                    const auto host_alive = [&alive_token] {
+                        return alive_token && alive_token->load(std::memory_order_acquire);
+                    };
 
                     // Release drag motion held since the last frame, BEFORE
                     // the idle pump and before the render decision below.
@@ -2942,7 +3090,8 @@ private:
                     // expensive to rediscover, so state it out loud. Once per
                     // process; this is the frame callback.
                     self->pump_test_pointer_drag();
-                    if (!self->metal_view_.coalescePointerInput) {
+                    if (!host_alive()) return;
+                    if (!view.coalescePointerInput) {
                         static std::once_flag warned_no_coalescing;
                         std::call_once(warned_no_coalescing, [] {
                             std::cerr << "[gpu-host] pointer coalescing is OFF "
@@ -2952,7 +3101,8 @@ private:
                                          "begin_frame_driver_().\n";
                         });
                     }
-                    [self->metal_view_ flushCoalescedPointerInput];
+                    [view flushCoalescedPointerInput];
+                    if (!host_alive()) return;
 
                     // Pump idle FIRST so JS rAF callbacks fire (and any
                     // request_repaint they trigger arms needs_repaint_)
@@ -2968,18 +3118,41 @@ private:
                     // widget animations, CSS timelines). The pump also decides
                     // whether this frame composites at all — one tree walk.
                     const auto tick = vellum::view::begin_host_frame(
-                        &self->root_, self->frame_clock_, self->frame_pump_, frame_time,
+                        &self->root_, *clock, self->frame_pump_, frame_time,
                         self->needs_repaint_.load(std::memory_order_relaxed));
+                    if (!host_alive()) return;
                     if (!tick.should_render) {
                         self->continuous_frames_.store(false, std::memory_order_relaxed);
                         self->render_dispatch_queued_.store(false, std::memory_order_release);
                         self->frame_times_.record(vellum::view::host_elapsed_ms(frame_start));
                         return;
                     }
-                    vellum::view::advance_host_frame(&self->root_, self->frame_clock_, tick.dt);
-                    // Content may have moved under a stationary pointer; AppKit
-                    // will not re-ask on its own.
-                    [self->metal_view_ refreshHoverCursor];
+                    vellum::view::advance_host_frame(&self->root_, *clock, tick.dt);
+                    if (!host_alive()) return;
+                    // Content may have moved under a stationary pointer, and no
+                    // pointer event will say so. Settle hover against this
+                    // frame's completed layout before it paints, so the frame
+                    // shows the hover it established. The hover pass runs widget
+                    // and script callbacks, and one may close the window and
+                    // destroy this host: keep the view alive across the call and
+                    // touch nothing of the host until its token says it lives.
+                    // Layout runs widget callbacks too, so the token is checked
+                    // after it as well.
+                    {
+                        self->layout_scene();
+                        if (!alive_token || !alive_token->load(std::memory_order_acquire))
+                            return;
+                        const BOOL hover_changed = [view reconcileStationaryHover];
+                        if (!alive_token || !alive_token->load(std::memory_order_acquire))
+                            return;
+                        if (hover_changed) {
+                            self->needs_repaint_.store(true, std::memory_order_relaxed);
+                            self->tracker_.invalidate_all();
+                        }
+                    }
+                    // AppKit re-asks which cursor to show on pointer motion
+                    // only.
+                    [view refreshHoverCursor];
                     if (tick.animating) {
                         self->needs_repaint_.store(true, std::memory_order_relaxed);
                         // Widget/CSS animations change paint state without

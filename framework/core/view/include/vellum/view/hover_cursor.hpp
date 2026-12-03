@@ -28,6 +28,12 @@ namespace vellum::view {
 /// pointer handlers, factored out so the frame path can re-run it.
 View::CursorStyle hover_cursor_at(View& root, Point p);
 
+/// What a platform host publishes for a pointer at `p`: `hover_cursor_at`'s
+/// answer when anything is painted there (a disabled view included, which
+/// answers `default_`), or `nullopt` when nothing is, so the host leaves the
+/// current cursor alone.
+std::optional<View::CursorStyle> hover_cursor_under(View& root, Point p);
+
 /// Remembers the pointer position and the style last handed to the platform.
 ///
 /// A host calls `set_pointer` / `clear_pointer` from its enter/move/exit
@@ -73,7 +79,8 @@ public:
     /// Re-resolve at the remembered pointer position and report a change.
     /// `nullopt` when no pointer is over the surface or the style is unchanged.
     /// This is the stationary-pointer path: it takes no event and no new
-    /// coordinates, so a content change alone can move the cursor.
+    /// coordinates, so a content change alone can move the cursor. It runs no
+    /// callbacks; a host settles hover first (`reevaluate_stationary_hover`).
     std::optional<View::CursorStyle> poll(View& root);
 
 private:
