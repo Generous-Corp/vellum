@@ -1037,13 +1037,49 @@ bool descriptor_path(int fd, fs::path& out) {
     return out.is_absolute();
 }
 
-// True when `inner` lies strictly beneath `outer`, compared component by
-// component.
-bool path_strictly_beneath(const fs::path& inner, const fs::path& outer) {
-    auto in = inner.begin();
-    for (auto out = outer.begin(); out != outer.end(); ++out, ++in)
-        if (in == inner.end() || *in != *out) return false;
-    return in != inner.end();
+// True when the directory `dir_fd` is `root` or lies beneath it, judged by
+// filesystem identity: each parent is opened with ".." and compared by
+// (device, inode), never by the spelling of a path. Text comparison is wrong on
+// a case-insensitive volume, where the kernel's path for a descriptor can
+// differ in case from the caller's spelling of the same directory.
+bool directory_within(int dir_fd, std::uint64_t device, std::uint64_t inode) {
+    constexpr int kMaxDepth = 4096;
+    FdCloser held{-1};
+    int current = dir_fd;
+    for (int depth = 0; depth < kMaxDepth; ++depth) {
+        struct stat here {};
+        if (::fstat(current, &here) != 0) return false;
+        if (static_cast<std::uint64_t>(here.st_dev) == device &&
+            static_cast<std::uint64_t>(here.st_ino) == inode)
+            return true;
+        const int parent = ::openat(current, "..", kDirectoryOpenFlags | O_NOFOLLOW);
+        if (parent < 0) return false;
+        struct stat up {};
+        const bool at_top = ::fstat(parent, &up) != 0 ||
+                            (up.st_dev == here.st_dev && up.st_ino == here.st_ino);
+        if (held.fd >= 0) ::close(held.fd);
+        held.fd = parent;
+        current = parent;
+        if (at_top) return false;
+    }
+    return false;
+}
+
+// True when `file_fd` is a regular file strictly beneath the directory
+// identified by (device, inode): the directory the kernel says holds the file
+// is, or lies within, that directory, and the file's own path still names the
+// open file. By identity throughout, so the spelling of any path is moot.
+bool file_strictly_beneath(int file_fd, const fs::path& file_path, std::uint64_t device,
+                           std::uint64_t inode) {
+    struct stat opened {};
+    struct stat named {};
+    if (::fstat(file_fd, &opened) != 0 || ::lstat(file_path.c_str(), &named) != 0 ||
+        opened.st_dev != named.st_dev || opened.st_ino != named.st_ino)
+        return false;
+    const int parent = ::open(file_path.parent_path().c_str(), kDirectoryOpenFlags);
+    if (parent < 0) return false;
+    FdCloser closer{parent};
+    return directory_within(parent, device, inode);
 }
 
 // The verdict for a component that would not open beneath `dir_fd`. A symlink
@@ -1104,21 +1140,20 @@ bool path_names_directory(const fs::path& path, std::uint64_t device, std::uint6
 }
 
 // True when the open file `fd` still lies strictly beneath the design
-// directory: the file's kernel path is beneath the directory's current kernel
-// path, the directory is still the one opened (its descriptor's device and
-// inode), and its own path still names it. Without a kernel path for either
-// descriptor the answer is no.
+// directory: its parent chain, followed by identity, reaches the directory
+// that was opened (device and inode), and that directory's own path still
+// names it. Without a kernel path for the file the answer is no. This holds
+// after the kernel-confined open as well: the confinement governs the lookup,
+// not a directory moved out of the tree while the file was being read.
 bool still_beneath(const DesignDirectory& root, int fd) {
     struct stat held {};
     if (::fstat(root.fd, &held) != 0 ||
         static_cast<std::uint64_t>(held.st_dev) != root.device ||
         static_cast<std::uint64_t>(held.st_ino) != root.inode)
         return false;
-    fs::path root_path;
     fs::path file_path;
-    if (!descriptor_path(root.fd, root_path) || !descriptor_path(fd, file_path))
-        return false;
-    return path_strictly_beneath(file_path, root_path) &&
+    if (!descriptor_path(fd, file_path)) return false;
+    return file_strictly_beneath(fd, file_path, root.device, root.inode) &&
            path_names_directory(root.resolved, root.device, root.inode);
 }
 

@@ -262,6 +262,36 @@ FRAMEWORK_TEST(an_outward_symlink_swapped_in_before_the_lookup_is_refused_by_the
     CHECK(read.bytes.empty());
 }
 
+// On a case-insensitive volume the kernel's path for a descriptor can differ in
+// case from the caller's spelling of the same directory. Ancestry is judged by
+// filesystem identity, so a design opened and read under a different case than
+// the one on disk is still read, and an asset outside it is still refused.
+FRAMEWORK_TEST(a_design_spelled_in_another_case_is_still_read_beneath_itself) {
+    TempDir tmp("case");
+    write_bytes(tmp.path / "design" / "Sub" / "art.png", "design-bytes");
+    write_bytes(tmp.path / "out" / "art.png", "secret-bytes");
+    // Control: this volume must treat the two spellings as one directory,
+    // otherwise the case proves nothing and the test says so.
+    std::error_code ec;
+    if (!fs::exists(tmp.path / "DESIGN" / "sub" / "ART.PNG", ec)) {
+        framework_test::skip_case("the temporary directory is on a case-sensitive volume");
+        return;
+    }
+    const auto opened = open_design_directory(tmp.path / "DESIGN");
+    CHECK(opened != nullptr && opened->opened);
+    const auto inside = read_contained_asset(tmp.path / "DESIGN" / "sub" / "ART.PNG", *opened);
+    CHECK(inside.status == ContainedAssetStatus::ok);
+    CHECK(inside.bytes.size() == 12);
+    // The spelling the kernel reports for the file differs from the spelling
+    // the design was opened under; read it under the on-disk spelling too.
+    const auto on_disk = read_contained_asset(tmp.path / "design" / "Sub" / "art.png", *opened);
+    CHECK(on_disk.status == ContainedAssetStatus::ok);
+    // A file outside is still outside, in any case.
+    const auto outside = read_contained_asset(tmp.path / "OUT" / "art.png", *opened);
+    CHECK(outside.status == ContainedAssetStatus::outside);
+    CHECK(outside.bytes.empty());
+}
+
 FRAMEWORK_TEST(a_path_with_a_nul_byte_names_nothing) {
     TempDir tmp("nul");
     const auto design = tmp.path / "design";
