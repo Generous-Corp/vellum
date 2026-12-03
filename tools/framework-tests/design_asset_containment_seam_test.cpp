@@ -288,6 +288,31 @@ FRAMEWORK_TEST(a_design_spelled_in_another_case_is_still_read_beneath_itself) {
     CHECK(outside.bytes.empty());
 }
 
+#if defined(__linux__)
+// /proc/self/fd/N names an unlinked file with a " (deleted)" suffix, which
+// still looks like a path beneath the design. A file removed from the design
+// after it was opened is refused, and nothing is returned. Linux only: macOS
+// reports no path for an unlinked descriptor and refuses it already.
+FRAMEWORK_TEST(a_file_unlinked_from_the_design_during_the_read_is_refused) {
+    TempDir tmp("unlinked");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "art.png", "design-bytes");
+    const auto opened = open_design_directory(design);
+    bool removed = false;
+    seam_action() = [&](std::string_view stage) {
+        if (stage != "read" || removed) return;
+        std::error_code ec;
+        fs::remove(design / "art.png", ec);
+        removed = !ec;
+    };
+    const auto read = read_contained_asset(design / "art.png", *opened);
+    seam_action() = nullptr;
+    CHECK(removed);
+    CHECK(read.status == ContainedAssetStatus::outside);
+    CHECK(read.bytes.empty());
+}
+#endif
+
 FRAMEWORK_TEST(a_path_with_a_nul_byte_names_nothing) {
     TempDir tmp("nul");
     const auto design = tmp.path / "design";
@@ -297,7 +322,7 @@ FRAMEWORK_TEST(a_path_with_a_nul_byte_names_nothing) {
     const auto contained = read_contained_asset(design / named, design);
     CHECK(contained.status == ContainedAssetStatus::outside);
     CHECK(contained.bytes.empty());
-    const auto loose = read_contained_asset(design / named, {});
+    const auto loose = read_contained_asset(design / named, fs::path{});
     CHECK(loose.status == ContainedAssetStatus::missing);
     const auto nul_directory = read_contained_asset(design / "art.png",
                                                     design.string() + std::string(1, '\0'));

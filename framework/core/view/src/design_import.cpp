@@ -1162,6 +1162,14 @@ bool still_beneath(const DesignDirectory& root, int fd) {
         return false;
     fs::path file_path;
     if (!descriptor_path(fd, file_path)) return false;
+    // The path must still name this very file. Linux reports an unlinked file
+    // as "<path> (deleted)", which reads as a path beneath the design but names
+    // nothing, so a file removed from the design never passes on its text.
+    struct stat open_file {};
+    struct stat named_file {};
+    if (::fstat(fd, &open_file) != 0 || ::lstat(file_path.c_str(), &named_file) != 0 ||
+        open_file.st_dev != named_file.st_dev || open_file.st_ino != named_file.st_ino)
+        return false;
     // Identity decides. The kernel's two paths agreeing textually is a cheap
     // proof of the same thing, so it is taken first; when they disagree (a
     // case-insensitive volume can spell them differently) the parent chain is
