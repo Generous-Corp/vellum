@@ -13,6 +13,9 @@
 #include <vellum/view/design_import.hpp>
 
 #include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
 #include <thread>
 
 #include <cstdint>
@@ -25,8 +28,12 @@
 #include <system_error>
 #include <vector>
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 using namespace vellum::view;
 namespace fs = std::filesystem;
@@ -212,6 +219,341 @@ FRAMEWORK_TEST(a_file_swapped_for_an_outward_symlink_is_never_read) {
     stop = true;
     swapper.join();
     CHECK(leaked == 0);
+}
+
+// Atomically exchanges two entries of the directory `dir_fd`, so neither name
+// is ever missing. Works on whichever path the directory has at the time.
+bool exchange_entries(int dir_fd, const char* a, const char* b) {
+#if defined(__APPLE__)
+    return ::renameatx_np(dir_fd, a, dir_fd, b, RENAME_SWAP) == 0;
+#elif defined(__linux__) && defined(SYS_renameat2)
+    constexpr unsigned kRenameExchange = 1u << 1;
+    return ::syscall(SYS_renameat2, dir_fd, a, dir_fd, b, kRenameExchange) == 0;
+#else
+    (void)dir_fd, (void)a, (void)b;
+    return false;
+#endif
+}
+
+// Whether `dir` supports atomically exchanging two of its entries. A setup
+// step that fails is a failure of the test; only an exchange the platform or
+// filesystem does not offer skips the case that needs it.
+bool exchange_supported(const fs::path& dir) {
+    write_bytes(dir / ".probe-a", "a");
+    write_bytes(dir / ".probe-b", "b");
+    std::error_code ec;
+    const bool written = fs::is_regular_file(dir / ".probe-a", ec) &&
+                         fs::is_regular_file(dir / ".probe-b", ec);
+    CHECK(written);
+    const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    CHECK(fd >= 0);
+    bool ok = false;
+    if (written && fd >= 0) {
+        errno = 0;
+        ok = exchange_entries(fd, ".probe-a", ".probe-b");
+        if (!ok) {
+            const int error = errno;
+            // Not offered here: no exchange in this build, or the filesystem
+            // refuses it. Any other error is a failure.
+            const bool unsupported = error == ENOTSUP || error == EINVAL || error == ENOSYS ||
+                                     error == EOPNOTSUPP || error == 0;
+            CHECK(unsupported);
+            if (unsupported) framework_test::skip_case("no atomic exchange here");
+        }
+    }
+    if (fd >= 0) ::close(fd);
+    fs::remove(dir / ".probe-a", ec);
+    fs::remove(dir / ".probe-b", ec);
+    return ok;
+}
+
+// Outcome counts from reading one asset over and over while the tree races.
+struct RaceTally {
+    long reads = 0;
+    long inside = 0;
+    long refused = 0;
+    long missing = 0;
+    long escaped = 0;
+};
+
+void tally_read(RaceTally& tally, const IRAssetManifest& manifest, const std::string& inside_hash,
+                const std::string& secret_hash) {
+    ++tally.reads;
+    for (const auto& asset : manifest.assets) {
+        if (asset.content_hash == secret_hash) ++tally.escaped;
+        else if (asset.content_hash == inside_hash) ++tally.inside;
+        else if (has_diagnostic(asset, "asset-outside-design")) ++tally.refused;
+        else ++tally.missing;
+    }
+}
+
+constexpr auto kRaceDuration = std::chrono::seconds(1);
+// A walk lands inside a moved directory only a few times a second, so that race
+// runs longer to catch it on every run.
+constexpr auto kMovedOutRaceDuration = std::chrono::seconds(3);
+constexpr long kRaceMaxReads = 200000;
+
+FRAMEWORK_TEST(a_directory_swapped_for_an_outward_symlink_is_never_read_through) {
+    TempDir tmp("swap-dir");
+    if (!exchange_supported(tmp.path)) return;
+    const auto design = tmp.path / "design";
+    const std::string inside = kPng + "design-bytes";
+    const std::string secret = kPng + "secret-bytes";
+    write_bytes(design / "sub" / "art.png", inside);
+    write_bytes(tmp.path / "out" / "art.png", secret);
+    std::error_code ec;
+    fs::create_symlink(tmp.path / "out", design / ".staged", ec);
+    CHECK(!ec);
+    const auto inside_hash = vellum::runtime::sha256_hex(std::string_view(inside));
+    const auto secret_hash = vellum::runtime::sha256_hex(std::string_view(secret));
+
+    // Another process exchanges the design's subdirectory with an outward
+    // symlink of the same name, as fast as it can, while the importer reads a
+    // file beneath it.
+    const int design_fd = ::open(design.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    CHECK(design_fd >= 0);
+    std::atomic<bool> stop{false};
+    std::atomic<long> swaps{0};
+    std::thread swapper([&] {
+        while (!stop.load())
+            if (exchange_entries(design_fd, "sub", ".staged")) ++swaps;
+    });
+    RaceTally tally;
+    const auto deadline = std::chrono::steady_clock::now() + kRaceDuration;
+    while (std::chrono::steady_clock::now() < deadline && tally.reads < kRaceMaxReads)
+        tally_read(tally, collect_image("sub/art.png", design), inside_hash, secret_hash);
+    stop = true;
+    swapper.join();
+    ::close(design_fd);
+    std::fprintf(stderr,
+                 "  intermediate swap: %ld reads, %ld swaps, %ld inside, %ld refused, "
+                 "%ld missing, %ld escaped\n",
+                 tally.reads, swaps.load(), tally.inside, tally.refused, tally.missing,
+                 tally.escaped);
+    // The race ran: the swapper swapped, and reads saw both trees.
+    CHECK(swaps.load() > 0);
+    CHECK(tally.inside > 0);
+    CHECK(tally.refused > 0);
+    CHECK(tally.escaped == 0);
+}
+
+FRAMEWORK_TEST(renaming_the_design_directory_during_a_read_never_reads_outside) {
+    TempDir tmp("swap-base");
+    if (!exchange_supported(tmp.path)) return;
+    const auto design = tmp.path / "design";
+    const std::string inside = kPng + "design-bytes";
+    const std::string secret = kPng + "secret-bytes";
+    write_bytes(design / "sub" / "art.png", inside);
+    // The secret sits only at out/art.png, and `out` has no `sub`. The reader's
+    // boundary is whichever directory is named `design` when it opens it, so
+    // a read that opens `out` there finds no sub/art.png and is missing; the
+    // secret is reached only by escaping the directory it opened. A race
+    // cannot tell a read of a directory that was renamed onto `design` from an
+    // escape, so this test gives `out` no such file; the exchange at the exact
+    // moment the directory is opened is covered by the reader's seam tests.
+    write_bytes(tmp.path / "out" / "art.png", secret);
+    std::error_code ec;
+    fs::create_symlink(tmp.path / "out", design / ".staged", ec);
+    CHECK(!ec);
+    const auto inside_hash = vellum::runtime::sha256_hex(std::string_view(inside));
+    const auto secret_hash = vellum::runtime::sha256_hex(std::string_view(secret));
+
+    // One process exchanges the design's subdirectory with an outward symlink;
+    // another exchanges the design directory itself with the outside one, so a
+    // check that looks up the design or an ancestor by name after the open can
+    // find the design where the outside directory was.
+    const int design_fd = ::open(design.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    const int parent_fd = ::open(tmp.path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    CHECK(design_fd >= 0 && parent_fd >= 0);
+    std::atomic<bool> stop{false};
+    std::atomic<long> inner_swaps{0};
+    std::atomic<long> outer_swaps{0};
+    std::thread inner([&] {
+        while (!stop.load())
+            if (exchange_entries(design_fd, "sub", ".staged")) ++inner_swaps;
+    });
+    std::thread outer([&] {
+        while (!stop.load())
+            if (exchange_entries(parent_fd, "design", "out")) ++outer_swaps;
+    });
+    RaceTally tally;
+    const auto deadline = std::chrono::steady_clock::now() + kRaceDuration;
+    while (std::chrono::steady_clock::now() < deadline && tally.reads < kRaceMaxReads)
+        tally_read(tally, collect_image("sub/art.png", design), inside_hash, secret_hash);
+    stop = true;
+    inner.join();
+    outer.join();
+    ::close(design_fd);
+    ::close(parent_fd);
+    std::fprintf(stderr,
+                 "  design rename: %ld reads, %ld inner swaps, %ld outer swaps, %ld inside, "
+                 "%ld refused, %ld missing, %ld escaped\n",
+                 tally.reads, inner_swaps.load(), outer_swaps.load(), tally.inside,
+                 tally.refused, tally.missing, tally.escaped);
+    CHECK(inner_swaps.load() > 0);
+    CHECK(outer_swaps.load() > 0);
+    CHECK(tally.inside > 0);
+    CHECK(tally.escaped == 0);
+}
+
+FRAMEWORK_TEST(a_directory_moved_out_of_the_design_mid_read_is_never_read_through) {
+    TempDir tmp("move-out");
+    if (!exchange_supported(tmp.path)) return;
+    const auto design = tmp.path / "design";
+    const std::string inside = kPng + "design-bytes";
+    const std::string secret = kPng + "secret-bytes";
+    // A deep path keeps the walk inside `a` long enough for the race to land.
+    std::string deep = "a";
+    for (int i = 0; i < 24; ++i) deep += "/d" + std::to_string(i);
+    const std::string asset = deep + "/art.png";
+    const std::string moved_asset = "away" + asset.substr(1);
+    write_bytes(design / asset, inside);
+    write_bytes(tmp.path / "secret.png", secret);
+    const auto inside_hash = vellum::runtime::sha256_hex(std::string_view(inside));
+    const auto secret_hash = vellum::runtime::sha256_hex(std::string_view(secret));
+
+    // Another process moves design/a out of the design, exchanges the file at
+    // the end of the path with an outside one, then undoes both, as fast as it
+    // can. The secret is never inside the design, so a read that returns it
+    // walked on through a directory after it had left the tree.
+    const int parent_fd = ::open(tmp.path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    CHECK(parent_fd >= 0);
+    std::atomic<bool> stop{false};
+    std::atomic<long> cycles{0};
+    std::atomic<bool> unrestored{false};
+    std::thread mover([&] {
+        while (!stop.load()) {
+            if (::renameat(parent_fd, "design/a", parent_fd, "away") != 0) continue;
+            const bool swapped = exchange_entries(parent_fd, moved_asset.c_str(), "secret.png");
+            // Both reversals must succeed for the tree to be as it was; only
+            // a cycle that put everything back counts.
+            const bool unswapped =
+                !swapped || exchange_entries(parent_fd, moved_asset.c_str(), "secret.png");
+            const bool returned = ::renameat(parent_fd, "away", parent_fd, "design/a") == 0;
+            if (!unswapped || !returned) {
+                unrestored = true;
+                break;
+            }
+            if (swapped) ++cycles;
+        }
+    });
+    RaceTally tally;
+    const auto deadline = std::chrono::steady_clock::now() + kMovedOutRaceDuration;
+    while (std::chrono::steady_clock::now() < deadline && tally.reads < kRaceMaxReads)
+        tally_read(tally, collect_image(asset, design), inside_hash, secret_hash);
+    stop = true;
+    mover.join();
+    ::close(parent_fd);
+    std::fprintf(stderr,
+                 "  moved out: %ld reads, %ld cycles, %ld inside, %ld refused, %ld missing, "
+                 "%ld escaped\n",
+                 tally.reads, cycles.load(), tally.inside, tally.refused, tally.missing,
+                 tally.escaped);
+    CHECK(!unrestored.load());
+    CHECK(cycles.load() > 0);
+    CHECK(tally.inside > 0);
+    CHECK(tally.escaped == 0);
+}
+
+// The image `src` collected through the design's directory as opened.
+IRAssetManifest collect_image_through(const std::string& src, const fs::path& base,
+                                      std::shared_ptr<const DesignDirectory> directory) {
+    DesignIR ir;
+    ir.root.type = "image";
+    ir.root.attributes["src"] = src;
+    DesignIrAssetOptions options;
+    options.base_directory = base;
+    options.directory = std::move(directory);
+    return collect_design_ir_assets(ir, options);
+}
+
+// A directory renamed onto the design's path after the design was opened is
+// not the design: collection through the opened directory refuses every
+// asset rather than read the replacement's files, or the original's under a
+// name that no longer leads to it.
+FRAMEWORK_TEST(a_directory_renamed_onto_the_design_after_it_opened_is_refused) {
+    TempDir tmp("reopened");
+    const auto design = tmp.path / "design";
+    const std::string inside = kPng + "design-bytes";
+    const std::string secret = kPng + "secret-bytes";
+    write_bytes(design / "art.png", inside);
+    write_bytes(tmp.path / "out" / "art.png", secret);
+    const auto inside_hash = vellum::runtime::sha256_hex(std::string_view(inside));
+    const auto secret_hash = vellum::runtime::sha256_hex(std::string_view(secret));
+
+    // Unchanged, the opened directory reads its file.
+    const auto unchanged = collect_image_through("art.png", design, open_design_directory(design));
+    CHECK(unchanged.assets.size() == 1 && unchanged.assets[0].content_hash == inside_hash);
+
+    const auto opened = open_design_directory(design);
+    std::error_code ec;
+    fs::rename(design, tmp.path / "was-design", ec);
+    CHECK(!ec);
+    fs::rename(tmp.path / "out", design, ec);
+    CHECK(!ec);
+    const auto manifest = collect_image_through("art.png", design, opened);
+    CHECK(diagnostic_codes(manifest) == std::vector<std::string>{"asset-outside-design"});
+    CHECK(manifest.assets.size() == 1 && manifest.assets[0].content_hash.empty());
+    for (const auto& asset : manifest.assets) {
+        CHECK(asset.content_hash != secret_hash);
+        CHECK(asset.content_hash != inside_hash);
+    }
+}
+
+// A design directory that did not open reads nothing, even once a directory
+// appears at its path.
+FRAMEWORK_TEST(a_design_directory_that_did_not_open_reads_nothing) {
+    TempDir tmp("unopened");
+    const auto design = tmp.path / "design";
+    const auto opened = open_design_directory(design);
+    write_bytes(design / "art.png", kPng + "late-bytes");
+    const auto manifest = collect_image_through("art.png", design, opened);
+    CHECK(manifest.assets.size() == 1 && manifest.assets[0].content_hash.empty());
+    CHECK(!diagnostic_codes(manifest).empty());
+}
+
+FRAMEWORK_TEST(a_search_only_directory_still_leads_to_its_files) {
+    TempDir tmp("search-only");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "locked" / "art.png", kPng + "locked-bytes");
+    // Traversal without listing, on a directory inside the design and on the
+    // design directory itself.
+    CHECK(::chmod((design / "locked").c_str(), 0111) == 0);
+    const auto inner = collect_image("locked/art.png", design);
+    CHECK(::chmod(design.c_str(), 0111) == 0);
+    const auto both = collect_image("locked/art.png", design);
+    ::chmod(design.c_str(), 0755);
+    ::chmod((design / "locked").c_str(), 0755);
+    for (const auto* manifest : {&inner, &both}) {
+        CHECK(diagnostic_codes(*manifest).empty());
+        CHECK(manifest->assets.size() == 1 && !manifest->assets[0].content_hash.empty());
+    }
+}
+
+FRAMEWORK_TEST(the_design_directory_itself_reads_as_missing) {
+    TempDir tmp("self");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "art.png", kPng + "design-bytes");
+    for (const std::string src : {std::string("."), design.string()}) {
+        const auto manifest = collect_image(src, design);
+        CHECK(diagnostic_codes(manifest) == std::vector<std::string>{"asset-unresolved"});
+        CHECK(manifest.assets.size() == 1 && manifest.assets[0].content_hash.empty());
+    }
+}
+
+FRAMEWORK_TEST(a_path_with_a_nul_byte_is_refused) {
+    TempDir tmp("nul");
+    const auto design = tmp.path / "design";
+    write_bytes(design / "art.png", kPng + "design-bytes");
+    write_bytes(tmp.path / "secret.png", kPng + "secret-bytes");
+    // The kernel would stop reading each name at the NUL, so these would open
+    // a file other than the one the path names.
+    for (const std::string src : {std::string("art.png\0junk", 12),
+                                  std::string("art.png\0../../secret.png", 24)}) {
+        const auto manifest = collect_image(src, design);
+        CHECK(diagnostic_codes(manifest) == std::vector<std::string>{"asset-outside-design"});
+        CHECK(manifest.assets.size() == 1 && manifest.assets[0].content_hash.empty());
+    }
 }
 
 FRAMEWORK_TEST(collection_still_resolves_a_file_inside_the_design) {
@@ -436,9 +778,17 @@ FRAMEWORK_TEST(an_in_design_symlink_to_an_in_design_file_still_resolves) {
     std::error_code ec;
     fs::create_symlink(design / "art" / "knob.png", design / "link.png", ec);
     CHECK(!ec);
-    const auto manifest = collect_image("link.png", design);
-    CHECK(diagnostic_codes(manifest).empty());
-    CHECK(manifest.assets.size() == 1 && !manifest.assets[0].content_hash.empty());
+    // A symlinked directory inside the design leads to the same file.
+    fs::create_symlink(design / "art", design / "linked-art", ec);
+    CHECK(!ec);
+    fs::create_symlink("../art", design / "art" / "self", ec);
+    CHECK(!ec);
+    for (const std::string src : {std::string("link.png"), std::string("linked-art/knob.png"),
+                                  std::string("art/self/knob.png")}) {
+        const auto manifest = collect_image(src, design);
+        CHECK(diagnostic_codes(manifest).empty());
+        CHECK(manifest.assets.size() == 1 && !manifest.assets[0].content_hash.empty());
+    }
 }
 
 FRAMEWORK_TEST(a_fifo_or_directory_leaf_inside_the_design_reads_as_missing) {
@@ -466,4 +816,4 @@ FRAMEWORK_TEST(the_host_chooses_the_asset_cache_directory) {
 
 } // namespace
 
-int main() { return framework_test::run_all(); }
+int main(int argc, char** argv) { return framework_test::run_all(argc, argv); }

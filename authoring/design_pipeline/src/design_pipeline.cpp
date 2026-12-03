@@ -4,6 +4,7 @@
 #include <vellum/view/design_sources.hpp>
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <locale>
@@ -19,7 +20,6 @@ namespace {
 
 constexpr int kApiVersion = 1;
 constexpr int kJsonSchemaVersion = 1;
-
 namespace view = vellum::view;
 
 Severity map_severity(view::ImportDiagnosticSeverity severity) {
@@ -317,6 +317,45 @@ const char* emit_target_name(EmitTarget target) noexcept {
     return "unknown";
 }
 
+std::optional<LoadedDesign> load_design_file(const std::filesystem::path& file,
+                                             LoadFailure* failure,
+                                             std::uint64_t max_bytes) noexcept {
+    const auto fail_with = [&](LoadFailure why) {
+        if (failure) *failure = why;
+        return std::nullopt;
+    };
+    if (failure) *failure = LoadFailure::none;
+    try {
+        std::error_code ec;
+        const auto absolute = std::filesystem::absolute(file, ec);
+        if (ec || absolute.parent_path().empty()) return fail_with(LoadFailure::refused);
+        LoadedDesign loaded;
+        loaded.asset_dir = absolute.parent_path();
+        loaded.directory = view::open_design_directory(loaded.asset_dir);
+        // The reason comes from the read itself, on the file it opened through
+        // the directory. A second look at the path could see a different
+        // object, or the link rather than the file a valid in-directory link
+        // leads to.
+        view::DesignFileReadFailure read_failure = view::DesignFileReadFailure::none;
+        auto payload = view::read_file_in_design_directory(*loaded.directory, absolute, max_bytes,
+                                                           &read_failure);
+        if (!payload) {
+            switch (read_failure) {
+                case view::DesignFileReadFailure::missing: return fail_with(LoadFailure::missing);
+                case view::DesignFileReadFailure::too_large: return fail_with(LoadFailure::too_large);
+                case view::DesignFileReadFailure::none:
+                case view::DesignFileReadFailure::not_a_file:
+                case view::DesignFileReadFailure::outside: return fail_with(LoadFailure::refused);
+            }
+            return fail_with(LoadFailure::refused);
+        }
+        loaded.payload = std::move(*payload);
+        return loaded;
+    } catch (...) {
+        return fail_with(LoadFailure::refused);
+    }
+}
+
 ImportResult import_design(const ImportInput& input) noexcept {
     ImportResult result;
     result.source = input.source;
@@ -329,11 +368,19 @@ ImportResult import_design(const ImportInput& input) noexcept {
             fail(result, "import.empty-payload", "the design payload is empty");
             return result;
         }
+        // Assets are collected through the directory the payload was read
+        // from when the caller opened it (load_design_file()); otherwise the
+        // directory is opened now, before the design is parsed.
+        const auto asset_directory = input.asset_directory ? input.asset_directory
+                                     : input.asset_dir.empty()
+                                         ? nullptr
+                                         : view::open_design_directory(input.asset_dir);
         std::vector<Diagnostic> parser_diagnostics;
         result.ir = parse_source(input, parser_diagnostics);
-        if (!input.asset_dir.empty()) {
+        if (asset_directory) {
             view::DesignIrAssetOptions assets;
             assets.base_directory = input.asset_dir;
+            assets.directory = asset_directory;
             view::refresh_design_ir_asset_manifest(*result.ir, assets);
         }
         result.diagnostics = std::move(parser_diagnostics);
