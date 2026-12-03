@@ -1,0 +1,44 @@
+{
+  "class": "test",
+  "contract_keys": [
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-03T05:51:17Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-a6db75ff5248bed54731206e770cfe4dd074aeaf",
+  "include_dependency_deltas": [
+    "authoring/design_pipeline/include/vellum/authoring/design_pipeline.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "authoring/design_pipeline/include/vellum/authoring/design_pipeline.hpp",
+    "authoring/design_pipeline/src/design_pipeline.cpp",
+    "authoring/design_pipeline/tests/design_pipeline_test.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "77773220236fd68abbbd1ba2bfe2ade9b6d85f38",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "9493ba90e678357855d6e02ba70171c6895d8715",
+    "to_commit": "a6db75ff5248bed54731206e770cfe4dd074aeaf"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "a6db75ff5248bed54731206e770cfe4dd074aeaf",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}

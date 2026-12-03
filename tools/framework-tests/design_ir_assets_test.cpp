@@ -13,6 +13,7 @@
 #include <vellum/view/design_import.hpp>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <thread>
@@ -234,25 +235,35 @@ bool exchange_entries(int dir_fd, const char* a, const char* b) {
 #endif
 }
 
-// Set when a race test could not run because this build or filesystem has no
-// atomic exchange; main() then reports the binary as skipped if nothing failed.
-bool g_race_skipped = false;
-
-// True when `dir` supports atomically exchanging two of its entries. A race
-// test that needs the exchange skips without it rather than failing.
-bool exchange_supported(const fs::path& dir, const char* test) {
+// Whether `dir` supports atomically exchanging two of its entries. A setup
+// step that fails is a failure of the test; only an exchange the platform or
+// filesystem does not offer skips the case that needs it.
+bool exchange_supported(const fs::path& dir) {
     write_bytes(dir / ".probe-a", "a");
     write_bytes(dir / ".probe-b", "b");
-    const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    const bool ok = fd >= 0 && exchange_entries(fd, ".probe-a", ".probe-b");
-    if (fd >= 0) ::close(fd);
     std::error_code ec;
+    const bool written = fs::is_regular_file(dir / ".probe-a", ec) &&
+                         fs::is_regular_file(dir / ".probe-b", ec);
+    CHECK(written);
+    const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    CHECK(fd >= 0);
+    bool ok = false;
+    if (written && fd >= 0) {
+        errno = 0;
+        ok = exchange_entries(fd, ".probe-a", ".probe-b");
+        if (!ok) {
+            const int error = errno;
+            // Not offered here: no exchange in this build, or the filesystem
+            // refuses it. Any other error is a failure.
+            const bool unsupported = error == ENOTSUP || error == EINVAL || error == ENOSYS ||
+                                     error == EOPNOTSUPP || error == 0;
+            CHECK(unsupported);
+            if (unsupported) framework_test::skip_case("no atomic exchange here");
+        }
+    }
+    if (fd >= 0) ::close(fd);
     fs::remove(dir / ".probe-a", ec);
     fs::remove(dir / ".probe-b", ec);
-    if (!ok) {
-        std::fprintf(stderr, "  SKIP %s: no atomic exchange here\n", test);
-        g_race_skipped = true;
-    }
     return ok;
 }
 
@@ -284,7 +295,7 @@ constexpr long kRaceMaxReads = 200000;
 
 FRAMEWORK_TEST(a_directory_swapped_for_an_outward_symlink_is_never_read_through) {
     TempDir tmp("swap-dir");
-    if (!exchange_supported(tmp.path, "a_directory_swapped_for_an_outward_symlink_is_never_read_through")) return;
+    if (!exchange_supported(tmp.path)) return;
     const auto design = tmp.path / "design";
     const std::string inside = kPng + "design-bytes";
     const std::string secret = kPng + "secret-bytes";
@@ -328,7 +339,7 @@ FRAMEWORK_TEST(a_directory_swapped_for_an_outward_symlink_is_never_read_through)
 
 FRAMEWORK_TEST(renaming_the_design_directory_during_a_read_never_reads_outside) {
     TempDir tmp("swap-base");
-    if (!exchange_supported(tmp.path, "renaming_the_design_directory_during_a_read_never_reads_outside")) return;
+    if (!exchange_supported(tmp.path)) return;
     const auto design = tmp.path / "design";
     const std::string inside = kPng + "design-bytes";
     const std::string secret = kPng + "secret-bytes";
@@ -387,8 +398,7 @@ FRAMEWORK_TEST(renaming_the_design_directory_during_a_read_never_reads_outside) 
 
 FRAMEWORK_TEST(a_directory_moved_out_of_the_design_mid_read_is_never_read_through) {
     TempDir tmp("move-out");
-    if (!exchange_supported(tmp.path, "a_directory_moved_out_of_the_design_mid_read_is_never_read_through"))
-        return;
+    if (!exchange_supported(tmp.path)) return;
     const auto design = tmp.path / "design";
     const std::string inside = kPng + "design-bytes";
     const std::string secret = kPng + "secret-bytes";
@@ -410,12 +420,20 @@ FRAMEWORK_TEST(a_directory_moved_out_of_the_design_mid_read_is_never_read_throug
     CHECK(parent_fd >= 0);
     std::atomic<bool> stop{false};
     std::atomic<long> cycles{0};
+    std::atomic<bool> unrestored{false};
     std::thread mover([&] {
         while (!stop.load()) {
             if (::renameat(parent_fd, "design/a", parent_fd, "away") != 0) continue;
             const bool swapped = exchange_entries(parent_fd, moved_asset.c_str(), "secret.png");
-            if (swapped) exchange_entries(parent_fd, moved_asset.c_str(), "secret.png");
-            ::renameat(parent_fd, "away", parent_fd, "design/a");
+            // Both reversals must succeed for the tree to be as it was; only
+            // a cycle that put everything back counts.
+            const bool unswapped =
+                !swapped || exchange_entries(parent_fd, moved_asset.c_str(), "secret.png");
+            const bool returned = ::renameat(parent_fd, "away", parent_fd, "design/a") == 0;
+            if (!unswapped || !returned) {
+                unrestored = true;
+                break;
+            }
             if (swapped) ++cycles;
         }
     });
@@ -431,9 +449,67 @@ FRAMEWORK_TEST(a_directory_moved_out_of_the_design_mid_read_is_never_read_throug
                  "%ld escaped\n",
                  tally.reads, cycles.load(), tally.inside, tally.refused, tally.missing,
                  tally.escaped);
+    CHECK(!unrestored.load());
     CHECK(cycles.load() > 0);
     CHECK(tally.inside > 0);
     CHECK(tally.escaped == 0);
+}
+
+// The image `src` collected through the design's directory as opened.
+IRAssetManifest collect_image_through(const std::string& src, const fs::path& base,
+                                      std::shared_ptr<const DesignDirectory> directory) {
+    DesignIR ir;
+    ir.root.type = "image";
+    ir.root.attributes["src"] = src;
+    DesignIrAssetOptions options;
+    options.base_directory = base;
+    options.directory = std::move(directory);
+    return collect_design_ir_assets(ir, options);
+}
+
+// A directory renamed onto the design's path after the design was opened is
+// not the design: collection through the opened directory refuses every
+// asset rather than read the replacement's files, or the original's under a
+// name that no longer leads to it.
+FRAMEWORK_TEST(a_directory_renamed_onto_the_design_after_it_opened_is_refused) {
+    TempDir tmp("reopened");
+    const auto design = tmp.path / "design";
+    const std::string inside = kPng + "design-bytes";
+    const std::string secret = kPng + "secret-bytes";
+    write_bytes(design / "art.png", inside);
+    write_bytes(tmp.path / "out" / "art.png", secret);
+    const auto inside_hash = vellum::runtime::sha256_hex(std::string_view(inside));
+    const auto secret_hash = vellum::runtime::sha256_hex(std::string_view(secret));
+
+    // Unchanged, the opened directory reads its file.
+    const auto unchanged = collect_image_through("art.png", design, open_design_directory(design));
+    CHECK(unchanged.assets.size() == 1 && unchanged.assets[0].content_hash == inside_hash);
+
+    const auto opened = open_design_directory(design);
+    std::error_code ec;
+    fs::rename(design, tmp.path / "was-design", ec);
+    CHECK(!ec);
+    fs::rename(tmp.path / "out", design, ec);
+    CHECK(!ec);
+    const auto manifest = collect_image_through("art.png", design, opened);
+    CHECK(diagnostic_codes(manifest) == std::vector<std::string>{"asset-outside-design"});
+    CHECK(manifest.assets.size() == 1 && manifest.assets[0].content_hash.empty());
+    for (const auto& asset : manifest.assets) {
+        CHECK(asset.content_hash != secret_hash);
+        CHECK(asset.content_hash != inside_hash);
+    }
+}
+
+// A design directory that did not open reads nothing, even once a directory
+// appears at its path.
+FRAMEWORK_TEST(a_design_directory_that_did_not_open_reads_nothing) {
+    TempDir tmp("unopened");
+    const auto design = tmp.path / "design";
+    const auto opened = open_design_directory(design);
+    write_bytes(design / "art.png", kPng + "late-bytes");
+    const auto manifest = collect_image_through("art.png", design, opened);
+    CHECK(manifest.assets.size() == 1 && manifest.assets[0].content_hash.empty());
+    CHECK(!diagnostic_codes(manifest).empty());
 }
 
 FRAMEWORK_TEST(a_search_only_directory_still_leads_to_its_files) {
@@ -760,9 +836,4 @@ FRAMEWORK_TEST(the_host_chooses_the_asset_cache_directory) {
 
 } // namespace
 
-int main() {
-    const int result = framework_test::run_all();
-    // 77 is reported as skipped: only when every case that ran passed and a
-    // race test could not run here.
-    return result == 0 && g_race_skipped ? 77 : result;
-}
+int main(int argc, char** argv) { return framework_test::run_all(argc, argv); }

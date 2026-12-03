@@ -812,6 +812,50 @@ struct DesignIrJsonOptions {
     bool include_asset_manifest = true;
 };
 
+/// A design's directory, opened once when the design is opened. On macOS and
+/// Linux it holds the directory open and records which directory it is, and
+/// every file is opened beneath that held directory. Where the kernel confines
+/// the lookup (O_RESOLVE_BENEATH on macOS, openat2 RESOLVE_BENEATH on Linux
+/// other than Android) the lookup cannot leave the directory's tree even if a
+/// component is renamed during it. Elsewhere (older macOS, Linux without
+/// openat2, Android) the open walks one component at a time and is best effort
+/// against a concurrent rename inside the tree. Other platforms record the path
+/// only.
+struct DesignDirectory;
+
+/// Opens `directory` as the design's directory. The handle is always
+/// returned; when the directory could not be opened, every read through it is
+/// refused.
+std::shared_ptr<const DesignDirectory> open_design_directory(
+    const std::filesystem::path& directory);
+
+/// Reads the file `path` names through `directory`, as asset collection reads
+/// a design's assets: nullopt when it lies outside the directory, is missing,
+/// or is larger than `max_bytes`. Open a design's directory first and read the
+/// design document itself through it, so the document and its assets come
+/// from the same directory.
+std::optional<std::string> read_file_in_design_directory(const DesignDirectory& directory,
+                                                         const std::filesystem::path& path,
+                                                         std::uint64_t max_bytes);
+
+/// Why read_file_in_design_directory() returned nothing, judged by the read
+/// itself on what it opened through the directory, never by looking the path
+/// up again.
+enum class DesignFileReadFailure {
+    none,
+    missing,    ///< Nothing could be opened at the path beneath the directory.
+    not_a_file, ///< Something was opened there, but not a readable regular file.
+    too_large,  ///< A regular file larger than `max_bytes`.
+    outside,    ///< The path resolves outside the directory, through any symlink.
+};
+
+/// As above, and sets `*failure` (when not null) to why nothing was returned,
+/// or to none.
+std::optional<std::string> read_file_in_design_directory(const DesignDirectory& directory,
+                                                         const std::filesystem::path& path,
+                                                         std::uint64_t max_bytes,
+                                                         DesignFileReadFailure* failure);
+
 struct DesignIrAssetOptions {
     bool allow_network_fetch = false;
     int network_timeout_ms = 30000;
@@ -819,6 +863,15 @@ struct DesignIrAssetOptions {
     std::filesystem::path base_directory;
     std::string base_url;
     std::unordered_map<std::string, std::string> expected_hash_by_uri;
+    /// The design's directory as opened with open_design_directory(). When
+    /// set, local assets are read through it. On macOS and Linux the
+    /// directory its path names at collection must still be the one opened,
+    /// or every local asset is refused as outside the design; where the
+    /// kernel confines lookups beneath a directory (macOS O_RESOLVE_BENEATH,
+    /// Linux openat2 other than Android) a rename during a read cannot lead it
+    /// out either. Other platforms read by path. `base_directory` defaults to
+    /// its path.
+    std::shared_ptr<const DesignDirectory> directory;
 };
 
 } // namespace vellum::view

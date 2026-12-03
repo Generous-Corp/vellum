@@ -7,6 +7,11 @@
 #include "pointer_dispatch_internal.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
+#include <utility>
+#include <string>
+#include <functional>
 #include <cmath>
 #include <vector>
 
@@ -516,8 +521,11 @@ void deliver_host_pointer_motion(View& root, Point root_pt, uint16_t modifiers,
     deliver_hover_move(root, root_pt, modifiers);
 }
 
-void cancel_host_press(View& root, Point root_pt, uint16_t modifiers, View* capture,
-                       MouseButton capture_button, int click_count, bool buttons_lost) {
+namespace {
+// Tells a gesture recognizer and the captured view that the press is over
+// without a release. Runs callbacks; touches no press record of its own.
+void cancel_captured_press(View& root, Point root_pt, uint16_t modifiers, View* capture,
+                           MouseButton capture_button, int click_count) {
     if (capture_button == MouseButton::left) {
         MouseEvent event;
         event.position = root_pt;
@@ -528,12 +536,248 @@ void cancel_host_press(View& root, Point root_pt, uint16_t modifiers, View* capt
     }
     if (capture)
         deliver_mouse_cancel(root, capture, root_pt, modifiers, click_count, capture_button);
-    if (buttons_lost) {
-        clear_pointer_presses(root, 0);
-    } else if (capture_button != MouseButton::none) {
+}
+}  // namespace
+
+void cancel_host_press(View& root, Point root_pt, uint16_t modifiers, View* capture,
+                       MouseButton capture_button, int click_count, bool buttons_lost) {
+    // Lost buttons are up before any callback runs, so whatever a callback
+    // destroys, no press record outlives them.
+    if (buttons_lost) clear_pointer_presses(root, 0);
+    cancel_captured_press(root, root_pt, modifiers, capture, capture_button, click_count);
+    if (!buttons_lost && capture_button != MouseButton::none) {
         // The cancel ended the view's press; the button itself is still down.
         note_pointer_press(root, root_pt, modifiers, capture_button, PointerAttributes{});
     }
+}
+
+std::uint8_t HostPointerSession::button_bit(MouseButton button) noexcept {
+    switch (button) {
+        case MouseButton::left: return 1u << 0;
+        case MouseButton::right: return 1u << 1;
+        case MouseButton::middle: return 1u << 2;
+        default: return 0;
+    }
+}
+
+HostPointerSession::~HostPointerSession() {
+    alive_->store(false, std::memory_order_release);
+    // Every press record this session opened on its root and has not ended
+    // would outlive it, with nothing left to end it, so they end here, unless
+    // the root itself is already gone.
+    if (root_alive_.expired()) return;
+    for (MouseButton button : {MouseButton::left, MouseButton::right, MouseButton::middle})
+        if (opened_ & button_bit(button))
+            end_pointer_press(*root_, button, PointerAttributes{});
+}
+
+// The session's press records on its root. Each is opened or ended here, and
+// always before the next callback runs, so the root matches the session's own
+// state at every point a callback could destroy it.
+void HostPointerSession::open_press(MouseButton button, Point root_pt, uint16_t modifiers) {
+    note_pointer_press(*root_, root_pt, modifiers, button, PointerAttributes{});
+    opened_ |= button_bit(button);
+}
+
+void HostPointerSession::close_press(MouseButton button) {
+    end_pointer_press(*root_, button, PointerAttributes{});
+    opened_ &= static_cast<std::uint8_t>(~button_bit(button));
+}
+
+// Every step below that runs a widget, script or recognizer callback may
+// destroy the host that owns this session, and the session with it. Each
+// method holds its own copy of the session's token and returns at once, without
+// touching a member, when a callback cleared it.
+namespace {
+bool session_gone(const std::shared_ptr<std::atomic<bool>>& alive) {
+    return !alive->load(std::memory_order_acquire);
+}
+}  // namespace
+
+bool HostPointerSession::press(Point root_pt, MouseButton button, uint16_t modifiers,
+                               int click_count) {
+    if (button == MouseButton::none) return false;
+    const auto alive = alive_;
+    View& root = *root_;
+    // The button is held whatever this press reaches: an open dropdown, an
+    // overlay that consumes it, a recognizer that claims it, no view at all,
+    // or nothing because another button already holds the capture.
+    open_press(button, root_pt, modifiers);
+    held_ |= button_bit(button);
+    if (button_ != MouseButton::none) return false;
+    point_ = root_pt;
+    if (auto* combo = enabled_open_popup_in(root)) {
+        float x = 0, y = 0, w = 0, h = 0;
+        if (combo->dropdown_window_rect(x, y, w, h) && Rect{x, y, w, h}.contains(point_)) {
+            capture_.set(combo);
+            button_ = button;
+            click_count_ = click_count;
+            deliver_mouse_down(root, combo, root_pt, modifiers, click_count, true, button);
+            return !session_gone(alive);
+        }
+    }
+    const auto overlay = route_press_to_active_overlay(root, root_pt);
+    if (session_gone(alive) || overlay.consume_press) return false;
+    auto* target = overlay.routing == OverlayPressRouting::routed
+                       ? overlay.target : root.hit_test(root_pt);
+    // A hit_test override is user code too.
+    if (session_gone(alive)) return false;
+    capture_.set(target);
+    if (target) {
+        ComboBox::notify_global_click(target);
+        if (session_gone(alive)) return false;
+    }
+    target = capture_.live_in(root);
+    if (!target) return false;
+    const bool focused = transfer_input_focus(root, target, FocusCause::pointer);
+    if (session_gone(alive)) return false;
+    if (!focused) {
+        capture_.reset();
+        return false;
+    }
+    target = capture_.live_in(root);
+    if (!target) return false;
+    button_ = button;
+    click_count_ = click_count;
+    const bool claimed = gesture_owns(MousePhase::press, modifiers);
+    if (session_gone(alive)) return false;
+    if (claimed) return true;
+    if (button == MouseButton::right) {
+        const bool menu = dispatch_context_menu(root, target, root_pt);
+        if (session_gone(alive)) return false;
+        if (menu) {
+            capture_.reset();
+            button_ = MouseButton::none;
+            return false;
+        }
+    }
+    const bool delivered = deliver_mouse_down(root, capture_.live_in(root), root_pt, modifiers,
+                                              click_count, true, button);
+    if (session_gone(alive)) return false;
+    if (!delivered) {
+        cancel(modifiers, false);
+        return false;
+    }
+    return true;
+}
+
+void HostPointerSession::motion(Point root_pt, uint16_t modifiers) {
+    const auto alive = alive_;
+    point_ = root_pt;
+    const bool claimed = gesture_owns(MousePhase::drag, modifiers);
+    if (session_gone(alive) || claimed) return;
+    // With no button held this is a hover, which ends every press of the
+    // pointer before its callbacks run.
+    if (held_ == 0) opened_ = 0;
+    deliver_host_pointer_motion(*root_, root_pt, modifiers, capture_.live_in(*root_), button_,
+                                click_count_, held_ != 0);
+}
+
+bool HostPointerSession::motion(Point root_pt, uint16_t modifiers, std::uint8_t held_mask) {
+    const auto alive = alive_;
+    View& root = *root_;
+    const std::uint8_t lost = held_ & static_cast<std::uint8_t>(~held_mask);
+    bool capture_ended = false;
+    if (lost != 0) {
+        point_ = root_pt;
+        // Settle the session's own state before any callback runs.
+        held_ &= held_mask;
+        View* target = nullptr;
+        MouseButton cancelled = MouseButton::none;
+        if (lost & button_bit(button_)) {
+            // The capturing button came up unseen: the press is abandoned, so
+            // its view hears a cancel and no click.
+            target = capture_.live_in(root);
+            capture_.reset();
+            cancelled = std::exchange(button_, MouseButton::none);
+            capture_ended = true;
+        }
+        const int clicks = click_count_;
+        // The lost buttons are up: end their presses before any callback runs,
+        // so they end even if a callback destroys this session.
+        for (MouseButton button : {MouseButton::left, MouseButton::right, MouseButton::middle})
+            if (lost & button_bit(button))
+                close_press(button);
+        if (capture_ended) {
+            cancel_captured_press(root, root_pt, modifiers, target, cancelled, clicks);
+            if (session_gone(alive)) return false;
+        }
+    }
+    motion(root_pt, modifiers);
+    if (session_gone(alive)) return false;
+    return capture_ended;
+}
+
+bool HostPointerSession::release(Point root_pt, MouseButton button, uint16_t modifiers) {
+    if (button == MouseButton::none) return false;
+    const auto alive = alive_;
+    View& root = *root_;
+    // The button is up: its press ends before any callback runs, so a
+    // recognizer or view that destroys this session leaves no press behind.
+    held_ &= static_cast<std::uint8_t>(~button_bit(button));
+    close_press(button);
+    if (button != button_) {
+        // A press no view took (consumed, claimed, aimed at nothing) or a second
+        // button: nothing to deliver.
+        return false;
+    }
+    point_ = root_pt;
+    const bool claimed = gesture_owns(MousePhase::release, modifiers);
+    if (session_gone(alive)) return false;
+    auto* target = claimed ? nullptr : capture_.live_in(root);
+    capture_.reset();
+    button_ = MouseButton::none;
+    const int clicks = click_count_;
+    MouseUpHost host;
+    if (button == MouseButton::left)
+        host.fire_click = [](const std::function<void()>& click, const std::string&, uint16_t) {
+            if (click) click();
+        };
+    // The press already ended above; the release ends the view's capture of
+    // it, and a callback that presses the same button again keeps its press.
+    deliver_mouse_up(root, target, root_pt, modifiers, clicks, host, button);
+    return !session_gone(alive);
+}
+
+void HostPointerSession::cancel(uint16_t modifiers, bool buttons_lost) {
+    const auto alive = alive_;
+    View& root = *root_;
+    View* target = capture_.live_in(root);
+    capture_.reset();
+    const MouseButton button = std::exchange(button_, MouseButton::none);
+    const Point point = point_;
+    // Settle the session's own state before the cancel runs callbacks.
+    if (buttons_lost) {
+        // cancel_host_press ends every press of the pointer before its
+        // callbacks run.
+        held_ = 0;
+        opened_ = 0;
+        cancel_host_press(root, point, modifiers, target, button, click_count_, true);
+        return;
+    }
+    cancel_captured_press(root, point, modifiers, target, button, click_count_);
+    // The button is still held, so its press is recorded again, but only for a
+    // session that survived the callbacks: a destroyed one already ended its
+    // presses, and nothing would end a record made now.
+    if (session_gone(alive) || button == MouseButton::none) return;
+    open_press(button, point, modifiers);
+}
+
+bool HostPointerSession::gesture_owns(MousePhase phase, uint16_t modifiers) {
+    if (button_ != MouseButton::left) return false;
+    const auto alive = alive_;
+    MouseEvent event;
+    event.position = point_;
+    event.window_position = point_;
+    event.button = button_;
+    event.modifiers = modifiers;
+    event.phase = phase;
+    event.is_down = phase != MousePhase::release;
+    auto* target = capture_.live_in(*root_);
+    const bool claimed = yield_to_gesture_with_handoff(*root_, target, event, click_count_);
+    if (session_gone(alive)) return claimed;
+    if (claimed) capture_.reset();
+    return claimed;
 }
 
 bool settle_stationary_hover_for_frame(View& root, bool needs_repaint) {

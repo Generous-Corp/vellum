@@ -12,8 +12,10 @@
 #include <vellum/view/overlay_dismissal.hpp>
 #include <vellum/view/view.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 
 namespace vellum::view {
@@ -276,6 +278,89 @@ void deliver_host_pointer_motion(View& root, Point root_pt, uint16_t modifiers,
 ///     stationary hover can resume. The host forgets its held buttons too.
 void cancel_host_press(View& root, Point root_pt, uint16_t modifiers, View* capture,
                        MouseButton capture_button, int click_count, bool buttons_lost);
+
+/// Press, motion, release and cancel routing for one mouse pointer, for a
+/// window host with no platform routing of its own. The host converts its
+/// platform events to root coordinates and calls these; the session owns which
+/// buttons are physically held, which view a press captured and which button
+/// holds that capture. The host keeps only its platform work: capturing the
+/// platform pointer while `press` reports a capture, and scheduling repaints.
+///
+/// A press is routed, in order, to an open dropdown under it, to an open
+/// overlay (which may consume it), to a gesture recognizer that claims it, to
+/// a context menu for the right button, or to the view under it. Whatever it
+/// reaches, its button counts as held from the press until that button's
+/// release, a motion whose button state shows it up, or a cancel with the
+/// buttons lost, so no stationary hover runs meanwhile.
+class HostPointerSession {
+public:
+    explicit HostPointerSession(View& root)
+        : root_(&root), root_alive_(root.import_binding_lifetime_token()) {}
+    ~HostPointerSession();
+    HostPointerSession(const HostPointerSession&) = delete;
+    HostPointerSession& operator=(const HostPointerSession&) = delete;
+
+    /// Destroying the session ends every press record it opened on its root
+    /// and has not ended, while that root is alive.
+    ///
+    /// Cleared when the session is destroyed. Every routing call below runs
+    /// widget, script and recognizer callbacks, and one may destroy the host
+    /// that owns this session. A host copies this token before a call and,
+    /// when the call returns with it cleared, touches nothing of its own: the
+    /// session already stopped without touching itself.
+    std::shared_ptr<const std::atomic<bool>> alive_token() const noexcept { return alive_; }
+
+    /// The bit `button` has in a held-buttons mask; 0 for `none`.
+    static std::uint8_t button_bit(MouseButton button) noexcept;
+
+    /// A button went down at `root_pt`. Returns true when the host should
+    /// capture the platform pointer: a view captured the press, or a gesture
+    /// recognizer claimed it.
+    bool press(Point root_pt, MouseButton button, uint16_t modifiers, int click_count);
+
+    /// The pointer moved. With a captured view it is a drag, with a button
+    /// held but nothing captured only a position update, otherwise a hover.
+    void motion(Point root_pt, uint16_t modifiers);
+
+    /// As above, for a platform that reports with each motion which buttons
+    /// are down (`held_mask`, in `button_bit` bits). A held button the mask
+    /// shows up lost its release: it is no longer held and its press ends,
+    /// and when it held the capture, the captured view gets a cancel, not a
+    /// release, so no click fires. Returns true when that ended the capture,
+    /// so the host should release the platform pointer.
+    bool motion(Point root_pt, uint16_t modifiers, std::uint8_t held_mask);
+
+    /// A button came up at `root_pt`; ends its press however it was routed.
+    /// Returns true when it ended the capture.
+    bool release(Point root_pt, MouseButton button, uint16_t modifiers);
+
+    /// Ends the captured press without a release; see `cancel_host_press`.
+    /// With `buttons_lost` (focus went elsewhere, so releases may never come)
+    /// no button counts as held any more.
+    void cancel(uint16_t modifiers, bool buttons_lost);
+
+    /// The button holding the capture, or `none`.
+    MouseButton button() const noexcept { return button_; }
+    /// Whether any button is physically held.
+    bool any_held() const noexcept { return held_ != 0; }
+
+private:
+    bool gesture_owns(MousePhase phase, uint16_t modifiers);
+    void open_press(MouseButton button, Point root_pt, uint16_t modifiers);
+    void close_press(MouseButton button);
+
+    View* root_;
+    std::weak_ptr<const std::uint64_t> root_alive_;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    ViewCapture capture_;
+    MouseButton button_ = MouseButton::none;
+    std::uint8_t held_ = 0;
+    // Press records this session opened on its root and has not ended, as
+    // `button_bit` bits; its destructor ends them.
+    std::uint8_t opened_ = 0;
+    Point point_{};
+    int click_count_ = 1;
+};
 
 /// A mouse or pen button went down at `root_pt`, whatever the press reaches:
 /// nothing, a disabled view, an overlay that consumes it, or a recognizer
