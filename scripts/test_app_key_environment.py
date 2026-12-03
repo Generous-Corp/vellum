@@ -44,6 +44,7 @@ the list can only shrink.
 from __future__ import annotations
 
 import ast
+import os
 import re
 import subprocess
 import tempfile
@@ -194,12 +195,22 @@ def mapping(node, label: str) -> dict:
 
 
 def environment(node) -> str | None:
-    """The job's literal environment name, or None."""
+    """The job's literal environment name, or None.
+
+    The plain form is a string; the mapping form has a string `name` and, at
+    most, a string `url`. Any other shape is an error, never credit.
+    """
     if node is None:
         return None
     if isinstance(node, yaml.MappingNode):
-        node = mapping(node, "environment").get("name")
-    if not isinstance(node, yaml.ScalarNode) or "${{" in node.value:
+        fields = mapping(node, "environment")
+        if (set(fields) - {"name", "url"} or "name" not in fields
+                or not all(isinstance(value, yaml.ScalarNode) for value in fields.values())):
+            raise WorkflowError("environment must be a string, or a mapping of a string name and string url")
+        node = fields["name"]
+    if not isinstance(node, yaml.ScalarNode):
+        raise WorkflowError("environment must be a string, or a mapping of a string name and string url")
+    if not node.value or "${{" in node.value:
         return "<not a literal name>"
     return node.value
 
@@ -221,7 +232,46 @@ def empty(node) -> bool:
     return isinstance(node, yaml.ScalarNode) and node.value in ("", "~", "null")
 
 
-CRON = re.compile(r"[0-9A-Za-z*,/-]+(?:\s+[0-9A-Za-z*,/-]+){4}")
+# (low, high, names) for minute, hour, day of month, month, day of week.
+CRON_FIELDS = (
+    (0, 59, ()),
+    (0, 23, ()),
+    (1, 31, ()),
+    (1, 12, ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")),
+    (0, 6, ("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT")),
+)
+CRON_ITEM = re.compile(r"(?:(\*)|([0-9A-Za-z]+)(?:-([0-9A-Za-z]+))?)(?:/([0-9]+))?")
+WORKFLOW_RUN_TYPES = {"completed", "requested", "in_progress"}
+
+
+def cron_ok(text: str) -> bool:
+    """Five fields, each a list of *, n, n-m with an optional /step, in range."""
+    fields = text.split()
+    if len(fields) != 5:
+        return False
+    for field, (low, high, names) in zip(fields, CRON_FIELDS):
+        for item in field.split(","):
+            match = CRON_ITEM.fullmatch(item)
+            if not match:
+                return False
+            star, first, last, step = match.groups()
+            if step is not None and int(step) < 1:
+                return False
+            values = []
+            for value in (first, last):
+                if value is None:
+                    continue
+                if value.isdigit():
+                    values.append(int(value))
+                elif value.upper() in names:
+                    values.append(low + names.index(value.upper()))
+                else:
+                    return False
+            if any(not low <= value <= high for value in values):
+                return False
+            if len(values) == 2 and values[0] > values[1]:
+                return False
+    return True
 
 
 def event_shape_ok(event: str, config) -> bool:
@@ -238,13 +288,16 @@ def event_shape_ok(event: str, config) -> bool:
     if event == "schedule":
         return (isinstance(config, yaml.SequenceNode) and bool(config.value)
                 and all((entry := keys_of(item, {"cron"})) is not None and "cron" in entry
-                        and isinstance(entry["cron"], yaml.ScalarNode) and CRON.fullmatch(entry["cron"].value.strip())
+                        and isinstance(entry["cron"], yaml.ScalarNode) and cron_ok(entry["cron"].value)
                         for item in config.value))
     if event == "workflow_dispatch":
         if empty(config):
             return True
         fields = keys_of(config, {"inputs"})
-        return fields is not None and "inputs" in fields and isinstance(fields["inputs"], yaml.MappingNode)
+        if fields is None or "inputs" not in fields or not isinstance(fields["inputs"], yaml.MappingNode):
+            return False
+        # Each input must be a mapping; its keys are not checked further.
+        return all(isinstance(value, yaml.MappingNode) for _, value in fields["inputs"].value)
     if event == "repository_dispatch":
         if empty(config):
             return True
@@ -256,7 +309,9 @@ def event_shape_ok(event: str, config) -> bool:
             return False
         return (fields is not None and scalar_list(fields.get("workflows"))
                 and all(scalar_list(fields[key]) for key in ("types", "branches", "branches-ignore")
-                        if key in fields))
+                        if key in fields)
+                and ("types" not in fields
+                     or {child.value for child in fields["types"].value} <= WORKFLOW_RUN_TYPES))
     return False
 
 
@@ -388,17 +443,28 @@ def parse_pending(source: str) -> dict[tuple[str, str], str]:
     return found
 
 
-def base_pending(ref: str = BASE_REF) -> dict[tuple[str, str], str] | None:
-    """The approved PENDING on ref, or None when ref has no copy of this file yet."""
+def base_pending(ref: str = BASE_REF, root: Path = ROOT) -> dict[tuple[str, str], str] | None:
+    """The approved PENDING on ref, or None when ref's tree has no copy of this file.
+
+    Absence is read from a successful listing of ref's tree; a failed listing
+    or an unreadable file is an error, never "no baseline".
+    """
     def git(*args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
     if git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode != 0:
         raise WorkflowError(f"cannot resolve {ref}; the approved baseline is unavailable")
-    if git("cat-file", "-e", f"{ref}:{SELF}").returncode != 0:
+    listed = git("ls-tree", "-r", "--full-tree", "-z", ref, "--", SELF)
+    if listed.returncode != 0:
+        raise WorkflowError(f"cannot list {ref}'s tree: {listed.stderr.strip()}")
+    entries = [entry for entry in listed.stdout.split("\0") if entry]
+    if not entries:
         return None
-    shown = git("show", f"{ref}:{SELF}")
+    if len(entries) != 1 or not entries[0].endswith(f"\t{SELF}") or " blob " not in entries[0]:
+        raise WorkflowError(f"unexpected tree entry for {SELF} on {ref}: {entries!r}")
+    blob = entries[0].split()[2]
+    shown = git("cat-file", "blob", blob)
     if shown.returncode != 0:
-        raise WorkflowError(f"cannot read {SELF} on {ref}")
+        raise WorkflowError(f"cannot read {SELF} on {ref}: {shown.stderr.strip()}")
     return parse_pending(shown.stdout)
 
 
@@ -472,6 +538,48 @@ class AppKeyEnvironment(unittest.TestCase):
         # Control: the live base resolves (None until main carries this file).
         live = base_pending()
         self.assertTrue(live is None or set(PENDING) <= set(live))
+
+    def test_malformed_environments_are_errors(self) -> None:
+        for env in ("\n      name: app-key\n      url: [x]\n", "\n      name: app-key\n      other: x\n",
+                    "\n      name: [app-key]\n", "\n      url: https://x\n", " [app-key]\n",
+                    "\n      name:\n        a: b\n"):
+            body = f"  bad:\n    environment:{env}    runs-on: x\n    steps:\n      - run: echo ${{{{ secrets.SHIPYARD_APP_PRIVATE_KEY }}}}\n"
+            with self.subTest(env=env):
+                with self.assertRaises(WorkflowError):
+                    violations({"w.yml": workflow(body)}, {})
+
+    def test_the_base_copy_is_located_strictly(self) -> None:
+        def git(repo: Path, *args: str) -> str:
+            return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
+                                  env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                                       "GIT_COMMITTER_EMAIL": "t@t", "PATH": os.environ.get("PATH", ""),
+                                       "HOME": str(repo), "GIT_CONFIG_NOSYSTEM": "1"}).stdout.strip()
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = Path(scratch)
+            git(repo, "init", "-q")
+            (repo / "README").write_text("x\n")
+            git(repo, "add", "README")
+            git(repo, "commit", "-q", "-m", "absent")
+            git(repo, "tag", "absent")
+            (repo / "scripts").mkdir()
+            (repo / SELF).write_text('PENDING = {("a.yml", "b"): ANY_REF}\n')
+            git(repo, "add", SELF)
+            git(repo, "commit", "-q", "-m", "present")
+            git(repo, "tag", "present")
+            self.assertIsNone(base_pending("absent", repo))
+            self.assertEqual(base_pending("present", repo), {("a.yml", "b"): ANY_REF})
+            with self.assertRaises(WorkflowError):
+                base_pending("no-such-ref", repo)
+            # An unreadable blob is an error, not absence.
+            blob = git(repo, "rev-parse", f"present:{SELF}")
+            (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+            with self.assertRaises(WorkflowError):
+                base_pending("present", repo)
+            # So is an unreadable tree.
+            tree_id = git(repo, "rev-parse", "present:scripts")
+            (repo / ".git" / "objects" / tree_id[:2] / tree_id[2:]).unlink()
+            with self.assertRaises(WorkflowError):
+                base_pending("present", repo)
 
     def test_reusable_workflow_callers_cannot_bind_the_environment(self) -> None:
         for secrets in ("inherit", "\n      k: ${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}"):
@@ -659,14 +767,23 @@ class AppKeyEnvironment(unittest.TestCase):
                    "on:\n  push:\n    branches: [main]\n    paths: [a]\n    paths-ignore: [b]\n",
                    "on:\n  workflow_run:\n    workflows: [A]\n    branches: [main]\n    branches-ignore: [b]\n",
                    "on:\n  schedule:\n    - cron: daily\n", "on:\n  schedule:\n    - cron: '0 0 * *'\n",
-                   "on:\n  schedule:\n    - cron: '0 0 * * * *'\n", "on:\n  schedule:\n    - cron: '0 0 * * $(x)'\n"):
+                   "on:\n  schedule:\n    - cron: '0 0 * * * *'\n", "on:\n  schedule:\n    - cron: '0 0 * * $(x)'\n",
+                   *(f"on:\n  schedule:\n    - cron: '{cron}'\n" for cron in (
+                       "60 0 * * *", "0 24 * * *", "0 0 0 * *", "0 0 32 * *", "0 0 * 13 *", "0 0 * 0 *",
+                       "0 0 * * 7", "0 0 * FOO *", "0 0 * * MON-FOO", "*/0 0 * * *", "5-1 0 * * *",
+                       "0,,5 0 * * *", "0 0 * * SUN/x")),
+                   "on:\n  workflow_run:\n    workflows: [A]\n    types: [completed, finished]\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a: x\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a: [x]\n"):
             with self.subTest(on=on):
                 self.assertBad(workflow(SAFE, on=on), job="safe")
         for on in ("on:\n  workflow_dispatch:\n", "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n",
                    "on:\n  repository_dispatch:\n", "on:\n  repository_dispatch:\n    types: [a]\n",
                    "on:\n  push:\n    branches: [main]\n    paths: ['a/**']\n",
                    "on:\n  workflow_run:\n    workflows: [A]\n    types: [completed]\n",
-                   "on:\n  schedule:\n    - cron: '41 */6 * * *'\n    - cron: '0 0 1-5 JAN,FEB MON'\n"):
+                   "on:\n  schedule:\n    - cron: '41 */6 * * *'\n    - cron: '0 0 1-5 JAN,FEB MON'\n",
+                   "on:\n  schedule:\n    - cron: '*/15 0-23/2 1,15,31 jan-dec SUN-SAT'\n    - cron: '59 23 31 12 6'\n",
+                   "on:\n  workflow_run:\n    workflows: [A]\n    types: [completed, requested, in_progress]\n"):
             with self.subTest(ok=on):
                 self.assertEqual(violations({"w.yml": workflow(SAFE, on=on)}, {}), [])
 
