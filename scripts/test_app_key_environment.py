@@ -228,8 +228,41 @@ def environment(node) -> str | None:
 
 
 def scalar_list(node) -> bool:
+    """A non-empty sequence of non-empty string scalars. An explicit non-string
+    tag (`!!bool`, `!!int`, `!!null`, a custom tag) fails closed."""
     return (isinstance(node, yaml.SequenceNode) and bool(node.value)
-            and all(isinstance(child, yaml.ScalarNode) and child.value for child in node.value))
+            and all(string_scalar(child) and child.value for child in node.value))
+
+
+BOOL_TAG = "tag:yaml.org,2002:bool"
+INT_TAG = "tag:yaml.org,2002:int"
+FLOAT_TAG = "tag:yaml.org,2002:float"
+INT_VALUE = re.compile(r"[-+]?[0-9]+")
+FLOAT_VALUE = re.compile(r"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?")
+
+
+def bool_scalar(node) -> bool:
+    """`true` or `false`: a plain string scalar, or one explicitly tagged
+    `!!bool`. A collection, another value, or another tag fails closed."""
+    if not isinstance(node, yaml.ScalarNode) or node.value not in ("true", "false"):
+        return False
+    return node.tag == BOOL_TAG or (node.tag == STRING_TAG and node.style is None)
+
+
+def default_scalar(node) -> bool:
+    """A dispatch input's default: a string, a boolean, or a number, each with a
+    value that matches its tag. A collection or any other tag fails closed."""
+    if not isinstance(node, yaml.ScalarNode):
+        return False
+    if node.tag == STRING_TAG:
+        return True
+    if node.tag == BOOL_TAG:
+        return node.value in ("true", "false")
+    if node.tag == INT_TAG:
+        return INT_VALUE.fullmatch(node.value) is not None
+    if node.tag == FLOAT_TAG:
+        return FLOAT_VALUE.fullmatch(node.value) is not None
+    return False
 
 
 def keys_of(node, allowed: set[str]) -> dict | None:
@@ -306,7 +339,7 @@ def event_shape_ok(event: str, config) -> bool:
     if event == "schedule":
         return (isinstance(config, yaml.SequenceNode) and bool(config.value)
                 and all((entry := keys_of(item, {"cron"})) is not None and "cron" in entry
-                        and isinstance(entry["cron"], yaml.ScalarNode) and cron_ok(entry["cron"].value)
+                        and string_scalar(entry["cron"]) and cron_ok(entry["cron"].value)
                         for item in config.value))
     if event == "workflow_dispatch":
         if empty(config):
@@ -326,13 +359,10 @@ def event_shape_ok(event: str, config) -> bool:
             if description is not None and not string_scalar(description):
                 return False
             required = definition_fields.get("required")
-            if required is not None and not (
-                    (required.tag == "tag:yaml.org,2002:bool")
-                    or (string_scalar(required) and required.style is None
-                        and required.value in ("true", "false"))):
+            if required is not None and not bool_scalar(required):
                 return False
             default = definition_fields.get("default")
-            if default is not None and not isinstance(default, yaml.ScalarNode):
+            if default is not None and not default_scalar(default):
                 return False
             options = definition_fields.get("options")
             if input_type.value == "choice" and (
@@ -620,6 +650,10 @@ class AppKeyEnvironment(unittest.TestCase):
             git(repo, "update-ref", "refs/remotes/origin/main", present_commit)
             self.assertIsNone(base_pending("absent", repo))
             self.assertEqual(base_pending("present", repo), {("a.yml", "b"): ANY_REF})
+            # The default ref is the remote-tracking main, not whatever a bare
+            # `origin/main` resolves to: a tag of that name (here at the commit
+            # without the file) must not stand in for the approved baseline.
+            self.assertEqual(base_pending(root=repo), {("a.yml", "b"): ANY_REF})
             self.assertEqual(base_pending("refs/remotes/origin/main", repo), {("a.yml", "b"): ANY_REF})
             with self.assertRaises(WorkflowError):
                 base_pending("no-such-ref", repo)
@@ -834,6 +868,31 @@ class AppKeyEnvironment(unittest.TestCase):
                    "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        description: missing type\n",
                    "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: float\n",
                    "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        unsupported: x\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: !!bool [true]\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: !!bool {x: true}\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: !!bool yes\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: !!int 1\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: !!null true\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: !custom true\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        default: [x]\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        default: {x: y}\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: number\n        default: !!int abc\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: number\n        default: !!float 1.2.3\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        default: !!bool maybe\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        default: !!binary eA==\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        default: !custom x\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        description: !!int 5\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: choice\n        options: [!!int 1]\n",
+                   "on:\n  push:\n    branches: [!!bool main]\n",
+                   "on:\n  push:\n    branches: [!!null main]\n",
+                   "on:\n  push:\n    branches: [main]\n    paths: [!!int 1]\n",
+                   "on:\n  schedule:\n    - cron: !!int 5\n",
+                   "on:\n  schedule:\n    - cron: !!binary 'MCAwICogKiAq'\n",
+                   "on:\n  schedule:\n    - cron: !custom '0 0 * * *'\n",
+                   "on:\n  schedule:\n    - cron: ['0 0 * * *']\n",
+                   "on:\n  repository_dispatch:\n    types: [!!int 1]\n",
+                   "on:\n  workflow_run:\n    workflows: [!!bool A]\n",
+                   "on:\n  workflow_run:\n    workflows: [A]\n    types: [!!null completed]\n",
                    "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: choice\n        options: x\n"):
             with self.subTest(on=on):
                 self.assertBad(workflow(SAFE, on=on), job="safe")
@@ -846,6 +905,14 @@ class AppKeyEnvironment(unittest.TestCase):
                    "on:\n  workflow_run:\n    workflows: [A]\n    types: [completed]\n",
                    "on:\n  schedule:\n    - cron: '41 */6 * * *'\n    - cron: '0 0 1-5 JAN,FEB MON'\n",
                    "on:\n  schedule:\n    - cron: '*/15 0-23/2 1,15,31 jan-dec SUN-SAT'\n    - cron: '59 23 31 12 6'\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: true\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: !!bool false\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        default: x\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        default: !!str 5\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: number\n        default: !!int 3\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: number\n        default: !!float -1.5e3\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        default: !!bool true\n",
+                   "on:\n  schedule:\n    - cron: !!str '0 0 * * *'\n",
                    "on:\n  workflow_run:\n    workflows: [A]\n    types: [completed, requested, in_progress]\n"):
             with self.subTest(ok=on):
                 self.assertEqual(violations({"w.yml": workflow(SAFE, on=on)}, {}), [])
