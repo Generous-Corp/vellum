@@ -6,10 +6,14 @@ starts. The `app-key` environment holds the same key and admits only runs
 whose ref is refs/heads/main, so every job that can read the key must declare
 it. Its workflow may start only from push to main, schedule,
 repository_dispatch, workflow_run or workflow_dispatch. A manual dispatch can
-select any branch or tag; the environment's branch policy is what refuses a
-non-main dispatch, so a dispatch-started job counts as main-only when it
-declares the environment or its job `if:` requires
-`github.ref == 'refs/heads/main'` as a top-level conjunct.
+select any branch or tag, so a dispatch-started job counts as main-only only
+when it declares the environment: the environment's branch policy is what
+refuses a non-main dispatch. No job `if:` condition counts as a guard.
+
+The environment's protection is repository configuration, not code. This gate
+assumes, as an owner-verified precondition, that `app-key` allows only the
+branch `main` (a custom branch policy, administrator bypass off) and holds the
+key; it cannot see that setting, and a change to it is an owner action.
 
 Workflows are composed with PyYAML's BaseLoader, so no YAML constructor runs
 and aliases resolve to the node they name. A job reads the key when an
@@ -24,7 +28,7 @@ Job and step `if:` fields are conditions even without ${{ }}; every other
 value is read only inside ${{ }}.
 
 PENDING is the baseline: jobs that read the repository-level key today, each
-with the refs it can run on. An entry fails once its job declares the
+with the refs it can run on (any ref when a dispatch can start it). An entry fails once its job declares the
 environment, stops reading the key, or runs on refs other than recorded, so
 the list can only shrink.
 """
@@ -46,7 +50,7 @@ ENVIRONMENT = "app-key"
 # Events whose run always has a main ref (push is checked for branches: [main]).
 MAIN_REF_EVENTS = {"push", "schedule", "repository_dispatch", "workflow_run"}
 ALLOWED_EVENTS = MAIN_REF_EVENTS | {"workflow_dispatch"}
-ANY_REF = "any ref (dispatch without a main guard)"
+ANY_REF = "any ref (dispatch)"
 MAIN_REFS = "main refs only"
 
 # Jobs that read the key but do not declare the environment yet, with the refs
@@ -57,8 +61,8 @@ PENDING = {
     ("authority-release.yml", "finalize-authority-release"): ANY_REF,
     ("pulp-observatory-receiver.yml", "receiver"): ANY_REF,
     ("pulp-observatory-watchdog.yml", "watchdog"): ANY_REF,
-    ("release-publish-rehearsal.yml", "rehearse-publication"): MAIN_REFS,
-    ("release-publish-rehearsal.yml", "clean-rehearsal"): MAIN_REFS,
+    ("release-publish-rehearsal.yml", "rehearse-publication"): ANY_REF,
+    ("release-publish-rehearsal.yml", "clean-rehearsal"): ANY_REF,
     ("sdk-release.yml", "finalize-sdk-release"): MAIN_REFS,
     ("sdk-release.yml", "clean-dry-run"): MAIN_REFS,
     ("version-at-land.yml", "push"): ANY_REF,
@@ -164,47 +168,6 @@ def condition_reads_key(node) -> bool:
     return any(reads_key(expression) for expression in found)
 
 
-MAIN_GUARD = [("id", "github"), ("op", "."), ("id", "ref"), ("op", "="), ("op", "="), ("str", "refs/heads/main")]
-
-
-def requires_main(node) -> bool:
-    """True when the `if:` holds only if github.ref == 'refs/heads/main'.
-
-    The comparison must be a top-level conjunct of the only expression: no
-    top-level ||, no negation, and nothing outside a single ${{ }}.
-    """
-    if not isinstance(node, yaml.ScalarNode):
-        return False
-    text = node.value.strip()
-    if "${{" in text:
-        found = expressions(text)
-        if len(found) != 1 or not (text.startswith("${{") and text.endswith("}}")):
-            return False
-        text = found[0]
-    parts = [(kind, value.lower() if kind == "id" else value) for kind, value in tokens(text)]
-    terms, term, depth = [], [], 0
-    i = 0
-    while i < len(parts):
-        part = parts[i]
-        if part == ("op", "("):
-            depth += 1
-        elif part == ("op", ")"):
-            depth -= 1
-        pair = parts[i:i + 2]
-        if depth == 0 and pair == [("op", "|"), ("op", "|")]:
-            return False
-        if depth == 0 and pair == [("op", "&"), ("op", "&")]:
-            terms.append(term)
-            term = []
-            i += 2
-            continue
-        term.append(part)
-        i += 1
-    terms.append(term)
-    flipped = MAIN_GUARD[-1:] + MAIN_GUARD[3:5] + MAIN_GUARD[:3]
-    return any(term in (MAIN_GUARD, flipped) for term in terms)
-
-
 def mapping(node, label: str) -> dict:
     if not isinstance(node, yaml.MappingNode):
         raise WorkflowError(f"{label} is not a mapping")
@@ -229,28 +192,77 @@ def environment(node) -> str | None:
     return node.value
 
 
+def scalar_list(node) -> bool:
+    return (isinstance(node, yaml.SequenceNode) and bool(node.value)
+            and all(isinstance(child, yaml.ScalarNode) and child.value for child in node.value))
+
+
+def keys_of(node, allowed: set[str]) -> dict | None:
+    """The mapping's keys, or None when it is not a mapping of only allowed keys."""
+    if not isinstance(node, yaml.MappingNode):
+        return None
+    fields = mapping(node, "trigger")
+    return fields if set(fields) <= allowed else None
+
+
+def empty(node) -> bool:
+    return isinstance(node, yaml.ScalarNode) and node.value in ("", "~", "null")
+
+
+def event_shape_ok(event: str, config) -> bool:
+    """True when an allowed event's configuration has a shape Actions accepts."""
+    if event == "push":
+        fields = keys_of(config, {"branches", "paths", "paths-ignore"})
+        if fields is None or not scalar_list(fields.get("branches")):
+            return False
+        if [child.value for child in fields["branches"].value] != ["main"]:
+            return False
+        return all(scalar_list(fields[key]) for key in ("paths", "paths-ignore") if key in fields)
+    if event == "schedule":
+        return (isinstance(config, yaml.SequenceNode) and bool(config.value)
+                and all((entry := keys_of(item, {"cron"})) is not None and "cron" in entry
+                        and isinstance(entry["cron"], yaml.ScalarNode) and entry["cron"].value
+                        for item in config.value))
+    if event == "workflow_dispatch":
+        if empty(config):
+            return True
+        fields = keys_of(config, {"inputs"})
+        return fields is not None and "inputs" in fields and isinstance(fields["inputs"], yaml.MappingNode)
+    if event == "repository_dispatch":
+        if empty(config):
+            return True
+        fields = keys_of(config, {"types"})
+        return fields is not None and "types" in fields and scalar_list(fields["types"])
+    if event == "workflow_run":
+        fields = keys_of(config, {"workflows", "types", "branches", "branches-ignore"})
+        return (fields is not None and scalar_list(fields.get("workflows"))
+                and all(scalar_list(fields[key]) for key in ("types", "branches", "branches-ignore")
+                        if key in fields))
+    return False
+
+
 def trigger_problems(on) -> tuple[list[str], bool]:
-    if isinstance(on, yaml.ScalarNode):
-        events = {on.value: None}
-    elif isinstance(on, yaml.SequenceNode):
-        events = {child.value: None for child in on.value}
-    else:
-        events = mapping(on, "on")
+    """Problems with the workflow's triggers, and whether a dispatch can start it.
+
+    Only the mapping form is accepted, with at least one event, each allowed
+    and configured in a shape Actions accepts. Anything else fails closed.
+    """
+    if not isinstance(on, yaml.MappingNode) or not on.value:
+        return ["`on:` must be a non-empty mapping of events"], True
+    events = mapping(on, "on")
     problems = [f"starts on {event}" for event in sorted(set(events) - ALLOWED_EVENTS)]
-    if "push" in events:
-        push = events["push"]
-        filters = mapping(push, "on.push") if isinstance(push, yaml.MappingNode) else {}
-        branches = filters.get("branches")
-        if (not isinstance(branches, yaml.SequenceNode)
-                or [getattr(child, "value", None) for child in branches.value] != ["main"]
-                or set(filters) - {"branches", "paths", "paths-ignore"}):
-            problems.append("push must be limited to branches: [main]")
+    for event in sorted(set(events) & ALLOWED_EVENTS):
+        if not event_shape_ok(event, events[event]):
+            if event == "push":
+                problems.append("push must be limited to branches: [main]")
+            else:
+                problems.append(f"{event} has an unsupported configuration")
     return problems, "workflow_dispatch" in events
 
 
-def analyze(text: str) -> tuple[dict[str, tuple[bool, str | None, bool]], list[str], bool]:
-    """Each job's (reads the key, environment, `if:` requires main), the
-    workflow's trigger problems, and whether it can be dispatched."""
+def analyze(text: str) -> tuple[dict[str, tuple[bool, str | None]], list[str], bool]:
+    """Each job's (reads the key, environment), the workflow's trigger
+    problems, and whether a dispatch can start it."""
     if yaml is None:
         raise WorkflowError("PyYAML is required")
     root = mapping(yaml.compose(text, Loader=yaml.BaseLoader), "workflow")
@@ -266,7 +278,7 @@ def analyze(text: str) -> tuple[dict[str, tuple[bool, str | None, bool]], list[s
                     for step in (steps.value if isinstance(steps, yaml.SequenceNode) else [])]
         reads = (outside or inherit or node_reads_key(body) or condition_reads_key(fields.get("if"))
                  or any(condition_reads_key(node) for node in step_ifs))
-        jobs[name] = (reads, environment(fields.get("environment")), requires_main(fields.get("if")))
+        jobs[name] = (reads, environment(fields.get("environment")))
     problems, dispatch = trigger_problems(root["on"])
     return jobs, problems, dispatch
 
@@ -296,9 +308,9 @@ def violations(workflows: dict[str, str], pending: dict[tuple[str, str], str]) -
     seen_pending = set()
     for workflow, text in sorted(workflows.items()):
         jobs, triggers, dispatch = analyze(text)
-        for job, (reads, env, guarded) in jobs.items():
+        for job, (reads, env) in jobs.items():
             declared = env is not None and env.lower() == ENVIRONMENT
-            refs = ANY_REF if dispatch and not guarded else MAIN_REFS
+            refs = ANY_REF if dispatch else MAIN_REFS
             if (workflow, job) in pending:
                 seen_pending.add((workflow, job))
                 if not reads:
@@ -347,7 +359,7 @@ class AppKeyEnvironment(unittest.TestCase):
         # Control: a renamed secret or a broken parse would make the check vacuous.
         # The count may fall as readers retire; every pending entry must still be seen.
         readers = {(name, job) for name, text in tree().items()
-                   for job, (reads, _, _) in analyze(text)[0].items() if reads}
+                   for job, (reads, _) in analyze(text)[0].items() if reads}
         self.assertLessEqual(set(PENDING), readers)
 
     def test_a_protected_job_passes(self) -> None:
@@ -432,12 +444,18 @@ class AppKeyEnvironment(unittest.TestCase):
         self.assertEqual(violations({"w.yml": workflow(SAFE, on="on:\n  push:\n    branches: [main]\n  schedule:\n    - cron: '0 0 * * *'\n")}, {}), [])
 
     def test_the_baseline_is_required(self) -> None:
-        # Without PENDING the gate is red on this tree: the baseline is what lets it land.
-        self.assertTrue(violations(tree(), {}))
-        for missing in (None, set(PENDING), list(PENDING), "PENDING"):
+        # A fixture, so this holds after the last live reader migrates.
+        pending_reader = workflow(reader("${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}"))
+        self.assertTrue(violations({"w.yml": pending_reader}, {}))
+        self.assertEqual(violations({"w.yml": pending_reader}, {("w.yml", "bad"): ANY_REF}), [])
+        for missing in (None, set(), [], "PENDING"):
             with self.subTest(missing=type(missing).__name__):
                 with self.assertRaises(WorkflowError):
-                    violations(tree(), missing)
+                    violations({"w.yml": pending_reader}, missing)
+
+    def test_the_baseline_can_reach_zero(self) -> None:
+        migrated = workflow(SAFE + SAFE.replace("safe:", "other:"))
+        self.assertEqual(violations({"w.yml": migrated}, {}), [])
 
     def test_pending_entries_are_exact(self) -> None:
         check_pending(PENDING)
@@ -472,32 +490,40 @@ class AppKeyEnvironment(unittest.TestCase):
         self.assertEqual(violations({"w.yml": one}, {("w.yml", "bad"): ANY_REF}), [])
         self.assertEqual(violations({"w.yml": workflow(reader("echo"))}, {}), [])
 
-    def test_dispatch_is_main_only_only_when_guarded(self) -> None:
+    def test_only_the_environment_makes_a_dispatch_main_only(self) -> None:
         key = "${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}"
-        def guarded(condition: str) -> str:
-            return workflow(f"  bad:\n    if: {condition}\n    runs-on: x\n    steps:\n      - run: echo {key}\n")
-        main_only = ("github.ref == 'refs/heads/main'", "${{ github.ref == 'refs/heads/main' }}",
-                     "${{ 'refs/heads/main' == github.ref }}", "always() && github.ref == 'refs/heads/main'",
-                     "GITHUB.REF == 'refs/heads/main' && (a || b)", "(a || b) && github.ref == 'refs/heads/main'")
-        any_ref = ("startsWith(github.ref, 'refs/tags/v')", "github.ref != 'refs/heads/main'",
-                   "github.ref == 'refs/heads/main' || github.ref_type == 'tag'",
-                   "github.ref == 'refs/heads/main' && a || b",
-                   "github.ref_name == 'main'", "${{ !(github.ref == 'refs/heads/main') }}",
-                   "github.ref == 'refs/heads/main-2'", "${{ github.ref == 'refs/heads/main' }} || true",
-                   "github.event_name == 'workflow_dispatch'")
-        for condition in main_only:
-            with self.subTest(main=condition):
-                self.assertEqual(violations({"w.yml": guarded(condition)}, {("w.yml", "bad"): MAIN_REFS}), [])
-                self.assertTrue(violations({"w.yml": guarded(condition)}, {("w.yml", "bad"): ANY_REF}))
-        for condition in any_ref:
-            with self.subTest(any=condition):
-                self.assertEqual(violations({"w.yml": guarded(condition)}, {("w.yml", "bad"): ANY_REF}), [])
-                self.assertTrue(violations({"w.yml": guarded(condition)}, {("w.yml", "bad"): MAIN_REFS}))
-        unguarded = workflow(reader(key))
-        self.assertTrue(violations({"w.yml": unguarded}, {("w.yml", "bad"): MAIN_REFS}))
+        for condition in ("github.ref == 'refs/heads/main'", "${{ github.ref == 'refs/heads/main' }}",
+                          "always() && github.ref == 'refs/heads/main'"):
+            guarded = workflow(f"  bad:\n    if: {condition}\n    runs-on: x\n    steps:\n      - run: echo {key}\n")
+            with self.subTest(condition=condition):
+                # A guard-only dispatch job is unprotected: listed, it is any-ref; unlisted, it fails.
+                self.assertEqual(violations({"w.yml": guarded}, {("w.yml", "bad"): ANY_REF}), [])
+                self.assertTrue(violations({"w.yml": guarded}, {("w.yml", "bad"): MAIN_REFS}))
+                self.assertTrue(violations({"w.yml": guarded}, {}))
+        self.assertEqual(violations({"w.yml": workflow(SAFE)}, {}), [])
         scheduled = workflow(reader(key), on="on:\n  schedule:\n    - cron: '0 0 * * *'\n")
         self.assertEqual(violations({"w.yml": scheduled}, {("w.yml", "bad"): MAIN_REFS}), [])
-        self.assertEqual(violations({"w.yml": workflow(SAFE)}, {}), [])
+        self.assertTrue(violations({"w.yml": scheduled}, {("w.yml", "bad"): ANY_REF}))
+
+    def test_malformed_triggers_fail_closed(self) -> None:
+        for on in ("on:\n", "on: {}\n", "on: []\n", "on: push\n", "on: [push]\n", "on: workflow_dispatch\n",
+                   "on:\n  push:\n", "on:\n  push:\n    branches: main\n", "on:\n  push:\n    branches: []\n",
+                   "on:\n  push:\n    branches: [main]\n    paths: x\n",
+                   "on:\n  schedule:\n", "on:\n  schedule: []\n", "on:\n  schedule:\n    - cron: ''\n",
+                   "on:\n  schedule:\n    - cron: '0 0 * * *'\n      at: x\n", "on:\n  schedule: '0 0 * * *'\n",
+                   "on:\n  workflow_dispatch: x\n", "on:\n  workflow_dispatch:\n    inputs: x\n",
+                   "on:\n  workflow_dispatch:\n    branches: [main]\n",
+                   "on:\n  repository_dispatch:\n    types: []\n", "on:\n  repository_dispatch:\n    other: [a]\n",
+                   "on:\n  workflow_run:\n", "on:\n  workflow_run:\n    types: [completed]\n",
+                   "on:\n  workflow_run:\n    workflows: x\n"):
+            with self.subTest(on=on):
+                self.assertBad(workflow(SAFE, on=on), job="safe")
+        for on in ("on:\n  workflow_dispatch:\n", "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n",
+                   "on:\n  repository_dispatch:\n", "on:\n  repository_dispatch:\n    types: [a]\n",
+                   "on:\n  push:\n    branches: [main]\n    paths: ['a/**']\n",
+                   "on:\n  workflow_run:\n    workflows: [A]\n    types: [completed]\n"):
+            with self.subTest(ok=on):
+                self.assertEqual(violations({"w.yml": workflow(SAFE, on=on)}, {}), [])
 
     def test_secrets_counts_only_as_the_root_context(self) -> None:
         for text in ("${{ github.event.secrets.SHIPYARD_APP_PRIVATE_KEY }}", "${{ foo.secrets['SHIPYARD_APP_PRIVATE_KEY'] }}",
