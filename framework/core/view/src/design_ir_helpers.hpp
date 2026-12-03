@@ -246,7 +246,41 @@ inline void materialize_manifest_image_uris(
 struct ResolvedAssetFile {
     std::filesystem::path path;
     std::vector<std::uint8_t> bytes;
+    /// The file has more than one name and lies outside the host's asset
+    /// cache, so its bytes may belong to a file outside the design (see
+    /// contained_read_is_hard_linked).
+    bool hard_linked = false;
 };
+
+inline std::filesystem::path design_import_asset_cache_directory();
+
+// True when a successful contained read returned a file with more than one
+// name (st_nlink > 1, from the descriptor read) that lies outside the host's
+// asset cache. A hard link inside the design to a file outside it has an
+// inside path and an inside descriptor, so no containment check can tell it
+// from an ordinary file; deduplicated asset trees use hard links legitimately,
+// so the read is kept and the caller warns. The cache is exempt: it is chosen
+// by the host, and what it holds is read under a verified digest.
+inline bool contained_read_is_hard_linked(const ContainedAsset& read) {
+    if (read.status != ContainedAssetStatus::ok || read.link_count <= 1) return false;
+    const auto cache = resolve_asset_path_components(design_import_asset_cache_directory());
+    const auto file = resolve_asset_path_components(read.resolved);
+    return cache.empty() || file.empty() || !resolved_path_within(file, cache);
+}
+
+// The `asset-hard-linked` warning for the asset or file `what`, at `path`.
+inline ImportDiagnostic hard_linked_asset_diagnostic(std::string_view what,
+                                                     std::string_view path = {}) {
+    ImportDiagnostic d;
+    d.severity = ImportDiagnosticSeverity::warning;
+    d.kind = ImportDiagnosticKind::unresolved_asset;
+    d.code = "asset-hard-linked";
+    d.path = std::string(path.empty() ? what : path);
+    d.message = "asset '" + std::string(what) +
+                "' is a file with other hard links; its bytes may belong to a file outside "
+                "the design";
+    return d;
+}
 
 // The bare digest of a content hash: `sha256:abc…` and `abc…` both yield
 // `abc…`, which is the stem content-addressed writers name files by.
@@ -285,7 +319,8 @@ inline std::optional<ResolvedAssetFile> resolved_asset_file(ContainedAsset&& rea
                                                             std::filesystem::path spelled) {
     if (read.status != ContainedAssetStatus::ok)
         return std::nullopt;
-    return ResolvedAssetFile{std::move(spelled), std::move(read.bytes)};
+    const bool hard_linked = contained_read_is_hard_linked(read);
+    return ResolvedAssetFile{std::move(spelled), std::move(read.bytes), hard_linked};
 }
 
 // A packaged archive may carry an old producer-host local_path even though it
@@ -386,7 +421,8 @@ inline DesignPathRead read_design_named_path(std::string_view raw,
             return DesignPathRead::too_large;
         if (read.status != ContainedAssetStatus::ok)
             return DesignPathRead::missing;
-        out = {named.lexically_normal(), std::move(read.bytes)};
+        const bool hard_linked = contained_read_is_hard_linked(read);
+        out = {named.lexically_normal(), std::move(read.bytes), hard_linked};
         return DesignPathRead::ok;
     }
     if (asset_path_names_foreign_root(raw))
@@ -395,7 +431,8 @@ inline DesignPathRead read_design_named_path(std::string_view raw,
         (named.is_relative() ? asset_base_directory / named : named).lexically_normal();
     auto read = read_contained_asset(spelled, asset_base_directory, max_bytes);
     if (read.status == ContainedAssetStatus::ok) {
-        out = {spelled, std::move(read.bytes)};
+        const bool hard_linked = contained_read_is_hard_linked(read);
+        out = {spelled, std::move(read.bytes), hard_linked};
         return DesignPathRead::ok;
     }
     if (read.status == ContainedAssetStatus::missing)
@@ -408,7 +445,7 @@ inline DesignPathRead read_design_named_path(std::string_view raw,
         auto cached = read_cached_asset(spelled, design_import_asset_cache_directory(),
                                         cache_sha256, max_bytes);
         if (cached.status == ContainedAssetStatus::ok) {
-            out = {spelled, std::move(cached.bytes)};
+            out = {spelled, std::move(cached.bytes), contained_read_is_hard_linked(cached)};
             return DesignPathRead::ok;
         }
     }

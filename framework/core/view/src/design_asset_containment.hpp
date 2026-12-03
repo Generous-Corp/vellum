@@ -36,6 +36,11 @@ struct ContainedAsset {
     /// directory, but not a readable regular file (a directory, a FIFO, a file
     /// whose read failed). False when nothing could be opened there.
     bool present = false;
+    /// The number of names the file read has (st_nlink), from the descriptor
+    /// the bytes came from; 0 unless ok, and 0 where it is not reported. More
+    /// than one means another name, possibly outside the directory, holds the
+    /// same bytes.
+    std::uint64_t link_count = 0;
 };
 
 /// A design's directory, opened once (open_design_directory()). On macOS and
