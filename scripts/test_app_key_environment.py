@@ -414,7 +414,9 @@ class AppKeyEnvironment(unittest.TestCase):
     def test_pending_entries_are_held_to_their_state(self) -> None:
         bad = workflow(reader("${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}"))
         self.assertEqual(violations({"w.yml": bad}, {("w.yml", "bad"): ANY_REF}), [])
-        self.assertTrue(violations({"w.yml": workflow(SAFE)}, {("w.yml", "safe"): MAIN_REFS}))
+        scheduled_safe = workflow(SAFE, on="on:\n  schedule:\n    - cron: '0 0 * * *'\n")
+        self.assertEqual(violations({"w.yml": scheduled_safe}, {("w.yml", "safe"): MAIN_REFS}),
+                         [f"w.yml:safe: declares {ENVIRONMENT}; remove it from PENDING"])
         self.assertTrue(violations({"w.yml": workflow(reader("${{ secrets.OTHER }}"))}, {("w.yml", "bad"): ANY_REF}))
         self.assertTrue(violations({"w.yml": bad}, {("w.yml", "gone"): ANY_REF}))
 
