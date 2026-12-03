@@ -223,24 +223,30 @@ set_tests_properties(vellum.framework.design-ir-assets-exchange PROPERTIES
 if(TARGET pulp-design-import AND (APPLE OR UNIX))
     # Each platform capability is its own entry, which exits 77 (skipped) where
     # that capability is missing, so a skip in one never reports the other's
-    # passing cases as skipped: atomic exchange, and a kernel that confines
-    # lookups beneath a directory.
+    # passing cases as skipped: atomic exchange, a kernel that confines
+    # lookups beneath a directory, and a case-insensitive volume.
     set(_containment_seam_exchange_cases
         "a_directory_exchanged_just_before_it_is_opened_is_refused,a_directory_moved_out_while_the_walk_holds_it_is_refused")
     set(_containment_seam_kernel_cases
         "an_outward_symlink_swapped_in_before_the_lookup_is_refused_by_the_kernel")
+    set(_containment_seam_case_cases
+        "a_design_spelled_in_another_case_is_still_read_beneath_itself")
     vellum_add_framework_test(design-asset-containment-seam
         SOURCES design_asset_containment_seam_test.cpp
         UNITS Vellum::MirrorDesign_import
-        ARGS --except "${_containment_seam_exchange_cases},${_containment_seam_kernel_cases}")
+        ARGS --except "${_containment_seam_exchange_cases},${_containment_seam_kernel_cases},${_containment_seam_case_cases}")
     add_test(NAME vellum.framework.design-asset-containment-seam-exchange
         COMMAND vellum-framework-design-asset-containment-seam-test
             --cases "${_containment_seam_exchange_cases}")
     add_test(NAME vellum.framework.design-asset-containment-seam-kernel
         COMMAND vellum-framework-design-asset-containment-seam-test
             --cases "${_containment_seam_kernel_cases}")
+    add_test(NAME vellum.framework.design-asset-containment-seam-case-insensitive
+        COMMAND vellum-framework-design-asset-containment-seam-test
+            --cases "${_containment_seam_case_cases}")
     set_tests_properties(vellum.framework.design-asset-containment-seam-exchange
-        vellum.framework.design-asset-containment-seam-kernel PROPERTIES
+        vellum.framework.design-asset-containment-seam-kernel
+        vellum.framework.design-asset-containment-seam-case-insensitive PROPERTIES
         LABELS framework SKIP_RETURN_CODE 77)
     # A selection with no value must fail, never fall through to every case.
     add_test(NAME vellum.framework.selection-without-names-fails
