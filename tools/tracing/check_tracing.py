@@ -13,7 +13,8 @@ provenance/third-party-lock.json and NOTICE.md.
 with. Off: no Perfetto source or object was fetched or built, nothing compiles
 with PULP_TRACING_ENABLED, and no built library holds a Perfetto symbol. On: one
 Perfetto source was fetched and exactly one built library defines the Perfetto
-runtime, so the process has one trace session.
+runtime, so the process has one trace session. In both, the generated package
+config records the tracing state and Perfetto pins a consumer reads.
 """
 
 from __future__ import annotations
@@ -164,6 +165,31 @@ def adapter_errors(ninja_text: str, build: Path) -> list[str]:
     return ["build.ninja has no compile of frame_trace_adapter.cpp"]
 
 
+def package_config_errors(config_text: str, expect: str, pin: dict[str, str] | None) -> list[str]:
+    """The generated VellumConfig.cmake records the tracing state a consumer reads.
+
+    On: Vellum_TRACING is ON and the Perfetto pins are the locked ones. Off:
+    Vellum_TRACING is OFF and the pins are empty, so no consumer links a
+    Perfetto runtime the foundation does not carry.
+    """
+    def value(name: str) -> str | None:
+        found = re.findall(rf'^set\({name} "?([^")]*)"?\)$', config_text, re.MULTILINE)
+        return found[0] if len(found) == 1 else None
+
+    tracing = value("Vellum_TRACING")
+    version = value("Vellum_PERFETTO_VERSION")
+    digest = value("Vellum_PERFETTO_SHA256")
+    if tracing is None or version is None or digest is None:
+        return ["VellumConfig.cmake does not set Vellum_TRACING, Vellum_PERFETTO_VERSION and "
+                "Vellum_PERFETTO_SHA256 exactly once each"]
+    want = ("ON", pin["version"], pin["sha256"]) if expect == "on" and pin else ("OFF", "", "")
+    if (tracing, version, digest) != want:
+        return [f"VellumConfig.cmake records tracing={tracing} perfetto={version or '-'} "
+                f"sha256={digest or '-'}, but this {expect} build should record "
+                f"tracing={want[0]} perfetto={want[1] or '-'} sha256={want[2] or '-'}"]
+    return []
+
+
 def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
     errors: list[str] = []
     cache = (build / "CMakeCache.txt").read_text(encoding="utf-8")
@@ -180,6 +206,13 @@ def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
             if not found or found.group(1) != pin[key]:
                 errors.append(f"the configured {name} is {found.group(1) if found else 'unset'}, "
                               f"not the locked {pin[key]}; a build on another Perfetto is not the pinned one")
+
+    config = build / "VellumConfig.cmake"
+    if config.exists():
+        errors += package_config_errors(config.read_text(encoding="utf-8"), expect,
+                                        pins(repo) if expect == "on" else None)
+    else:
+        errors.append("the build has no generated VellumConfig.cmake to check")
 
     ninja = build / "build.ninja"
     text = ninja.read_text(encoding="utf-8", errors="replace") if ninja.exists() else ""

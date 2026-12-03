@@ -63,5 +63,34 @@ class SymbolInspection(unittest.TestCase):
         self.assertTrue(any("failed" in e for e in errors), errors)
 
 
+PIN = {"version": "v57.2", "sha256": "c" * 64}
+
+
+class PackageConfig(unittest.TestCase):
+    def config(self, tracing, version="", digest=""):
+        return (f"set(Vellum_TRACING {tracing})\n"
+                f'set(Vellum_PERFETTO_VERSION "{version}")\n'
+                f'set(Vellum_PERFETTO_SHA256 "{digest}")\n')
+
+    def test_on_and_off_builds_record_their_state(self):
+        self.assertEqual(ct.package_config_errors(self.config("ON", "v57.2", "c" * 64), "on", PIN), [])
+        self.assertEqual(ct.package_config_errors(self.config("OFF"), "off", None), [])
+
+    def test_a_mismatched_state_or_pin_fails(self):
+        cases = [(self.config("OFF"), "on", PIN),
+                 (self.config("ON", "v57.1", "c" * 64), "on", PIN),
+                 (self.config("ON", "v57.2", "d" * 64), "on", PIN),
+                 (self.config("ON", "v57.2", "c" * 64), "off", None),
+                 (self.config("OFF", "v57.2", "c" * 64), "off", None)]
+        for text, expect, pin in cases:
+            with self.subTest(text=text, expect=expect):
+                self.assertTrue(ct.package_config_errors(text, expect, pin))
+
+    def test_a_missing_or_repeated_setting_fails(self):
+        self.assertTrue(ct.package_config_errors("set(Vellum_TRACING ON)\n", "on", PIN))
+        doubled = self.config("OFF") + "set(Vellum_TRACING ON)\n"
+        self.assertTrue(ct.package_config_errors(doubled, "off", None))
+
+
 if __name__ == "__main__":
     unittest.main()
