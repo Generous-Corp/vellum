@@ -28,13 +28,25 @@ Job and step `if:` fields are conditions even without ${{ }}; every other
 value is read only inside ${{ }}.
 
 PENDING is the baseline: jobs that read the repository-level key today, each
-with the refs it can run on (any ref when a dispatch can start it). An entry fails once its job declares the
+with the refs it can run on (any ref when a dispatch can start it). It is
+bound to the approved copy on origin/main, read with git and parsed without
+executing it: an entry main does not list, or a main-only entry widened to any
+ref, fails. When main has no copy of this file yet, the change adding it is
+the one introducing the baseline.
+
+A job that calls a reusable workflow cannot bind an environment, so an
+`environment:` on it is refused and a caller that passes the key on is an
+unprotected reader. Trigger shapes are checked for the events allowed here and
+a few invalid combinations; this is not a full copy of Actions' schema. An entry fails once its job declares the
 environment, stops reading the key, or runs on refs other than recorded, so
 the list can only shrink.
 """
 from __future__ import annotations
 
+import ast
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -209,6 +221,9 @@ def empty(node) -> bool:
     return isinstance(node, yaml.ScalarNode) and node.value in ("", "~", "null")
 
 
+CRON = re.compile(r"[0-9A-Za-z*,/-]+(?:\s+[0-9A-Za-z*,/-]+){4}")
+
+
 def event_shape_ok(event: str, config) -> bool:
     """True when an allowed event's configuration has a shape Actions accepts."""
     if event == "push":
@@ -217,11 +232,13 @@ def event_shape_ok(event: str, config) -> bool:
             return False
         if [child.value for child in fields["branches"].value] != ["main"]:
             return False
+        if "paths" in fields and "paths-ignore" in fields:
+            return False
         return all(scalar_list(fields[key]) for key in ("paths", "paths-ignore") if key in fields)
     if event == "schedule":
         return (isinstance(config, yaml.SequenceNode) and bool(config.value)
                 and all((entry := keys_of(item, {"cron"})) is not None and "cron" in entry
-                        and isinstance(entry["cron"], yaml.ScalarNode) and entry["cron"].value
+                        and isinstance(entry["cron"], yaml.ScalarNode) and CRON.fullmatch(entry["cron"].value.strip())
                         for item in config.value))
     if event == "workflow_dispatch":
         if empty(config):
@@ -235,6 +252,8 @@ def event_shape_ok(event: str, config) -> bool:
         return fields is not None and "types" in fields and scalar_list(fields["types"])
     if event == "workflow_run":
         fields = keys_of(config, {"workflows", "types", "branches", "branches-ignore"})
+        if fields is not None and "branches" in fields and "branches-ignore" in fields:
+            return False
         return (fields is not None and scalar_list(fields.get("workflows"))
                 and all(scalar_list(fields[key]) for key in ("types", "branches", "branches-ignore")
                         if key in fields))
@@ -260,9 +279,9 @@ def trigger_problems(on) -> tuple[list[str], bool]:
     return problems, "workflow_dispatch" in events
 
 
-def analyze(text: str) -> tuple[dict[str, tuple[bool, str | None]], list[str], bool]:
-    """Each job's (reads the key, environment), the workflow's trigger
-    problems, and whether a dispatch can start it."""
+def analyze(text: str) -> tuple[dict[str, tuple[bool, str | None, bool]], list[str], bool]:
+    """Each job's (reads the key, environment, calls a reusable workflow), the
+    workflow's trigger problems, and whether a dispatch can start it."""
     if yaml is None:
         raise WorkflowError("PyYAML is required")
     root = mapping(yaml.compose(text, Loader=yaml.BaseLoader), "workflow")
@@ -278,7 +297,7 @@ def analyze(text: str) -> tuple[dict[str, tuple[bool, str | None]], list[str], b
                     for step in (steps.value if isinstance(steps, yaml.SequenceNode) else [])]
         reads = (outside or inherit or node_reads_key(body) or condition_reads_key(fields.get("if"))
                  or any(condition_reads_key(node) for node in step_ifs))
-        jobs[name] = (reads, environment(fields.get("environment")))
+        jobs[name] = (reads, environment(fields.get("environment")), "uses" in fields)
     problems, dispatch = trigger_problems(root["on"])
     return jobs, problems, dispatch
 
@@ -304,12 +323,16 @@ def check_pending(pending) -> None:
 
 def violations(workflows: dict[str, str], pending: dict[tuple[str, str], str]) -> list[str]:
     check_pending(pending)
+    if not workflows:
+        raise WorkflowError("no workflows to check; an empty inventory is an error, not a pass")
     found = []
     seen_pending = set()
     for workflow, text in sorted(workflows.items()):
         jobs, triggers, dispatch = analyze(text)
-        for job, (reads, env) in jobs.items():
-            declared = env is not None and env.lower() == ENVIRONMENT
+        for job, (reads, env, caller) in jobs.items():
+            if caller and env is not None:
+                found.append(f"{workflow}:{job}: calls a reusable workflow, which cannot bind an environment")
+            declared = not caller and env is not None and env.lower() == ENVIRONMENT
             refs = ANY_REF if dispatch else MAIN_REFS
             if (workflow, job) in pending:
                 seen_pending.add((workflow, job))
@@ -328,9 +351,71 @@ def violations(workflows: dict[str, str], pending: dict[tuple[str, str], str]) -
     return found
 
 
-def tree() -> dict[str, str]:
-    return {path.name: path.read_text(encoding="utf-8")
-            for pattern in ("*.yml", "*.yaml") for path in sorted(WORKFLOWS.glob(pattern))}
+def tree(root: Path = WORKFLOWS) -> dict[str, str]:
+    if not root.is_dir():
+        raise WorkflowError(f"{root} is not a directory; the workflow inventory is missing")
+    found = {path.name: path.read_text(encoding="utf-8")
+             for pattern in ("*.yml", "*.yaml") for path in sorted(root.glob(pattern))}
+    if not found:
+        raise WorkflowError(f"{root} holds no workflows")
+    return found
+
+
+BASE_REF = "origin/main"
+SELF = "scripts/test_app_key_environment.py"
+
+
+def parse_pending(source: str) -> dict[tuple[str, str], str]:
+    """PENDING from a copy of this file, read as a literal without running it."""
+    states = {"ANY_REF": ANY_REF, "MAIN_REFS": MAIN_REFS}
+    found = None
+    for node in ast.parse(source).body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "PENDING"):
+            if found is not None or not isinstance(node.value, ast.Dict):
+                raise WorkflowError("the base PENDING is not a single dict literal")
+            found = {}
+            for key, value in zip(node.value.keys, node.value.values):
+                if not (isinstance(key, ast.Tuple) and all(isinstance(part, ast.Constant)
+                                                           and isinstance(part.value, str) for part in key.elts)):
+                    raise WorkflowError("a base PENDING key is not a tuple of strings")
+                if not (isinstance(value, ast.Name) and value.id in states):
+                    raise WorkflowError("a base PENDING value is not ANY_REF or MAIN_REFS")
+                found[tuple(part.value for part in key.elts)] = states[value.id]
+    if found is None:
+        raise WorkflowError("the base copy defines no PENDING")
+    check_pending(found)
+    return found
+
+
+def base_pending(ref: str = BASE_REF) -> dict[tuple[str, str], str] | None:
+    """The approved PENDING on ref, or None when ref has no copy of this file yet."""
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+    if git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode != 0:
+        raise WorkflowError(f"cannot resolve {ref}; the approved baseline is unavailable")
+    if git("cat-file", "-e", f"{ref}:{SELF}").returncode != 0:
+        return None
+    shown = git("show", f"{ref}:{SELF}")
+    if shown.returncode != 0:
+        raise WorkflowError(f"cannot read {SELF} on {ref}")
+    return parse_pending(shown.stdout)
+
+
+def baseline_problems(pending: dict[tuple[str, str], str], base: dict[tuple[str, str], str] | None) -> list[str]:
+    if base is None:
+        return []
+    found = [f"{workflow}:{job}: adds a PENDING entry main does not have; adding one is a rule change"
+             for workflow, job in sorted(set(pending) - set(base))]
+    found.extend(f"{workflow}:{job}: widens PENDING from {MAIN_REFS!r} to {ANY_REF!r}"
+                 for (workflow, job), refs in sorted(pending.items())
+                 if base.get((workflow, job)) == MAIN_REFS and refs == ANY_REF)
+    return found
+
+
+def gate(workflows: dict[str, str], pending: dict[tuple[str, str], str],
+         base: dict[tuple[str, str], str] | None) -> list[str]:
+    return violations(workflows, pending) + baseline_problems(pending, base)
 
 
 def workflow(job_body: str, *, on: str = "on:\n  workflow_dispatch:\n", top: str = "") -> str:
@@ -353,13 +438,68 @@ class AppKeyEnvironment(unittest.TestCase):
         self.assertTrue(any(line.startswith(f"w.yml:{job}:") for line in found), (found, text))
 
     def test_the_tree_holds(self) -> None:
-        self.assertEqual(violations(tree(), PENDING), [])
+        self.assertEqual(gate(tree(), PENDING, base_pending()), [])
+
+    def test_the_baseline_is_bound_to_main(self) -> None:
+        key = "${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}"
+        old = workflow(reader(key))
+        base = {("w.yml", "bad"): MAIN_REFS}
+        # A new unprotected reader submitted with its own new PENDING entry.
+        added = old + reader(key).replace("bad:", "new:")
+        candidate = {**base, ("w.yml", "new"): ANY_REF}
+        self.assertEqual(violations({"w.yml": added}, candidate), ["w.yml:bad: PENDING records 'main refs only' but it runs on 'any ref (dispatch)'"])
+        problems = gate({"w.yml": added}, candidate, base)
+        self.assertIn("w.yml:new: adds a PENDING entry main does not have; adding one is a rule change", problems)
+        # Widening an existing entry, and narrowing or removing one.
+        self.assertEqual(baseline_problems({("w.yml", "bad"): ANY_REF}, base),
+                         ["w.yml:bad: widens PENDING from 'main refs only' to 'any ref (dispatch)'"])
+        self.assertEqual(baseline_problems({("w.yml", "bad"): MAIN_REFS}, {("w.yml", "bad"): ANY_REF}), [])
+        self.assertEqual(baseline_problems({}, base), [])
+        # Main without this file: the change adding it introduces the baseline.
+        self.assertEqual(baseline_problems(candidate, None), [])
+
+    def test_the_base_copy_is_read_without_running_it(self) -> None:
+        good = 'ANY_REF = "x"\nPENDING = {\n    ("a.yml", "b"): ANY_REF,\n    ("c.yml", "d"): MAIN_REFS,\n}\n'
+        self.assertEqual(parse_pending(good), {("a.yml", "b"): ANY_REF, ("c.yml", "d"): MAIN_REFS})
+        for bad in ("X = 1\n", "PENDING = dict()\n", "PENDING = {('a.yml', 'b'): 'any'}\n",
+                    "PENDING = {('a.yml', f()): ANY_REF}\n", "PENDING = {('*.yml', 'b'): ANY_REF}\n",
+                    "PENDING = {}\nPENDING = {}\n"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(WorkflowError):
+                    parse_pending(bad)
+        with self.assertRaises(WorkflowError):
+            base_pending("refs/heads/no-such-branch-for-this-test")
+        # Control: the live base resolves (None until main carries this file).
+        live = base_pending()
+        self.assertTrue(live is None or set(PENDING) <= set(live))
+
+    def test_reusable_workflow_callers_cannot_bind_the_environment(self) -> None:
+        for secrets in ("inherit", "\n      k: ${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}"):
+            caller = f"  bad:\n    environment: app-key\n    uses: ./.github/workflows/x.yml\n    secrets: {secrets}\n"
+            with self.subTest(secrets=secrets):
+                found = violations({"w.yml": workflow(caller)}, {})
+                self.assertIn("w.yml:bad: calls a reusable workflow, which cannot bind an environment", found)
+                self.assertIn(f"w.yml:bad: reads {KEY} without environment: {ENVIRONMENT}", found)
+        plain = "  bad:\n    environment: app-key\n    uses: ./.github/workflows/x.yml\n"
+        self.assertEqual(violations({"w.yml": workflow(plain)}, {}),
+                         ["w.yml:bad: calls a reusable workflow, which cannot bind an environment"])
+
+    def test_the_inventory_must_exist(self) -> None:
+        with self.assertRaises(WorkflowError):
+            violations({}, {})
+        with self.assertRaises(WorkflowError):
+            tree(ROOT / "no-such-directory")
+        with tempfile.TemporaryDirectory() as empty_dir:
+            with self.assertRaises(WorkflowError):
+                tree(Path(empty_dir))
+        # Zero readers in a non-empty inventory passes.
+        self.assertEqual(violations({"w.yml": workflow(reader("echo"))}, {}), [])
 
     def test_the_scan_sees_the_known_readers(self) -> None:
         # Control: a renamed secret or a broken parse would make the check vacuous.
         # The count may fall as readers retire; every pending entry must still be seen.
         readers = {(name, job) for name, text in tree().items()
-                   for job, (reads, _) in analyze(text)[0].items() if reads}
+                   for job, (reads, _, _) in analyze(text)[0].items() if reads}
         self.assertLessEqual(set(PENDING), readers)
 
     def test_a_protected_job_passes(self) -> None:
@@ -515,13 +655,18 @@ class AppKeyEnvironment(unittest.TestCase):
                    "on:\n  workflow_dispatch:\n    branches: [main]\n",
                    "on:\n  repository_dispatch:\n    types: []\n", "on:\n  repository_dispatch:\n    other: [a]\n",
                    "on:\n  workflow_run:\n", "on:\n  workflow_run:\n    types: [completed]\n",
-                   "on:\n  workflow_run:\n    workflows: x\n"):
+                   "on:\n  workflow_run:\n    workflows: x\n",
+                   "on:\n  push:\n    branches: [main]\n    paths: [a]\n    paths-ignore: [b]\n",
+                   "on:\n  workflow_run:\n    workflows: [A]\n    branches: [main]\n    branches-ignore: [b]\n",
+                   "on:\n  schedule:\n    - cron: daily\n", "on:\n  schedule:\n    - cron: '0 0 * *'\n",
+                   "on:\n  schedule:\n    - cron: '0 0 * * * *'\n", "on:\n  schedule:\n    - cron: '0 0 * * $(x)'\n"):
             with self.subTest(on=on):
                 self.assertBad(workflow(SAFE, on=on), job="safe")
         for on in ("on:\n  workflow_dispatch:\n", "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n",
                    "on:\n  repository_dispatch:\n", "on:\n  repository_dispatch:\n    types: [a]\n",
                    "on:\n  push:\n    branches: [main]\n    paths: ['a/**']\n",
-                   "on:\n  workflow_run:\n    workflows: [A]\n    types: [completed]\n"):
+                   "on:\n  workflow_run:\n    workflows: [A]\n    types: [completed]\n",
+                   "on:\n  schedule:\n    - cron: '41 */6 * * *'\n    - cron: '0 0 1-5 JAN,FEB MON'\n"):
             with self.subTest(ok=on):
                 self.assertEqual(violations({"w.yml": workflow(SAFE, on=on)}, {}), [])
 
