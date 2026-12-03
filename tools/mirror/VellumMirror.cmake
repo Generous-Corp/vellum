@@ -321,6 +321,13 @@ endfunction()
 # (tools/mirror/third_party_unexports.py), so a dependency bump needs no edit;
 # tools/mirror/third_party_unexports.txt adds names from the mirror's own
 # vendored objects, which are not archives of their own.
+#
+# Perfetto (vellum-perfetto, VELLUM_ENABLE_TRACING) is the one deliberate
+# exception: it is not a mirror dependency archive, so its names stay exported
+# from the foundation library. That is how the provider and any consumer image
+# (a plug-in's own trace macros) reach the process's one Perfetto runtime.
+# Adding it here would split tracing into one runtime per image; the framework
+# tests' trace-consumer test fails to link if it happens.
 get_property(_vellum_dep_archives GLOBAL PROPERTY VELLUM_MIRROR_DEP_ARCHIVES)
 list(REMOVE_DUPLICATES _vellum_dep_archives)
 set(_vellum_dep_archive_files)

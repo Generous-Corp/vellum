@@ -63,6 +63,11 @@ add_executable(vellum-framework-web-view-backend-stub-test
     "${PROJECT_SOURCE_DIR}/framework/core/view/src/web_view_backend_stub.cpp")
 target_include_directories(vellum-framework-web-view-backend-stub-test PRIVATE
     "${PROJECT_SOURCE_DIR}/framework/core/view/include")
+# It compiles a framework source, so a tracing build compiles it with the trace
+# switch like every other framework object.
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-web-view-backend-stub-test PRIVATE vellum-tracing)
+endif()
 set_target_properties(vellum-framework-web-view-backend-stub-test PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON)
@@ -655,6 +660,20 @@ if(VELLUM_ENABLE_TRACING AND TARGET vellum-scene-capture-harness)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "native_trace_test.cpp")
+endif()
+
+# An image other than the foundation traces through the foundation's Perfetto
+# (VELLUM_ENABLE_TRACING). The test executable links the foundation and nothing
+# else that carries Perfetto, the way a plug-in's own objects do, so a dropped
+# export fails its link. check_tracing.py also requires that it defines no
+# Perfetto runtime of its own.
+if(VELLUM_ENABLE_TRACING AND TARGET Vellum::MirrorFoundation)
+    vellum_add_framework_test(trace-consumer
+        SOURCES trace_consumer_test.cpp
+        UNITS Vellum::MirrorFoundation)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "trace_consumer_test.cpp")
 endif()
 
 vellum_add_framework_test(widget-bridge-param-model

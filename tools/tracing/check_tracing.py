@@ -13,7 +13,9 @@ provenance/third-party-lock.json and NOTICE.md.
 with. Off: no Perfetto source or object was fetched or built, nothing compiles
 with PULP_TRACING_ENABLED, and no built library holds a Perfetto symbol. On: one
 Perfetto source was fetched and exactly one built library defines the Perfetto
-runtime, so the process has one trace session.
+runtime, so the process has one trace session. With tests built, the framework
+tests' trace consumer, an image linked against the foundation library only,
+must reference that runtime and define none of its own.
 """
 
 from __future__ import annotations
@@ -31,6 +33,20 @@ RUNTIME_SYMBOL = "TracingMuxer"
 # The package libraries the build tree itself links, at its top level; an SDK a
 # test installs under the tree holds copies of them.
 LIBRARY_GLOBS = ("libvellum-mirror-*.dylib", "libvellum-skia-dawn-provider*.dylib", "libvellum-gpu*.dylib")
+# The framework tests' trace consumer: an image other than the foundation that
+# links the foundation library only and traces through its Perfetto, as a
+# plug-in's own objects do (tools/framework-tests/trace_consumer_test.cpp).
+CONSUMER_IMAGE = Path("tools/framework-tests/vellum-framework-trace-consumer-test")
+# The state one Perfetto runtime owns: the muxer, the track-event category
+# registry and its per-category enable flags. A consumer image must reference
+# them, never define them. Template instantiations that merely name the registry
+# as an argument are the consumer's own code and do not match.
+CATEGORY_REGISTRY = "__ZN8perfetto20perfetto_track_event8internal17kCategoryRegistryE"
+RUNTIME_OWNED = re.compile(
+    r"^__Z(?:TV)?N8perfetto8internal(?:12TracingMuxer|16TracingMuxerImpl)"
+    r"|^__ZN8perfetto20perfetto_track_event8internal"
+    r"(?:17kCategoryRegistry|24g_category_state_storage)E$")
+SESSION_API = "__ZN6vellum7runtime7Tracing"
 
 
 def pins(repo: Path) -> dict[str, str]:
@@ -164,6 +180,27 @@ def adapter_errors(ninja_text: str, build: Path) -> list[str]:
     return ["build.ninja has no compile of frame_trace_adapter.cpp"]
 
 
+def consumer_errors(image: Path) -> list[str]:
+    """The consumer image uses the foundation's Perfetto and carries none of its own."""
+    try:
+        defined = defined_symbols(image)
+        undefined = undefined_symbols(image)
+    except InspectionError as error:
+        return [str(error)]
+    errors = []
+    owned = sorted({symbol for symbol in defined if RUNTIME_OWNED.search(symbol)})
+    if owned:
+        errors.append(f"the consumer image {image.name} defines Perfetto runtime state itself "
+                      f"({', '.join(owned)}); it must resolve it from the foundation library")
+    if CATEGORY_REGISTRY not in undefined:
+        errors.append(f"the consumer image {image.name} does not reference the foundation's "
+                      "track-event category registry")
+    if not any(symbol.startswith(SESSION_API) for symbol in undefined):
+        errors.append(f"the consumer image {image.name} does not reference the foundation's "
+                      "vellum::runtime::Tracing session API")
+    return errors
+
+
 def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
     errors: list[str] = []
     cache = (build / "CMakeCache.txt").read_text(encoding="utf-8")
@@ -232,6 +269,13 @@ def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
             errors.append("no built mirror library was found to check; build the unit libraries first")
         elif len(runtimes) != 1:
             errors.append(f"exactly one library must define the Perfetto runtime, found {runtimes}")
+        if re.search(r"^VELLUM_BUILD_TESTS:BOOL=ON$", cache, re.MULTILINE):
+            consumer = build / CONSUMER_IMAGE
+            if consumer.exists():
+                errors += consumer_errors(consumer)
+            else:
+                errors.append(f"a tracing-on build with tests has no {CONSUMER_IMAGE}; "
+                              "build the framework tests first")
     return errors
 
 

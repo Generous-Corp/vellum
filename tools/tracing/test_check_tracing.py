@@ -63,5 +63,60 @@ class SymbolInspection(unittest.TestCase):
         self.assertTrue(any("failed" in e for e in errors), errors)
 
 
+REGISTRY = "__ZN8perfetto20perfetto_track_event8internal17kCategoryRegistryE"
+MUXER = "__ZN8perfetto8internal12TracingMuxer9instance_E"
+STATE = "__ZN8perfetto20perfetto_track_event8internal24g_category_state_storageE"
+ATTACH = "__ZN6vellum7runtime7Tracing6attachEv"
+
+
+def nm_by_flag(defined: str, undefined: str):
+    """nm -U lists `defined`, nm -u lists `undefined`."""
+    def run(argv, **_):
+        return subprocess.CompletedProcess(argv, 0, defined if argv[1] == "-U" else undefined, "")
+    return mock.patch.object(ct.subprocess, "run", side_effect=run)
+
+
+class ConsumerImage(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.image = Path(self.dir.name) / "vellum-framework-trace-consumer-test"
+        self.image.write_bytes(b"")
+        self.uses = f"{REGISTRY}\n{MUXER}\n{ATTACH}\n"
+
+    def test_an_image_that_resolves_everything_from_the_foundation_passes(self):
+        # The consumer's own instantiations name the registry as a template
+        # argument; they are not the registry.
+        local_template = (
+            "0000000000001000 t __ZN8perfetto10DataSourceINS_8internal20TrackEventDataSourceE9tls_stateE\n"
+            "0000000000001100 t __ZN8perfetto8internal10TrackEventIXadL_ZNS_20perfetto_track_event"
+            "8internal17kCategoryRegistryEEEE20TraceForCategoryBodyIJmEEEvjRKT_\n")
+        with nm_by_flag(local_template, self.uses):
+            self.assertEqual(ct.consumer_errors(self.image), [])
+
+    def test_an_image_carrying_its_own_runtime_fails(self):
+        # Linked with a second Perfetto, the image defines the muxer and the
+        # registry (hidden or not) instead of referencing them.
+        impl = "__ZN8perfetto8internal16TracingMuxerImpl11InitializeEv"
+        for symbol in (MUXER, REGISTRY, STATE, impl):
+            with self.subTest(symbol=symbol), nm_by_flag(f"0000000000002000 t {symbol}", self.uses):
+                errors = ct.consumer_errors(self.image)
+                self.assertTrue(any("defines Perfetto runtime state" in e for e in errors), errors)
+
+    def test_an_image_that_no_longer_references_the_registry_fails(self):
+        with nm_by_flag("", f"{ATTACH}\n"):
+            errors = ct.consumer_errors(self.image)
+        self.assertTrue(any("category registry" in e for e in errors), errors)
+
+    def test_an_image_that_no_longer_calls_the_session_api_fails(self):
+        with nm_by_flag("", f"{REGISTRY}\n"):
+            errors = ct.consumer_errors(self.image)
+        self.assertTrue(any("session API" in e for e in errors), errors)
+
+    def test_failed_nm_is_an_error(self):
+        with fake_nm("", returncode=1):
+            self.assertTrue(ct.consumer_errors(self.image))
+
+
 if __name__ == "__main__":
     unittest.main()
