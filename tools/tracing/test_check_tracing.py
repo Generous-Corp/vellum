@@ -118,5 +118,13 @@ class ConsumerImage(unittest.TestCase):
             self.assertTrue(ct.consumer_errors(self.image))
 
 
+class CMakeTruth(unittest.TestCase):
+    def test_true_and_false_spellings(self):
+        for value in ("ON", "on", "TRUE", "Yes", "Y", "1", "2"):
+            self.assertTrue(ct.cmake_true(value), value)
+        for value in ("OFF", "FALSE", "NO", "N", "0", "", "IGNORE", "NOTFOUND"):
+            self.assertFalse(ct.cmake_true(value), value)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -180,6 +180,17 @@ def adapter_errors(ninja_text: str, build: Path) -> list[str]:
     return ["build.ninja has no compile of frame_trace_adapter.cpp"]
 
 
+def cmake_true(value: str) -> bool:
+    """CMake's if(<constant>) truth: 1, ON, YES, TRUE, Y, or a non-zero number."""
+    value = value.strip()
+    if value.upper() in ("ON", "YES", "TRUE", "Y"):
+        return True
+    try:
+        return float(value) != 0
+    except ValueError:
+        return False
+
+
 def consumer_errors(image: Path) -> list[str]:
     """The consumer image uses the foundation's Perfetto and carries none of its own."""
     try:
@@ -204,9 +215,9 @@ def consumer_errors(image: Path) -> list[str]:
 def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
     errors: list[str] = []
     cache = (build / "CMakeCache.txt").read_text(encoding="utf-8")
-    configured = re.search(rf"^{OPTION}:BOOL=(\w+)", cache, re.MULTILINE)
+    configured = re.search(rf"^{OPTION}:BOOL=(.*)$", cache, re.MULTILINE)
     value = configured.group(1) if configured else "OFF"
-    if (value == "ON") != (expect == "on"):
+    if cmake_true(value) != (expect == "on"):
         errors.append(f"expected a tracing-{expect} build, but {OPTION}={value}")
         return errors
 
@@ -269,7 +280,8 @@ def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
             errors.append("no built mirror library was found to check; build the unit libraries first")
         elif len(runtimes) != 1:
             errors.append(f"exactly one library must define the Perfetto runtime, found {runtimes}")
-        if re.search(r"^VELLUM_BUILD_TESTS:BOOL=ON$", cache, re.MULTILINE):
+        tests = re.search(r"^VELLUM_BUILD_TESTS:BOOL=(.*)$", cache, re.MULTILINE)
+        if tests and cmake_true(tests.group(1)):
             consumer = build / CONSUMER_IMAGE
             if consumer.exists():
                 errors += consumer_errors(consumer)
