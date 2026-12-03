@@ -278,7 +278,7 @@ def violations(workflows: dict[str, str], pending: dict[tuple[str, str], str]) -
         jobs, triggers, dispatch = analyze(text)
         for job, (reads, env, guarded) in jobs.items():
             declared = env is not None and env.lower() == ENVIRONMENT
-            refs = ANY_REF if dispatch and not (declared or guarded) else MAIN_REFS
+            refs = ANY_REF if dispatch and not guarded else MAIN_REFS
             if (workflow, job) in pending:
                 seen_pending.add((workflow, job))
                 if not reads:
@@ -433,9 +433,10 @@ class AppKeyEnvironment(unittest.TestCase):
             return workflow(f"  bad:\n    if: {condition}\n    runs-on: x\n    steps:\n      - run: echo {key}\n")
         main_only = ("github.ref == 'refs/heads/main'", "${{ github.ref == 'refs/heads/main' }}",
                      "${{ 'refs/heads/main' == github.ref }}", "always() && github.ref == 'refs/heads/main'",
-                     "GITHUB.REF == 'refs/heads/main' && (a || b)")
+                     "GITHUB.REF == 'refs/heads/main' && (a || b)", "(a || b) && github.ref == 'refs/heads/main'")
         any_ref = ("startsWith(github.ref, 'refs/tags/v')", "github.ref != 'refs/heads/main'",
                    "github.ref == 'refs/heads/main' || github.ref_type == 'tag'",
+                   "github.ref == 'refs/heads/main' && a || b",
                    "github.ref_name == 'main'", "${{ !(github.ref == 'refs/heads/main') }}",
                    "github.ref == 'refs/heads/main-2'", "${{ github.ref == 'refs/heads/main' }} || true",
                    "github.event_name == 'workflow_dispatch'")
