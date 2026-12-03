@@ -247,6 +247,15 @@ if(TARGET pulp-design-import AND (APPLE OR UNIX))
         COMMAND vellum-framework-design-asset-containment-seam-test --cases)
     set_tests_properties(vellum.framework.selection-without-names-fails PROPERTIES
         LABELS framework WILL_FAIL TRUE)
+    # An empty or delimiter-only list names no case. With --except it must be
+    # refused, not read as "except nothing" and run every case.
+    add_test(NAME vellum.framework.selection-empty-except-list-fails
+        COMMAND vellum-framework-design-asset-containment-seam-test --except "")
+    add_test(NAME vellum.framework.selection-delimiter-only-except-list-fails
+        COMMAND vellum-framework-design-asset-containment-seam-test --except ",,")
+    set_tests_properties(vellum.framework.selection-empty-except-list-fails
+        vellum.framework.selection-delimiter-only-except-list-fails PROPERTIES
+        LABELS framework PASS_REGULAR_EXPRESSION "needs at least one case name")
     target_sources(vellum-framework-design-asset-containment-seam-test PRIVATE
         "${PROJECT_SOURCE_DIR}/framework/core/view/src/design_import.cpp")
     target_include_directories(vellum-framework-design-asset-containment-seam-test PRIVATE

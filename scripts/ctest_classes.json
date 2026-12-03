@@ -106,6 +106,8 @@
       "vellum.framework.render-surface-logic",
       "vellum.framework.runtime-import-parsers",
       "vellum.framework.scripted-ui-param-model",
+      "vellum.framework.selection-delimiter-only-except-list-fails",
+      "vellum.framework.selection-empty-except-list-fails",
       "vellum.framework.selection-without-names-fails",
       "vellum.framework.skp-capture",
       "vellum.framework.stationary-hover",

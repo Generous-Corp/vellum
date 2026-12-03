@@ -116,6 +116,12 @@ inline int run_all(int argc, char** argv) {
         return 1;
     }
     const auto names = split_case_names(argv[2]);
+    // An empty or delimiter-only list names nothing; with --except it would
+    // otherwise run every case as if the selection were not there.
+    if (names.empty()) {
+        std::printf("%s needs at least one case name\n", mode.c_str());
+        return 1;
+    }
     for (const auto& name : names) {
         bool known = false;
         for (const auto& test : cases()) known = known || name == test.name;

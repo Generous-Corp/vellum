@@ -32,6 +32,10 @@ struct ContainedAsset {
     /// `resolved` relative to the symlink-free directory; empty unless ok
     /// and a directory was given.
     std::filesystem::path resolved_relative;
+    /// With status missing: the read opened something at the path through the
+    /// directory, but not a readable regular file (a directory, a FIFO, a file
+    /// whose read failed). False when nothing could be opened there.
+    bool present = false;
 };
 
 /// A design's directory, opened once (open_design_directory()). On macOS and

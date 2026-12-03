@@ -1227,11 +1227,15 @@ int open_beneath_in_kernel(int base_fd, const fs::path& relative, ContainedAsset
 // be refused; the check fails closed and nothing outside is returned.
 ContainedAssetStatus read_beneath(const DesignDirectory& root, const fs::path& relative,
                                   const fs::path&, std::uint64_t max_bytes,
-                                  std::vector<std::uint8_t>& bytes) {
+                                  std::vector<std::uint8_t>& bytes, bool& present) {
+    present = false;
     if (!path_names_directory(root.resolved, root.device, root.inode))
         return ContainedAssetStatus::outside;
     // The design directory itself is not a file.
-    if (relative == ".") return ContainedAssetStatus::missing;
+    if (relative == ".") {
+        present = true;
+        return ContainedAssetStatus::missing;
+    }
     ContainedAssetStatus status = ContainedAssetStatus::missing;
     const int fd = kernel_beneath_enforced() ? open_beneath_in_kernel(root.fd, relative, status)
                                              : open_beneath(root.fd, relative, status);
@@ -1246,6 +1250,9 @@ ContainedAssetStatus read_beneath(const DesignDirectory& root, const fs::path& r
         bytes.clear();
         return ContainedAssetStatus::outside;
     }
+    // Something was opened here, so a missing verdict means it is not a
+    // readable regular file, judged on this descriptor rather than the name.
+    present = status == ContainedAssetStatus::missing;
     return status;
 }
 
@@ -1311,7 +1318,8 @@ ContainedAssetStatus read_named_file(const fs::path& resolved, std::uint64_t max
 
 ContainedAssetStatus read_beneath(const DesignDirectory&, const fs::path&,
                                   const fs::path& resolved, std::uint64_t max_bytes,
-                                  std::vector<std::uint8_t>& bytes) {
+                                  std::vector<std::uint8_t>& bytes, bool& present) {
+    present = false;
     return read_named_file(resolved, max_bytes, bytes);
 }
 
@@ -1382,7 +1390,7 @@ ContainedAsset read_contained_asset(const fs::path& path, const DesignDirectory&
         return out;
     }
     const auto relative = resolved.lexically_relative(directory.resolved);
-    out.status = read_beneath(directory, relative, resolved, max_bytes, out.bytes);
+    out.status = read_beneath(directory, relative, resolved, max_bytes, out.bytes, out.present);
     if (out.status == ContainedAssetStatus::ok) {
         out.resolved = resolved;
         out.resolved_relative = relative;
@@ -1395,8 +1403,25 @@ ContainedAsset read_contained_asset(const fs::path& path, const DesignDirectory&
 std::optional<std::string> read_file_in_design_directory(const DesignDirectory& directory,
                                                          const fs::path& path,
                                                          std::uint64_t max_bytes) {
+    return read_file_in_design_directory(directory, path, max_bytes, nullptr);
+}
+
+std::optional<std::string> read_file_in_design_directory(const DesignDirectory& directory,
+                                                         const fs::path& path,
+                                                         std::uint64_t max_bytes,
+                                                         DesignFileReadFailure* failure) {
     auto read = read_contained_asset(path, directory, max_bytes);
-    if (read.status != ContainedAssetStatus::ok) return std::nullopt;
+    DesignFileReadFailure why = DesignFileReadFailure::none;
+    switch (read.status) {
+        case ContainedAssetStatus::ok: break;
+        case ContainedAssetStatus::outside: why = DesignFileReadFailure::outside; break;
+        case ContainedAssetStatus::too_large: why = DesignFileReadFailure::too_large; break;
+        case ContainedAssetStatus::missing:
+            why = read.present ? DesignFileReadFailure::not_a_file : DesignFileReadFailure::missing;
+            break;
+    }
+    if (failure) *failure = why;
+    if (why != DesignFileReadFailure::none) return std::nullopt;
     return std::string(read.bytes.begin(), read.bytes.end());
 }
 

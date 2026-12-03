@@ -838,6 +838,24 @@ std::optional<std::string> read_file_in_design_directory(const DesignDirectory& 
                                                          const std::filesystem::path& path,
                                                          std::uint64_t max_bytes);
 
+/// Why read_file_in_design_directory() returned nothing, judged by the read
+/// itself on what it opened through the directory, never by looking the path
+/// up again.
+enum class DesignFileReadFailure {
+    none,
+    missing,    ///< Nothing could be opened at the path beneath the directory.
+    not_a_file, ///< Something was opened there, but not a readable regular file.
+    too_large,  ///< A regular file larger than `max_bytes`.
+    outside,    ///< The path resolves outside the directory, through any symlink.
+};
+
+/// As above, and sets `*failure` (when not null) to why nothing was returned,
+/// or to none.
+std::optional<std::string> read_file_in_design_directory(const DesignDirectory& directory,
+                                                         const std::filesystem::path& path,
+                                                         std::uint64_t max_bytes,
+                                                         DesignFileReadFailure* failure);
+
 struct DesignIrAssetOptions {
     bool allow_network_fetch = false;
     int network_timeout_ms = 30000;

@@ -357,6 +357,20 @@ void test_load_design_file_reports_why_it_failed() {
     CHECK(!ec);
     CHECK(!da::load_design_file(root / "design" / "link.html", &why).has_value());
     CHECK(why == da::LoadFailure::refused);
+
+    // A symlink that stays inside the directory is judged by the file it leads
+    // to: it loads, and over the limit it is too large, not refused.
+    fs::create_symlink(root / "design" / "page.html", root / "design" / "inner.html", ec);
+    CHECK(!ec);
+    CHECK(da::load_design_file(root / "design" / "inner.html", &why).has_value());
+    CHECK(why == da::LoadFailure::none);
+    CHECK(!da::load_design_file(root / "design" / "inner.html", &why, 4).has_value());
+    CHECK(why == da::LoadFailure::too_large);
+
+    // A directory at the path opens, but is not a regular file.
+    fs::create_directories(root / "design" / "folder.html", ec);
+    CHECK(!da::load_design_file(root / "design" / "folder.html", &why).has_value());
+    CHECK(why == da::LoadFailure::refused);
 #endif
     fs::remove_all(root, ec);
 }

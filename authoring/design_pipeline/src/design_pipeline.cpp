@@ -332,15 +332,20 @@ std::optional<LoadedDesign> load_design_file(const std::filesystem::path& file,
         LoadedDesign loaded;
         loaded.asset_dir = absolute.parent_path();
         loaded.directory = view::open_design_directory(loaded.asset_dir);
-        auto payload = view::read_file_in_design_directory(*loaded.directory, absolute, max_bytes);
+        // The reason comes from the read itself, on the file it opened through
+        // the directory. A second look at the path could see a different
+        // object, or the link rather than the file a valid in-directory link
+        // leads to.
+        view::DesignFileReadFailure read_failure = view::DesignFileReadFailure::none;
+        auto payload = view::read_file_in_design_directory(*loaded.directory, absolute, max_bytes,
+                                                           &read_failure);
         if (!payload) {
-            // The reader reports only that nothing was returned; say why.
-            std::error_code status_ec;
-            const auto status = std::filesystem::symlink_status(absolute, status_ec);
-            if (status_ec || !std::filesystem::exists(status)) return fail_with(LoadFailure::missing);
-            if (std::filesystem::is_regular_file(status)) {
-                const auto size = std::filesystem::file_size(absolute, status_ec);
-                if (!status_ec && size > max_bytes) return fail_with(LoadFailure::too_large);
+            switch (read_failure) {
+                case view::DesignFileReadFailure::missing: return fail_with(LoadFailure::missing);
+                case view::DesignFileReadFailure::too_large: return fail_with(LoadFailure::too_large);
+                case view::DesignFileReadFailure::none:
+                case view::DesignFileReadFailure::not_a_file:
+                case view::DesignFileReadFailure::outside: return fail_with(LoadFailure::refused);
             }
             return fail_with(LoadFailure::refused);
         }
