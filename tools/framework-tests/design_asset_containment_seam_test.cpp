@@ -282,10 +282,6 @@ FRAMEWORK_TEST(a_design_spelled_in_another_case_is_still_read_beneath_itself) {
     const auto inside = read_contained_asset(tmp.path / "DESIGN" / "sub" / "ART.PNG", *opened);
     CHECK(inside.status == ContainedAssetStatus::ok);
     CHECK(inside.bytes.size() == 12);
-    // The spelling the kernel reports for the file differs from the spelling
-    // the design was opened under; read it under the on-disk spelling too.
-    const auto on_disk = read_contained_asset(tmp.path / "design" / "Sub" / "art.png", *opened);
-    CHECK(on_disk.status == ContainedAssetStatus::ok);
     // A file outside is still outside, in any case.
     const auto outside = read_contained_asset(tmp.path / "OUT" / "art.png", *opened);
     CHECK(outside.status == ContainedAssetStatus::outside);

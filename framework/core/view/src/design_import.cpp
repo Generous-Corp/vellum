@@ -1037,6 +1037,15 @@ bool descriptor_path(int fd, fs::path& out) {
     return out.is_absolute();
 }
 
+// True when `inner` lies strictly beneath `outer`, compared component by
+// component. Only a fast path: spelling is not identity (see directory_within).
+bool path_strictly_beneath(const fs::path& inner, const fs::path& outer) {
+    auto in = inner.begin();
+    for (auto out = outer.begin(); out != outer.end(); ++out, ++in)
+        if (in == inner.end() || *in != *out) return false;
+    return in != inner.end();
+}
+
 // True when the directory `dir_fd` is `root` or lies beneath it, judged by
 // filesystem identity: each parent is opened with ".." and compared by
 // (device, inode), never by the spelling of a path. Text comparison is wrong on
@@ -1153,8 +1162,15 @@ bool still_beneath(const DesignDirectory& root, int fd) {
         return false;
     fs::path file_path;
     if (!descriptor_path(fd, file_path)) return false;
-    return file_strictly_beneath(fd, file_path, root.device, root.inode) &&
-           path_names_directory(root.resolved, root.device, root.inode);
+    // Identity decides. The kernel's two paths agreeing textually is a cheap
+    // proof of the same thing, so it is taken first; when they disagree (a
+    // case-insensitive volume can spell them differently) the parent chain is
+    // followed by device and inode, which is what a mismatch needs.
+    fs::path root_path;
+    const bool beneath =
+        (descriptor_path(root.fd, root_path) && path_strictly_beneath(file_path, root_path)) ||
+        file_strictly_beneath(fd, file_path, root.device, root.inode);
+    return beneath && path_names_directory(root.resolved, root.device, root.inode);
 }
 
 // ── Kernel-enforced lookup beneath the design directory ──
