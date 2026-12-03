@@ -15,7 +15,9 @@ expression in it, or in the workflow outside `jobs`, names the key in any
 spelling Actions accepts (`secrets.X`, `secrets['X']`, any case, any spacing),
 indexes `secrets` with anything other than a literal name, uses the whole
 `secrets` object, or passes `secrets: inherit`. A read that cannot be resolved
-to another literal secret name counts as a read of the key.
+to another literal secret name counts as a read of the key. Expressions are
+tokenized: '...' string literals (with '' escapes) are skipped when finding
+the closing }} and are never taken for the `secrets` context.
 """
 from __future__ import annotations
 
@@ -49,22 +51,79 @@ PENDING = {
     ("version-at-land.yml", "push"),
 }
 
-EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
-SECRETS = re.compile(r"\bsecrets\b", re.I)
-NAMED = re.compile(r"\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_-]*)|\[\s*(['\"])([^'\"]*)\2\s*\])")
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 
 
 class WorkflowError(ValueError):
     pass
 
 
+def string_end(text: str, start: int) -> int:
+    """Index just past the '...' literal opening at start; '' is an escaped quote."""
+    i = start + 1
+    while i < len(text):
+        if text[i] == "'":
+            if text[i + 1:i + 2] == "'":
+                i += 2
+                continue
+            return i + 1
+        i += 1
+    return len(text)  # unterminated: the rest is the literal
+
+
+def expressions(value: str) -> list[str]:
+    """The body of each ${{ ... }} in value, ending at the first }} outside a string."""
+    found = []
+    start = value.find("${{")
+    while start != -1:
+        i = start + 3
+        while i < len(value) and not value.startswith("}}", i):
+            i = string_end(value, i) if value[i] == "'" else i + 1
+        found.append(value[start + 3:i])
+        start = value.find("${{", i + 2)
+    return found
+
+
+def tokens(expression: str) -> list[tuple[str, str]]:
+    """('str', text), ('id', name) or ('op', char), with whitespace dropped."""
+    result = []
+    i = 0
+    while i < len(expression):
+        char = expression[i]
+        if char.isspace():
+            i += 1
+        elif char == "'":
+            end = string_end(expression, i)
+            result.append(("str", expression[i + 1:end - 1].replace("''", "'")))
+            i = end
+        elif match := IDENTIFIER.match(expression, i):
+            result.append(("id", match.group()))
+            i = match.end()
+        else:
+            result.append(("op", char))
+            i += 1
+    return result
+
+
 def reads_key(expression: str) -> bool:
-    """True when the expression can yield the key's value."""
-    for match in SECRETS.finditer(expression):
-        named = NAMED.match(expression, match.end())
-        if named is None:
-            return True  # the whole object, or an index that is not a literal name
-        name = named.group(1) or named.group(3)
+    """True when the expression can yield the key's value.
+
+    `secrets` counts only as an identifier, never inside a string literal. A
+    use that is not `.name` or `['name']` (the whole object, a computed index)
+    counts as a read of the key.
+    """
+    parts = tokens(expression)
+    for i, (kind, text) in enumerate(parts):
+        if kind != "id" or text.lower() != "secrets":
+            continue
+        following = parts[i + 1:i + 4]
+        if following[:1] == [("op", ".")] and len(following) > 1 and following[1][0] == "id":
+            name = following[1][1]
+        elif (len(following) == 3 and following[0] == ("op", "[") and following[1][0] == "str"
+              and following[2] == ("op", "]")):
+            name = following[1][1]
+        else:
+            return True
         if name.upper() == KEY:
             return True
     return False
@@ -85,9 +144,9 @@ def scalars(node, key: str | None = None):
 
 def node_reads_key(node) -> bool:
     for key, value in scalars(node):
-        # `if:` is an expression even without ${{ }}.
-        expressions = [value] if key == "if" else EXPRESSION.findall(value)
-        if any(reads_key(expression) for expression in expressions):
+        # `if:` is read whole, so a bare condition and any ${{ }} in it are both seen.
+        found = [value] if key == "if" else expressions(value)
+        if any(reads_key(expression) for expression in found):
             return True
     return False
 
@@ -235,6 +294,26 @@ class AppKeyEnvironment(unittest.TestCase):
         ):
             with self.subTest(read=read):
                 self.assertBad(workflow(reader(read)))
+
+    def test_string_literals_are_tokenized(self) -> None:
+        with self.subTest("a reference after a quoted }}"):
+            self.assertBad(workflow(reader("${{ format('}}', secrets.SHIPYARD_APP_PRIVATE_KEY) }}")))
+        with self.subTest("a reference after an escaped quote"):
+            self.assertBad(workflow(reader("${{ format('it''s }}', secrets.SHIPYARD_APP_PRIVATE_KEY) }}")))
+        with self.subTest("two references in one expression"):
+            self.assertBad(workflow(reader("${{ secrets.OTHER || secrets.SHIPYARD_APP_PRIVATE_KEY }}")))
+        with self.subTest("a second expression after the first"):
+            self.assertBad(workflow(reader("${{ 'a' }} ${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}")))
+        with self.subTest("an unterminated expression"):
+            self.assertBad(workflow(reader("${{ secrets.SHIPYARD_APP_PRIVATE_KEY")))
+        for text in ("${{ 'secrets.SHIPYARD_APP_PRIVATE_KEY' }}",
+                     "${{ format('{0}', 'secrets[''SHIPYARD_APP_PRIVATE_KEY'']') }}",
+                     "secrets.SHIPYARD_APP_PRIVATE_KEY outside any expression"):
+            with self.subTest(plain=text):
+                self.assertEqual(violations({"w.yml": workflow(reader(text))}, set()), [])
+        self.assertEqual(violations({"w.yml": workflow(
+            "  bad:\n    if: contains('secrets.SHIPYARD_APP_PRIVATE_KEY', 'x')\n    runs-on: x\n    steps:\n      - run: echo\n")}, set()), [])
+        self.assertBad(workflow("  bad:\n    if: secrets.SHIPYARD_APP_PRIVATE_KEY != ''\n    runs-on: x\n    steps:\n      - run: echo\n"))
 
     def test_inherited_env_is_a_read(self) -> None:
         key = "${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}"
