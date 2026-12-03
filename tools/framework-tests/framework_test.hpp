@@ -107,13 +107,15 @@ inline int run_all() {
 // ctest entries: `--cases a,b` runs only those cases and `--except a,b` runs
 // every other. A name that matches no case fails the run.
 inline int run_all(int argc, char** argv) {
-    if (argc < 3) return run_all();
+    // Only no arguments at all runs every case; a lone or malformed selection
+    // is an error, never a silent full run.
+    if (argc == 1) return run_all();
     const std::string mode = argv[1];
-    const auto names = split_case_names(argv[2]);
     if (argc != 3 || (mode != "--cases" && mode != "--except")) {
         std::printf("usage: [--cases|--except] name,name\n");
         return 1;
     }
+    const auto names = split_case_names(argv[2]);
     for (const auto& name : names) {
         bool known = false;
         for (const auto& test : cases()) known = known || name == test.name;

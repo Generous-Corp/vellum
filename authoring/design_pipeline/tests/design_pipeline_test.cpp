@@ -6,11 +6,14 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <sstream>
 #include <string_view>
 #include <system_error>
 
+#if defined(__APPLE__) || defined(__linux__)
 #include <unistd.h>
+#endif
 
 namespace {
 
@@ -283,6 +286,7 @@ CollectedImages collected_images(const da::ImportResult& result) {
     return out;
 }
 
+#if defined(__APPLE__) || defined(__linux__)
 // A design file read with load_design_file() is imported with the directory it
 // was read through: a directory renamed onto the design's path between the
 // read and the import is not where its assets come from; they are refused.
@@ -326,10 +330,41 @@ void test_assets_come_from_the_directory_the_design_was_read_from() {
     CHECK(after.refused);
     fs::remove_all(root, ec);
 }
+#endif
+
+// load_design_file() says why it returned nothing: a missing file, one over the
+// limit, and one the design's own directory does not contain are different
+// failures.
+void test_load_design_file_reports_why_it_failed() {
+    const auto root = fs::temp_directory_path() /
+                      ("vellum-design-load-reason-" + std::to_string(std::random_device{}()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    write_text(root / "design" / "page.html", "<html></html>");
+    write_text(root / "out" / "outside.html", "<html>out</html>");
+
+    da::LoadFailure why = da::LoadFailure::refused;
+    CHECK(da::load_design_file(root / "design" / "page.html", &why).has_value());
+    CHECK(why == da::LoadFailure::none);
+
+    CHECK(!da::load_design_file(root / "design" / "nothing.html", &why).has_value());
+    CHECK(why == da::LoadFailure::missing);
+
+    CHECK(!da::load_design_file(root / "design" / "page.html", &why, 4).has_value());
+    CHECK(why == da::LoadFailure::too_large);
+#if defined(__APPLE__) || defined(__linux__)
+    fs::create_symlink(root / "out" / "outside.html", root / "design" / "link.html", ec);
+    CHECK(!ec);
+    CHECK(!da::load_design_file(root / "design" / "link.html", &why).has_value());
+    CHECK(why == da::LoadFailure::refused);
+#endif
+    fs::remove_all(root, ec);
+}
 
 }  // namespace
 
 int main() {
+    test_load_design_file_reports_why_it_failed();
     test_api_version();
     test_import_matches_parser();
     test_emit_golden();
@@ -339,7 +374,9 @@ int main() {
     test_json_escapes_text();
     test_json_counts_alternate_frames_and_keeps_numbers_finite();
     test_asset_dir_collects_local_assets_without_failing();
+#if defined(__APPLE__) || defined(__linux__)
     test_assets_come_from_the_directory_the_design_was_read_from();
+#endif
     test_malformed_payload_fails_without_throwing();
     test_empty_payload_and_unknown_source_fail();
     test_unsupported_feature_is_partial_with_a_loss();

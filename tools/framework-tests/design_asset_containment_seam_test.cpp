@@ -236,9 +236,11 @@ FRAMEWORK_TEST(an_outward_symlink_swapped_in_before_the_lookup_is_refused_by_the
     write_bytes(design / "sub" / "art.png", "design-bytes");
     write_bytes(tmp.path / "out" / "art.png", "secret-bytes");
     bool swapped = false;
-    bool kernel_refused = false;
+    bool kernel_refused_escape = false;
+    bool kernel_refused_symlink = false;
     seam_action() = [&](std::string_view stage) {
-        if (stage == "kernel-refused") kernel_refused = true;
+        if (stage == "kernel-refused") kernel_refused_escape = true;
+        if (stage == "kernel-refused-symlink") kernel_refused_symlink = true;
         if (stage != "before-leaf-open" || swapped) return;
         std::error_code ec;
         fs::rename(design / "sub", design / ".sub-moved", ec);
@@ -248,7 +250,14 @@ FRAMEWORK_TEST(an_outward_symlink_swapped_in_before_the_lookup_is_refused_by_the
     const auto read = read_contained_asset(design / "sub" / "art.png", design);
     seam_action() = nullptr;
     CHECK(swapped);
-    CHECK(kernel_refused);
+    // The two kernel rejections are distinct: macOS (O_RESOLVE_BENEATH) refuses
+    // the outward symlink as an escape, Linux (RESOLVE_NO_SYMLINKS) refuses
+    // any symlink with ELOOP. Exactly the applicable one must fire.
+#if defined(__APPLE__)
+    CHECK(kernel_refused_escape && !kernel_refused_symlink);
+#else
+    CHECK(kernel_refused_symlink && !kernel_refused_escape);
+#endif
     CHECK(read.status == ContainedAssetStatus::outside);
     CHECK(read.bytes.empty());
 }

@@ -813,9 +813,14 @@ struct DesignIrJsonOptions {
 };
 
 /// A design's directory, opened once when the design is opened. On macOS and
-/// Linux it holds the directory open and records which directory it is, so
-/// the files read through it later come from that directory and no other.
-/// Other platforms record the path only.
+/// Linux it holds the directory open and records which directory it is, and
+/// every file is opened beneath that held directory. Where the kernel confines
+/// the lookup (O_RESOLVE_BENEATH on macOS, openat2 RESOLVE_BENEATH on Linux
+/// other than Android) the lookup cannot leave the directory's tree even if a
+/// component is renamed during it. Elsewhere (older macOS, Linux without
+/// openat2, Android) the open walks one component at a time and is best effort
+/// against a concurrent rename inside the tree. Other platforms record the path
+/// only.
 struct DesignDirectory;
 
 /// Opens `directory` as the design's directory. The handle is always

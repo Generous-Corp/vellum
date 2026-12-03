@@ -114,6 +114,12 @@ ContainedAsset read_contained_asset(const std::filesystem::path& path,
 ///    static design package cannot race the walk, and a process of the same
 ///    user that can rename inside the tree already has that user's access to
 ///    the files it could point the read at.
+///    Unsupported setup: an importer that reads a design directory a
+///    lower-trust process (a sandboxed lane, CI or PR code, a downloaded
+///    package's scripts) can write, on a platform where the kernel does not
+///    confine the lookup. There the walk gives no guarantee against a
+///    concurrent rename. Where the kernel confines the lookup, that setup is
+///    covered.
 /// Either way, as defence in depth, the file's kernel path must lie strictly
 /// beneath the directory's current kernel path, and the directory must still
 /// be at its path, before the read and after it; a check that fails discards

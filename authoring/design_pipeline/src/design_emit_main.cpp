@@ -214,9 +214,22 @@ int run(const Options& options) {
     }
     // The document's directory is opened first and the document read through
     // it, so the assets it names come from the same directory.
-    const auto loaded = da::load_design_file(options.input);
-    if (!loaded)
-        return report(options, 1, "source_not_found", "cannot read " + options.input.string(), {}, {});
+    da::LoadFailure load_failure = da::LoadFailure::none;
+    const auto loaded = da::load_design_file(options.input, &load_failure);
+    if (!loaded) {
+        switch (load_failure) {
+            case da::LoadFailure::too_large:
+                return report(options, 1, "source_too_large",
+                              options.input.string() + " is larger than the design size limit", {}, {});
+            case da::LoadFailure::refused:
+                return report(options, 1, "source_refused",
+                              "refused to read " + options.input.string() +
+                                  ": it is not readable through its own directory",
+                              {}, {});
+            default:
+                return report(options, 1, "source_not_found", "cannot read " + options.input.string(), {}, {});
+        }
+    }
     const auto& payload = loaded->payload;
 
     vellum::view::DesignIR ir;

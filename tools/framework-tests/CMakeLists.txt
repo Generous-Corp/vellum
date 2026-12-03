@@ -221,20 +221,32 @@ set_tests_properties(vellum.framework.design-ir-assets-exchange PROPERTIES
 # test can change the tree at an exact point inside one read. Only this test
 # carries the seam; the check below proves the shipped library does not.
 if(TARGET pulp-design-import AND (APPLE OR UNIX))
-    # Cases that need an atomic exchange, or a kernel that confines lookups
-    # beneath a directory, run as their own entry, which exits 77 (skipped)
-    # where the platform offers neither.
-    set(_containment_seam_platform_cases
-        "a_directory_exchanged_just_before_it_is_opened_is_refused,a_directory_moved_out_while_the_walk_holds_it_is_refused,an_outward_symlink_swapped_in_before_the_lookup_is_refused_by_the_kernel")
+    # Each platform capability is its own entry, which exits 77 (skipped) where
+    # that capability is missing, so a skip in one never reports the other's
+    # passing cases as skipped: atomic exchange, and a kernel that confines
+    # lookups beneath a directory.
+    set(_containment_seam_exchange_cases
+        "a_directory_exchanged_just_before_it_is_opened_is_refused,a_directory_moved_out_while_the_walk_holds_it_is_refused")
+    set(_containment_seam_kernel_cases
+        "an_outward_symlink_swapped_in_before_the_lookup_is_refused_by_the_kernel")
     vellum_add_framework_test(design-asset-containment-seam
         SOURCES design_asset_containment_seam_test.cpp
         UNITS Vellum::MirrorDesign_import
-        ARGS --except "${_containment_seam_platform_cases}")
-    add_test(NAME vellum.framework.design-asset-containment-seam-platform
+        ARGS --except "${_containment_seam_exchange_cases},${_containment_seam_kernel_cases}")
+    add_test(NAME vellum.framework.design-asset-containment-seam-exchange
         COMMAND vellum-framework-design-asset-containment-seam-test
-            --cases "${_containment_seam_platform_cases}")
-    set_tests_properties(vellum.framework.design-asset-containment-seam-platform PROPERTIES
+            --cases "${_containment_seam_exchange_cases}")
+    add_test(NAME vellum.framework.design-asset-containment-seam-kernel
+        COMMAND vellum-framework-design-asset-containment-seam-test
+            --cases "${_containment_seam_kernel_cases}")
+    set_tests_properties(vellum.framework.design-asset-containment-seam-exchange
+        vellum.framework.design-asset-containment-seam-kernel PROPERTIES
         LABELS framework SKIP_RETURN_CODE 77)
+    # A selection with no value must fail, never fall through to every case.
+    add_test(NAME vellum.framework.selection-without-names-fails
+        COMMAND vellum-framework-design-asset-containment-seam-test --cases)
+    set_tests_properties(vellum.framework.selection-without-names-fails PROPERTIES
+        LABELS framework WILL_FAIL TRUE)
     target_sources(vellum-framework-design-asset-containment-seam-test PRIVATE
         "${PROJECT_SOURCE_DIR}/framework/core/view/src/design_import.cpp")
     target_include_directories(vellum-framework-design-asset-containment-seam-test PRIVATE

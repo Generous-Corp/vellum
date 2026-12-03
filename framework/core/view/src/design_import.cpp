@@ -1204,8 +1204,10 @@ int open_beneath_in_kernel(int base_fd, const fs::path& relative, ContainedAsset
         VELLUM_CONTAINED_READ_STAGE("kernel-refused");
         status = ContainedAssetStatus::outside;
     } else {
-        // A symlink at the leaf, or anywhere on Linux, was not there when the
-        // path was judged: the tree changed since, and it is refused.
+        // A symlink at the leaf, or anywhere on Linux (RESOLVE_NO_SYMLINKS), was
+        // not there when the path was judged: the tree changed since, and it is
+        // refused.
+        if (error == ELOOP) VELLUM_CONTAINED_READ_STAGE("kernel-refused-symlink");
         status = error == ELOOP ? ContainedAssetStatus::outside : ContainedAssetStatus::missing;
     }
     return -1;

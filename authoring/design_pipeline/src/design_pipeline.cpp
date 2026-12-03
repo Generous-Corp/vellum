@@ -20,9 +20,6 @@ namespace {
 
 constexpr int kApiVersion = 1;
 constexpr int kJsonSchemaVersion = 1;
-// The largest design document load_design_file() reads.
-constexpr std::uint64_t kMaxDesignDocumentBytes = 256ull * 1024 * 1024;
-
 namespace view = vellum::view;
 
 Severity map_severity(view::ImportDiagnosticSeverity severity) {
@@ -320,21 +317,37 @@ const char* emit_target_name(EmitTarget target) noexcept {
     return "unknown";
 }
 
-std::optional<LoadedDesign> load_design_file(const std::filesystem::path& file) noexcept {
+std::optional<LoadedDesign> load_design_file(const std::filesystem::path& file,
+                                             LoadFailure* failure,
+                                             std::uint64_t max_bytes) noexcept {
+    const auto fail_with = [&](LoadFailure why) {
+        if (failure) *failure = why;
+        return std::nullopt;
+    };
+    if (failure) *failure = LoadFailure::none;
     try {
         std::error_code ec;
         const auto absolute = std::filesystem::absolute(file, ec);
-        if (ec || absolute.parent_path().empty()) return std::nullopt;
+        if (ec || absolute.parent_path().empty()) return fail_with(LoadFailure::refused);
         LoadedDesign loaded;
         loaded.asset_dir = absolute.parent_path();
         loaded.directory = view::open_design_directory(loaded.asset_dir);
-        auto payload = view::read_file_in_design_directory(*loaded.directory, absolute,
-                                                           kMaxDesignDocumentBytes);
-        if (!payload) return std::nullopt;
+        auto payload = view::read_file_in_design_directory(*loaded.directory, absolute, max_bytes);
+        if (!payload) {
+            // The reader reports only that nothing was returned; say why.
+            std::error_code status_ec;
+            const auto status = std::filesystem::symlink_status(absolute, status_ec);
+            if (status_ec || !std::filesystem::exists(status)) return fail_with(LoadFailure::missing);
+            if (std::filesystem::is_regular_file(status)) {
+                const auto size = std::filesystem::file_size(absolute, status_ec);
+                if (!status_ec && size > max_bytes) return fail_with(LoadFailure::too_large);
+            }
+            return fail_with(LoadFailure::refused);
+        }
         loaded.payload = std::move(*payload);
         return loaded;
     } catch (...) {
-        return std::nullopt;
+        return fail_with(LoadFailure::refused);
     }
 }
 

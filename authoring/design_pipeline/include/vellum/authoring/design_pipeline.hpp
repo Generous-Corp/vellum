@@ -33,6 +33,7 @@
 #include <vellum/view/design_codegen.hpp>
 #include <vellum/view/design_ir.hpp>
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -119,7 +120,23 @@ struct LoadedDesign {
 // in ImportInput (payload, asset_dir, asset_directory). nullopt when the file
 // cannot be read through its directory, including a file that is a symlink to
 // somewhere outside it.
-std::optional<LoadedDesign> load_design_file(const std::filesystem::path& file) noexcept;
+//
+// Why a document could not be loaded, so a caller can tell a missing file from
+// one the containment refused or one over the size limit.
+enum class LoadFailure {
+    none,
+    missing,   // nothing is at that path
+    too_large, // a regular file larger than the size limit
+    refused,   // present, but not readable through its directory (an outward
+               // symlink, a directory that changed, an unreadable file)
+};
+
+// The largest design document load_design_file() reads unless told otherwise.
+constexpr std::uint64_t kDefaultMaxDesignDocumentBytes = 256ull * 1024 * 1024;
+
+std::optional<LoadedDesign> load_design_file(
+    const std::filesystem::path& file, LoadFailure* failure = nullptr,
+    std::uint64_t max_bytes = kDefaultMaxDesignDocumentBytes) noexcept;
 
 enum class EmitTarget { js, cpp, swift };
 
