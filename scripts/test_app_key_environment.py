@@ -34,6 +34,12 @@ executing it: an entry main does not list, or a main-only entry widened to any
 ref, fails. When main has no copy of this file yet, the change adding it is
 the one introducing the baseline.
 
+The baseline is trusted data, but the code that enforces it is the
+candidate's own copy of this file, run from the candidate's lane manifest.
+Until vellum#967 binds it, by adding this file to check_release_policy.py's
+REQUIRED_LANE_SCRIPTS and to the release-path list, a pull request that removes
+the ratchet or its lane entry is caught only by review.
+
 A job that calls a reusable workflow cannot bind an environment, so an
 `environment:` on it is refused and a caller that passes the key on is an
 unprotected reader. Trigger shapes are checked for the events allowed here and
