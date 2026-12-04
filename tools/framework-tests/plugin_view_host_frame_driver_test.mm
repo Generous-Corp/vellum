@@ -387,6 +387,72 @@ FRAMEWORK_TEST(drag_motion_is_delivered_once_per_refresh_while_the_link_runs) {
     editor.close();
 }
 
+// An AU host closes an editor by taking the editor's container out of its
+// window: the editor's view keeps its superview, and the editor lives until the
+// container is released. Nothing it paints there is composited, so an editor
+// that animates stops painting, and paints again once it is back in a window.
+FRAMEWORK_TEST(an_editor_taken_out_of_its_window_with_its_container_stops_painting) {
+    Counter root;
+    PluginViewHost::Options options;
+    options.size = {static_cast<uint32_t>(kWidth), static_cast<uint32_t>(kHeight)};
+    options.use_gpu = true;
+    options.background_rgb = 0x05070A;
+    auto host = PluginViewHost::create(root, options);
+    CHECK(host != nullptr && host->gpu_surface() != nullptr);
+    if (!host || !host->gpu_surface()) return;
+    // Never ordered in: nothing reaches the screen.
+    NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, kWidth, kHeight)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    window.releasedWhenClosed = NO;
+    NSView* container = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kWidth, kHeight)];
+    [window.contentView addSubview:container];
+    host->attach_to_parent((__bridge void*)container);
+    run_main_loop_for(0.1);
+
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) return;
+    int ticks = 0;
+    const int id = subscribe_dirtying(*clock, root, ticks);
+    root.request_repaint();
+    run_main_loop_for(0.1);
+    const int floor = static_cast<int>(display_fps() * kSeconds / 3);
+
+    std::size_t start = host->presented_frame_count();
+    run_main_loop_for(kSeconds);
+    const auto animating = host->presented_frame_count() - start;
+
+    [container removeFromSuperview];
+    NSView* view = (__bridge NSView*)host->native_handle();
+    CHECK(view.superview == container && view.window == nil);
+    run_main_loop_for(0.1);
+    start = host->presented_frame_count();
+    const int ticks_out = ticks;
+    run_main_loop_for(1.0);
+    const auto out_of_window = host->presented_frame_count() - start;
+    const int ticked_out = ticks - ticks_out;
+
+    [window.contentView addSubview:container];
+    run_main_loop_for(0.1);
+    start = host->presented_frame_count();
+    run_main_loop_for(kSeconds);
+    const auto back = host->presented_frame_count() - start;
+    std::printf("animating %.1f s: %zu present(s); out of the window 1 s: %zu present(s), "
+                "%d tick(s); back in it %.1f s: %zu present(s)\n",
+                kSeconds, animating, out_of_window, ticked_out, kSeconds, back);
+    CHECK(static_cast<int>(animating) >= floor);  // control: it animates
+    CHECK(out_of_window == 0);
+    CHECK(ticked_out == 0);
+    CHECK(static_cast<int>(back) >= floor);
+
+    clock->unsubscribe(id);
+    host->detach();
+    host.reset();
+    [window close];
+}
+
 FRAMEWORK_TEST(the_frame_clock_is_cleared_on_detach_and_restored_on_attach) {
     Counter root;
     Editor editor;
