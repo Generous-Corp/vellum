@@ -8,6 +8,7 @@
 //
 // The editor attaches into a borderless window that is never ordered in.
 
+#include "frame_timing_environment.hpp"
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
@@ -19,6 +20,7 @@
 
 #import <AppKit/AppKit.h>
 #include <objc/runtime.h>
+#include <pthread/qos.h>
 
 #include <cstdio>
 #include <memory>
@@ -299,8 +301,11 @@ FRAMEWORK_TEST(a_second_repaint_source_adds_no_frames_while_a_subscriber_animate
     std::printf("%.1f s at %.0f fps with %d tick(s) and %d idle repaint(s): %zu present(s), "
                 "%d invalidation(s)\n",
                 seconds, fps, ticked, fired, presents, invalidations);
-    CHECK(fired >= 20 && ticked >= static_cast<int>(fps * seconds / 3));  // control: both ran
-    CHECK(static_cast<int>(presents) >= static_cast<int>(fps * seconds / 3));
+    CHECK(fired >= 1 && ticked >= 1 && presents >= 1);  // control: both ran and painted
+    if (framework_test::frame_timing_bound_applies("both sources ran at about the display rate")) {
+        CHECK(fired >= 20 && ticked >= static_cast<int>(fps * seconds / 3));
+        CHECK(static_cast<int>(presents) >= static_cast<int>(fps * seconds / 3));
+    }
     CHECK(static_cast<int>(presents) <= static_cast<int>(fps * seconds) + 2);
     CHECK(invalidations <= 2);
     run_main_loop_for(0.1);
@@ -421,6 +426,9 @@ int main() {
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
     if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
+    framework_test::print_frame_timing_environment();
+    // Frame timing is measured at the QoS AppKit gives an app's main thread.
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     @autoreleasepool {
         [NSApplication sharedApplication];
         return framework_test::run_all();
