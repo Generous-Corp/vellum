@@ -601,6 +601,66 @@ FRAMEWORK_TEST(a_dialog_control_removed_by_its_tab_handler_is_not_touched) {
     }
 }
 
+// A text field, or an open menu, left focused behind a dialog is as inert as
+// the rest of the content behind it: the dialog's keys never reach it, Tab
+// moves the focus into the dialog, and Musical Typing keys reach the DAW
+// instead of typing into the field.
+FRAMEWORK_TEST(a_field_or_menu_focused_behind_a_dialog_is_inert) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        for (const bool menu : {false, true}) {
+            Daw daw;
+            Editor e;
+            CHECK(e.open(daw.content));
+            if (!e.view)
+                return;
+            ComboBox* combo = nullptr;
+            View* behind = e.field;
+            if (menu) {
+                auto owned = std::make_unique<ComboBox>();
+                combo = owned.get();
+                combo->set_bounds({200, 10, 160, 24});
+                combo->set_items({"A", "B", "C"});
+                combo->set_focusable(true);
+                e.root.add_child(std::move(owned));
+                behind = combo;
+            }
+            transfer_input_focus(e.root, behind);
+            if (combo != nullptr) {
+                KeyEvent open;
+                open.key = KeyCode::enter;
+                open.is_down = true;
+                CHECK(combo->on_key_event(open));
+            }
+            const int selected_before = combo != nullptr ? combo->selected() : 0;
+            std::vector<std::unique_ptr<View>> controls;
+            controls.push_back(std::make_unique<PressButton>());
+            View* first = controls.back().get();
+            controls.push_back(std::make_unique<PressButton>());
+            open_dialog(e, std::move(controls));
+            e.sync();
+            CHECK(daw.window.firstResponder == e.view);
+
+            daw.press(@" ", 49);
+            daw.press(@"\r", 36);
+            daw.press(function_key(NSDownArrowFunctionKey), 125);
+            CHECK(daw.daw_downs() == 0);
+            CHECK(e.field->text().empty());
+            if (combo != nullptr) {
+                CHECK(combo->selected() == selected_before);
+            }
+
+            daw.press(@"a", 0);
+            CHECK(daw.daw_downs() == 1);
+            CHECK(e.field->text().empty());
+
+            daw.press(@"\t", 48);
+            CHECK(focused_input_under_root(e.root) == first);
+            CHECK(daw.daw_downs() == 1);
+        }
+    }
+}
+
 } // namespace
 
 int main() {

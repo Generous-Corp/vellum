@@ -315,28 +315,42 @@ bool is_modal_dialog_key(KeyCode key, std::uint16_t modifiers) {
 // The open dialog that governs the keyboard, or nullptr when an open menu or a
 // focused navigation view has it instead. A text field inside the dialog still
 // takes its own keys; only Tab is shared with the dialog (see handle_modal_key).
-View* dialog_holding_keys(View* root) {
-    if (root == nullptr) return nullptr;
-    View* focus = focused_under(root);
-    if (ComboBox::active_popup_in(*root) != nullptr ||
-        (focus != nullptr && focus->accepts_navigation_input()))
-        return nullptr;
-    return open_modal_dialog(root);
-}
-
-View* modal_owning_keys(View* root) {
-    if (root == nullptr || text_input_focused(root)) return nullptr;
-    return dialog_holding_keys(root);
-}
-
 bool is_inside(View* view, View* ancestor) {
     for (View* v = view; v != nullptr; v = v->parent())
         if (v == ancestor) return true;
     return false;
 }
 
+View* dialog_holding_keys(View* root) {
+    View* dialog = open_modal_dialog(root);
+    if (dialog == nullptr) return nullptr;
+    // A menu or navigation view inside the dialog takes the menu rule while
+    // it is open. One behind the dialog is inert and never takes the keys.
+    View* focus = focused_under(root);
+    // active_popup_in answers for the whole tree, so check containment here.
+    if (is_inside(ComboBox::active_popup_in(*root), dialog) ||
+        (focus != nullptr && !focus->accepts_text_input() &&
+         focus->accepts_navigation_input() && is_inside(focus, dialog)))
+        return nullptr;
+    return dialog;
+}
+
+// A focused text field owns the keys only when no dialog is open, or when the
+// field is inside the dialog. A field left focused behind a dialog is inert,
+// like the rest of the content behind it.
+bool text_field_owns_keys(View* root) {
+    if (!text_input_focused(root)) return false;
+    View* dialog = open_modal_dialog(root);
+    return dialog == nullptr || is_inside(focused_under(root), dialog);
+}
+
+View* modal_owning_keys(View* root) {
+    if (root == nullptr || text_field_owns_keys(root)) return nullptr;
+    return dialog_holding_keys(root);
+}
+
 bool editor_keeps_key(View* root, NSEvent* event) {
-    if (text_input_focused(root)) return !is_command_or_control(event);
+    if (text_field_owns_keys(root)) return !is_command_or_control(event);
     const KeyCode key = mac_geometry::key_code_from_ns(event.keyCode);
     const std::uint16_t mods = mac_geometry::modifiers_from_ns_flags(event.modifierFlags);
     if (modal_owning_keys(root) != nullptr) return is_modal_dialog_key(key, mods);
@@ -348,8 +362,8 @@ bool editor_keeps_key(View* root, NSEvent* event) {
 // - Tab and Shift-Tab: the focused control inside the dialog (a text field
 //   included) is offered the key first; if it declines, focus moves to the
 //   dialog's next or previous control and wraps inside the dialog. A control
-//   focused behind the dialog is never offered the key: focus moves into the
-//   dialog instead.
+//   or text field focused behind the dialog is never offered the key: focus
+//   moves into the dialog instead.
 // - Any other dialog key while the focus is behind the dialog: the content
 //   behind a dialog is inert, so the key goes nowhere. Escape still reaches the
 //   dialog through the window view's own handling.
@@ -369,21 +383,25 @@ bool handle_modal_key(VellumMirrorView* host, NSEvent* event) {
     View* current = focused_under(root);
     const bool in_dialog = is_inside(current, dialog);
     if (!is_tab) {
-        if (text_input_focused(root) || in_dialog || key.key == KeyCode::escape) return false;
+        if (in_dialog || key.key == KeyCode::escape) return false;
         [host setNeedsDisplay:YES];
         return true;
     }
     View* from = nullptr;
     if (in_dialog) {
+        ViewCapture offered;
+        offered.set(current);
         if (deliver_key_event(*current, key)) {
             [host setNeedsDisplay:YES];
             return true;
         }
         // The control's handler may have moved the focus itself, or removed
-        // the control. Read the focus again: an explicit move stands, and a
-        // removed control is never touched again.
+        // the control (another view may now live at its address). Compare by
+        // identity, not address: an explicit move stands, and a removed
+        // control is never touched again.
+        View* still = offered.live_in(*root);
         View* after = focused_under(root);
-        if (after != nullptr && after != current) {
+        if (after != nullptr && after != still) {
             [host setNeedsDisplay:YES];
             return true;
         }
@@ -392,7 +410,7 @@ bool handle_modal_key(VellumMirrorView* host, NSEvent* event) {
             [host setNeedsDisplay:YES];
             return true;
         }
-        from = is_inside(after, dialog) ? after : nullptr;
+        from = after != nullptr && is_inside(after, dialog) ? after : nullptr;
     }
     View* next = (key.modifiers & kModShift) != 0 ? View::focus_prev(*dialog, from)
                                                   : View::focus_next(*dialog, from);
@@ -470,7 +488,7 @@ void install_key_ownership(Class cls) {
     // claim a plain key; a Command chord reaches the root's global hook.
     add_typed_method(cls, @selector(performKeyEquivalent:), std::string(@encode(BOOL)) + "@:@", ^BOOL(VellumMirrorView* host, NSEvent* event) {
         View* root = host.rootView;
-        if (root == nullptr || text_input_focused(root))
+        if (root == nullptr || text_field_owns_keys(root))
             return super_bool_event(host, @selector(performKeyEquivalent:), event);
         // A DAW can claim Space or Return here, before keyDown:, for its
         // transport. While a dialog holds the editor's keyboard, its keys are
