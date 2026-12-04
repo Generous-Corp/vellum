@@ -31,7 +31,9 @@ on it.
   something is moving, return `false` from the subscriber once it settles,
   release the subscription when the clock changes or the view goes away
   (check the clock's `liveness_token()` first), and otherwise advance from the
-  embedding's idle tick (in Pulp, the editor's `editor_idle()`).
+  host's idle callback (`PluginViewHost::set_idle_callback`, which an
+  embedding may forward to the view; Pulp, for example, calls the root
+  view's `editor_idle()`).
 - **Sample processor data on the idle tick.** Meters and analysers read their
   data on the idle tick and request a repaint only when the value moved or a
   decay is still visible. They need no timer of their own. A processor that
@@ -62,10 +64,10 @@ on it.
 - **A knob click shouldn't take the keyboard.** Take first responder only
   while a text field (or a control that navigates by keyboard while open, such
   as an open combo box) is focused, and return the keyboard to the view that
-  had it. Taking it on every click steals the DAW's shortcuts. It can also
-  cost memory: in one macOS measurement (a CLAP plug-in in an off-screen probe
-  host), the first click made AppKit initialize `NSTextInputContext`, loaded
-  image count went from 829 to 1264, and resident memory rose by about 24 MB.
+  had it. Taking it on every click steals the DAW's shortcuts. On macOS it can
+  also cost memory: a first-responder change can make AppKit initialize
+  `NSTextInputContext` and load several hundred system frameworks that the
+  host had not loaded.
 
 ## Open, load and memory
 
@@ -96,10 +98,15 @@ run three sets in rotation (A1, A2, B, A1, A2, B, ...) until each has at least
 10 runs, after one discarded warm-up run of each build. Keep every other run;
 a run that crashed or never opened the editor fails the comparison rather than
 being dropped. For each metric, the noise floor is the absolute difference
-between the medians of A1 and A2, and B passes when its median is at or below
-the median of A1 and A2 together plus that floor. Pulp's `tools/testing/daw-smoke/reaper_perf_capture.py --recipe
-row10-editor-ab` runs a stricter version of this comparison (a permutation
-test per metric). The
+between the medians of A1 and A2. For a lower-is-better metric (editor open,
+first content, main-thread time per event, presents per interaction, peak
+RSS, load time), B passes when its median is at or below the median of A1 and
+A2 together plus that floor. Frame counts while something animates are not
+lower-is-better: there B passes only when every animated part changes at least
+at A's rate with live audio, because fewer frames can mean a frozen animation.
+Pulp's `tools/testing/daw-smoke/reaper_perf_capture.py --recipe row10-editor-ab`
+runs a stricter version of the timing comparison (a permutation test per
+metric). The
 [parity tools](../tools/parity/README.md) record the host-side observations.
 
 - **Open time ends at the first frame with content**, not when attach returns
