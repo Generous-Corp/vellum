@@ -278,6 +278,8 @@
       "vellum.framework.native-trace",
       "vellum.framework.plugin-view-host-first-frame",
       "vellum.framework.plugin-view-host-first-frame-required-failure",
+      "vellum.framework.plugin-view-host-frame-driver",
+      "vellum.framework.plugin-view-host-frame-driver-required-failure",
       "vellum.framework.plugin-view-host-idle-after-click",
       "vellum.framework.plugin-view-host-idle-after-click-required-failure",
       "vellum.framework.plugin-view-host-offscreen",

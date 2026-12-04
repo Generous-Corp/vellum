@@ -541,19 +541,36 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
         set_tests_properties(vellum.framework.plugin-view-host-idle-after-click PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-idle-after-click)
+        # A plug-in editor with a FrameClock subscriber is driven by a display
+        # link: subscribers tick once per refresh, a second repaint source adds
+        # no frames, and a static editor presents nothing. The window is never
+        # ordered in.
+        vellum_add_framework_test(plugin-view-host-frame-driver
+            SOURCES plugin_view_host_frame_driver_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-frame-driver-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-plugin-view-host-frame-driver-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-frame-driver-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-frame-driver PROPERTIES
+            TIMEOUT 60)
+        vellum_framework_gpu_probe(plugin-view-host-frame-driver)
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
             "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
             "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
             "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
-            "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm")
+            "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
+            "plugin_view_host_frame_driver_test.mm")
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
         "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
         "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
-        "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm")
+        "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
+        "plugin_view_host_frame_driver_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
