@@ -7,19 +7,21 @@
 # round. A modified tree therefore adds a hash of its changes (tracked edits
 # plus untracked files git does not ignore) to the identity.
 #
-# Configure computes the identity once. A clean configure is checked again at
-# build time: if the revision moved or the tree became modified, the build
-# stops and the next build reconfigures, so a clean identity is never stamped
-# on other code. A configure that is already modified skips that check; its
-# identity can never equal a release one.
+# Configure computes the identity once, and every build checks it again before
+# anything that carries it compiles. If the revision moved or the tree changed
+# in any way since configure, clean or modified, the build stops and the next
+# build reconfigures with a fresh identity, so one identity never names two
+# different builds.
 #
 # Included by VellumMirror.cmake, and run as a script for the build-time check:
-#   cmake -DVELLUM_SOURCE_DIR=<dir> -DVELLUM_EXPECTED_SOURCE=<identity>
-#         -DVELLUM_RECONFIGURE_STAMP=<file> -P VellumRuntimeSource.cmake
+#   cmake -DVELLUM_SOURCE_DIR=<dir> -DVELLUM_PYTHON=<python3>
+#         -DVELLUM_EXPECTED_SOURCE=<identity> -DVELLUM_RECONFIGURE_STAMP=<file>
+#         -P VellumRuntimeSource.cmake
 
 # Sets <out_var> to "source=<revision>" for a clean tree, or
 # "source=<revision>|modified=<sha256>" for a tree with uncommitted changes.
-function(vellum_runtime_source_identity source_dir out_var)
+# <python> is a Python 3 interpreter; it lists untracked files byte-safely.
+function(vellum_runtime_source_identity source_dir python out_var)
     execute_process(
         COMMAND git -C "${source_dir}" rev-parse HEAD
         OUTPUT_VARIABLE revision
@@ -40,28 +42,15 @@ function(vellum_runtime_source_identity source_dir out_var)
     if(NOT result EQUAL 0)
         message(FATAL_ERROR "Vellum: runtime identity could not read the source tree's changes")
     endif()
-    # Untracked files git does not ignore, by name and content.
+    # Untracked files git does not ignore, by path and content.
     execute_process(
-        COMMAND git -C "${source_dir}" -c core.quotePath=false
-                ls-files --others --exclude-standard
-        OUTPUT_VARIABLE names
+        COMMAND "${python}" -I
+                "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/runtime_source_untracked.py" "${source_dir}"
+        OUTPUT_VARIABLE untracked
         OUTPUT_STRIP_TRAILING_WHITESPACE
         RESULT_VARIABLE result)
     if(NOT result EQUAL 0)
         message(FATAL_ERROR "Vellum: runtime identity could not list untracked files")
-    endif()
-    set(untracked "")
-    if(NOT names STREQUAL "")
-        string(REPLACE "\n" ";" names "${names}")
-        list(SORT names)
-        foreach(name IN LISTS names)
-            if(EXISTS "${source_dir}/${name}" AND NOT IS_DIRECTORY "${source_dir}/${name}")
-                file(SHA256 "${source_dir}/${name}" content)
-            else()
-                set(content "unreadable")
-            endif()
-            string(APPEND untracked "${name}=${content}\n")
-        endforeach()
     endif()
 
     if(tracked STREQUAL "" AND untracked STREQUAL "")
@@ -72,11 +61,55 @@ function(vellum_runtime_source_identity source_dir out_var)
     endif()
 endfunction()
 
-if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
-    if(NOT DEFINED VELLUM_SOURCE_DIR OR NOT DEFINED VELLUM_EXPECTED_SOURCE)
-        message(FATAL_ERROR "VellumRuntimeSource.cmake needs VELLUM_SOURCE_DIR and VELLUM_EXPECTED_SOURCE")
+# Computes the identity of <source_dir> into <out_var> and arranges for every
+# build to check it: a reconfigure stamp that is a configure dependency of the
+# calling directory, and the vellum-runtime-source-check target, which fails
+# and touches the stamp when the tree no longer matches. Targets that carry
+# the identity must be passed to vellum_runtime_source_checked().
+function(vellum_runtime_source_track source_dir python out_var)
+    vellum_runtime_source_identity("${source_dir}" "${python}" identity)
+    set(stamp "${CMAKE_BINARY_DIR}/vellum-runtime-source.reconfigure")
+    if(NOT EXISTS "${stamp}")
+        file(TOUCH "${stamp}")
     endif()
-    vellum_runtime_source_identity("${VELLUM_SOURCE_DIR}" current)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${stamp}")
+    add_custom_target(vellum-runtime-source-check ALL
+        COMMAND "${CMAKE_COMMAND}"
+            "-DVELLUM_SOURCE_DIR=${source_dir}"
+            "-DVELLUM_PYTHON=${python}"
+            "-DVELLUM_EXPECTED_SOURCE=${identity}"
+            "-DVELLUM_RECONFIGURE_STAMP=${stamp}"
+            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/VellumRuntimeSource.cmake"
+        COMMENT "Checking the source tree still matches the runtime identity"
+        VERBATIM)
+    set(${out_var} "${identity}" PARENT_SCOPE)
+endfunction()
+
+# Makes <target> wait for the source check, so nothing that carries the
+# identity compiles from a tree the identity no longer names. An alias is
+# resolved to its target; an imported target has no build step to order.
+function(vellum_runtime_source_checked target)
+    if(NOT TARGET vellum-runtime-source-check)
+        message(FATAL_ERROR "Vellum: call vellum_runtime_source_track() before checking ${target}")
+    endif()
+    get_target_property(aliased "${target}" ALIASED_TARGET)
+    if(aliased)
+        set(target "${aliased}")
+    endif()
+    get_target_property(imported "${target}" IMPORTED)
+    if(imported)
+        message(FATAL_ERROR "Vellum: ${target} is imported and cannot wait for the source check")
+    endif()
+    add_dependencies("${target}" vellum-runtime-source-check)
+endfunction()
+
+if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
+    if(NOT DEFINED VELLUM_SOURCE_DIR OR NOT DEFINED VELLUM_EXPECTED_SOURCE OR
+       NOT DEFINED VELLUM_PYTHON)
+        message(FATAL_ERROR
+            "VellumRuntimeSource.cmake needs VELLUM_SOURCE_DIR, VELLUM_PYTHON and VELLUM_EXPECTED_SOURCE")
+    endif()
+    vellum_runtime_source_identity("${VELLUM_SOURCE_DIR}" "${VELLUM_PYTHON}" current)
     if(DEFINED VELLUM_PRINT_SOURCE)
         message("${current}")
     elseif(NOT current STREQUAL VELLUM_EXPECTED_SOURCE)

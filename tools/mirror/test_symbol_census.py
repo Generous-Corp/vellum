@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import re
 import subprocess
@@ -25,6 +26,28 @@ spec.loader.exec_module(sc)
 ANCHOR = "_vellum_mirror_forwarding_anchor"
 FN = "__ZN6vellum8graphics11clip_extentEv"
 PULP_FN = "__ZN4pulp4view4drawEv"
+
+
+def current_runtime_images(build: Path, identity: str) -> tuple[list[Path], list[Path]]:
+    """The mirror dylibs and the provider the build's current configure names.
+
+    A build directory keeps images from earlier identities. The configure
+    writes runtime-images.json (VellumMirror.cmake) with the current file
+    names; the other mirror units carry the identity in their names.
+    """
+    manifest = build / "runtime-images.json"
+    if not manifest.is_file():
+        raise FileNotFoundError(f"{manifest} is missing; configure the build first")
+    named = {key: build / Path(value).name
+             for key, value in json.loads(manifest.read_text(encoding="utf-8")).items()}
+    missing = sorted(str(path) for path in named.values() if not path.is_file())
+    if missing:
+        raise FileNotFoundError("runtime-images.json names images that were not built: "
+                                + ", ".join(missing))
+    provider = named.pop("provider")
+    images = set(named.values())
+    images.update(build.glob(f"libvellum-mirror-*-{identity}.dylib"))
+    return sorted(images), [provider]
 
 
 def listing(*rows: str) -> str:
@@ -99,9 +122,18 @@ class MirrorRuntimeIdentityTest(unittest.TestCase):
             'string(TOUPPER "${_key}" _key)',
             'set(_provided "SDL3-static")',
             'set(APPLE TRUE)',
+            'function(vellum_runtime_source_checked target)',
+            'set_property(GLOBAL PROPERTY _sdl_checked "${target}")',
+            'endfunction()',
             condition,
             'if(NOT _sdl_rename_taken)',
             'message(FATAL_ERROR "SDL rename branch was not taken")',
+            'endif()',
+            # The renamed classes carry the identity, so the archive waits for
+            # the source check.
+            'get_property(_sdl_checked GLOBAL PROPERTY _sdl_checked)',
+            'if(NOT _sdl_checked STREQUAL "SDL3-static")',
+            'message(FATAL_ERROR "SDL3-static does not wait for the source check")',
             'endif()',
         )) + "\n"
         with tempfile.TemporaryDirectory() as tmp:
@@ -116,10 +148,8 @@ class MirrorRuntimeIdentityTest(unittest.TestCase):
         build = Path(os.environ["VELLUM_RUNTIME_IDENTITY_BUILD"])
         identity = os.environ["VELLUM_RUNTIME_IDENTITY_TAG"]
         objc_suffix = "_" + identity.replace("-", "_").replace(".", "_")
-        images = sorted(build.glob("libvellum-mirror-*.dylib"))
+        images, providers = current_runtime_images(build, identity)
         self.assertTrue(images, f"no mirror dylibs in {build}")
-        providers = sorted(build.glob("libvellum-skia-dawn-provider*.dylib"))
-        self.assertEqual(len(providers), 1, f"expected one provider in {build}")
 
         findings = []
         classes_seen = set()
@@ -138,6 +168,38 @@ class MirrorRuntimeIdentityTest(unittest.TestCase):
                         "the selected dylibs do not define the plug-in's Metal view base class")
         if findings:
             self.fail("\n".join(findings))
+
+
+class CurrentRuntimeImagesTest(unittest.TestCase):
+    def test_images_from_an_earlier_identity_are_left_out(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            for name in ("libvellum-mirror-canvas-new.dylib", "libvellum-mirror-canvas-old.dylib",
+                         "libvellum-mirror-view-core-new.dylib", "libvellum-mirror-view-core-old.dylib",
+                         "libvellum-skia-dawn-provider-new.dylib",
+                         "libvellum-skia-dawn-provider-old.dylib"):
+                (build / name).write_bytes(b"")
+            (build / "runtime-images.json").write_text(json.dumps({
+                "provider": "lib/libvellum-skia-dawn-provider-new.dylib",
+                "canvas": "lib/vellum/mirror/lib/libvellum-mirror-canvas-new.dylib",
+            }), encoding="utf-8")
+            images, providers = current_runtime_images(build, "new")
+            self.assertEqual([path.name for path in images],
+                             ["libvellum-mirror-canvas-new.dylib",
+                              "libvellum-mirror-view-core-new.dylib"])
+            self.assertEqual([path.name for path in providers],
+                             ["libvellum-skia-dawn-provider-new.dylib"])
+
+    def test_a_missing_manifest_or_image_is_an_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            with self.assertRaises(FileNotFoundError):
+                current_runtime_images(build, "new")
+            (build / "runtime-images.json").write_text(
+                json.dumps({"provider": "lib/libvellum-skia-dawn-provider-new.dylib"}),
+                encoding="utf-8")
+            with self.assertRaises(FileNotFoundError):
+                current_runtime_images(build, "new")
 
 
 class SymbolCensusTest(unittest.TestCase):
