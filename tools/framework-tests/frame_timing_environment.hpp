@@ -30,20 +30,36 @@ inline const char* qos_class_name(qos_class_t qos) {
     }
 }
 
-// The process's nice value; 0 when it cannot be read.
-inline int process_nice() {
-    errno = 0;
-    const int nice = getpriority(PRIO_PROCESS, 0);
-    return errno == 0 ? nice : 0;
+// The scheduling the process started with: its nice value and its main
+// thread's QoS. It is captured before main() runs, so a test that raises its
+// main thread's QoS later (as these tests do) cannot change what was seen.
+struct FrameTimingEnvironment {
+    int nice = 0;
+    qos_class_t qos = QOS_CLASS_UNSPECIFIED;
+};
+
+inline FrameTimingEnvironment& startup_environment_slot() {
+    static FrameTimingEnvironment environment;
+    return environment;
 }
 
-// The QoS the process started its main thread at, before a test raised it.
-inline qos_class_t process_start_qos() { return qos_class_main(); }
+// Runs before main(), on the main thread.
+[[gnu::constructor]] static void capture_frame_timing_environment() {
+    FrameTimingEnvironment& environment = startup_environment_slot();
+    errno = 0;
+    const int nice = getpriority(PRIO_PROCESS, 0);
+    environment.nice = errno == 0 ? nice : 0;
+    environment.qos = qos_class_self();
+}
+
+inline const FrameTimingEnvironment& startup_environment() {
+    return startup_environment_slot();
+}
 
 // Empty when frame-timing bounds can be judged here; otherwise why not.
 inline std::string frame_timing_skip_reason() {
-    const int nice = process_nice();
-    const qos_class_t qos = process_start_qos();
+    const int nice = startup_environment().nice;
+    const qos_class_t qos = startup_environment().qos;
     if (nice <= 0 && qos != QOS_CLASS_UTILITY && qos != QOS_CLASS_BACKGROUND) return {};
     return "frame-timing bounds need an un-niced, default-QoS process; nice=" +
            std::to_string(nice) + " qos=" + qos_class_name(qos);
@@ -60,8 +76,8 @@ inline bool frame_timing_bound_applies(const char* what) {
 
 // Printed once per run, so a log shows what the timing checks ran under.
 inline void print_frame_timing_environment() {
-    std::printf("frame-timing environment: nice=%d qos=%s\n", process_nice(),
-                qos_class_name(process_start_qos()));
+    std::printf("frame-timing environment: nice=%d qos=%s\n", startup_environment().nice,
+                qos_class_name(startup_environment().qos));
 }
 
 } // namespace framework_test
