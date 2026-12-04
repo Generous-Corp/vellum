@@ -173,8 +173,10 @@ def package_config_errors(config_text: str, expect: str, pin: dict[str, str] | N
     Perfetto runtime the foundation does not carry.
     """
     def value(name: str) -> str | None:
-        found = re.findall(rf'^set\({name} "?([^")]*)"?\)$', config_text, re.MULTILINE)
-        return found[0] if len(found) == 1 else None
+        # A value is either one quoted string, read without its quotes, or one
+        # unquoted word; a quote on only one side is not a line configure writes.
+        found = re.findall(rf'^set\({name} (?:"([^"]*)"|([^\s")]+))\)$', config_text, re.MULTILINE)
+        return found[0][0] or found[0][1] if len(found) == 1 else None
 
     tracing = value("Vellum_TRACING")
     version = value("Vellum_PERFETTO_VERSION")

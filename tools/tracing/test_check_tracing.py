@@ -104,6 +104,23 @@ class PackageConfig(unittest.TestCase):
         stray = generated_on.replace('"v57.2"', '"v57.2\\""')
         self.assertTrue(ct.package_config_errors(stray, "on", PIN))
 
+    def test_quoted_empty_and_unquoted_values_parse_exactly(self):
+        quoted = ('set(Vellum_TRACING ON)\n'
+                  'set(Vellum_PERFETTO_VERSION "v57.2")\n'
+                  'set(Vellum_PERFETTO_SHA256 "' + "c" * 64 + '")\n')
+        self.assertEqual(ct.package_config_errors(quoted, "on", PIN), [])
+        empty = 'set(Vellum_TRACING OFF)\nset(Vellum_PERFETTO_VERSION "")\nset(Vellum_PERFETTO_SHA256 "")\n'
+        self.assertEqual(ct.package_config_errors(empty, "off", None), [])
+        unquoted = ("set(Vellum_TRACING ON)\nset(Vellum_PERFETTO_VERSION v57.2)\n"
+                    "set(Vellum_PERFETTO_SHA256 " + "c" * 64 + ")\n")
+        self.assertEqual(ct.package_config_errors(unquoted, "on", PIN), [])
+
+    def test_a_quote_on_one_side_only_fails(self):
+        for broken in ('"v57.2', 'v57.2"'):
+            with self.subTest(value=broken):
+                text = self.config("ON", "v57.2", "c" * 64).replace('"v57.2"', broken)
+                self.assertTrue(ct.package_config_errors(text, "on", PIN), text)
+
     def test_a_missing_or_repeated_setting_fails(self):
         self.assertTrue(ct.package_config_errors("set(Vellum_TRACING ON)\n", "on", PIN))
         doubled = self.config("OFF") + "set(Vellum_TRACING ON)\n"
