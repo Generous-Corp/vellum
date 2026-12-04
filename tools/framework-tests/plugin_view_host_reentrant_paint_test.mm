@@ -129,6 +129,7 @@ FRAMEWORK_TEST(an_animating_view_paints_about_once_per_display_frame) {
     NSWindow* window = hidden_window();
     host->attach_to_parent((__bridge void*)window.contentView);
     const int before = root.paints;
+    const std::size_t presented = host->presented_frame_count();
     const double seconds = 0.5;
     NSDate* end = [NSDate dateWithTimeIntervalSinceNow:seconds];
     while ([end timeIntervalSinceNow] > 0) one_turn();
@@ -142,7 +143,48 @@ FRAMEWORK_TEST(an_animating_view_paints_about_once_per_display_frame) {
     // Paced by the display, not by how fast the main queue spins.
     CHECK(painted <= static_cast<int>(1.5 * fps * seconds) + 2);
     CHECK(painted >= static_cast<int>(fps * seconds / 4));  // control: it animated
+    // Each paint reached the screen's drawable, not only the canvas.
+    CHECK(host->presented_frame_count() - presented >= static_cast<std::size_t>(painted) - 1);
     root.animating = false;
+    for (int i = 0; i < 5; ++i) one_turn();
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+// An embedding may run its event loop from inside a block on the main dispatch
+// queue, pumping the run loop by hand. The main queue is serial, so nothing
+// else queued there runs until that block returns; the editor must still
+// present frames.
+FRAMEWORK_TEST(an_animating_view_presents_while_the_loop_runs_inside_a_main_queue_block) {
+    Animator root;
+    root.animating = true;
+    auto host = make_host(root);
+    if (!has_gpu(host.get())) return;
+    NSWindow* window = hidden_window();
+    PluginViewHost* raw = host.get();
+    Animator* animator = &root;
+    __block std::size_t presented_before = 0;
+    __block std::size_t presented_after = 0;
+    __block int painted = 0;
+    __block bool done = false;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        raw->attach_to_parent((__bridge void*)window.contentView);
+        presented_before = raw->presented_frame_count();
+        const int paints = animator->paints;
+        NSDate* end = [NSDate dateWithTimeIntervalSinceNow:0.3];
+        while ([end timeIntervalSinceNow] > 0) one_turn();
+        presented_after = raw->presented_frame_count();
+        painted = animator->paints - paints;
+        animator->animating = false;
+        done = true;
+    });
+    NSDate* limit = [NSDate dateWithTimeIntervalSinceNow:5.0];
+    while (!done && [limit timeIntervalSinceNow] > 0) one_turn();
+    std::printf("inside a main-queue block: %d paint(s), %zu presented in 0.3 s\n", painted,
+                presented_after - presented_before);
+    CHECK(done);
+    CHECK(presented_after - presented_before >= 5);
     for (int i = 0; i < 5; ++i) one_turn();
     host->detach();
     host.reset();
