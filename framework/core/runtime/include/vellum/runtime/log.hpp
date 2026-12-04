@@ -75,7 +75,7 @@ inline constexpr std::string_view kDefaultLogCategory = "pulp";
 
 VELLUM_RUNTIME_LOG_STATE_BEGIN
 
-namespace detail {
+namespace log_detail {
 
 struct LogSinkRegistry {
     std::mutex mutex;
@@ -169,14 +169,14 @@ inline void log_impl(LogLevel level, std::string_view message) {
     log_impl(level, kDefaultLogCategory, message);
 }
 
-} // namespace detail
+} // namespace log_detail
 
 /// Install `sink` as the process-wide log sink and return the previous one
 /// (empty if none). Passing an empty function removes the sink. The swap is
 /// thread-safe: a record being delivered to the old sink finishes there, and
 /// the old sink may still run briefly on other threads after this returns.
 inline LogSink set_log_sink(LogSink sink) {
-    auto& registry = detail::log_sink_registry();
+    auto& registry = log_detail::log_sink_registry();
     std::shared_ptr<const LogSink> incoming;
     if (sink)
         incoming = std::make_shared<const LogSink>(std::move(sink));
@@ -196,13 +196,13 @@ template <typename... Args>
 void log_with_category(std::string_view category, LogLevel level, std::format_string<Args...> fmt,
                        Args&&... args) {
     auto msg = std::format(fmt, std::forward<Args>(args)...);
-    detail::log_impl(level, category, msg);
+    log_detail::log_impl(level, category, msg);
 }
 
 template<typename... Args>
 void log(LogLevel level, std::format_string<Args...> fmt, Args&&... args) {
     auto msg = std::format(fmt, std::forward<Args>(args)...);
-    detail::log_impl(level, msg);
+    log_detail::log_impl(level, msg);
 }
 
 template<typename... Args>

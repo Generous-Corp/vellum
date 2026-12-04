@@ -31,7 +31,7 @@
 namespace vellum::runtime {
 
 VELLUM_RUNTIME_LOG_STATE_BEGIN
-namespace detail {
+namespace log_detail {
 
 LogSinkRegistry& log_sink_registry() {
     static LogSinkRegistry* registry = new LogSinkRegistry;
@@ -43,7 +43,7 @@ bool& in_log_sink_dispatch() {
     return flag;
 }
 
-} // namespace detail
+} // namespace log_detail
 VELLUM_RUNTIME_LOG_STATE_END
 
 namespace fs = std::filesystem;

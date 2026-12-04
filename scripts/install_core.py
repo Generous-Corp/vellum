@@ -613,13 +613,22 @@ def runtime_images(manifest: bytes | None) -> dict[str, str]:
         images = json.loads(manifest)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise InstallError("malformed SDK runtime image manifest") from error
-    if not isinstance(images, dict) or images.keys() != stems.keys() or any(
-        not isinstance(images[name], str)
-        or not re.fullmatch(rf"{re.escape(stem)}(?:-[0-9a-f]+)?\.dylib", images[name])
-        for name, stem in stems.items()
+    allowed_keys = set(stems) | {"compile_definitions"}
+    if (
+        not isinstance(images, dict)
+        or set(images) - allowed_keys
+        or any(name not in images for name in stems)
+        or not isinstance(images.get("compile_definitions", []), list)
+        or any(not isinstance(definition, str)
+               for definition in images.get("compile_definitions", []))
+        or any(
+            not isinstance(images[name], str)
+            or not re.fullmatch(rf"{re.escape(stem)}(?:-[0-9a-f]+)?\.dylib", images[name])
+            for name, stem in stems.items()
+        )
     ):
         raise InstallError("invalid SDK runtime image paths")
-    return images
+    return {name: images[name] for name in stems}
 
 
 def derived_capabilities(

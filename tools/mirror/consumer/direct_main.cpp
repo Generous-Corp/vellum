@@ -6,7 +6,7 @@
 #include <vellum/runtime/log.hpp>
 #define VELLUM_MIRROR_CHECK_LOG_REGISTRY 1
 // The provider's one log registry accessor (runtime/log.hpp, shared build).
-#define VELLUM_MIRROR_LOG_REGISTRY_SYMBOL "_ZN6vellum7runtime16log_shared_state6detail17log_sink_registryEv"
+#define VELLUM_MIRROR_LOG_REGISTRY_SYMBOL "_ZN6vellum7runtime16log_shared_state10log_detail17log_sink_registryEv"
 #endif
 
 // The units are spelled vellum after the framework transfer and pulp before
@@ -63,11 +63,11 @@ int main(int argc, char** argv) {
     // Built with runtime-images.json's compile_definitions, this consumer's
     // logging reaches the registry the unit libraries log to, so a sink it
     // installs receives their records.
-    using Registry = vellum::runtime::detail::LogSinkRegistry& (*)();
+    using Registry = vellum::runtime::log_detail::LogSinkRegistry& (*)();
     auto const shared = reinterpret_cast<Registry>(dlsym(provider, VELLUM_MIRROR_LOG_REGISTRY_SYMBOL));
     if (shared == nullptr)
         return 7;
-    if (&vellum::runtime::detail::log_sink_registry() != &shared())
+    if (&vellum::runtime::log_detail::log_sink_registry() != &shared())
         return 8;
 #endif
     return 0;

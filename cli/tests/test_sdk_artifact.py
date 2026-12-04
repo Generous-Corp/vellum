@@ -40,6 +40,19 @@ VERSION = current_version()
 
 @unittest.skipUnless(shutil.which("cmake") and (shutil.which("shasum") or shutil.which("sha256sum")), "CMake/checksum tools unavailable")
 class SdkArtifactTests(unittest.TestCase):
+    def test_runtime_image_manifest_accepts_raw_consumer_definitions(self) -> None:
+        module = runpy.run_path(str(REPO / "scripts/install_core.py"))
+        images = {
+            "provider": "lib/libvellum-skia-dawn-provider-a1b2c3d4.dylib",
+            "canvas": "mirror/lib/libvellum-mirror-canvas-a1b2c3d4.dylib",
+            "foundation": "mirror/lib/libvellum-mirror-foundation-a1b2c3d4.dylib",
+            "state-core": "mirror/lib/libvellum-mirror-state-core-a1b2c3d4.dylib",
+            "compile_definitions": ["VELLUM_RUNTIME_LOG_SHARED_STATE=1"],
+        }
+        self.assertEqual(module["runtime_images"](json.dumps(images).encode()), {
+            name: images[name] for name in ("provider", "canvas", "foundation", "state-core")
+        })
+
     def test_installed_backend_inspection_does_not_write_bytecode(self) -> None:
         module = runpy.run_path(str(VALIDATOR))
         load_backend = module["load_installed_native_backend"]

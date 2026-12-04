@@ -1,6 +1,8 @@
 # Installs this build, then builds and runs the mirror consumer against the
 # installed package alone, proves the Phase-6 debts inert there, and proves
 # that one image cannot take two Skia/Dawn providers.
+cmake_minimum_required(VERSION 3.24)
+
 foreach(_required VELLUM_SOURCE_DIR VELLUM_BUILD_DIR VELLUM_MIRROR_DEPS_DIR VELLUM_MIRROR_ORIGIN VELLUM_INSTALL_LIBDIR Python3_EXECUTABLE)
     if(NOT DEFINED ${_required})
         message(FATAL_ERROR "mirror consumer test: ${_required} was not supplied")
@@ -40,6 +42,7 @@ _run("install" "${CMAKE_COMMAND}" --install "${VELLUM_BUILD_DIR}" --prefix "${_p
 file(READ "${_prefix}/share/vellum/runtime-images.json" _runtime_images)
 string(JSON _provider_relative GET "${_runtime_images}" provider)
 string(JSON _canvas_relative GET "${_runtime_images}" canvas)
+string(JSON _foundation_relative GET "${_runtime_images}" foundation)
 # The definitions a raw-path consumer compiles with, as the manifest lists them.
 set(_raw_definitions "")
 string(JSON _raw_definition_count LENGTH "${_runtime_images}" compile_definitions)
@@ -56,8 +59,10 @@ endif()
 string(REPLACE ";" "|" _raw_definitions_arg "${_raw_definitions}")
 set(_provider "${_prefix}/${_provider_relative}")
 set(_canvas "${_prefix}/${_canvas_relative}")
+set(_foundation "${_prefix}/${_foundation_relative}")
 get_filename_component(_provider_name "${_provider}" NAME)
 get_filename_component(_canvas_name "${_canvas}" NAME)
+get_filename_component(_foundation_name "${_foundation}" NAME)
 file(GLOB_RECURSE _package_files "${_prefix}/*.cmake")
 foreach(_package_file IN LISTS _package_files)
     file(READ "${_package_file}" _contents)
@@ -441,8 +446,9 @@ _run("consumer build" "${CMAKE_COMMAND}" --build "${_work}/consumer")
 _run("consumer run" "${_work}/consumer/vellum-mirror-consumer" "${VELLUM_MIRROR_ORIGIN}")
 
 # Keep a raw installed-consumer contract check separate from CMake target
-# transitivity. The consumer force-loads only MirrorCanvas, then resolves and
-# calls Color::from_hsv through its re-exported provider. This validates the
+# transitivity. The consumer force-loads MirrorCanvas, and links the foundation
+# image that owns the shared runtime log registry. It then resolves and calls
+# Color::from_hsv through the canvas's re-exported provider. This validates the
 # installed LC_REEXPORT_DYLIB path on older AppleClang/dyld combinations that
 # cannot statically bind a C++ symbol through an indirect re-export.
 file(MAKE_DIRECTORY "${_work}/direct")
@@ -460,13 +466,18 @@ set_target_properties(vellum-mirror-direct PROPERTIES
     IMPORTED_LOCATION "${VELLUM_MIRROR_CANVAS}"
     INTERFACE_INCLUDE_DIRECTORIES "${VELLUM_MIRROR_PREFIX}/mirror/include"
     INTERFACE_COMPILE_DEFINITIONS "${_raw_definitions}")
+add_library(vellum-mirror-foundation SHARED IMPORTED)
+set_target_properties(vellum-mirror-foundation PROPERTIES
+    IMPORTED_LOCATION "${VELLUM_MIRROR_FOUNDATION}")
 add_executable(vellum-mirror-direct-consumer direct_main.cpp)
-target_link_libraries(vellum-mirror-direct-consumer PRIVATE vellum-mirror-direct)
-# Retain only the canvas dylib as the explicit link input.
+target_link_libraries(vellum-mirror-direct-consumer PRIVATE
+    vellum-mirror-direct vellum-mirror-foundation)
+# Retain the canvas and foundation dylibs as the explicit link inputs.
 target_link_directories(vellum-mirror-direct-consumer PRIVATE
     "${VELLUM_MIRROR_PREFIX}/${VELLUM_INSTALL_LIBDIR}")
 target_link_options(vellum-mirror-direct-consumer PRIVATE
-    "LINKER:-needed_library,${VELLUM_MIRROR_CANVAS}")
+    "LINKER:-needed_library,${VELLUM_MIRROR_CANVAS}"
+    "LINKER:-needed_library,${VELLUM_MIRROR_FOUNDATION}")
 set_target_properties(vellum-mirror-direct-consumer PROPERTIES
     BUILD_RPATH "${VELLUM_MIRROR_PREFIX}/mirror/lib;${VELLUM_MIRROR_PREFIX}/${VELLUM_INSTALL_LIBDIR}")
 ]=])
@@ -478,6 +489,7 @@ _run("direct consumer configure" "${CMAKE_COMMAND}"
     "-DVELLUM_MIRROR_PREFIX=${_prefix}"
     "-DVELLUM_INSTALL_LIBDIR=${VELLUM_INSTALL_LIBDIR}"
     "-DVELLUM_MIRROR_CANVAS=${_canvas}"
+    "-DVELLUM_MIRROR_FOUNDATION=${_foundation}"
     "-DVELLUM_RAW_DEFINITIONS=${_raw_definitions_arg}")
 _run("direct consumer build" "${CMAKE_COMMAND}" --build "${_work}/direct-build")
 _run("direct consumer run" "${_work}/direct-build/vellum-mirror-direct-consumer"

@@ -88,6 +88,7 @@ target_include_directories(pulp-runtime
         $<BUILD_INTERFACE:${_pulp_build_info_dir}/$<CONFIG>>
         $<INSTALL_INTERFACE:include>
 )
+target_compile_definitions(pulp-runtime PUBLIC VELLUM_RUNTIME_LOG_SHARED_STATE=1)
 
 target_sources(pulp-runtime PRIVATE
     src/runtime.cpp
