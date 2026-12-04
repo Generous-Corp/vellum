@@ -76,6 +76,9 @@ on it.
 
 ## Open, load and memory
 
+These depend on what the embedding provides. Treat each as a check to make on
+your own host: use the hook where one exists, and measure the result.
+
 - **Prewarm scripts where the embedding supports it.** Compile an editor's
   scripts off the open path, for example when the plug-in loads, using the
   embedding's prewarm hook if it has one. Confirm it with a trace of a
@@ -89,9 +92,10 @@ on it.
   a deliberate ABI, and keep the editor's code in an image only an open editor
   loads, so audio-only instances, scans and bounces pay nothing for it.
 - **Keep cache keys few.** The canvas paragraph cache is process-wide and
-  bounded. Its key includes the text and the size, so each distinct string
-  at each size can become its own entry, and many one-off keys churn the
-  cache. Show readouts at the precision the label
+  bounded, and entries leave it through eviction, a font registration or an
+  explicit `clear()`, not because an editor closed. Its key includes the text
+  and the size, so each distinct string at each size can become its own
+  entry, and many one-off keys churn the cache. Show readouts at the precision the label
   displays, and change font sizes that scale with the window in steps. Give
   any cache you own a budget.
 
