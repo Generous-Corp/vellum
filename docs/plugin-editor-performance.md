@@ -31,9 +31,8 @@ on it.
   something is moving, return `false` from the subscriber once it settles,
   release the subscription when the clock changes or the view goes away
   (check the clock's `liveness_token()` first), and otherwise advance from the
-  host's idle callback (`PluginViewHost::set_idle_callback`, which an
-  embedding may forward to the view; Pulp, for example, calls the root
-  view's `editor_idle()`).
+  host's idle callback (`PluginViewHost::set_idle_callback`), forwarded to
+  the views that animate.
 - **Sample processor data on the idle tick.** Meters and analysers read their
   data on the idle tick and request a repaint only when the value moved or a
   decay is still visible. They need no timer of their own. A processor that
@@ -110,9 +109,7 @@ RSS, load time), B passes when its median is at or below the median of A1 and
 A2 together plus that floor. Frame counts while something animates are not
 lower-is-better: there B passes only when every animated part changes at least
 at A's rate with live audio, because fewer frames can mean a frozen animation.
-Pulp's `tools/testing/daw-smoke/reaper_perf_capture.py --recipe row10-editor-ab`
-runs a stricter version of the timing comparison (a permutation test per
-metric). The
+The
 [parity tools](../tools/parity/README.md) record the host-side observations.
 
 - **Open time ends at the first frame with content**, not when attach returns
