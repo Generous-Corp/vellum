@@ -1,3 +1,4 @@
+#define VELLUM_RUNTIME_LOG_STATE_IMPLEMENTATION
 #include <vellum/runtime/log_sink.hpp>
 
 #include <vellum/platform/special_dir.hpp>

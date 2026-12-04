@@ -56,6 +56,22 @@ set_tests_properties(vellum.framework.web-view-header-consumer PROPERTIES LABELS
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     web_view_header_consumer_test.cpp)
 
+# Logging stays usable for header-only consumers that do not link the runtime
+# library; runtime-linked images still resolve the shared registry from it.
+add_executable(vellum-framework-runtime-log-header-consumer-test
+    runtime_log_header_consumer_test.cpp)
+target_include_directories(vellum-framework-runtime-log-header-consumer-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/framework/core/runtime/include"
+    "${PROJECT_SOURCE_DIR}/framework/core/platform/include")
+set_target_properties(vellum-framework-runtime-log-header-consumer-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.runtime-log-header-consumer
+    COMMAND vellum-framework-runtime-log-header-consumer-test)
+set_tests_properties(vellum.framework.runtime-log-header-consumer PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    runtime_log_header_consumer_test.cpp)
+
 # Exercise the non-macOS stub on every test host without linking the native
 # view library, whose detector would otherwise mask a missing stub symbol.
 add_executable(vellum-framework-web-view-backend-stub-test
