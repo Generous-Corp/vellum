@@ -840,12 +840,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 
     # The plug-in view host leaves the keyboard to the DAW unless a text field
     # needs it; the window is never ordered in.
+    # The text-input frameworks case runs in a process of its own: a case that
+    # types into a field leaves them loaded for every case after it.
+    set(_key_ownership_text_input_case opening_clicking_and_closing_an_editor_load_no_text_input_frameworks)
     vellum_add_framework_test(plugin-view-host-key-ownership
         SOURCES plugin_view_host_key_ownership_test.mm
-        UNITS Vellum::MirrorView_core)
+        UNITS Vellum::MirrorView_core
+        ARGS --except "${_key_ownership_text_input_case}")
     target_link_libraries(vellum-framework-plugin-view-host-key-ownership-test PRIVATE
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-key-ownership PROPERTIES TIMEOUT 60)
+    add_test(NAME vellum.framework.plugin-view-host-text-input-frameworks
+        COMMAND vellum-framework-plugin-view-host-key-ownership-test --cases "${_key_ownership_text_input_case}")
+    set_tests_properties(vellum.framework.plugin-view-host-text-input-frameworks PROPERTIES
+        LABELS framework TIMEOUT 60)
 
     # Modifier-key changes through the plug-in
     # view host; the window is never ordered in.
