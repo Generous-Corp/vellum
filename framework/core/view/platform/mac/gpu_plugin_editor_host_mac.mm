@@ -21,6 +21,7 @@
 #import <QuartzCore/QuartzCore.h>
 #include <objc/runtime.h>
 #include <objc/message.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -237,7 +238,21 @@ BOOL super_bool_event(id self, SEL selector, NSEvent* event) {
     return reinterpret_cast<BOOL (*)(objc_super*, SEL, NSEvent*)>(objc_msgSendSuper)(&sup, selector, event);
 }
 
+id super_id(id self, SEL selector) {
+    objc_super sup{self, [VellumMirrorMetalView class]};
+    return reinterpret_cast<id (*)(objc_super*, SEL)>(objc_msgSendSuper)(&sup, selector);
+}
+
 void install_key_ownership(Class cls) {
+    // AppKit asks a text-input client view for its input context when the
+    // view joins or leaves a window, and the first such request initializes
+    // NSTextInputContext, which soft-links hundreds of system frameworks into
+    // a host that may never type. The editor offers one only while a text
+    // field is focused, which is also the only time it takes typed text.
+    add_typed_method(cls, @selector(inputContext), std::string(@encode(id)) + "@:", ^id(VellumMirrorView* host) {
+        if (!text_input_focused(host.rootView)) return nil;
+        return super_id(host, @selector(inputContext));
+    });
     add_typed_method(cls, @selector(acceptsFirstResponder), std::string(@encode(BOOL)) + "@:", ^BOOL(VellumMirrorView* host) {
         return editor_should_hold_keyboard(host.rootView);
     });
@@ -312,6 +327,41 @@ void install_key_ownership(Class cls) {
     }
 }
 
+// Work the host queues for later runs from the main run loop, in its common
+// modes, rather than from the main dispatch queue. The main queue is serial:
+// while one of its blocks runs (an embedding that drives its event loop from
+// inside a dispatched block, pumping the run loop by hand), nothing else
+// queued there runs, but run-loop blocks and timers still do. Common modes
+// keep the work running through live resize and menu tracking, as the main
+// queue would.
+void run_on_main_loop(dispatch_block_t block) {
+    CFRunLoopRef loop = CFRunLoopGetMain();
+    CFRunLoopPerformBlock(loop, kCFRunLoopCommonModes, block);
+    CFRunLoopWakeUp(loop);
+}
+
+// Same, `seconds` from now. A strict timer on a background queue keeps the
+// wait to the frame length (a main run-loop timer arrived several
+// milliseconds late, and an unstrict one is coalesced); its handler only
+// hands `block` to the main run loop.
+void run_on_main_loop_after(dispatch_block_t block, double seconds) {
+    dispatch_source_t timer = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT,
+        dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
+    dispatch_source_set_timer(
+        timer, dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(seconds * 1e9)),
+        DISPATCH_TIME_FOREVER, 0);
+    dispatch_source_set_event_handler(timer, ^{
+        dispatch_source_cancel(timer);
+        run_on_main_loop(block);
+    });
+    dispatch_resume(timer);
+#if !__has_feature(objc_arc)
+    // The event handler holds the timer until the cancel above completes.
+    dispatch_release(timer);
+#endif
+}
+
 class MacPluginViewHost final : public PluginViewHost {
 public:
     MacPluginViewHost(View& root, const Options& o)
@@ -324,7 +374,9 @@ public:
         view_.backgroundRGB = background_rgb_;
         view_.hostOwnsRootLayout = YES;
         view_.pointTransform = ^(Point pt) { return this->window_to_root_point(pt); };
-        view_.repaintBlock = ^{ this->paint(); };
+        // A repaint request never paints where it is made: it queues one
+        // frame on the main run loop (see queue_paint()).
+        view_.repaintBlock = ^{ this->queue_paint(); };
         view_.backingChangedBlock = ^{ this->handle_backing_change(); };
         gpu_ = render::GpuSurface::create_dawn();
         if (gpu_) {
@@ -480,6 +532,14 @@ public:
 #if !__has_feature(objc_arc)
         [[view_ retain] autorelease];
 #endif
+        // A paint never runs inside another. A view that resizes the host or
+        // presents from its own paint() gets the next queued frame instead.
+        if (painting_) {
+            queue_paint();
+            return false;
+        }
+        const PaintScope scope(*this, alive);
+        paint_started_ = std::chrono::steady_clock::now();
         // Focus can change without an input event (a script focuses or blurs a
         // field); a frame is where that is noticed.
         if (shares_keyboard_) sync_key_focus(view_, true);
@@ -542,6 +602,73 @@ public:
         clear_pending_dirty();
         return reached;
     }
+    // Queue one frame on the main run loop. Requests coalesce: while a frame is
+    // queued, more requests only join it. A request from outside a paint (an
+    // input handler, a timer, a script) runs on the next run-loop pass. A
+    // request made while a paint runs (a view animating by asking for a
+    // repaint from paint()) waits for one display refresh after that paint
+    // began, so painting never recurses and an animation advances one frame
+    // per refresh whether or not presents block. Requests AppKit makes while
+    // the host holds paints (attach, resize) are dropped; the host paints once
+    // afterwards.
+    void queue_paint() {
+        if (paint_held_) return;
+        // A frame a stationary-hover settle asked for continues that settle's
+        // chain; any other request starts a new one (see
+        // queue_stationary_hover_settle()).
+        if (!in_hover_settle_frame_ || painting_) queued_paint_starts_chain_ = true;
+        if (paint_queued_) return;
+        paint_queued_ = true;
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        MacPluginViewHost* host = this;
+        dispatch_block_t run = ^{
+            // The host may be gone by the time the run loop gets here.
+            if (!alive->load(std::memory_order_acquire)) return;
+            host->run_queued_paint(alive);
+        };
+        if (!painting_) {
+            run_on_main_loop(run);
+            return;
+        }
+        const auto due = paint_started_ + refresh_interval();
+        const auto wait = std::chrono::duration_cast<std::chrono::duration<double>>(
+            due - std::chrono::steady_clock::now());
+        run_on_main_loop_after(run, std::max(0.0, wait.count()));
+    }
+    // The refresh interval of the screen the editor is on, or of the main
+    // screen while it has no window.
+    std::chrono::nanoseconds refresh_interval() const {
+        NSScreen* screen = view_.window.screen ?: [NSScreen mainScreen];
+        NSInteger fps = screen ? screen.maximumFramesPerSecond : 0;
+        if (fps <= 0) fps = 60;
+        return std::chrono::nanoseconds(1'000'000'000LL / fps);
+    }
+    // Runs from the main run loop. A frame for a detached view paints nothing.
+    // Paint callbacks may throw or destroy this host: a throw is logged rather
+    // than let out of a block the run loop runs, and nothing of the host is
+    // touched once its token says it is gone.
+    void run_queued_paint(const std::shared_ptr<std::atomic<bool>>& alive) {
+        paint_queued_ = false;
+        const bool from_settle = !queued_paint_starts_chain_;
+        queued_paint_starts_chain_ = false;
+#if __has_feature(objc_arc)
+        VellumMirrorMetalView* view = view_;
+#else
+        VellumMirrorMetalView* view = [[view_ retain] autorelease];
+#endif
+        if (view == nil || view.superview == nil) return;
+        in_hover_settle_frame_ = from_settle;
+        try {
+            paint();
+        } catch (const std::exception& e) {
+            if (!alive->load(std::memory_order_acquire)) return;
+            runtime::log_warn("plug-in editor frame failed: {}", e.what());
+        } catch (...) {
+            if (!alive->load(std::memory_order_acquire)) return;
+            runtime::log_warn("plug-in editor frame failed: unknown exception");
+        }
+        if (alive->load(std::memory_order_acquire)) in_hover_settle_frame_ = false;
+    }
     void handle_backing_change() {
         const Settling settling(*this);
         resize_surfaces();
@@ -569,12 +696,12 @@ private:
         root_.layout_children_if_needed();
     }
     // Content may have moved under a pointer that did not, and no pointer
-    // event will say so. This host paints synchronously whenever anything asks
-    // for a repaint, so a frame can run inside any handler: a pointer, key,
-    // context-menu or timer callback, a script task, a drop. Settling hover
-    // there would run hover callbacks inside that handler's stack. The frame
-    // therefore queues the settle on the main queue, at most one at a time,
-    // and the queued block repaints when hover changed.
+    // event will say so. The host paints its own frames (attach, resize,
+    // backing change, first frame) inside whatever call asked for them, so a
+    // frame can run inside a handler's stack. Settling hover there would run
+    // hover callbacks inside that stack. The frame therefore queues the settle
+    // on the main run loop, at most one at a time, and the queued block
+    // repaints when hover changed.
     void queue_stationary_hover_settle() {
         // A frame something else asked for (input, a script, an animation)
         // starts a new chain; a frame a settle painted continues one, and the
@@ -587,15 +714,15 @@ private:
         settle_queued_ = true;
         const std::shared_ptr<std::atomic<bool>> alive = alive_;
         MacPluginViewHost* host = this;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            // The host may be gone by the time the queue gets here.
+        run_on_main_loop(^{
+            // The host may be gone by the time the run loop gets here.
             if (!alive->load(std::memory_order_acquire)) return;
             host->settle_stationary_hover(alive);
         });
     }
-    // Runs from the main queue. Layout, hover and paint callbacks all run in
+    // Runs from the main run loop. Layout, hover and paint callbacks all run in
     // here, and any of them may throw or destroy this host: a throw is logged
-    // rather than let out of a block the main queue runs, and nothing of the
+    // rather than let out of a block the run loop runs, and nothing of the
     // host is touched once its token says it is gone.
     void settle_stationary_hover(const std::shared_ptr<std::atomic<bool>>& alive) {
         settle_queued_ = false;
@@ -604,8 +731,9 @@ private:
 #else
         VellumMirrorMetalView* view = [[view_ retain] autorelease];
 #endif
-        // Every frame painted during the settle, by its own repaint or by a
-        // callback asking for one, was caused by it.
+        // Every frame requested during the settle, by its own repaint or by a
+        // callback asking for one, is caused by it; those requests queue one
+        // frame that continues the chain.
         in_hover_settle_frame_ = true;
         try {
             layout_scene();
@@ -669,6 +797,25 @@ private:
     std::size_t presented_frame_count_ = 0;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     bool settle_queued_ = false;
+    // One queued frame at a time (see queue_paint()); whether a request that
+    // did not come from a hover settle joined it; and whether a paint runs.
+    bool paint_queued_ = false;
+    bool queued_paint_starts_chain_ = false;
+    bool painting_ = false;
+    std::chrono::steady_clock::time_point paint_started_{};
+    // Marks a paint in progress. A paint callback may destroy the host, so the
+    // mark is cleared only while the host's token says it lives.
+    struct PaintScope {
+        PaintScope(MacPluginViewHost& host, std::shared_ptr<std::atomic<bool>> alive)
+            : host_(host), alive_(std::move(alive)) { host_.painting_ = true; }
+        ~PaintScope() {
+            if (alive_->load(std::memory_order_acquire)) host_.painting_ = false;
+        }
+        PaintScope(const PaintScope&) = delete;
+        PaintScope& operator=(const PaintScope&) = delete;
+        MacPluginViewHost& host_;
+        std::shared_ptr<std::atomic<bool>> alive_;
+    };
     // Consecutive settles that changed hover, each settling a frame the
     // previous one painted; bounded so hover-dependent layout cannot repaint
     // forever.

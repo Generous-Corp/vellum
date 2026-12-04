@@ -2080,6 +2080,13 @@ bool apply_designed_body_skin(View& control, const IRNode& node) {
     return true;
 }
 
+// An `asset-hard-linked` warning when `file` has other names outside the host
+// cache. The read stands; the warning says its bytes may come from outside.
+void append_hard_linked_diagnostic(const ResolvedAssetFile& file, std::string_view what,
+                                   std::string_view path, std::vector<ImportDiagnostic>* out) {
+    if (out != nullptr && file.hard_linked) out->push_back(hard_linked_asset_diagnostic(what, path));
+}
+
 // Captured control art the node names by `path_key`, read once through the
 // contained reader and held as encoded bytes, so nothing opens the path again
 // at paint time. Art in the host's asset cache loads only when its bytes hash
@@ -2101,6 +2108,7 @@ std::shared_ptr<SpriteStrip> load_captured_art_strip(const IRNode& node,
         log_design_path_read(read, "captured art", path_key, *raw, options.asset_base_directory);
         return nullptr;
     }
+    append_hard_linked_diagnostic(file, *raw, *raw, options.diagnostics_out);
     if (file.bytes.empty()) return nullptr;
     auto strip = std::make_shared<SpriteStrip>();
     strip->load_encoded(std::move(file.bytes), width, height, 1,
@@ -2266,6 +2274,8 @@ std::optional<FaderArt> fader_art(const IRNode& node, const IRAssetManifest& man
     } else {
         return std::nullopt;
     }
+    append_hard_linked_diagnostic(file, file.path.generic_string(), file.path.generic_string(),
+                                  options.diagnostics_out);
     if (!natural_w || !natural_h || file.bytes.empty())
         return std::nullopt;
     auto strip = std::make_shared<SpriteStrip>();
@@ -2616,6 +2626,7 @@ std::unique_ptr<View> make_widget(const IRNode& node,
                 uri = "file://" + file->path.generic_string();
                 append_undecodable_image_diagnostic(node, path, *asset, file->path.generic_string(),
                                                     file->bytes, diagnostics);
+                append_hard_linked_diagnostic(*file, asset->asset_id, path, &diagnostics);
             } else if (asset->original_uri.rfind("data:", 0) == 0 ||
                        asset->original_uri.rfind("resource:", 0) == 0 ||
                        asset->original_uri.rfind("memory:", 0) == 0) {
