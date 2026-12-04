@@ -276,6 +276,8 @@
       "vellum.framework.headless-surface-gpu",
       "vellum.framework.headless-surface-gpu-required-failure",
       "vellum.framework.native-trace",
+      "vellum.framework.plugin-view-host-cpu-paint",
+      "vellum.framework.plugin-view-host-cpu-paint-required-failure",
       "vellum.framework.plugin-view-host-first-frame",
       "vellum.framework.plugin-view-host-first-frame-required-failure",
       "vellum.framework.plugin-view-host-first-mouse",
