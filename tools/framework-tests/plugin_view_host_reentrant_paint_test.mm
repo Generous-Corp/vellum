@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -38,6 +39,7 @@ public:
         ++depth;
         max_depth = std::max(max_depth, depth);
         ++paints;
+        if (paint_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(paint_ms));
         if (depth == 1) {
             if (animating) request_repaint();
             if (present_from_paint) {
@@ -52,6 +54,7 @@ public:
     int paints = 0;
     bool animating = false;
     bool present_from_paint = false;
+    int paint_ms = 0;  // how long each paint takes, as on a slow GPU
 };
 
 std::unique_ptr<PluginViewHost> make_host(View& root) {
@@ -185,6 +188,35 @@ FRAMEWORK_TEST(a_turn_longer_than_a_refresh_holds_paced_frames) {
     CHECK(p.most_in_one_turn >= 2);  // control: a turn did hold several frames
 
     root.animating = false;
+    for (int i = 0; i < 5; ++i) one_turn();
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+// A paint that takes longer than a refresh, as on a loaded machine's GPU, has
+// the next frame due before it returns; that frame runs in the same turn. The
+// pacing bound still holds, and nothing nests.
+FRAMEWORK_TEST(a_paint_slower_than_a_refresh_keeps_frames_paced) {
+    Animator root;
+    root.animating = true;
+    auto host = make_host(root);
+    if (!has_gpu(host.get())) return;
+    NSWindow* window = hidden_window();
+    host->attach_to_parent((__bridge void*)window.contentView);
+    root.paint_ms = 25;
+
+    const Pacing p = animate_in_turns(root, 0.4, 0.01);
+    std::printf("%d turns with slow paints (longest %.1f ms): %d paint(s), at most %d in one "
+                "turn, %d over the pacing bound, max depth %d\n",
+                p.turns, p.longest_turn_ms, p.painted, p.most_in_one_turn, p.worst_excess,
+                root.max_depth);
+    CHECK(root.max_depth == 1);
+    CHECK(p.worst_excess <= 0);
+    CHECK(p.painted >= 5);  // control: the animation advanced
+
+    root.animating = false;
+    root.paint_ms = 0;
     for (int i = 0; i < 5; ++i) one_turn();
     host->detach();
     host.reset();
