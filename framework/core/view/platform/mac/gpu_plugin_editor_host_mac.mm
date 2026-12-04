@@ -2,6 +2,7 @@
 #include <vellum/view/input_events.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/overlay_dismissal.hpp>
+#include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/script_event_dispatch.hpp>
 #include <vellum/view/accessibility.hpp>
 #include <vellum/view/text_accessibility.hpp>
@@ -223,6 +224,22 @@ bool is_command_or_control(NSEvent* event) {
     return (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0;
 }
 
+// While the editor holds the keyboard, does it keep this key or hand it on?
+//
+// A focused text field keeps every key except a Command or Control chord,
+// because any printable character is its content. Anything else that holds the
+// keyboard (an open menu, list box or combo box, a scripted navigation claim,
+// a modal) keeps only the bounded navigation set: the arrows, Home, End, Enter
+// and Escape. Every other key goes to the DAW, so Musical Typing, its octave
+// and velocity keys, and Space for transport keep working while a menu is open.
+// The trade-off: a navigation-set key belongs to the open interaction even
+// when it does not act on that key.
+bool editor_keeps_key(View* root, NSEvent* event) {
+    if (text_input_focused(root)) return !is_command_or_control(event);
+    return is_plugin_navigation_key(mac_geometry::key_code_from_ns(event.keyCode),
+                                    mac_geometry::modifiers_from_ns_flags(event.modifierFlags));
+}
+
 void super_event(id self, SEL selector, NSEvent* event) {
     objc_super sup{self, [VellumMirrorMetalView class]};
     reinterpret_cast<void (*)(objc_super*, SEL, NSEvent*)>(objc_msgSendSuper)(&sup, selector, event);
@@ -280,10 +297,10 @@ void install_key_ownership(Class cls) {
             if (NSResponder* next = host.nextResponder) [next keyDown:event];
             return;
         }
-        if (text_input_focused(root) && is_command_or_control(event))
-            forward_key_to_host(host, event, true);
-        else
+        if (editor_keeps_key(root, event))
             super_event(host, @selector(keyDown:), event);
+        else
+            forward_key_to_host(host, event, true);
         sync_key_focus(host);
     });
     add_typed_method(cls, @selector(keyUp:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
@@ -292,10 +309,10 @@ void install_key_ownership(Class cls) {
             if (NSResponder* next = host.nextResponder) [next keyUp:event];
             return;
         }
-        if (text_input_focused(root) && is_command_or_control(event))
-            forward_key_to_host(host, event, false);
-        else
+        if (editor_keeps_key(root, event))
             super_event(host, @selector(keyUp:), event);
+        else
+            forward_key_to_host(host, event, false);
         sync_key_focus(host);
     });
     // AppKit offers a key to every view in the key window's hierarchy here
@@ -857,6 +874,11 @@ Class make_host_class(const char* name, bool shares_keyboard) {
     if (Class old = objc_getClass(n)) return old;
     Class x = objc_allocateClassPair([VellumMirrorMetalView class], n, 0);
     add_method(x, @selector(accessibilityLabel), @encode(id), ^NSString*(id) { return @"Plugin UI"; });
+    // An editor is an instrument surface: a press on a control while its
+    // window is not key acts on the control instead of only bringing the
+    // window forward. The window host's own view keeps AppKit's default.
+    add_typed_method(x, @selector(acceptsFirstMouse:), std::string(@encode(BOOL)) + "@:@",
+                     ^BOOL(id, NSEvent*) { return YES; });
     if (shares_keyboard) install_key_ownership(x);
     objc_registerClassPair(x);
     return x;
