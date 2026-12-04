@@ -102,7 +102,7 @@ def receipt_errors(receipt: Any, png: Path) -> list[str]:
         errors.append(f"render not ok: {receipt.get('error')!r}")
     if receipt.get("seeded_fault", "none") != "none":
         errors.append(f"a seeded fault was active: {receipt.get('seeded_fault')!r}")
-    if not re.fullmatch(r"[0-9a-f]{40}", str(receipt.get("dawn_version", ""))):
+    if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", str(receipt.get("dawn_version", ""))):
         errors.append("no Dawn revision recorded")
     if not isinstance(receipt.get("skia_milestone"), int) or receipt["skia_milestone"] <= 0:
         errors.append("no Skia milestone recorded")

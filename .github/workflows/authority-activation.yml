@@ -65,7 +65,7 @@ jobs:
               commit = os.environ["INPUT_PULP_COMMIT"]
               event_path = os.environ["INPUT_EVENT_PATH"]
           if not isinstance(commit, str) or re.fullmatch(
-              r"[0-9a-f]{40}", commit
+              r"(?:[0-9a-f]{64}|[0-9a-f]{40})", commit
           ) is None:
               raise SystemExit("Pulp activation commit must be a full SHA")
           if not isinstance(event_path, str) or re.fullmatch(
@@ -185,7 +185,7 @@ jobs:
           commit = event.get("vellum_authority_commit")
           record_path = event.get("counterpart")
           if not isinstance(commit, str) or re.fullmatch(
-              r"[0-9a-f]{40}", commit
+              r"(?:[0-9a-f]{64}|[0-9a-f]{40})", commit
           ) is None:
               raise SystemExit("event lacks exact Vellum record commit")
           if not isinstance(record_path, str) or re.fullmatch(

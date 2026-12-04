@@ -304,7 +304,7 @@ test('checked-in proof is byte-produced by the pinned Pulp serializer and asset 
     const fixtureBytes = await readFile(fixturePath);
     assert.equal(receipt.schema, 'vellum.pulp-figma-emitter-fixture-receipt.v1');
     assert.equal(receipt.emitter.repository, 'Generous-Corp/pulp');
-    assert.match(receipt.emitter.commit, /^[0-9a-f]{40}$/);
+    assert.match(receipt.emitter.commit, /^(?:[0-9a-f]{64}|[0-9a-f]{40})$/);
     assert.deepEqual(
         Object.keys(receipt.emitter.sourceBlobs).sort(),
         [
@@ -315,7 +315,7 @@ test('checked-in proof is byte-produced by the pinned Pulp serializer and asset 
         ],
     );
     for (const blob of Object.values(receipt.emitter.sourceBlobs)) {
-        assert.match(blob, /^[0-9a-f]{40}$/);
+        assert.match(blob, /^(?:[0-9a-f]{64}|[0-9a-f]{40})$/);
     }
     assert.equal(sha256(fixtureBytes), receipt.fixture.sha256);
 

@@ -50,7 +50,7 @@ LOCK = Path("gpu-runtime/renderer-lock.json")
 HEADERS = Path("gpu-runtime/include")
 BUILDER = "https://github.com/danielraffel/skia-builder"
 SHA = re.compile(r"^[0-9a-f]{64}$")
-COMMIT = re.compile(r"^[0-9a-f]{40}$")
+COMMIT = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 HERE = Path(__file__).resolve().parent
 

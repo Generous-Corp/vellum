@@ -925,7 +925,7 @@ def verify_framework(root, *args, **kwargs):
         return [(row["state"], row["description"]) for row in rows]
 
     def judged_against(self, done: subprocess.CompletedProcess) -> str:
-        found = re.search(r"judging [0-9a-f]{40} against merge base ([0-9a-f]{40})", done.stdout)
+        found = re.search(r"judging (?:[0-9a-f]{64}|[0-9a-f]{40}) against merge base ((?:[0-9a-f]{64}|[0-9a-f]{40}))", done.stdout)
         return found.group(1) if found else ""
 
     def test_a_carried_head_is_judged_from_where_it_meets_main(self):

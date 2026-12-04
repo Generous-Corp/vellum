@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ SPEC.loader.exec_module(gate)
 
 REPO = "Generous-Corp/vellum"
 HEAD = "a" * 40
+SHA256_HEAD = "d" * 64
 OLD_HEAD = "b" * 40
 BASE = "c" * 40
 PROTECTED = "scripts/verify_release_tag.py"
@@ -137,6 +139,17 @@ class ProtectedPathTests(GateCase):
         state, description = self.judge(files(PROTECTED), self.two)
         self.assertEqual(state, "success")
         self.assertIn("pulp-review", description)
+
+    def test_sha256_head_is_exact_and_a_sha1_prefix_does_not_count(self) -> None:
+        self.assertEqual(
+            gate.marker_verdict(f"verdict: APPROVE head:{SHA256_HEAD}"),
+            ("APPROVE", SHA256_HEAD),
+        )
+        policy = SimpleNamespace(signers=frozenset({"pulp-review"}), sessions=("fleet-pass-reviewer-*",))
+        full = verdict("pulp-review", "fleet-pass-reviewer-m3-1", head=SHA256_HEAD)
+        prefix = verdict("pulp-review", "fleet-pass-reviewer-m3-1", head=SHA256_HEAD[:40])
+        self.assertIsNotNone(gate.counted_approval(full, SHA256_HEAD, policy))
+        self.assertIsNone(gate.counted_approval(prefix, SHA256_HEAD, policy))
 
     def test_an_approval_of_an_older_head_does_not_count(self) -> None:
         stale = [self.two[0], verdict("infra-review2", "fleet-pass-reviewer-m3-2", head=OLD_HEAD, number=2)]

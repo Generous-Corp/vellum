@@ -99,7 +99,7 @@ NODE24_ACTION_PINS = {
     "actions/upload-artifact": "043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",  # v7.0.1
     "browser-actions/setup-chrome": "2e1d749697dd1612b833dba4a722266286fbefcd",  # v2.1.2
 }
-ACTION_USE = re.compile(r"^\s*-?\s*uses:\s+([^./\s][^@\s]+)@([0-9a-f]{40})\s*$")
+ACTION_USE = re.compile(r"^\s*-?\s*uses:\s+([^./\s][^@\s]+)@((?:[0-9a-f]{64}|[0-9a-f]{40}))\s*$")
 
 CHROME_ACTION = "browser-actions/setup-chrome"
 
@@ -294,7 +294,7 @@ VERIFIED_POST_CHECKOUT_PINS = {
 CHECKOUT_STEP = re.compile(
     r"^(?P<indent> +)- name: (?P<name>.+)\n"
     r"(?:(?P=indent)  .*\n)*?"
-    r"(?P=indent)  uses: actions/checkout@[0-9a-f]{40}\n"
+    r"(?P=indent)  uses: actions/checkout@(?:[0-9a-f]{64}|[0-9a-f]{40})\n"
     r"(?P<with>(?:(?P=indent)  .*\n)+)",
     re.M,
 )
@@ -324,7 +324,7 @@ PINNED_PULP_FETCH = """      - name: Fetch the pinned Pulp mirror-edge table com
           import re
           pin = json.load(open("tools/provenance/mirror_edge_patterns.pin.json"))
           commit = pin["pulp_commit"]
-          if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+          if re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", commit) is None:
               raise SystemExit("mirror edge table pin is not a full commit SHA")
           print(commit)
           PY
@@ -849,7 +849,7 @@ def assert_mirror_pulp_pin(text: str) -> None:
             raise AssertionError("mirror Pulp pin must run only when a landed receipt is present")
         if "refs[-1]" not in pin or "receipt.get(\"pulp_sha\")" not in pin:
             raise AssertionError("mirror Pulp pin must derive the newest receipt pulp_sha")
-        if "re.fullmatch(r\"[0-9a-f]{40}\", ref)" not in pin:
+        if "re.fullmatch(r\"(?:[0-9a-f]{64}|[0-9a-f]{40})\", ref)" not in pin:
             raise AssertionError("mirror Pulp pin must require a full 40-hex SHA")
         if 'git -C .mirror-pulp checkout --detach "$pulp_ref"' not in pin:
             raise AssertionError("mirror Pulp pin must detach the checkout to the receipt SHA")

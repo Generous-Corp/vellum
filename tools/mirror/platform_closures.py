@@ -48,7 +48,7 @@ RECORD_KEYS = {"schema", "platform", "pulp_repository", "pulp_sha", "tool", "con
 EXPORT_RUN = re.compile(r"https://github\.com/Generous-Corp/pulp/actions/runs/[1-9][0-9]*\Z")
 PULP_REPOSITORY = "Generous-Corp/pulp"
 EXPORTER = "tools/scripts/vellum_closure.py"
-SHA40 = re.compile(r"[0-9a-f]{40}\Z")
+SHA40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 UNIT_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 # The platform the export receipt's closures describe; it has no record.

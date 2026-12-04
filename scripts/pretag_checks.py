@@ -49,7 +49,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "Generous-Corp/vellum"
 ZERO = "0" * 40
 TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
-SHA = re.compile(r"[0-9a-f]{40}")
+SHA = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})")
 
 
 class PretagError(RuntimeError):

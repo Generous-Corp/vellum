@@ -49,7 +49,7 @@ ANY_HEX_64 = re.compile(r"\b[0-9a-fA-F]{64}\b")
 
 def digests_in(text: str) -> set[str]:
     return {match.lower() for match in ANY_HEX_64.findall(text)}
-HEX_40 = re.compile(r"^[0-9a-f]{40}$")
+HEX_40 = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 MILESTONE = re.compile(r"\bchrome/m[0-9]+\b")
 # A platform row's release: the lock's milestone, or an attested release of it.
 RELEASE = re.compile(r"chrome/m([0-9]+)(-attested\.[0-9]+)?")

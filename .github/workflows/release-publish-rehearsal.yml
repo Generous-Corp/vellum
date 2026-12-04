@@ -84,12 +84,12 @@ jobs:
           GH_TOKEN: ${{ steps.token.outputs.token }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$GITHUB_SHA" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]
           tag_object="$(gh api --method POST "repos/$GITHUB_REPOSITORY/git/tags" \
             -f tag="$RELEASE_TAG" -f object="$GITHUB_SHA" -f type=commit \
             -f message="vellum-publish-rehearsal run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT" \
             --jq .sha)"
-          [[ "$tag_object" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$tag_object" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]
           gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
             -f ref="refs/tags/$RELEASE_TAG" -f sha="$tag_object" > /dev/null
           printf 'tag-object=%s\n' "$tag_object" >> "$GITHUB_OUTPUT"

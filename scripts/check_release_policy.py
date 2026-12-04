@@ -172,7 +172,7 @@ SECRET_ISOLATED = (SIGNING_WORKFLOW, VERSION_WORKFLOW)
 # a file named after one (`immutable-releases.json`) is not a read.
 ADMIN_ENDPOINT = re.compile(r"repos/[^\s\"']*?/(?:branches/main/protection|rules/branches/|rulesets|immutable-releases)")
 STEP_TOKEN = re.compile(r"\$\{\{\s*steps\.(?P<id>[A-Za-z0-9_-]+)\.outputs\.token\s*\}\}")
-APP_TOKEN_ACTION = re.compile(r"actions/create-github-app-token@[0-9a-f]{40}")
+APP_TOKEN_ACTION = re.compile(r"actions/create-github-app-token@(?:[0-9a-f]{64}|[0-9a-f]{40})")
 PYTHON_CALL = re.compile(r"\bpython3?\b(?P<flags>(?:\s+-[A-Za-z]+)*)")
 RENDERER_VERIFIER_CALL = re.compile(
     r"\bpython3?\b(?P<flags>(?:\s+-[A-Za-z]+)*)\s+(?:\S*/)?verify_renderer_dependency\.py")
@@ -690,7 +690,7 @@ CREDENTIAL_EXPRESSION = re.compile(
     r"(?i)secrets|token|tojson|\[|\*|\bgithub\b(?!\s*\.\s*[a-z_][a-z0-9_]*)")
 # Actions a credential-holding job may use: pinned to a full commit, never a
 # local path or a container image, which could run unreviewed code in the job.
-PINNED_ACTION = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
+PINNED_ACTION = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@(?:[0-9a-f]{64}|[0-9a-f]{40})")
 # Job keys that would run the reviewed steps somewhere else.
 UNSUPPORTED_CREDENTIAL_JOB_KEYS = frozenset({"container", "services"})
 ACTIONS_TOKEN = "${{ github.token }}"
@@ -1783,7 +1783,7 @@ test "$GITHUB_REF" = refs/heads/main
 python3 -I scripts/release_dry_run.py plan --head "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
   --attempt "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/dry-run.txt"
 commit="$(sed -n 's/^commit=//p' "$RUNNER_TEMP/dry-run.txt")"
-[[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+[[ "$commit" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]
 git checkout --quiet --detach "$commit"
 "$RUNNER_TEMP"/release-policy-venv/bin/python3 -I scripts/check_release_policy.py check
 printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"'''),
@@ -1850,7 +1850,7 @@ python3 -I scripts/release_dry_run.py plan --head "$GITHUB_SHA" --run-id "$GITHU
 commit="$(sed -n 's/^commit=//p' "$RUNNER_TEMP/dry-run.txt")"
 tag="$(sed -n 's/^tag=//p' "$RUNNER_TEMP/dry-run.txt")"
 identity="$(sed -n 's/^identity=//p' "$RUNNER_TEMP/dry-run.txt")"
-[[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+[[ "$commit" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]
 [[ "$tag" =~ ^dry-run/(v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))/[1-9][0-9]*-[1-9][0-9]*$ ]]
 test "$identity" = "${BASH_REMATCH[1]}"
 # The tagged commit's own release scripts decide, as on a release.
@@ -1951,7 +1951,7 @@ echo "pushed the dry-run tag $TAG at $OBJECT; sdk-release deletes it and its dra
           'commit="$(sed -n \'s/^commit=//p\' "$RUNNER_TEMP/dry-run.txt")"\n'
           'tag="$(sed -n \'s/^tag=//p\' "$RUNNER_TEMP/dry-run.txt")"\n'
           'identity="$(sed -n \'s/^identity=//p\' "$RUNNER_TEMP/dry-run.txt")"\n'
-          '[[ "$commit" =~ ^[0-9a-f]{40}$ ]]\n'
+          '[[ "$commit" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]\n'
           '[[ "$tag" =~ ^dry-run/(v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*))/[1-9][0-9]*-[1-9][0-9]*$ ]]\n'
           'test "$identity" = "${BASH_REMATCH[1]}"\n'
           "# The tagged commit's own release scripts decide, as on a release.\n"
@@ -2072,7 +2072,7 @@ if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
   [ "$BASE_SHA" != "$(git rev-parse 'HEAD^{commit}')" ]
   git merge-base --is-ancestor "$BASE_SHA" HEAD
 fi
-[[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+[[ "$BASE_SHA" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]
 base="$RUNNER_TEMP/policy-base"
 git worktree add --detach "$base" "$BASE_SHA"
 if ! grep -q -- '--from-base' "$base/scripts/check_release_policy.py"; then
@@ -2156,7 +2156,7 @@ case "$action" in
   none|pending) test -z "$version" ;;
   *) false ;;
 esac
-[[ "$main" =~ ^[0-9a-f]{40}$ ]]
+[[ "$main" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]
 printf 'action=%s\nversion=%s\nmain=%s\n' "$action" "$version" "$main" >> "$GITHUB_OUTPUT"
 { echo '### Version at land'; echo; cat "$RUNNER_TEMP/plan-reason.txt"; } >> "$GITHUB_STEP_SUMMARY"'''),
         },
@@ -2289,7 +2289,7 @@ printf 'number=%s\ncurrent=%s\n' "$number" "$current" >> "$GITHUB_OUTPUT"'''),
             },
             'run': _body(r'''
 set -euo pipefail
-[[ "$MAIN" =~ ^[0-9a-f]{40}$ ]]
+[[ "$MAIN" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]
 test "$(git rev-parse HEAD)" = "$MAIN"
 allowed=(
   CMakeLists.txt

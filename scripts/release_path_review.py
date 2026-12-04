@@ -314,7 +314,7 @@ class Git:
 
     def commit(self, ref: str) -> str:
         sha = self.run("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").strip().lower()
-        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", sha):
             raise GateError(f"{ref} is not a commit in the checkout")
         return sha
 
@@ -433,7 +433,7 @@ def target(event_name: str, event: dict[str, Any], api: Api, repo: str) -> tuple
     if event_name == "workflow_run":
         run = event.get("workflow_run") or {}
         head = str(run.get("head_sha") or "").lower()
-        if not re.fullmatch(r"[0-9a-f]{40}", head):
+        if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", head):
             raise GateError("the triggering run names no head")
         if run.get("event") == "merge_group":
             branch = str((event.get("repository") or {}).get("default_branch") or "")
@@ -470,7 +470,7 @@ def decide(event_name: str, event: dict[str, Any], repo: str, api: Api, root: Pa
         named = str((event.get("workflow_run") or {}).get("head_sha") or "").lower()
     elif event_name == "pull_request_target":
         named = str(((event.get("pull_request") or {}).get("head") or {}).get("sha") or "").lower()
-    head = named if re.fullmatch(r"[0-9a-f]{40}", named) else None
+    head = named if re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", named) else None
     try:
         kind, head, numbers = target(event_name, event, api, repo)
         if kind == "none" or head is None:
