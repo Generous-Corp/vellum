@@ -219,10 +219,11 @@ FRAMEWORK_TEST(a_focused_text_field_keeps_its_keys_and_returns_the_keyboard) {
 
 // A click that focuses nothing that takes keys leaves the DAW's keyboard where
 // it was: on whichever of the DAW's views held it, not on the editor and not
-// on the DAW's container. Moving first responder, even briefly, also makes
-// AppKit initialize its text-input machinery, which loads hundreds of system
-// frameworks into the host process. A click into a text field does take the
-// keyboard, and leaving the field gives it back to that same view.
+// on the DAW's container. Moving first responder, or handing AppKit an input
+// context, makes it initialize its text-input machinery, which loads hundreds
+// of system frameworks into the host process. A click into a text field does
+// take the keyboard, with an input context for typing, and leaving the field
+// gives the keyboard back to that same view.
 FRAMEWORK_TEST(a_click_off_a_text_field_never_moves_the_daws_keyboard) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -240,6 +241,9 @@ FRAMEWORK_TEST(a_click_off_a_text_field_never_moves_the_daws_keyboard) {
         [f.editor_view mouseUp:f.mouse(NSEventTypeLeftMouseUp, 50, 50)];
         CHECK(f.window.firstResponder == daw_field);
         CHECK(counter.changes == 0);
+        // No text field is focused, so the editor offers AppKit no input
+        // context either.
+        CHECK([f.editor_view inputContext] == nil);
         f.press(@"a", 0);
         CHECK(daw_field.downs == 1);
 
@@ -248,6 +252,7 @@ FRAMEWORK_TEST(a_click_off_a_text_field_never_moves_the_daws_keyboard) {
         [f.editor_view mouseUp:f.mouse(NSEventTypeLeftMouseUp, 260, 20)];
         CHECK(focused_input_under_root(f.root) == f.field);
         CHECK(f.window.firstResponder == f.editor_view);
+        CHECK([f.editor_view inputContext] != nil);
         f.press(@"x", 7);
         CHECK(f.field->text() == "x");
         CHECK(daw_field.downs == 1);
