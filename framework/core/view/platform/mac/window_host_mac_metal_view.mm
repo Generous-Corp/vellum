@@ -10,6 +10,28 @@
 #include <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
+// Metal drops its last reference to a presented drawable from the command
+// buffer's scheduled handler, on a dispatch worker thread, and the drawable's
+// release touches its layer there. That opens an implicit Core Animation
+// transaction on a thread with no run loop: it is never committed, and it
+// keeps the layer, and the surfaces of its drawables, alive until the worker
+// exits, which a busy process may never let happen. Every closed editor left
+// one such layer behind. The drawable's presented handler runs on that same
+// worker after the release, so it commits the transaction there.
+@interface VellumMirrorMetalLayer : CAMetalLayer
+@end
+
+@implementation VellumMirrorMetalLayer
+- (id<CAMetalDrawable>)nextDrawable {
+    id<CAMetalDrawable> drawable = [super nextDrawable];
+    // The handler captures nothing, so it cannot keep the drawable alive.
+    [drawable addPresentedHandler:^(id<MTLDrawable>) {
+        [CATransaction flush];
+    }];
+    return drawable;
+}
+@end
+
 @implementation VellumMirrorMetalView
 
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -18,7 +40,7 @@
         self.hostOwnsRootLayout = YES;
         self.wantsLayer = YES;
 
-        CAMetalLayer* layer = [CAMetalLayer layer];
+        CAMetalLayer* layer = [VellumMirrorMetalLayer layer];
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         layer.device = device;
 #if !__has_feature(objc_arc)

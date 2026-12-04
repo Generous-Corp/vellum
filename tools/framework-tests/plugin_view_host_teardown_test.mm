@@ -5,13 +5,12 @@
 // the view, its CAMetalLayer and the layer's drawables alive after the editor
 // closes, so every reopen adds one more.
 //
-// The layer checks run offscreen. Once a layer has presented a drawable, Core
-// Animation can hold it from an implicit transaction on a dispatch worker
-// thread until that thread exits, which no host code controls; an offscreen
-// editor paints through the same host and the same teardown without one, so
-// a layer alive after close there is ours. Presenting editors are checked for
-// what the host owns: every reopen presents again and the view is released.
-// No window is ordered in.
+// A layer that has presented drawables has one more way to outlive its
+// editor: Metal releases each presented drawable on a dispatch worker, which
+// opens a Core Animation transaction there that holds the layer until it is
+// committed. The layer commits it from each drawable's presented handler, so
+// a presenting editor's layer goes too, within moments of the close. No
+// window is ordered in.
 
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
@@ -26,6 +25,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 
@@ -108,6 +108,36 @@ bool open_and_close(bool offscreen, bool detach_first, __weak NSView** view_out,
     return true;
 }
 
+// Opens a presenting editor the way a host often does before showing it: in a
+// parent view that is in no window. It presents its open frame, a resize and
+// a few ordinary repaints, then closes.
+bool present_and_close(__weak NSView** view_out, __weak CALayer** layer_out) {
+    @autoreleasepool {
+        CountingRoot root;
+        auto host = make_host(root, /*offscreen=*/false);
+        if (!has_gpu(host.get()))
+            return false;
+        NSView* parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 120, 80)];
+        NSView* view = (__bridge NSView*)host->native_handle();
+        *view_out = view;
+        *layer_out = view.layer;
+        const auto frames = host->presented_frame_count();
+        host->attach_to_parent((__bridge void*)parent);
+        host->set_size(160, 100);
+        for (int i = 0; i < 4; ++i) {
+            host->repaint();
+            [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                     beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        }
+        CHECK(host->presented_frame_count() > frames + 1);
+        host->detach();
+        host.reset();
+        view = nil;
+    }
+    drain_main_queue();
+    return true;
+}
+
 FRAMEWORK_TEST(closing_an_offscreen_editor_releases_its_view_and_layer_on_every_reopen) {
     for (int i = 0; i < kOpens; ++i) {
         __weak NSView* view = nil;
@@ -135,14 +165,20 @@ FRAMEWORK_TEST(a_presenting_editor_reopens_and_releases_its_view) {
     for (int i = 0; i < kOpens; ++i) {
         __weak NSView* view = nil;
         __weak CALayer* layer = nil;
-        // open_and_close checks that each reopen paints and presents again.
-        if (!open_and_close(/*offscreen=*/false, /*detach_first=*/true, &view, &layer))
+        // present_and_close checks that each reopen presents again.
+        if (!present_and_close(&view, &layer))
             return;
         CHECK(view == nil);
-        // The layer itself may outlive the editor for as long as a Core
-        // Animation worker transaction holds it, so it is reported, not checked.
+        // The last presented drawables are released on Metal's worker after
+        // the close; give their presented handlers a moment. Without the
+        // commit the layer stays alive until that worker exits, for tens of
+        // seconds or for good.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (layer != nil && std::chrono::steady_clock::now() < deadline)
+            drain_main_queue();
         std::printf("presenting open %d: layer %s after close\n", i + 1,
-                    layer == nil ? "released" : "held by Core Animation");
+                    layer == nil ? "released" : "still held");
+        CHECK(layer == nil);
     }
 }
 

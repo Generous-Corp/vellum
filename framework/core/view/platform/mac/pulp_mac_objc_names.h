@@ -31,6 +31,7 @@
 // Standalone window host (window_host_mac*.mm).
 #define VellumMirrorView                       PULP_VIEW_OBJC_NAME(VellumMirrorView)
 #define VellumMirrorMetalView                  PULP_VIEW_OBJC_NAME(VellumMirrorMetalView)
+#define VellumMirrorMetalLayer                 PULP_VIEW_OBJC_NAME(VellumMirrorMetalLayer)
 #define VellumMirrorWindowDelegate             PULP_VIEW_OBJC_NAME(VellumMirrorWindowDelegate)
 #define VellumMirrorMenuCommandTarget          PULP_VIEW_OBJC_NAME(VellumMirrorMenuCommandTarget)
 #define VellumMirrorAppDelegate                PULP_VIEW_OBJC_NAME(VellumMirrorAppDelegate)
