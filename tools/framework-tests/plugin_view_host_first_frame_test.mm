@@ -457,6 +457,132 @@ FRAMEWORK_TEST(an_editor_attached_into_a_window_first_presents_at_the_window_sca
     [window close];
 }
 
+// ── Drawables an editor open takes ───────────────────────────────────────────
+//
+// A plug-in editor open takes one drawable before its first visible present,
+// in the order each format's host opens it. Every drawable counts, whether or
+// not its present reaches output.
+
+class OpeningRoot : public View {
+  public:
+    bool opened = false;
+    int paints = 0, opened_paints = 0;
+    void paint(vellum::canvas::Canvas&) override {
+        ++paints;
+        if (opened)
+            ++opened_paints;
+    }
+};
+
+std::unique_ptr<PluginViewHost> make_host(View& root, bool caller_presents) {
+    PluginViewHost::Options options;
+    options.size = {120, 80};
+    options.use_gpu = true;
+    options.background_rgb = 0x05070A;
+    options.caller_presents_first_frame = caller_presents;
+    return PluginViewHost::create(root, options);
+}
+
+// The AU v2 order: the view factory attaches the editor into its own container,
+// which is in no window, opens it and asks for its first frame; the host then
+// puts the container in its window, and the container passes the window's
+// backing scale on as a set_size() of the same size.
+void au_open_takes_one_drawable(CGFloat scale, bool container_sets_size = true) {
+    OpeningRoot root;
+    auto host = make_host(root, false);
+    if (!has_gpu(host.get()))
+        return;
+    NSView* view = (__bridge NSView*)host->native_handle();
+    const DrawableLog log(view);
+    NSView* container = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 120, 80)];
+    host->attach_to_parent((__bridge void*)container);
+    root.opened = true;
+    host->present_first_frame();
+    NSWindow* window = scaled_window(scale);
+    CHECK(window.backingScaleFactor == scale); // control: the window reports the scale
+    [window.contentView addSubview:container];
+    if (container_sets_size)
+        host->set_size(120, 80);
+    const auto sizes = log.sizes();
+    std::printf("AU open at %.0fx: %zu drawable(s)\n", scale, sizes.size());
+    CHECK(sizes.size() == 1);
+    CHECK(all_at(sizes, std::size_t(120 * scale), std::size_t(80 * scale)));
+    // The frame the window got is the opened editor.
+    CHECK(root.opened_paints >= 1);
+    CHECK(host->presented_frame_count() >= 1);
+    [container removeFromSuperview];
+    host.reset();
+    [window close];
+}
+
+FRAMEWORK_TEST(an_au_open_takes_one_drawable_at_the_window_scale) {
+    au_open_takes_one_drawable(window_scale());
+}
+
+// A window at the scale the layer already has, and a container that passes
+// nothing on: joining the window still presents the frame, once, before the
+// move returns.
+FRAMEWORK_TEST(an_au_open_into_a_window_at_the_screen_scale_still_presents) {
+    au_open_takes_one_drawable([NSScreen mainScreen].backingScaleFactor);
+    au_open_takes_one_drawable([NSScreen mainScreen].backingScaleFactor, false);
+}
+
+// The CLAP and VST3 order: the editor is attached into the host's window (not
+// yet shown on a first open, shown on a reopen), opened, and its first frame
+// presented by the caller.
+void caller_presented_open_takes_one_drawable(NSWindow* window, bool shown) {
+    OpeningRoot root;
+    auto host = make_host(root, true);
+    if (!has_gpu(host.get()))
+        return;
+    NSView* view = (__bridge NSView*)host->native_handle();
+    const DrawableLog log(view);
+    FlagWatch watch(view);
+    host->attach_to_parent((__bridge void*)window.contentView);
+    CHECK(host->is_attached());
+    root.opened = true;
+    CHECK(host->present_first_frame());
+    const auto sizes = log.sizes();
+    std::printf("caller-presented open (%s window): %zu drawable(s)\n",
+                shown ? "shown" : "hidden", sizes.size());
+    CHECK(sizes.size() == 1);
+    CHECK(root.paints == 1);
+    CHECK(root.opened_paints == 1);
+    if (shown)
+        CHECK(watch.presented_with_transaction_since(0));
+    // The attach's fallback frame does not follow the one the caller presented.
+    run_queued_frame();
+    CHECK(log.sizes().size() == 1);
+    host->detach();
+}
+
+FRAMEWORK_TEST(a_caller_presented_open_takes_one_drawable) {
+    NSWindow* hidden = window_not_shown();
+    caller_presented_open_takes_one_drawable(hidden, false);
+    [hidden close];
+    NSWindow* shown = shown_window();
+    caller_presented_open_takes_one_drawable(shown, true);
+    [shown close];
+}
+
+// A caller that never presents the open frame still gets one from the run loop.
+FRAMEWORK_TEST(a_caller_presented_open_falls_back_to_a_queued_frame) {
+    OpeningRoot root;
+    auto host = make_host(root, true);
+    if (!has_gpu(host.get()))
+        return;
+    NSWindow* window = window_not_shown();
+    NSView* view = (__bridge NSView*)host->native_handle();
+    const DrawableLog log(view);
+    host->attach_to_parent((__bridge void*)window.contentView);
+    CHECK(log.sizes().empty());
+    run_queued_frame();
+    CHECK(log.sizes().size() == 1);
+    CHECK(host->presented_frame_count() == 1);
+    host->detach();
+    [window close];
+}
+
 // ── What the window server composites ────────────────────────────────────────
 //
 // Opt-in (VELLUM_TEST_COMPOSITE=1): it orders a borderless magenta window in at

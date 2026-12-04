@@ -131,6 +131,15 @@ public:
         /// normally.
         bool defer_presentation = false;
 
+        /// The caller presents the open frame. attach_to_parent() parents the
+        /// view and paints nothing itself; the caller finishes opening the
+        /// editor (an `editor_opened()` that mounts its content) and then calls
+        /// present_first_frame(), so the first frame shows the opened editor
+        /// and the open takes one drawable instead of two. A frame stays queued
+        /// on the run loop in case present_first_frame() never comes. Other
+        /// platform hosts may treat this as unsupported and paint at attach.
+        bool caller_presents_first_frame = false;
+
         /// The editor's own background, 0xRRGGBB. The host paints it wherever
         /// the view tree does not: the native layer before the first frame,
         /// every frame before the editor's document has mounted, and the

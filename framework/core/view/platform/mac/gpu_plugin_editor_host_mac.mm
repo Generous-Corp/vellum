@@ -357,7 +357,8 @@ class MacPluginViewHost final : public PluginViewHost {
 public:
     MacPluginViewHost(View& root, const Options& o)
         : root_(root), size_(o.size), background_rgb_(o.background_rgb),
-          shares_keyboard_(o.keyboard == Options::Keyboard::shared_with_host) {
+          shares_keyboard_(o.keyboard == Options::Keyboard::shared_with_host),
+          offscreen_(o.offscreen), caller_presents_first_frame_(o.caller_presents_first_frame) {
         mark_gpu_surface_pending();
         view_ = [[host_class(shares_keyboard_) alloc]
             initWithFrame:NSMakeRect(0, 0, size_.width, size_.height)];
@@ -433,6 +434,13 @@ public:
                 const PaintHold hold(*this);
                 [p addSubview:view_];
             }
+            // A caller that presents the open frame itself does so right
+            // after this returns, once the editor has opened. Should it not,
+            // the frame still comes from the run loop.
+            if (caller_presents_first_frame_) {
+                queue_open_frame_fallback();
+                return;
+            }
             // Painted here, inside the settling scope, rather than through
             // setNeedsDisplay: a display AppKit runs later would present
             // outside it, without the transaction.
@@ -451,6 +459,11 @@ public:
     // nothing itself, so only the host's own frame scheduling is involved.
     void repaint() override { queue_paint(); }
     void set_size(uint32_t w, uint32_t h) override {
+        // The size it already has, at a backing scale it has already
+        // presented: nothing to paint now. An AU host's container calls this
+        // when its backing changes as the editor joins the window, right
+        // after the editor painted for that window.
+        if (w == size_.width && h == size_.height && presented_current()) return;
         size_ = {w,h};
         // Once an ordinary frame is out, a running display link paints the
         // new size at the next refresh, and that paint resizes the surfaces
@@ -563,6 +576,17 @@ public:
         // field); a frame is where that is noticed.
         if (shares_keyboard_) sync_key_focus(view_, true);
         if (!root_presentation_allowed() || paint_held_) return false;
+        // A view in no window is composited nowhere, and its layer takes the
+        // main screen's backing scale, which need not be the window's. An AU
+        // view factory builds, sizes and presents its editor before the host
+        // puts it in a window: the frame waits for the window. AppKit reports
+        // a backing change as the view joins one, at any scale, and that
+        // paints the frame (see handle_backing_change()) before the move
+        // returns, at the window's own scale.
+        if (!offscreen_ && view_.window == nil) {
+            mark_waiting_for_window(view_);
+            return false;
+        }
         // An ordinary present lands when the GPU finishes, asynchronously,
         // while this view's insertion or resize reaches the window server with
         // the next Core Animation commit. When the commit wins, the window
@@ -623,6 +647,8 @@ public:
         const bool reached = render::frame_reached_output(outcome);
         if (reached) {
             const bool first_present = presented_frame_count_++ == 0;
+            presented_size_ = size_;
+            presented_scale_ = layer.contentsScale;
             // The end of an editor open, for a trace that compares editor
             // stacks: the first frame this host presents. A plug-in editor
             // marks the start with `editor_attach_begin` when it attaches.
@@ -915,6 +941,9 @@ public:
         if (alive->load(std::memory_order_acquire)) in_hover_settle_frame_ = false;
     }
     void handle_backing_change() {
+        // Already painted at this scale: the backing change AppKit reports as
+        // the view joins its window comes after that window's frame.
+        if (presented_current()) return;
         // As in set_size(): once an ordinary frame is out, a running display
         // link paints the new backing at the next refresh.
         if (frame_link_.is_open() && live_frame_presented_) {
@@ -936,6 +965,26 @@ public:
             skia_->resize(size_.width, size_.height, static_cast<float>(scale));
     }
 private:
+    // Whether the last presented frame is at the current size and backing
+    // scale, in a window, with no surface resize pending.
+    bool presented_current() const {
+        return presented_frame_count_ > 0 && !surfaces_stale_ && view_ != nil &&
+               view_.window != nil && presented_size_.width == size_.width &&
+               presented_size_.height == size_.height &&
+               presented_scale_ == view_.metalLayer.contentsScale;
+    }
+    // The open frame for a caller that presents it itself, should it not: on
+    // the next run-loop pass, painted only when nothing has been presented
+    // since the attach.
+    void queue_open_frame_fallback() {
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        const std::size_t presented = presented_frame_count_;
+        MacPluginViewHost* host = this;
+        run_on_main_loop(^{
+            if (!alive->load(std::memory_order_acquire)) return;
+            if (host->presented_frame_count_ == presented) host->queue_paint();
+        });
+    }
     void mark_waiting_for_window(NSView* view) {
         objc_setAssociatedObject(view, &kPaintWaitsForWindowKey, @YES, OBJC_ASSOCIATION_RETAIN);
     }
@@ -1044,6 +1093,13 @@ private:
 
     View& root_; VellumMirrorMetalView* view_ = nil; Size size_{};
     uint32_t background_rgb_ = kEditorHostClearRgb; bool shares_keyboard_ = true;
+    // An offscreen host presents into its own surface, with no parent view.
+    bool offscreen_ = false;
+    // See Options::caller_presents_first_frame.
+    bool caller_presents_first_frame_ = false;
+    // The size and backing scale of the last frame that reached output.
+    Size presented_size_{};
+    CGFloat presented_scale_ = 0;
     bool gpu_ready_ = false;
     float fixed_aspect_ratio_ = 0.0f;
     float design_width_ = 0.0f;
