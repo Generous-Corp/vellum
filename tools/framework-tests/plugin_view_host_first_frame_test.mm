@@ -579,6 +579,34 @@ FRAMEWORK_TEST(a_caller_presented_open_takes_one_drawable) {
     [shown close];
 }
 
+// A CLAP or VST3 host may size the editor before it parents it. That size is
+// laid out for the open frame; it paints nothing of its own.
+FRAMEWORK_TEST(a_size_before_the_parent_paints_nothing) {
+    OpeningRoot root;
+    auto host = make_host(root, true);
+    if (!has_gpu(host.get()))
+        return;
+    NSWindow* window = window_not_shown();
+    NSView* view = (__bridge NSView*)host->native_handle();
+    const DrawableLog log(view);
+    host->set_size(100, 60);
+    CHECK(log.sizes().empty());
+    host->attach_to_parent((__bridge void*)window.contentView);
+    root.opened = true;
+    CHECK(host->present_first_frame());
+    const auto sizes = log.sizes();
+    std::printf("sized-then-attached open: %zu drawable(s)\n", sizes.size());
+    CHECK(sizes.size() == 1);
+    CHECK(root.opened_paints == 1);
+    if (!sizes.empty()) {
+        const CGFloat scale = window.backingScaleFactor;
+        CHECK(sizes.front().width == std::size_t(100 * scale));
+        CHECK(sizes.front().height == std::size_t(60 * scale));
+    }
+    host->detach();
+    [window close];
+}
+
 // A caller that never presents the open frame still gets one from the run loop.
 FRAMEWORK_TEST(a_caller_presented_open_falls_back_to_a_queued_frame) {
     OpeningRoot root;

@@ -465,6 +465,17 @@ public:
         // after the editor painted for that window.
         if (w == size_.width && h == size_.height && presented_current()) return;
         size_ = {w,h};
+        // A view with no parent yet (a plug-in host that sizes the editor
+        // before it parents it) is composited nowhere: the new size is laid
+        // out for the frame the open presents, and nothing is painted now.
+        if (!offscreen_ && view_.superview == nil) {
+            {
+                const PaintHold hold(*this);
+                [view_ setFrameSize:NSMakeSize(w,h)];
+            }
+            surfaces_stale_ = true;
+            return;
+        }
         // Once an ordinary frame is out, a running display link paints the
         // new size at the next refresh, and that paint resizes the surfaces
         // first. A live resize then costs at most one frame per refresh and no
