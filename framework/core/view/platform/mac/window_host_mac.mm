@@ -212,13 +212,17 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (self.trackingArea) [self removeTrackingArea:self.trackingArea];
-    self.trackingArea = [[NSTrackingArea alloc]
+    NSTrackingArea* area = [[NSTrackingArea alloc]
         initWithRect:self.bounds
              options:(NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
                       NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect |
                       NSTrackingCursorUpdate)
                owner:self
             userInfo:nil];
+    self.trackingArea = area;  // the property retains it
+#if !__has_feature(objc_arc)
+    [area release];
+#endif
     [self addTrackingArea:self.trackingArea];
 }
 
@@ -1466,6 +1470,16 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     // to call -prepareForTeardown, cancel any still-queued deferred-click
     // blocks here so a dangling block can never outlive this view.
     [self prepareForTeardown];
+#if !__has_feature(objc_arc)
+    // This file is compiled without ARC, so the retained and copied
+    // properties are released here, and [super dealloc] runs last: without it
+    // NSView never deallocates, so the view, its CAMetalLayer and the layer's
+    // drawables outlive every editor that closes.
+    self.animationTimer = nil;
+    self.trackingArea = nil;
+    self.pointTransform = nil;
+    [super dealloc];
+#endif
 }
 
 @end

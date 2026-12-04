@@ -408,6 +408,11 @@ public:
         skia_.reset();
         gpu_.reset();
         [view_ removeFromSuperview];
+#if !__has_feature(objc_arc)
+        // The constructor's alloc is this host's reference; without the
+        // release the view and its CAMetalLayer outlive the editor.
+        [view_ release];
+#endif
         view_ = nil;
     }
     NativeViewHandle native_handle() override { return (__bridge void*)view_; }
