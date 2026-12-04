@@ -2,7 +2,9 @@
 #include <vellum/view/input_events.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/overlay_dismissal.hpp>
+#include <vellum/view/modal.hpp>
 #include <vellum/view/plugin_key_routing.hpp>
+#include <vellum/view/ui_components.hpp>
 #include <vellum/view/script_event_dispatch.hpp>
 #include <vellum/view/accessibility.hpp>
 #include <vellum/view/text_accessibility.hpp>
@@ -224,20 +226,85 @@ bool is_command_or_control(NSEvent* event) {
     return (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0;
 }
 
+// The topmost modal dialog on screen under `root`, or nullptr. Topmost = last
+// child wins, depth first, as it is painted; a hidden subtree is not on screen.
+ModalOverlay* open_modal_dialog(View* root) {
+    if (root == nullptr || !root->visible()) return nullptr;
+    for (std::size_t i = root->child_count(); i > 0; --i)
+        if (ModalOverlay* modal = open_modal_dialog(root->child_at(i - 1))) return modal;
+    return dynamic_cast<ModalOverlay*>(root);
+}
+
+// The keys a modal dialog keeps: the user is working in it, so Tab and
+// Shift-Tab move between its controls, Space and Enter press the focused one,
+// Escape dismisses it and the arrows adjust or move. No chord is kept.
+bool is_modal_dialog_key(KeyCode key, std::uint16_t modifiers) {
+    constexpr std::uint16_t kChordModifiers = kModCtrl | kModAlt | kModMeta | kModCmd;
+    if ((modifiers & kChordModifiers) != 0) return false;
+    return key == KeyCode::tab || key == KeyCode::space || key == KeyCode::enter ||
+           key == KeyCode::escape || key == KeyCode::left || key == KeyCode::right ||
+           key == KeyCode::up || key == KeyCode::down;
+}
+
 // While the editor holds the keyboard, does it keep this key or hand it on?
 //
-// A focused text field keeps every key except a Command or Control chord,
-// because any printable character is its content. Anything else that holds the
-// keyboard (an open menu, list box or combo box, a scripted navigation claim,
-// a modal) keeps only the bounded navigation set: the arrows, Home, End, Enter
-// and Escape. Every other key goes to the DAW, so Musical Typing, its octave
-// and velocity keys, and Space for transport keep working while a menu is open.
-// The trade-off: a navigation-set key belongs to the open interaction even
-// when it does not act on that key.
+// - A focused text field keeps every key except a Command or Control chord,
+//   because any printable character is its content.
+// - An open menu, list box or combo popup, or a scripted navigation claim,
+//   keeps only the arrows, Home, End, Enter and Escape. It is a transient
+//   choice, so Musical Typing, its octave and velocity keys, Tab and Space for
+//   transport all go to the DAW while it is open. A navigation-set key belongs
+//   to the open interaction even when it does not act on that key.
+// - A modal dialog keeps Tab, Shift-Tab, Space, Enter, Escape and the arrows,
+//   so keyboard users can move through and operate its controls. Every other
+//   key, Musical Typing included, goes to the DAW. A menu opened inside the
+//   dialog takes the menu rule while it is open.
+// The modal dialog whose key rule applies now, or nullptr when a text field,
+// an open menu or a navigation claim has the keyboard instead.
+ModalOverlay* modal_owning_keys(View* root) {
+    if (root == nullptr || text_input_focused(root)) return nullptr;
+    View* focus = focused_under(root);
+    if (ComboBox::active_popup_in(*root) != nullptr ||
+        (focus != nullptr && focus->accepts_navigation_input()))
+        return nullptr;
+    return open_modal_dialog(root);
+}
+
 bool editor_keeps_key(View* root, NSEvent* event) {
     if (text_input_focused(root)) return !is_command_or_control(event);
-    return is_plugin_navigation_key(mac_geometry::key_code_from_ns(event.keyCode),
-                                    mac_geometry::modifiers_from_ns_flags(event.modifierFlags));
+    const KeyCode key = mac_geometry::key_code_from_ns(event.keyCode);
+    const std::uint16_t mods = mac_geometry::modifiers_from_ns_flags(event.modifierFlags);
+    if (modal_owning_keys(root) != nullptr) return is_modal_dialog_key(key, mods);
+    return is_plugin_navigation_key(key, mods);
+}
+
+// Tab and Shift-Tab in a modal dialog: the focused control is offered the key
+// first, then focus moves to the dialog's next or previous control, wrapping
+// inside the dialog so keyboard focus never lands behind it. Returns false when
+// no dialog owns the keys or the key is not Tab.
+bool move_focus_in_modal(VellumMirrorView* host, NSEvent* event) {
+    View* root = host.rootView;
+    ModalOverlay* modal = modal_owning_keys(root);
+    KeyEvent key;
+    key.key = mac_geometry::key_code_from_ns(event.keyCode);
+    key.modifiers = mac_geometry::modifiers_from_ns_flags(event.modifierFlags);
+    key.is_down = true;
+    key.is_repeat = event.isARepeat;
+    if (modal == nullptr || key.key != KeyCode::tab) return false;
+    View* current = focused_under(root);
+    if (current != nullptr && deliver_key_event(*current, key)) {
+        [host setNeedsDisplay:YES];
+        return true;
+    }
+    bool in_modal = false;
+    for (View* v = current; v != nullptr && !in_modal; v = v->parent())
+        in_modal = v == modal;
+    View* from = in_modal ? current : nullptr;
+    View* next = (key.modifiers & kModShift) != 0 ? View::focus_prev(*modal, from)
+                                                  : View::focus_next(*modal, from);
+    if (next != nullptr) transfer_input_focus(*root, next, FocusCause::keyboard);
+    [host setNeedsDisplay:YES];
+    return true;
 }
 
 void super_event(id self, SEL selector, NSEvent* event) {
@@ -297,10 +364,10 @@ void install_key_ownership(Class cls) {
             if (NSResponder* next = host.nextResponder) [next keyDown:event];
             return;
         }
-        if (editor_keeps_key(root, event))
-            super_event(host, @selector(keyDown:), event);
-        else
+        if (!editor_keeps_key(root, event))
             forward_key_to_host(host, event, true);
+        else if (!move_focus_in_modal(host, event))
+            super_event(host, @selector(keyDown:), event);
         sync_key_focus(host);
     });
     add_typed_method(cls, @selector(keyUp:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
