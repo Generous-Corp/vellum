@@ -780,8 +780,8 @@ vellum_add_framework_test(design-frame-host-param
     SOURCES design_frame_host_param_test.cpp
     UNITS Vellum::MirrorView_core Vellum::Value)
 
-# A function-local singleton in a header stays one object across this test
-# image and the unit libraries, which compile inline functions hidden.
+# The test image and unit libraries must observe the same process-wide state
+# through the out-of-line accessors used when inline visibility is hidden.
 vellum_add_framework_test(singleton-across-images
     SOURCES singleton_across_images_test.cpp
     UNITS Vellum::MirrorView_core Vellum::MirrorState_core Vellum::Value)

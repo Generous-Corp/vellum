@@ -4,10 +4,16 @@
 
 #if __has_include(<vellum/runtime/log.hpp>)
 #include <vellum/runtime/log.hpp>
-#define VELLUM_MIRROR_CHECK_LOG_REGISTRY 1
-// The provider's one log registry accessor (runtime/log.hpp, shared build).
+namespace mirror_runtime = vellum::runtime;
 #define VELLUM_MIRROR_LOG_REGISTRY_SYMBOL "_ZN6vellum7runtime16log_shared_state10log_detail17log_sink_registryEv"
+#elif __has_include(<pulp/runtime/log.hpp>)
+#include <pulp/runtime/log.hpp>
+namespace mirror_runtime = pulp::runtime;
+#define VELLUM_MIRROR_LOG_REGISTRY_SYMBOL "_ZN4pulp7runtime16log_shared_state10log_detail17log_sink_registryEv"
+#else
+#error "the installed mirror SDK must provide a runtime/log.hpp header"
 #endif
+#define VELLUM_MIRROR_CHECK_LOG_REGISTRY 1
 
 // The units are spelled vellum after the framework transfer and pulp before
 // it; the consumer builds against whichever the install carries.
@@ -63,11 +69,15 @@ int main(int argc, char** argv) {
     // Built with runtime-images.json's compile_definitions, this consumer's
     // logging reaches the registry the unit libraries log to, so a sink it
     // installs receives their records.
-    using Registry = vellum::runtime::log_detail::LogSinkRegistry& (*)();
-    auto const shared = reinterpret_cast<Registry>(dlsym(provider, VELLUM_MIRROR_LOG_REGISTRY_SYMBOL));
+    void* const shared = dlsym(provider, VELLUM_MIRROR_LOG_REGISTRY_SYMBOL);
     if (shared == nullptr)
         return 7;
-    if (&vellum::runtime::log_detail::log_sink_registry() != &shared())
+    // Compare addresses without calling a function pointer whose return type
+    // could differ if a negative control omits the shared-state definition.
+    using RegistryAccessor = mirror_runtime::log_detail::LogSinkRegistry& (*)();
+    auto const local = reinterpret_cast<void*>(
+        static_cast<RegistryAccessor>(&mirror_runtime::log_detail::log_sink_registry));
+    if (shared != local)
         return 8;
 #endif
     return 0;
