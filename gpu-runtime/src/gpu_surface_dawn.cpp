@@ -15,6 +15,8 @@
 // Dawn's C++ API, the one a Skia Graphite renderer shares the device through.
 
 #include "dawn/native/DawnNative.h"
+#include "detail/dawn_blob_cache.hpp"
+#include <cstdlib>
 #include "webgpu/webgpu_cpp.h"
 #include <gpu_runtime/gpu_diagnostics.hpp>
 #include <gpu_runtime/gpu_proc_installer.hpp>
@@ -98,11 +100,23 @@ wgpu::BackendType dawn_backend_preference(
     return wgpu::BackendType::Undefined;
 }
 
+// VELLUM_DAWN_BLOB_CACHE=0 turns the shared shader cache off, for a cold-cache
+// measurement or to rule the cache out when diagnosing a shader problem.
+bool dawn_blob_cache_enabled() {
+    const char* env = std::getenv("VELLUM_DAWN_BLOB_CACHE");
+    return !(env && std::string(env) == "0");
+}
+
 } // namespace
 
 class DawnGpuSurface : public GpuSurface {
 public:
     ~DawnGpuSurface() override {
+        if (device_ && dawn_blob_cache_enabled()) {
+            const auto s = detail::DawnBlobCache::process().stats();
+            detail::log_info("GpuSurface: dawn blob cache memory_hits={} disk_hits={} misses={} stores={} disk_writes={} rejected={} memory_bytes={}",
+                s.memory_hits, s.disk_hits, s.misses, s.stores, s.disk_writes, s.rejected_files, s.memory_bytes);
+        }
         // Release in reverse order — native instance last (owns the backend)
         current_texture_ = nullptr;
         surface_ = nullptr;
@@ -295,11 +309,40 @@ public:
         std::vector<const char*> disabled_toggles =
             gpu_surface_disabled_toggles(timestamp_query_requested);
 
+        // Dawn's shader parse and WGSL-to-MSL translation results go to one
+        // process-wide store, so a device created for a later editor (or a
+        // later process, through the store's directory) skips them.
+        // The C struct: Dawn's C++ callback helper has no converter for these
+        // two callback types.
+        WGPUDawnCacheDeviceDescriptor cache_desc = WGPU_DAWN_CACHE_DEVICE_DESCRIPTOR_INIT;
+        const auto* cache_chain = reinterpret_cast<const wgpu::ChainedStruct*>(&cache_desc.chain);
+        const bool use_blob_cache = dawn_blob_cache_enabled();
+        if (use_blob_cache) {
+            auto& cache = detail::DawnBlobCache::process();
+            static constexpr char kIsolationKey[] = "vellum.gpu-runtime";
+            cache_desc.isolationKey = {kIsolationKey, sizeof(kIsolationKey) - 1};
+            cache_desc.dawnLoadCacheDataCallbackInfo.callback =
+                [](size_t key_size, const uint8_t* key, size_t value_size, uint8_t* value,
+                   void* userdata1, void*) -> size_t {
+                    return static_cast<detail::DawnBlobCache*>(userdata1)->load(
+                        key, key_size, value, value_size);
+                };
+            cache_desc.dawnLoadCacheDataCallbackInfo.userdata1 = &cache;
+            cache_desc.dawnStoreCacheDataCallbackInfo.callback =
+                [](size_t key_size, const uint8_t* key, size_t value_size, const uint8_t* value,
+                   void* userdata1, void*) {
+                    static_cast<detail::DawnBlobCache*>(userdata1)->store(
+                        key, key_size, value, value_size);
+                };
+            cache_desc.dawnStoreCacheDataCallbackInfo.userdata1 = &cache;
+            device_desc.nextInChain = cache_chain;
+        }
         if (!enabled_toggles.empty() || !disabled_toggles.empty()) {
             toggles_desc.enabledToggleCount = enabled_toggles.size();
             toggles_desc.enabledToggles = enabled_toggles.data();
             toggles_desc.disabledToggleCount = disabled_toggles.size();
             toggles_desc.disabledToggles = disabled_toggles.data();
+            if (use_blob_cache) toggles_desc.nextInChain = cache_chain;
             device_desc.nextInChain = &toggles_desc;
         }
 
