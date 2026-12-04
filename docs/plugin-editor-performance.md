@@ -26,8 +26,10 @@ on it.
   ancestor has one, and an embedding host may install none. Clock
   subscribers and clock-driven animation then never tick, and nothing reports
   it: an analyser or a menu animation simply freezes.
-  (`requestAnimationFrame` asks the host for a frame itself, so it does not
-  need a clock.) Subscribe in `on_frame_clock_changed()` when a clock exists and
+  (`requestAnimationFrame` asks the host for a frame without a clock, but its
+  callbacks run only when the host calls
+  `WidgetBridge::service_frame_callbacks()`; check that the host you ship
+  does.) Subscribe in `on_frame_clock_changed()` when a clock exists and
   something is moving, return `false` from the subscriber once it settles,
   release the subscription when the clock changes or the view goes away
   (check the clock's `liveness_token()` first), and otherwise advance from the
@@ -106,11 +108,13 @@ same machine and load, in CLAP, AU and VST3, at 1x and 2x. In one session,
 run three sets in rotation (A1, A2, B, A1, A2, B, ...) until each has at least
 10 runs, after one discarded warm-up run of each build. Keep every other run;
 a run that crashed or never opened the editor fails the comparison rather than
-being dropped. For each metric, the noise floor is the absolute difference
-between the medians of A1 and A2. For a lower-is-better metric (editor open,
-first content, main-thread time per event, presents per interaction, peak
-RSS, load time), B passes when its median is at or below the median of A1 and
-A2 together plus that floor. Frame counts while something animates are not
+being dropped. For each metric, the comparison tolerance is the absolute
+difference between the medians of A1 and A2. It can be zero while single runs
+vary widely, so report each set's spread (minimum to maximum) next to it and
+treat a difference inside that spread as noise. For a lower-is-better metric
+(editor open, first content, main-thread time per event, presents per
+interaction, peak RSS, load time), B passes when its median is at or below the
+median of A1 and A2 together plus that tolerance. Frame counts while something animates are not
 lower-is-better: there B passes only when every animated part changes at least
 at A's rate with live audio, because fewer frames can mean a frozen animation.
 The
@@ -125,7 +129,7 @@ The
   the animated parts move at A's rate.
 - **Check idle presents separately.** During a settled window with no input,
   measure presents for the same duration in A and B. B passes the idle-frame
-  check when it presents no more often than A plus the measured A/A noise floor
+  check when it presents no more often than A plus the measured A/A tolerance
   and still reports the same settled visual state.
 - **Check which binary loaded.** A DAW can load an installed release instead of
   the bundle you built. Confirm the loaded image path on every run.

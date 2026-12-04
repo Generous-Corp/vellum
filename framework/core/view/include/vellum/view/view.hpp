@@ -999,9 +999,8 @@ public:
     /// `requestAnimationFrame` callbacks reach the host's invalidator.
     /// See `WidgetBridge::set_repaint_callback` for the override path.
     ///
-    /// The request marks the attached host dirty (`WindowHost::mark_dirty()`,
-    /// or `PluginViewHost::mark_dirty_full()`) and returns; when the frame is
-    /// drawn, and how requests coalesce, is the host's policy. Avoid requesting
+    /// The request marks the attached host dirty and returns; when the frame
+    /// is drawn, and how requests coalesce, is the host's policy. Avoid requesting
     /// a repaint from `paint()` unless something is animating.
     void request_repaint();
 
