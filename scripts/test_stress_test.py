@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""scripts/stress_test.py runs a ctest selection repeatedly and counts failures."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+SCRIPT = Path(__file__).resolve().parent / "stress_test.py"
+
+# Stands in for ctest. `-N` lists FAKE_SELECTED tests; a run fails on the
+# iterations FAKE_FAIL names (1-based, counted in a state file) and prints a
+# check line like a framework test's.
+FAKE_CTEST = textwrap.dedent("""\
+    import os, sys
+    from pathlib import Path
+    if "-N" in sys.argv:
+        print(f"Total Tests: {os.environ['FAKE_SELECTED']}")
+        sys.exit(0)
+    state = Path(os.environ["FAKE_STATE"])
+    run = int(state.read_text() or "0") + 1 if state.exists() else 1
+    state.write_text(str(run))
+    if str(run) in os.environ.get("FAKE_FAIL", "").split(","):
+        print("/w/tools/framework-tests/foo_test.mm:114: CHECK(most <= 1) failed")
+        sys.exit(8)
+    print("100% tests passed")
+""")
+
+
+class StressTestTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        fake = self.dir / "fake_ctest.py"
+        fake.write_text(FAKE_CTEST)
+        self.ctest = self.dir / "ctest"
+        self.ctest.write_text(f"#!/bin/sh\nexec {sys.executable} {fake} \"$@\"\n")
+        self.ctest.chmod(0o755)
+
+    def run_script(self, iterations: int, selected: int = 1, fail: str = "",
+                   extra: tuple[str, ...] = ()) -> subprocess.CompletedProcess[str]:
+        env = {"FAKE_SELECTED": str(selected), "FAKE_FAIL": fail,
+               "FAKE_STATE": str(self.dir / "state"), "PATH": "/usr/bin:/bin"}
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "--build-dir", str(self.dir), "--regex", "foo",
+             "--iterations", str(iterations), "--load", "1", "--ctest", str(self.ctest),
+             "--log-dir", str(self.dir / "logs"), *extra],
+            env=env, text=True, capture_output=True, timeout=60, check=False)
+
+    def test_every_run_passing_exits_zero(self) -> None:
+        result = self.run_script(3)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("3 passed, 0 failed of 3 runs", result.stdout)
+
+    def test_failing_runs_are_counted_by_check_line_and_logged(self) -> None:
+        result = self.run_script(5, fail="2,4")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("3 passed, 2 failed of 5 runs", result.stdout)
+        self.assertIn("2  foo_test.mm:114: CHECK(most <= 1) failed", result.stdout)
+        self.assertEqual(sorted(p.name for p in (self.dir / "logs").iterdir()),
+                         ["run-0002.log", "run-0004.log"])
+
+    def test_keep_all_keeps_passing_runs_output_too(self) -> None:
+        result = self.run_script(3, fail="2", extra=("--keep-all",))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        logs = sorted((self.dir / "logs").iterdir())
+        self.assertEqual([p.name for p in logs], ["run-0001.log", "run-0002.log", "run-0003.log"])
+        self.assertIn("tests passed", logs[0].read_text())
+
+    def test_a_selection_of_no_test_is_an_error_not_a_pass(self) -> None:
+        result = self.run_script(3, selected=0)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("selects no test", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
