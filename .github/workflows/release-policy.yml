@@ -57,7 +57,7 @@ jobs:
             [ "$BASE_SHA" != "$(git rev-parse 'HEAD^{commit}')" ]
             git merge-base --is-ancestor "$BASE_SHA" HEAD
           fi
-          [[ "$BASE_SHA" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
           base="$RUNNER_TEMP/policy-base"
           git worktree add --detach "$base" "$BASE_SHA"
           if ! grep -q -- '--from-base' "$base/scripts/check_release_policy.py"; then

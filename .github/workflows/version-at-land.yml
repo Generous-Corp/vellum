@@ -72,7 +72,7 @@ jobs:
             none|pending) test -z "$version" ;;
             *) false ;;
           esac
-          [[ "$main" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]
+          [[ "$main" =~ ^[0-9a-f]{40}$ ]]
           printf 'action=%s\nversion=%s\nmain=%s\n' "$action" "$version" "$main" >> "$GITHUB_OUTPUT"
           { echo '### Version at land'; echo; cat "$RUNNER_TEMP/plan-reason.txt"; } >> "$GITHUB_STEP_SUMMARY"
 
@@ -175,7 +175,7 @@ jobs:
           MAIN: ${{ needs.plan.outputs.main }}
         run: |
           set -euo pipefail
-          [[ "$MAIN" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]
+          [[ "$MAIN" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$MAIN"
           allowed=(
             CMakeLists.txt

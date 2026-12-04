@@ -508,7 +508,7 @@ jobs:
           python3 -I scripts/release_dry_run.py plan --head "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
             --attempt "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/dry-run.txt"
           commit="$(sed -n 's/^commit=//p' "$RUNNER_TEMP/dry-run.txt")"
-          [[ "$commit" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
           git checkout --quiet --detach "$commit"
           "$RUNNER_TEMP"/release-policy-venv/bin/python3 -I scripts/check_release_policy.py check
           printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
@@ -540,7 +540,7 @@ jobs:
           commit="$(sed -n 's/^commit=//p' "$RUNNER_TEMP/dry-run.txt")"
           tag="$(sed -n 's/^tag=//p' "$RUNNER_TEMP/dry-run.txt")"
           identity="$(sed -n 's/^identity=//p' "$RUNNER_TEMP/dry-run.txt")"
-          [[ "$commit" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
           [[ "$tag" =~ ^dry-run/(v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))/[1-9][0-9]*-[1-9][0-9]*$ ]]
           test "$identity" = "${BASH_REMATCH[1]}"
           # The tagged commit's own release scripts decide, as on a release.
