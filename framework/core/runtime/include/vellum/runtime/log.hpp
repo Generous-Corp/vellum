@@ -4,8 +4,9 @@
 //
 // `log_info(...)` and friends write to the platform log (os_log, the debugger
 // output window, stderr) and then hand the message to the registered sink, if
-// any. Header-only: nothing here needs a runtime translation unit, so modules
-// that include it without linking pulp-runtime keep working.
+// any. The sink registry and the per-thread reentry flag are defined once, in
+// the runtime library, so every image that links it shares one registry; the
+// rest is inline.
 //
 // Logging is NOT real-time safe. Formatting allocates, the platform writers and
 // sinks take locks and perform I/O, and a sink is arbitrary user code. Never
@@ -16,9 +17,10 @@
 // Sinks: `set_log_sink` installs one process-wide callback that receives
 // (level, category, message) for every record. It is the hook for file logs
 // (`FileLogSink`), test capture (`CaptureLogSink`) and diagnostics surfaces; see
-// <vellum/runtime/log_sink.hpp>. The registry is per loaded binary image: a
-// plugin and its host each have their own, which keeps one plugin's sink from
-// receiving another's records.
+// <vellum/runtime/log_sink.hpp>. The registry belongs to the runtime library
+// the image links: a plug-in and its host link their own copies, which keeps
+// one plug-in's sink from receiving another's records, while the plug-in's own
+// images (its binary and the Vellum libraries beside it) share one.
 
 #include <vellum/platform/detect.hpp>
 #include <vellum/runtime/exceptions.hpp>
@@ -60,16 +62,12 @@ struct LogSinkRegistry {
     std::atomic<bool> active{false}; // relaxed fast path: skip the lock when no sink is set
 };
 
-// Intentionally leaked so logging during static destruction stays valid.
-inline LogSinkRegistry& log_sink_registry() {
-    static LogSinkRegistry* registry = new LogSinkRegistry;
-    return *registry;
-}
-
-inline bool& in_log_sink_dispatch() {
-    static thread_local bool flag = false;
-    return flag;
-}
+// Defined out of line (log_sink.cpp): a function-local static in an inline
+// function would be one object per image once the libraries compile inline
+// functions hidden. The registry is intentionally leaked so logging during
+// static destruction stays valid.
+LogSinkRegistry& log_sink_registry();
+bool& in_log_sink_dispatch();
 
 inline void dispatch_log_sink(LogLevel level, std::string_view category, std::string_view message) {
     auto& registry = log_sink_registry();

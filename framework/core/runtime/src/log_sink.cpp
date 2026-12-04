@@ -26,6 +26,20 @@
 
 namespace vellum::runtime {
 
+namespace detail {
+
+LogSinkRegistry& log_sink_registry() {
+    static LogSinkRegistry* registry = new LogSinkRegistry;
+    return *registry;
+}
+
+bool& in_log_sink_dispatch() {
+    static thread_local bool flag = false;
+    return flag;
+}
+
+} // namespace detail
+
 namespace fs = std::filesystem;
 
 namespace {

@@ -58,11 +58,10 @@ void prewarm_scripted_ui(ScriptedUiPrewarmRequest request);
 /// that is linked into every plug-in calls through this slot, so a plug-in
 /// whose editor never runs a script does not link the runtime just to
 /// schedule a prewarm it can never use.
+/// Defined in the view library (view.cpp), not with the script runtime, so
+/// glue that only reads the slot links no script code.
 using ScriptedUiPrewarmRunner = void (*)(ScriptedUiPrewarmRequest);
-inline std::atomic<ScriptedUiPrewarmRunner>& scripted_ui_prewarm_runner() noexcept {
-    static std::atomic<ScriptedUiPrewarmRunner> runner{nullptr};
-    return runner;
-}
+std::atomic<ScriptedUiPrewarmRunner>& scripted_ui_prewarm_runner() noexcept;
 
 struct ScriptedUiPrewarmStats {
     std::uint64_t requests = 0;            ///< requests accepted

@@ -358,11 +358,23 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         _vellum_mirror_key(_tkey "${_vellum_mirror_target}")
         add_library("${_vellum_mirror_target}" STATIC
             ${VELLUM_MIRROR_TARGET_${_tkey}_SOURCES})
+        # Inline member functions get hidden visibility. The unit libraries'
+        # export lists name whole namespaces, so without this every inline
+        # function and template instantiation a unit emits is exported as a
+        # weak definition that dyld coalesces across all loaded images when
+        # the library loads: over 5,000 in the skia-dawn provider, about a
+        # third of its load time. A consumer that calls one compiles its own
+        # copy from the header. Static locals of those functions keep default
+        # visibility (Clang hides them only with
+        # -fvisibility-inlines-hidden-static-local-var), so a function-local
+        # singleton in an inline function stays one object across images;
+        # the framework test singleton-across-images checks that.
         set_target_properties("${_vellum_mirror_target}" PROPERTIES
             POSITION_INDEPENDENT_CODE ON
             CXX_STANDARD 20
             CXX_STANDARD_REQUIRED ON
-            OBJCXX_STANDARD 20)
+            OBJCXX_STANDARD 20
+            VISIBILITY_INLINES_HIDDEN ON)
         target_include_directories("${_vellum_mirror_target}" PRIVATE
             ${VELLUM_MIRROR_TARGET_${_tkey}_INCLUDE_DIRS})
         # Vellum's value model (<vellum/value/...>) is a Vellum-native header
