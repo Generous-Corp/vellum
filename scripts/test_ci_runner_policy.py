@@ -2899,5 +2899,207 @@ class ReleaseShapeTests(unittest.TestCase):
         self.assertIn(str(self.runner / "trusted/install_core.py"), result.stdout + result.stderr)
 
 
+# A `[[ ... ]]` test that fails does not stop a script under `set -e` in bash
+# before 4.1, and Actions runs every macOS job's steps with /bin/bash, which is
+# 3.2 on macOS. A guard written as a bare `[[ ... ]]` statement therefore stops
+# the step on Linux and checks nothing on a Mac. Every guard states its exit:
+# `[[ ... ]] || { echo "::error::..."; exit 1; }`.
+BRACKET_TEST = re.compile(r"\[\[ (?:[^\]]|\](?!\]))* \]\]")
+STATEMENT_START = re.compile(r"(?:^|;|\bthen|\bdo|\belse|\{|\(|^\s*[^()]*\))\s*$")
+CONDITION_CONTEXT = re.compile(r"(?:\bif|\belif|\bwhile|\buntil|!|&&|\|\||\|)\s*$")
+STATEMENT_END = re.compile(r"^\s*(?:;;?|\}|\)|#.*)?\s*(?:$|;)")
+CONTINUED = re.compile(r"(?:&&|\|\||\||\\|\bif|\bwhile|\buntil|\belif)\s*$")
+
+
+def run_scripts(text: str) -> list[list[tuple[int, str]]]:
+    """Each `run:` script in a workflow, as (line number, line) pairs."""
+    lines = text.splitlines()
+    scripts: list[list[tuple[int, str]]] = []
+    index = 0
+    while index < len(lines):
+        block = re.match(r"^(\s*)(?:-\s+)?run:\s*[|>][-+]?\s*$", lines[index])
+        inline = re.match(r"^\s*(?:-\s+)?run:\s*(\S.*)$", lines[index])
+        if block:
+            indent = len(block.group(1))
+            body: list[tuple[int, str]] = []
+            cursor = index + 1
+            while cursor < len(lines) and (not lines[cursor].strip()
+                                           or indent_of(lines[cursor]) > indent):
+                body.append((cursor + 1, lines[cursor]))
+                cursor += 1
+            scripts.append(body)
+            index = cursor
+            continue
+        if inline:
+            value = inline.group(1).strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            scripts.append([(index + 1, value)])
+        index += 1
+    return scripts
+
+
+def bare_bracket_guards(text: str) -> list[tuple[int, str]]:
+    """Every `[[ ... ]]` in a workflow's run scripts that stands as a statement
+    of its own, outside `if`, `while`, `!`, `&&`, `||` and pipes, as
+    (line number, line). Heredoc bodies are not shell and are skipped."""
+    found: list[tuple[int, str]] = []
+    for body in run_scripts(text):
+        heredoc: str | None = None
+        previous = ""
+        for number, line in body:
+            stripped = line.strip()
+            if heredoc is not None:
+                if stripped == heredoc:
+                    heredoc = None
+                continue
+            for test in BRACKET_TEST.finditer(line):
+                before, after = line[:test.start()], line[test.end():]
+                if CONDITION_CONTEXT.search(before) or not STATEMENT_START.search(before):
+                    continue
+                if not before.strip() and CONTINUED.search(previous):
+                    continue
+                if re.match(r"^\s*(?:&&|\|\||\|)", after) or not STATEMENT_END.match(after):
+                    continue
+                found.append((number, stripped))
+            opener = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", line)
+            if opener and "<<<" not in line:
+                heredoc = opener.group(1)
+            if stripped and not stripped.startswith("#"):
+                previous = line
+    return found
+
+
+def explicit_guards(text: str) -> list[tuple[int, str]]:
+    """Every `[[ ... ]] || { echo "::error::..."; exit 1; }` guard, as
+    (line number, the guard statement without any case pattern or `;;`)."""
+    found = []
+    for body in run_scripts(text):
+        for number, line in body:
+            match = re.search(r"(\[\[ (?:[^\]]|\](?!\]))* \]\] \|\| \{ echo \"::error::[^\"]*\"; exit 1; \})", line)
+            if match:
+                found.append((number, match.group(1)))
+    return found
+
+
+def release_path_workflows() -> list[str]:
+    """The workflows scripts/release_dry_run.py names as release paths."""
+    source = (ROOT / "scripts/release_dry_run.py").read_text(encoding="utf-8")
+    paths = source.split("RELEASE_PATHS = (", 1)[1].split(")", 1)[0]
+    return re.findall(r'"\.github/workflows/([^"]+)"', paths)
+
+
+# Bare guards in jobs whose exact steps check_release_policy.py pins in
+# RUN_ALLOWLIST. The base branch's copy of that check judges every pull
+# request, so these steps change in two: RUN_ALLOWLIST already lists each job's
+# explicit-form sequence as a second variant, and the change that rewrites the
+# steps removes these entries and the old variants. Each entry is a workflow
+# and a line as written, with how many times the line stands bare there.
+PINNED_BARE_GUARDS: dict[tuple[str, str], int] = {
+    ("release-policy.yml", '[[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]'): 1,
+    ("release-tag.yml", '[[ "$run" == true || "$run" == false ]]'): 1,
+    ("release-tag.yml", '[[ "$commit" =~ ^[0-9a-f]{40}$ ]]'): 2,
+    ("release-tag.yml", '[[ "$tag" =~ ^dry-run/(v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))'
+                        '/[1-9][0-9]*-[1-9][0-9]*$ ]]'): 1,
+    ("version-at-land.yml", 'bump) [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ;;'): 1,
+    ("version-at-land.yml", '[[ "$main" =~ ^[0-9a-f]{40}$ ]]'): 1,
+    ("version-at-land.yml", '[[ -z "$number" || "$number" =~ ^[0-9]+$ ]]'): 1,
+    ("version-at-land.yml", '[[ "$MAIN" =~ ^[0-9a-f]{40}$ ]]'): 1,
+    ("version-at-land.yml", '[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]'): 1,
+    ("version-at-land.yml", '[[ -z "$NUMBER" || "$NUMBER" =~ ^[0-9]+$ ]]'): 1,
+}
+
+
+class BareBracketGuardTests(unittest.TestCase):
+    def test_no_workflow_guard_relies_on_set_e_for_a_bracket_test(self) -> None:
+        problems = []
+        pinned: dict[tuple[str, str], int] = {}
+        for name, text in workflow_and_action_texts().items():
+            for number, line in bare_bracket_guards(text):
+                key = (Path(name).name, line)
+                if key in PINNED_BARE_GUARDS:
+                    pinned[key] = pinned.get(key, 0) + 1
+                else:
+                    problems.append(f"{name}:{number}: {line}")
+        self.assertEqual(problems, [], "write each guard as "
+                         "`[[ ... ]] || { echo \"::error::...\"; exit 1; }`:\n" + "\n".join(problems))
+        # An entry no longer found bare, or found more often, is stale.
+        self.assertEqual(pinned, PINNED_BARE_GUARDS)
+
+    def test_a_planted_bare_guard_is_found_in_every_statement_position(self) -> None:
+        # The control: each bare form is reported, and the conditional forms,
+        # an explicit guard and heredoc text are not.
+        workflow = textwrap.dedent("""\
+            jobs:
+              j:
+                steps:
+                  - run: |
+                      set -euo pipefail
+                      [[ "$A" =~ ^[0-9]+$ ]]
+                      true; [[ "$B" == x ]]
+                      case "$C" in
+                        y) [[ "$D" == y ]] ;;
+                      esac
+                      if true; then [[ "$E" == e ]]; fi
+                      if [[ "$F" == f ]]; then :; fi
+                      [[ "$G" == g ]] && echo g
+                      [[ "$H" == h ]] || { echo "::error::H has an unexpected form"; exit 1; }
+                      ! [[ "$I" == i ]]
+                      true &&
+                        [[ "$J" == j ]]
+                      cat <<'EOF'
+                      [[ "$K" == k ]]
+                      EOF
+                  - run: '[[ "$L" == l ]]'
+            """)
+        found = [line for _, line in bare_bracket_guards(workflow)]
+        self.assertEqual(found, ['[[ "$A" =~ ^[0-9]+$ ]]', 'true; [[ "$B" == x ]]',
+                                 'y) [[ "$D" == y ]] ;;', 'if true; then [[ "$E" == e ]]; fi',
+                                 '[[ "$L" == l ]]'])
+
+    def test_every_guard_stops_the_step_under_the_mac_runner_shell(self) -> None:
+        # Each explicit guard, as written in its workflow, run the way Actions
+        # runs a macOS step (/bin/bash, which is 3.2 there) with every variable
+        # it tests set to a malformed value: the step must stop at the guard.
+        bash = "/bin/bash" if Path("/bin/bash").exists() else shutil.which("bash")
+        self.assertIsNotNone(bash)
+        release = set(release_path_workflows())
+        self.assertIn("sdk-release.yml", release)
+        count = 0
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            for number, guard in explicit_guards(path.read_text(encoding="utf-8")):
+                count += 1
+                with self.subTest(workflow=path.name, line=number, release_path=path.name in release):
+                    names = set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", guard))
+                    env = {"PATH": "/usr/bin:/bin", **{name: "not/a-valid../value" for name in names},
+                           "RUNNER_TEMP": "/nonexistent/runner-temp"}
+                    done = subprocess.run([bash, "-eo", "pipefail", "-c", guard + "\necho REACHED\n"],
+                                          env=env, capture_output=True, text=True, check=False)
+                    self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                    self.assertNotIn("REACHED", done.stdout)
+                    self.assertIn("::error::", done.stdout)
+        self.assertEqual(count, 37)
+
+    def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
+        # Why the explicit form exists. Runs only where /bin/bash is older
+        # than 4.1 (macOS); elsewhere the bare form happens to stop the step.
+        bash = Path("/bin/bash")
+        if not bash.exists():
+            self.skipTest("no /bin/bash")
+        version = subprocess.run([str(bash), "-c", "echo ${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"],
+                                 capture_output=True, text=True, check=True).stdout.strip()
+        major, minor = (int(part) for part in version.split("."))
+        if (major, minor) >= (4, 1):
+            self.skipTest(f"/bin/bash is {version}; set -e stops on a failed [[ ]] there")
+        bare = subprocess.run([str(bash), "-eo", "pipefail", "-c", '[[ x == y ]]\necho REACHED\n'],
+                              capture_output=True, text=True, check=False)
+        self.assertEqual((bare.returncode, bare.stdout.strip()), (0, "REACHED"))
+        explicit = subprocess.run([str(bash), "-eo", "pipefail", "-c",
+                                   '[[ x == y ]] || { echo "::error::x has an unexpected form"; exit 1; }\necho REACHED\n'],
+                                  capture_output=True, text=True, check=False)
+        self.assertEqual(explicit.returncode, 1)
+        self.assertNotIn("REACHED", explicit.stdout)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

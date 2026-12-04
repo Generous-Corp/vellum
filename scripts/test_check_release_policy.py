@@ -1330,7 +1330,14 @@ class RunAllowlist(unittest.TestCase):
         self.assertEqual(text.count(self.QUEUE_BASE_NEW), 1)
         self.assertNotIn("merge_group.base_sha", text)
         self.assertEqual(policy.run_body_problems(name, text), [])
-        self.assertEqual(len(policy.RUN_ALLOWLIST[(name, "release-policy")]), 1)
+        # Every variant the job may run judges a queue entry by main's tip,
+        # with the ancestor check; none reads the event's base.
+        variants = policy.RUN_ALLOWLIST[(name, "release-policy")]
+        self.assertTrue(variants)
+        for variant in variants:
+            runs = "\n".join(str(step.get("run", "")) for step in variant[1:])
+            self.assertIn('git merge-base --is-ancestor "$BASE_SHA" HEAD', runs)
+            self.assertNotIn("merge_group.base_sha", repr(variant))
         # The event-base step it replaced is no longer allowed.
         old = text.replace(self.QUEUE_BASE_NEW, self.QUEUE_BASE_OLD)
         self.assertNotEqual(old, text)
