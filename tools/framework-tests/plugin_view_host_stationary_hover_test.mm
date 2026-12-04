@@ -1,6 +1,6 @@
 // A plug-in editor settles hover under a pointer that did not move: content
 // scrolled or reordered under it gets the hover a pointer movement would have
-// produced. A repaint request queues the frame on the main queue, and the
+// produced. A repaint request queues the frame on the main run loop, and the
 // frame queues the settle in turn rather than running hover callbacks inside
 // whatever handler it ran from; the settle repaints when hover changed. A
 // hover callback may destroy the host, and a queued settle must then do
@@ -170,12 +170,13 @@ struct Editor {
     // the frame on the main queue.
     void paint_only() { [view setNeedsDisplay:YES]; }
 
-    // One frame, then `between`, then the settle the frame queued. The main
-    // queue runs blocks in order: the frame is queued ahead of `between`, and
-    // the settle the frame queues lands behind it.
+    // One frame, then `between`, then the settle the frame queued. The host
+    // queues its work as main run-loop blocks, which run in order: the frame
+    // is queued ahead of `between`, and the settle the frame queues lands
+    // behind it.
     void frame_then(void (^between)(void)) {
         paint_only();
-        dispatch_async(dispatch_get_main_queue(), between);
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, between);
         drain_main_queue();
     }
 

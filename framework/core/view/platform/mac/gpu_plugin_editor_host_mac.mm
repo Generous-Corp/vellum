@@ -313,6 +313,41 @@ void install_key_ownership(Class cls) {
     }
 }
 
+// Work the host queues for later runs from the main run loop, in its common
+// modes, rather than from the main dispatch queue. The main queue is serial:
+// while one of its blocks runs (an embedding that drives its event loop from
+// inside a dispatched block, pumping the run loop by hand), nothing else
+// queued there runs, but run-loop blocks and timers still do. Common modes
+// keep the work running through live resize and menu tracking, as the main
+// queue would.
+void run_on_main_loop(dispatch_block_t block) {
+    CFRunLoopRef loop = CFRunLoopGetMain();
+    CFRunLoopPerformBlock(loop, kCFRunLoopCommonModes, block);
+    CFRunLoopWakeUp(loop);
+}
+
+// Same, `seconds` from now. A strict timer on a background queue keeps the
+// wait to the frame length (a main run-loop timer arrived several
+// milliseconds late, and an unstrict one is coalesced); its handler only
+// hands `block` to the main run loop.
+void run_on_main_loop_after(dispatch_block_t block, double seconds) {
+    dispatch_source_t timer = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT,
+        dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
+    dispatch_source_set_timer(
+        timer, dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(seconds * 1e9)),
+        DISPATCH_TIME_FOREVER, 0);
+    dispatch_source_set_event_handler(timer, ^{
+        dispatch_source_cancel(timer);
+        run_on_main_loop(block);
+    });
+    dispatch_resume(timer);
+#if !__has_feature(objc_arc)
+    // The event handler holds the timer until the cancel above completes.
+    dispatch_release(timer);
+#endif
+}
+
 class MacPluginViewHost final : public PluginViewHost {
 public:
     MacPluginViewHost(View& root, const Options& o)
@@ -326,7 +361,7 @@ public:
         view_.hostOwnsRootLayout = YES;
         view_.pointTransform = ^(Point pt) { return this->window_to_root_point(pt); };
         // A repaint request never paints where it is made: it queues one
-        // frame on the main queue (see queue_paint()).
+        // frame on the main run loop (see queue_paint()).
         view_.repaintBlock = ^{ this->queue_paint(); };
         view_.backingChangedBlock = ^{ this->handle_backing_change(); };
         gpu_ = render::GpuSurface::create_dawn();
@@ -553,9 +588,9 @@ public:
         clear_pending_dirty();
         return reached;
     }
-    // Queue one frame on the main queue. Requests coalesce: while a frame is
+    // Queue one frame on the main run loop. Requests coalesce: while a frame is
     // queued, more requests only join it. A request from outside a paint (an
-    // input handler, a timer, a script) runs on the next main-queue turn. A
+    // input handler, a timer, a script) runs on the next run-loop pass. A
     // request made while a paint runs (a view animating by asking for a
     // repaint from paint()) waits for one display refresh after that paint
     // began, so painting never recurses and an animation advances one frame
@@ -573,35 +608,18 @@ public:
         const std::shared_ptr<std::atomic<bool>> alive = alive_;
         MacPluginViewHost* host = this;
         dispatch_block_t run = ^{
-            // The host may be gone by the time the queue gets here.
+            // The host may be gone by the time the run loop gets here.
             if (!alive->load(std::memory_order_acquire)) return;
             host->run_queued_paint(alive);
         };
         if (!painting_) {
-            dispatch_async(dispatch_get_main_queue(), run);
+            run_on_main_loop(run);
             return;
         }
         const auto due = paint_started_ + refresh_interval();
-        const auto wait = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        const auto wait = std::chrono::duration_cast<std::chrono::duration<double>>(
             due - std::chrono::steady_clock::now());
-        // A strict one-shot timer: the system's timer coalescing would
-        // otherwise stretch a frame-length wait several times over.
-        dispatch_source_t timer = dispatch_source_create(
-            DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_main_queue());
-        dispatch_source_set_timer(
-            timer,
-            dispatch_time(DISPATCH_TIME_NOW,
-                          std::max<int64_t>(0, static_cast<int64_t>(wait.count()))),
-            DISPATCH_TIME_FOREVER, 0);
-        dispatch_source_set_event_handler(timer, ^{
-            dispatch_source_cancel(timer);
-            run();
-        });
-        dispatch_resume(timer);
-#if !__has_feature(objc_arc)
-        // The event handler holds the timer until the cancel above completes.
-        dispatch_release(timer);
-#endif
+        run_on_main_loop_after(run, std::max(0.0, wait.count()));
     }
     // The refresh interval of the screen the editor is on, or of the main
     // screen while it has no window.
@@ -611,9 +629,9 @@ public:
         if (fps <= 0) fps = 60;
         return std::chrono::nanoseconds(1'000'000'000LL / fps);
     }
-    // Runs from the main queue. A frame for a detached view paints nothing.
+    // Runs from the main run loop. A frame for a detached view paints nothing.
     // Paint callbacks may throw or destroy this host: a throw is logged rather
-    // than let out of a block the main queue runs, and nothing of the host is
+    // than let out of a block the run loop runs, and nothing of the host is
     // touched once its token says it is gone.
     void run_queued_paint(const std::shared_ptr<std::atomic<bool>>& alive) {
         paint_queued_ = false;
@@ -668,8 +686,8 @@ private:
     // backing change, first frame) inside whatever call asked for them, so a
     // frame can run inside a handler's stack. Settling hover there would run
     // hover callbacks inside that stack. The frame therefore queues the settle
-    // on the main queue, at most one at a time, and the queued block repaints
-    // when hover changed.
+    // on the main run loop, at most one at a time, and the queued block
+    // repaints when hover changed.
     void queue_stationary_hover_settle() {
         // A frame something else asked for (input, a script, an animation)
         // starts a new chain; a frame a settle painted continues one, and the
@@ -682,15 +700,15 @@ private:
         settle_queued_ = true;
         const std::shared_ptr<std::atomic<bool>> alive = alive_;
         MacPluginViewHost* host = this;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            // The host may be gone by the time the queue gets here.
+        run_on_main_loop(^{
+            // The host may be gone by the time the run loop gets here.
             if (!alive->load(std::memory_order_acquire)) return;
             host->settle_stationary_hover(alive);
         });
     }
-    // Runs from the main queue. Layout, hover and paint callbacks all run in
+    // Runs from the main run loop. Layout, hover and paint callbacks all run in
     // here, and any of them may throw or destroy this host: a throw is logged
-    // rather than let out of a block the main queue runs, and nothing of the
+    // rather than let out of a block the run loop runs, and nothing of the
     // host is touched once its token says it is gone.
     void settle_stationary_hover(const std::shared_ptr<std::atomic<bool>>& alive) {
         settle_queued_ = false;
