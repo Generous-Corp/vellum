@@ -23,6 +23,7 @@
 
 #include "framework_test.hpp"
 
+#include <vellum/view/modal.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/text_editor.hpp>
@@ -33,10 +34,13 @@
 #include <objc/message.h>
 
 #include <memory>
+#include <vector>
 
 // A DAW view: it can hold the keyboard and records the keys that reach it.
 @interface ContractDawView : NSView
 @property(nonatomic) int downs;
+@property(nonatomic) int claimed;                 // transport keys taken as key equivalents
+@property(nonatomic) BOOL claimsTransport;        // takes Space and Return before keyDown:
 @property(nonatomic, strong) NSView* redirectTo;  // moves the keyboard here on a key
 @end
 
@@ -47,7 +51,16 @@
     if (_redirectTo) [self.window makeFirstResponder:_redirectTo];
 }
 - (void)keyUp:(NSEvent*)event {}
-- (BOOL)performKeyEquivalent:(NSEvent*)event { return NO; }
+// A DAW offers key equivalents to its subviews (the plug-in editor among them)
+// first, then may claim Space and Return for its transport.
+- (BOOL)performKeyEquivalent:(NSEvent*)event {
+    if ([super performKeyEquivalent:event]) return YES;
+    if (_claimsTransport && (event.keyCode == 49 || event.keyCode == 36)) {
+        ++_claimed;
+        return YES;
+    }
+    return NO;
+}
 @end
 
 namespace {
@@ -60,6 +73,54 @@ struct CountingField final : TextEditor {
     void on_focus_changed(bool gained) override {
         TextEditor::on_focus_changed(gained);
         if (!gained) ++lost;
+    }
+};
+
+// A dialog button: Space and Enter press it; it declines every other key.
+struct PressButton final : View {
+    int presses = 0;
+    bool on_key_event(const KeyEvent& event) override {
+        if (event.is_down && (event.key == KeyCode::space || event.key == KeyCode::enter)) {
+            ++presses;
+            return true;
+        }
+        return false;
+    }
+};
+
+// A control that declines every key, counting what it was offered.
+struct DecliningControl final : View {
+    int offered = 0;
+    bool on_key_event(const KeyEvent& event) override {
+        if (event.is_down) ++offered;
+        return false;
+    }
+};
+
+// A control behind a dialog that would act on any key it was offered.
+struct EagerControl final : View {
+    int taken = 0;
+    bool on_key_event(const KeyEvent& event) override {
+        if (event.is_down) ++taken;
+        return true;
+    }
+};
+
+// Views a handler took out of the tree; kept alive until the process ends.
+std::vector<std::unique_ptr<View>>& removed_views() {
+    static std::vector<std::unique_ptr<View>> views;
+    return views;
+}
+
+// A dialog control whose Tab handler removes it from the dialog and declines.
+struct SelfRemovingControl final : View {
+    bool left = false;
+    bool on_key_event(const KeyEvent& event) override {
+        if (event.is_down && event.key == KeyCode::tab && parent() != nullptr) {
+            left = true;
+            removed_views().push_back(parent()->remove_child(this));
+        }
+        return false;
     }
 };
 
@@ -388,6 +449,155 @@ FRAMEWORK_TEST(a_dialog_role_popover_keeps_tab_and_a_plain_popover_does_not) {
                 CHECK(daw.daw_downs() == 2);
             }
         }
+    }
+}
+
+// Open a ModalOverlay over the editor with the given controls, left to right.
+ModalOverlay* open_dialog(Editor& e, std::vector<std::unique_ptr<View>> controls) {
+    auto modal = std::make_unique<ModalOverlay>();
+    ModalOverlay* dialog = modal.get();
+    modal->set_bounds({0, 0, 400, 300});
+    float x = 40;
+    for (auto& control : controls) {
+        control->set_focusable(true);
+        control->set_bounds({x, 120, 90, 30});
+        x += 110;
+        modal->add_child(std::move(control));
+    }
+    e.root.add_child(std::move(modal));
+    return dialog;
+}
+
+// A control focused behind an open dialog is inert: Tab moves the focus into the
+// dialog instead of reaching that control, and the dialog's other keys do not
+// reach it either. Musical Typing keys still reach the DAW.
+FRAMEWORK_TEST(a_dialog_takes_tab_from_a_control_focused_behind_it) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        auto behind_owned = std::make_unique<EagerControl>();
+        EagerControl* behind = behind_owned.get();
+        behind->set_focusable(true);
+        behind->set_bounds({10, 250, 40, 30});
+        e.root.add_child(std::move(behind_owned));
+        transfer_input_focus(e.root, behind);
+
+        std::vector<std::unique_ptr<View>> controls;
+        controls.push_back(std::make_unique<PressButton>());
+        View* first = controls.back().get();
+        controls.push_back(std::make_unique<PressButton>());
+        open_dialog(e, std::move(controls));
+        e.sync();
+        CHECK(daw.window.firstResponder == e.view);
+
+        daw.press(@" ", 49);
+        daw.press(@"\r", 36);
+        CHECK(behind->taken == 0);
+        daw.press(@"\t", 48);
+        CHECK(focused_input_under_root(e.root) == first);
+        CHECK(behind->taken == 0);
+        daw.press(@"a", 0);
+        CHECK(daw.daw_downs() == 1);
+    }
+}
+
+// The dialog keeps Space, Return and the arrows even when its focused control
+// declines them, and even from a DAW that claims Space and Return as key
+// equivalents before keyDown:. A control that acts on Space acts exactly once.
+FRAMEWORK_TEST(a_dialog_keeps_its_keys_from_a_daw_that_claims_transport) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        daw.content.claimsTransport = YES;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        std::vector<std::unique_ptr<View>> controls;
+        controls.push_back(std::make_unique<DecliningControl>());
+        auto* declining = static_cast<DecliningControl*>(controls.back().get());
+        controls.push_back(std::make_unique<PressButton>());
+        auto* button = static_cast<PressButton*>(controls.back().get());
+        open_dialog(e, std::move(controls));
+        transfer_input_focus(e.root, declining);
+        e.sync();
+        CHECK(daw.window.firstResponder == e.view);
+
+        daw.press(@" ", 49);
+        daw.press(@"\r", 36);
+        daw.press(function_key(NSDownArrowFunctionKey), 125);
+        daw.press(function_key(NSLeftArrowFunctionKey), 123);
+        CHECK(declining->offered == 4);
+        CHECK(daw.daw_downs() == 0);
+        CHECK(daw.content.claimed == 0);
+
+        transfer_input_focus(e.root, button);
+        daw.press(@" ", 49);
+        CHECK(button->presses == 1);
+        CHECK(daw.content.claimed == 0);
+        CHECK(daw.daw_downs() == 0);
+
+        // Musical Typing still reaches the DAW.
+        daw.press(@"w", 13);
+        CHECK(daw.daw_downs() == 1);
+    }
+}
+
+// Tab from a text field inside a dialog moves to the dialog's next control, and
+// Tab from there wraps back to the field.
+FRAMEWORK_TEST(tab_moves_between_a_dialogs_text_field_and_its_controls) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        std::vector<std::unique_ptr<View>> controls;
+        controls.push_back(std::make_unique<TextEditor>());
+        View* field = controls.back().get();
+        controls.push_back(std::make_unique<PressButton>());
+        View* button = controls.back().get();
+        open_dialog(e, std::move(controls));
+        transfer_input_focus(e.root, field);
+        e.sync();
+        CHECK(daw.window.firstResponder == e.view);
+
+        daw.press(@"\t", 48);
+        CHECK(focused_input_under_root(e.root) == button);
+        daw.press(@"\t", 48);
+        CHECK(focused_input_under_root(e.root) == field);
+        CHECK(daw.daw_downs() == 0);
+    }
+}
+
+// A control that removes itself while handling Tab must not be touched again;
+// focus moves to a control still in the dialog.
+FRAMEWORK_TEST(a_dialog_control_removed_by_its_tab_handler_is_not_touched) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        std::vector<std::unique_ptr<View>> controls;
+        controls.push_back(std::make_unique<SelfRemovingControl>());
+        auto* leaving = static_cast<SelfRemovingControl*>(controls.back().get());
+        controls.push_back(std::make_unique<PressButton>());
+        View* staying = controls.back().get();
+        open_dialog(e, std::move(controls));
+        transfer_input_focus(e.root, leaving);
+        e.sync();
+
+        daw.press(@"\t", 48);
+        CHECK(leaving->left);
+        CHECK(focused_input_under_root(e.root) == staying);
+        CHECK(daw.daw_downs() == 0);
     }
 }
 
