@@ -1,10 +1,10 @@
 // A plug-in editor settles hover under a pointer that did not move: content
 // scrolled or reordered under it gets the hover a pointer movement would have
-// produced. The host paints synchronously whenever anything asks for a
-// repaint, so a frame can run inside any handler; it queues the settle on the
-// main queue instead of running hover callbacks there, and the settle repaints
-// when hover changed. A hover callback may destroy the host, and a queued
-// settle must then do nothing. The window is never ordered in; frames are
+// produced. A repaint request queues the frame on the main run loop, and the
+// frame queues the settle in turn rather than running hover callbacks inside
+// whatever handler it ran from; the settle repaints when hover changed. A
+// hover callback may destroy the host, and a queued settle must then do
+// nothing. The window is never ordered in; frames are
 // requested the way any repaint is, through the host view's -setNeedsDisplay:.
 //
 // A use of the destroyed host must fault rather than read stale bytes that
@@ -166,9 +166,19 @@ struct Editor {
         return true;
     }
 
-    // One frame through the host's own repaint path, without the hover
-    // settle it queues.
+    // Ask for one frame through the host's own repaint path. The host queues
+    // the frame on the main queue.
     void paint_only() { [view setNeedsDisplay:YES]; }
+
+    // One frame, then `between`, then the settle the frame queued. The host
+    // queues its work as main run-loop blocks, which run in order: the frame
+    // is queued ahead of `between`, and the settle the frame queues lands
+    // behind it.
+    void frame_then(void (^between)(void)) {
+        paint_only();
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, between);
+        drain_main_queue();
+    }
 
     // One frame and the settle it queued.
     void frame() {
@@ -224,6 +234,9 @@ struct Row {
         }
         if (!editor.open(root)) return false;
         editor.host->set_design_viewport(200, 100);
+        // Run the frames and settle that opening queued, so a test starts with
+        // nothing waiting on the main queue.
+        drain_main_queue();
         CHECK(a->bounds().x == 0.0f);
         CHECK(b->bounds().x == 100.0f);
         [editor.view mouseMoved:moved_at(editor.view, 50, 50)];
@@ -266,8 +279,8 @@ FRAMEWORK_TEST(a_hover_callback_that_destroys_the_host_ends_the_frame_safely) {
 }
 
 // The exit callback of a pointer move hides the view the pointer left and
-// repaints. That frame runs inside the move's own dispatch, so it must not
-// settle hover at the old position and leave what lay beneath it hovered.
+// repaints. The frame that request queues must not settle hover at the old
+// position and leave what lay beneath it hovered.
 FRAMEWORK_TEST(an_exit_callback_that_repaints_leaves_only_the_view_under_the_pointer_hovered) {
     View root;
     root.set_bounds({0, 0, 200, 100});
@@ -300,8 +313,8 @@ FRAMEWORK_TEST(an_exit_callback_that_repaints_leaves_only_the_view_under_the_poi
     CHECK(!over->is_hovered());
 }
 
-// A click handler changes layout and repaints, which paints at once in a
-// plug-in host. Hover callbacks wait until the handler has returned.
+// A click handler changes layout and repaints. Hover callbacks wait until the
+// handler has returned.
 FRAMEWORK_TEST(a_click_handler_that_repaints_gets_its_hover_callbacks_afterwards) {
     Row row;
     if (!row.open()) return;
@@ -531,15 +544,18 @@ FRAMEWORK_TEST(key_and_text_handlers_that_repaint_get_hover_callbacks_afterwards
 FRAMEWORK_TEST(a_settle_queued_by_a_destroyed_host_does_nothing) {
     Row row;
     if (!row.open()) return;
-    row.editor.paint_only();  // lays b out under the pointer, queues the settle
-    CHECK(row.b->bounds().x == 0.0f);
-
-    g_watched_block = dynamic_cast<void*>(row.editor.host.get());
-    g_watched_block_kept = false;
-    g_keep_freed_blocks = true;
-    row.editor.host.reset();
-    g_keep_freed_blocks = false;
-    drain_main_queue();
+    Row* r = &row;
+    // The frame lays b out under the pointer and queues the settle; the host
+    // is destroyed before the settle runs.
+    row.editor.frame_then(^{
+        CHECK(r->b->bounds().x == 0.0f);
+        g_watched_block = dynamic_cast<void*>(r->editor.host.get());
+        g_watched_block_kept = false;
+        g_keep_freed_blocks = true;
+        r->editor.host.reset();
+        g_keep_freed_blocks = false;
+    });
+    CHECK(row.editor.host == nullptr);
     CHECK(!row.b->is_hovered());
     CHECK(row.a->is_hovered());
 #ifndef PLUGIN_HOVER_TEST_ASAN
@@ -563,10 +579,14 @@ FRAMEWORK_TEST(a_layout_callback_that_throws_in_a_queued_settle_is_contained) {
         threw = true;
         throw std::runtime_error("layout callback failed");
     };
-    row.editor.paint_only();  // queues a settle; layout is current
-    CHECK(row.root.move_child_to_index(row.a, 0));  // layout now pending
-    armed = true;
-    drain_main_queue();  // the settle's layout throws
+    Row* r = &row;
+    bool* arm = &armed;
+    // The frame queues a settle with layout current; layout is then made
+    // pending, and the settle's layout throws.
+    row.editor.frame_then(^{
+        CHECK(r->root.move_child_to_index(r->a, 0));
+        *arm = true;
+    });
     CHECK(threw);
 
     row.editor.frame();
@@ -595,10 +615,12 @@ FRAMEWORK_TEST(a_layout_callback_that_destroys_the_host_ends_the_queued_settle) 
         row.editor.host.reset();
         g_keep_freed_blocks = false;
     };
-    row.editor.paint_only();
-    CHECK(row.root.move_child_to_index(row.a, 0));
-    armed = true;
-    drain_main_queue();
+    Row* r = &row;
+    bool* arm = &armed;
+    row.editor.frame_then(^{
+        CHECK(r->root.move_child_to_index(r->a, 0));
+        *arm = true;
+    });
     CHECK(destroyed);
     CHECK(row.editor.host == nullptr);
     CHECK(row.b->is_hovered());  // the settle stopped before re-evaluating
@@ -674,10 +696,9 @@ FRAMEWORK_TEST(a_layout_callback_that_destroys_the_host_ends_the_frame) {
     };
     CHECK(row.root.move_child_to_index(row.a, 0));  // layout pending
     armed = true;
-    row.editor.paint_only();  // the frame's layout destroys the host
+    row.editor.frame();  // the frame's layout destroys the host
     CHECK(destroyed);
     CHECK(row.editor.host == nullptr);
-    drain_main_queue();
     CHECK(row.b->is_hovered());  // nothing settled after the host was gone
 #ifndef PLUGIN_HOVER_TEST_ASAN
     CHECK(g_watched_block_kept);
