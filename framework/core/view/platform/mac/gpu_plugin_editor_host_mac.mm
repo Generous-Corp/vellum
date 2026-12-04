@@ -857,6 +857,11 @@ Class make_host_class(const char* name, bool shares_keyboard) {
     if (Class old = objc_getClass(n)) return old;
     Class x = objc_allocateClassPair([VellumMirrorMetalView class], n, 0);
     add_method(x, @selector(accessibilityLabel), @encode(id), ^NSString*(id) { return @"Plugin UI"; });
+    // An editor is an instrument surface: a press on a control while its
+    // window is not key acts on the control instead of only bringing the
+    // window forward. The window host's own view keeps AppKit's default.
+    add_typed_method(x, @selector(acceptsFirstMouse:), std::string(@encode(BOOL)) + "@:@",
+                     ^BOOL(id, NSEvent*) { return YES; });
     if (shares_keyboard) install_key_ownership(x);
     objc_registerClassPair(x);
     return x;
