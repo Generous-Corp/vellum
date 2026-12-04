@@ -107,6 +107,13 @@ NSWindow* hidden_window() {
     return window;
 }
 
+// A repaint request queues one frame on the main queue; this runs it.
+void run_queued_frame() {
+    for (int i = 0; i < 5; ++i)
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+}
+
 bool has_gpu(PluginViewHost* host) {
     CHECK(host != nullptr && host->gpu_surface() != nullptr);
     return host != nullptr && host->gpu_surface() != nullptr;
@@ -139,6 +146,7 @@ FRAMEWORK_TEST(attach_presents_the_first_frame_with_the_transaction) {
     const auto mark = watch.values.size();
     const int before_repaint = root.paints;
     host->repaint();
+    run_queued_frame();
     CHECK(root.paints == before_repaint + 1);
     CHECK(watch.values.size() == mark);
     host->detach();
@@ -167,6 +175,7 @@ FRAMEWORK_TEST(a_resize_before_any_ordinary_frame_is_presented_with_the_transact
     // Once an ordinary frame has gone out, a resize is ordinary too: a live
     // resize does not wait on the GPU at every step.
     host->repaint();
+    run_queued_frame();
     mark = watch.values.size();
     host->set_size(80, 40);
     CHECK(watch.values.size() == mark);
@@ -238,6 +247,7 @@ FRAMEWORK_TEST(present_first_frame_is_transactional_until_an_ordinary_frame) {
     CHECK(watch.presented_with_transaction_since(mark));
 
     host->repaint();
+    run_queued_frame();
     mark = watch.values.size();
     CHECK(host->present_first_frame());
     CHECK(watch.values.size() == mark);
