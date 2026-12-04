@@ -9,6 +9,7 @@
 
 #include "framework_test.hpp"
 
+#include <vellum/view/modal.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/text_editor.hpp>
@@ -57,6 +58,18 @@ struct KeyEatingKnob final : View {
     bool on_key_event(const KeyEvent&) override { return true; }
 };
 
+// A view that claims the keyboard for navigation while focused and answers
+// every key it is offered, as a step grid or piano roll with arrow-key
+// navigation would.
+struct NavigatingGrid final : View {
+    int downs = 0;
+    bool accepts_navigation_input() const override { return true; }
+    bool on_key_event(const KeyEvent& event) override {
+        if (event.is_down) ++downs;
+        return true;
+    }
+};
+
 struct Fixture {
     NSWindow* window = nil;
     KeyRecordingHost* daw = nil;
@@ -64,6 +77,7 @@ struct Fixture {
     View root;
     View* knob = nullptr;
     TextEditor* field = nullptr;
+    NavigatingGrid* grid = nullptr;
     std::unique_ptr<PluginViewHost> host;
 
     bool open(PluginViewHost::Options::Keyboard keyboard =
@@ -83,6 +97,11 @@ struct Fixture {
         field = f.get();
         field->set_bounds({200, 0, 150, 40});
         root.add_child(std::move(f));
+        auto g = std::make_unique<NavigatingGrid>();
+        grid = g.get();
+        grid->set_focusable(true);
+        grid->set_bounds({0, 150, 200, 100});
+        root.add_child(std::move(g));
         root.set_bounds({0, 0, 400, 300});
         PluginViewHost::Options options;
         options.size = {400, 300};
@@ -263,6 +282,101 @@ FRAMEWORK_TEST(a_click_off_a_text_field_never_moves_the_daws_keyboard) {
         [f.editor_view mouseUp:f.mouse(NSEventTypeLeftMouseUp, 50, 50)];
         CHECK(f.window.firstResponder == daw_field);
         [f.window removeObserver:counter forKeyPath:@"firstResponder"];
+    }
+}
+
+// Logic's Musical Typing keys, its octave and velocity keys, and Space for
+// transport, as AppKit key codes.
+struct DawKey {
+    NSString* chars;
+    unsigned short code;
+};
+const DawKey kDawKeys[] = {{@"a", 0}, {@"w", 13}, {@"s", 1}, {@"z", 6}, {@"c", 8}, {@" ", 49}};
+
+NSString* function_key(unichar ch) {
+    return [NSString stringWithCharacters:&ch length:1];
+}
+
+// A view that holds the keyboard for navigation keeps the navigation keys and
+// nothing else: every Musical Typing key still reaches the DAW, down and up,
+// whether the last click landed on a plain control or on the navigation view.
+FRAMEWORK_TEST(musical_typing_keys_reach_the_host_while_a_navigation_view_holds_the_keyboard) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Fixture f;
+        CHECK(f.open());
+        if (!f.editor_view)
+            return;
+
+        // After a click on a control that takes no keys.
+        [f.editor_view mouseDown:f.mouse(NSEventTypeLeftMouseDown, 50, 50)];
+        [f.editor_view mouseUp:f.mouse(NSEventTypeLeftMouseUp, 50, 50)];
+        for (const auto& k : kDawKeys)
+            f.press(k.chars, k.code);
+        CHECK(f.daw.downs == 6);
+        CHECK(f.daw.ups == 6);
+
+        // After a click on the navigation view, which takes the keyboard.
+        [f.editor_view mouseDown:f.mouse(NSEventTypeLeftMouseDown, 50, 200)];
+        [f.editor_view mouseUp:f.mouse(NSEventTypeLeftMouseUp, 50, 200)];
+        CHECK(focused_input_under_root(f.root) == f.grid);
+        CHECK(f.window.firstResponder == f.editor_view);
+        for (const auto& k : kDawKeys)
+            f.press(k.chars, k.code);
+        CHECK(f.daw.downs == 12);
+        CHECK(f.daw.ups == 12);
+        CHECK(f.grid->downs == 0);
+
+        // The navigation keys stay with the view.
+        f.press(function_key(NSRightArrowFunctionKey), 124);
+        f.press(function_key(NSDownArrowFunctionKey), 125);
+        CHECK(f.grid->downs == 2);
+        CHECK(f.daw.downs == 12);
+
+        // Handing keys to the DAW costs the view neither its focus nor the
+        // editor its hold on the keyboard.
+        CHECK(focused_input_under_root(f.root) == f.grid);
+        CHECK(f.window.firstResponder == f.editor_view);
+    }
+}
+
+// An open modal owns Escape and the other navigation keys, with or without a
+// focused control inside it, but every other key still belongs to the DAW.
+FRAMEWORK_TEST(a_modal_keeps_escape_and_hands_the_daw_every_other_key) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Fixture f;
+        CHECK(f.open());
+        if (!f.editor_view)
+            return;
+        bool dismissed = false;
+        auto modal = std::make_unique<ModalOverlay>();
+        modal->set_bounds({0, 0, 400, 300});
+        modal->on_dismiss = [&dismissed] { dismissed = true; };
+        auto button = std::make_unique<KeyEatingKnob>();
+        View* modal_button = button.get();
+        modal_button->set_focusable(true);
+        modal_button->set_bounds({150, 120, 100, 40});
+        modal->add_child(std::move(button));
+        f.root.add_child(std::move(modal));
+        f.sync();
+        CHECK(f.window.firstResponder == f.editor_view);
+
+        f.press(@"a", 0);
+        CHECK(f.daw.downs == 1);
+        CHECK(f.daw.ups == 1);
+
+        transfer_input_focus(f.root, modal_button);
+        f.sync();
+        CHECK(f.window.firstResponder == f.editor_view);
+        f.press(@"s", 1);
+        f.press(@" ", 49);
+        CHECK(f.daw.downs == 3);
+        CHECK(f.daw.ups == 3);
+
+        f.press(@"\x1b", 53);
+        CHECK(dismissed);
+        CHECK(f.daw.downs == 3);
     }
 }
 
