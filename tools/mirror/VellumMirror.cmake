@@ -52,18 +52,10 @@ find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 # source revision, the locked renderer and optional V8 inputs, and the ABI
 # switches that change compiled interfaces. Target names stay stable so the
 # package export and Pulp staging continue to use the same CMake targets.
-execute_process(
-    COMMAND git -C "${PROJECT_SOURCE_DIR}" rev-parse HEAD
-    OUTPUT_VARIABLE _vellum_runtime_source_revision
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    RESULT_VARIABLE _vellum_runtime_source_result)
-# CMake regular expressions have no {n,m} interval, so the length is checked apart.
-string(LENGTH "${_vellum_runtime_source_revision}" _vellum_runtime_source_length)
-if(NOT _vellum_runtime_source_result EQUAL 0 OR
-   NOT _vellum_runtime_source_revision MATCHES "^[0-9a-fA-F]+$" OR
-   _vellum_runtime_source_length LESS 7 OR _vellum_runtime_source_length GREATER 64)
-    message(FATAL_ERROR "Vellum: runtime identity needs an authoritative source revision")
-endif()
+# The source half is the revision, plus a hash of any uncommitted changes
+# (VellumRuntimeSource.cmake).
+include("${CMAKE_CURRENT_LIST_DIR}/VellumRuntimeSource.cmake")
+vellum_runtime_source_identity("${PROJECT_SOURCE_DIR}" _vellum_runtime_source)
 file(SHA256 "${PROJECT_SOURCE_DIR}/gpu-runtime/renderer-lock.json" _vellum_runtime_renderer_pin)
 file(SHA256 "${PROJECT_SOURCE_DIR}/provenance/third-party-lock.json" _vellum_runtime_dependency_pin)
 set(_vellum_runtime_abi_inputs
@@ -77,14 +69,45 @@ set(_vellum_runtime_abi_inputs
     "renderer=${_vellum_runtime_renderer_pin}"
     "dependencies=${_vellum_runtime_dependency_pin}")
 string(JOIN "|" _vellum_runtime_identity_seed
-    "source=${_vellum_runtime_source_revision}" ${_vellum_runtime_abi_inputs})
+    "${_vellum_runtime_source}" ${_vellum_runtime_abi_inputs})
 string(SHA256 _vellum_runtime_identity_hash "${_vellum_runtime_identity_seed}")
 string(SUBSTRING "${_vellum_runtime_identity_hash}" 0 12 VELLUM_RUNTIME_IDENTITY_TAG)
 set(VELLUM_RUNTIME_IDENTITY_TAG "${VELLUM_RUNTIME_IDENTITY_TAG}" CACHE INTERNAL
     "Identity of the Vellum runtime closure" FORCE)
 set(VELLUM_RUNTIME_IDENTITY_SUFFIX "-${VELLUM_RUNTIME_IDENTITY_TAG}")
 set(VELLUM_RUNTIME_OBJC_SUFFIX "_${VELLUM_RUNTIME_IDENTITY_TAG}")
-message(STATUS "Vellum: runtime closure identity ${VELLUM_RUNTIME_IDENTITY_TAG}")
+if(_vellum_runtime_source MATCHES "\\|modified=")
+    message(STATUS "Vellum: runtime closure identity ${VELLUM_RUNTIME_IDENTITY_TAG} "
+                   "(modified source tree)")
+else()
+    message(STATUS "Vellum: runtime closure identity ${VELLUM_RUNTIME_IDENTITY_TAG}")
+endif()
+# A clean identity is checked again before anything that carries it compiles:
+# a commit, checkout or edit after configure stops the build and the next
+# build reconfigures. A modified configure never names a release, so it skips
+# the check rather than reconfiguring on every edit.
+set(_vellum_runtime_reconfigure_stamp
+    "${CMAKE_BINARY_DIR}/vellum-runtime-source.reconfigure")
+if(NOT EXISTS "${_vellum_runtime_reconfigure_stamp}")
+    file(TOUCH "${_vellum_runtime_reconfigure_stamp}")
+endif()
+set_property(DIRECTORY APPEND PROPERTY
+    CMAKE_CONFIGURE_DEPENDS "${_vellum_runtime_reconfigure_stamp}")
+if(NOT _vellum_runtime_source MATCHES "\\|modified=")
+    add_custom_target(vellum-runtime-source-check ALL
+        COMMAND "${CMAKE_COMMAND}"
+            "-DVELLUM_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
+            "-DVELLUM_EXPECTED_SOURCE=${_vellum_runtime_source}"
+            "-DVELLUM_RECONFIGURE_STAMP=${_vellum_runtime_reconfigure_stamp}"
+            -P "${CMAKE_CURRENT_LIST_DIR}/VellumRuntimeSource.cmake"
+        COMMENT "Checking the source tree still matches the runtime identity"
+        VERBATIM)
+endif()
+function(_vellum_runtime_source_checked target)
+    if(TARGET vellum-runtime-source-check)
+        add_dependencies("${target}" vellum-runtime-source-check)
+    endif()
+endfunction()
 
 set(VELLUM_MIRROR_DEPS_DIR "${CMAKE_BINARY_DIR}/_deps/vellum-mirror" CACHE PATH
     "Where the mirror's pinned dependency sources are fetched")
@@ -358,6 +381,7 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         _vellum_mirror_key(_tkey "${_vellum_mirror_target}")
         add_library("${_vellum_mirror_target}" STATIC
             ${VELLUM_MIRROR_TARGET_${_tkey}_SOURCES})
+        _vellum_runtime_source_checked("${_vellum_mirror_target}")
         set_target_properties("${_vellum_mirror_target}" PROPERTIES
             POSITION_INDEPENDENT_CODE ON
             CXX_STANDARD 20
@@ -473,6 +497,7 @@ if(TARGET pulp-view-core AND WIN32)
 endif()
 
 if(TARGET vellum-skia-dawn-provider)
+    _vellum_runtime_source_checked(vellum-skia-dawn-provider)
     set_target_properties(vellum-skia-dawn-provider PROPERTIES
         OUTPUT_NAME "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}")
     target_compile_definitions(vellum-skia-dawn-provider PRIVATE
@@ -599,6 +624,7 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
     string(SUBSTRING "${_export_suffix}" 1 -1 _rest)
     string(TOUPPER "${_first}" _first)
     add_library("${_library}" SHARED "${PROJECT_SOURCE_DIR}/tools/mirror/unit_anchor.cpp")
+    _vellum_runtime_source_checked("${_library}")
     add_library("Vellum::Mirror${_first}${_rest}" ALIAS "${_library}")
     set_target_properties("${_library}" PROPERTIES
         EXPORT_NAME "Mirror${_first}${_rest}"

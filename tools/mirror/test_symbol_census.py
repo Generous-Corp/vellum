@@ -380,8 +380,8 @@ class RuntimeIdentityRevisionCheckTest(unittest.TestCase):
     """The configure-time source revision check must accept a real commit id."""
 
     def test_cmake_revision_check_accepts_a_full_sha_and_rejects_junk(self) -> None:
-        text = (HERE / "VellumMirror.cmake").read_text()
-        start = text.index("string(LENGTH \"${_vellum_runtime_source_revision}\"")
+        text = (HERE / "VellumRuntimeSource.cmake").read_text()
+        start = text.index("string(LENGTH \"${revision}\"")
         end = text.index("endif()", start) + len("endif()")
         check = text[start:end].replace(
             'message(FATAL_ERROR "Vellum: runtime identity needs an authoritative source revision")',
@@ -391,8 +391,8 @@ class RuntimeIdentityRevisionCheckTest(unittest.TestCase):
             with self.subTest(revision=revision), tempfile.TemporaryDirectory() as tmp:
                 script = Path(tmp) / "check.cmake"
                 script.write_text(
-                    f'set(_vellum_runtime_source_revision "{revision}")\n'
-                    "set(_vellum_runtime_source_result 0)\nset(rejected FALSE)\n"
+                    f'set(revision "{revision}")\n'
+                    "set(result 0)\nset(rejected FALSE)\n"
                     f"{check}\nif(rejected)\nmessage(\"REJECTED\")\nelse()\nmessage(\"ACCEPTED\")\nendif()\n")
                 out = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
                 self.assertIn("REJECTED" if rejected else "ACCEPTED", out.stderr + out.stdout)
