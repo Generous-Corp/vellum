@@ -391,6 +391,11 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         # installed choke headers is lifted (gpu_surface_guard.py). PRIVATE,
         # so it never reaches an installed consumer.
         target_compile_definitions("${_vellum_mirror_target}" PRIVATE VELLUM_MIRROR_BUILD=1)
+        # Logging reaches the runtime library's one registry
+        # (<vellum/runtime/log.hpp>); the unit libraries pass this on to every
+        # target that links them.
+        target_compile_definitions("${_vellum_mirror_target}" PRIVATE
+            VELLUM_RUNTIME_LOG_SHARED_STATE=1)
         if(APPLE)
             target_compile_definitions("${_vellum_mirror_target}" PRIVATE
                 PULP_VIEW_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX}
@@ -800,7 +805,7 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         target_link_options("${_library}" PRIVATE "LINKER:-dead_strip_dylibs")
     endif()
     target_compile_definitions("${_library}" INTERFACE
-        ${VELLUM_MIRROR_UNIT_${_ukey}_DEFINITIONS})
+        ${VELLUM_MIRROR_UNIT_${_ukey}_DEFINITIONS} VELLUM_RUNTIME_LOG_SHARED_STATE=1)
     target_compile_features("${_library}" INTERFACE cxx_std_20)
     target_include_directories("${_library}" INTERFACE
         "$<INSTALL_INTERFACE:${VELLUM_MIRROR_INSTALL_DIR}/include>")
@@ -842,7 +847,8 @@ foreach(_vellum_mirror_executable IN LISTS VELLUM_MIRROR_EXECUTABLES)
         ${VELLUM_MIRROR_TARGET_${_tkey}_INCLUDE_DIRS}
         "$<TARGET_PROPERTY:vellum-value,INTERFACE_INCLUDE_DIRECTORIES>")
     target_compile_definitions("${_vellum_mirror_executable}" PRIVATE
-        ${VELLUM_MIRROR_TARGET_${_tkey}_DEFINITIONS} VELLUM_MIRROR_BUILD=1)
+        ${VELLUM_MIRROR_TARGET_${_tkey}_DEFINITIONS} VELLUM_MIRROR_BUILD=1
+        VELLUM_RUNTIME_LOG_SHARED_STATE=1)
     target_compile_options("${_vellum_mirror_executable}" PRIVATE ${_vellum_mirror_prefix_maps})
     if(VELLUM_MIRROR_TARGET_${_tkey}_OPTION_SOURCE_COUNT GREATER 0)
         math(EXPR _vellum_option_last "${VELLUM_MIRROR_TARGET_${_tkey}_OPTION_SOURCE_COUNT} - 1")

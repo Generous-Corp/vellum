@@ -56,12 +56,10 @@ set_tests_properties(vellum.framework.web-view-header-consumer PROPERTIES LABELS
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     web_view_header_consumer_test.cpp)
 
-# Logging stays usable for a header-only consumer that opts in with
-# VELLUM_RUNTIME_LOG_HEADER_ONLY and does not link the runtime library.
+# Logging stays usable, unchanged, for a consumer that only includes the
+# header and does not link the runtime library.
 add_executable(vellum-framework-runtime-log-header-consumer-test
     runtime_log_header_consumer_test.cpp)
-target_compile_definitions(vellum-framework-runtime-log-header-consumer-test PRIVATE
-    VELLUM_RUNTIME_LOG_HEADER_ONLY=1)
 target_include_directories(vellum-framework-runtime-log-header-consumer-test PRIVATE
     "${PROJECT_SOURCE_DIR}/framework/core/runtime/include"
     "${PROJECT_SOURCE_DIR}/framework/core/platform/include")

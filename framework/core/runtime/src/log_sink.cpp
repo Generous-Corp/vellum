@@ -1,7 +1,7 @@
 #include <vellum/runtime/log_sink.hpp>
 
-#if defined(VELLUM_RUNTIME_LOG_HEADER_ONLY)
-#error "VELLUM_RUNTIME_LOG_HEADER_ONLY is for consumers that do not link the runtime library"
+#if !defined(VELLUM_RUNTIME_LOG_SHARED_STATE)
+#error "the runtime library defines the shared log registry; build it with VELLUM_RUNTIME_LOG_SHARED_STATE"
 #endif
 
 #include <vellum/platform/special_dir.hpp>
@@ -30,6 +30,7 @@
 
 namespace vellum::runtime {
 
+VELLUM_RUNTIME_LOG_STATE_BEGIN
 namespace detail {
 
 LogSinkRegistry& log_sink_registry() {
@@ -43,6 +44,7 @@ bool& in_log_sink_dispatch() {
 }
 
 } // namespace detail
+VELLUM_RUNTIME_LOG_STATE_END
 
 namespace fs = std::filesystem;
 

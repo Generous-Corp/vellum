@@ -22,12 +22,14 @@
 // one plug-in's sink from receiving another's records, while the plug-in's own
 // images (its binary and the Vellum libraries beside it) share one.
 //
-// Header-only use: a consumer that does not link the runtime library defines
-// VELLUM_RUNTIME_LOG_HEADER_ONLY for every translation unit that includes this
-// header, and then keeps its own registry. A program must not both define it
-// and link the runtime library; without it, logging links against the
-// runtime's registry, so a missing library is a link error rather than a
-// silently separate registry.
+// Two builds of this header exist side by side. The Vellum libraries, and
+// every target that links one, compile with VELLUM_RUNTIME_LOG_SHARED_STATE
+// (a usage requirement of the libraries): logging reaches the registry
+// defined once, out of line, in the runtime library. Without it, as for a
+// consumer that only includes this header and links no runtime, the registry
+// is an inline local of the image and nothing needs linking. Each build lives
+// in its own inline namespace, so the two never share a definition, even
+// inside one image.
 
 #include <vellum/platform/detect.hpp>
 #include <vellum/runtime/exceptions.hpp>
@@ -61,6 +63,18 @@ using LogSink =
 /// Category used by `log_info` and the other level helpers.
 inline constexpr std::string_view kDefaultLogCategory = "pulp";
 
+// Opens the inline namespace that names this translation unit's logging build
+// (see the header comment). Everything whose body reaches the registry lives
+// inside it.
+#if defined(VELLUM_RUNTIME_LOG_SHARED_STATE)
+#define VELLUM_RUNTIME_LOG_STATE_BEGIN inline namespace log_shared_state {
+#else
+#define VELLUM_RUNTIME_LOG_STATE_BEGIN inline namespace log_local_state {
+#endif
+#define VELLUM_RUNTIME_LOG_STATE_END }
+
+VELLUM_RUNTIME_LOG_STATE_BEGIN
+
 namespace detail {
 
 struct LogSinkRegistry {
@@ -69,12 +83,11 @@ struct LogSinkRegistry {
     std::atomic<bool> active{false}; // relaxed fast path: skip the lock when no sink is set
 };
 
+#if defined(VELLUM_RUNTIME_LOG_SHARED_STATE)
 // Defined out of line (log_sink.cpp): a function-local static in an inline
 // function would be one object per image once the libraries compile inline
 // functions hidden. The registry is intentionally leaked so logging during
-// static destruction stays valid. Only an explicit header-only consumer gets
-// inline definitions instead.
-#if !defined(VELLUM_RUNTIME_LOG_HEADER_ONLY)
+// static destruction stays valid.
 LogSinkRegistry& log_sink_registry();
 bool& in_log_sink_dispatch();
 #else
@@ -213,5 +226,7 @@ template<typename... Args>
 void log_error(std::format_string<Args...> fmt, Args&&... args) {
     log(LogLevel::Error, fmt, std::forward<Args>(args)...);
 }
+
+VELLUM_RUNTIME_LOG_STATE_END
 
 } // namespace vellum::runtime
