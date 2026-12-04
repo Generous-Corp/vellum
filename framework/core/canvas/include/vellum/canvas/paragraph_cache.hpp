@@ -30,6 +30,12 @@
 /// frame, such as a meter readout, therefore cycles through probation without
 /// pushing out the labels that are repainted unchanged.
 ///
+/// Entries outlive the editor that drew them, and each distinct string at each
+/// size is its own entry. A readout formatted at every value during a drag, or
+/// a label whose font size scales continuously with the window, can fill the
+/// cache with entries that are protected and never drawn again. Show readouts
+/// at the precision the label displays and change scaled font sizes in steps.
+///
 /// Windows can paint on different threads, so the map is guarded by a mutex
 /// and every use of an entry holds that entry's own mutex: SkParagraph
 /// mutates itself while painting and in queries. Entries are destroyed outside

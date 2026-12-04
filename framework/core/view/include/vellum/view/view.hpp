@@ -437,6 +437,9 @@ public:
     /// re-parented. A view that self-subscribes to the clock (e.g. a Meter with
     /// a live source) overrides this to (re)evaluate its subscription. Default
     /// no-op. Fired by `set_frame_clock()` across the whole subtree.
+    /// The clock can also become null (a detach, or an embedding host that
+    /// installs none): drop the subscription then, and advance from the
+    /// embedding's idle tick instead.
     virtual void on_frame_clock_changed() {}
 
     // ── Input events (rich, with modifiers and pointer ID) ──────────────
@@ -578,7 +581,9 @@ public:
     /// missing the clock it was built before.
     void set_frame_clock(FrameClock* clock);
 
-    /// Get the frame clock (walks up parent chain to find it).
+    /// Get the frame clock (walks up parent chain to find it). Null when no
+    /// ancestor has one; an embedding host may install none, so a view that
+    /// animates must not depend on a clock existing.
     FrameClock* frame_clock() const;
 
     // ── Live host→view value sources ────────────────────────────────────────
@@ -993,6 +998,11 @@ public:
     /// bridge's repaint callback is auto-wired to call this so JS-driven
     /// `requestAnimationFrame` callbacks reach the host's invalidator.
     /// See `WidgetBridge::set_repaint_callback` for the override path.
+    ///
+    /// The request marks the view dirty and returns; the host presents at its
+    /// next frame, at most once per refresh. A request made from `paint()`
+    /// asks for the frame after this one, so make it only while something is
+    /// animating.
     void request_repaint();
 
     /// Ask the host for a frame without marking any damage: the frame's own
