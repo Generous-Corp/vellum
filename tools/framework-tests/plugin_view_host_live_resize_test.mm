@@ -1,0 +1,231 @@
+// A plug-in editor that the host resizes live (a DAW dragging its editor
+// window's edge) gets one size per step through PluginViewHost::set_size, one
+// step per main-queue turn. Each step must paint and present the editor once
+// at its new size: a second frame for the same step is work the user sees as
+// a rough resize and the editor gains nothing from.
+//
+// The editor attaches into a borderless window that is never ordered in.
+// Steps are driven one run-loop turn at a time.
+
+#include "framework_test.hpp"
+#include "gpu_required.hpp"
+
+#include <gpu_runtime/dawn_native_bootstrap.hpp>
+#include <vellum/render/gpu_surface.hpp>
+#include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/view.hpp>
+
+#import <AppKit/AppKit.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace {
+
+using namespace vellum::view;
+
+class Counter : public View {
+public:
+    void paint(vellum::canvas::Canvas&) override { ++paints; }
+    int paints = 0;
+};
+
+std::unique_ptr<PluginViewHost> make_host(View& root, uint32_t width, uint32_t height) {
+    PluginViewHost::Options options;
+    options.size = {width, height};
+    options.use_gpu = true;
+    options.background_rgb = 0x05070A;
+    return PluginViewHost::create(root, options);
+}
+
+NSWindow* hidden_window(CGFloat width, CGFloat height) {
+    // Never ordered in: nothing reaches the screen.
+    NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    window.releasedWhenClosed = NO;
+    return window;
+}
+
+bool has_gpu(PluginViewHost* host) {
+    CHECK(host != nullptr && host->gpu_surface() != nullptr);
+    return host != nullptr && host->gpu_surface() != nullptr;
+}
+
+void one_turn() {
+    [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                             beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+}
+
+void settle() {
+    for (int i = 0; i < 10; ++i) one_turn();
+}
+
+struct StepCounts {
+    int most_paints = 0;
+    int fewest_paints = 1 << 30;
+    std::size_t most_presents = 0;
+    std::size_t fewest_presents = static_cast<std::size_t>(-1);
+    bool every_size_applied = true;
+};
+
+// Grows the editor from (w0, h0) to (w1, h1) in `steps` live-resize steps,
+// each followed by one run-loop turn, and counts each step's paints and
+// presented frames. `editor_layout`, when given, runs before each set_size,
+// as an editor that lays its root out for the new size does.
+StepCounts live_resize(PluginViewHost& host, Counter& root, uint32_t w0, uint32_t h0, uint32_t w1,
+                       uint32_t h1, int steps,
+                       const std::function<void(uint32_t, uint32_t)>& editor_layout = {}) {
+    StepCounts counts;
+    NSView* view = (__bridge NSView*)host.native_handle();
+    [view viewWillStartLiveResize];
+    for (int i = 1; i <= steps; ++i) {
+        const uint32_t w = w0 + (w1 - w0) * static_cast<uint32_t>(i) / static_cast<uint32_t>(steps);
+        const uint32_t h = h0 + (h1 - h0) * static_cast<uint32_t>(i) / static_cast<uint32_t>(steps);
+        const int paints = root.paints;
+        const std::size_t presents = host.presented_frame_count();
+        if (editor_layout) editor_layout(w, h);
+        host.set_size(w, h);
+        one_turn();
+        const PluginViewHost::Size got = host.get_size();
+        counts.every_size_applied = counts.every_size_applied && got.width == w && got.height == h;
+        const int step_paints = root.paints - paints;
+        const std::size_t step_presents = host.presented_frame_count() - presents;
+        counts.most_paints = std::max(counts.most_paints, step_paints);
+        counts.fewest_paints = std::min(counts.fewest_paints, step_paints);
+        counts.most_presents = std::max(counts.most_presents, step_presents);
+        counts.fewest_presents = std::min(counts.fewest_presents, step_presents);
+    }
+    [view viewDidEndLiveResize];
+    return counts;
+}
+
+void report(const char* name, const StepCounts& c) {
+    std::printf("%s: paints per step %d..%d, presents per step %zu..%zu, sizes %s\n", name,
+                c.fewest_paints, c.most_paints, c.fewest_presents, c.most_presents,
+                c.every_size_applied ? "applied" : "NOT applied");
+}
+
+FRAMEWORK_TEST(a_live_resize_step_paints_and_presents_once) {
+    Counter root;
+    auto host = make_host(root, 350, 551);
+    if (!has_gpu(host.get())) return;
+    NSWindow* window = hidden_window(700, 1100);
+    host->attach_to_parent((__bridge void*)window.contentView);
+    settle();
+
+    const StepCounts grow = live_resize(*host, root, 350, 551, 600, 945, 30);
+    report("grow", grow);
+    settle();
+    const StepCounts shrink = live_resize(*host, root, 600, 945, 350, 551, 30);
+    report("shrink", shrink);
+
+    // Controls: every step took its size and drew it.
+    CHECK(grow.every_size_applied);
+    CHECK(shrink.every_size_applied);
+    CHECK(grow.fewest_paints >= 1);
+    CHECK(shrink.fewest_paints >= 1);
+    // One frame per step, no more.
+    CHECK(grow.most_paints == 1);
+    CHECK(shrink.most_paints == 1);
+    CHECK(grow.most_presents <= 1);
+    CHECK(shrink.most_presents <= 1);
+
+    settle();
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+// An editor resizes its root before handing the size to the host: it sets the
+// root's bounds (the new size, or the design size when it scales a design
+// viewport) and lays its children out, then calls set_size. Laying out can
+// ask for a repaint; that request must not paint a frame of its own at the
+// old surface size ahead of the step's frame.
+void check_editor_steps(Counter& root, PluginViewHost& host, bool design_viewport) {
+    const StepCounts grow = live_resize(host, root, 350, 551, 600, 945, 30,
+                                        [&](uint32_t w, uint32_t h) {
+                                            root.set_bounds(design_viewport
+                                                                ? vellum::view::Rect{0, 0, 350, 551}
+                                                                : vellum::view::Rect{0, 0, static_cast<float>(w),
+                                                                       static_cast<float>(h)});
+                                            root.layout_children();
+                                            root.request_repaint();
+                                        });
+    report(design_viewport ? "editor layout, design viewport" : "editor layout", grow);
+    CHECK(grow.every_size_applied);
+    CHECK(grow.fewest_paints >= 1);
+    CHECK(grow.most_paints == 1);
+    CHECK(grow.most_presents <= 1);
+}
+
+FRAMEWORK_TEST(an_editor_that_lays_out_before_each_step_paints_once_per_step) {
+    Counter root;
+    auto host = make_host(root, 350, 551);
+    if (!has_gpu(host.get())) return;
+    NSWindow* window = hidden_window(700, 1100);
+    host->attach_to_parent((__bridge void*)window.contentView);
+    settle();
+    check_editor_steps(root, *host, false);
+    settle();
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+FRAMEWORK_TEST(a_design_viewport_editor_that_lays_out_before_each_step_paints_once_per_step) {
+    Counter root;
+    auto host = make_host(root, 350, 551);
+    if (!has_gpu(host.get())) return;
+    host->set_design_viewport(350, 551);
+    host->set_fixed_aspect_ratio(350.0f / 551.0f);
+    NSWindow* window = hidden_window(700, 1100);
+    host->attach_to_parent((__bridge void*)window.contentView);
+    settle();
+    check_editor_steps(root, *host, true);
+    settle();
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+FRAMEWORK_TEST(a_resize_outside_a_live_resize_paints_once) {
+    // The same rule for a single programmatic resize (a host restoring the
+    // editor's saved size): one frame at the new size.
+    Counter root;
+    auto host = make_host(root, 350, 551);
+    if (!has_gpu(host.get())) return;
+    NSWindow* window = hidden_window(700, 1100);
+    host->attach_to_parent((__bridge void*)window.contentView);
+    settle();
+
+    const int paints = root.paints;
+    host->set_size(437, 689);
+    settle();
+    const int painted = root.paints - paints;
+    std::printf("one resize: %d paint(s)\n", painted);
+    CHECK(host->get_size().width == 437 && host->get_size().height == 689);
+    CHECK(painted == 1);
+
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+} // namespace
+
+int main() {
+    std::string bootstrap_error;
+    if (framework_test::gpu_forced_unavailable())
+        return framework_test::gpu_unavailable("forced by the required-GPU negative control");
+    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
+        return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        return framework_test::run_all();
+    }
+}
