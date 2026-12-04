@@ -311,9 +311,18 @@ FRAMEWORK_TEST(a_frame_queued_before_detach_paints_nothing) {
     [window close];
 }
 
+// main() raises its thread to user-interactive QoS before the cases run. The
+// environment the timing bounds read must still be the one the process
+// started with, or a utility-QoS launch would look like an app and have its
+// bounds enforced.
+FRAMEWORK_TEST(timing_bounds_read_the_scheduling_the_process_started_with) {
+    CHECK(qos_class_self() == QOS_CLASS_USER_INTERACTIVE);  // control: the raise happened
+    CHECK(framework_test::startup_environment().qos == qos_class_main());
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
@@ -324,6 +333,6 @@ int main() {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     @autoreleasepool {
         [NSApplication sharedApplication];
-        return framework_test::run_all();
+        return framework_test::run_all(argc, argv);
     }
 }
