@@ -10,9 +10,12 @@ Vellum.
 ## Frames
 
 - **Request repaints; don't paint in the request.** `View::request_repaint()`
-  marks the editor dirty and returns. The host presents at its next frame, at
-  most once per refresh, and only when something is dirty. Never call a host's
-  paint or present from an input handler, a parameter listener or a timer.
+  marks the editor dirty and returns. For an ordinary request the host
+  presents at its next frame, at most once per refresh, and only when
+  something is dirty. The host's own synchronous presents (a content-first
+  open, a resize before its first refresh) and continuous-repaint mode are
+  exceptions, not patterns to copy. Never call a host's paint or present from
+  an input handler, a parameter listener or a timer.
 - **Request from `paint()` only while animating.** A request made during a
   paint asks for the next frame, so a view that does it unconditionally draws
   every refresh forever.
@@ -20,12 +23,16 @@ Vellum.
   has one, and an embedding host may install none. Clock subscribers,
   `requestAnimationFrame` and clock-driven animation then never tick, and
   nothing reports it: an analyser or a menu animation simply freezes.
-  Subscribe in `on_frame_clock_changed()` when a clock exists, drop the
-  subscription when it becomes null, and otherwise advance from the
+  Subscribe in `on_frame_clock_changed()` when a clock exists and something
+  is moving, return `false` from the subscriber once it settles, release the
+  subscription when the clock changes or the view goes away (check the
+  clock's `liveness_token()` first), and otherwise advance from the
   embedding's idle tick (in Pulp, the editor's `editor_idle()`).
 - **Sample processor data on the idle tick.** Meters and analysers read their
   data on the idle tick and request a repaint only when the value moved or a
-  decay is still visible. They need no timer of their own.
+  decay is still visible. They need no timer of their own. A processor that
+  stops publishing while silent publishes one silent frame first, or the
+  meter keeps showing the last level.
 - **Stop timers when idle.** A timer started by a click stops on the first tick
   with no work. A stop condition that reads "the frame clock has no
   subscribers" never holds when there is no clock.
@@ -34,6 +41,11 @@ Vellum.
   first presented frame is not resized.
 - **One relayout per user action.** A host can lay out and paint inside each
   relayout request. Change all the state an action touches, then request once.
+- **Invalidate layout when state changes outside input.** A plug-in host lays
+  out only when layout is invalidated. If a poll, an idle tick or any other
+  non-input path changes something that affects layout (a minimum height, a
+  content size, a scroll extent), call `invalidate_layout()` and request a
+  repaint, or the old layout stays on screen until the next click.
 - **Coalesce drags.** Deliver pointer motion once per refresh with the latest
   sample, and write no framework state per sample.
 
@@ -53,8 +65,10 @@ Vellum.
 ## Open, load and memory
 
 - **Prewarm scripts.** A scripted editor hands its scripts to the prewarm
-  worker when the plug-in loads, so parsing is off the open path. Check it ran:
-  open-to-content time should get worse with prewarm disabled.
+  worker when the plug-in loads, so parsing is off the open path. Check it in
+  a trace of a cold process: the prewarm work runs on a worker thread before
+  the editor opens. Equal open times with prewarm disabled are inconclusive,
+  because a warm cache can hide the difference.
 - **Declare the background.** The host fills the layer with the editor's
   declared background before the first frame. If the root paints another
   colour, every open flashes.

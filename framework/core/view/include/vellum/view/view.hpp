@@ -999,8 +999,9 @@ public:
     /// `requestAnimationFrame` callbacks reach the host's invalidator.
     /// See `WidgetBridge::set_repaint_callback` for the override path.
     ///
-    /// The request marks the view dirty and returns; the host presents at its
-    /// next frame, at most once per refresh. A request made from `paint()`
+    /// The request marks the view dirty and returns; for an ordinary request
+    /// the host presents at its next frame, at most once per refresh. A
+    /// request made from `paint()`
     /// asks for the frame after this one, so make it only while something is
     /// animating.
     void request_repaint();
