@@ -1326,8 +1326,21 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     [self setNeedsDisplay:YES];
 }
 
+// Whether the animation timer still has work. With a frame clock the timer
+// advances the clock and widget animations and paints while anything animates.
+// Without one (the plug-in editor host) it advances nothing but the root's
+// time-driven gesture recognizers, so it runs only while one waits on time;
+// otherwise its repaint each tick would be a frame nothing asked for.
+- (BOOL)animationTimerHasWork {
+    if (self.frameClock)
+        return self.frameClock->has_active_subscribers() ||
+               vellum::view::needs_continuous_frames(self.rootView);
+    return self.rootView && self.rootView->has_time_driven_gestures();
+}
+
 - (void)startAnimationTimerIfNeeded {
     if (self.animationTimer) return;
+    if (!self.frameClock && ![self animationTimerHasWork]) return;
     // ~60fps timer to drive animations. The INTERVAL is a request, not a
     // measurement: NSTimer fires late under load and is coalesced when the app
     // is background/occluded. So the dt handed to the animation system is
@@ -1338,6 +1351,11 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     self.animationTimer = [NSTimer scheduledTimerWithTimeInterval:1.0/60.0
         repeats:YES block:^(NSTimer* timer) {
             (void)timer;
+            if (!self.frameClock && ![self animationTimerHasWork]) {
+                [self.animationTimer invalidate];
+                self.animationTimer = nil;
+                return;
+            }
             const double now = CACurrentMediaTime();
             if (self.frameClock && self.framePump) {
                 // needs_repaint=YES: the timer only runs while something is
@@ -1358,8 +1376,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
             // alive" decision cannot drift per path (it covers widget
             // animations, live CSS animations, time-driven gestures, and
             // opted-in continuous repaint).
-            if (self.frameClock && !self.frameClock->has_active_subscribers() &&
-                !vellum::view::needs_continuous_frames(self.rootView)) {
+            if (![self animationTimerHasWork]) {
                 [self.animationTimer invalidate];
                 self.animationTimer = nil;
                 // Next start is a resume: don't hand the animation system the
