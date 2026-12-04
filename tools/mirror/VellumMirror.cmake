@@ -805,7 +805,14 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         target_link_options("${_library}" PRIVATE "LINKER:-dead_strip_dylibs")
     endif()
     target_compile_definitions("${_library}" INTERFACE
-        ${VELLUM_MIRROR_UNIT_${_ukey}_DEFINITIONS} VELLUM_RUNTIME_LOG_SHARED_STATE=1)
+        ${VELLUM_MIRROR_UNIT_${_ukey}_DEFINITIONS})
+    # Only a unit whose archive closure contains the runtime implementation
+    # may expose the shared-state logging ABI to its consumers. Other unit
+    # headers retain the standalone header-only logging implementation.
+    if("pulp-runtime" IN_LIST _whole)
+        target_compile_definitions("${_library}" INTERFACE
+            VELLUM_RUNTIME_LOG_SHARED_STATE=1)
+    endif()
     target_compile_features("${_library}" INTERFACE cxx_std_20)
     target_include_directories("${_library}" INTERFACE
         "$<INSTALL_INTERFACE:${VELLUM_MIRROR_INSTALL_DIR}/include>")
