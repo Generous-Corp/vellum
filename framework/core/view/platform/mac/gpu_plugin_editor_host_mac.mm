@@ -450,6 +450,20 @@ public:
     void repaint() override { queue_paint(); }
     void set_size(uint32_t w, uint32_t h) override {
         size_ = {w,h};
+        // Once an ordinary frame is out, a running display link paints the
+        // new size at the next refresh, and that paint resizes the surfaces
+        // first. A live resize then costs at most one frame per refresh and no
+        // GPU work inside the resize call. The frames that open the editor are
+        // still painted here, with the transaction.
+        if (frame_link_.is_open() && live_frame_presented_) {
+            {
+                const PaintHold hold(*this);
+                [view_ setFrameSize:NSMakeSize(w,h)];
+            }
+            surfaces_stale_ = true;
+            queue_paint();
+            return;
+        }
         const Settling settling(*this);
         {
             // AppKit asks the view to redraw while its frame changes, before
@@ -458,14 +472,6 @@ public:
             const PaintHold hold(*this);
             [view_ setFrameSize:NSMakeSize(w,h)];
             resize_surfaces();
-        }
-        // Once an ordinary frame is out, a running display link paints the
-        // new size at the next refresh, so a live resize costs at most one
-        // frame per refresh and none inside the resize call. The frames that
-        // open the editor are still painted here, with the transaction.
-        if (frame_link_.is_open() && live_frame_presented_) {
-            queue_paint();
-            return;
         }
         paint();
     }
@@ -577,6 +583,7 @@ public:
         layout_scene();
         if (!alive->load(std::memory_order_acquire)) return false;
         queue_stationary_hover_settle();
+        if (surfaces_stale_) resize_surfaces();
         decltype(skia_->begin_frame()) c = nullptr;
         {
             VELLUM_TRACE_SPAN("render", "drawable_acquire");
@@ -885,11 +892,19 @@ public:
         if (alive->load(std::memory_order_acquire)) in_hover_settle_frame_ = false;
     }
     void handle_backing_change() {
+        // As in set_size(): once an ordinary frame is out, a running display
+        // link paints the new backing at the next refresh.
+        if (frame_link_.is_open() && live_frame_presented_) {
+            surfaces_stale_ = true;
+            queue_paint();
+            return;
+        }
         const Settling settling(*this);
         resize_surfaces();
         paint();
     }
     void resize_surfaces() {
+        surfaces_stale_ = false;
         if (!gpu_) return;
         const CGFloat scale = view_.metalLayer.contentsScale;
         gpu_->resize(static_cast<uint32_t>(size_.width * scale),
@@ -1030,6 +1045,8 @@ private:
     CGDirectDisplayID bound_display_ = 0;
     id screen_observer_ = nil;
     bool frame_link_unavailable_ = false;
+    // A resize or backing change the next paint applies to the surfaces.
+    bool surfaces_stale_ = false;
     bool frame_link_logged_ = false;
     // Marks a paint in progress. A paint callback may destroy the host, so the
     // mark is cleared only while the host's token says it lives.
