@@ -19,7 +19,9 @@
 #include <vellum/view/view.hpp>
 
 #import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#include <objc/runtime.h>
 
 #include <algorithm>
 #include <chrono>
@@ -261,6 +263,153 @@ FRAMEWORK_TEST(present_first_frame_is_transactional_until_an_ordinary_frame) {
     CHECK(watch.presented_with_transaction_since(mark));
     host->detach();
     [second close];
+    [window close];
+}
+
+// ── Backing scale of the first frame ─────────────────────────────────────────
+//
+// Every frame an editor presents while it is in a window is at that window's
+// backing scale. An AU editor is built, sized and asked for its first frame
+// before the host puts it in a window; that frame takes the main screen's scale
+// and is composited nowhere. The window here reports a backing scale other than
+// the main screen's, so a frame sized from the screen is caught on any machine.
+// Every drawable taken from the editor's layer is recorded with its texture
+// size.
+
+struct DrawableSize {
+    const void* layer;
+    std::size_t width, height;
+};
+std::vector<DrawableSize> g_drawables;
+IMP g_next_drawable = nullptr;
+
+id recording_next_drawable(id self, SEL selector) {
+    id drawable = reinterpret_cast<id (*)(id, SEL)>(g_next_drawable)(self, selector);
+    if (drawable != nil) {
+        id<MTLTexture> texture = [(id<CAMetalDrawable>)drawable texture];
+        g_drawables.push_back({(__bridge const void*)self, texture.width, texture.height});
+    }
+    return drawable;
+}
+
+// The sizes of the drawables `view`'s layer handed out since the log began.
+struct DrawableLog {
+    const void* layer;
+    std::size_t start;
+    explicit DrawableLog(NSView* view)
+        : layer((__bridge const void*)view.layer), start(g_drawables.size()) {
+        if (g_next_drawable == nullptr) {
+            Method m = class_getInstanceMethod([CAMetalLayer class], @selector(nextDrawable));
+            g_next_drawable = method_setImplementation(m, (IMP)recording_next_drawable);
+        }
+    }
+    std::vector<DrawableSize> sizes() const {
+        std::vector<DrawableSize> out;
+        for (std::size_t i = start; i < g_drawables.size(); ++i)
+            if (g_drawables[i].layer == layer)
+                out.push_back(g_drawables[i]);
+        return out;
+    }
+};
+
+// A scale no frame sized from the main screen can match.
+CGFloat window_scale() {
+    return [NSScreen mainScreen].backingScaleFactor >= 2.0 ? 3.0 : 2.0;
+}
+
+} // namespace
+
+@interface VellumScaledTestWindow : NSWindow
+@property(nonatomic) CGFloat testScale;
+@end
+
+@implementation VellumScaledTestWindow
+- (CGFloat)backingScaleFactor {
+    return self.testScale;
+}
+@end
+
+namespace {
+
+NSWindow* scaled_window(CGFloat scale) {
+    // Never ordered in: nothing reaches the screen.
+    VellumScaledTestWindow* window =
+        [[VellumScaledTestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 120, 80)
+                                                  styleMask:NSWindowStyleMaskBorderless
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+    window.testScale = scale;
+    window.releasedWhenClosed = NO;
+    return window;
+}
+
+bool all_at(const std::vector<DrawableSize>& sizes, std::size_t w, std::size_t h) {
+    bool ok = !sizes.empty();
+    for (const auto& s : sizes) {
+        std::printf("  drawable %zux%zu\n", s.width, s.height);
+        ok = ok && s.width == w && s.height == h;
+    }
+    return ok;
+}
+
+FRAMEWORK_TEST(an_editor_that_joins_its_window_late_presents_at_its_scale_there) {
+    const CGFloat scale = window_scale();
+    // Each open is a new editor, as an AU host's reopen is.
+    for (int open = 0; open < 3; ++open) {
+        CountingRoot root;
+        auto host = make_host(root);
+        if (!has_gpu(host.get()))
+            return;
+        NSView* view = (__bridge NSView*)host->native_handle();
+        const DrawableLog log(view);
+
+        // The AU view factory: content first, then the size, then the view
+        // goes back to the host, which has no window for it yet.
+        host->present_first_frame();
+        [view setFrame:NSMakeRect(0, 0, 120, 80)];
+        host->set_size(120, 80);
+
+        NSWindow* window = scaled_window(scale);
+        CHECK(window.backingScaleFactor == scale); // control: the window reports the scale
+        const std::size_t joined = log.sizes().size();
+        [window.contentView addSubview:view];
+        host->repaint();
+        run_queued_frame();
+        const auto sizes = log.sizes();
+        const std::vector<DrawableSize> in_window(sizes.begin() + std::ptrdiff_t(joined),
+                                                  sizes.end());
+        CHECK(all_at(in_window, std::size_t(120 * scale), std::size_t(80 * scale)));
+
+        [view removeFromSuperview];
+        host.reset();
+        [window close];
+    }
+}
+
+FRAMEWORK_TEST(an_editor_attached_into_a_window_first_presents_at_the_window_scale) {
+    const CGFloat scale = window_scale();
+    CountingRoot root;
+    auto host = make_host(root);
+    if (!has_gpu(host.get()))
+        return;
+    NSView* view = (__bridge NSView*)host->native_handle();
+    const DrawableLog log(view);
+    NSWindow* window = scaled_window(scale);
+    CHECK(window.backingScaleFactor == scale);
+    host->attach_to_parent((__bridge void*)window.contentView);
+    host->set_size(100, 60);
+    host->repaint();
+    run_queued_frame();
+    const auto sizes = log.sizes();
+    CHECK(sizes.size() >= 2);
+    if (!sizes.empty()) {
+        CHECK(sizes.front().width == std::size_t(120 * scale));
+        CHECK(sizes.front().height == std::size_t(80 * scale));
+        CHECK(sizes.back().width == std::size_t(100 * scale));
+        CHECK(sizes.back().height == std::size_t(60 * scale));
+    }
+    host->detach();
+    host.reset();
     [window close];
 }
 
