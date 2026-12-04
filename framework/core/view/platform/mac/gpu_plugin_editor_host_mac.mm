@@ -689,7 +689,8 @@ public:
     }
     // ── Display-link frame driver ───────────────────────────────────────────
     //
-    // While the editor's FrameClock has a live subscriber or the tree animates,
+    // While the editor's FrameClock has a subscriber or an activity probe, or
+    // the tree animates,
     // a display link bound to the editor's screen drives the editor: each
     // refresh ticks the clock and the animations once, then paints at most
     // once, only when something is dirty. Repaint requests made while the link
@@ -703,11 +704,16 @@ public:
     void remove_frame_clock() {
         if (root_.frame_clock() == &frame_clock_) root_.set_frame_clock(nullptr);
     }
+    // Whether the clock has anyone to tick each refresh: a render subscriber,
+    // or an activity probe that looks each refresh and wakes the editor when it
+    // has something to show.
+    bool clock_wants_ticks() const {
+        return frame_clock_.has_active_subscribers() || frame_clock_.has_activity_subscribers();
+    }
     // After each paint: keep the link running while the editor needs
-    // per-refresh frames, and start it if it is not running.
+    // per-refresh ticks, and start it if it is not running.
     void update_frame_link() {
-        const bool continuous =
-            frame_clock_.has_active_subscribers() || needs_continuous_frames(&root_);
+        const bool continuous = clock_wants_ticks() || needs_continuous_frames(&root_);
         continuous_frames_.store(continuous, std::memory_order_relaxed);
         if (continuous) start_frame_link();
     }
@@ -840,7 +846,7 @@ public:
                 queued_paint_starts_chain_ = true;
             }
             if (!host_frame_composites(tick, needs_repaint_.load(std::memory_order_relaxed))) {
-                continuous_frames_.store(frame_clock_.has_active_subscribers() || tick.animating,
+                continuous_frames_.store(clock_wants_ticks() || tick.animating,
                                          std::memory_order_relaxed);
                 return;
             }

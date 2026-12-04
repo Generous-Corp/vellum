@@ -225,6 +225,37 @@ FRAMEWORK_TEST(a_static_editor_and_an_unchanged_subscriber_present_nothing) {
     editor.close();
 }
 
+// An activity probe alone (a view that looks each refresh and wakes itself
+// when it has something to show) keeps the editor ticking without painting.
+FRAMEWORK_TEST(an_activity_probe_is_pumped_each_refresh_without_painting) {
+    Counter root;
+    Editor editor;
+    if (!editor.open(root)) return;
+    run_main_loop_for(0.2);
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    int looks = 0;
+    const int id = clock->subscribe_activity([&looks](float) { ++looks; });
+    root.request_repaint();
+    run_main_loop_for(0.2);
+    const int start = looks;
+    const std::size_t presents = editor.presents();
+    run_main_loop_for(kSeconds);
+    const int looked = looks - start;
+    const auto painted = editor.presents() - presents;
+    clock->unsubscribe_activity(id);
+    run_main_loop_for(0.1);
+    const int after = looks;
+    run_main_loop_for(0.2);
+    std::printf("activity probe %.1f s: %d look(s), %zu present(s); %d after it left\n",
+                kSeconds, looked, painted, looks - after);
+    CHECK(looked >= static_cast<int>(display_fps() * kSeconds / 3));
+    CHECK(painted == 0);
+    CHECK(looks == after);
+    editor.close();
+}
+
 // The case an analyser in a plug-in meets: its subscriber dirties the editor
 // every tick while the format's idle timer also asks for repaints, on its own
 // unaligned period. The two sources together still present at most once per
