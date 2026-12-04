@@ -23,6 +23,7 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #include <set>
+#include <utility>
 #include <objc/runtime.h>
 #include <objc/message.h>
 #include <algorithm>
@@ -164,12 +165,13 @@ NSView* g_key_handoff_view = nil;
 // decides what happens to the keyboard once the DAW returns.
 NSView* g_key_forwarding_view = nil;
 
-// Key codes whose press went to the DAW and whose release is still owed to it.
+// (editor view, key code) pairs whose press went to the DAW and whose release
+// is still owed to it. The view is an identity only and is never dereferenced.
 // A release follows its press, wherever the focus is by then: a Musical Typing
 // key-down forwarded while a dialog held the keyboard must not meet an
 // editor-owned key-up because a field was focused before the key came up.
-std::set<unsigned short>& forwarded_presses() {
-    static std::set<unsigned short> codes;
+std::set<std::pair<const void*, unsigned short>>& forwarded_presses() {
+    static std::set<std::pair<const void*, unsigned short>> codes;
     return codes;
 }
 
@@ -247,8 +249,8 @@ bool forward_key_to_host(NSView* self, NSEvent* event, bool is_down) {
     static NSTimeInterval forwarding_timestamp = -1.0;
     NSView* host_view = self.superview;
     NSWindow* win = self.window;
-    if (is_down) forwarded_presses().insert(event.keyCode);
-    else forwarded_presses().erase(event.keyCode);
+    if (is_down) forwarded_presses().insert({(__bridge const void*)self, event.keyCode});
+    else forwarded_presses().erase({(__bridge const void*)self, event.keyCode});
     if (win != nil && win.firstResponder == self && host_view != nil &&
         event.timestamp != forwarding_timestamp) {
         // Restored on every exit, including a DAW callback that unwinds.
@@ -510,7 +512,7 @@ void install_key_ownership(Class cls) {
         if (!editor_keeps_key(root, event)) {
             host_took_keyboard = forward_key_to_host(host, event, true);
         } else {
-            forwarded_presses().erase(event.keyCode);
+            forwarded_presses().erase({(__bridge const void*)host, event.keyCode});
             if (!handle_modal_key(host, event))
                 super_event(host, @selector(keyDown:), event);
         }
@@ -518,13 +520,15 @@ void install_key_ownership(Class cls) {
     });
     add_typed_method(cls, @selector(keyUp:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
         View* root = host.rootView;
+        // A release goes where its press went, whatever has focus now. The
+        // record ends with the release, on every path.
+        const bool owed = forwarded_presses().erase({(__bridge const void*)host, event.keyCode}) != 0;
         if (!editor_should_hold_keyboard(root)) {
             if (NSResponder* next = host.nextResponder) [next keyUp:event];
             return;
         }
-        // A release goes where its press went, whatever has focus now.
         bool host_took_keyboard = false;
-        if (forwarded_presses().count(event.keyCode) != 0 || !editor_keeps_key(root, event))
+        if (owed || !editor_keeps_key(root, event))
             host_took_keyboard = forward_key_to_host(host, event, false);
         else
             super_event(host, @selector(keyUp:), event);
