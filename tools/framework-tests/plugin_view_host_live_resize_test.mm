@@ -12,12 +12,15 @@
 
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <vellum/render/gpu_surface.hpp>
+#include <vellum/render/skia_surface.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
 
 #import <AppKit/AppKit.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <memory>
@@ -71,9 +74,12 @@ struct StepCounts {
     std::size_t most_presents = 0;
     std::size_t fewest_presents = static_cast<std::size_t>(-1);
     bool every_size_applied = true;
+    // Every requested size lies between the start and end sizes.
+    bool every_size_in_bounds = true;
+    PluginViewHost::Size last{};
 };
 
-// Grows the editor from (w0, h0) to (w1, h1) in `steps` live-resize steps,
+// Resizes the editor from (w0, h0) to (w1, h1) in `steps` live-resize steps,
 // each followed by one run-loop turn, and counts each step's paints and
 // presented frames. `editor_layout`, when given, runs before each set_size,
 // as an editor that lays its root out for the new size does.
@@ -84,8 +90,18 @@ StepCounts live_resize(PluginViewHost& host, Counter& root, uint32_t w0, uint32_
     NSView* view = (__bridge NSView*)host.native_handle();
     [view viewWillStartLiveResize];
     for (int i = 1; i <= steps; ++i) {
-        const uint32_t w = w0 + (w1 - w0) * static_cast<uint32_t>(i) / static_cast<uint32_t>(steps);
-        const uint32_t h = h0 + (h1 - h0) * static_cast<uint32_t>(i) / static_cast<uint32_t>(steps);
+        // Signed, so a shrink steps down rather than wrapping.
+        const auto lerp = [&](uint32_t from, uint32_t to) {
+            const double t = static_cast<double>(i) / steps;
+            return static_cast<uint32_t>(std::llround(
+                static_cast<double>(from) +
+                (static_cast<double>(to) - static_cast<double>(from)) * t));
+        };
+        const uint32_t w = lerp(w0, w1);
+        const uint32_t h = lerp(h0, h1);
+        counts.every_size_in_bounds = counts.every_size_in_bounds &&
+                                      w >= std::min(w0, w1) && w <= std::max(w0, w1) &&
+                                      h >= std::min(h0, h1) && h <= std::max(h0, h1);
         const int paints = root.paints;
         const std::size_t presents = host.presented_frame_count();
         if (editor_layout) editor_layout(w, h);
@@ -93,6 +109,7 @@ StepCounts live_resize(PluginViewHost& host, Counter& root, uint32_t w0, uint32_
         one_turn();
         const PluginViewHost::Size got = host.get_size();
         counts.every_size_applied = counts.every_size_applied && got.width == w && got.height == h;
+        counts.last = got;
         const int step_paints = root.paints - paints;
         const std::size_t step_presents = host.presented_frame_count() - presents;
         counts.most_paints = std::max(counts.most_paints, step_paints);
@@ -105,9 +122,12 @@ StepCounts live_resize(PluginViewHost& host, Counter& root, uint32_t w0, uint32_
 }
 
 void report(const char* name, const StepCounts& c) {
-    std::printf("%s: paints per step %d..%d, presents per step %zu..%zu, sizes %s\n", name,
-                c.fewest_paints, c.most_paints, c.fewest_presents, c.most_presents,
-                c.every_size_applied ? "applied" : "NOT applied");
+    std::printf("%s: paints per step %d..%d, presents per step %zu..%zu, sizes %s, %s, "
+                "final %ux%u\n",
+                name, c.fewest_paints, c.most_paints, c.fewest_presents, c.most_presents,
+                c.every_size_applied ? "applied" : "NOT applied",
+                c.every_size_in_bounds ? "in bounds" : "OUT OF BOUNDS", c.last.width,
+                c.last.height);
 }
 
 FRAMEWORK_TEST(a_live_resize_step_paints_and_presents_once) {
@@ -124,16 +144,21 @@ FRAMEWORK_TEST(a_live_resize_step_paints_and_presents_once) {
     const StepCounts shrink = live_resize(*host, root, 600, 945, 350, 551, 30);
     report("shrink", shrink);
 
-    // Controls: every step took its size and drew it.
+    // Controls: every step asked for a size between the two ends, took it,
+    // and drew it, and each resize ended at its target.
+    CHECK(grow.every_size_in_bounds);
+    CHECK(shrink.every_size_in_bounds);
     CHECK(grow.every_size_applied);
     CHECK(shrink.every_size_applied);
+    CHECK(grow.last.width == 600 && grow.last.height == 945);
+    CHECK(shrink.last.width == 350 && shrink.last.height == 551);
     CHECK(grow.fewest_paints >= 1);
     CHECK(shrink.fewest_paints >= 1);
-    // One frame per step, no more.
+    // One frame per step, painted and presented, no more.
     CHECK(grow.most_paints == 1);
     CHECK(shrink.most_paints == 1);
-    CHECK(grow.most_presents <= 1);
-    CHECK(shrink.most_presents <= 1);
+    CHECK(grow.fewest_presents == 1 && grow.most_presents == 1);
+    CHECK(shrink.fewest_presents == 1 && shrink.most_presents == 1);
 
     settle();
     host->detach();
@@ -157,10 +182,12 @@ void check_editor_steps(Counter& root, PluginViewHost& host, bool design_viewpor
                                             root.request_repaint();
                                         });
     report(design_viewport ? "editor layout, design viewport" : "editor layout", grow);
+    CHECK(grow.every_size_in_bounds);
     CHECK(grow.every_size_applied);
+    CHECK(grow.last.width == 600 && grow.last.height == 945);
     CHECK(grow.fewest_paints >= 1);
     CHECK(grow.most_paints == 1);
-    CHECK(grow.most_presents <= 1);
+    CHECK(grow.fewest_presents == 1 && grow.most_presents == 1);
 }
 
 FRAMEWORK_TEST(an_editor_that_lays_out_before_each_step_paints_once_per_step) {
@@ -210,6 +237,59 @@ FRAMEWORK_TEST(a_resize_outside_a_live_resize_paints_once) {
     std::printf("one resize: %d paint(s)\n", painted);
     CHECK(host->get_size().width == 437 && host->get_size().height == 689);
     CHECK(painted == 1);
+
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+// Graphite rejects every recording while one of these is alive, so a frame
+// fails after the host has begun it and never reaches output.
+struct RejectedFrames {
+    RejectedFrames() {
+        vellum::render::SkiaSurface::set_insert_outcome_hook_for_testing(
+            [](bool) { return false; });
+    }
+    ~RejectedFrames() { vellum::render::SkiaSurface::set_insert_outcome_hook_for_testing(nullptr); }
+};
+
+FRAMEWORK_TEST(a_queued_repaint_survives_a_paint_that_does_not_reach_output) {
+    // A repaint request queues a frame; a paint the host makes itself before
+    // that frame runs answers it. When that paint does not reach output, the
+    // queued frame still runs and presents.
+    Counter root;
+    auto host = make_host(root, 350, 551);
+    if (!has_gpu(host.get())) return;
+    NSWindow* window = hidden_window(700, 1100);
+    host->attach_to_parent((__bridge void*)window.contentView);
+    settle();
+
+    // Control: a request on its own presents one queued frame.
+    std::size_t before = host->presented_frame_count();
+    root.request_repaint();
+    settle();
+    CHECK(host->presented_frame_count() == before + 1);
+
+    // Control: a paint that reaches output answers the queued frame.
+    before = host->presented_frame_count();
+    root.request_repaint();
+    CHECK(host->present_first_frame());
+    settle();
+    CHECK(host->presented_frame_count() == before + 1);
+
+    before = host->presented_frame_count();
+    root.request_repaint();
+    bool reached = true;
+    {
+        const RejectedFrames rejected;
+        reached = host->present_first_frame();
+    }
+    CHECK(!reached);
+    CHECK(host->presented_frame_count() == before);
+    settle();
+    std::printf("queued frame after a failed paint: %zu present(s)\n",
+                host->presented_frame_count() - before);
+    CHECK(host->presented_frame_count() == before + 1);
 
     host->detach();
     host.reset();

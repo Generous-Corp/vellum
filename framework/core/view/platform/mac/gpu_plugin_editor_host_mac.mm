@@ -549,11 +549,23 @@ public:
         // This frame answers every repaint requested before it: a frame still
         // queued is dropped rather than presented as a second one. An editor
         // that lays out for a new size (asking for a repaint) and then calls
-        // set_size() paints that size once.
+        // set_size() paints that size once. A frame that does not reach
+        // output answers nothing: the queued frame is restored, so it still
+        // runs from the run loop.
+        const bool answered_queued = paint_queued_;
+        const bool answered_starts_chain = queued_paint_starts_chain_;
+        const std::uint64_t answered_generation = queued_paint_generation_;
         if (paint_queued_) {
             paint_queued_ = false;
             queued_paint_starts_chain_ = false;
         }
+        const auto restore_queued_paint = [&] {
+            if (answered_queued && !paint_queued_ &&
+                queued_paint_generation_ == answered_generation) {
+                paint_queued_ = true;
+                queued_paint_starts_chain_ = answered_starts_chain;
+            }
+        };
         // An ordinary present lands when the GPU finishes, asynchronously,
         // while this view's insertion or resize reaches the window server with
         // the next Core Animation commit. When the commit wins, the window
@@ -573,9 +585,16 @@ public:
         layout_scene();
         if (!alive->load(std::memory_order_acquire)) return false;
         queue_stationary_hover_settle();
-        if (!gpu_ready_ || !gpu_->begin_frame()) return false;
+        if (!gpu_ready_ || !gpu_->begin_frame()) {
+            restore_queued_paint();
+            return false;
+        }
         auto* c = skia_->begin_frame();
-        if (!c) { gpu_->end_frame(); return false; }
+        if (!c) {
+            gpu_->end_frame();
+            restore_queued_paint();
+            return false;
+        }
         // One span per painted editor frame. `frame` counts frames that
         // reached output, so an editor's first presented frame is frame 0;
         // `root_children` is what the root holds, and `width`/`height` are the
@@ -613,6 +632,8 @@ public:
             // nowhere; the attach that parents it presents again.
             if (settling_depth_ == 0 && view_.superview != nil)
                 live_frame_presented_ = true;
+        } else {
+            restore_queued_paint();
         }
         clear_pending_dirty();
         return reached;
