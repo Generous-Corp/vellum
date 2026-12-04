@@ -459,6 +459,14 @@ public:
             [view_ setFrameSize:NSMakeSize(w,h)];
             resize_surfaces();
         }
+        // Once an ordinary frame is out, a running display link paints the
+        // new size at the next refresh, so a live resize costs at most one
+        // frame per refresh and none inside the resize call. The frames that
+        // open the editor are still painted here, with the transaction.
+        if (frame_link_.is_open() && live_frame_presented_) {
+            queue_paint();
+            return;
+        }
         paint();
     }
     Size get_size() const override { return size_; }
@@ -741,6 +749,10 @@ public:
 #if !__has_feature(objc_arc)
         [screen_observer_ retain];
 #endif
+        // Drag motion is held until the next refresh, which delivers it (see
+        // run_frame_tick()), so several samples within a refresh reach the
+        // editor once.
+        view_.coalescePointerInput = YES;
         // Time spent stopped is not animation time.
         frame_pump_.suspend();
         frame_link_.resume();
@@ -766,6 +778,7 @@ public:
     }
     void stop_frame_link() {
         if (!frame_link_.is_open()) return;
+        view_.coalescePointerInput = NO;
         frame_link_.stop();
         if (screen_observer_) {
             [[NSNotificationCenter defaultCenter] removeObserver:screen_observer_];
@@ -777,6 +790,10 @@ public:
         frame_pump_.suspend();
         frame_tick_queued_.store(false, std::memory_order_release);
         frame_link_stop_queued_.store(false, std::memory_order_release);
+        // Nothing releases held motion once the link is stopped: deliver it
+        // now, unless the host is being destroyed. A repaint it asks for takes
+        // the run-loop path.
+        if (alive_->load(std::memory_order_acquire)) [view_ flushCoalescedPointerInput];
     }
     // Runs on the display link's thread and reads only atomics. A refresh with
     // nothing to do is recorded as skipped and asks the main thread to stop the
@@ -833,6 +850,10 @@ public:
             return;
         }
         try {
+            // Drag motion held since the last refresh, before the frame
+            // decision: a refresh that paints nothing still delivers input.
+            [view flushCoalescedPointerInput];
+            if (!alive->load(std::memory_order_acquire)) return;
             const auto tick = begin_host_frame(&root_, frame_clock_, frame_pump_, frame_time,
                                                needs_repaint_.load(std::memory_order_relaxed));
             if (!alive->load(std::memory_order_acquire)) return;

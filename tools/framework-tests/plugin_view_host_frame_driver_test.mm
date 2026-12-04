@@ -347,6 +347,46 @@ FRAMEWORK_TEST(a_subscriber_ticks_while_the_loop_runs_inside_a_main_queue_block)
     editor.close();
 }
 
+class DragCounter : public Counter {
+public:
+    void on_mouse_event(const MouseEvent& e) override {
+        if (e.phase == MousePhase::drag) ++drags;
+    }
+    int drags = 0;
+};
+
+// While the link runs, drag motion is held and delivered once per refresh, so
+// a burst of samples between two refreshes reaches the editor once.
+FRAMEWORK_TEST(drag_motion_is_delivered_once_per_refresh_while_the_link_runs) {
+    DragCounter root;
+    root.set_bounds({0, 0, kWidth, kHeight});
+    Editor editor;
+    if (!editor.open(root)) return;
+    run_main_loop_for(0.2);
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    int ticks = 0;
+    const int id = subscribe_dirtying(*clock, root, ticks);
+    root.request_repaint();
+    run_main_loop_for(0.2);
+
+    [editor.view mouseDown:editor.mouse_at(NSEventTypeLeftMouseDown, 20, 50)];
+    for (int i = 0; i < 10; ++i)
+        [editor.view mouseDragged:editor.mouse_at(NSEventTypeLeftMouseDragged, 21 + i, 50)];
+    const int delivered_at_once = root.drags;
+    run_main_loop_for(0.1);
+    const int delivered = root.drags;
+    [editor.view mouseUp:editor.mouse_at(NSEventTypeLeftMouseUp, 31, 50)];
+    clock->unsubscribe(id);
+    std::printf("10 drag samples: %d delivered at once, %d by the next refreshes\n",
+                delivered_at_once, delivered);
+    CHECK(delivered_at_once == 0);
+    CHECK(delivered >= 1 && delivered <= 2);
+    run_main_loop_for(0.1);
+    editor.close();
+}
+
 FRAMEWORK_TEST(the_frame_clock_is_cleared_on_detach_and_restored_on_attach) {
     Counter root;
     Editor editor;
