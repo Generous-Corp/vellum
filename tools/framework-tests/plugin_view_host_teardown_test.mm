@@ -146,6 +146,30 @@ FRAMEWORK_TEST(a_presenting_editor_reopens_and_releases_its_view) {
     }
 }
 
+FRAMEWORK_TEST(a_closed_editor_gives_up_its_layers_drawables) {
+    // Whoever still holds the layer after close (Core Animation, or a host
+    // that kept the view) holds an empty one-pixel layer, not the editor's
+    // drawables.
+    CAMetalLayer* held = nil;
+    @autoreleasepool {
+        CountingRoot root;
+        auto host = make_host(root, /*offscreen=*/false);
+        if (!has_gpu(host.get()))
+            return;
+        NSWindow* window = hidden_window();
+        held = (CAMetalLayer*)((__bridge NSView*)host->native_handle()).layer;
+        host->attach_to_parent((__bridge void*)window.contentView);
+        CHECK(held.drawableSize.width > 1);
+        host->detach();
+        host.reset();
+        [window close];
+    }
+    drain_main_queue();
+    CHECK(held.contents == nil);
+    CHECK(held.drawableSize.width == 1);
+    CHECK(held.drawableSize.height == 1);
+}
+
 } // namespace
 
 int main() {

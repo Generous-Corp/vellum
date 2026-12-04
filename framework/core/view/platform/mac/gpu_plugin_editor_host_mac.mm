@@ -407,6 +407,16 @@ public:
         invalidate_gpu_surface();
         skia_.reset();
         gpu_.reset();
+        // Core Animation can keep a layer that has presented alive from a
+        // worker thread's transaction after the view lets go of it; give up
+        // its drawables now so a held layer pins no editor-sized surfaces.
+        if (CAMetalLayer* layer = view_.metalLayer) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            layer.contents = nil;
+            layer.drawableSize = CGSizeMake(1, 1);
+            [CATransaction commit];
+        }
         [view_ removeFromSuperview];
 #if !__has_feature(objc_arc)
         // The constructor's alloc is this host's reference; without the
