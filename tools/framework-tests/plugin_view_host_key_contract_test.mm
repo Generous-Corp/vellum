@@ -1,0 +1,305 @@
+// The keyboard contract between a plug-in editor and its DAW, as Pulp's own
+// plug-in host keeps it. A plug-in built on Vellum must behave the same way, or
+// moving a product to Vellum silently breaks Logic's Musical Typing and
+// transport keys for its users:
+//
+//  - a field that takes the keyboard gives it back to the DAW view that held it
+//    before, never to the window (the end of the responder chain);
+//  - the host taking the keyboard back ends the field's input instead of being
+//    fought for it;
+//  - a focus change with no input event (a script blurs a field) is noticed on
+//    the next frame;
+//  - focus is per editor, though the focus slot is process-wide;
+//  - an open menu borrows only its navigation keys and returns the keyboard
+//    when it closes;
+//  - a DAW view that disappeared while the editor held the keyboard is replaced
+//    by the DAW's content view, not by the window.
+//
+// The window is created but never ordered in. Keys are delivered the way AppKit
+// delivers them: -performKeyEquivalent: down the view hierarchy, then -keyDown:
+// and -keyUp: to the window's first responder.
+
+#include "framework_test.hpp"
+
+#include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/pointer_dispatch.hpp>
+#include <vellum/view/text_editor.hpp>
+#include <vellum/view/ui_components.hpp>
+#include <vellum/view/view.hpp>
+
+#import <AppKit/AppKit.h>
+#include <objc/message.h>
+
+#include <memory>
+
+// A DAW view: it can hold the keyboard and records the keys that reach it.
+@interface ContractDawView : NSView
+@property(nonatomic) int downs;
+@end
+
+@implementation ContractDawView
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)keyDown:(NSEvent*)event { ++_downs; }
+- (void)keyUp:(NSEvent*)event {}
+- (BOOL)performKeyEquivalent:(NSEvent*)event { return NO; }
+@end
+
+namespace {
+
+using namespace vellum::view;
+
+// A text field that counts how often it lost focus.
+struct CountingField final : TextEditor {
+    int lost = 0;
+    void on_focus_changed(bool gained) override {
+        TextEditor::on_focus_changed(gained);
+        if (!gained) ++lost;
+    }
+};
+
+struct Editor {
+    View root;
+    CountingField* field = nullptr;
+    std::unique_ptr<PluginViewHost> host;
+    NSView* view = nil;
+
+    bool open(NSView* parent) {
+        auto f = std::make_unique<CountingField>();
+        field = f.get();
+        field->set_bounds({10, 10, 150, 40});
+        root.add_child(std::move(f));
+        root.set_bounds({0, 0, 400, 300});
+        PluginViewHost::Options options;
+        options.size = {400, 300};
+        options.keyboard = PluginViewHost::Options::Keyboard::shared_with_host;
+        host = PluginViewHost::create(root, options);
+        if (!host)
+            return false;
+        host->attach_to_parent((__bridge void*)parent);
+        view = (__bridge NSView*)host->native_handle();
+        return view != nil;
+    }
+
+    void sync() {
+        reinterpret_cast<void (*)(id, SEL)>(objc_msgSend)(view, sel_registerName("syncKeyFocus"));
+    }
+};
+
+struct Daw {
+    NSWindow* window = nil;
+    ContractDawView* content = nil;  // the DAW's container view
+    ContractDawView* keys = nil;     // the DAW view that holds its keyboard
+
+    Daw() {
+        window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 300)
+                                             styleMask:NSWindowStyleMaskBorderless
+                                               backing:NSBackingStoreBuffered
+                                                 defer:YES];
+        content = [[ContractDawView alloc] initWithFrame:NSMakeRect(0, 0, 800, 300)];
+        window.contentView = content;
+        keys = [[ContractDawView alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
+        [content addSubview:keys];
+        [window makeFirstResponder:keys];
+    }
+
+    NSEvent* key(NSEventType type, NSString* chars, unsigned short code) {
+        return [NSEvent keyEventWithType:type
+                                location:NSZeroPoint
+                           modifierFlags:0
+                               timestamp:1.0
+                            windowNumber:window.windowNumber
+                                 context:nil
+                              characters:chars
+             charactersIgnoringModifiers:chars
+                               isARepeat:NO
+                                 keyCode:code];
+    }
+
+    void press(NSString* chars, unsigned short code) {
+        NSEvent* down = key(NSEventTypeKeyDown, chars, code);
+        if (![window performKeyEquivalent:down])
+            [window.firstResponder keyDown:down];
+        [window.firstResponder keyUp:key(NSEventTypeKeyUp, chars, code)];
+    }
+
+    int daw_downs() const { return content.downs + keys.downs; }
+};
+
+NSString* function_key(unichar ch) {
+    return [NSString stringWithCharacters:&ch length:1];
+}
+
+FRAMEWORK_TEST(a_field_returns_the_keyboard_to_the_daw_view_that_held_it) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        CHECK(daw.window.firstResponder == daw.keys);
+
+        transfer_input_focus(e.root, e.field);
+        e.sync();
+        CHECK(daw.window.firstResponder == e.view);
+
+        transfer_input_focus(e.root, nullptr);
+        e.sync();
+        CHECK(daw.window.firstResponder == daw.keys);
+        daw.press(@"a", 0);
+        CHECK(daw.keys.downs == 1);
+    }
+}
+
+FRAMEWORK_TEST(the_host_taking_the_keyboard_ends_the_fields_input) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        transfer_input_focus(e.root, e.field);
+        e.sync();
+        CHECK(daw.window.firstResponder == e.view);
+        CHECK(e.field->lost == 0);
+
+        // The user clicks one of the DAW's own controls.
+        CHECK([daw.window makeFirstResponder:daw.keys]);
+        CHECK(focused_input_under_root(e.root) == nullptr);
+        CHECK(e.field->lost == 1);
+        CHECK(![e.view acceptsFirstResponder]);
+
+        // The editor does not take the keyboard back on its own.
+        e.sync();
+        CHECK(daw.window.firstResponder == daw.keys);
+    }
+}
+
+// A script blurs the field with no key or mouse event behind it. The next frame
+// must notice and give the keyboard back; until then the editor would swallow
+// every Musical Typing key.
+FRAMEWORK_TEST(a_frame_returns_the_keyboard_after_a_blur_with_no_event) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        transfer_input_focus(e.root, e.field);
+        e.sync();
+        CHECK(daw.window.firstResponder == e.view);
+
+        e.field->release_input_focus();
+        CHECK(focused_input_under_root(e.root) == nullptr);
+        CHECK(daw.window.firstResponder == e.view);  // nothing has noticed yet
+
+        e.host->present_first_frame();
+        CHECK(daw.window.firstResponder == daw.keys);
+    }
+}
+
+// The focus slot is process-wide. One editor's focused field must neither make
+// a second editor take the keyboard nor be ended by it.
+FRAMEWORK_TEST(focus_is_scoped_to_each_editor) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        NSView* left = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)];
+        NSView* right = [[NSView alloc] initWithFrame:NSMakeRect(400, 0, 400, 300)];
+        [daw.content addSubview:left];
+        [daw.content addSubview:right];
+        Editor a;
+        Editor b;
+        CHECK(a.open(left));
+        CHECK(b.open(right));
+        if (!a.view || !b.view)
+            return;
+
+        transfer_input_focus(a.root, a.field);
+        CHECK([a.view acceptsFirstResponder]);
+        CHECK(![b.view acceptsFirstResponder]);
+        b.sync();
+        CHECK(daw.window.firstResponder != b.view);
+        a.sync();
+        CHECK(daw.window.firstResponder == a.view);
+
+        [b.view resignFirstResponder];
+        CHECK(focused_input_under_root(a.root) == a.field);
+        CHECK(a.field->lost == 0);
+    }
+}
+
+// An open menu borrows the keyboard for its navigation keys only. Musical
+// Typing keys still reach the DAW, and closing the menu gives the keyboard back
+// to the DAW view that held it.
+FRAMEWORK_TEST(an_open_menu_borrows_only_its_navigation_keys) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        auto owned = std::make_unique<ComboBox>();
+        ComboBox* combo = owned.get();
+        combo->set_bounds({200, 10, 160, 24});
+        combo->set_items({"A", "B", "C"});
+        combo->set_focusable(true);
+        e.root.add_child(std::move(owned));
+
+        transfer_input_focus(e.root, combo);
+        KeyEvent open;
+        open.key = KeyCode::enter;
+        open.is_down = true;
+        CHECK(combo->on_key_event(open));
+        CHECK(combo->is_open());
+        e.sync();
+        CHECK(daw.window.firstResponder == e.view);
+
+        daw.press(@"a", 0);
+        daw.press(@"w", 13);
+        CHECK(daw.daw_downs() == 2);
+        CHECK(combo->is_open());
+
+        daw.press(function_key(NSEndFunctionKey), 119);
+        daw.press(@"\r", 36);
+        CHECK(combo->selected() == 2);
+        CHECK(!combo->is_open());
+        CHECK(daw.daw_downs() == 2);
+        e.sync();
+        CHECK(daw.window.firstResponder == daw.keys);
+    }
+}
+
+// The DAW tore down the view that held its keyboard while the editor had it.
+// The keyboard goes back into the DAW's own chain (its content view), never to
+// the window, where no DAW handler would see a key.
+FRAMEWORK_TEST(a_vanished_daw_view_falls_back_to_the_daws_content_view) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        transfer_input_focus(e.root, e.field);
+        e.sync();
+        CHECK(daw.window.firstResponder == e.view);
+
+        [daw.keys removeFromSuperview];
+        transfer_input_focus(e.root, nullptr);
+        e.sync();
+        CHECK(daw.window.firstResponder == daw.content);
+        CHECK(daw.window.firstResponder != daw.window);
+        daw.press(@"s", 1);
+        CHECK(daw.content.downs == 1);
+    }
+}
+
+} // namespace
+
+int main() {
+    return framework_test::run_all();
+}
