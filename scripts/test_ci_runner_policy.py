@@ -418,7 +418,7 @@ PULP_API_READER_COLLECTOR_SHA256 = "62d21a08fb82c503178a9636ddc5442a6b3fe1bb39d2
 # The collector judges approvals with the counted-verdict parser, so that
 # module is part of the reader too: pinned and transport-free like it.
 PULP_API_READER_VERDICTS = ROOT / "scripts" / "counted_verdicts.py"
-PULP_API_READER_VERDICTS_SHA256 = "5fcc988cdbe9f02fac930a570c35ba535d8f9fd37a77e9a0acda15bcff6086ff"
+PULP_API_READER_VERDICTS_SHA256 = "424325df66e2447a34086e40307b58e772617365fc5fe71a8d552978ebebba5b"
 # Every reader line that names Pulp, stripped, verbatim. A new line naming
 # Pulp (an anchor, an env export, a command through a variable) fails.
 PULP_API_READER_PULP_LINES = {

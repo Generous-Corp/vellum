@@ -450,7 +450,7 @@ class Workflow(unittest.TestCase):
     def test_the_planned_outputs_are_checked_before_use(self) -> None:
         decide = self.step(self.plan_job, "Decide the next version")
         self.assertIn('[[ "$version" =~ ^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$ ]]', decide)
-        self.assertIn('[[ "$main" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]', decide)
+        self.assertIn('[[ "$main" =~ ^[0-9a-f]{40}$ ]]', decide)
         self.assertIn('python3 -I scripts/version_at_land.py plan --commit "$main"', decide)
         write = self.step(self.plan_job, "Write the version bump")
         self.assertIn('python3 -I scripts/version_at_land.py apply --to "$VERSION"', write)
