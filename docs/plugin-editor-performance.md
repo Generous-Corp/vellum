@@ -44,10 +44,10 @@ on it.
 - **Keep resize steps cheap.** During a live resize, editor code should only
   record the new size and lay out; never paint, present or rebuild resources
   per step. How often the surface is repainted while resizing is the host's
-  part: the built-in macOS plug-in host currently resizes its surfaces and
-  paints inside each `set_size()` call, so one present per step at the next
-  frame is a host change, not something an editor can do. Open at the final
-  size, so the first presented frame is not resized.
+  part. Measure the shipping host's `set_size()` path and count presents; do
+  not assume that a call paints before it returns or that one present per step
+  is available to editor code. Open at the final size, so the first presented
+  frame is not resized.
 - **One relayout per user action.** A host can lay out and paint inside each
   relayout request. Change all the state an action touches, then request once.
 - **Invalidate layout when state changes outside input.** Lay-out on request
@@ -60,12 +60,11 @@ on it.
 
 ## Input and focus
 
-- **The first click should work.** A press on a control in a window that is
-  not key should reach the control, not only bring the window forward. On
-  macOS that is the host view's part (`acceptsFirstMouse:` answering YES);
-  editor code cannot change it. The built-in macOS plug-in host view
-  currently inherits AppKit's default, NO, so measure first-click behaviour
-  against the host you ship on.
+- **Measure the first click.** Whether a press on a control in an inactive
+  window reaches the control or only brings the window forward is host policy.
+  On macOS, inspect the host view's `acceptsFirstMouse:` implementation and
+  measure the behavior of the host you ship on; editor code cannot change that
+  policy.
 - **A knob click shouldn't take the keyboard.** Take first responder only
   while a text field (or a control that navigates by keyboard while open, such
   as an open combo box) is focused, and return the keyboard to the view that
@@ -92,12 +91,13 @@ your own host: use the hook where one exists, and measure the result.
   a deliberate ABI, and keep the editor's code in an image only an open editor
   loads, so audio-only instances, scans and bounces pay nothing for it.
 - **Keep cache keys few.** The canvas paragraph cache is process-wide and
-  bounded, and entries leave it through eviction, a font registration or an
-  explicit `clear()`, not because an editor closed. Its key includes the text
-  and the size, so each distinct string at each size can become its own
-  entry, and many one-off keys churn the cache. Show readouts at the precision the label
-  displays, and change font sizes that scale with the window in steps. Give
-  any cache you own a budget.
+  bounded. Entries may survive an editor close and leave through eviction, a
+  font registration or an explicit `clear()`; verify the teardown behavior of
+  the host you ship on before relying on either retention or clearing. Its key
+  includes the text and the size, so each distinct string at each size can
+  become its own entry, and many one-off keys churn the cache. Show readouts at
+  the precision the label displays, and change font sizes that scale with the
+  window in steps. Give any cache you own a budget.
 
 ## Measuring
 
@@ -123,6 +123,10 @@ The
 - **Fewer frames is not automatically a win.** An idle editor that presents
   less than A may have a frozen analyser or meter. Play audio and check that
   the animated parts move at A's rate.
+- **Check idle presents separately.** During a settled window with no input,
+  measure presents for the same duration in A and B. B passes the idle-frame
+  check when it presents no more often than A plus the measured A/A noise floor
+  and still reports the same settled visual state.
 - **Check which binary loaded.** A DAW can load an installed release instead of
   the bundle you built. Confirm the loaded image path on every run.
 - **Compare a trace slice only when both builds emit it.** A slice one stack
