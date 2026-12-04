@@ -241,7 +241,21 @@ BOOL super_bool_event(id self, SEL selector, NSEvent* event) {
     return reinterpret_cast<BOOL (*)(objc_super*, SEL, NSEvent*)>(objc_msgSendSuper)(&sup, selector, event);
 }
 
+id super_id(id self, SEL selector) {
+    objc_super sup{self, [VellumMirrorMetalView class]};
+    return reinterpret_cast<id (*)(objc_super*, SEL)>(objc_msgSendSuper)(&sup, selector);
+}
+
 void install_key_ownership(Class cls) {
+    // AppKit asks a text-input client view for its input context when the
+    // view joins or leaves a window, and the first such request initializes
+    // NSTextInputContext, which soft-links hundreds of system frameworks into
+    // a host that may never type. The editor offers one only while a text
+    // field is focused, which is also the only time it takes typed text.
+    add_typed_method(cls, @selector(inputContext), std::string(@encode(id)) + "@:", ^id(VellumMirrorView* host) {
+        if (!text_input_focused(host.rootView)) return nil;
+        return super_id(host, @selector(inputContext));
+    });
     add_typed_method(cls, @selector(acceptsFirstResponder), std::string(@encode(BOOL)) + "@:", ^BOOL(VellumMirrorView* host) {
         return editor_should_hold_keyboard(host.rootView);
     });
@@ -1102,6 +1116,11 @@ Class make_host_class(const char* name, bool shares_keyboard) {
     if (Class old = objc_getClass(n)) return old;
     Class x = objc_allocateClassPair([VellumMirrorMetalView class], n, 0);
     add_method(x, @selector(accessibilityLabel), @encode(id), ^NSString*(id) { return @"Plugin UI"; });
+    // An editor is an instrument surface: a press on a control while its
+    // window is not key acts on the control instead of only bringing the
+    // window forward. The window host's own view keeps AppKit's default.
+    add_typed_method(x, @selector(acceptsFirstMouse:), std::string(@encode(BOOL)) + "@:@",
+                     ^BOOL(id, NSEvent*) { return YES; });
     if (shares_keyboard) install_key_ownership(x);
     objc_registerClassPair(x);
     return x;
