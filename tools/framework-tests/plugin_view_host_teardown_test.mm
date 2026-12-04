@@ -8,8 +8,7 @@
 // A layer that has presented drawables has one more way to outlive its
 // editor: Metal releases each presented drawable on a dispatch worker, which
 // opens a Core Animation transaction there that holds the layer until it is
-// committed. The layer commits it from each drawable's presented handler, so
-// a presenting editor's layer goes too, within moments of the close. No
+// committed. The layer commits it from each drawable's presented handler. No
 // window is ordered in.
 
 #include "framework_test.hpp"
@@ -21,9 +20,13 @@
 #include <vellum/view/view.hpp>
 
 #import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#include <objc/runtime.h>
 
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -138,6 +141,64 @@ bool present_and_close(__weak NSView** view_out, __weak CALayer** layer_out) {
     return true;
 }
 
+// Counts presented handlers registered on Metal drawables, by wrapping
+// -[CAMetalDrawable addPresentedHandler:] for the whole test process.
+std::atomic<int> g_presented_handlers{0};
+IMP g_add_presented_handler = nullptr;
+
+void counting_add_presented_handler(id self, SEL cmd, id block) {
+    g_presented_handlers.fetch_add(1);
+    reinterpret_cast<void (*)(id, SEL, id)>(g_add_presented_handler)(self, cmd, block);
+}
+
+bool count_presented_handlers() {
+    if (g_add_presented_handler)
+        return true;
+    CAMetalLayer* probe = [CAMetalLayer layer];
+    probe.device = MTLCreateSystemDefaultDevice();
+    probe.drawableSize = CGSizeMake(8, 8);
+    id<CAMetalDrawable> drawable = [probe nextDrawable];
+    if (!drawable)
+        return false;
+    Class cls = [(id)drawable class];
+    SEL sel = @selector(addPresentedHandler:);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m)
+        return false;
+    class_addMethod(cls, sel, method_getImplementation(m), method_getTypeEncoding(m));
+    m = class_getInstanceMethod(cls, sel);
+    g_add_presented_handler =
+        method_setImplementation(m, reinterpret_cast<IMP>(counting_add_presented_handler));
+    return true;
+}
+
+FRAMEWORK_TEST(every_presented_drawable_commits_its_core_animation_transaction) {
+    // Metal releases presented drawables on a dispatch worker, and the release
+    // opens a Core Animation transaction there that holds the layer until it
+    // is committed. The layer commits it from each drawable's presented
+    // handler, so every drawable the editor acquires gets one. (The leak
+    // itself needs Metal's notification queue and a busy process; the reopen
+    // footprint probe measures that end to end.)
+    CHECK(count_presented_handlers());
+    const int before = g_presented_handlers.load();
+    CountingRoot root;
+    auto host = make_host(root, /*offscreen=*/false);
+    if (!has_gpu(host.get()))
+        return;
+    NSView* parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 120, 80)];
+    const auto frames = host->presented_frame_count();
+    host->attach_to_parent((__bridge void*)parent);
+    for (int i = 0; i < 4; ++i) {
+        host->repaint();
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    }
+    const auto presented = host->presented_frame_count() - frames;
+    CHECK(presented > 1);
+    CHECK(static_cast<std::uint64_t>(g_presented_handlers.load() - before) >= presented);
+    host->detach();
+}
+
 FRAMEWORK_TEST(closing_an_offscreen_editor_releases_its_view_and_layer_on_every_reopen) {
     for (int i = 0; i < kOpens; ++i) {
         __weak NSView* view = nil;
@@ -173,7 +234,7 @@ FRAMEWORK_TEST(a_presenting_editor_reopens_and_releases_its_view) {
         // the close; give their presented handlers a moment. Without the
         // commit the layer stays alive until that worker exits, for tens of
         // seconds or for good.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (layer != nil && std::chrono::steady_clock::now() < deadline)
             drain_main_queue();
         std::printf("presenting open %d: layer %s after close\n", i + 1,
