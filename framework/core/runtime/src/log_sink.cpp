@@ -1,5 +1,8 @@
-#define VELLUM_RUNTIME_LOG_STATE_IMPLEMENTATION
 #include <vellum/runtime/log_sink.hpp>
+
+#if defined(VELLUM_RUNTIME_LOG_HEADER_ONLY)
+#error "VELLUM_RUNTIME_LOG_HEADER_ONLY is for consumers that do not link the runtime library"
+#endif
 
 #include <vellum/platform/special_dir.hpp>
 

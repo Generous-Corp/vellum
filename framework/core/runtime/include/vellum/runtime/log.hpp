@@ -17,9 +17,17 @@
 // Sinks: `set_log_sink` installs one process-wide callback that receives
 // (level, category, message) for every record. It is the hook for file logs
 // (`FileLogSink`), test capture (`CaptureLogSink`) and diagnostics surfaces; see
-// <vellum/runtime/log_sink.hpp>. A runtime-linked image shares its registry
-// across the image's libraries, while a header-only consumer keeps its own
-// fallback registry and does not need to link the runtime library.
+// <vellum/runtime/log_sink.hpp>. The registry belongs to the runtime library
+// the image links: a plug-in and its host link their own copies, which keeps
+// one plug-in's sink from receiving another's records, while the plug-in's own
+// images (its binary and the Vellum libraries beside it) share one.
+//
+// Header-only use: a consumer that does not link the runtime library defines
+// VELLUM_RUNTIME_LOG_HEADER_ONLY for every translation unit that includes this
+// header, and then keeps its own registry. A program must not both define it
+// and link the runtime library; without it, logging links against the
+// runtime's registry, so a missing library is a link error rather than a
+// silently separate registry.
 
 #include <vellum/platform/detect.hpp>
 #include <vellum/runtime/exceptions.hpp>
@@ -61,10 +69,12 @@ struct LogSinkRegistry {
     std::atomic<bool> active{false}; // relaxed fast path: skip the lock when no sink is set
 };
 
-// Runtime-linked consumers resolve these inline functions to the strong
-// definitions in log_sink.cpp. A consumer that only includes this header uses
-// the fallback, preserving the header-only logging contract.
-#if defined(VELLUM_RUNTIME_LOG_STATE_IMPLEMENTATION)
+// Defined out of line (log_sink.cpp): a function-local static in an inline
+// function would be one object per image once the libraries compile inline
+// functions hidden. The registry is intentionally leaked so logging during
+// static destruction stays valid. Only an explicit header-only consumer gets
+// inline definitions instead.
+#if !defined(VELLUM_RUNTIME_LOG_HEADER_ONLY)
 LogSinkRegistry& log_sink_registry();
 bool& in_log_sink_dispatch();
 #else

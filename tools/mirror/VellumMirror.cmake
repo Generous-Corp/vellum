@@ -364,11 +364,13 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         # weak definition that dyld coalesces across all loaded images when
         # the library loads: over 5,000 in the skia-dawn provider, about a
         # third of its load time. A consumer that calls one compiles its own
-        # copy from the header. Static locals of those functions keep default
-        # visibility (Clang hides them only with
-        # -fvisibility-inlines-hidden-static-local-var), so a function-local
-        # singleton in an inline function stays one object across images;
-        # the framework test singleton-across-images checks that.
+        # copy from the header. On this toolchain the hidden copy's
+        # function-local statics are per image too, so process-wide state a
+        # header used to keep in one (the log sink registry, the disabled
+        # hit-test depth and similar) is defined once, out of line, in the
+        # library that owns it. The framework test singleton-across-images
+        # sets that state from its own image and reads it back through code
+        # running in the unit libraries.
         set_target_properties("${_vellum_mirror_target}" PROPERTIES
             POSITION_INDEPENDENT_CODE ON
             CXX_STANDARD 20

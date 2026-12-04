@@ -1,11 +1,11 @@
-// A function-local singleton in a header is one object in every image.
+// Process-wide state a header exposes is one object in every image.
 //
 // The mirror's unit libraries compile inline member functions with hidden
-// visibility (tools/mirror/VellumMirror.cmake), so this test image and the
-// unit libraries each carry their own copy of such a function. The state it
-// keeps in a function-local static must still be one object: Clang leaves
-// those statics with default visibility, and dyld binds every image to one
-// definition. Each case sets the state from this image and reads it back
+// visibility (tools/mirror/VellumMirror.cmake), so a function-local static in
+// an inline function would be one object per image. That state is instead
+// reached through accessors defined out of line in the library that owns it
+// (the log sink registry in the runtime, the disabled hit-test depth in the
+// view library). Each case sets the state from this image and reads it back
 // through code that runs inside a unit library.
 
 #include "framework_test.hpp"
