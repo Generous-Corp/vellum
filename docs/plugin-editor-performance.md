@@ -15,17 +15,15 @@ on it.
 ## Frames
 
 - **Request repaints; don't paint in the request.** `View::request_repaint()`
-  calls `repaint()` on the attached host and returns. When the frame is drawn
-  is the host's decision. The macOS plug-in editor host
-  (`gpu_plugin_editor_host_mac.mm`, `queue_paint()`) coalesces requests into
-  one queued frame on the next main-loop turn, and a request made while a
-  paint runs waits one display refresh. Never call a host's paint or present
-  from an input handler, a parameter listener or a timer.
-- **Request from `paint()` only while animating.** A request made during a
-  paint asks for another frame, so a view that does it unconditionally draws
-  continuously.
+  hands the request to the attached host and returns. When the frame is
+  drawn, and how requests are combined, is the host's policy, so write the
+  editor so it works whatever the host does: never call a host's paint or
+  present from an input handler, a parameter listener or a timer.
+- **Request from `paint()` only while animating.** Treat a request made during
+  a paint as a request for another frame: a view that makes one
+  unconditionally can keep its host drawing for as long as it is open.
 - **Don't assume a frame clock.** `View::frame_clock()` is null when no
-  ancestor has one; the macOS plug-in editor host installs none. Clock
+  ancestor has one, and an embedding host may install none. Clock
   subscribers, `requestAnimationFrame` and clock-driven animation then never
   tick, and nothing reports it: an analyser or a menu animation simply
   freezes. Subscribe in `on_frame_clock_changed()` when a clock exists and
@@ -70,31 +68,36 @@ on it.
 
 ## Open, load and memory
 
-- **Prewarm scripts.** In Pulp, a scripted editor returns its scripts from
-  `Processor::editor_prewarm()`, and the adapter hands them to a worker when
-  the plug-in loads, so parsing is off the open path. Check it in a trace of a
-  cold process: the prewarm work runs on a worker thread before the editor
-  opens. Equal open times with prewarm disabled are inconclusive, because a
-  warm cache can hide the difference.
-- **Declare the background.** In Pulp, `Processor::editor_background()` is
-  what the adapter shows before the editor's first frame. If the root paints
-  another colour, every open flashes.
+- **Prewarm scripts where the embedding supports it.** Compile an editor's
+  scripts off the open path, for example when the plug-in loads (Pulp offers
+  this through `Processor::editor_prewarm()`). Confirm it with a trace of a
+  cold process, where the compile should run on a worker thread before the
+  editor opens. Equal open times with and without prewarm prove nothing,
+  because a warm cache can hide the difference.
+- **Declare the background.** Tell the embedding the colour the editor's root
+  paints, so whatever the host shows before the first frame matches it (in
+  Pulp, `Processor::editor_background()`). If the colours differ, every open
+  can flash.
 - **Load UI code at the first open.** Dead-strip, hide inline symbols, export
   a deliberate ABI, and keep the editor's code in an image only an open editor
   loads, so audio-only instances, scans and bounces pay nothing for it.
-- **Keep cache keys few.** The canvas paragraph cache's state is a
-  function-local static in `skia_paragraph_cache.cpp`, and closing an editor
-  does not clear it, so its entries can outlive the editor that drew them.
-  The key includes the text and the size, so each distinct string at each
-  size is its own entry. Show readouts at the precision the label displays,
-  and change font sizes that scale with the window in steps. Give any cache
-  you own a budget.
+- **Keep cache keys few.** The canvas paragraph cache is process-wide and
+  bounded, and an entry is not tied to the editor that drew it, so entries
+  can stay after that editor closes. Its key includes the text and the size,
+  so each distinct string at each size can become its own entry, and many
+  one-off keys churn the cache. Show readouts at the precision the label
+  displays, and change font sizes that scale with the window in steps. Give
+  any cache you own a budget.
 
 ## Measuring
 
 Compare the Vellum build (B) with the same product's Pulp-UI build (A) on the
-same machine and load, in CLAP, AU and VST3, at 1x and 2x. Run A against A
-first: B passes when it is at or below A plus that noise floor. The
+same machine and load, in CLAP, AU and VST3, at 1x and 2x. Run each side at
+least 10 times, and run A against A first: the spread of that A/A comparison
+is the noise floor. B passes a metric when its median is at or below A's
+median plus that floor. Pulp's `tools/testing/daw-smoke/reaper_perf_capture.py
+--recipe row10-editor-ab` runs this comparison with a distribution-free test
+per metric. The
 [parity tools](../tools/parity/README.md) record the host-side observations.
 
 - **Open time ends at the first frame with content**, not when attach returns

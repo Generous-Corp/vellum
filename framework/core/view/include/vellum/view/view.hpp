@@ -1001,11 +1001,9 @@ public:
     ///
     /// The request marks the attached host dirty (`WindowHost::mark_dirty()`,
     /// or `PluginViewHost::mark_dirty_full()`) and returns; when the frame is
-    /// drawn, and how requests coalesce, is the host's policy.
-    /// The macOS plug-in editor host queues one frame on the next main-loop
-    /// turn, and a request made while a paint runs waits one display
-    /// refresh. Either way a request from `paint()` asks for another frame,
-    /// so make it only while something is animating.
+    /// drawn, and how requests coalesce, is the host's policy. Treat a request
+    /// made from `paint()` as a request for another frame, and make it only
+    /// while something is animating.
     void request_repaint();
 
     /// Ask the host for a frame without marking any damage: the frame's own
