@@ -3,8 +3,7 @@
 // must reach the host untouched (Musical Typing, transport). While a text field
 // holds focus the editor takes the keyboard and keeps the typed keys.
 //
-// The window is created but never ordered in, except by the text-input
-// frameworks case, which shows it off every screen. Keys are delivered the way
+// The window is created but never ordered in. Keys are delivered the way
 // AppKit delivers them: -performKeyEquivalent: to the view hierarchy first,
 // then -keyDown: / -keyUp: to the window's first responder.
 
@@ -16,11 +15,8 @@
 #include <vellum/view/view.hpp>
 
 #import <AppKit/AppKit.h>
-#include <mach-o/dyld.h>
 #include <objc/message.h>
 
-#include <cstdint>
-#include <cstring>
 #include <memory>
 
 // Stands in for the DAW's container view: it records the keys that reach it.
@@ -35,16 +31,6 @@
 - (void)keyDown:(NSEvent*)event { ++_downs; }
 - (void)keyUp:(NSEvent*)event { ++_ups; }
 - (BOOL)performKeyEquivalent:(NSEvent*)event { ++_equivalents; return NO; }
-@end
-
-// A borderless window that never becomes key or main, as a host's editor
-// window shown off screen.
-@interface NoKeyWindow : NSWindow
-@end
-
-@implementation NoKeyWindow
-- (BOOL)canBecomeKeyWindow { return NO; }
-- (BOOL)canBecomeMainWindow { return NO; }
 @end
 
 // Counts every change of a window's first responder.
@@ -277,96 +263,6 @@ FRAMEWORK_TEST(a_click_off_a_text_field_never_moves_the_daws_keyboard) {
         [f.editor_view mouseUp:f.mouse(NSEventTypeLeftMouseUp, 50, 50)];
         CHECK(f.window.firstResponder == daw_field);
         [f.window removeObserver:counter forKeyPath:@"firstResponder"];
-    }
-}
-
-// Whether any loaded image's path contains `name`.
-bool image_loaded(const char* name) {
-    for (uint32_t i = 0, n = _dyld_image_count(); i < n; ++i) {
-        const char* path = _dyld_get_image_name(i);
-        if (path && std::strstr(path, name))
-            return true;
-    }
-    return false;
-}
-
-void pump_run_loop() {
-    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
-}
-
-// AppKit initializes NSTextInputContext the first time a view in a visible
-// window becomes first responder, or hands AppKit an input context, which a
-// view is asked for when it leaves its window. That soft-links WritingToolsUI
-// and several hundred more system frameworks, about 24 MB resident, into a
-// host that may never type. Opening an editor, clicking a knob in it and
-// closing it must load none of them.
-//
-// The window is ordered in off every screen, the way a host shows an editor,
-// and nothing in it takes first responder: AppKit loads the frameworks for a
-// first responder view in any visible window, whoever put it there. ctest runs
-// this case in a process of its own, because a case that types into a field
-// leaves them loaded for every case after it.
-FRAMEWORK_TEST(opening_clicking_and_closing_an_editor_load_no_text_input_frameworks) {
-    @autoreleasepool {
-        [NSApplication sharedApplication];
-        CHECK(!image_loaded("WritingToolsUI"));
-        const uint32_t images_before = _dyld_image_count();
-        NSWindow* window = [[NoKeyWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 400, 300)
-                                                          styleMask:NSWindowStyleMaskBorderless
-                                                            backing:NSBackingStoreBuffered
-                                                              defer:NO];
-        [window setReleasedWhenClosed:NO];
-        NSView* container = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)];
-        window.contentView = container;
-        View root;
-        auto knob = std::make_unique<KeyEatingKnob>();
-        knob->set_focusable(true);
-        knob->set_bounds({0, 0, 100, 100});
-        root.add_child(std::move(knob));
-        auto field = std::make_unique<TextEditor>();
-        field->set_bounds({200, 0, 150, 40});
-        root.add_child(std::move(field));
-        root.set_bounds({0, 0, 400, 300});
-        PluginViewHost::Options options;
-        options.size = {400, 300};
-        options.keyboard = PluginViewHost::Options::Keyboard::shared_with_host;
-        auto host = PluginViewHost::create(root, options);
-        CHECK(host != nullptr);
-        if (!host)
-            return;
-        host->attach_to_parent((__bridge void*)container);
-        NSView* editor = (__bridge NSView*)host->native_handle();
-        [window orderFrontRegardless];
-        [window setFrameOrigin:NSMakePoint(-30000, -30000)];
-        pump_run_loop();
-        CHECK(!image_loaded("WritingToolsUI"));
-
-        const NSPoint knob_point = [editor convertPoint:NSMakePoint(50, editor.bounds.size.height - 50) toView:nil];
-        for (const NSEventType type : {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp}) {
-            NSEvent* event = [NSEvent mouseEventWithType:type
-                                                location:knob_point
-                                           modifierFlags:0
-                                               timestamp:1.0
-                                            windowNumber:window.windowNumber
-                                                 context:nil
-                                             eventNumber:0
-                                              clickCount:1
-                                                pressure:1];
-            if (type == NSEventTypeLeftMouseDown)
-                [editor mouseDown:event];
-            else
-                [editor mouseUp:event];
-        }
-        pump_run_loop();
-        CHECK(!image_loaded("WritingToolsUI"));
-
-        host.reset();
-        pump_run_loop();
-        CHECK(!image_loaded("WritingToolsUI"));
-        // The frameworks arrive by the hundred; a stray lazy load or two is not
-        // this regression.
-        CHECK(_dyld_image_count() < images_before + 50);
-        [window orderOut:nil];
     }
 }
 

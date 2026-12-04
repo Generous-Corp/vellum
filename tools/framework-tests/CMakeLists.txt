@@ -854,20 +854,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 
     # The plug-in view host leaves the keyboard to the DAW unless a text field
     # needs it; the window is never ordered in.
-    # The text-input frameworks case runs in a process of its own: a case that
-    # types into a field leaves them loaded for every case after it.
-    set(_key_ownership_text_input_case opening_clicking_and_closing_an_editor_load_no_text_input_frameworks)
     vellum_add_framework_test(plugin-view-host-key-ownership
         SOURCES plugin_view_host_key_ownership_test.mm
-        UNITS Vellum::MirrorView_core
-        ARGS --except "${_key_ownership_text_input_case}")
+        UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-plugin-view-host-key-ownership-test PRIVATE
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-key-ownership PROPERTIES TIMEOUT 60)
-    add_test(NAME vellum.framework.plugin-view-host-text-input-frameworks
-        COMMAND vellum-framework-plugin-view-host-key-ownership-test --cases "${_key_ownership_text_input_case}")
-    set_tests_properties(vellum.framework.plugin-view-host-text-input-frameworks PROPERTIES
-        LABELS framework TIMEOUT 60)
+
+    # Opening, clicking and closing an editor loads no text-input frameworks.
+    # Its own executable, so it always starts in a fresh process: a case that
+    # types into a field leaves them loaded for the rest of its process. The
+    # window is ordered in off every screen.
+    vellum_add_framework_test(plugin-view-host-text-input-frameworks
+        SOURCES plugin_view_host_text_input_frameworks_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-text-input-frameworks-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-text-input-frameworks PROPERTIES TIMEOUT 60)
 
     # Modifier-key changes through the plug-in
     # view host; the window is never ordered in.
@@ -906,6 +909,7 @@ else()
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
         plugin_view_host_native_child_test.mm
         plugin_view_host_key_ownership_test.mm
+        plugin_view_host_text_input_frameworks_test.mm
         plugin_view_host_modifier_keys_test.mm
         mac_window_host_stationary_hover_test.mm
         plugin_view_host_stationary_hover_test.mm)
