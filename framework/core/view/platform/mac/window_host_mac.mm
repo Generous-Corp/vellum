@@ -304,7 +304,11 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     @try {
         try {
             if (!self.rootView) return;
-            if (self.window.firstResponder != self) {
+            // -makeFirstResponder: does not ask -acceptsFirstResponder, so ask
+            // here. A plug-in editor that shares the keyboard with its DAW
+            // refuses it until a text field or navigation view is focused, and
+            // takes it after the press if the press focused one.
+            if (self.window.firstResponder != self && [self acceptsFirstResponder]) {
                 [self.window makeFirstResponder:self];
             }
             auto pt = [self localPoint:event];
@@ -2924,6 +2928,10 @@ private:
                 clip = &clip_rect;
             }
         }
+        // This frame answers every repaint requested before it. A request made
+        // while it paints (a view animating by asking for a repaint from
+        // paint()) stays set, so the next vsync paints again.
+        needs_repaint_.store(false, std::memory_order_relaxed);
         paint_scene(*canvas, clip);
 
         // Env-var one-shot .skp capture: when PULP_SKP_CAPTURE_DIR is set, dump
@@ -2978,8 +2986,8 @@ private:
             runtime::log_info("{}", render::format_gpu_startup_line(startup_report_));
         }
 
-        needs_repaint_.store(animating_frames_.load(std::memory_order_relaxed),
-                             std::memory_order_relaxed);
+        if (animating_frames_.load(std::memory_order_relaxed))
+            needs_repaint_.store(true, std::memory_order_relaxed);
         // Retire damage only for a frame that REACHED the drawable (see render::FrameOutcome).
         const bool reached_output = vellum::render::frame_reached_output(outcome);
         // Submission evidence is NARROWER than damage retirement, and
