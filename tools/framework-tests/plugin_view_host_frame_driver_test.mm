@@ -481,7 +481,7 @@ FRAMEWORK_TEST(the_frame_clock_is_cleared_on_detach_and_restored_on_attach) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
@@ -489,6 +489,6 @@ int main() {
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     @autoreleasepool {
         [NSApplication sharedApplication];
-        return framework_test::run_all();
+        return framework_test::run_all(argc, argv);
     }
 }
