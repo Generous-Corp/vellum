@@ -711,6 +711,11 @@ private:
     // The View tree must outlive its host, as concrete hosts also retain it.
     View* root_view_ = nullptr;
 
+    // Counted among the open editor hosts by create(); its destructor trims
+    // the process's text caches (see release_editor_caches in
+    // plugin_view_host.cpp).
+    bool counted_editor_ = false;
+
     // ── Attached-view registry ──────────────────────────────────────────────
     //
     // A NativeViewHost holds a RAW, non-owning pointer back to the host it

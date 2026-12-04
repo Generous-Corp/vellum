@@ -1,8 +1,11 @@
-// The paragraph cache keeps a few sizes of one text, not one per resize step.
+// What the paragraph cache keeps: a few sizes of one text, not one per resize
+// step; not every value a dragged knob showed; and nothing once the last
+// editor host closes.
 //
 // A UI that scales its font sizes with the window draws every label at a new
 // size on each live-resize step. Each size is a different layout, so the cache
-// builds it; the bound is how many of those it keeps. The test paints labels
+// builds it; the bound is how many of those it keeps. A knob's value readout
+// is a new text at each drag step, measured and painted once. The test paints labels
 // through a real SkiaCanvas on a headless Dawn surface, as an editor's frame
 // does. The executable exits 77 (skipped) when there is no Dawn adapter.
 
@@ -14,9 +17,15 @@
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/canvas/paragraph_cache.hpp>
 #include <vellum/render/headless_surface.hpp>
+#include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/view.hpp>
 
 #include <array>
+#include <chrono>
+#include <cstdio>
+#include <memory>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -128,6 +137,114 @@ FRAMEWORK_TEST(two_sizes_painted_in_each_frame_both_stay) {
     });
     CHECK(cache.stats().builds == 0);
     CHECK(cache.stats().entries <= ParagraphCache::kMaxSizesPerText);
+}
+
+
+// One frame of an editor with static labels and a value readout being
+// dragged: the readout is measured (to place it) and painted, as a knob does.
+void paint_value_frame(HeadlessSurface& surface, const std::string& value) {
+    surface.render_rgba([&value](canvas::Canvas& c) {
+        c.set_font_full(kFamily, 12.0f, 400, 0, 0.0f);
+        c.set_fill_color(canvas::Color::rgba8(255, 255, 255, 255));
+        float y = 14.0f;
+        for (const char* label : kLabels) {
+            c.fill_text(label, 4.0f, y);
+            y += 14.0f;
+        }
+        const float w = c.measure_text(value);
+        c.fill_text(value, 156.0f - w, 110.0f);
+    });
+}
+
+FRAMEWORK_TEST(a_dragged_value_does_not_stay_in_the_cache) {
+    CHECK(register_fixture_font());
+    auto surface = make_surface();
+    CHECK(surface != nullptr);
+    if (!surface)
+        return;
+    auto& cache = ParagraphCache::instance();
+    cache.clear();
+    // The labels have been on screen for a while: drawn, then drawn again.
+    paint_value_frame(*surface, "0.0 dB");
+    std::this_thread::sleep_for(ParagraphCache::kPromoteAfter + std::chrono::milliseconds(20));
+    paint_value_frame(*surface, "0.0 dB");
+    const auto settled = cache.stats();
+    CHECK(settled.protected_entries >= kLabels.size());
+
+    // A drag through 200 values, each shown for two frames.
+    for (int step = 0; step < 200; ++step) {
+        const auto value = std::to_string(-200 + step) + ".5 dB";
+        paint_value_frame(*surface, value);
+        paint_value_frame(*surface, value);
+    }
+    const auto dragging = cache.stats();
+    // Control: every value was a real layout, and none was protected.
+    CHECK(dragging.builds >= settled.builds + 200);
+    CHECK(dragging.protected_entries == settled.protected_entries);
+
+    // Once the readout has rested, the next value drops the old ones.
+    std::this_thread::sleep_for(ParagraphCache::kProbationIdle + std::chrono::milliseconds(50));
+    cache.reset_stats();
+    paint_value_frame(*surface, "0.5 dB");
+    const auto rested = cache.stats();
+    CHECK(rested.entries <= kLabels.size() + ParagraphCache::kProbationSoftCap + 2);
+    // The labels were never rebuilt.
+    CHECK(rested.builds == 1);
+    if (rested.entries > kLabels.size() + ParagraphCache::kProbationSoftCap + 2)
+        std::fprintf(stderr, "  %zu entries after the drag rested\n", rested.entries);
+}
+
+using vellum::view::NativeViewHandle;
+using vellum::view::PluginViewHost;
+
+// The smallest editor host: no window, no surface.
+class NullHost final : public PluginViewHost {
+  public:
+    NativeViewHandle native_handle() override { return nullptr; }
+    void attach_to_parent(NativeViewHandle) override {}
+    void detach() override {}
+    void repaint() override {}
+    void set_size(uint32_t, uint32_t) override {}
+    Size get_size() const override { return {100, 100}; }
+};
+
+std::unique_ptr<PluginViewHost> make_null_host(vellum::view::View&, const PluginViewHost::Options&) {
+    return std::make_unique<NullHost>();
+}
+
+struct FactoryReset {
+    FactoryReset() { PluginViewHost::set_factory(make_null_host); }
+    ~FactoryReset() { PluginViewHost::clear_factory(); }
+};
+
+FRAMEWORK_TEST(closing_an_editor_trims_the_cache_and_the_last_one_clears_it) {
+    CHECK(register_fixture_font());
+    auto surface = make_surface();
+    CHECK(surface != nullptr);
+    if (!surface)
+        return;
+    FactoryReset factory;
+    auto& cache = ParagraphCache::instance();
+    cache.clear();
+    vellum::view::View root_a, root_b;
+    auto a = PluginViewHost::create(root_a, PluginViewHost::Size{100, 100});
+    auto b = PluginViewHost::create(root_b, PluginViewHost::Size{100, 100});
+    CHECK(a != nullptr && b != nullptr);
+
+    // Steady labels (protected) and one transient value (probation).
+    paint_value_frame(*surface, "0.0 dB");
+    std::this_thread::sleep_for(ParagraphCache::kPromoteAfter + std::chrono::milliseconds(20));
+    paint_value_frame(*surface, "1.0 dB");
+    const auto open = cache.stats();
+    CHECK(open.entries > open.protected_entries); // control: probation holds something
+
+    a.reset(); // one editor closes: only what no later frame drew goes
+    const auto one_closed = cache.stats();
+    CHECK(one_closed.entries == one_closed.protected_entries);
+    CHECK(one_closed.protected_entries == open.protected_entries);
+
+    b.reset(); // the last editor closes: nothing stays
+    CHECK(cache.stats().entries == 0);
 }
 
 } // namespace

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <list>
 #include <unordered_map>
 #include <utility>
@@ -56,6 +57,8 @@ bool same_text_and_style(const ParagraphKey& a, const ParagraphKey& b) {
 
 using Entry = std::shared_ptr<CachedParagraph>;
 
+using Clock = std::chrono::steady_clock;
+
 struct State {
     using Lru = std::list<ParagraphKey>; // front = most recently used
     struct Slot {
@@ -63,6 +66,8 @@ struct State {
         bool is_protected = false;
         Lru::iterator position;
         std::uint64_t last_use = 0; // State::tick at the latest store or hit
+        Clock::time_point built_at{};
+        Clock::time_point last_used_at{};
     };
     using Map = std::unordered_map<ParagraphKey, Slot, ParagraphKeyHash>;
 
@@ -159,6 +164,15 @@ struct State {
 
     void touch(Slot& slot) {
         slot.last_use = ++tick;
+        const auto now = Clock::now();
+        slot.last_used_at = now;
+        // A text drawn only for a moment (a knob's value while it is dragged)
+        // is measured and painted in the same frame, two lookups in quick
+        // succession. It earns protection only when it is drawn again later.
+        if (!slot.is_protected && now - slot.built_at < ParagraphCache::kPromoteAfter) {
+            probation.splice(probation.begin(), probation, slot.position);
+            return;
+        }
         if (slot.is_protected) {
             protected_lru.splice(protected_lru.begin(), protected_lru, slot.position);
             return;
@@ -167,6 +181,35 @@ struct State {
         slot.is_protected = true;
         protected_bytes += slot.entry->bytes;
         demote_protected_overflow();
+    }
+
+    // Probation beyond a small working set drops entries no frame has used
+    // lately, so text that changed and is gone (a value readout) does not stay
+    // until the cache fills. Below the soft cap nothing is swept: a UI that
+    // repaints rarely keeps its labels.
+    void sweep_probation(Clock::time_point now) {
+        while (probation.size() > ParagraphCache::kProbationSoftCap) {
+            auto it = map.find(probation.back());
+            if (it == map.end()) {
+                probation.pop_back();
+                continue;
+            }
+            if (now - it->second.last_used_at < ParagraphCache::kProbationIdle)
+                break;
+            erase(it);
+            ++stats.evictions;
+        }
+    }
+
+    void drop_probation() {
+        while (!probation.empty()) {
+            auto it = map.find(probation.back());
+            if (it == map.end()) {
+                probation.pop_back();
+                continue;
+            }
+            erase(it);
+        }
     }
 
     void drop_all() {
@@ -263,11 +306,13 @@ find_or_build_paragraph(ParagraphKey key,
             if (auto it = s.map.find(key); it != s.map.end()) {
                 entry = it->second.entry; // another thread built it first
             } else {
+                const auto now = Clock::now();
                 s.evict_extra_sizes(key);
+                s.sweep_probation(now);
                 s.probation.push_front(key);
                 s.bytes += entry->bytes;
                 s.map.emplace(std::move(key),
-                              State::Slot{entry, false, s.probation.begin(), ++s.tick});
+                              State::Slot{entry, false, s.probation.begin(), ++s.tick, now, now});
                 s.evict_to_limits();
             }
         }
@@ -302,6 +347,12 @@ void ParagraphCache::clear() {
     auto& s = state();
     Unlocked guard(s);
     s.drop_all();
+}
+
+void ParagraphCache::trim() {
+    auto& s = state();
+    Unlocked guard(s);
+    s.drop_probation();
 }
 
 void ParagraphCache::set_enabled(bool enabled) {
@@ -346,4 +397,25 @@ std::size_t ParagraphCache::estimated_entry_bytes(std::size_t text_bytes) noexce
 
 } // namespace vellum::canvas
 
-#endif // PULP_HAS_SKIA
+namespace vellum::canvas {
+
+void release_editor_text_caches(bool last_editor) {
+    if (last_editor)
+        ParagraphCache::instance().clear();
+    else
+        ParagraphCache::instance().trim();
+}
+
+} // namespace vellum::canvas
+
+#else
+
+#include <vellum/canvas/paragraph_cache.hpp>
+
+namespace vellum::canvas {
+
+void release_editor_text_caches(bool) {}
+
+} // namespace vellum::canvas
+
+#endif

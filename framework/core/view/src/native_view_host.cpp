@@ -1,5 +1,10 @@
 #include <vellum/view/native_view_host.hpp>
 
+namespace vellum::view::detail {
+// Defined in plugin_view_host.cpp.
+void release_editor_caches(bool counted);
+}
+
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/window_host.hpp>
@@ -279,6 +284,8 @@ PluginViewHost::~PluginViewHost() {
     for (NativeViewHost* v : views)
         if (v) v->on_host_destroyed();
     attached_native_views_.clear();
+
+    detail::release_editor_caches(counted_editor_);
 }
 
 void WindowHost::register_native_view(NativeViewHost* view) {
