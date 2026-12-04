@@ -418,8 +418,9 @@ const realExit = process.exit.bind(process);
 let injectedCalls = 0;
 let failed = 0;
 let handled = 0;
-let pending = 0;
 let finished = false;
+let dispatchedKeys = [];
+const contexts = [];
 const describe = (e) => {
   try { return e instanceof Error ? e.message : String(e); } catch (_) { return '<unprintable>'; }
 };
@@ -448,104 +449,108 @@ try {
 process.exit = (code) => { fail('EXIT ' + code + ' called by a script'); };
 process.on('exit', () => { if (!finished) process.exitCode = failed || 3; });
 
-// Every free name but the few each scope defines resolves to a stub, named by
-// the path that reached it. A call or `new` on a stub calls each function it
-// was handed, once, so the handlers, thunks and timer callbacks the generated
-// code registers run too (a stub timer runs its callback at once). A
-// callback that throws, or returns a promise that rejects, fails the run.
-const stubs = new WeakSet();
-let depth = 0;
-function trackResult(result, name) {
-  if (!result || typeof result.then !== 'function') return;
-  pending++;
-  Promise.resolve(result).then(() => {
-    pending--;
-  }, (e) => {
-    pending--;
-    fail('REJECTED ' + name + ': ' + describe(e));
-  });
-}
-function invokeOne(where, arg) {
-  if (typeof arg !== 'function' || stubs.has(arg)) return false;
-  const name = 'callback ' + (arg.name || '<anonymous>') + ' passed to ' + where;
-  try {
-    const result = arg(makeStub('arg'), makeStub('arg'), makeStub('arg'));
-    trackResult(result, name);
-  } catch (e) {
-    fail('THREW ' + name + ': ' + describe(e));
-  }
-  return true;
-}
-function invokeCallbacks(where, args) {
-  if (depth >= 4) {
-    if (args.some((arg) => typeof arg === 'function' && !stubs.has(arg)))
-      fail('CALLBACK DEPTH exceeded while invoking ' + where);
-    return;
-  }
-  depth++;
-  try {
-    for (const arg of args) {
-      invokeOne(where, arg);
-    }
-  } finally {
-    depth--;
-  }
-}
-function makeStub(path) {
-  const stub = new Proxy(function () {}, {
-    get: (t, k) => (k === Symbol.toPrimitive ? () => 0
-                    : k === Symbol.iterator ? function* () {}
-                    : k === 'then' ? undefined
-                    : makeStub(typeof k === 'symbol' ? path : (path + '.' + k).slice(-120))),
-    apply: (t, self, args) => { invokeCallbacks(path, args); return makeStub(path + '()'); },
-    construct: (t, args) => { invokeCallbacks('new ' + path, args); return makeStub('new ' + path); },
-    set: () => true, has: () => true,
-  });
-  stubs.add(stub);
-  return stub;
-}
-
-// The keys every shortcut thunk dispatched, across the run, in order.
-const dispatchedKeys = [];
-
-// One script's scope. Its `globalThis` keeps what that script assigns to it,
-// so a shortcut thunk the script defines there can be found by name, and
-// registerShortcut calls the thunk the same script defined under the name it
-// is given, once, failing the run when there is none or it throws: one
-// script cannot run another's thunk. __dispatch__ records the key of each
-// event a thunk sends, and expectDispatchedKeys(...keys) fails the run unless
-// the run's keys so far are exactly `keys`, in order.
-function makeScope() {
-  const assigned = new Map();
-  const globalObject = new Proxy(function () {}, {
-    get: (t, k) => (assigned.has(k) ? assigned.get(k)
-                    : makeStub('globalThis.' + (typeof k === 'symbol' ? '' : k))),
-    set: (t, k, v) => { assigned.set(k, v); return true; },
-    has: () => true,
-  });
-  const names = {
-    injected: () => { injectedCalls++; },
-    Promise,
-    globalThis: globalObject,
-    expectDispatchedKeys: (...keys) => {
-      if (JSON.stringify(dispatchedKeys) !== JSON.stringify(keys))
-        fail('DISPATCHED ' + JSON.stringify(dispatchedKeys) + ', expected ' + JSON.stringify(keys));
-    },
-    __dispatch__: (target, type, event) => { dispatchedKeys.push(String(event.key)); },
-    registerShortcut: (keyCode, mask, name) => {
-      const thunk = assigned.get(name);
-      if (typeof thunk !== 'function') { fail('NO THUNK for shortcut ' + name); return; }
-      invokeOne('shortcut ' + name, thunk);
-    },
+// Build the entire generated-code scope inside each VM context. Passing the
+// old outer-realm Promise and callable stubs into a context gave generated
+// code a Function constructor that could reach this runner's process and
+// result writer. Only the serialized dispatch list crosses the boundary.
+const scopeBootstrap = String.raw`(() => {
+  const state = {
+    failed: 0,
+    messages: [],
+    pending: 0,
+    injectedCalls: 0,
+    dispatchedKeys: JSON.parse(__initialDispatchedKeys),
   };
-  return new Proxy({}, {
-    has: () => true,
-    get: (t, k) => (k === Symbol.unscopables ? undefined
-                    : Object.prototype.hasOwnProperty.call(names, k) ? names[k]
-                    : makeStub(String(k))),
-    set: () => true,
-  });
-}
+  const describe = (e) => {
+    try { return e instanceof Error ? e.message : String(e); } catch (_) { return '<unprintable>'; }
+  };
+  const fail = (message) => {
+    state.messages.push(message);
+    state.failed = state.failed || 3;
+  };
+  const stubs = new WeakSet();
+  let depth = 0;
+  function trackResult(result, name) {
+    if (!result || typeof result.then !== 'function') return;
+    state.pending++;
+    Promise.resolve(result).then(() => {
+      state.pending--;
+    }, (e) => {
+      state.pending--;
+      fail('REJECTED ' + name + ': ' + describe(e));
+    });
+  }
+  function invokeOne(where, arg) {
+    if (typeof arg !== 'function' || stubs.has(arg)) return false;
+    const name = 'callback ' + (arg.name || '<anonymous>') + ' passed to ' + where;
+    try {
+      const result = arg(makeStub('arg'), makeStub('arg'), makeStub('arg'));
+      trackResult(result, name);
+    } catch (e) {
+      fail('THREW ' + name + ': ' + describe(e));
+    }
+    return true;
+  }
+  function invokeCallbacks(where, args) {
+    if (depth >= 4) {
+      if (args.some((arg) => typeof arg === 'function' && !stubs.has(arg)))
+        fail('CALLBACK DEPTH exceeded while invoking ' + where);
+      return;
+    }
+    depth++;
+    try {
+      for (const arg of args) invokeOne(where, arg);
+    } finally {
+      depth--;
+    }
+  }
+  function makeStub(path) {
+    const stub = new Proxy(function () {}, {
+      get: (t, k) => (k === Symbol.toPrimitive ? () => 0
+                      : k === Symbol.iterator ? function* () {}
+                      : k === 'then' ? undefined
+                      : makeStub(typeof k === 'symbol' ? path : (path + '.' + k).slice(-120))),
+      apply: (t, self, args) => { invokeCallbacks(path, args); return makeStub(path + '()'); },
+      construct: (t, args) => { invokeCallbacks('new ' + path, args); return makeStub('new ' + path); },
+      set: () => true, has: () => true,
+    });
+    stubs.add(stub);
+    return stub;
+  }
+  function makeScope() {
+    const assigned = new Map();
+    const globalObject = new Proxy(function () {}, {
+      get: (t, k) => (assigned.has(k) ? assigned.get(k)
+                      : makeStub('globalThis.' + (typeof k === 'symbol' ? '' : k))),
+      set: (t, k, v) => { assigned.set(k, v); return true; },
+      has: () => true,
+    });
+    const names = {
+      injected: () => { state.injectedCalls++; },
+      Promise,
+      globalThis: globalObject,
+      expectDispatchedKeys: (...keys) => {
+        if (JSON.stringify(state.dispatchedKeys) !== JSON.stringify(keys))
+          fail('DISPATCHED ' + JSON.stringify(state.dispatchedKeys) + ', expected ' + JSON.stringify(keys));
+      },
+      __dispatch__: (target, type, event) => { state.dispatchedKeys.push(String(event.key)); },
+      registerShortcut: (keyCode, mask, name) => {
+        const thunk = assigned.get(name);
+        if (typeof thunk !== 'function') { fail('NO THUNK for shortcut ' + name); return; }
+        invokeOne('shortcut ' + name, thunk);
+      },
+    };
+    return new Proxy({}, {
+      has: () => true,
+      get: (t, k) => (k === Symbol.unscopables ? undefined
+                      : Object.prototype.hasOwnProperty.call(names, k) ? names[k]
+                      : makeStub(String(k))),
+      set: () => true,
+    });
+  }
+  globalThis.__codegenScope = makeScope();
+  globalThis.__codegenState = state;
+})();`;
 
 // Async work the generated code starts on its own fails the run too: a
 // rejection nothing handles, or an exception thrown outside any script.
@@ -565,13 +570,19 @@ function runScripts() {
     // scope. String and WebAssembly code generation stay disabled so a design
     // cannot turn a context object or a function constructor back into the
     // runner's process, filesystem or verdict writer.
-    const context = vm.createContext({ __codegenScope: makeScope() }, {
+    const context = vm.createContext({ __initialDispatchedKeys: JSON.stringify(dispatchedKeys) }, {
       codeGeneration: { strings: false, wasm: false }
     });
+    try { vm.runInContext(scopeBootstrap, context, { timeout: 2000 }); }
+    catch (e) { fail('SCOPE SETUP ' + file + ': ' + describe(e)); handled++; continue; }
+    contexts.push(context);
     // A script must run to its end: an exception or a timeout stops it before
     // later statements (and any injected call among them) run, so it fails.
     try { script.runInContext(context, { timeout: 2000 }); }
     catch (e) { fail('STOPPED ' + file + ': ' + describe(e)); }
+    try {
+      dispatchedKeys = Array.from(context.__codegenState.dispatchedKeys, String);
+    } catch (e) { fail('SCOPE STATE ' + file + ': ' + describe(e)); }
     handled++;
   }
 }
@@ -579,9 +590,20 @@ function runScripts() {
 function finish() {
   if (finished) return;
   finished = true;
-  if (pending) {
-    console.log('PENDING callbacks at deadline: ' + pending);
-    failed = failed || 3;
+  for (const context of contexts) {
+    try {
+      const state = context.__codegenState;
+      for (const message of state.messages) console.log(message);
+      failed = failed || state.failed;
+      if (state.pending) {
+        console.log('PENDING callbacks at deadline: ' + state.pending);
+        failed = failed || 3;
+      }
+      injectedCalls += state.injectedCalls;
+      dispatchedKeys = Array.from(state.dispatchedKeys, String);
+    } catch (e) {
+      fail('SCOPE STATE at finish: ' + describe(e));
+    }
   }
   if (injectedCalls) { console.log('injected() ran ' + injectedCalls + ' time(s)'); failed = failed || 1; }
   process.exitCode = failed;
@@ -595,7 +617,8 @@ try { runScripts(); } catch (e) { fail('RUNNER: ' + describe(e)); }
 // injected call is counted. If callback or thunk promises remain pending,
 // give them a bounded deadline before failing the run.
 setImmediate(() => setImmediate(() => {
-  if (pending) setTimeout(finish, 100);
+  if (contexts.some((context) => context.__codegenState && context.__codegenState.pending))
+    setTimeout(finish, 100);
   else finish();
 }));
 )JS";
@@ -1081,6 +1104,13 @@ FRAMEWORK_TEST(a_runner_run_counts_only_with_its_own_final_line) {
     write(dir / "throws.js", "throw new Error('stops here');\n");
     write(dir / "evaluator_escape.js",
           "({}).constructor.constructor('process.exitCode = 0; throw new Error(\"escape\")')();\n");
+    // Neither context-local Promise nor a generated-code stub may expose the
+    // outer realm's Function constructor. Before the isolation fix either
+    // file could set the runner's exitCode and falsely produce a passing line.
+    write(dir / "host_realm_escape.js",
+          "injected.constructor.constructor('process.exitCode = 0')();\n");
+    write(dir / "promise_realm_escape.js",
+          "Promise.constructor.constructor('process.exitCode = 0')();\n");
     write(dir / "exits.js", escaped("process.exit(0)"));
     write(dir / "exit_code.js", escaped("process.exitCode = 0"));
     write(dir / "really_exits.js",
@@ -1090,6 +1120,8 @@ FRAMEWORK_TEST(a_runner_run_counts_only_with_its_own_final_line) {
     write(dir / "spins.js", "(async () => { for (;;) await 0; })();\n");
     CHECK(run_node(dir, {dir / "ends.js"}) == 0);
     CHECK(run_node(dir, {dir / "evaluator_escape.js"}) == 3);
+    CHECK(run_node(dir, {dir / "host_realm_escape.js"}) == 3);
+    CHECK(run_node(dir, {dir / "promise_realm_escape.js"}) == 3);
     CHECK(run_node(dir, {dir / "exits.js"}) == 3);
     CHECK(run_node(dir, {dir / "throws.js", dir / "exit_code.js"}) == 3);
     CHECK(run_node(dir, {dir / "really_exits.js"}) == 3);
