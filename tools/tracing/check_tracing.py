@@ -188,8 +188,10 @@ def cmake_true(value: str) -> bool:
     OFF, NO, FALSE, N or IGNORE (any case), exactly NOTFOUND, or anything ending
     in -NOTFOUND. Any other value, including an arbitrary word such as `custom`
     or a number such as 0.0, counts as true. The NOTFOUND spellings are
-    case-sensitive and surrounding whitespace is significant, as in CMake.
+    case-sensitive. CMake drops trailing whitespace when it loads a cache entry
+    but keeps leading whitespace, so " OFF" is true and "OFF " is false.
     """
+    value = value.rstrip()
     if value.upper() in ("", "0", "OFF", "NO", "FALSE", "N", "IGNORE"):
         return False
     return not (value == "NOTFOUND" or value.endswith("-NOTFOUND"))

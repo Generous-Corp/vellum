@@ -130,7 +130,7 @@ class CMakeTruth(unittest.TestCase):
         # not a false constant is true, and NOTFOUND matches case-sensitively.
         for value in ("custom", "0.0", "00", "-1", "notfound", "x-notfound", " OFF"):
             self.assertTrue(ct.cmake_true(value), repr(value))
-        for value in ("-NOTFOUND", "VELLUM_BUILD_TESTS-NOTFOUND", "off", "ignore", "no"):
+        for value in ("-NOTFOUND", "VELLUM_BUILD_TESTS-NOTFOUND", "off", "ignore", "no", "OFF "):
             self.assertFalse(ct.cmake_true(value), repr(value))
 
 
