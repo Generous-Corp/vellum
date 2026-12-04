@@ -288,6 +288,39 @@ FRAMEWORK_TEST(a_design_spelled_in_another_case_is_still_read_beneath_itself) {
     CHECK(outside.bytes.empty());
 }
 
+// A file with two hard links, one in the design and one outside it, is read
+// through the design's name. A lookup of the other name while the read is in
+// flight must not change the verdict: on macOS it makes the kernel report that
+// other name as the open file's path, so a check that trusted the reported path
+// refused an asset that is in the design.
+FRAMEWORK_TEST(a_hard_linked_file_is_read_whichever_link_the_kernel_reports) {
+    for (const int beneath : {-1, 0}) {
+        TempDir tmp("hard-link-" + std::to_string(beneath));
+        g_beneath = beneath;
+        const auto design = tmp.path / "design";
+        write_bytes(tmp.path / "outside.png", "linked-bytes");
+        fs::create_directories(design);
+        std::error_code link_error;
+        fs::create_hard_link(tmp.path / "outside.png", design / "linked.png", link_error);
+        CHECK(!link_error);
+        const auto opened = open_design_directory(design);
+        int looked_up = 0;
+        seam_action() = [&](std::string_view stage) {
+            if (stage != "leaf-opened" && stage != "checked" && stage != "read") return;
+            std::error_code ec;
+            // Any lookup of the other link names it as the open file's path.
+            (void)fs::status(tmp.path / "outside.png", ec);
+            ++looked_up;
+        };
+        const auto read = read_contained_asset(design / "linked.png", *opened);
+        seam_action() = nullptr;
+        CHECK(looked_up == 3);
+        CHECK(read.status == ContainedAssetStatus::ok);
+        CHECK(as_string(read.bytes) == "linked-bytes");
+        CHECK(read.link_count == 2);
+    }
+}
+
 #if defined(__linux__)
 // /proc/self/fd/N names an unlinked file with a " (deleted)" suffix, which
 // still looks like a path beneath the design. A file removed from the design
