@@ -22,6 +22,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#include <set>
 #include <objc/runtime.h>
 #include <objc/message.h>
 #include <algorithm>
@@ -157,6 +158,21 @@ constexpr char kPriorResponderKey = 0;
 // exit, so a nested handoff never clears an outer one's marker.
 NSView* g_key_handoff_view = nil;
 
+// The editor view whose key is being forwarded to the DAW right now, or nil.
+// While the DAW handles the key the editor must not take the keyboard back on
+// its own (a reentrant sync from a frame or a callback would); forward_key_to_host
+// decides what happens to the keyboard once the DAW returns.
+NSView* g_key_forwarding_view = nil;
+
+// Key codes whose press went to the DAW and whose release is still owed to it.
+// A release follows its press, wherever the focus is by then: a Musical Typing
+// key-down forwarded while a dialog held the keyboard must not meet an
+// editor-owned key-up because a field was focused before the key came up.
+std::set<unsigned short>& forwarded_presses() {
+    static std::set<unsigned short> codes;
+    return codes;
+}
+
 struct KeyHandoff {
     explicit KeyHandoff(NSView* view) : prior(g_key_handoff_view) { g_key_handoff_view = view; }
     ~KeyHandoff() { g_key_handoff_view = prior; }
@@ -209,6 +225,7 @@ void sync_key_focus(NSView* host, bool from_frame = false) {
     View* focus = focused_under(root);
     const bool focus_needs_keys =
         focus != nullptr && (focus->accepts_text_input() || focus->accepts_navigation_input());
+    if (g_key_forwarding_view == host) return;
     const bool wants = editor_should_hold_keyboard(root);
     if (from_frame && wants && !focus_needs_keys && win.firstResponder != host) return;
     if (wants && win.firstResponder != host) {
@@ -224,14 +241,27 @@ void sync_key_focus(NSView* host, bool from_frame = false) {
 
 // Hand a key this editor does not consume to the host. While the editor holds
 // first responder the host's view must briefly hold it to see the key.
-void forward_key_to_host(NSView* self, NSEvent* event, bool is_down) {
+// Returns true when the host moved the keyboard to one of its own controls: the
+// editor must then leave the keyboard there, even while an overlay is open.
+bool forward_key_to_host(NSView* self, NSEvent* event, bool is_down) {
     static NSTimeInterval forwarding_timestamp = -1.0;
     NSView* host_view = self.superview;
     NSWindow* win = self.window;
+    if (is_down) forwarded_presses().insert(event.keyCode);
+    else forwarded_presses().erase(event.keyCode);
     if (win != nil && win.firstResponder == self && host_view != nil &&
         event.timestamp != forwarding_timestamp) {
-        const NSTimeInterval previous = forwarding_timestamp;
+        // Restored on every exit, including a DAW callback that unwinds.
+        struct Scope {
+            NSTimeInterval& slot;
+            NSTimeInterval previous;
+            NSView*& forwarding;
+            NSView* previous_forwarding;
+            ~Scope() { slot = previous; forwarding = previous_forwarding; }
+        } scope{forwarding_timestamp, forwarding_timestamp, g_key_forwarding_view,
+                g_key_forwarding_view};
         forwarding_timestamp = event.timestamp;
+        g_key_forwarding_view = self;
         {
             const KeyHandoff handoff(self);
             [win makeFirstResponder:host_view];
@@ -240,18 +270,21 @@ void forward_key_to_host(NSView* self, NSEvent* event, bool is_down) {
         // Take the keyboard back only if the host left it where the handoff put
         // it. A host that moved it to one of its own controls while handling the
         // key has taken the keyboard, as a click on a host control does.
+        bool moved_away = false;
         if (self.superview != nil && self.window != nil) {
-            if (self.window.firstResponder == host_view)
+            if (self.window.firstResponder == host_view) {
                 [self.window makeFirstResponder:self];
-            else if (self.window.firstResponder != self)
+            } else if (self.window.firstResponder != self) {
                 end_editor_key_input(self);
+                moved_away = true;
+            }
         }
-        forwarding_timestamp = previous;
-        return;
+        return moved_away;
     }
     NSResponder* next = self.nextResponder;
-    if (next == nil) return;
+    if (next == nil) return false;
     if (is_down) [next keyDown:event]; else [next keyUp:event];
+    return false;
 }
 
 bool is_command_or_control(NSEvent* event) {
@@ -391,7 +424,15 @@ bool handle_modal_key(VellumMirrorView* host, NSEvent* event) {
     if (in_dialog) {
         ViewCapture offered;
         offered.set(current);
-        if (deliver_key_event(*current, key)) {
+        // The control's handler can run script or host code that tears the
+        // editor down. Keep the native view alive across the call, and use
+        // neither it nor the root afterwards unless the editor still owns that
+        // same root.
+        CFTypeRef keep = CFRetain((__bridge CFTypeRef)host);
+        struct Release { CFTypeRef ref; ~Release() { CFRelease(ref); } } release{keep};
+        const bool handled = deliver_key_event(*current, key);
+        if (host.rootView != root || host.window == nil) return true;
+        if (handled) {
             [host setNeedsDisplay:YES];
             return true;
         }
@@ -465,11 +506,15 @@ void install_key_ownership(Class cls) {
             if (NSResponder* next = host.nextResponder) [next keyDown:event];
             return;
         }
-        if (!editor_keeps_key(root, event))
-            forward_key_to_host(host, event, true);
-        else if (!handle_modal_key(host, event))
-            super_event(host, @selector(keyDown:), event);
-        sync_key_focus(host);
+        bool host_took_keyboard = false;
+        if (!editor_keeps_key(root, event)) {
+            host_took_keyboard = forward_key_to_host(host, event, true);
+        } else {
+            forwarded_presses().erase(event.keyCode);
+            if (!handle_modal_key(host, event))
+                super_event(host, @selector(keyDown:), event);
+        }
+        if (!host_took_keyboard) sync_key_focus(host);
     });
     add_typed_method(cls, @selector(keyUp:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
         View* root = host.rootView;
@@ -477,11 +522,13 @@ void install_key_ownership(Class cls) {
             if (NSResponder* next = host.nextResponder) [next keyUp:event];
             return;
         }
-        if (editor_keeps_key(root, event))
-            super_event(host, @selector(keyUp:), event);
+        // A release goes where its press went, whatever has focus now.
+        bool host_took_keyboard = false;
+        if (forwarded_presses().count(event.keyCode) != 0 || !editor_keeps_key(root, event))
+            host_took_keyboard = forward_key_to_host(host, event, false);
         else
-            forward_key_to_host(host, event, false);
-        sync_key_focus(host);
+            super_event(host, @selector(keyUp:), event);
+        if (!host_took_keyboard) sync_key_focus(host);
     });
     // AppKit offers a key to every view in the key window's hierarchy here
     // before keyDown:, first responder or not. Only a focused text field may

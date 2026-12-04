@@ -33,12 +33,16 @@
 #import <AppKit/AppKit.h>
 #include <objc/message.h>
 
+#include <cstddef>
+#include <functional>
+#include <new>
 #include <memory>
 #include <vector>
 
 // A DAW view: it can hold the keyboard and records the keys that reach it.
 @interface ContractDawView : NSView
 @property(nonatomic) int downs;
+@property(nonatomic) int ups;
 @property(nonatomic) int claimed;                 // transport keys taken as key equivalents
 @property(nonatomic) BOOL claimsTransport;        // takes Space and Return before keyDown:
 @property(nonatomic, strong) NSView* redirectTo;  // moves the keyboard here on a key
@@ -50,7 +54,7 @@
     ++_downs;
     if (_redirectTo) [self.window makeFirstResponder:_redirectTo];
 }
-- (void)keyUp:(NSEvent*)event {}
+- (void)keyUp:(NSEvent*)event { ++_ups; }
 // A DAW offers key equivalents to its subviews (the plug-in editor among them)
 // first, then may claim Space and Return for its transport.
 - (BOOL)performKeyEquivalent:(NSEvent*)event {
@@ -120,6 +124,45 @@ struct SelfRemovingControl final : View {
             left = true;
             removed_views().push_back(parent()->remove_child(this));
         }
+        return false;
+    }
+};
+
+// A control whose Tab handler destroys it and puts a different control at the
+// same address, focused. The slot is fixed, so the replacement lands there
+// every time rather than when the allocator happens to reuse the block.
+struct SameAddressControl final : View {
+    alignas(std::max_align_t) static inline unsigned char slot[65536];
+    static inline SameAddressControl* replacement = nullptr;
+    static void* operator new(std::size_t size) {
+        if (size > sizeof slot) throw std::bad_alloc();
+        return slot;
+    }
+    static void operator delete(void*) {}
+
+    bool replaces_itself = false;
+    bool on_key_event(const KeyEvent& event) override {
+        if (!replaces_itself || !event.is_down || event.key != KeyCode::tab) return false;
+        View* dialog = parent();
+        View* top = this;
+        while (top->parent() != nullptr) top = top->parent();
+        std::unique_ptr<View> self = dialog->remove_child(this);
+        self.reset();  // `this` is gone: nothing below touches a member
+        auto fresh = std::make_unique<SameAddressControl>();
+        replacement = fresh.get();
+        fresh->set_focusable(true);
+        fresh->set_bounds({40, 120, 90, 30});
+        dialog->add_child(std::move(fresh));
+        transfer_input_focus(*top, replacement);
+        return false;
+    }
+};
+
+// A dialog control that runs a callback when it is offered Tab, then declines.
+struct TabCallbackControl final : View {
+    std::function<void()> on_tab;
+    bool on_key_event(const KeyEvent& event) override {
+        if (event.is_down && event.key == KeyCode::tab && on_tab) on_tab();
         return false;
     }
 };
@@ -658,6 +701,121 @@ FRAMEWORK_TEST(a_field_or_menu_focused_behind_a_dialog_is_inert) {
             CHECK(focused_input_under_root(e.root) == first);
             CHECK(daw.daw_downs() == 1);
         }
+    }
+}
+
+// A Tab handler that replaces its control with another at the same address, and
+// focuses it, has moved the focus: the host must compare identity, not address,
+// and leave the replacement focused instead of tabbing on from it.
+FRAMEWORK_TEST(a_dialog_control_replaced_at_its_address_keeps_the_handlers_focus) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        std::vector<std::unique_ptr<View>> controls;
+        auto original = std::make_unique<SameAddressControl>();
+        auto* original_ptr = original.get();
+        original->replaces_itself = true;
+        controls.push_back(std::move(original));
+        controls.push_back(std::make_unique<PressButton>());
+        controls.push_back(std::make_unique<PressButton>());
+        open_dialog(e, std::move(controls));
+        transfer_input_focus(e.root, original_ptr);
+        e.sync();
+
+        daw.press(@"\t", 48);
+        CHECK(SameAddressControl::replacement == original_ptr);  // same address
+        CHECK(focused_input_under_root(e.root) == SameAddressControl::replacement);
+        CHECK(daw.daw_downs() == 0);
+    }
+}
+
+// A DAW that moves the keyboard to one of its own controls while handling a key
+// the editor forwarded keeps it, even while a dialog is open.
+FRAMEWORK_TEST(a_daw_control_keeps_the_keyboard_it_took_from_a_dialog) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        ContractDawView* control = [[ContractDawView alloc] initWithFrame:NSMakeRect(20, 0, 10, 10)];
+        [daw.content addSubview:control];
+        std::vector<std::unique_ptr<View>> controls;
+        controls.push_back(std::make_unique<PressButton>());
+        View* button = controls.back().get();
+        open_dialog(e, std::move(controls));
+        transfer_input_focus(e.root, button);
+        e.sync();
+        CHECK(daw.window.firstResponder == e.view);
+
+        daw.keys.redirectTo = control;
+        daw.content.redirectTo = control;
+        NSEvent* down = daw.key(NSEventTypeKeyDown, @"a", 0);
+        [daw.window.firstResponder keyDown:down];
+        CHECK(daw.daw_downs() == 1);
+        CHECK(daw.window.firstResponder == control);
+        e.host->present_first_frame();
+        CHECK(daw.window.firstResponder == control);
+    }
+}
+
+// A key forwarded to the DAW gets its release, even when the user focuses a
+// text field between the press and the release.
+FRAMEWORK_TEST(a_forwarded_press_gets_its_release_after_a_focus_change) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        std::vector<std::unique_ptr<View>> controls;
+        controls.push_back(std::make_unique<PressButton>());
+        View* button = controls.back().get();
+        controls.push_back(std::make_unique<TextEditor>());
+        View* field = controls.back().get();
+        open_dialog(e, std::move(controls));
+        transfer_input_focus(e.root, button);
+        e.sync();
+
+        [daw.window.firstResponder keyDown:daw.key(NSEventTypeKeyDown, @"a", 0)];
+        CHECK(daw.daw_downs() == 1);
+        transfer_input_focus(e.root, field);
+        e.sync();
+        [daw.window.firstResponder keyUp:daw.key(NSEventTypeKeyUp, @"a", 0)];
+        CHECK(daw.content.ups + daw.keys.ups == 1);
+    }
+}
+
+// A Tab handler that tears the editor down (a script closing the plug-in
+// window) must leave the host touching neither the destroyed root nor the
+// destroyed native view when the handler returns.
+FRAMEWORK_TEST(a_dialog_tab_handler_may_destroy_the_editor) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        std::vector<std::unique_ptr<View>> controls;
+        controls.push_back(std::make_unique<TabCallbackControl>());
+        auto* closer = static_cast<TabCallbackControl*>(controls.back().get());
+        controls.push_back(std::make_unique<PressButton>());
+        open_dialog(e, std::move(controls));
+        transfer_input_focus(e.root, closer);
+        e.sync();
+        closer->on_tab = [&e] { e.host.reset(); };
+
+        NSEvent* tab = daw.key(NSEventTypeKeyDown, @"\t", 48);
+        [daw.window.firstResponder keyDown:tab];
+        CHECK(e.host == nullptr);
+        CHECK(daw.daw_downs() == 0);
     }
 }
 
