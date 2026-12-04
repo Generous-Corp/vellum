@@ -19,15 +19,28 @@ OWNED_BY_VENDOR = re.compile(
 )
 IMPORT = re.compile(r"^\s*0x[0-9a-fA-F]+\s+(\S+)\s+\(from (.+)\)$", re.MULTILINE)
 # Imports through which a UI library could raise a macOS privacy prompt
-# (Camera, Input Monitoring, Local Network, Screen Recording, Accessibility,
-# Automation). The provider is a shared library, so an unused subsystem keeps
+# (Microphone, Camera, Input Monitoring, Local Network, Screen Recording,
+# Accessibility, Automation). Any CoreAudio HAL query, even device
+# enumeration, makes coreaudiod run a Microphone check on the process. The provider is a shared library, so an unused subsystem keeps
 # its imports; keeping them out of the image keeps the prompt path out too.
 PRIVACY_IMPORT = re.compile(
     r"^_(?:OBJC_CLASS_\$_)?(?:AVCapture|SCShareableContent|SCStream|NSAppleScript)"
-    r"|^_(?:IOHIDManager|IOHIDDevice|DNSService|CGWindowListCreateImage|CGEventPost"
-    r"|CGEventTapCreate|AXUIElement|AEDeterminePermissionToAutomateTarget)"
+    r"|^_(?:AudioObject|AudioDevice|AudioHardware|AudioQueueNew"
+    r"|IOHIDManager|IOHIDDevice|DNSService|CGWindowListCreateImage|CGEventPost"
+    r"|CGEventTapCreate|CGRequestScreenCaptureAccess|CGRequestListenEventAccess"
+    r"|CGRequestPostEventAccess|AXUIElement|AXIsProcessTrustedWithOptions"
+    r"|AEDeterminePermissionToAutomateTarget)"
 )
-PLANTED_PRIVACY = "_OBJC_CLASS_$_AVCaptureDevice"
+# Negative control: rows in dyld_info's own format, one per prompt class, so the
+# control exercises the parser and the matcher together.
+PLANTED_PRIVACY_ROWS = """\
+          0x9001  _OBJC_CLASS_$_AVCaptureDevice (from AVFoundation)
+          0x9002  _AudioObjectGetPropertyData (from CoreAudio)
+          0x9003  _CGRequestScreenCaptureAccess (from CoreGraphics)
+          0x9004  _CGRequestListenEventAccess (from CoreGraphics)
+          0x9005  _CGRequestPostEventAccess (from CoreGraphics)
+          0x9006  _AXIsProcessTrustedWithOptions (from ApplicationServices)
+"""
 PLANTED = {
     "__ZN4tint7plantedEv",
     "__ZN4dawn6native7plantedEv",
@@ -47,7 +60,7 @@ def main() -> int:
     parser.add_argument("export_list", type=Path)
     parser.add_argument("--plant", action="store_true")
     parser.add_argument("--plant-privacy", action="store_true",
-                        help="pretend the provider imports a camera class (negative control)")
+                        help="append prompt-raising import rows to dyld_info's output (negative control)")
     args = parser.parse_args()
 
     patterns = [line.strip() for line in args.export_list.read_text().splitlines()
@@ -66,11 +79,12 @@ def main() -> int:
     unexpected = sorted(name for name in exports if not allowed(name))
     # dyld_info reads both chained fixups and classic bind opcodes. The
     # provider's private definitions require local relocations.
-    imports = IMPORT.findall(run("dyld_info", "-imports", args.provider))
+    import_table = run("dyld_info", "-imports", args.provider)
+    if args.plant_privacy:
+        import_table += PLANTED_PRIVACY_ROWS
+    imports = IMPORT.findall(import_table)
     if not imports:
         raise RuntimeError("provider import census could not see any dynamic binds")
-    if args.plant_privacy:
-        imports.append((PLANTED_PRIVACY, "/System/Library/Frameworks/AVFoundation.framework"))
     defined = set(run("nm", "-jU", args.provider).splitlines())
     private_binds = sorted(f"{name} (from {owner})" for name, owner in imports
                            if not allowed(name) and
