@@ -509,10 +509,12 @@ void install_key_ownership(Class cls) {
             return;
         }
         bool host_took_keyboard = false;
-        if (!editor_keeps_key(root, event)) {
+        // A press the DAW already owns keeps going to it through every repeat,
+        // until its release, whatever has focus now.
+        const bool owed = forwarded_presses().count({(__bridge const void*)host, event.keyCode}) != 0;
+        if (owed || !editor_keeps_key(root, event)) {
             host_took_keyboard = forward_key_to_host(host, event, true);
         } else {
-            forwarded_presses().erase({(__bridge const void*)host, event.keyCode});
             if (!handle_modal_key(host, event))
                 super_event(host, @selector(keyDown:), event);
         }

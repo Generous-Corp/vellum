@@ -792,6 +792,46 @@ FRAMEWORK_TEST(a_forwarded_press_gets_its_release_after_a_focus_change) {
     }
 }
 
+// An autorepeat of a forwarded press, after a text field took focus, still goes
+// to the DAW, and so does the release.
+FRAMEWORK_TEST(a_forwarded_press_keeps_its_ownership_through_repeats) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        std::vector<std::unique_ptr<View>> controls;
+        controls.push_back(std::make_unique<PressButton>());
+        View* button = controls.back().get();
+        controls.push_back(std::make_unique<TextEditor>());
+        View* field = controls.back().get();
+        open_dialog(e, std::move(controls));
+        transfer_input_focus(e.root, button);
+        e.sync();
+
+        [daw.window.firstResponder keyDown:daw.key(NSEventTypeKeyDown, @"a", 0)];
+        transfer_input_focus(e.root, field);
+        e.sync();
+        NSEvent* repeat = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                           location:NSZeroPoint
+                                      modifierFlags:0
+                                          timestamp:2.0
+                                       windowNumber:daw.window.windowNumber
+                                            context:nil
+                                         characters:@"a"
+                        charactersIgnoringModifiers:@"a"
+                                          isARepeat:YES
+                                            keyCode:0];
+        [daw.window.firstResponder keyDown:repeat];
+        CHECK(daw.daw_downs() == 2);
+        CHECK(static_cast<TextEditor*>(field)->text().empty());
+        [daw.window.firstResponder keyUp:daw.key(NSEventTypeKeyUp, @"a", 0)];
+        CHECK(daw.content.ups + daw.keys.ups == 1);
+    }
+}
+
 // A Tab handler that tears the editor down (a script closing the plug-in
 // window) must leave the host touching neither the destroyed root nor the
 // destroyed native view when the handler returns.
