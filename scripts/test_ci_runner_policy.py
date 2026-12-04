@@ -1002,6 +1002,7 @@ CCACHE_BUILD_STEPS = (
     "Build the cheap pull-request slice",
     "Build the release GPU slice",
     "Stress parallel text shaping with AddressSanitizer",
+    "Build and check the tracing-ON foundation and trace consumer",
 )
 CCACHE_GATE_STEP = "Size builds to this runner"
 CCACHE_LANGUAGES = ("C", "CXX", "OBJC", "OBJCXX")
