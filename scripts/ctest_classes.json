@@ -293,6 +293,8 @@
       "vellum.framework.plugin-view-host-idle-after-click-required-failure",
       "vellum.framework.plugin-view-host-offscreen",
       "vellum.framework.plugin-view-host-offscreen-required-failure",
+      "vellum.framework.plugin-view-host-pointer-move",
+      "vellum.framework.plugin-view-host-pointer-move-required-failure",
       "vellum.framework.plugin-view-host-reentrant-paint",
       "vellum.framework.plugin-view-host-reentrant-paint-required-failure",
       "vellum.framework.runtime-effect-names-gpu",
