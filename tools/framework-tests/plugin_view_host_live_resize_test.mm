@@ -243,12 +243,13 @@ FRAMEWORK_TEST(a_resize_outside_a_live_resize_paints_once) {
     [window close];
 }
 
+bool reject_recording(bool) { return false; }
+
 // Graphite rejects every recording while one of these is alive, so a frame
 // fails after the host has begun it and never reaches output.
 struct RejectedFrames {
     RejectedFrames() {
-        vellum::render::SkiaSurface::set_insert_outcome_hook_for_testing(
-            [](bool) { return false; });
+        vellum::render::SkiaSurface::set_insert_outcome_hook_for_testing(reject_recording);
     }
     ~RejectedFrames() { vellum::render::SkiaSurface::set_insert_outcome_hook_for_testing(nullptr); }
 };
