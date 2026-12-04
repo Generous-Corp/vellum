@@ -1401,7 +1401,8 @@ jobs:
           test "$elapsed" -lt 10
           # Measurement runs time more imports on the same VM.
           repeats="${HTML_IMPORT_REPEATS:-0}"
-          [[ "$repeats" =~ ^[0-9]+$ ]] && [ "$repeats" -le 50 ]
+          [[ "$repeats" =~ ^[0-9]+$ ]] || { echo "::error::repeats has an unexpected form"; exit 1; }
+          [ "$repeats" -le 50 ]
           for index in $(seq 1 "$repeats"); do
             extra="$RUNNER_TEMP/html-import-repeat-$index"
             run_json "$RUNNER_TEMP/html-import-repeat-$index-create.json" \

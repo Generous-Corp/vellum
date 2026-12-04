@@ -1092,13 +1092,16 @@ def ccache_policy_problems(files: dict[str, str]) -> list[str]:
     return problems
 
 
-def workflow_and_action_texts() -> dict[str, str]:
-    files = {str(path.relative_to(ROOT)): path.read_text(encoding="utf-8")
-             for path in sorted(WORKFLOWS.glob("*.yml"))}
-    actions = ROOT / ".github" / "actions"
+def workflow_and_action_texts(root: Path = ROOT) -> dict[str, str]:
+    """Every workflow (.yml and .yaml, both of which Actions loads) and local
+    action under root, by path relative to it."""
+    workflows = root / ".github" / "workflows"
+    files = {str(path.relative_to(root)): path.read_text(encoding="utf-8")
+             for path in sorted([*workflows.glob("*.yml"), *workflows.glob("*.yaml")])}
+    actions = root / ".github" / "actions"
     if actions.is_dir():
         for path in sorted(actions.rglob("action.y*ml")):
-            files[str(path.relative_to(ROOT))] = path.read_text(encoding="utf-8")
+            files[str(path.relative_to(root))] = path.read_text(encoding="utf-8")
     return files
 
 
@@ -2899,16 +2902,18 @@ class ReleaseShapeTests(unittest.TestCase):
         self.assertIn(str(self.runner / "trusted/install_core.py"), result.stdout + result.stderr)
 
 
-# A `[[ ... ]]` test that fails does not stop a script under `set -e` in bash
-# before 4.1, and Actions runs every macOS job's steps with /bin/bash, which is
-# 3.2 on macOS. A guard written as a bare `[[ ... ]]` statement therefore stops
-# the step on Linux and checks nothing on a Mac. Every guard states its exit:
+# A `[[ ... ]]` or `(( ... ))` test that fails does not stop a script under
+# `set -e` in bash before 4.1, and Actions runs every macOS job's steps with
+# /bin/bash, which is 3.2 on macOS. A test whose failure only `set -e` would
+# catch (a statement of its own, or the last command of an && or || list,
+# redirected or not) stops the step on Linux and checks nothing on a Mac. A
+# test followed by && stops nothing on any bash. Every guard states its exit:
 # `[[ ... ]] || { echo "::error::..."; exit 1; }`.
-BRACKET_TEST = re.compile(r"\[\[ (?:[^\]]|\](?!\]))* \]\]")
-STATEMENT_START = re.compile(r"(?:^|;|\bthen|\bdo|\belse|\{|\(|^\s*[^()]*\))\s*$")
-CONDITION_CONTEXT = re.compile(r"(?:\bif|\belif|\bwhile|\buntil|!|&&|\|\||\|)\s*$")
-STATEMENT_END = re.compile(r"^\s*(?:;;?|\}|\)|#.*)?\s*(?:$|;)")
-CONTINUED = re.compile(r"(?:&&|\|\||\||\\|\bif|\bwhile|\buntil|\belif)\s*$")
+SHELL_TEST = re.compile(r"\[\[ (?:[^\]]|\](?!\]))* \]\]|(?<![$\w])\(\( (?:[^)]|\)(?!\)))* \)\)")
+QUOTED_TEXT = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+MASKED_TEST = re.compile(r"^\x00(\d+)\x00(?:\s+\d*[<>]&?\S+)*$")
+CONDITION_LIST = re.compile(r"^(?:if|elif|while|until|for|!)\b")
+LIST_PREFIX = re.compile(r"^(?:then|do|else|\{|\(|[^\s()$]+\))\s+")
 
 
 def run_scripts(text: str) -> list[list[tuple[int, str]]]:
@@ -2917,7 +2922,7 @@ def run_scripts(text: str) -> list[list[tuple[int, str]]]:
     scripts: list[list[tuple[int, str]]] = []
     index = 0
     while index < len(lines):
-        block = re.match(r"^(\s*)(?:-\s+)?run:\s*[|>][-+]?\s*$", lines[index])
+        block = re.match(r"^(\s*)(?:-\s+)?run:\s*[|>][-+0-9]*\s*(?:#.*)?$", lines[index])
         inline = re.match(r"^\s*(?:-\s+)?run:\s*(\S.*)$", lines[index])
         if block:
             indent = len(block.group(1))
@@ -2939,34 +2944,70 @@ def run_scripts(text: str) -> list[list[tuple[int, str]]]:
     return scripts
 
 
-def bare_bracket_guards(text: str) -> list[tuple[int, str]]:
-    """Every `[[ ... ]]` in a workflow's run scripts that stands as a statement
-    of its own, outside `if`, `while`, `!`, `&&`, `||` and pipes, as
-    (line number, line). Heredoc bodies are not shell and are skipped."""
+def logical_lines(body: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """A script's commands as (first line number, text), with heredoc bodies
+    dropped and a line joined to the next when it ends in `\\`, &&, || or |,
+    or leaves a `[[` open."""
+    joined: list[tuple[int, str]] = []
+    heredoc: str | None = None
+    text, start = "", 0
+    for number, line in body:
+        if heredoc is not None:
+            if line.strip() == heredoc:
+                heredoc = None
+            continue
+        opener = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", line)
+        if opener and "<<<" not in line:
+            heredoc = opener.group(1)
+        if not text:
+            start = number
+        text = f"{text} {line.strip()}" if text else line.strip()
+        if text.endswith("\\"):
+            text = text[:-1].rstrip()
+            continue
+        if re.search(r"(?:&&|\|\||\|)$", text) or text.count("[[ ") > text.count(" ]]"):
+            continue
+        joined.append((start, text))
+        text = ""
+    if text:
+        joined.append((start, text))
+    return joined
+
+
+def unguarded_tests(text: str) -> list[tuple[int, str]]:
+    """Every `[[ ... ]]` or `(( ... ))` in a workflow's run scripts whose
+    failure stops nothing on macOS's bash 3.2, as (line number, the command
+    line it is on). Tests in an if, elif, while, until or for condition, after
+    `!`, or followed by `||` are not reported."""
     found: list[tuple[int, str]] = []
     for body in run_scripts(text):
-        heredoc: str | None = None
-        previous = ""
-        for number, line in body:
-            stripped = line.strip()
-            if heredoc is not None:
-                if stripped == heredoc:
-                    heredoc = None
+        for number, line in logical_lines(body):
+            if line.startswith("#"):
                 continue
-            for test in BRACKET_TEST.finditer(line):
-                before, after = line[:test.start()], line[test.end():]
-                if CONDITION_CONTEXT.search(before) or not STATEMENT_START.search(before):
+            tests: list[str] = []
+
+            def mask(match: re.Match[str]) -> str:
+                tests.append(match.group(0))
+                return f"\x00{len(tests) - 1}\x00"
+
+            masked = QUOTED_TEXT.sub("Q", SHELL_TEST.sub(mask, line))
+            masked = re.sub(r"\s#.*$", "", masked)
+            for statement in re.split(r";;|;|\bthen\b|\bdo\b|\belse\b", masked):
+                statement = statement.strip()
+                while (shorter := LIST_PREFIX.sub("", statement, count=1).strip()) != statement:
+                    statement = shorter
+                statement = statement.rstrip("}) ").strip()
+                if not statement or CONDITION_LIST.match(statement):
                     continue
-                if not before.strip() and CONTINUED.search(previous):
-                    continue
-                if re.match(r"^\s*(?:&&|\|\||\|)", after) or not STATEMENT_END.match(after):
-                    continue
-                found.append((number, stripped))
-            opener = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", line)
-            if opener and "<<<" not in line:
-                heredoc = opener.group(1)
-            if stripped and not stripped.startswith("#"):
-                previous = line
+                parts = re.split(r"(&&|\|\|)", statement)
+                items, operators = [part.strip() for part in parts[0::2]], parts[1::2]
+                for position, item in enumerate(items):
+                    if not MASKED_TEST.match(item):
+                        continue
+                    after = operators[position] if position < len(operators) else None
+                    if after == "||":
+                        continue
+                    found.append((number, line))
     return found
 
 
@@ -2999,13 +3040,13 @@ PINNED_BARE_GUARDS: dict[tuple[str, str], int] = {
     ("release-policy.yml", '[[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]'): 1,
     ("release-tag.yml", '[[ "$run" == true || "$run" == false ]]'): 1,
     ("release-tag.yml", '[[ "$commit" =~ ^[0-9a-f]{40}$ ]]'): 2,
-    ("release-tag.yml", '[[ "$tag" =~ ^dry-run/(v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))'
-                        '/[1-9][0-9]*-[1-9][0-9]*$ ]]'): 1,
-    ("version-at-land.yml", 'bump) [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ;;'): 1,
+    ("release-tag.yml", r'[[ "$tag" =~ ^dry-run/(v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))'
+                        r'/[1-9][0-9]*-[1-9][0-9]*$ ]]'): 1,
+    ("version-at-land.yml", r'bump) [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ;;'): 1,
     ("version-at-land.yml", '[[ "$main" =~ ^[0-9a-f]{40}$ ]]'): 1,
     ("version-at-land.yml", '[[ -z "$number" || "$number" =~ ^[0-9]+$ ]]'): 1,
     ("version-at-land.yml", '[[ "$MAIN" =~ ^[0-9a-f]{40}$ ]]'): 1,
-    ("version-at-land.yml", '[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]'): 1,
+    ("version-at-land.yml", r'[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]'): 1,
     ("version-at-land.yml", '[[ -z "$NUMBER" || "$NUMBER" =~ ^[0-9]+$ ]]'): 1,
 }
 
@@ -3015,7 +3056,7 @@ class BareBracketGuardTests(unittest.TestCase):
         problems = []
         pinned: dict[tuple[str, str], int] = {}
         for name, text in workflow_and_action_texts().items():
-            for number, line in bare_bracket_guards(text):
+            for number, line in unguarded_tests(text):
                 key = (Path(name).name, line)
                 if key in PINNED_BARE_GUARDS:
                     pinned[key] = pinned.get(key, 0) + 1
@@ -3026,9 +3067,10 @@ class BareBracketGuardTests(unittest.TestCase):
         # An entry no longer found bare, or found more often, is stale.
         self.assertEqual(pinned, PINNED_BARE_GUARDS)
 
-    def test_a_planted_bare_guard_is_found_in_every_statement_position(self) -> None:
-        # The control: each bare form is reported, and the conditional forms,
-        # an explicit guard and heredoc text are not.
+    def test_a_planted_unguarded_test_is_found_in_every_position(self) -> None:
+        # The control: each form whose failure falls through on bash 3.2, or
+        # on every bash, is reported; condition lists, `!`, `|| ...`, the
+        # explicit guard, arithmetic expansion and heredoc text are not.
         workflow = textwrap.dedent("""\
             jobs:
               j:
@@ -3042,7 +3084,7 @@ class BareBracketGuardTests(unittest.TestCase):
                       esac
                       if true; then [[ "$E" == e ]]; fi
                       if [[ "$F" == f ]]; then :; fi
-                      [[ "$G" == g ]] && echo g
+                      [[ "$G" == g ]] || echo g
                       [[ "$H" == h ]] || { echo "::error::H has an unexpected form"; exit 1; }
                       ! [[ "$I" == i ]]
                       true &&
@@ -3050,12 +3092,38 @@ class BareBracketGuardTests(unittest.TestCase):
                       cat <<'EOF'
                       [[ "$K" == k ]]
                       EOF
+                      false || [[ "$M" == m ]]
+                      [[ "$N" == n ]] 2>/dev/null
+                      [[ "$O" == \\
+                        o ]]
+                      (( P > 0 ))
+                      [[ "$R" == r ]] && echo r
+                      while (( S < 3 )); do S=$(( S + 1 )); done
+                      for (( T = 0; T < 2; T++ )); do :; done
+                      if [[ "$U" == u ]] && [[ "$V" == v ]]; then :; fi
+                  - run: | # a comment on the block header
+                      [[ "$W" == w ]]
                   - run: '[[ "$L" == l ]]'
             """)
-        found = [line for _, line in bare_bracket_guards(workflow)]
+        found = [line for _, line in unguarded_tests(workflow)]
         self.assertEqual(found, ['[[ "$A" =~ ^[0-9]+$ ]]', 'true; [[ "$B" == x ]]',
                                  'y) [[ "$D" == y ]] ;;', 'if true; then [[ "$E" == e ]]; fi',
-                                 '[[ "$L" == l ]]'])
+                                 'true && [[ "$J" == j ]]', 'false || [[ "$M" == m ]]',
+                                 '[[ "$N" == n ]] 2>/dev/null', '[[ "$O" == o ]]', '(( P > 0 ))',
+                                 '[[ "$R" == r ]] && echo r', '[[ "$W" == w ]]', '[[ "$L" == l ]]'])
+
+    def test_a_yaml_workflow_is_linted_too(self) -> None:
+        # Actions loads .github/workflows/*.yaml as well as *.yml; the lint's
+        # file list must reach one.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / ".github/workflows/planted.yaml").write_text(
+                "jobs:\n  j:\n    steps:\n      - run: |\n          [[ \"$Y\" == y ]]\n", encoding="utf-8")
+            texts = workflow_and_action_texts(root)
+            self.assertEqual(list(texts), [".github/workflows/planted.yaml"])
+            self.assertEqual([line for _, line in unguarded_tests(texts[".github/workflows/planted.yaml"])],
+                             ['[[ "$Y" == y ]]'])
 
     def test_every_guard_stops_the_step_under_the_mac_runner_shell(self) -> None:
         # Each explicit guard, as written in its workflow, run the way Actions
@@ -3066,7 +3134,7 @@ class BareBracketGuardTests(unittest.TestCase):
         release = set(release_path_workflows())
         self.assertIn("sdk-release.yml", release)
         count = 0
-        for path in sorted(WORKFLOWS.glob("*.yml")):
+        for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]):
             for number, guard in explicit_guards(path.read_text(encoding="utf-8")):
                 count += 1
                 with self.subTest(workflow=path.name, line=number, release_path=path.name in release):
@@ -3078,7 +3146,7 @@ class BareBracketGuardTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertNotIn("REACHED", done.stdout)
                     self.assertIn("::error::", done.stdout)
-        self.assertEqual(count, 37)
+        self.assertEqual(count, 38)
 
     def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
         # Why the explicit form exists. Runs only where /bin/bash is older
