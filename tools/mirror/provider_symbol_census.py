@@ -18,6 +18,16 @@ OWNED_BY_VENDOR = re.compile(
     r"^__Z(?:N[KRVO]*|T[IVS]N|TTN)(?:4tint|4dawn6native|5skgpu|4SkSL|4absl)"
 )
 IMPORT = re.compile(r"^\s*0x[0-9a-fA-F]+\s+(\S+)\s+\(from (.+)\)$", re.MULTILINE)
+# Imports through which a UI library could raise a macOS privacy prompt
+# (Camera, Input Monitoring, Local Network, Screen Recording, Accessibility,
+# Automation). The provider is a shared library, so an unused subsystem keeps
+# its imports; keeping them out of the image keeps the prompt path out too.
+PRIVACY_IMPORT = re.compile(
+    r"^_(?:OBJC_CLASS_\$_)?(?:AVCapture|SCShareableContent|SCStream|NSAppleScript)"
+    r"|^_(?:IOHIDManager|IOHIDDevice|DNSService|CGWindowListCreateImage|CGEventPost"
+    r"|CGEventTapCreate|AXUIElement|AEDeterminePermissionToAutomateTarget)"
+)
+PLANTED_PRIVACY = "_OBJC_CLASS_$_AVCaptureDevice"
 PLANTED = {
     "__ZN4tint7plantedEv",
     "__ZN4dawn6native7plantedEv",
@@ -36,6 +46,8 @@ def main() -> int:
     parser.add_argument("provider", type=Path)
     parser.add_argument("export_list", type=Path)
     parser.add_argument("--plant", action="store_true")
+    parser.add_argument("--plant-privacy", action="store_true",
+                        help="pretend the provider imports a camera class (negative control)")
     args = parser.parse_args()
 
     patterns = [line.strip() for line in args.export_list.read_text().splitlines()
@@ -57,12 +69,16 @@ def main() -> int:
     imports = IMPORT.findall(run("dyld_info", "-imports", args.provider))
     if not imports:
         raise RuntimeError("provider import census could not see any dynamic binds")
+    if args.plant_privacy:
+        imports.append((PLANTED_PRIVACY, "/System/Library/Frameworks/AVFoundation.framework"))
     defined = set(run("nm", "-jU", args.provider).splitlines())
     private_binds = sorted(f"{name} (from {owner})" for name, owner in imports
                            if not allowed(name) and
                            (name in defined or PRIVATE_NAMES.search(name)))
-    if unexpected or private_binds:
-        for label, names in (("exports", unexpected), ("binds", private_binds)):
+    privacy = sorted({name for name, _owner in imports if PRIVACY_IMPORT.search(name)})
+    if unexpected or private_binds or privacy:
+        for label, names in (("exports", unexpected), ("binds", private_binds),
+                             ("privacy-prompt imports", privacy)):
             if names:
                 print(f"provider has {len(names)} unexpected {label}: {', '.join(names[:8])}",
                       file=sys.stderr)

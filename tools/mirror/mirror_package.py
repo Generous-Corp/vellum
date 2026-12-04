@@ -203,7 +203,13 @@ DEPENDENCIES: dict[str, dict[str, Any]] = {
     "brotli": {"kind": "sources", "sources": ["https://github.com/google/brotli.git"]},
     "woff2": {"kind": "sources", "sources": ["https://github.com/google/woff2.git"]},
     "skia": {"kind": "archive", "sources": ["https://skia.googlesource.com/skia.git"]},
-    "sdl3": {"kind": "cmake", "sources": ["https://github.com/libsdl-org/SDL.git"], "provides": ["SDL3-static"], "options": {"SDL_SHARED": "OFF", "SDL_STATIC": "ON", "SDL_TEST": "OFF", "CMAKE_DISABLE_PRECOMPILE_HEADERS": "ON"}},
+    # Vellum initialises only SDL's video subsystem. The camera, joystick,
+    # haptic and HIDAPI subsystems stay out of the image: the provider is a
+    # shared library, so nothing dead-strips them, and their AVCapture and
+    # IOHIDManager imports are what macOS privacy prompts key on.
+    "sdl3": {"kind": "cmake", "sources": ["https://github.com/libsdl-org/SDL.git"], "provides": ["SDL3-static"],
+             "options": {"SDL_SHARED": "OFF", "SDL_STATIC": "ON", "SDL_TEST": "OFF", "CMAKE_DISABLE_PRECOMPILE_HEADERS": "ON",
+                         "SDL_CAMERA": "OFF", "SDL_JOYSTICK": "OFF", "SDL_HAPTIC": "OFF", "SDL_HIDAPI": "OFF"}},
     # Yoga's project defaults compile with -fno-rtti, which gives yogacore its
     # own hidden copy of std::exception's typeinfo; a catch elsewhere in the
     # image can then miss an exception thrown through it. Pulp re-enables RTTI
