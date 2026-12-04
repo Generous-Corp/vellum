@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -74,9 +75,11 @@ struct StepCounts {
 
 // Grows the editor from (w0, h0) to (w1, h1) in `steps` live-resize steps,
 // each followed by one run-loop turn, and counts each step's paints and
-// presented frames.
+// presented frames. `editor_layout`, when given, runs before each set_size,
+// as an editor that lays its root out for the new size does.
 StepCounts live_resize(PluginViewHost& host, Counter& root, uint32_t w0, uint32_t h0, uint32_t w1,
-                       uint32_t h1, int steps) {
+                       uint32_t h1, int steps,
+                       const std::function<void(uint32_t, uint32_t)>& editor_layout = {}) {
     StepCounts counts;
     NSView* view = (__bridge NSView*)host.native_handle();
     [view viewWillStartLiveResize];
@@ -85,6 +88,7 @@ StepCounts live_resize(PluginViewHost& host, Counter& root, uint32_t w0, uint32_
         const uint32_t h = h0 + (h1 - h0) * static_cast<uint32_t>(i) / static_cast<uint32_t>(steps);
         const int paints = root.paints;
         const std::size_t presents = host.presented_frame_count();
+        if (editor_layout) editor_layout(w, h);
         host.set_size(w, h);
         one_turn();
         const PluginViewHost::Size got = host.get_size();
@@ -131,6 +135,58 @@ FRAMEWORK_TEST(a_live_resize_step_paints_and_presents_once) {
     CHECK(grow.most_presents <= 1);
     CHECK(shrink.most_presents <= 1);
 
+    settle();
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+// An editor resizes its root before handing the size to the host: it sets the
+// root's bounds (the new size, or the design size when it scales a design
+// viewport) and lays its children out, then calls set_size. Laying out can
+// ask for a repaint; that request must not paint a frame of its own at the
+// old surface size ahead of the step's frame.
+void check_editor_steps(Counter& root, PluginViewHost& host, bool design_viewport) {
+    const StepCounts grow = live_resize(host, root, 350, 551, 600, 945, 30,
+                                        [&](uint32_t w, uint32_t h) {
+                                            root.set_bounds(design_viewport
+                                                                ? vellum::view::Rect{0, 0, 350, 551}
+                                                                : vellum::view::Rect{0, 0, static_cast<float>(w),
+                                                                       static_cast<float>(h)});
+                                            root.layout_children();
+                                            root.request_repaint();
+                                        });
+    report(design_viewport ? "editor layout, design viewport" : "editor layout", grow);
+    CHECK(grow.every_size_applied);
+    CHECK(grow.fewest_paints >= 1);
+    CHECK(grow.most_paints == 1);
+    CHECK(grow.most_presents <= 1);
+}
+
+FRAMEWORK_TEST(an_editor_that_lays_out_before_each_step_paints_once_per_step) {
+    Counter root;
+    auto host = make_host(root, 350, 551);
+    if (!has_gpu(host.get())) return;
+    NSWindow* window = hidden_window(700, 1100);
+    host->attach_to_parent((__bridge void*)window.contentView);
+    settle();
+    check_editor_steps(root, *host, false);
+    settle();
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+FRAMEWORK_TEST(a_design_viewport_editor_that_lays_out_before_each_step_paints_once_per_step) {
+    Counter root;
+    auto host = make_host(root, 350, 551);
+    if (!has_gpu(host.get())) return;
+    host->set_design_viewport(350, 551);
+    host->set_fixed_aspect_ratio(350.0f / 551.0f);
+    NSWindow* window = hidden_window(700, 1100);
+    host->attach_to_parent((__bridge void*)window.contentView);
+    settle();
+    check_editor_steps(root, *host, true);
     settle();
     host->detach();
     host.reset();
