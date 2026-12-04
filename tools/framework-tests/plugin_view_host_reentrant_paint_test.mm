@@ -1,9 +1,9 @@
 // A plug-in editor that animates by asking for a repaint from its own paint()
 // must not paint inside that paint. The host queues one frame on the main
-// queue instead, one display refresh after the paint began, so each
-// main-queue turn paints at most once, the animation advances at about the
-// display rate, and nothing recurses. A queued frame does nothing once the
-// host is gone or its view is detached.
+// run loop instead, one display refresh after the paint began, so frames are
+// at least a refresh apart, the animation advances at about the display rate,
+// and nothing recurses. A queued frame does nothing once the host is gone or
+// its view is detached.
 //
 // The editor attaches into a borderless window that is never ordered in.
 // Frames are driven one run-loop turn at a time.
@@ -19,6 +19,7 @@
 #import <AppKit/AppKit.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -76,11 +77,60 @@ bool has_gpu(PluginViewHost* host) {
     return host != nullptr && host->gpu_surface() != nullptr;
 }
 
-// One run-loop turn. It drains the main queue at most once, and that drain
-// runs only the blocks queued before it started.
-void one_turn() {
+// One run-loop turn. The host queues its frames as run-loop blocks, and a
+// block does not end the turn: it runs until its timeout. That timeout is a
+// floor, not a length; on a loaded machine a nominal 10 ms turn takes a frame
+// or more, and can then hold two correctly paced frames.
+void one_turn(double seconds = 0.01) {
     [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-                             beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+                             beforeDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+
+// The shortest refresh interval of any screen, the host's own interval at
+// most (it uses its window's screen, or the main screen, or 60 fps).
+std::chrono::nanoseconds shortest_refresh_interval() {
+    NSInteger fps = 0;
+    for (NSScreen* screen in [NSScreen screens])
+        fps = std::max(fps, static_cast<NSInteger>(screen.maximumFramesPerSecond));
+    if (fps <= 0) fps = 60;
+    return std::chrono::nanoseconds(1'000'000'000LL / fps);
+}
+
+// Animates for `seconds`, one `turn_seconds` turn at a time, and checks each
+// turn against the pacing the host promises: frames start at least a refresh
+// apart, so a turn that lasted `elapsed` holds at most 1 + elapsed / refresh
+// of them. The bound uses 90% of the shortest refresh so the host's own
+// rounding and the gap between its clock reads and these cannot trip it. A
+// host that queues the next frame without waiting paints many times a turn.
+struct Pacing {
+    int turns = 0;
+    int painted = 0;
+    int most_in_one_turn = 0;
+    int worst_excess = 0;  // paints in a turn beyond its bound; 0 when paced
+    double longest_turn_ms = 0;
+};
+
+Pacing animate_in_turns(Animator& root, double seconds, double turn_seconds) {
+    using clock = std::chrono::steady_clock;
+    const auto refresh = shortest_refresh_interval() * 9 / 10;
+    Pacing p;
+    const int before = root.paints;
+    const auto end = clock::now() + std::chrono::duration<double>(seconds);
+    while (clock::now() < end) {
+        const int start = root.paints;
+        const auto began = clock::now();
+        one_turn(turn_seconds);
+        const auto elapsed = clock::now() - began;
+        const int in_turn = root.paints - start;
+        const int allowed = 1 + static_cast<int>(elapsed / refresh);
+        ++p.turns;
+        p.most_in_one_turn = std::max(p.most_in_one_turn, in_turn);
+        p.worst_excess = std::max(p.worst_excess, in_turn - allowed);
+        p.longest_turn_ms = std::max(
+            p.longest_turn_ms, std::chrono::duration<double, std::milli>(elapsed).count());
+    }
+    p.painted = root.paints - before;
+    return p;
 }
 
 constexpr int kTurns = 20;
@@ -97,22 +147,42 @@ FRAMEWORK_TEST(a_view_that_repaints_from_paint_attaches_without_recursing) {
     CHECK(root.max_depth == 1);
     CHECK(root.paints == 1);
 
-    // Each turn paints at most once, and the animation keeps advancing.
-    int most_in_one_turn = 0;
-    int turns = 0;
-    const int before = root.paints;
-    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:0.3];
-    while ([end timeIntervalSinceNow] > 0) {
-        const int start = root.paints;
-        one_turn();
-        ++turns;
-        most_in_one_turn = std::max(most_in_one_turn, root.paints - start);
-    }
-    std::printf("%d turns: %d paint(s), at most %d in one turn, max depth %d\n", turns,
-                root.paints - before, most_in_one_turn, root.max_depth);
+    // Frames stay a refresh apart, and the animation keeps advancing.
+    const Pacing p = animate_in_turns(root, 0.3, 0.01);
+    std::printf("%d turns (longest %.1f ms): %d paint(s), at most %d in one turn, "
+                "%d over the pacing bound, max depth %d\n",
+                p.turns, p.longest_turn_ms, p.painted, p.most_in_one_turn, p.worst_excess,
+                root.max_depth);
     CHECK(root.max_depth == 1);
-    CHECK(most_in_one_turn <= 1);
-    CHECK(root.paints - before >= 5);  // control: the animation advanced
+    CHECK(p.worst_excess <= 0);
+    CHECK(p.painted >= 5);  // control: the animation advanced
+
+    root.animating = false;
+    for (int i = 0; i < 5; ++i) one_turn();
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+// The bound above is per elapsed time, not per turn: a turn longer than a
+// refresh, as a loaded machine produces, holds more than one paced frame and
+// is still within it. Turns here last several refreshes on any machine.
+FRAMEWORK_TEST(a_turn_longer_than_a_refresh_holds_paced_frames) {
+    Animator root;
+    root.animating = true;
+    auto host = make_host(root);
+    if (!has_gpu(host.get())) return;
+    NSWindow* window = hidden_window();
+    host->attach_to_parent((__bridge void*)window.contentView);
+
+    const Pacing p = animate_in_turns(root, 0.4, 0.05);
+    std::printf("%d long turns (longest %.1f ms): %d paint(s), at most %d in one turn, "
+                "%d over the pacing bound, max depth %d\n",
+                p.turns, p.longest_turn_ms, p.painted, p.most_in_one_turn, p.worst_excess,
+                root.max_depth);
+    CHECK(root.max_depth == 1);
+    CHECK(p.worst_excess <= 0);
+    CHECK(p.most_in_one_turn >= 2);  // control: a turn did hold several frames
 
     root.animating = false;
     for (int i = 0; i < 5; ++i) one_turn();
@@ -140,7 +210,7 @@ FRAMEWORK_TEST(an_animating_view_paints_about_once_per_display_frame) {
                            : 60.0;
     std::printf("animating for %.1f s: %d paint(s), %.0f per second, display %.0f fps\n",
                 seconds, painted, painted / seconds, fps);
-    // Paced by the display, not by how fast the main queue spins.
+    // Paced by the display, not by how fast the run loop spins.
     CHECK(painted <= static_cast<int>(1.5 * fps * seconds) + 2);
     CHECK(painted >= static_cast<int>(fps * seconds / 4));  // control: it animated
     // Each paint reached the screen's drawable, not only the canvas.
