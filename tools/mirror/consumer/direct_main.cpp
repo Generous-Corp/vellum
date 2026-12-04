@@ -2,6 +2,13 @@
 #include <cstring>
 #include <mach-o/dyld.h>
 
+#if __has_include(<vellum/runtime/log.hpp>)
+#include <vellum/runtime/log.hpp>
+#define VELLUM_MIRROR_CHECK_LOG_REGISTRY 1
+// The provider's one log registry accessor (runtime/log.hpp, shared build).
+#define VELLUM_MIRROR_LOG_REGISTRY_SYMBOL "_ZN6vellum7runtime16log_shared_state6detail17log_sink_registryEv"
+#endif
+
 // The units are spelled vellum after the framework transfer and pulp before
 // it; the consumer builds against whichever the install carries.
 #if __has_include(<vellum/canvas/canvas.hpp>)
@@ -49,5 +56,19 @@ int main(int argc, char** argv) {
         return 6;
 
     const auto color = from_hsv({210.0f, 1.0f, 1.0f}, 1.0f);
-    return color.r8() == 0 && color.g8() == 128 && color.b8() == 255 ? 0 : 1;
+    if (!(color.r8() == 0 && color.g8() == 128 && color.b8() == 255))
+        return 1;
+
+#if defined(VELLUM_MIRROR_CHECK_LOG_REGISTRY)
+    // Built with runtime-images.json's compile_definitions, this consumer's
+    // logging reaches the registry the unit libraries log to, so a sink it
+    // installs receives their records.
+    using Registry = vellum::runtime::detail::LogSinkRegistry& (*)();
+    auto const shared = reinterpret_cast<Registry>(dlsym(provider, VELLUM_MIRROR_LOG_REGISTRY_SYMBOL));
+    if (shared == nullptr)
+        return 7;
+    if (&vellum::runtime::detail::log_sink_registry() != &shared())
+        return 8;
+#endif
+    return 0;
 }

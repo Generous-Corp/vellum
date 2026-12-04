@@ -40,6 +40,20 @@ _run("install" "${CMAKE_COMMAND}" --install "${VELLUM_BUILD_DIR}" --prefix "${_p
 file(READ "${_prefix}/share/vellum/runtime-images.json" _runtime_images)
 string(JSON _provider_relative GET "${_runtime_images}" provider)
 string(JSON _canvas_relative GET "${_runtime_images}" canvas)
+# The definitions a raw-path consumer compiles with, as the manifest lists them.
+set(_raw_definitions "")
+string(JSON _raw_definition_count LENGTH "${_runtime_images}" compile_definitions)
+if(_raw_definition_count GREATER 0)
+    math(EXPR _raw_definition_last "${_raw_definition_count} - 1")
+    foreach(_index RANGE ${_raw_definition_last})
+        string(JSON _raw_definition GET "${_runtime_images}" compile_definitions ${_index})
+        list(APPEND _raw_definitions "${_raw_definition}")
+    endforeach()
+endif()
+if(NOT "VELLUM_RUNTIME_LOG_SHARED_STATE=1" IN_LIST _raw_definitions)
+    message(FATAL_ERROR "runtime-images.json does not give raw-path consumers the shared log registry")
+endif()
+string(REPLACE ";" "|" _raw_definitions_arg "${_raw_definitions}")
 set(_provider "${_prefix}/${_provider_relative}")
 set(_canvas "${_prefix}/${_canvas_relative}")
 get_filename_component(_provider_name "${_provider}" NAME)
@@ -439,10 +453,13 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(VELLUM_MIRROR_PREFIX "" CACHE PATH "Installed Vellum prefix")
 set(VELLUM_INSTALL_LIBDIR "lib" CACHE STRING "Installed Vellum library directory")
+set(VELLUM_RAW_DEFINITIONS "" CACHE STRING "compile_definitions from runtime-images.json, |-separated")
+string(REPLACE "|" ";" _raw_definitions "${VELLUM_RAW_DEFINITIONS}")
 add_library(vellum-mirror-direct SHARED IMPORTED)
 set_target_properties(vellum-mirror-direct PROPERTIES
     IMPORTED_LOCATION "${VELLUM_MIRROR_CANVAS}"
-    INTERFACE_INCLUDE_DIRECTORIES "${VELLUM_MIRROR_PREFIX}/mirror/include")
+    INTERFACE_INCLUDE_DIRECTORIES "${VELLUM_MIRROR_PREFIX}/mirror/include"
+    INTERFACE_COMPILE_DEFINITIONS "${_raw_definitions}")
 add_executable(vellum-mirror-direct-consumer direct_main.cpp)
 target_link_libraries(vellum-mirror-direct-consumer PRIVATE vellum-mirror-direct)
 # Retain only the canvas dylib as the explicit link input.
@@ -460,7 +477,8 @@ _run("direct consumer configure" "${CMAKE_COMMAND}"
     ${_generator} -DCMAKE_BUILD_TYPE=Release
     "-DVELLUM_MIRROR_PREFIX=${_prefix}"
     "-DVELLUM_INSTALL_LIBDIR=${VELLUM_INSTALL_LIBDIR}"
-    "-DVELLUM_MIRROR_CANVAS=${_canvas}")
+    "-DVELLUM_MIRROR_CANVAS=${_canvas}"
+    "-DVELLUM_RAW_DEFINITIONS=${_raw_definitions_arg}")
 _run("direct consumer build" "${CMAKE_COMMAND}" --build "${_work}/direct-build")
 _run("direct consumer run" "${_work}/direct-build/vellum-mirror-direct-consumer"
     "@rpath/${_canvas_name}" "${_provider_name}")

@@ -26,9 +26,9 @@ using vellum::view::Point;
 using vellum::view::Rect;
 using vellum::view::View;
 
-// View::DisabledHitTestScope::depth() is an inline member function with a
-// thread_local counter. The scope is opened here; View::hit_test runs in the
-// view library and must see it.
+// View::DisabledHitTestScope's depth is reached through an accessor defined
+// out of line in the view library. The scope is opened here; View::hit_test
+// runs in the view library and must see it.
 FRAMEWORK_TEST(a_hit_test_scope_opened_here_is_seen_by_the_view_library) {
     View parent;
     parent.set_bounds(Rect{0, 0, 100, 100});
@@ -48,8 +48,9 @@ FRAMEWORK_TEST(a_hit_test_scope_opened_here_is_seen_by_the_view_library) {
     CHECK(parent.hit_test(Point{20, 20}) != disabled);
 }
 
-// The log sink registry is a function-local static in an inline function.
-// The sink is installed here; the warning is logged inside the state library.
+// The log sink registry is reached through an accessor defined out of line in
+// the runtime library (<vellum/runtime/log.hpp>, shared build). The sink is
+// installed here; the warning is logged inside the state library.
 FRAMEWORK_TEST(a_log_sink_installed_here_receives_a_record_from_the_state_library) {
     std::mutex mutex;
     std::vector<std::string> records;

@@ -101,7 +101,7 @@ sdk/lib/libvellum-*.a
 sdk/bin/vellum-app-host             # pinned-Skia mode
 sdk/lib/libvellum-authoring.dylib   # pinned-Skia mode
 sdk/lib/libvellum-gpu.dylib         # pinned-Skia mode
-sdk/share/vellum/runtime-images.json # installed paths for the provider and required mirror units
+sdk/share/vellum/runtime-images.json # installed paths for the provider and required mirror units, and the compile_definitions a raw-path consumer must apply
 sdk/lib/libvellum-skia-dawn-provider-<identity>.dylib # pinned-Skia provider closure
 sdk/mirror/lib/libvellum-mirror-foundation-<identity>.dylib # provider runtime dependency
 sdk/mirror/lib/libvellum-mirror-canvas-<identity>.dylib # mirrored canvas runtime

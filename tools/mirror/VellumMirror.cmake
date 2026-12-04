@@ -815,9 +815,12 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
     list(APPEND _vellum_mirror_unit_libraries "${_library}")
 endforeach()
 
-# Raw-path consumers use the same filenames as the exported CMake targets.
+# Raw-path consumers use the same filenames as the exported CMake targets, and
+# compile with the same definitions the unit libraries carry as usage
+# requirements (the shared log registry, <vellum/runtime/log.hpp>).
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/runtime-images.json" CONTENT
 "{
+  \"compile_definitions\": [\"VELLUM_RUNTIME_LOG_SHARED_STATE=1\"],
   \"provider\": \"${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:vellum-skia-dawn-provider>\",
   \"canvas\": \"${VELLUM_MIRROR_INSTALL_DIR}/lib/$<TARGET_FILE_NAME:vellum-mirror-canvas>\",
   \"foundation\": \"${VELLUM_MIRROR_INSTALL_DIR}/lib/$<TARGET_FILE_NAME:vellum-mirror-foundation>\",
