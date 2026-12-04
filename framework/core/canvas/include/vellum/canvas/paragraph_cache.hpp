@@ -30,9 +30,8 @@
 /// frame, such as a meter readout, therefore cycles through probation without
 /// pushing out the labels that are repainted unchanged.
 ///
-/// An entry is not tied to the editor that drew it, so entries can stay after
-/// that editor closes. The key includes the text and the size, so each
-/// distinct string at each size can become its own entry: a readout formatted
+/// The key includes the text and the size, so each distinct string at each
+/// size can become its own entry: a readout formatted
 /// at every value during a drag, or a label whose font size scales
 /// continuously with the window, churns the cache with entries that may never
 /// be drawn again. Show readouts at the precision the label displays and

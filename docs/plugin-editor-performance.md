@@ -19,9 +19,9 @@ on it.
   drawn, and how requests are combined, is the host's policy, so write the
   editor so it works whatever the host does: never call a host's paint or
   present from an input handler, a parameter listener or a timer.
-- **Request from `paint()` only while animating.** Treat a request made during
-  a paint as a request for another frame: a view that makes one
-  unconditionally can keep its host drawing for as long as it is open.
+- **Request from `paint()` only while animating.** A view that requests a
+  repaint from every paint can keep its host drawing for as long as it is
+  open.
 - **Don't assume a frame clock.** `View::frame_clock()` is null when no
   ancestor has one, and an embedding host may install none. Clock
   subscribers and clock-driven animation then never tick, and nothing reports
@@ -70,34 +70,34 @@ on it.
 ## Open, load and memory
 
 - **Prewarm scripts where the embedding supports it.** Compile an editor's
-  scripts off the open path, for example when the plug-in loads (Pulp offers
-  this through `Processor::editor_prewarm()`). Confirm it with a trace of a
+  scripts off the open path, for example when the plug-in loads, using the
+  embedding's prewarm hook if it has one. Confirm it with a trace of a
   cold process, where the compile should run on a worker thread before the
   editor opens. Equal open times with and without prewarm prove nothing,
   because a warm cache can hide the difference.
 - **Declare the background.** Tell the embedding the colour the editor's root
-  paints, so whatever the host shows before the first frame matches it (in
-  Pulp, `Processor::editor_background()`). If the colours differ, every open
-  can flash.
+  paints, so whatever the host shows before the first frame matches it. If
+  the colours differ, every open can flash.
 - **Load UI code at the first open.** Dead-strip, hide inline symbols, export
   a deliberate ABI, and keep the editor's code in an image only an open editor
   loads, so audio-only instances, scans and bounces pay nothing for it.
 - **Keep cache keys few.** The canvas paragraph cache is process-wide and
-  bounded, and an entry is not tied to the editor that drew it, so entries
-  can stay after that editor closes. Its key includes the text and the size,
-  so each distinct string at each size can become its own entry, and many
-  one-off keys churn the cache. Show readouts at the precision the label
+  bounded. Its key includes the text and the size, so each distinct string
+  at each size can become its own entry, and many one-off keys churn the
+  cache. Show readouts at the precision the label
   displays, and change font sizes that scale with the window in steps. Give
   any cache you own a budget.
 
 ## Measuring
 
 Compare the Vellum build (B) with the same product's Pulp-UI build (A) on the
-same machine and load, in CLAP, AU and VST3, at 1x and 2x. Take two
-independent sets of at least 10 runs of A: for each metric, the noise floor is
-the absolute difference between their medians. Then take at least 10 runs of
-B. B passes a metric when its median is at or below A's median plus that
-floor. Pulp's `tools/testing/daw-smoke/reaper_perf_capture.py --recipe
+same machine and load, in CLAP, AU and VST3, at 1x and 2x. In one session,
+run three sets in rotation (A1, A2, B, A1, A2, B, ...) until each has at least
+10 runs, after one discarded warm-up run of each build. Keep every other run;
+a run that crashed or never opened the editor fails the comparison rather than
+being dropped. For each metric, the noise floor is the absolute difference
+between the medians of A1 and A2, and B passes when its median is at or below
+the median of A1 and A2 together plus that floor. Pulp's `tools/testing/daw-smoke/reaper_perf_capture.py --recipe
 row10-editor-ab` runs a stricter version of this comparison (a permutation
 test per metric). The
 [parity tools](../tools/parity/README.md) record the host-side observations.
