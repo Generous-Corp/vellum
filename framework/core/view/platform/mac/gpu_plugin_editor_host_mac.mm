@@ -239,7 +239,21 @@ BOOL super_bool_event(id self, SEL selector, NSEvent* event) {
     return reinterpret_cast<BOOL (*)(objc_super*, SEL, NSEvent*)>(objc_msgSendSuper)(&sup, selector, event);
 }
 
+id super_id(id self, SEL selector) {
+    objc_super sup{self, [VellumMirrorMetalView class]};
+    return reinterpret_cast<id (*)(objc_super*, SEL)>(objc_msgSendSuper)(&sup, selector);
+}
+
 void install_key_ownership(Class cls) {
+    // AppKit asks a text-input client view for its input context when the
+    // view joins or leaves a window, and the first such request initializes
+    // NSTextInputContext, which soft-links hundreds of system frameworks into
+    // a host that may never type. The editor offers one only while a text
+    // field is focused, which is also the only time it takes typed text.
+    add_typed_method(cls, @selector(inputContext), std::string(@encode(id)) + "@:", ^id(VellumMirrorView* host) {
+        if (!text_input_focused(host.rootView)) return nil;
+        return super_id(host, @selector(inputContext));
+    });
     add_typed_method(cls, @selector(acceptsFirstResponder), std::string(@encode(BOOL)) + "@:", ^BOOL(VellumMirrorView* host) {
         return editor_should_hold_keyboard(host.rootView);
     });
