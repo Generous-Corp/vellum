@@ -340,6 +340,57 @@ FRAMEWORK_TEST(a_daw_that_takes_the_keyboard_during_a_forwarded_key_keeps_it) {
     }
 }
 
+// A scripted dialog is a claimed popover whose accessible role is dialog. It
+// keeps the keys that operate it, as a ModalOverlay does: Tab and Shift-Tab move
+// focus and wrap inside it. A claimed popover with no dialog role is a menu for
+// keyboard purposes, so Tab goes to the DAW. Musical Typing keys reach the DAW
+// in both.
+FRAMEWORK_TEST(a_dialog_role_popover_keeps_tab_and_a_plain_popover_does_not) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        for (const bool dialog : {true, false}) {
+            Daw daw;
+            Editor e;
+            CHECK(e.open(daw.content));
+            if (!e.view)
+                return;
+            auto popover_owned = std::make_unique<View>();
+            View* popover = popover_owned.get();
+            popover->set_bounds({50, 50, 300, 200});
+            auto first_owned = std::make_unique<View>();
+            View* first = first_owned.get();
+            first->set_focusable(true);
+            first->set_bounds({10, 10, 80, 30});
+            popover->add_child(std::move(first_owned));
+            auto second_owned = std::make_unique<View>();
+            View* second = second_owned.get();
+            second->set_focusable(true);
+            second->set_bounds({110, 10, 80, 30});
+            popover->add_child(std::move(second_owned));
+            e.root.add_child(std::move(popover_owned));
+            if (dialog)
+                popover->set_access_role(View::AccessRole::dialog);
+            popover->claim_overlay();
+            popover->set_overlay_consumes_outside_click(true);
+            transfer_input_focus(e.root, first);
+            e.sync();
+            CHECK(daw.window.firstResponder == e.view);
+
+            daw.press(@"a", 0);
+            CHECK(daw.daw_downs() == 1);
+            daw.press(@"\t", 48);
+            if (dialog) {
+                CHECK(focused_input_under_root(e.root) == second);
+                daw.press(@"\t", 48);
+                CHECK(focused_input_under_root(e.root) == first);
+                CHECK(daw.daw_downs() == 1);
+            } else {
+                CHECK(daw.daw_downs() == 2);
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main() {

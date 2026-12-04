@@ -258,13 +258,32 @@ bool is_command_or_control(NSEvent* event) {
     return (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0;
 }
 
-// The topmost modal dialog on screen under `root`, or nullptr. Topmost = last
+// The topmost ModalOverlay on screen under `view`, or nullptr. Topmost = last
 // child wins, depth first, as it is painted; a hidden subtree is not on screen.
-ModalOverlay* open_modal_dialog(View* root) {
-    if (root == nullptr || !root->visible()) return nullptr;
-    for (std::size_t i = root->child_count(); i > 0; --i)
-        if (ModalOverlay* modal = open_modal_dialog(root->child_at(i - 1))) return modal;
-    return dynamic_cast<ModalOverlay*>(root);
+ModalOverlay* topmost_modal_overlay(View* view) {
+    if (view == nullptr || !view->visible()) return nullptr;
+    for (std::size_t i = view->child_count(); i > 0; --i)
+        if (ModalOverlay* modal = topmost_modal_overlay(view->child_at(i - 1))) return modal;
+    return dynamic_cast<ModalOverlay*>(view);
+}
+
+// The modal dialog on screen under `root`, or nullptr. A dialog is what the
+// framework already treats as modal for pointer input: a ModalOverlay, or the
+// active claimed overlay whose accessible role is dialog (role="dialog" or
+// role="alertdialog" in a scripted UI). A claimed popover with any other role
+// is a menu for keyboard purposes.
+View* open_modal_dialog(View* root) {
+    if (root == nullptr) return nullptr;
+    if (ModalOverlay* modal = topmost_modal_overlay(root)) return modal;
+    auto* state = root->existing_interaction();
+    View* overlay = state != nullptr ? state->active_overlay : nullptr;
+    if (overlay == nullptr || overlay->access_role() != View::AccessRole::dialog) return nullptr;
+    View* top = overlay;
+    for (View* v = overlay; v != nullptr; v = v->parent()) {
+        if (!v->visible()) return nullptr;
+        top = v;
+    }
+    return top == root ? overlay : nullptr;
 }
 
 // The keys a modal dialog keeps: the user is working in it, so Tab and
@@ -293,7 +312,7 @@ bool is_modal_dialog_key(KeyCode key, std::uint16_t modifiers) {
 //   dialog takes the menu rule while it is open.
 // The modal dialog whose key rule applies now, or nullptr when a text field,
 // an open menu or a navigation claim has the keyboard instead.
-ModalOverlay* modal_owning_keys(View* root) {
+View* modal_owning_keys(View* root) {
     if (root == nullptr || text_input_focused(root)) return nullptr;
     View* focus = focused_under(root);
     if (ComboBox::active_popup_in(*root) != nullptr ||
@@ -316,7 +335,7 @@ bool editor_keeps_key(View* root, NSEvent* event) {
 // no dialog owns the keys or the key is not Tab.
 bool move_focus_in_modal(VellumMirrorView* host, NSEvent* event) {
     View* root = host.rootView;
-    ModalOverlay* modal = modal_owning_keys(root);
+    View* modal = modal_owning_keys(root);
     KeyEvent key;
     key.key = mac_geometry::key_code_from_ns(event.keyCode);
     key.modifiers = mac_geometry::modifiers_from_ns_flags(event.modifierFlags);
