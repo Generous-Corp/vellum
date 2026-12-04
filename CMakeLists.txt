@@ -417,6 +417,15 @@ if(VELLUM_BUILD_TESTS)
                 "$<TARGET_FILE:vellum-dawn-provider-topology-test>"
                 "$<TARGET_FILE:vellum-gpu>"
                 "$<TARGET_FILE:vellum-skia-dawn-provider>")
+        if(APPLE)
+            # The provider is dead-stripped against its export list: unreachable
+            # archive code is gone, and exports, initializers and Objective-C
+            # classes remain.
+            add_test(NAME vellum.provider-dead-strip
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/test_provider_dead_strip.py"
+                    "$<TARGET_FILE:vellum-skia-dawn-provider>")
+        endif()
 
         add_executable(vellum-legacy-config-caller-test
             graphics/tests/legacy_config_caller_test.cpp)
