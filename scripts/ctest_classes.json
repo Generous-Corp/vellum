@@ -281,6 +281,8 @@
       "vellum.framework.native-trace",
       "vellum.framework.plugin-view-host-first-frame",
       "vellum.framework.plugin-view-host-first-frame-required-failure",
+      "vellum.framework.plugin-view-host-first-mouse",
+      "vellum.framework.plugin-view-host-first-mouse-required-failure",
       "vellum.framework.plugin-view-host-offscreen",
       "vellum.framework.plugin-view-host-offscreen-required-failure",
       "vellum.framework.plugin-view-host-reentrant-paint",
