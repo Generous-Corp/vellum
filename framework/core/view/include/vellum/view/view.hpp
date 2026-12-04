@@ -999,11 +999,13 @@ public:
     /// `requestAnimationFrame` callbacks reach the host's invalidator.
     /// See `WidgetBridge::set_repaint_callback` for the override path.
     ///
-    /// The request marks the view dirty and returns; for an ordinary request
-    /// the host presents at its next frame, at most once per refresh. A
-    /// request made from `paint()`
-    /// asks for the frame after this one, so make it only while something is
-    /// animating.
+    /// The request marks the attached host dirty (`WindowHost::mark_dirty()`,
+    /// or `PluginViewHost::mark_dirty_full()`) and returns; when the frame is
+    /// drawn, and how requests coalesce, is the host's policy.
+    /// The macOS plug-in editor host queues one frame on the next main-loop
+    /// turn, and a request made while a paint runs waits one display
+    /// refresh. Either way a request from `paint()` asks for another frame,
+    /// so make it only while something is animating.
     void request_repaint();
 
     /// Ask the host for a frame without marking any damage: the frame's own
