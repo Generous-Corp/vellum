@@ -33,6 +33,20 @@
 - (BOOL)performKeyEquivalent:(NSEvent*)event { ++_equivalents; return NO; }
 @end
 
+// Counts every change of a window's first responder.
+@interface FirstResponderCounter : NSObject
+@property(nonatomic) int changes;
+@end
+
+@implementation FirstResponderCounter
+- (void)observeValueForKeyPath:(NSString*)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary*)change
+                       context:(void*)context {
+    ++_changes;
+}
+@end
+
 namespace {
 
 using namespace vellum::view;
@@ -200,6 +214,50 @@ FRAMEWORK_TEST(a_focused_text_field_keeps_its_keys_and_returns_the_keyboard) {
         f.press(@"b", 11);
         CHECK(f.daw.downs == before + 1);
         CHECK(f.field->text() == "ac");
+    }
+}
+
+// A click that focuses nothing that takes keys leaves the DAW's keyboard where
+// it was: on whichever of the DAW's views held it, not on the editor and not
+// on the DAW's container. Moving first responder, even briefly, also makes
+// AppKit initialize its text-input machinery, which loads hundreds of system
+// frameworks into the host process. A click into a text field does take the
+// keyboard, and leaving the field gives it back to that same view.
+FRAMEWORK_TEST(a_click_off_a_text_field_never_moves_the_daws_keyboard) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Fixture f;
+        CHECK(f.open());
+        if (!f.editor_view)
+            return;
+        KeyRecordingHost* daw_field = [[KeyRecordingHost alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
+        [f.daw addSubview:daw_field];
+        CHECK([f.window makeFirstResponder:daw_field]);
+        FirstResponderCounter* counter = [FirstResponderCounter new];
+        [f.window addObserver:counter forKeyPath:@"firstResponder" options:0 context:nullptr];
+
+        [f.editor_view mouseDown:f.mouse(NSEventTypeLeftMouseDown, 50, 50)];
+        [f.editor_view mouseUp:f.mouse(NSEventTypeLeftMouseUp, 50, 50)];
+        CHECK(f.window.firstResponder == daw_field);
+        CHECK(counter.changes == 0);
+        f.press(@"a", 0);
+        CHECK(daw_field.downs == 1);
+
+        // A click into the text field takes the keyboard for the field.
+        [f.editor_view mouseDown:f.mouse(NSEventTypeLeftMouseDown, 260, 20)];
+        [f.editor_view mouseUp:f.mouse(NSEventTypeLeftMouseUp, 260, 20)];
+        CHECK(focused_input_under_root(f.root) == f.field);
+        CHECK(f.window.firstResponder == f.editor_view);
+        f.press(@"x", 7);
+        CHECK(f.field->text() == "x");
+        CHECK(daw_field.downs == 1);
+
+        // Clicking a knob ends the edit and returns the keyboard to the DAW
+        // view that had it.
+        [f.editor_view mouseDown:f.mouse(NSEventTypeLeftMouseDown, 50, 50)];
+        [f.editor_view mouseUp:f.mouse(NSEventTypeLeftMouseUp, 50, 50)];
+        CHECK(f.window.firstResponder == daw_field);
+        [f.window removeObserver:counter forKeyPath:@"firstResponder"];
     }
 }
 
