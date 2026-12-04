@@ -527,6 +527,20 @@ FRAMEWORK_TEST(an_au_open_into_a_window_at_the_screen_scale_still_presents) {
     au_open_takes_one_drawable([NSScreen mainScreen].backingScaleFactor, false);
 }
 
+// A host whose view was never parented still paints when asked: a caller that
+// renders an editor it never shows (a test, a capture) gets its frame.
+FRAMEWORK_TEST(an_unparented_host_still_presents_its_first_frame) {
+    OpeningRoot root;
+    auto host = make_host(root, false);
+    if (!has_gpu(host.get()))
+        return;
+    NSView* view = (__bridge NSView*)host->native_handle();
+    const DrawableLog log(view);
+    CHECK(host->present_first_frame());
+    CHECK(log.sizes().size() == 1);
+    CHECK(root.paints == 1);
+}
+
 // The CLAP and VST3 order: the editor is attached into the host's window (not
 // yet shown on a first open, shown on a reopen), opened, and its first frame
 // presented by the caller.

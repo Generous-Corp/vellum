@@ -576,14 +576,16 @@ public:
         // field); a frame is where that is noticed.
         if (shares_keyboard_) sync_key_focus(view_, true);
         if (!root_presentation_allowed() || paint_held_) return false;
-        // A view in no window is composited nowhere, and its layer takes the
-        // main screen's backing scale, which need not be the window's. An AU
-        // view factory builds, sizes and presents its editor before the host
-        // puts it in a window: the frame waits for the window. AppKit reports
-        // a backing change as the view joins one, at any scale, and that
-        // paints the frame (see handle_backing_change()) before the move
-        // returns, at the window's own scale.
-        if (!offscreen_ && view_.window == nil) {
+        // A view parented into a container that is in no window is composited
+        // nowhere, and its layer takes the main screen's backing scale, which
+        // need not be the window's. An AU view factory attaches, opens and
+        // presents its editor before the host puts the container in a window:
+        // the frame waits for the window. AppKit reports a backing change as
+        // the view joins one, at any scale, and that paints the frame (see
+        // handle_backing_change()) before the move returns, at the window's
+        // own scale. A view with no parent at all still paints, so a caller
+        // can render an editor it never shows.
+        if (!offscreen_ && view_.superview != nil && view_.window == nil) {
             mark_waiting_for_window(view_);
             return false;
         }
