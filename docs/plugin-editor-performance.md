@@ -42,17 +42,20 @@ on it.
 - **Stop timers when idle.** A timer started by a click should stop on the
   first tick with no work. A stop condition that reads "the frame clock has no
   subscribers" never holds when there is no clock.
-- **One frame per resize step.** Record the new size during a live resize and
-  paint once at the next frame, rather than resizing the surfaces and painting
-  inside each resize call. Open at the final size, so the first presented
-  frame is not resized.
+- **Keep resize steps cheap.** During a live resize, editor code should only
+  record the new size and lay out; never paint, present or rebuild resources
+  per step. How often the surface is repainted while resizing is the host's
+  part: the built-in macOS plug-in host currently resizes its surfaces and
+  paints inside each `set_size()` call, so one present per step at the next
+  frame is a host change, not something an editor can do. Open at the final
+  size, so the first presented frame is not resized.
 - **One relayout per user action.** A host can lay out and paint inside each
   relayout request. Change all the state an action touches, then request once.
 - **Invalidate layout when state changes outside input.** Lay-out on request
   is the safe assumption. If a poll, an idle tick or any other non-input path
   changes something that affects layout (a minimum height, a content size, a
   scroll extent), call `invalidate_layout()` and request a repaint, or the old
-  layout can stay on screen until the next click.
+  layout can stay on screen.
 - **Coalesce drags.** Deliver pointer motion once per frame with the latest
   sample, and write no framework state per sample.
 
@@ -60,7 +63,10 @@ on it.
 
 - **The first click should work.** A press on a control in a window that is
   not key should reach the control, not only bring the window forward. On
-  macOS that means the plug-in host view answers YES to `acceptsFirstMouse:`.
+  macOS that is the host view's part (`acceptsFirstMouse:` answering YES);
+  editor code cannot change it. The built-in macOS plug-in host view
+  currently inherits AppKit's default, NO, so measure first-click behaviour
+  against the host you ship on.
 - **A knob click shouldn't take the keyboard.** Take first responder only
   while a text field (or a control that navigates by keyboard while open, such
   as an open combo box) is focused, and return the keyboard to the view that
