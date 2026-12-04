@@ -928,14 +928,6 @@ def verify_framework(root, *args, **kwargs):
         found = re.search(r"judging (?:[0-9a-f]{64}|[0-9a-f]{40}) against merge base ((?:[0-9a-f]{64}|[0-9a-f]{40}))", done.stdout)
         return found.group(1) if found else ""
 
-    def test_judged_against_accepts_sha256_ids_and_rejects_other_lengths(self):
-        sha256 = "a" * 64
-        self.assertEqual(self.judged_against(subprocess.CompletedProcess(
-            [], 0, stdout=f"judging {sha256} against merge base {sha256}\n", stderr="")), sha256)
-        short = "a" * 39
-        self.assertEqual(self.judged_against(subprocess.CompletedProcess(
-            [], 0, stdout=f"judging {short} against merge base {short}\n", stderr="")), "")
-
     def test_a_carried_head_is_judged_from_where_it_meets_main(self):
         # Control: the stale payload base would count M's rule edits as the
         # pull request's, which is the defect.

@@ -11,11 +11,11 @@ import tempfile
 import unittest
 
 try:
-    from .git_test_environment import disable_auto_maintenance
+    from .git_test_environment import disable_auto_maintenance, run_git
 except ImportError:  # Direct script execution.
     import sys
     sys.path.append(str(Path(__file__).resolve().parent))  # -I drops the script dir; append keeps the standard library first
-    from git_test_environment import disable_auto_maintenance
+    from git_test_environment import disable_auto_maintenance, run_git
 
 disable_auto_maintenance()
 
@@ -67,6 +67,23 @@ class ReceiverTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
+
+    def test_require_commit_accepts_sha256_head_and_rejects_its_prefixes(self) -> None:
+        repo = Path(self.temporary.name) / "sha256"
+        repo.mkdir()
+        run_git(repo, "init", "-q", "--object-format=sha256")
+        run_git(repo, "commit", "-qm", "base", "--allow-empty")
+        head = run_git(repo, "rev-parse", "HEAD").strip()
+        self.assertEqual(len(head), 64)
+        self.assertEqual(receiver.require_commit(repo, head, "head"), head)
+
+        for length in range(40, 64):
+            with self.subTest(length=length):
+                prefix = head[:length]
+                self.assertEqual(run_git(repo, "rev-parse", "--verify", f"{prefix}^{{commit}}").strip(), head)
+                message = "did not resolve exactly" if length == 40 else "must be a full lowercase commit SHA"
+                with self.assertRaisesRegex(receiver.ReceiverError, message):
+                    receiver.require_commit(repo, prefix, "head")
 
     def set_cursor(self, commit: str) -> None:
         write_json(
