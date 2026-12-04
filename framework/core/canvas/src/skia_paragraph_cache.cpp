@@ -6,6 +6,7 @@
 
 #include "skia_paragraph_cache.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <list>
 #include <unordered_map>
@@ -42,6 +43,17 @@ struct ParagraphKeyHash {
     }
 };
 
+// Every key field except the size: two keys that differ only in size are
+// the same text in the same style.
+bool same_text_and_style(const ParagraphKey& a, const ParagraphKey& b) {
+    return a.text == b.text && a.families == b.families &&
+           a.primary_typeface == b.primary_typeface && a.weight == b.weight &&
+           a.slant == b.slant && a.letter_spacing == b.letter_spacing && a.ltr == b.ltr &&
+           a.hinting == b.hinting && a.glyph_hinting == b.glyph_hinting &&
+           a.fake_missing_font_styles == b.fake_missing_font_styles &&
+           a.features == b.features && a.font_generation == b.font_generation;
+}
+
 using Entry = std::shared_ptr<CachedParagraph>;
 
 struct State {
@@ -50,6 +62,7 @@ struct State {
         Entry entry;
         bool is_protected = false;
         Lru::iterator position;
+        std::uint64_t last_use = 0; // State::tick at the latest store or hit
     };
     using Map = std::unordered_map<ParagraphKey, Slot, ParagraphKeyHash>;
 
@@ -63,6 +76,7 @@ struct State {
     std::size_t max_entries = ParagraphCache::kDefaultMaxEntries;
     std::size_t max_bytes = ParagraphCache::kDefaultMaxBytes;
     std::size_t bytes = 0;
+    std::uint64_t tick = 0; // advanced by every store and hit
     ParagraphCache::Stats stats;
     ParagraphCache::BuildObserver observer;
     // Entries dropped under the lock, destroyed by the caller after it
@@ -123,7 +137,28 @@ struct State {
         }
     }
 
+    // Drop the least recently used sizes of @p key's text and style until at
+    // most kMaxSizesPerText remain, never @p key itself. A build is far rarer
+    // and costlier than this walk over the map.
+    void evict_extra_sizes(const ParagraphKey& key) {
+        std::vector<Map::iterator> sizes;
+        for (auto it = map.begin(); it != map.end(); ++it)
+            if (!(it->first == key) && same_text_and_style(it->first, key))
+                sizes.push_back(it);
+        const std::size_t keep = ParagraphCache::kMaxSizesPerText - 1;
+        if (sizes.size() <= keep)
+            return;
+        std::sort(sizes.begin(), sizes.end(), [](Map::iterator a, Map::iterator b) {
+            return a->second.last_use < b->second.last_use;
+        });
+        for (std::size_t i = 0; i < sizes.size() - keep; ++i) {
+            erase(sizes[i]);
+            ++stats.evictions;
+        }
+    }
+
     void touch(Slot& slot) {
+        slot.last_use = ++tick;
         if (slot.is_protected) {
             protected_lru.splice(protected_lru.begin(), protected_lru, slot.position);
             return;
@@ -228,9 +263,11 @@ find_or_build_paragraph(ParagraphKey key,
             if (auto it = s.map.find(key); it != s.map.end()) {
                 entry = it->second.entry; // another thread built it first
             } else {
+                s.evict_extra_sizes(key);
                 s.probation.push_front(key);
                 s.bytes += entry->bytes;
-                s.map.emplace(std::move(key), State::Slot{entry, false, s.probation.begin()});
+                s.map.emplace(std::move(key),
+                              State::Slot{entry, false, s.probation.begin(), ++s.tick});
                 s.evict_to_limits();
             }
         }
