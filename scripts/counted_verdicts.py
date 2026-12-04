@@ -27,15 +27,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from object_id import FULL_OBJECT_ID_RE
-
 SHIPYARD_CONFIG = Path(".shipyard/config.toml")
 FLEET_APP = "shipyard-local[bot]"
 # Same patterns as Shipyard's ghapp_queue_arm_guard.py.
-_OBJECT_ID = FULL_OBJECT_ID_RE.pattern.removeprefix("^").removesuffix("$")
 MARKER = re.compile(
-    rf"^[ \t]*(?:reviewed:[ \t]*({_OBJECT_ID})"
-    rf"|verdict:[ \t]*(APPROVE|HOLD)[ \t]+head:[ \t]*({_OBJECT_ID}))[ \t]*$"
+    r"^[ \t]*(?:reviewed:[ \t]*([0-9a-f]{64}|[0-9a-f]{40})"
+    r"|verdict:[ \t]*(APPROVE|HOLD)[ \t]+head:[ \t]*([0-9a-f]{64}|[0-9a-f]{40}))[ \t]*$"
 )
 SESSION_STAMP = re.compile(r"<!-- session: ([!-.0-~]+)/([!-~]+?)(?: agent: ([!-~]+?))? -->")
 STAMP_VARIANT = re.compile(r"<!--\s*session\s*:", re.IGNORECASE)

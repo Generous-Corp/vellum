@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-FULL_OBJECT_ID = re.compile(r"^(?:[0-9a-f]{64}|[0-9a-f]{40})$")
+SHA1 = re.compile(r"[0-9a-f]{40}")
 
 
 def tag_purl(repository: str, tag: str) -> str:
@@ -33,8 +33,8 @@ def attestation_problems(
     value: Any, *, repository: str, tag: str, tag_object_sha: str
 ) -> list[str]:
     """Why the attestation does not bind this repository's tag to tag_object_sha."""
-    if FULL_OBJECT_ID.fullmatch(tag_object_sha or "") is None:
-        return ["the expected tag object is not a full Git object ID"]
+    if SHA1.fullmatch(tag_object_sha or "") is None:
+        return ["the expected tag object is not a full SHA-1"]
     if not isinstance(value, dict):
         return ["immutable release attestation is malformed"]
     result = value.get("verificationResult")
@@ -53,8 +53,9 @@ def attestation_problems(
         return ["immutable release attestation has no subjects"]
     expected = tag_purl(repository, tag)
     matches = [row for row in subjects if isinstance(row, dict) and row.get("uri") == expected]
-    algorithm = "sha256" if len(tag_object_sha) == 64 else "sha1"
-    if len(matches) != 1 or matches[0].get("digest") != {algorithm: tag_object_sha}:
+    # TODO: confirm whether GitHub's package subject uses sha256 for Git SHA-256
+    # repositories before accepting 64-character tag object IDs here.
+    if len(matches) != 1 or matches[0].get("digest") != {"sha1": tag_object_sha}:
         return ["immutable release attestation tag object differs"]
     return []
 
