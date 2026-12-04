@@ -13,7 +13,9 @@
 //  - an open menu borrows only its navigation keys and returns the keyboard
 //    when it closes;
 //  - a DAW view that disappeared while the editor held the keyboard is replaced
-//    by the DAW's content view, not by the window.
+//    by the DAW's content view, not by the window;
+//  - a DAW that moves the keyboard to its own control while handling a key the
+//    editor handed it keeps the keyboard.
 //
 // The window is created but never ordered in. Keys are delivered the way AppKit
 // delivers them: -performKeyEquivalent: down the view hierarchy, then -keyDown:
@@ -35,11 +37,15 @@
 // A DAW view: it can hold the keyboard and records the keys that reach it.
 @interface ContractDawView : NSView
 @property(nonatomic) int downs;
+@property(nonatomic, strong) NSView* redirectTo;  // moves the keyboard here on a key
 @end
 
 @implementation ContractDawView
 - (BOOL)acceptsFirstResponder { return YES; }
-- (void)keyDown:(NSEvent*)event { ++_downs; }
+- (void)keyDown:(NSEvent*)event {
+    ++_downs;
+    if (_redirectTo) [self.window makeFirstResponder:_redirectTo];
+}
 - (void)keyUp:(NSEvent*)event {}
 - (BOOL)performKeyEquivalent:(NSEvent*)event { return NO; }
 @end
@@ -102,10 +108,11 @@ struct Daw {
         [window makeFirstResponder:keys];
     }
 
-    NSEvent* key(NSEventType type, NSString* chars, unsigned short code) {
+    NSEvent* key(NSEventType type, NSString* chars, unsigned short code,
+                 NSEventModifierFlags flags = 0) {
         return [NSEvent keyEventWithType:type
                                 location:NSZeroPoint
-                           modifierFlags:0
+                           modifierFlags:flags
                                timestamp:1.0
                             windowNumber:window.windowNumber
                                  context:nil
@@ -295,6 +302,41 @@ FRAMEWORK_TEST(a_vanished_daw_view_falls_back_to_the_daws_content_view) {
         CHECK(daw.window.firstResponder != daw.window);
         daw.press(@"s", 1);
         CHECK(daw.content.downs == 1);
+    }
+}
+
+// The DAW moves the keyboard to one of its own controls while handling a key the
+// editor handed it. That is the DAW taking the keyboard, as a click on its
+// control is: the editor must not take it back after the forward, and the
+// field's input ends.
+FRAMEWORK_TEST(a_daw_that_takes_the_keyboard_during_a_forwarded_key_keeps_it) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        transfer_input_focus(e.root, e.field);
+        e.sync();
+        CHECK(daw.window.firstResponder == e.view);
+
+        // A DAW that only handles the chord leaves the field typing.
+        [e.view keyDown:daw.key(NSEventTypeKeyDown, @"s", 1, NSEventModifierFlagCommand)];
+        CHECK(daw.content.downs == 1);
+        CHECK(focused_input_under_root(e.root) == e.field);
+        CHECK(daw.window.firstResponder == e.view);
+
+        // A DAW that focuses its own control while handling the chord keeps it.
+        daw.content.redirectTo = daw.keys;
+        [e.view keyDown:daw.key(NSEventTypeKeyDown, @"f", 3, NSEventModifierFlagCommand)];
+        CHECK(daw.content.downs == 2);
+        CHECK(daw.window.firstResponder == daw.keys);
+        CHECK(focused_input_under_root(e.root) == nullptr);
+        CHECK(e.field->lost == 1);
+        e.sync();
+        e.host->present_first_frame();
+        CHECK(daw.window.firstResponder == daw.keys);
     }
 }
 

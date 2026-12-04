@@ -151,9 +151,32 @@ bool editor_should_hold_keyboard(View* root) {
 
 constexpr char kPriorResponderKey = 0;
 
-// True while forward_key_to_host briefly hands first responder to the host's
-// view. That handoff is transient and must not release the focused field.
-bool g_forwarding_key_to_host = false;
+// The editor view that is briefly handing first responder to the host's view in
+// forward_key_to_host, or nil. That handoff is transient: that view's resign
+// must not release its focused field. Scoped to the one view and restored on
+// exit, so a nested handoff never clears an outer one's marker.
+NSView* g_key_handoff_view = nil;
+
+struct KeyHandoff {
+    explicit KeyHandoff(NSView* view) : prior(g_key_handoff_view) { g_key_handoff_view = view; }
+    ~KeyHandoff() { g_key_handoff_view = prior; }
+    NSView* prior;
+};
+
+// The host took the keyboard: end the input of a focused text field or
+// navigation view so it does not take the keyboard straight back.
+void end_editor_key_input(NSView* host) {
+    objc_setAssociatedObject(host, &kPriorResponderKey, nil, OBJC_ASSOCIATION_RETAIN);
+    if (View* root = ((VellumMirrorView*)host).rootView) {
+        if (View* focus = focused_under(root)) {
+            if (focus->accepts_text_input() || focus->accepts_navigation_input()) {
+                focus->release_input_focus();
+                focus->on_focus_changed(false);
+                [host setNeedsDisplay:YES];
+            }
+        }
+    }
+}
 
 // The responder to restore is kept as an address only and never dereferenced:
 // it is looked up again in the window's live view tree before use.
@@ -209,11 +232,20 @@ void forward_key_to_host(NSView* self, NSEvent* event, bool is_down) {
         event.timestamp != forwarding_timestamp) {
         const NSTimeInterval previous = forwarding_timestamp;
         forwarding_timestamp = event.timestamp;
-        g_forwarding_key_to_host = true;
-        [win makeFirstResponder:host_view];
-        g_forwarding_key_to_host = false;
+        {
+            const KeyHandoff handoff(self);
+            [win makeFirstResponder:host_view];
+        }
         if (is_down) [host_view keyDown:event]; else [host_view keyUp:event];
-        if (self.superview != nil && self.window != nil) [self.window makeFirstResponder:self];
+        // Take the keyboard back only if the host left it where the handoff put
+        // it. A host that moved it to one of its own controls while handling the
+        // key has taken the keyboard, as a click on a host control does.
+        if (self.superview != nil && self.window != nil) {
+            if (self.window.firstResponder == host_view)
+                [self.window makeFirstResponder:self];
+            else if (self.window.firstResponder != self)
+                end_editor_key_input(self);
+        }
         forwarding_timestamp = previous;
         return;
     }
@@ -344,18 +376,7 @@ void install_key_ownership(Class cls) {
     // The host moved the keyboard elsewhere: a text field left open would
     // otherwise take it straight back.
     add_typed_method(cls, @selector(resignFirstResponder), std::string(@encode(BOOL)) + "@:", ^BOOL(VellumMirrorView* host) {
-        if (g_forwarding_key_to_host)
-            return super_bool(host, @selector(resignFirstResponder));
-        objc_setAssociatedObject(host, &kPriorResponderKey, nil, OBJC_ASSOCIATION_RETAIN);
-        if (View* root = host.rootView) {
-            if (View* focus = focused_under(root)) {
-                if (focus->accepts_text_input() || focus->accepts_navigation_input()) {
-                    focus->release_input_focus();
-                    focus->on_focus_changed(false);
-                    [host setNeedsDisplay:YES];
-                }
-            }
-        }
+        if (g_key_handoff_view != host) end_editor_key_input(host);
         return super_bool(host, @selector(resignFirstResponder));
     });
     add_typed_method(cls, @selector(keyDown:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
