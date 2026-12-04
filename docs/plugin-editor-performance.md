@@ -24,9 +24,10 @@ on it.
   unconditionally can keep its host drawing for as long as it is open.
 - **Don't assume a frame clock.** `View::frame_clock()` is null when no
   ancestor has one, and an embedding host may install none. Clock
-  subscribers, `requestAnimationFrame` and clock-driven animation then never
-  tick, and nothing reports it: an analyser or a menu animation simply
-  freezes. Subscribe in `on_frame_clock_changed()` when a clock exists and
+  subscribers and clock-driven animation then never tick, and nothing reports
+  it: an analyser or a menu animation simply freezes.
+  (`requestAnimationFrame` asks the host for a frame itself, so it does not
+  need a clock.) Subscribe in `on_frame_clock_changed()` when a clock exists and
   something is moving, return `false` from the subscriber once it settles,
   release the subscription when the clock changes or the view goes away
   (check the clock's `liveness_token()` first), and otherwise advance from the
@@ -92,12 +93,13 @@ on it.
 ## Measuring
 
 Compare the Vellum build (B) with the same product's Pulp-UI build (A) on the
-same machine and load, in CLAP, AU and VST3, at 1x and 2x. Run each side at
-least 10 times, and run A against A first: the spread of that A/A comparison
-is the noise floor. B passes a metric when its median is at or below A's
-median plus that floor. Pulp's `tools/testing/daw-smoke/reaper_perf_capture.py
---recipe row10-editor-ab` runs this comparison with a distribution-free test
-per metric. The
+same machine and load, in CLAP, AU and VST3, at 1x and 2x. Take two
+independent sets of at least 10 runs of A: for each metric, the noise floor is
+the absolute difference between their medians. Then take at least 10 runs of
+B. B passes a metric when its median is at or below A's median plus that
+floor. Pulp's `tools/testing/daw-smoke/reaper_perf_capture.py --recipe
+row10-editor-ab` runs a stricter version of this comparison (a permutation
+test per metric). The
 [parity tools](../tools/parity/README.md) record the host-side observations.
 
 - **Open time ends at the first frame with content**, not when attach returns
