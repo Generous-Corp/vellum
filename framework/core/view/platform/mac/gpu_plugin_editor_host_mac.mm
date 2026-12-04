@@ -571,13 +571,20 @@ public:
         // the host paints itself (attach, resize, backing change,
         // present_first_frame) are presented with the transaction instead:
         // the GPU work finishes first and one flush commits the layer's
-        // geometry and its contents together, window or not. The window closes
-        // at the first ordinary frame or kOpenSettleWindow after the view was
-        // parented, whichever comes first, so a later live resize of an editor
-        // that never repaints on its own does not wait on the GPU each step.
+        // geometry and its contents together. The window closes at the first
+        // ordinary frame or kOpenSettleWindow after the view was parented,
+        // whichever comes first, so a later live resize of an editor that
+        // never repaints on its own does not wait on the GPU each step.
+        // Only a window on screen is composited by that commit. An AU host
+        // puts the editor in its window before showing the window, and a
+        // present made with the transaction into a window not yet shown can be
+        // lost: the window then appears blank, or with whatever the layer held
+        // before. Outside a visible window the frame is an ordinary present,
+        // which lands before the window is first composited.
         const bool with_transaction =
             settling_depth_ > 0 && !live_frame_presented_ &&
-            std::chrono::steady_clock::now() - parented_at_ < kOpenSettleWindow;
+            std::chrono::steady_clock::now() - parented_at_ < kOpenSettleWindow &&
+            view_.window.isVisible;
         CAMetalLayer* layer = view_.metalLayer;
         // This frame answers every request made before it. A request made
         // while it lays out or paints stays set for the next refresh.
