@@ -549,7 +549,18 @@ const scopeBootstrap = String.raw`(() => {
     });
   }
   globalThis.__codegenScope = makeScope();
-  globalThis.__codegenState = state;
+  // Keep verdict state in this bootstrap closure. The generated script runs
+  // in sloppy mode, where top-level this is the context global, so any
+  // mutable state placed there could be replaced or cleared by generated
+  // code. The host captures this accessor and removes its global reference
+  // before evaluating the script.
+  globalThis.__codegenReadState = () => ({
+    failed: state.failed,
+    messages: Array.from(state.messages, String),
+    pending: state.pending,
+    injectedCalls: state.injectedCalls,
+    dispatchedKeys: Array.from(state.dispatchedKeys, String),
+  });
 })();`;
 
 // Async work the generated code starts on its own fails the run too: a
@@ -575,13 +586,20 @@ function runScripts() {
     });
     try { vm.runInContext(scopeBootstrap, context, { timeout: 2000 }); }
     catch (e) { fail('SCOPE SETUP ' + file + ': ' + describe(e)); handled++; continue; }
-    contexts.push(context);
+    const readState = context.__codegenReadState;
+    delete context.__codegenReadState;
+    if (typeof readState !== 'function') {
+      fail('SCOPE STATE ' + file + ': missing state accessor');
+      handled++;
+      continue;
+    }
+    contexts.push({ context, readState });
     // A script must run to its end: an exception or a timeout stops it before
     // later statements (and any injected call among them) run, so it fails.
     try { script.runInContext(context, { timeout: 2000 }); }
     catch (e) { fail('STOPPED ' + file + ': ' + describe(e)); }
     try {
-      dispatchedKeys = Array.from(context.__codegenState.dispatchedKeys, String);
+      dispatchedKeys = Array.from(readState().dispatchedKeys, String);
     } catch (e) { fail('SCOPE STATE ' + file + ': ' + describe(e)); }
     handled++;
   }
@@ -590,9 +608,9 @@ function runScripts() {
 function finish() {
   if (finished) return;
   finished = true;
-  for (const context of contexts) {
+  for (const { readState } of contexts) {
     try {
-      const state = context.__codegenState;
+      const state = readState();
       for (const message of state.messages) console.log(message);
       failed = failed || state.failed;
       if (state.pending) {
@@ -617,7 +635,7 @@ try { runScripts(); } catch (e) { fail('RUNNER: ' + describe(e)); }
 // injected call is counted. If callback or thunk promises remain pending,
 // give them a bounded deadline before failing the run.
 setImmediate(() => setImmediate(() => {
-  if (contexts.some((context) => context.__codegenState && context.__codegenState.pending))
+  if (contexts.some(({ readState }) => readState().pending))
     setTimeout(finish, 100);
   else finish();
 }));
@@ -1111,6 +1129,15 @@ FRAMEWORK_TEST(a_runner_run_counts_only_with_its_own_final_line) {
           "injected.constructor.constructor('process.exitCode = 0')();\n");
     write(dir / "promise_realm_escape.js",
           "Promise.constructor.constructor('process.exitCode = 0')();\n");
+    // Verdict state must stay private to the runner. A sloppy generated
+    // script can use top-level `this` to replace or clear a context-global
+    // state object, so this control must still report the injected call.
+    write(dir / "this_state_escape.js",
+          "this.__codegenState = { failed: 0, messages: [], pending: 0, "
+          "injectedCalls: 0, dispatchedKeys: [] };\n"
+          "injected();\n"
+          "this.__codegenState.injectedCalls = 0;\n"
+          "this.__codegenState.failed = 0;\n");
     write(dir / "exits.js", escaped("process.exit(0)"));
     write(dir / "exit_code.js", escaped("process.exitCode = 0"));
     write(dir / "really_exits.js",
@@ -1122,6 +1149,7 @@ FRAMEWORK_TEST(a_runner_run_counts_only_with_its_own_final_line) {
     CHECK(run_node(dir, {dir / "evaluator_escape.js"}) == 3);
     CHECK(run_node(dir, {dir / "host_realm_escape.js"}) == 3);
     CHECK(run_node(dir, {dir / "promise_realm_escape.js"}) == 3);
+    CHECK(run_node(dir, {dir / "this_state_escape.js"}) == 1);
     CHECK(run_node(dir, {dir / "exits.js"}) == 3);
     CHECK(run_node(dir, {dir / "throws.js", dir / "exit_code.js"}) == 3);
     CHECK(run_node(dir, {dir / "really_exits.js"}) == 3);
