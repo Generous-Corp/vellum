@@ -471,6 +471,12 @@ set_target_properties(vellum-mirror-foundation PROPERTIES
 add_library(vellum-mirror-state-core SHARED IMPORTED)
 set_target_properties(vellum-mirror-state-core PROPERTIES
     IMPORTED_LOCATION "${VELLUM_MIRROR_STATE_CORE}")
+add_library(vellum-local-provider-control SHARED local_provider_log_probe.cpp)
+target_include_directories(vellum-local-provider-control PRIVATE
+    "${VELLUM_MIRROR_PREFIX}/mirror/include")
+set_target_properties(vellum-local-provider-control PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_executable(vellum-mirror-direct-consumer direct_main.cpp)
 target_link_libraries(vellum-mirror-direct-consumer PRIVATE
     vellum-mirror-direct vellum-mirror-foundation vellum-mirror-state-core)
@@ -481,10 +487,13 @@ target_link_options(vellum-mirror-direct-consumer PRIVATE
     "LINKER:-needed_library,${VELLUM_MIRROR_CANVAS}"
     "LINKER:-needed_library,${VELLUM_MIRROR_FOUNDATION}"
     "LINKER:-needed_library,${VELLUM_MIRROR_STATE_CORE}")
+add_dependencies(vellum-mirror-direct-consumer vellum-local-provider-control)
 set_target_properties(vellum-mirror-direct-consumer PROPERTIES
     BUILD_RPATH "${VELLUM_MIRROR_PREFIX}/mirror/lib;${VELLUM_MIRROR_PREFIX}/${VELLUM_INSTALL_LIBDIR}")
 ]=])
 file(COPY "${VELLUM_SOURCE_DIR}/tools/mirror/consumer/direct_main.cpp"
+    DESTINATION "${_work}/direct")
+file(COPY "${VELLUM_SOURCE_DIR}/tools/mirror/consumer/local_provider_log_probe.cpp"
     DESTINATION "${_work}/direct")
 _run("direct consumer configure" "${CMAKE_COMMAND}"
     -S "${_work}/direct" -B "${_work}/direct-build"
@@ -497,7 +506,8 @@ _run("direct consumer configure" "${CMAKE_COMMAND}"
     "-DVELLUM_RAW_DEFINITIONS=${_raw_definitions_arg}")
 _run("direct consumer build" "${CMAKE_COMMAND}" --build "${_work}/direct-build")
 _run("direct consumer run" "${_work}/direct-build/vellum-mirror-direct-consumer"
-    "@rpath/${_canvas_name}" "${_provider_name}")
+    "@rpath/${_canvas_name}" "${_provider_name}"
+    "${_work}/direct-build/libvellum-local-provider-control.dylib")
 
 # Keep the ABI assertion explicit so a future change cannot make this fixture
 # pass by hiding the re-export behind target transitivity or a second provider

@@ -622,6 +622,10 @@ def runtime_images(manifest: bytes | None) -> dict[str, str]:
         or any(not isinstance(definition, str)
                for definition in images.get("compile_definitions", []))
         or any(
+            definition == "" or any(separator in definition for separator in ";|")
+            for definition in images.get("compile_definitions", [])
+        )
+        or any(
             not isinstance(images[name], str)
             or not re.fullmatch(rf"{re.escape(stem)}(?:-[0-9a-f]+)?\.dylib", images[name])
             for name, stem in stems.items()

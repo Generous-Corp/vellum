@@ -17,34 +17,38 @@ namespace mirror_runtime = pulp::runtime;
 #endif
 #define VELLUM_MIRROR_CHECK_LOG_REGISTRY 1
 
-#if __has_include(<vellum/state/store.hpp>)
-#include <vellum/state/store.hpp>
-namespace mirror_state = vellum::state;
-#else
-#include <pulp/state/store.hpp>
-namespace mirror_state = pulp::state;
-#endif
-
 namespace {
 
-// True when a record the installed library logs reaches a sink installed here.
-// StateStore::add_parameter runs in the installed library and warns, through
-// its logging, about a default outside the parameter's range.
-bool library_log_reaches_this_sink() {
+constexpr char kProviderLogProbeSymbol[] = "vellum_gpu_runtime_log_delivery_probe";
+
+bool provider_log_reaches_this_sink(void* provider, bool* local_control_seen,
+                                    const char* local_control_path) {
     static bool seen = false;
     auto previous = mirror_runtime::set_log_sink(
         [](mirror_runtime::LogLevel, std::string_view, std::string_view message) {
             if (message.find("mirror-log-delivery-probe") != std::string_view::npos)
                 seen = true;
         });
-    mirror_state::StateStore store;
-    mirror_state::ParamInfo info;
-    info.id = 7;
-    info.name = "mirror-log-delivery-probe";
-    info.range.min = 0.0f;
-    info.range.max = 1.0f;
-    info.range.default_value = 5.0f;
-    store.add_parameter(info);
+
+    // This image is compiled without the shared-state definition. Its probe
+    // must not reach this consumer's shared sink.
+    void* const local_control = dlopen(local_control_path, RTLD_NOW | RTLD_LOCAL);
+    if (local_control == nullptr)
+        return false;
+    using LogProbe = void (*)();
+    auto const local_probe = reinterpret_cast<LogProbe>(
+        dlsym(local_control, kProviderLogProbeSymbol));
+    if (local_probe == nullptr)
+        return false;
+    local_probe();
+    *local_control_seen = seen;
+    seen = false;
+
+    auto const provider_probe = reinterpret_cast<LogProbe>(
+        dlsym(provider, kProviderLogProbeSymbol));
+    if (provider_probe == nullptr)
+        return false;
+    provider_probe();
     mirror_runtime::set_log_sink(std::move(previous));
     return seen;
 }
@@ -64,7 +68,7 @@ namespace units = pulp;
 #endif
 
 int main(int argc, char** argv) {
-    if (argc != 3)
+    if (argc != 4)
         return 2;
     void* const frontend = dlopen(argv[1], RTLD_NOW | RTLD_GLOBAL);
     if (frontend == nullptr)
@@ -102,12 +106,13 @@ int main(int argc, char** argv) {
         return 1;
 
 #if defined(VELLUM_MIRROR_CHECK_LOG_REGISTRY)
-    // Built with runtime-images.json's compile_definitions, this consumer's
-    // logging reaches the registry the unit libraries log to, so a sink it
-    // installs receives their records. Checked by delivery first: a sink
-    // installed here must receive a record the installed library logs.
-    if (!library_log_reaches_this_sink())
+    // Resolve the probe from the provider handle itself. A dependency's
+    // accessor cannot make this check pass without provider-originated delivery.
+    bool local_control_seen = false;
+    if (!provider_log_reaches_this_sink(provider, &local_control_seen, argv[3]))
         return 9;
+    if (local_control_seen)
+        return 10;
     void* const shared = dlsym(provider, VELLUM_MIRROR_LOG_REGISTRY_SYMBOL);
     if (shared == nullptr)
         return 7;
