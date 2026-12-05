@@ -340,9 +340,23 @@ FRAMEWORK_TEST(musical_typing_keys_reach_the_host_while_a_navigation_view_holds_
     }
 }
 
-// An open modal owns Escape and the other navigation keys, with or without a
-// focused control inside it, but every other key still belongs to the DAW.
-FRAMEWORK_TEST(a_modal_keeps_escape_and_hands_the_daw_every_other_key) {
+// A button in a dialog: Space and Enter press it, and it takes no other key.
+struct DialogButton final : View {
+    int presses = 0;
+    bool on_key_event(const KeyEvent& event) override {
+        if (event.is_down && (event.key == KeyCode::space || event.key == KeyCode::enter)) {
+            ++presses;
+            return true;
+        }
+        return false;
+    }
+};
+
+// A modal dialog is something the user works in, so it keeps the keys that
+// operate it: Tab and Shift-Tab move between its controls, Space presses one,
+// Escape dismisses it. Every other key, Musical Typing included, still reaches
+// the DAW.
+FRAMEWORK_TEST(a_modal_keeps_its_keys_and_hands_the_daw_every_other_key) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         Fixture f;
@@ -353,26 +367,51 @@ FRAMEWORK_TEST(a_modal_keeps_escape_and_hands_the_daw_every_other_key) {
         auto modal = std::make_unique<ModalOverlay>();
         modal->set_bounds({0, 0, 400, 300});
         modal->on_dismiss = [&dismissed] { dismissed = true; };
-        auto button = std::make_unique<KeyEatingKnob>();
-        View* modal_button = button.get();
-        modal_button->set_focusable(true);
-        modal_button->set_bounds({150, 120, 100, 40});
-        modal->add_child(std::move(button));
+        auto first_owned = std::make_unique<DialogButton>();
+        DialogButton* first = first_owned.get();
+        first->set_focusable(true);
+        first->set_bounds({100, 120, 90, 40});
+        modal->add_child(std::move(first_owned));
+        auto second_owned = std::make_unique<DialogButton>();
+        DialogButton* second = second_owned.get();
+        second->set_focusable(true);
+        second->set_bounds({210, 120, 90, 40});
+        modal->add_child(std::move(second_owned));
         f.root.add_child(std::move(modal));
         f.sync();
         CHECK(f.window.firstResponder == f.editor_view);
 
+        // Musical Typing keys reach the DAW with nothing focused in the dialog.
         f.press(@"a", 0);
-        CHECK(f.daw.downs == 1);
-        CHECK(f.daw.ups == 1);
+        f.press(@"w", 13);
+        CHECK(f.daw.downs == 2);
+        CHECK(f.daw.ups == 2);
 
-        transfer_input_focus(f.root, modal_button);
+        // Tab and Shift-Tab move focus between the dialog's controls and wrap
+        // inside it: focus never lands on the knob or field behind the dialog.
+        transfer_input_focus(f.root, first);
         f.sync();
-        CHECK(f.window.firstResponder == f.editor_view);
-        f.press(@"s", 1);
+        f.press(@"\t", 48);
+        CHECK(focused_input_under_root(f.root) == second);
+        f.press(@"\t", 48);
+        CHECK(focused_input_under_root(f.root) == first);
+        f.press(@"\x19", 48, NSEventModifierFlagShift);
+        CHECK(focused_input_under_root(f.root) == second);
+        f.press(@"\x19", 48, NSEventModifierFlagShift);
+        CHECK(focused_input_under_root(f.root) == first);
+        CHECK(f.daw.downs == 2);
+
+        // Space presses the focused control.
         f.press(@" ", 49);
+        CHECK(first->presses == 1);
+        CHECK(f.daw.downs == 2);
+
+        // With a control focused, other keys still go to the DAW.
+        f.press(@"s", 1);
         CHECK(f.daw.downs == 3);
         CHECK(f.daw.ups == 3);
+        CHECK(focused_input_under_root(f.root) == first);
+        CHECK(f.window.firstResponder == f.editor_view);
 
         f.press(@"\x1b", 53);
         CHECK(dismissed);
@@ -382,8 +421,8 @@ FRAMEWORK_TEST(a_modal_keeps_escape_and_hands_the_daw_every_other_key) {
 
 } // namespace
 
-int main() {
-    return framework_test::run_all();
+int main(int argc, char** argv) {
+    return framework_test::run_all(argc, argv);
 }
 
 // The same bare key in each kind of host: a plug-in host hands it to the DAW and

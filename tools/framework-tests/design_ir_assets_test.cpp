@@ -569,6 +569,21 @@ FRAMEWORK_TEST(a_hard_linked_design_file_loads_with_a_warning) {
     // No path or descriptor check can tell a hard link from an ordinary file,
     // so it loads, and says its bytes may come from outside the design.
     const auto linked = collect_image("linked.png", design);
+    // A failure here names its cause: the codes the collection produced and
+    // what the filesystem says about the two names.
+    if (diagnostic_codes(linked) != std::vector<std::string>{"asset-hard-linked"} ||
+        linked.assets.size() != 1 || linked.assets[0].content_hash.empty()) {
+        std::string codes;
+        for (const auto& code : diagnostic_codes(linked)) codes += code + " ";
+        std::error_code count_error;
+        const auto link_count = fs::hard_link_count(design / "linked.png", count_error);
+        std::printf("hard-link case: diagnostic codes [%s], assets %zu, hash empty %d, "
+                    "hard_link_count %s\n",
+                    codes.c_str(), linked.assets.size(),
+                    linked.assets.empty() ? -1 : (linked.assets[0].content_hash.empty() ? 1 : 0),
+                    count_error ? ("error: " + count_error.message()).c_str()
+                                : std::to_string(link_count).c_str());
+    }
     CHECK(diagnostic_codes(linked) == std::vector<std::string>{"asset-hard-linked"});
     CHECK(linked.assets.size() == 1 && !linked.assets[0].content_hash.empty());
     const auto single = collect_image("single.png", design);
