@@ -11,8 +11,10 @@ on:
         description: >-
           Run ctest in parallel: `split` runs the gpu-labelled tests beside the
           pr-fast and slow ones in the full proof; `on` also runs the cheap
-          lane's pr-fast tests with -j4. Default `off` (the repository variable
-          VELLUM_CTEST_PARALLEL sets the same levels for every other event).
+          lane's pr-fast tests with -j4. Default `off`. For every other event
+          the repository variable VELLUM_CTEST_PARALLEL sets the level; unset,
+          the full proof splits on pull requests and queue runs and stays
+          serial on pushes, tags and the nightly run.
         required: false
         type: choice
         options: ['off', 'split', 'on']
@@ -1126,7 +1128,9 @@ jobs:
       - name: Run native, capture, and sterile-consumer tests
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         env:
-          CTEST_PARALLEL_SETTING: ${{ (github.event_name == 'workflow_dispatch' && inputs.ctest_parallel) || vars.VELLUM_CTEST_PARALLEL || 'off' }}
+          # Pull requests and queue runs split unless the variable says
+          # otherwise; setting it to `off` makes every run serial again.
+          CTEST_PARALLEL_SETTING: ${{ (github.event_name == 'workflow_dispatch' && inputs.ctest_parallel) || vars.VELLUM_CTEST_PARALLEL || ((github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'split') || 'off' }}
         run: |
           set -uo pipefail
           export VELLUM_MIRROR_LIVE_GPU=1
@@ -1152,6 +1156,31 @@ jobs:
             fi
             ctest --test-dir build-gpu -R "$first" --no-tests=error --output-on-failure || exit 1
             excl=(-E "$first")
+          fi
+          # On a pull request or queue run the Mac leaves out the tests the
+          # manifest lists under linux-covered: a required Linux check runs the
+          # same script on the same commit (scripts/ci_lanes.json holds the
+          # claim, scripts/test_ci_lanes.py proves it). Only a name the base
+          # maps to the same script is left out, so a change cannot exempt a
+          # test of its own. The base is the one the SDK step judges against.
+          event="${GITHUB_EVENT_NAME:-}"
+          if [ "$event" = pull_request ] || [ "$event" = merge_group ]; then
+            base="$GITHUB_SHA^1"
+            if [ "$event" = merge_group ]; then
+              base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+                [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+                git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+            fi
+            base_classes="$RUNNER_TEMP/covered-base-ctest-classes.json"
+            if [ -z "$base" ] || ! git show "$base:scripts/ctest_classes.json" > "$base_classes" 2>/dev/null; then
+              : > "$base_classes"
+            fi
+            covered="$(python3 -I scripts/ctest_selection.py linux-covered scripts/ctest_classes.json \
+              --base "$base_classes" --lanes scripts/ci_lanes.json --event "$event" --regex)" || exit 1
+            if [ -n "$covered" ]; then
+              echo "::notice::Left to the required Linux check on this $event: $(python3 -I scripts/ctest_selection.py linux-covered scripts/ctest_classes.json --base "$base_classes" --lanes scripts/ci_lanes.json --event "$event" | paste -sd ' ' -)"
+              if [ -n "$first" ]; then excl=(-E "$first|$covered"); else excl=(-E "$covered"); fi
+            fi
           fi
           serial=true
           if [ "$CTEST_PARALLEL_SETTING" = split ] || [ "$CTEST_PARALLEL_SETTING" = on ]; then

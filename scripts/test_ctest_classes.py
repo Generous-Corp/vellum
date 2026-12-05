@@ -600,6 +600,293 @@ def shlex_quote(text: str) -> str:
     return shlex.quote(text)
 
 
+LANES = ROOT / "scripts" / "run_ci_lane.py"
+CLAIM = {"events": ["pull_request", "merge_group"],
+         "workflow": ".github/workflows/provenance.yml", "job": "provenance-verify"}
+
+
+def setting_for(event: str, variable: str = "", dispatch_input: str = "off") -> str:
+    """Evaluate the full proof's CTEST_PARALLEL_SETTING expression.
+
+    GitHub's `&&` and `||` return an operand, and an empty string is false,
+    exactly like Python's `and` and `or`, so the expression is translated
+    token by token rather than restated."""
+    step = workflow_step(FULL_STEP)
+    found = re.search(r"CTEST_PARALLEL_SETTING: \$\{\{ (.+) \}\}\n", step)
+    assert found, "the full proof no longer sets CTEST_PARALLEL_SETTING"
+    expression = found.group(1)
+    names = {"github.event_name": "event", "inputs.ctest_parallel": "dispatch_input",
+             "vars.VELLUM_CTEST_PARALLEL": "variable"}
+    tokens = re.findall(r"'[^']*'|&&|\|\||==|[()]|[A-Za-z_][A-Za-z0-9_.]*", expression)
+    assert "".join(tokens) == expression.replace(" ", ""), expression
+    translated = " ".join({"&&": "and", "||": "or"}.get(t, names.get(t, t)) for t in tokens)
+    assert not set(re.findall(r"[A-Za-z_][A-Za-z0-9_.]*", translated)) - {
+        "and", "or", "event", "dispatch_input", "variable"} - {t.strip("'") for t in tokens if t.startswith("'")}, translated
+    return eval(translated, {"__builtins__": {}},  # noqa: S307 - a fixed, checked token set
+                {"event": event, "dispatch_input": dispatch_input, "variable": variable})
+
+
+class ParallelDefaultTest(unittest.TestCase):
+    """The full proof splits on pull requests and queue runs unless told otherwise."""
+
+    def test_pull_requests_and_queue_runs_split_by_default(self) -> None:
+        for event in ("pull_request", "merge_group"):
+            self.assertEqual(setting_for(event), "split", event)
+
+    def test_trusted_runs_stay_serial_by_default(self) -> None:
+        for event in ("push", "schedule"):
+            self.assertEqual(setting_for(event), "off", event)
+        # A dispatch takes its own input, whose default is off.
+        self.assertEqual(setting_for("workflow_dispatch"), "off")
+        self.assertEqual(setting_for("workflow_dispatch", dispatch_input="split"), "split")
+
+    def test_the_variable_overrides_every_event(self) -> None:
+        for event in ("pull_request", "merge_group", "push", "schedule"):
+            for value in ("off", "split", "on"):
+                self.assertEqual(setting_for(event, variable=value), value, (event, value))
+
+    def test_the_evaluator_sees_a_changed_default(self) -> None:
+        # Negative control: the same evaluation of an expression that never
+        # splits by default reads `off` for a pull request.
+        step = workflow_step(FULL_STEP)
+        with mock.patch(f"{__name__}.workflow_step", return_value=step.replace("&& 'split')", "&& 'off')")):
+            self.assertEqual(setting_for("pull_request"), "off")
+
+
+def cmake_test_commands(root: Path = ROOT) -> dict[str, list[str]]:
+    """The literal arguments of each add_test(NAME ... COMMAND ...), by name."""
+    listing = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", "*CMakeLists.txt", "*.cmake"],
+                             check=True, capture_output=True, text=True).stdout
+    commands: dict[str, list[str]] = {}
+    for relative in filter(None, listing.split("\0")):
+        text = re.sub(r"(?m)^\s*#.*$", "", (root / relative).read_text(encoding="utf-8", errors="replace"))
+        commands.update(parse_add_tests(text))
+    return commands
+
+
+def parse_add_tests(text: str) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {}
+    for name, body in re.findall(r"add_test\(\s*NAME\s+(\S+)\s+(.*?)\)", text, re.DOTALL):
+        found[name] = re.findall(r'"[^"]*"|\S+', body)
+    return found
+
+
+def runs_exactly(arguments: list[str], script: str) -> bool:
+    """True when a test's add_test arguments run `python <script>` and nothing else."""
+    return arguments == ["COMMAND", '"${Python3_EXECUTABLE}"', script,
+                         "WORKING_DIRECTORY", '"${CMAKE_CURRENT_SOURCE_DIR}"']
+
+
+class LinuxCoveredManifestTest(unittest.TestCase):
+    """Every linux-covered test runs exactly the claimed script, and the claim holds."""
+
+    @HAS_MANIFEST
+    def test_each_covered_test_runs_only_its_claimed_script(self) -> None:
+        document = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        covered = document.get("linux-covered", {})
+        self.assertIn("vellum.provenance-unit", covered)  # control: the list is read
+        commands = cmake_test_commands()
+        claimed = subprocess.run(
+            [sys.executable, "-I", str(SELECTION), "linux-covered", str(MANIFEST), "--base", str(MANIFEST),
+             "--lanes", str(ROOT / "scripts" / "ci_lanes.json"), "--event", "merge_group"],
+            check=True, capture_output=True, text=True).stdout.split()
+        for name, script in covered.items():
+            with self.subTest(test=name):
+                self.assertIn(name, commands)
+                self.assertTrue(runs_exactly(commands[name], script), commands[name])
+                self.assertTrue((ROOT / script).is_file(), script)
+                # The claim names a required Linux check (scripts/test_ci_lanes.py
+                # proves that check really runs the script on both events).
+                self.assertIn(name, claimed)
+                self.assertIn(name, load_manifest()["slow"] + load_manifest()["pr-fast"],
+                              "a covered test must not be a gpu test")
+
+    def test_a_test_with_another_command_or_arguments_is_not_exact(self) -> None:
+        # Negative controls for the command check.
+        text = ('add_test(NAME a COMMAND "${Python3_EXECUTABLE}"\n    tools/t.py\n'
+                '    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")\n'
+                'add_test(NAME b COMMAND "${Python3_EXECUTABLE}" tools/t.py --extra\n'
+                '    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")\n'
+                'add_test(NAME c COMMAND "${Python3_EXECUTABLE}" tools/other.py\n'
+                '    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")\n'
+                'add_test(NAME d COMMAND "${Python3_EXECUTABLE}" tools/t.py\n'
+                '    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")\n')
+        parsed = parse_add_tests(text)
+        self.assertEqual({n: runs_exactly(a, "tools/t.py") for n, a in parsed.items()},
+                         {"a": True, "b": False, "c": False, "d": False})
+
+
+class LinuxCoveredSelectionTest(unittest.TestCase):
+    """ctest_selection.py linux-covered agrees with the base and the lane claims."""
+
+    def select(self, head, base, lanes, event="pull_request"):
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-covered-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        files = {}
+        for key, value in (("head", head), ("base", base), ("lanes", lanes)):
+            files[key] = tmp / f"{key}.json"
+            files[key].write_text(value if isinstance(value, str) else json.dumps(value))
+        result = subprocess.run(
+            [sys.executable, "-I", str(SELECTION), "linux-covered", str(files["head"]), "--base", str(files["base"]),
+             "--lanes", str(files["lanes"]), "--event", event], capture_output=True, text=True)
+        return result.returncode, result.stdout.split(), result.stderr
+
+    @staticmethod
+    def manifest(covered):
+        return {"schema": "vellum.ctest-classes.v1", "classes": {}, "linux-covered": covered}
+
+    @staticmethod
+    def lanes(entry_extra=None, claim=CLAIM):
+        entry = {"script": "tools/t.py", "isolated": True, "linux_covered": claim, **(entry_extra or {})}
+        return {"schema": "vellum.ci-lanes.v1", "lanes": {"release-source": [entry]}, "elsewhere": {}}
+
+    def test_a_test_both_sides_map_to_a_claimed_script_is_selected(self) -> None:
+        doc = self.manifest({"vellum.t": "tools/t.py"})
+        for event in ("pull_request", "merge_group"):
+            self.assertEqual(self.select(doc, doc, self.lanes(), event)[:2], (0, ["vellum.t"]))
+
+    def test_anything_short_of_full_agreement_selects_nothing(self) -> None:
+        doc = self.manifest({"vellum.t": "tools/t.py"})
+        cases = {
+            "push": (doc, doc, self.lanes(), "push"),
+            "dispatch": (doc, doc, self.lanes(), "workflow_dispatch"),
+            "base lacks the list": (doc, {"schema": "vellum.ctest-classes.v1", "classes": {}}, self.lanes(), "pull_request"),
+            "base unreadable": (doc, "", self.lanes(), "pull_request"),
+            "base maps another script": (doc, self.manifest({"vellum.t": "tools/u.py"}), self.lanes(), "pull_request"),
+            "claim misses the event": (doc, doc, self.lanes(claim={**CLAIM, "events": ["merge_group"]}), "pull_request"),
+            "entry passes arguments": (doc, doc, self.lanes({"args": ["--x"]}), "pull_request"),
+            "no claim": (doc, doc, {"schema": "vellum.ci-lanes.v1", "lanes": {"x": [{"script": "tools/t.py"}]},
+                                    "elsewhere": {}}, "pull_request"),
+        }
+        for label, (head, base, lanes, event) in cases.items():
+            with self.subTest(case=label):
+                self.assertEqual(self.select(head, base, lanes, event)[:2], (0, []))
+
+    def test_malformed_input_is_an_error(self) -> None:
+        doc = self.manifest({"vellum.t": "tools/t.py"})
+        for label, (head, lanes) in {
+                "list, not object": (self.manifest(["vellum.t"]), self.lanes()),
+                "absolute script": (self.manifest({"vellum.t": "/tmp/t.py"}), self.lanes()),
+                "parent script": (self.manifest({"vellum.t": "../t.py"}), self.lanes()),
+                "bad test name": (self.manifest({"a|b": "tools/t.py"}), self.lanes()),
+                "claim on a push": (doc, self.lanes(claim={**CLAIM, "events": ["push"]})),
+        }.items():
+            with self.subTest(case=label):
+                self.assertEqual(self.select(head, doc, lanes)[0], 2)
+
+
+@unittest.skipUnless(CMAKE, "cmake is required")
+class LinuxCoveredStepTest(unittest.TestCase):
+    """The full proof leaves a covered test out only on pull requests and queue runs."""
+
+    TESTS = ["t.a", "t.b", "t.c", "t.d", "t.e"]
+    CLASSES = {"pr-fast": ["t.a", "t.b"], "gpu": ["t.c", "t.d"], "slow": ["t.e"]}
+
+    def run_step(self, *, event: str, setting: str = "split", head_covered=None, base_covered=None,
+                 run_first=None, origin_main: str | None = "base", claim=CLAIM) -> tuple[int, str]:
+        step = workflow_step(FULL_STEP)
+        body = step.split("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in body.splitlines()).split("./build-gpu/apps/gpu-native", 1)[0]
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-covered-step-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        source = tmp / "src"
+        (source / "scripts").mkdir(parents=True)
+        (source / "cmake").mkdir()
+        shutil.copy(MODULE, source / "cmake" / "VellumTestClasses.cmake")
+        (source / "scripts" / "ctest_classes.json").write_text(json.dumps(
+            {"schema": "vellum.ctest-classes.v1", "classes": self.CLASSES}))
+        (source / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.24)\nproject(vellum NONE)\nenable_testing()\n"
+            + "".join(f"add_test(NAME {t} COMMAND ${{CMAKE_COMMAND}} -E echo ran-{t})\n" for t in self.TESTS)
+            + "include(cmake/VellumTestClasses.cmake)\n"
+            'vellum_apply_test_classes("${CMAKE_CURRENT_SOURCE_DIR}/scripts/ctest_classes.json")\n')
+        work = tmp / "work"
+        (work / "scripts").mkdir(parents=True)
+        shutil.copy(SELECTION, work / "scripts" / "ctest_selection.py")
+        shutil.copy(LANES, work / "scripts" / "run_ci_lane.py")
+        (work / "scripts" / "ci_lanes.json").write_text(json.dumps(
+            {"schema": "vellum.ci-lanes.v1", "elsewhere": {},
+             "lanes": {"release-source": [{"script": "tools/t.py", "isolated": True, "linux_covered": claim}]}}))
+
+        def manifest(covered):
+            return json.dumps({"schema": "vellum.ctest-classes.v1", "classes": self.CLASSES,
+                               **({"run-first": run_first} if run_first is not None else {}),
+                               **({"linux-covered": covered} if covered is not None else {})})
+
+        git = lambda *args: subprocess.run(["git", "-C", str(work), *args], check=True,  # noqa: E731
+                                           capture_output=True, text=True).stdout.strip()
+        git("init", "-q")
+        git("config", "user.email", "t@example.invalid")
+        git("config", "user.name", "t")
+        git("config", "commit.gpgsign", "false")
+        (work / "scripts" / "ctest_classes.json").write_text(manifest(base_covered))
+        git("add", "scripts")
+        git("commit", "-q", "-m", "base")
+        base = git("rev-parse", "HEAD")
+        (work / "scripts" / "ctest_classes.json").write_text(manifest(head_covered))
+        git("add", "scripts")
+        git("commit", "-q", "--allow-empty", "-m", "head")
+        head = git("rev-parse", "HEAD")
+        if origin_main is not None:
+            git("update-ref", "refs/remotes/origin/main", base if origin_main == "base" else head)
+        subprocess.run([CMAKE, "-S", str(source), "-B", str(work / "build-gpu")], check=True,
+                       capture_output=True, env={**os.environ, "VELLUM_UNLISTED_TEST_POLICY": "fail"})
+        result = subprocess.run(
+            ["bash", "-e", "-c", script], cwd=work, capture_output=True, text=True,
+            env={**os.environ, "CTEST_PARALLEL_SETTING": setting, "RUNNER_TEMP": str(work),
+                 "GITHUB_EVENT_NAME": event, "GITHUB_SHA": head})
+        return result.returncode, result.stdout + result.stderr
+
+    def ran(self, out: str, name: str) -> int:
+        return len(re.findall(rf"\b{re.escape(name)}\b \.+\s+Passed", out))
+
+    COVERED = {"t.e": "tools/t.py"}
+
+    def test_a_pull_request_or_queue_run_leaves_the_covered_test_out(self) -> None:
+        for event in ("pull_request", "merge_group"):
+            for setting in ("split", "off"):
+                with self.subTest(event=event, setting=setting):
+                    code, out = self.run_step(event=event, setting=setting,
+                                              head_covered=self.COVERED, base_covered=self.COVERED)
+                    self.assertEqual(code, 0, out)
+                    self.assertEqual(self.ran(out, "t.e"), 0, out)
+                    self.assertIn("Left to the required Linux check", out)
+                    for name in ("t.a", "t.b", "t.c", "t.d"):
+                        self.assertEqual(self.ran(out, name), 1, name)
+                    self.assertNotIn("running them serially", out)
+
+    def test_every_other_case_runs_the_covered_test(self) -> None:
+        cases = {
+            "push": dict(event="push"),
+            "schedule": dict(event="schedule"),
+            "base lacks the entry": dict(event="pull_request", base_covered=None),
+            "base maps another script": dict(event="pull_request", base_covered={"t.e": "tools/u.py"}),
+            "queue run without main's tip": dict(event="merge_group", origin_main=None),
+            "queue run on main's tip itself": dict(event="merge_group", origin_main="head"),
+            "claim misses the event": dict(event="pull_request", claim={**CLAIM, "events": ["merge_group"]}),
+        }
+        for label, kwargs in cases.items():
+            with self.subTest(case=label):
+                kwargs = {"head_covered": self.COVERED, "base_covered": self.COVERED, **kwargs}
+                code, out = self.run_step(**kwargs)
+                self.assertEqual(code, 0, out)
+                for name in self.TESTS:
+                    self.assertEqual(self.ran(out, name), 1, (label, name, out))
+
+    def test_run_first_and_covered_tests_combine(self) -> None:
+        code, out = self.run_step(event="pull_request", head_covered=self.COVERED, base_covered=self.COVERED,
+                                  run_first=["t.c"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.ran(out, "t.e"), 0, out)
+        for name in ("t.a", "t.b", "t.c", "t.d"):
+            self.assertEqual(self.ran(out, name), 1, name)
+
+    def test_a_malformed_list_fails_the_step(self) -> None:
+        code, out = self.run_step(event="pull_request", head_covered=["t.e"], base_covered=self.COVERED)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("linux-covered", out)
+
+
 class CheapLaneParallelTest(unittest.TestCase):
     """The pr-fast step runs ctest in parallel only for the level `on`."""
 
