@@ -1,9 +1,9 @@
 # Pulp/Vellum observatory health
 
 - State: `active`
-- Health: `pass`
+- Health: `fail`
 - Pending events: 11
-- Overdue events: 0
+- Overdue events: 3
 - Release blockers: 0
 - Observatory effort: 0.0% of framework effort
 
