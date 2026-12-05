@@ -24,6 +24,7 @@
 #include <pthread/qos.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -31,6 +32,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -45,6 +47,59 @@
     return self.fakeScale > 0 ? self.fakeScale : [super backingScaleFactor];
 }
 @end
+
+// While armed, C++ deletes neither free nor reuse their storage: each block
+// is filled with 0x55 bytes and held until disarmed. A read of an object
+// deleted meanwhile then crashes, rather than finding stale data or another
+// object that reused the block. The replacements below take every image's
+// new and delete, the framework's included.
+namespace quarantine {
+constexpr std::size_t kCapacity = 1 << 16;
+std::atomic<bool> g_armed{false};
+std::atomic<std::size_t> g_count{0};
+void* g_blocks[kCapacity];
+
+void release(void* block) noexcept {
+    if (block == nullptr) return;
+    if (g_armed.load(std::memory_order_acquire)) {
+        const std::size_t slot = g_count.fetch_add(1, std::memory_order_acq_rel);
+        if (slot < kCapacity) {
+            std::memset(block, 0x55, malloc_size(block));
+            g_blocks[slot] = block;
+            return;
+        }
+    }
+    std::free(block);
+}
+
+bool holds(const void* block) {
+    const std::size_t count = std::min(g_count.load(std::memory_order_acquire), kCapacity);
+    for (std::size_t i = 0; i < count; ++i)
+        if (g_blocks[i] == block) return true;
+    return false;
+}
+
+void arm() {
+    g_count.store(0, std::memory_order_release);
+    g_armed.store(true, std::memory_order_release);
+}
+
+void disarm() {
+    g_armed.store(false, std::memory_order_release);
+    const std::size_t count = std::min(g_count.exchange(0, std::memory_order_acq_rel), kCapacity);
+    for (std::size_t i = 0; i < count; ++i) std::free(g_blocks[i]);
+}
+}  // namespace quarantine
+
+void* operator new(std::size_t size) {
+    if (void* block = std::malloc(size == 0 ? 1 : size)) return block;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* block) noexcept { quarantine::release(block); }
+void operator delete[](void* block) noexcept { quarantine::release(block); }
+void operator delete(void* block, std::size_t) noexcept { quarantine::release(block); }
+void operator delete[](void* block, std::size_t) noexcept { quarantine::release(block); }
 
 namespace {
 
@@ -578,9 +633,8 @@ public:
 
 // Removing the clock on detach, or installing it again on reattach, runs the
 // views' clock-change hooks. When a hook closes the editor, the host touches
-// nothing of itself afterwards. The hook takes the closed host's storage back
-// from the allocator and fills it with 0x55 bytes until the call returns, so
-// a read of the closed host crashes rather than finding stale or reused data.
+// nothing of itself afterwards. The closed host's storage is quarantined
+// until the call returns, so a read of it crashes.
 void close_editor_from_clock_hook(bool on_reattach) {
     ClosingOnClockChange root;
     Editor editor;
@@ -588,16 +642,13 @@ void close_editor_from_clock_hook(bool on_reattach) {
     run_main_loop_for(0.1);
     if (on_reattach) editor.host->detach();
     bool closed = false;
-    bool poisoned = false;
-    void* poison = nullptr;
+    bool quarantined = false;
     root.on_change = [&] {
         void* storage = editor.host.get();
-        const std::size_t size = malloc_size(storage);
+        quarantine::arm();
         editor.host.reset();
         closed = true;
-        poison = std::malloc(size);
-        if (poison != nullptr) std::memset(poison, 0x55, size);
-        poisoned = poison == storage;
+        quarantined = quarantine::holds(storage);
     };
     // The test holds the view no longer: only the host keeps it alive.
     editor.view = nil;
@@ -605,11 +656,11 @@ void close_editor_from_clock_hook(bool on_reattach) {
         editor.host->attach_to_parent((__bridge void*)editor.window.contentView);
     else
         editor.host->detach();
-    std::free(poison);
-    std::printf("%s: closed by the clock-change hook %d, its storage poisoned %d\n",
-                on_reattach ? "reattached" : "detached", closed, poisoned);
+    quarantine::disarm();
+    std::printf("%s: closed by the clock-change hook %d, its storage quarantined %d\n",
+                on_reattach ? "reattached" : "detached", closed, quarantined);
     CHECK(closed);
-    CHECK(poisoned);  // control: the host's own storage held the pattern
+    CHECK(quarantined);  // control: the host's own storage held the pattern
     CHECK(editor.host == nullptr);
     CHECK(root.frame_clock() == nullptr);
     run_main_loop_for(0.1);
