@@ -66,6 +66,8 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 KEY = "SHIPYARD_APP_PRIVATE_KEY"
 ENVIRONMENT = "app-key"
+STRING_TAG = "tag:yaml.org,2002:str"
+NULL_TAG = "tag:yaml.org,2002:null"
 # Events whose run always has a main ref (push is checked for branches: [main]).
 MAIN_REF_EVENTS = {"push", "schedule", "repository_dispatch", "workflow_run"}
 ALLOWED_EVENTS = MAIN_REF_EVENTS | {"workflow_dispatch"}
@@ -91,7 +93,12 @@ class WorkflowError(ValueError):
 
 
 def string_end(text: str, start: int) -> int:
-    """Index just past the '...' literal opening at start; '' is an escaped quote."""
+    """Index just past the '...' literal opening at start; '' is an escaped quote.
+
+    -1 when the literal never closes. GitHub rejects such an expression, so no
+    caller may read the rest of the text as the literal's content: whatever
+    follows the quote could be a real reference.
+    """
     i = start + 1
     while i < len(text):
         if text[i] == "'":
@@ -100,7 +107,7 @@ def string_end(text: str, start: int) -> int:
                 continue
             return i + 1
         i += 1
-    return len(text)  # unterminated: the rest is the literal
+    return -1
 
 
 def expressions(value: str) -> list[str]:
@@ -110,14 +117,27 @@ def expressions(value: str) -> list[str]:
     while start != -1:
         i = start + 3
         while i < len(value) and not value.startswith("}}", i):
-            i = string_end(value, i) if value[i] == "'" else i + 1
+            if value[i] != "'":
+                i += 1
+                continue
+            end = string_end(value, i)
+            if end < 0:
+                # Unterminated: the body is everything from here on, marked so
+                # tokens() sees a malformed expression, never a literal.
+                i = len(value)
+                break
+            i = end
         found.append(value[start + 3:i])
         start = value.find("${{", i + 2)
     return found
 
 
 def tokens(expression: str) -> list[tuple[str, str]]:
-    """('str', text), ('id', name) or ('op', char), with whitespace dropped."""
+    """('str', text), ('id', name) or ('op', char), with whitespace dropped.
+
+    An unterminated string literal yields one ('bad', '') token and stops, so
+    the scan can fail closed instead of swallowing what follows as text.
+    """
     result = []
     i = 0
     while i < len(expression):
@@ -126,6 +146,9 @@ def tokens(expression: str) -> list[tuple[str, str]]:
             i += 1
         elif char == "'":
             end = string_end(expression, i)
+            if end < 0:
+                result.append(("bad", ""))
+                break
             result.append(("str", expression[i + 1:end - 1].replace("''", "'")))
             i = end
         elif match := IDENTIFIER.match(expression, i):
@@ -140,11 +163,14 @@ def tokens(expression: str) -> list[tuple[str, str]]:
 def reads_key(expression: str) -> bool:
     """True when the expression can yield the key's value.
 
-    `secrets` counts only as an identifier, never inside a string literal. A
+    `secrets` counts only as an identifier, never inside a string literal. An
+    expression with an unterminated literal counts as a read. A
     use that is not `.name` or `['name']` (the whole object, a computed index)
     counts as a read of the key.
     """
     parts = tokens(expression)
+    if any(kind == "bad" for kind, _ in parts):
+        return True  # malformed: fail closed, treat it as a read of the key
     for i, (kind, text) in enumerate(parts):
         if kind != "id" or text.lower() != "secrets":
             continue
@@ -196,6 +222,10 @@ def mapping(node, label: str) -> dict:
     return result
 
 
+def string_scalar(node) -> bool:
+    return isinstance(node, yaml.ScalarNode) and node.tag == STRING_TAG
+
+
 def environment(node) -> str | None:
     """The job's literal environment name, or None.
 
@@ -207,10 +237,10 @@ def environment(node) -> str | None:
     if isinstance(node, yaml.MappingNode):
         fields = mapping(node, "environment")
         if (set(fields) - {"name", "url"} or "name" not in fields
-                or not all(isinstance(value, yaml.ScalarNode) for value in fields.values())):
+                or not all(string_scalar(value) for value in fields.values())):
             raise WorkflowError("environment must be a string, or a mapping of a string name and string url")
         node = fields["name"]
-    if not isinstance(node, yaml.ScalarNode):
+    if not string_scalar(node):
         raise WorkflowError("environment must be a string, or a mapping of a string name and string url")
     if not node.value or "${{" in node.value:
         return "<not a literal name>"
@@ -218,8 +248,41 @@ def environment(node) -> str | None:
 
 
 def scalar_list(node) -> bool:
+    """A non-empty sequence of non-empty string scalars. An explicit non-string
+    tag (`!!bool`, `!!int`, `!!null`, a custom tag) fails closed."""
     return (isinstance(node, yaml.SequenceNode) and bool(node.value)
-            and all(isinstance(child, yaml.ScalarNode) and child.value for child in node.value))
+            and all(string_scalar(child) and child.value for child in node.value))
+
+
+BOOL_TAG = "tag:yaml.org,2002:bool"
+INT_TAG = "tag:yaml.org,2002:int"
+FLOAT_TAG = "tag:yaml.org,2002:float"
+INT_VALUE = re.compile(r"[-+]?[0-9]+")
+FLOAT_VALUE = re.compile(r"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?")
+
+
+def bool_scalar(node) -> bool:
+    """`true` or `false`: a plain string scalar, or one explicitly tagged
+    `!!bool`. A collection, another value, or another tag fails closed."""
+    if not isinstance(node, yaml.ScalarNode) or node.value not in ("true", "false"):
+        return False
+    return node.tag == BOOL_TAG or (node.tag == STRING_TAG and node.style is None)
+
+
+def default_scalar(node) -> bool:
+    """A dispatch input's default: a string, a boolean, or a number, each with a
+    value that matches its tag. A collection or any other tag fails closed."""
+    if not isinstance(node, yaml.ScalarNode):
+        return False
+    if node.tag == STRING_TAG:
+        return True
+    if node.tag == BOOL_TAG:
+        return node.value in ("true", "false")
+    if node.tag == INT_TAG:
+        return INT_VALUE.fullmatch(node.value) is not None
+    if node.tag == FLOAT_TAG:
+        return FLOAT_VALUE.fullmatch(node.value) is not None
+    return False
 
 
 def keys_of(node, allowed: set[str]) -> dict | None:
@@ -231,7 +294,11 @@ def keys_of(node, allowed: set[str]) -> dict | None:
 
 
 def empty(node) -> bool:
-    return isinstance(node, yaml.ScalarNode) and node.value in ("", "~", "null")
+    if not isinstance(node, yaml.ScalarNode):
+        return False
+    if node.tag == NULL_TAG:
+        return True
+    return node.tag == STRING_TAG and node.style is None and node.value in ("", "~", "null")
 
 
 # (low, high, names) for minute, hour, day of month, month, day of week.
@@ -244,6 +311,8 @@ CRON_FIELDS = (
 )
 CRON_ITEM = re.compile(r"(?:(\*)|([0-9A-Za-z]+)(?:-([0-9A-Za-z]+))?)(?:/([0-9]+))?")
 WORKFLOW_RUN_TYPES = {"completed", "requested", "in_progress"}
+WORKFLOW_INPUT_FIELDS = {"description", "required", "default", "type", "options"}
+WORKFLOW_INPUT_TYPES = {"boolean", "choice", "environment", "number", "string"}
 
 
 def cron_ok(text: str) -> bool:
@@ -290,7 +359,7 @@ def event_shape_ok(event: str, config) -> bool:
     if event == "schedule":
         return (isinstance(config, yaml.SequenceNode) and bool(config.value)
                 and all((entry := keys_of(item, {"cron"})) is not None and "cron" in entry
-                        and isinstance(entry["cron"], yaml.ScalarNode) and cron_ok(entry["cron"].value)
+                        and string_scalar(entry["cron"]) and cron_ok(entry["cron"].value)
                         for item in config.value))
     if event == "workflow_dispatch":
         if empty(config):
@@ -298,8 +367,31 @@ def event_shape_ok(event: str, config) -> bool:
         fields = keys_of(config, {"inputs"})
         if fields is None or "inputs" not in fields or not isinstance(fields["inputs"], yaml.MappingNode):
             return False
-        # Each input must be a mapping; its keys are not checked further.
-        return all(isinstance(value, yaml.MappingNode) for _, value in fields["inputs"].value)
+        inputs = mapping(fields["inputs"], "workflow_dispatch.inputs")
+        for definition in inputs.values():
+            definition_fields = keys_of(definition, WORKFLOW_INPUT_FIELDS)
+            if definition_fields is None or "type" not in definition_fields:
+                return False
+            input_type = definition_fields["type"]
+            if not string_scalar(input_type) or input_type.value not in WORKFLOW_INPUT_TYPES:
+                return False
+            description = definition_fields.get("description")
+            if description is not None and not string_scalar(description):
+                return False
+            required = definition_fields.get("required")
+            if required is not None and not bool_scalar(required):
+                return False
+            default = definition_fields.get("default")
+            if default is not None and not default_scalar(default):
+                return False
+            options = definition_fields.get("options")
+            if input_type.value == "choice" and (
+                    not isinstance(options, yaml.SequenceNode) or not options.value
+                    or not all(string_scalar(option) for option in options.value)):
+                return False
+            if options is not None and input_type.value != "choice":
+                return False
+        return True
     if event == "repository_dispatch":
         if empty(config):
             return True
@@ -345,8 +437,11 @@ def analyze(text: str) -> tuple[dict[str, tuple[bool, str | None, bool]], list[s
     if "jobs" not in root or "on" not in root:
         raise WorkflowError("workflow needs on and jobs")
     outside = any(node_reads_key(value) for key, value in root.items() if key != "jobs")
+    job_map = mapping(root["jobs"], "jobs")
+    if not job_map:
+        raise WorkflowError("jobs must be a non-empty mapping")
     jobs = {}
-    for name, body in mapping(root["jobs"], "jobs").items():
+    for name, body in job_map.items():
         fields = mapping(body, f"job {name}")
         inherit = isinstance(fields.get("secrets"), yaml.ScalarNode) and fields["secrets"].value == "inherit"
         steps = fields.get("steps")
@@ -418,7 +513,7 @@ def tree(root: Path = WORKFLOWS) -> dict[str, str]:
     return found
 
 
-BASE_REF = "origin/main"
+BASE_REF = "refs/remotes/origin/main"
 SELF = "scripts/test_app_key_environment.py"
 
 
@@ -453,9 +548,11 @@ def base_pending(ref: str = BASE_REF, root: Path = ROOT) -> dict[tuple[str, str]
     """
     def git(*args: str) -> subprocess.CompletedProcess:
         return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
-    if git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode != 0:
+    resolved = git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    if resolved.returncode != 0:
         raise WorkflowError(f"cannot resolve {ref}; the approved baseline is unavailable")
-    listed = git("ls-tree", "-r", "--full-tree", "-z", ref, "--", SELF)
+    commit = resolved.stdout.strip()
+    listed = git("ls-tree", "-r", "--full-tree", "-z", commit, "--", SELF)
     if listed.returncode != 0:
         raise WorkflowError(f"cannot list {ref}'s tree: {listed.stderr.strip()}")
     entries = [entry for entry in listed.stdout.split("\0") if entry]
@@ -544,7 +641,7 @@ class AppKeyEnvironment(unittest.TestCase):
     def test_malformed_environments_are_errors(self) -> None:
         for env in ("\n      name: app-key\n      url: [x]\n", "\n      name: app-key\n      other: x\n",
                     "\n      name: [app-key]\n", "\n      url: https://x\n", " [app-key]\n",
-                    "\n      name:\n        a: b\n"):
+                    "\n      name:\n        a: b\n", "\n      name: app-key\n      url: !!int 3\n"):
             body = f"  bad:\n    environment:{env}    runs-on: x\n    steps:\n      - run: echo ${{{{ secrets.SHIPYARD_APP_PRIVATE_KEY }}}}\n"
             with self.subTest(env=env):
                 with self.assertRaises(WorkflowError):
@@ -568,8 +665,16 @@ class AppKeyEnvironment(unittest.TestCase):
             git(repo, "add", SELF)
             git(repo, "commit", "-q", "-m", "present")
             git(repo, "tag", "present")
+            present_commit = git(repo, "rev-parse", "present")
+            git(repo, "tag", "origin/main", "absent")
+            git(repo, "update-ref", "refs/remotes/origin/main", present_commit)
             self.assertIsNone(base_pending("absent", repo))
             self.assertEqual(base_pending("present", repo), {("a.yml", "b"): ANY_REF})
+            # The default ref is the remote-tracking main, not whatever a bare
+            # `origin/main` resolves to: a tag of that name (here at the commit
+            # without the file) must not stand in for the approved baseline.
+            self.assertEqual(base_pending(root=repo), {("a.yml", "b"): ANY_REF})
+            self.assertEqual(base_pending("refs/remotes/origin/main", repo), {("a.yml", "b"): ANY_REF})
             with self.assertRaises(WorkflowError):
                 base_pending("no-such-ref", repo)
             # An unreadable blob is an error, not absence.
@@ -597,6 +702,8 @@ class AppKeyEnvironment(unittest.TestCase):
     def test_the_inventory_must_exist(self) -> None:
         with self.assertRaises(WorkflowError):
             violations({}, {})
+        with self.assertRaises(WorkflowError):
+            violations({"w.yml": "on:\n  workflow_dispatch:\njobs: {}\n"}, {})
         with self.assertRaises(WorkflowError):
             tree(ROOT / "no-such-directory")
         with tempfile.TemporaryDirectory() as empty_dir:
@@ -660,6 +767,32 @@ class AppKeyEnvironment(unittest.TestCase):
         self.assertEqual(violations({"w.yml": workflow(
             "  bad:\n    if: contains('secrets.SHIPYARD_APP_PRIVATE_KEY', 'x')\n    runs-on: x\n    steps:\n      - run: echo\n")}, {}), [])
         self.assertBad(workflow("  bad:\n    if: secrets.SHIPYARD_APP_PRIVATE_KEY != ''\n    runs-on: x\n    steps:\n      - run: echo\n"))
+
+    def test_unterminated_and_escaped_literals_fail_closed(self) -> None:
+        key = "secrets.SHIPYARD_APP_PRIVATE_KEY"
+        for name, read in (
+            ("an unterminated literal before the key", "${{ 'abc && " + key + " }}"),
+            ("an unterminated literal after a closed one", "${{ 'a' == 'b && " + key + " }}"),
+            ("an unterminated literal with no key at all", "${{ 'abc }}"),
+            ("an escaped quote that leaves the literal open", "${{ 'it''s && " + key + " }}"),
+            ("an unterminated literal inside format", "${{ format('{0}, " + key + ") }}"),
+            ("an unterminated literal before a later expression", "${{ 'abc }} ${{ " + key + " }}"),
+        ):
+            with self.subTest(name):
+                self.assertBad(workflow(reader(read)))
+        for name, read in (
+            ("a doubled quote stays inside the literal", "${{ 'it''s secrets.SHIPYARD_APP_PRIVATE_KEY' }}"),
+            ("a nested expression opener is only text", "${{ '${{ secrets.SHIPYARD_APP_PRIVATE_KEY' }}"),
+            ("a quoted brace in format is only text", "${{ format('{{0}}', 'secrets.SHIPYARD_APP_PRIVATE_KEY') }}"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(violations({"w.yml": workflow(reader(read))}, {}), [], read)
+        with self.subTest("a nested expression opener does not hide a real read after it"):
+            self.assertBad(workflow(reader("${{ format('${{', secrets.SHIPYARD_APP_PRIVATE_KEY) }}")))
+        with self.subTest("a quoted brace pair before the real read"):
+            self.assertBad(workflow(reader("${{ format('{0}}}', secrets.SHIPYARD_APP_PRIVATE_KEY) }}")))
+        with self.subTest("an unterminated literal in a condition"):
+            self.assertBad(workflow("  bad:\n    if: github.ref == 'x && secrets.SHIPYARD_APP_PRIVATE_KEY\n    runs-on: x\n    steps:\n      - run: echo\n"))
 
     def test_inherited_env_is_a_read(self) -> None:
         key = "${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}"
@@ -764,6 +897,7 @@ class AppKeyEnvironment(unittest.TestCase):
                    "on:\n  workflow_dispatch: x\n", "on:\n  workflow_dispatch:\n    inputs: x\n",
                    "on:\n  workflow_dispatch:\n    branches: [main]\n",
                    "on:\n  repository_dispatch:\n    types: []\n", "on:\n  repository_dispatch:\n    other: [a]\n",
+                   "on:\n  workflow_dispatch: \"null\"\n", "on:\n  repository_dispatch: \"~\"\n",
                    "on:\n  workflow_run:\n", "on:\n  workflow_run:\n    types: [completed]\n",
                    "on:\n  workflow_run:\n    workflows: x\n",
                    "on:\n  push:\n    branches: [main]\n    paths: [a]\n    paths-ignore: [b]\n",
@@ -776,15 +910,55 @@ class AppKeyEnvironment(unittest.TestCase):
                        "0,,5 0 * * *", "0 0 * * SUN/x")),
                    "on:\n  workflow_run:\n    workflows: [A]\n    types: [completed, finished]\n",
                    "on:\n  workflow_dispatch:\n    inputs:\n      a: x\n",
-                   "on:\n  workflow_dispatch:\n    inputs:\n      a: [x]\n"):
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a: [x]\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        description: missing type\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: float\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        unsupported: x\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: !!bool [true]\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: !!bool {x: true}\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: !!bool yes\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: !!int 1\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: !!null true\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: !custom true\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        default: [x]\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        default: {x: y}\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: number\n        default: !!int abc\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: number\n        default: !!float 1.2.3\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        default: !!bool maybe\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        default: !!binary eA==\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        default: !custom x\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        description: !!int 5\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: choice\n        options: [!!int 1]\n",
+                   "on:\n  push:\n    branches: [!!bool main]\n",
+                   "on:\n  push:\n    branches: [!!null main]\n",
+                   "on:\n  push:\n    branches: [main]\n    paths: [!!int 1]\n",
+                   "on:\n  schedule:\n    - cron: !!int 5\n",
+                   "on:\n  schedule:\n    - cron: !!binary 'MCAwICogKiAq'\n",
+                   "on:\n  schedule:\n    - cron: !custom '0 0 * * *'\n",
+                   "on:\n  schedule:\n    - cron: ['0 0 * * *']\n",
+                   "on:\n  repository_dispatch:\n    types: [!!int 1]\n",
+                   "on:\n  workflow_run:\n    workflows: [!!bool A]\n",
+                   "on:\n  workflow_run:\n    workflows: [A]\n    types: [!!null completed]\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: choice\n        options: x\n"):
             with self.subTest(on=on):
                 self.assertBad(workflow(SAFE, on=on), job="safe")
+        duplicate = "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        type: choice\n"
+        with self.assertRaises(WorkflowError):
+            violations({"w.yml": workflow(SAFE, on=duplicate)}, {})
         for on in ("on:\n  workflow_dispatch:\n", "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n",
                    "on:\n  repository_dispatch:\n", "on:\n  repository_dispatch:\n    types: [a]\n",
                    "on:\n  push:\n    branches: [main]\n    paths: ['a/**']\n",
                    "on:\n  workflow_run:\n    workflows: [A]\n    types: [completed]\n",
                    "on:\n  schedule:\n    - cron: '41 */6 * * *'\n    - cron: '0 0 1-5 JAN,FEB MON'\n",
                    "on:\n  schedule:\n    - cron: '*/15 0-23/2 1,15,31 jan-dec SUN-SAT'\n    - cron: '59 23 31 12 6'\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: true\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        required: !!bool false\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        default: x\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: string\n        default: !!str 5\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: number\n        default: !!int 3\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: number\n        default: !!float -1.5e3\n",
+                   "on:\n  workflow_dispatch:\n    inputs:\n      a:\n        type: boolean\n        default: !!bool true\n",
+                   "on:\n  schedule:\n    - cron: !!str '0 0 * * *'\n",
                    "on:\n  workflow_run:\n    workflows: [A]\n    types: [completed, requested, in_progress]\n"):
             with self.subTest(ok=on):
                 self.assertEqual(violations({"w.yml": workflow(SAFE, on=on)}, {}), [])

@@ -113,6 +113,26 @@ class BakedEmitTests(unittest.TestCase):
         self.assertIn(f"assets/{digest}.png", generated)
         self.assertNotIn(str(self.out / "source-art"), generated)
 
+    def test_cpp_refuses_a_hard_linked_asset_outside_the_cache(self) -> None:
+        source = self.ir_with_absolute_asset()
+        image = self.out / "source-art" / "swatch.png"
+        # Another name for the same bytes, as a link to a file outside the
+        # design would be; the emitted bundle ships what it copies.
+        os.link(image, self.out / "other-name.png")
+        for extra in [("--dry-run",), ()]:
+            with self.subTest(extra=extra):
+                code, payload = vellum("--source-type", "design-ir", str(source), "--mode", "baked",
+                                       "--emit", "cpp", "--out", str(self.out / "gen" / "ui.cpp"), *extra)
+                self.assertEqual(code, 5, payload)
+                self.assertEqual(payload["status"], "asset_localization_failed")
+                self.assertIn("hard links", json.dumps(payload))
+                self.assertFalse((self.out / "gen").exists())
+        # The same file with a single name emits.
+        (self.out / "other-name.png").unlink()
+        code, payload = vellum("--source-type", "design-ir", str(source), "--mode", "baked",
+                               "--emit", "cpp", "--out", str(self.out / "gen" / "ui.cpp"))
+        self.assertEqual(code, 0, payload)
+
     def test_cpp_refuses_an_asset_that_fails_its_hash(self) -> None:
         source = self.ir_with_absolute_asset(content_hash="0" * 64)
         code, payload = vellum("--source-type", "design-ir", str(source), "--mode", "baked",
@@ -264,6 +284,9 @@ class BakedEmitTests(unittest.TestCase):
         cache.mkdir()
         art = cache / "knobclean_0123456789abcdef.png"
         art.write_bytes(b"cleaned knob disc bytes")
+        # A cache file with other hard links still emits: the host chose the
+        # cache, and the file is read under its digest.
+        os.link(art, cache / "knobclean_other_name.png")
         digest = hashlib.sha256(art.read_bytes()).hexdigest()
         doc_dir = self.out / "document"
         doc_dir.mkdir()

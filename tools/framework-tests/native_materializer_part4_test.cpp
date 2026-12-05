@@ -707,10 +707,25 @@ FRAMEWORK_TEST(a_shipped_font_inside_the_design_still_registers) {
                                "font-asset-unavailable"));
 }
 
+FRAMEWORK_TEST(a_hard_linked_shipped_font_registers_with_a_warning) {
+    ContainmentFixture fixture;
+    fs::create_directories(fixture.design / "fonts");
+    fs::copy_file(VELLUM_TEST_FONT_PATH, fixture.outside, fs::copy_options::overwrite_existing);
+    fs::create_hard_link(fixture.outside, fixture.design / "fonts" / "linked.ttf");
+    fs::copy_file(VELLUM_TEST_FONT_PATH, fixture.design / "fonts" / "single.ttf");
+    const auto linked = materialize_with_font("fonts/linked.ttf", fixture.design);
+    CHECK(diagnostics_contain(linked, "asset-hard-linked"));
+    CHECK(!diagnostics_contain(linked, "font-asset-unavailable"));
+    const auto single = materialize_with_font("fonts/single.ttf", fixture.design);
+    CHECK(!diagnostics_contain(single, "asset-hard-linked"));
+    CHECK(!diagnostics_contain(single, "font-asset-unavailable"));
+}
+
 namespace {
 
 ImageView* materialized_image(std::unique_ptr<View>& root, const std::string& local_path,
-                              const fs::path& base) {
+                              const fs::path& base,
+                              std::vector<ImportDiagnostic>* diagnostics = nullptr) {
     DesignIR ir;
     ir.root.type = "image";
     ir.root.stable_anchor_id = "logo";
@@ -725,6 +740,7 @@ ImageView* materialized_image(std::unique_ptr<View>& root, const std::string& lo
     ir.asset_manifest.assets.push_back(asset);
     NativeMaterializeOptions options;
     options.asset_base_directory = base;
+    options.diagnostics_out = diagnostics;
     root = build_native_view_tree(ir, {}, options);
     require(root != nullptr);
     return dynamic_cast<ImageView*>(root.get());
@@ -747,6 +763,20 @@ FRAMEWORK_TEST(an_image_asset_inside_the_design_names_the_file_it_read) {
     auto* image = materialized_image(root, "art/logo.png", fixture.design);
     require(image != nullptr);
     CHECK(image->image_source() == "file://" + logo.lexically_normal().generic_string());
+}
+
+FRAMEWORK_TEST(a_hard_linked_image_asset_loads_with_a_warning) {
+    ContainmentFixture fixture;
+    write_asset_file(fixture.design / "art" / "logo.png");
+    const auto outside = write_asset_file(fixture.tmp.path / "elsewhere" / "logo.png");
+    fs::create_hard_link(outside, fixture.design / "art" / "linked.png");
+    for (const auto& [name, warned] : {std::pair{std::string("art/linked.png"), true},
+                                       std::pair{std::string("art/logo.png"), false}}) {
+        std::vector<ImportDiagnostic> diagnostics;
+        std::unique_ptr<View> root;
+        CHECK(materialized_image(root, name, fixture.design, &diagnostics) != nullptr);
+        CHECK(diagnostics_contain(diagnostics, "asset-hard-linked") == warned);
+    }
 }
 
 FRAMEWORK_TEST(captured_knob_art_loads_from_a_relative_design_directory) {

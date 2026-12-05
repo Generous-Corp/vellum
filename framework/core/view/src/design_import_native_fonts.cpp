@@ -76,6 +76,8 @@ std::optional<std::vector<std::uint8_t>> read_font(const IRFontAsset& face,
                                                   : "its file was not found";
         return std::nullopt;
     }
+    if (file.hard_linked && options.diagnostics_out != nullptr)
+        options.diagnostics_out->push_back(hard_linked_asset_diagnostic(face.asset_id, path));
     auto& bytes = file.bytes;
     // A file that no longer holds the bytes the manifest recorded is not the
     // face the design was captured with.

@@ -203,9 +203,92 @@ vellum_add_framework_test(design-import-designmd
     SOURCES design_import_designmd_test.cpp
     UNITS Vellum::MirrorDesign_import)
 
+# The race cases that need an atomic exchange run as their own entry, which
+# exits 77 (skipped) where the filesystem has none, so a skip there never
+# reports the deterministic cases as skipped.
+set(_design_ir_assets_exchange_cases
+    "a_directory_swapped_for_an_outward_symlink_is_never_read_through,renaming_the_design_directory_during_a_read_never_reads_outside,a_directory_moved_out_of_the_design_mid_read_is_never_read_through")
 vellum_add_framework_test(design-ir-assets
     SOURCES design_ir_assets_test.cpp
-    UNITS Vellum::MirrorDesign_import)
+    UNITS Vellum::MirrorDesign_import
+    ARGS --except "${_design_ir_assets_exchange_cases}")
+add_test(NAME vellum.framework.design-ir-assets-exchange
+    COMMAND vellum-framework-design-ir-assets-test --cases "${_design_ir_assets_exchange_cases}")
+set_tests_properties(vellum.framework.design-ir-assets-exchange PROPERTIES
+    LABELS framework SKIP_RETURN_CODE 77)
+
+# The contained asset reader compiled a second time, with its test seam, so a
+# test can change the tree at an exact point inside one read. Only this test
+# carries the seam; the check below proves the shipped library does not.
+if(TARGET pulp-design-import AND (APPLE OR UNIX))
+    # Each platform capability is its own entry, which exits 77 (skipped) where
+    # that capability is missing, so a skip in one never reports the other's
+    # passing cases as skipped: atomic exchange, a kernel that confines
+    # lookups beneath a directory, and a case-insensitive volume.
+    set(_containment_seam_exchange_cases
+        "a_directory_exchanged_just_before_it_is_opened_is_refused,a_directory_moved_out_while_the_walk_holds_it_is_refused")
+    set(_containment_seam_kernel_cases
+        "an_outward_symlink_swapped_in_before_the_lookup_is_refused_by_the_kernel")
+    set(_containment_seam_case_cases
+        "a_design_spelled_in_another_case_is_still_read_beneath_itself")
+    vellum_add_framework_test(design-asset-containment-seam
+        SOURCES design_asset_containment_seam_test.cpp
+        UNITS Vellum::MirrorDesign_import
+        ARGS --except "${_containment_seam_exchange_cases},${_containment_seam_kernel_cases},${_containment_seam_case_cases}")
+    add_test(NAME vellum.framework.design-asset-containment-seam-exchange
+        COMMAND vellum-framework-design-asset-containment-seam-test
+            --cases "${_containment_seam_exchange_cases}")
+    add_test(NAME vellum.framework.design-asset-containment-seam-kernel
+        COMMAND vellum-framework-design-asset-containment-seam-test
+            --cases "${_containment_seam_kernel_cases}")
+    add_test(NAME vellum.framework.design-asset-containment-seam-case-insensitive
+        COMMAND vellum-framework-design-asset-containment-seam-test
+            --cases "${_containment_seam_case_cases}")
+    set_tests_properties(vellum.framework.design-asset-containment-seam-exchange
+        vellum.framework.design-asset-containment-seam-kernel
+        vellum.framework.design-asset-containment-seam-case-insensitive PROPERTIES
+        LABELS framework SKIP_RETURN_CODE 77)
+    # A selection with no value must fail, never fall through to every case.
+    add_test(NAME vellum.framework.selection-without-names-fails
+        COMMAND vellum-framework-design-asset-containment-seam-test --cases)
+    set_tests_properties(vellum.framework.selection-without-names-fails PROPERTIES
+        LABELS framework WILL_FAIL TRUE)
+    # An empty or delimiter-only list names no case. With --except it must be
+    # refused, not read as "except nothing" and run every case.
+    add_test(NAME vellum.framework.selection-empty-except-list-fails
+        COMMAND vellum-framework-design-asset-containment-seam-test --except "")
+    add_test(NAME vellum.framework.selection-delimiter-only-except-list-fails
+        COMMAND vellum-framework-design-asset-containment-seam-test --except ",,")
+    set_tests_properties(vellum.framework.selection-empty-except-list-fails
+        vellum.framework.selection-delimiter-only-except-list-fails PROPERTIES
+        LABELS framework PASS_REGULAR_EXPRESSION "needs at least one case name")
+    target_sources(vellum-framework-design-asset-containment-seam-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/src/design_import.cpp")
+    target_include_directories(vellum-framework-design-asset-containment-seam-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/src"
+        "$<TARGET_PROPERTY:pulp-design-import,INCLUDE_DIRECTORIES>")
+    target_compile_definitions(vellum-framework-design-asset-containment-seam-test PRIVATE
+        VELLUM_CONTAINMENT_TEST_SEAM=1
+        "$<TARGET_PROPERTY:pulp-design-import,COMPILE_DEFINITIONS>"
+        "$<TARGET_PROPERTY:pulp-design-import,INTERFACE_COMPILE_DEFINITIONS>")
+    target_compile_options(vellum-framework-design-asset-containment-seam-test PRIVATE
+        "$<TARGET_PROPERTY:pulp-design-import,COMPILE_OPTIONS>")
+
+    # The seam must be provably absent wherever the seam test builds, so a
+    # missing nm or library is a configure error rather than a skipped check.
+    if(NOT CMAKE_NM OR NOT TARGET vellum-skia-dawn-provider)
+        message(FATAL_ERROR "design-asset-containment-seam-absent needs CMAKE_NM and the "
+            "vellum-skia-dawn-provider target")
+    endif()
+    add_test(NAME vellum.framework.design-asset-containment-seam-absent
+        COMMAND "${CMAKE_COMMAND}"
+            "-DNM=${CMAKE_NM}"
+            "-DLIBRARIES=$<TARGET_FILE:vellum-skia-dawn-provider>;$<TARGET_FILE:pulp-design-import>"
+            "-DSEAM_BUILD=$<TARGET_FILE:vellum-framework-design-asset-containment-seam-test>"
+            -P "${PROJECT_SOURCE_DIR}/cmake/CheckContainmentSeamAbsent.cmake")
+    set_tests_properties(vellum.framework.design-asset-containment-seam-absent
+        PROPERTIES LABELS framework)
+endif()
 
 vellum_add_framework_test(native-materializer-part3
     SOURCES native_materializer_part3_test.cpp
@@ -381,6 +464,18 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "-framework AppKit" "-framework QuartzCore")
         set_tests_properties(vellum.framework.plugin-view-host-first-frame PROPERTIES TIMEOUT 120)
         vellum_framework_gpu_probe(plugin-view-host-first-frame)
+        # A plug-in editor's host view takes the first press in a non-key
+        # window. The window is never ordered in.
+        vellum_add_framework_test(plugin-view-host-first-mouse
+            SOURCES plugin_view_host_first_mouse_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-first-mouse-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-plugin-view-host-first-mouse-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-first-mouse-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-first-mouse PROPERTIES TIMEOUT 60)
+        vellum_framework_gpu_probe(plugin-view-host-first-mouse)
         # The editor trace slices: emitted by a tracing build (read back from
         # the trace file) and absent from an untraced one.
         vellum_add_framework_test(editor-trace-slices
@@ -417,16 +512,47 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
         set_tests_properties(vellum.framework.gpu-window-host-stationary-hover PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(gpu-window-host-stationary-hover)
+        # A view that repaints from its own paint() keeps animating in the GPU
+        # window host, and an idle one stops. The window is never ordered in.
+        vellum_add_framework_test(gpu-window-host-paint-request
+            SOURCES gpu_window_host_paint_request_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-gpu-window-host-paint-request-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-gpu-window-host-paint-request-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-gpu-window-host-paint-request-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.gpu-window-host-paint-request PROPERTIES
+            TIMEOUT 60)
+        vellum_framework_gpu_probe(gpu-window-host-paint-request)
+        # A plug-in editor that repaints from its own paint() is painted one
+        # queued frame per main-queue turn and never inside its own paint. The
+        # window is never ordered in.
+        vellum_add_framework_test(plugin-view-host-reentrant-paint
+            SOURCES plugin_view_host_reentrant_paint_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-reentrant-paint-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-plugin-view-host-reentrant-paint-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-reentrant-paint-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-reentrant-paint PROPERTIES
+            TIMEOUT 60)
+        vellum_framework_gpu_probe(plugin-view-host-reentrant-paint)
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
             "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
             "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
+            "plugin_view_host_first_mouse_test.mm"
+            "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
             "editor_trace_slices_test.mm")
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
         "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
+        "plugin_view_host_first_mouse_test.mm"
+        "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
         "editor_trace_slices_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
