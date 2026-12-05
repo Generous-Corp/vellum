@@ -249,10 +249,13 @@ def report(label: str, absent: list[str]) -> None:
 
 def cmd_check(args: argparse.Namespace) -> int:
     status = 0
-    absent = missing(manifest_union(args.manifests), args.exports)
-    if absent:
-        report("the consumer manifests need", absent)
-        status = 1
+    # A build-tree check stands alone before any manifest is committed; without
+    # one, a missing or empty manifest directory is a usage error.
+    if args.manifests.is_dir() or not args.build_dir:
+        absent = missing(manifest_union(args.manifests), args.exports)
+        if absent:
+            report("the consumer manifests need", absent)
+            status = 1
     if args.build_dir:
         if not args.provider:
             print("provider_exports: --build-dir needs --provider", file=sys.stderr)

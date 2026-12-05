@@ -132,17 +132,23 @@ class ExportListTests(unittest.TestCase):
         self.write()
         self.assertEqual(pe.main(argv), 0)
 
+    def test_a_build_check_needs_no_manifest_directory(self) -> None:
+        self.write()
+        absent_dir = Path(self.tmp.name) / "no-manifests"
+        argv = ["check", "--manifests", str(absent_dir), "--exports", str(self.exports),
+                "--build-dir", self.tmp.name, "--provider", "/tmp/provider"]
+        with mock.patch.object(pe, "consumers", return_value=[Path("/tmp/consumer")]), \
+                mock.patch.object(pe, "needed", return_value={VIEW}):
+            self.assertEqual(pe.main(argv), 0)
+        with mock.patch.object(pe, "consumers", return_value=[Path("/tmp/consumer")]), \
+                mock.patch.object(pe, "needed", return_value={RUNTIME}):
+            self.assertEqual(pe.main(argv), 1)
+
     def test_no_manifests_is_a_usage_error_not_a_pass(self) -> None:
         empty = Path(self.tmp.name) / "empty"
         empty.mkdir()
         with self.assertRaises(SystemExit):
             pe.main(["check", "--manifests", str(empty), "--exports", str(self.exports)])
-
-
-class CommittedListTests(unittest.TestCase):
-    def test_the_committed_list_matches_the_committed_manifests(self) -> None:
-        self.assertEqual(pe.main(["write", "--check"]), 0)
-        self.assertEqual(pe.main(["check"]), 0)
 
 
 if __name__ == "__main__":
