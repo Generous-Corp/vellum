@@ -1330,7 +1330,18 @@ class RunAllowlist(unittest.TestCase):
         self.assertEqual(text.count(self.QUEUE_BASE_NEW), 1)
         self.assertNotIn("merge_group.base_sha", text)
         self.assertEqual(policy.run_body_problems(name, text), [])
-        self.assertEqual(len(policy.RUN_ALLOWLIST[(name, "release-policy")]), 1)
+        # Every variant the job may run judges a queue entry by main's tip:
+        # its judging step reads the pull request's base and nothing else, and
+        # its script opens with the main-tip lines, ancestor check included.
+        lines = self.QUEUE_BASE_NEW.splitlines()
+        run_prefix = "".join(line[10:] + "\n" for line in lines[lines.index("        run: |") + 1:])
+        variants = policy.RUN_ALLOWLIST[(name, "release-policy")]
+        self.assertTrue(variants)
+        for variant in variants:
+            judging = [step for step in variant[1:] if "--from-base check" in str(step.get("run", ""))]
+            self.assertEqual(len(judging), 1)
+            self.assertEqual(judging[0].get("env"), {"BASE_SHA": "${{ github.event.pull_request.base.sha }}"})
+            self.assertTrue(str(judging[0]["run"]).startswith(run_prefix), str(judging[0]["run"])[:400])
         # The event-base step it replaced is no longer allowed.
         old = text.replace(self.QUEUE_BASE_NEW, self.QUEUE_BASE_OLD)
         self.assertNotEqual(old, text)
@@ -1573,6 +1584,27 @@ class RunAllowlist(unittest.TestCase):
                 self.assertTrue(any(UNSUPPORTED in p and "job and workflow settings" in p for p in problems), problems)
         # Positive controls: the settings as reviewed.
         self.assertEqual(self.judged(policy.VERSION_WORKFLOW, bump, bump), [])
+        self.assertEqual(self.judged(policy.VERSION_WORKFLOW, job, job), [])
+
+    def test_the_bump_push_may_read_the_app_key_environment(self) -> None:
+        # The push job may read SHIPYARD_APP_PRIVATE_KEY through the main-only
+        # `app-key` environment, so the repository-level secret can go. The
+        # base branch's copy judges with its own list, so the variant is listed
+        # before the workflow names the environment.
+        job = "    runs-on: ubuntu-latest\n    timeout-minutes: 10\n"
+        self.assertEqual(self.judged(policy.VERSION_WORKFLOW, job, "    environment: app-key\n" + job), [])
+        # Only that literal name: another environment, another spelling, the
+        # mapping form, or anything else beside it is still unreviewed.
+        for new in ("    environment: APP-KEY\n" + job,
+                    "    environment: release-app-key\n" + job,
+                    "    environment:\n      name: app-key\n" + job,
+                    "    environment: app-key\n" + job + "    env:\n      BASH_ENV: x.sh\n"):
+            with self.subTest(new=new):
+                self.assert_unsupported(self.judged(policy.VERSION_WORKFLOW, job, new))
+        # The plan job, which runs repository Python, gains no such variant.
+        plan = "    runs-on: ubuntu-latest\n    timeout-minutes: 15\n"
+        self.assert_unsupported(self.judged(policy.VERSION_WORKFLOW, plan, "    environment: app-key\n" + plan))
+        # Positive control: the workflow as written still passes.
         self.assertEqual(self.judged(policy.VERSION_WORKFLOW, job, job), [])
 
     def test_a_reviewed_step_cannot_change_any_key(self) -> None:
