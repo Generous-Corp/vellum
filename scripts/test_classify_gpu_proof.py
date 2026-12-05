@@ -91,6 +91,27 @@ class EarlyProofTests(unittest.TestCase):
                 early, reason = classifier.early_proof(paths, CLASSES)
                 self.assertTrue(early, reason)
 
+    def test_a_changed_gpu_class_framework_test_runs_the_early_proof(self) -> None:
+        classes = json.dumps({"schema": "vellum.ctest-classes.v1", "classes": {
+            "pr-fast": ["vellum.a", "vellum.framework.cheap-thing"],
+            "gpu": ["vellum.framework.plugin-view-host-reentrant-paint"],
+            "slow": ["vellum.framework.slow-thing"]}})
+        for path, expected in (
+            ("tools/framework-tests/plugin_view_host_reentrant_paint_test.mm", True),
+            # A new test the base does not class yet.
+            ("tools/framework-tests/brand_new_test.cpp", True),
+            ("tools/framework-tests/cheap_thing_test.cpp", False),
+            ("tools/framework-tests/slow_thing_test.mm", False),
+            # Not a test source: helpers and the registration file stay cheap.
+            ("tools/framework-tests/framework_test.hpp", False),
+            ("tools/framework-tests/CMakeLists.txt", False),
+            # Product code the test exercises is outside this rule.
+            ("framework/core/view/platform/mac/gpu_plugin_editor_host_mac.mm", False),
+        ):
+            with self.subTest(path=path):
+                early, reason = classifier.early_proof([path], classes)
+                self.assertEqual(early, expected, reason)
+
     def test_cli_prints_one_word_and_an_old_base_exits_two(self) -> None:
         classes = Path(tempfile.mkdtemp()) / "classes.json"
         classes.write_text(CLASSES)
