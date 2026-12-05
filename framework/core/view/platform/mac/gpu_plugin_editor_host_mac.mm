@@ -696,7 +696,7 @@ public:
     NativeViewHandle native_handle() override { return (__bridge void*)view_; }
     void attach_to_parent(NativeViewHandle parent) override {
         NSView* p = (__bridge NSView*)parent;
-        install_frame_clock();
+        if (!install_frame_clock()) return;
         if (p && view_ && view_.superview != p) {
             // The link is bound to the old window's screen; the paint below
             // starts it again for the new one when the editor needs it. Held
@@ -729,7 +729,7 @@ public:
         // Held drag motion is delivered by the stop; the editor may destroy
         // this host from it.
         if (!stop_frame_link()) return;
-        remove_frame_clock();
+        if (!remove_frame_clock()) return;
         [view_ removeFromSuperview];
     }
     // A repaint never goes through AppKit's invalidation: the view draws
@@ -1050,11 +1050,18 @@ public:
     // nothing subscribed, animating or dirty, the link stops and requests go
     // back to queuing their own run-loop frame. Without a window, or where
     // CoreVideo offers no link, the run-loop frames are all there is.
-    void install_frame_clock() {
+    // Installing or removing the clock runs every view's clock-change hook,
+    // and a hook may destroy this host: each returns false then, and the
+    // caller must not touch the host again.
+    bool install_frame_clock() {
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
         if (root_.frame_clock() == nullptr) root_.set_frame_clock(&frame_clock_);
+        return alive->load(std::memory_order_acquire);
     }
-    void remove_frame_clock() {
+    bool remove_frame_clock() {
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
         if (root_.frame_clock() == &frame_clock_) root_.set_frame_clock(nullptr);
+        return alive->load(std::memory_order_acquire);
     }
     // Whether the clock has anyone to tick each refresh: a render subscriber,
     // or an activity probe that looks each refresh and wakes the editor when it

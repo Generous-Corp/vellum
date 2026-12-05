@@ -557,6 +557,57 @@ FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_detach_is_safe) 
     destroy_host_from_held_drag(Leave::detach);
 }
 
+// A view whose clock-change hook closes the editor, as a plug-in that tears
+// its editor down when the editor loses or gains its clock.
+class ClosingOnClockChange : public Counter {
+public:
+    void on_frame_clock_changed() override {
+        if (!on_change) return;
+        const std::function<void()> close = std::move(on_change);
+        on_change = nullptr;
+        close();
+    }
+    std::function<void()> on_change;
+};
+
+// Removing the clock on detach, or installing it again on reattach, runs the
+// views' clock-change hooks. When a hook closes the editor, the host touches
+// nothing of itself afterwards. The run sets MallocScribble, so a closed host
+// read afterwards crashes.
+void close_editor_from_clock_hook(bool on_reattach) {
+    ClosingOnClockChange root;
+    Editor editor;
+    if (!editor.open(root)) return;
+    run_main_loop_for(0.1);
+    if (on_reattach) editor.host->detach();
+    bool closed = false;
+    root.on_change = [&] {
+        editor.host.reset();
+        closed = true;
+    };
+    // The test holds the view no longer: only the host keeps it alive.
+    editor.view = nil;
+    if (on_reattach)
+        editor.host->attach_to_parent((__bridge void*)editor.window.contentView);
+    else
+        editor.host->detach();
+    std::printf("%s: closed by the clock-change hook %d\n",
+                on_reattach ? "reattached" : "detached", closed);
+    CHECK(closed);
+    CHECK(editor.host == nullptr);
+    CHECK(root.frame_clock() == nullptr);
+    run_main_loop_for(0.1);
+    [editor.window close];
+}
+
+FRAMEWORK_TEST(a_clock_change_hook_may_close_the_editor_while_it_detaches) {
+    close_editor_from_clock_hook(false);
+}
+
+FRAMEWORK_TEST(a_clock_change_hook_may_close_the_editor_while_it_reattaches) {
+    close_editor_from_clock_hook(true);
+}
+
 FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_a_reparent_is_safe) {
     destroy_host_from_held_drag(Leave::reparent);
 }
