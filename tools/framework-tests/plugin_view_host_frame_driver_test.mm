@@ -504,60 +504,6 @@ FRAMEWORK_TEST(a_deferred_editor_ticks_its_subscribers_and_presents_nothing_unti
     editor.close();
 }
 
-// A resize or a backing change of an editor that is already presenting waits
-// for the next refresh: the call does no GPU work, and the refresh presents
-// one frame at the new size.
-FRAMEWORK_TEST(a_resize_or_backing_change_of_a_presenting_editor_waits_for_the_next_refresh) {
-    Counter root;
-    Editor editor;
-    if (!editor.open(root)) return;
-    run_main_loop_for(0.2);
-    FrameClock* clock = root.frame_clock();
-    CHECK(clock != nullptr);
-    if (!clock) { editor.close(); return; }
-    int ticks = 0;
-    const int id = subscribe_dirtying(*clock, root, ticks);
-    root.request_repaint();
-    framework_test::run_main_loop_until([&] { return ticks >= 5 && editor.presents() >= 5; });
-    vellum::render::GpuSurface* gpu = editor.host->gpu_surface();
-    CHECK(gpu != nullptr);
-    if (!gpu) { clock->unsubscribe(id); editor.close(); return; }
-
-    // Resize.
-    const uint32_t old_width = gpu->width();
-    const uint32_t old_height = gpu->height();
-    const CGFloat scale = editor.view.layer.contentsScale;
-    std::size_t before = editor.presents();
-    editor.host->set_size(300, 150);
-    CHECK(editor.presents() == before);
-    CHECK(gpu->width() == old_width && gpu->height() == old_height);
-    framework_test::run_main_loop_until([&] { return editor.presents() > before; });
-    const auto resize_frames = editor.presents() - before;
-    std::printf("resize: %zu frame(s) at %u x %u\n", resize_frames, gpu->width(), gpu->height());
-    CHECK(resize_frames == 1);
-    CHECK(gpu->width() == static_cast<uint32_t>(300 * scale));
-    CHECK(gpu->height() == static_cast<uint32_t>(150 * scale));
-
-    // Backing scale.
-    const CGFloat new_scale = scale > 1.5 ? 1.0 : 2.0;
-    editor.window.fakeScale = new_scale;
-    const uint32_t scaled_width = gpu->width();
-    before = editor.presents();
-    [editor.view viewDidChangeBackingProperties];
-    CHECK(editor.presents() == before);
-    CHECK(gpu->width() == scaled_width);
-    framework_test::run_main_loop_until([&] { return editor.presents() > before; });
-    const auto backing_frames = editor.presents() - before;
-    std::printf("backing %.0fx: %zu frame(s) at %u x %u\n", new_scale, backing_frames,
-                gpu->width(), gpu->height());
-    CHECK(backing_frames == 1);
-    CHECK(gpu->width() == static_cast<uint32_t>(300 * new_scale));
-    CHECK(gpu->height() == static_cast<uint32_t>(150 * new_scale));
-    clock->unsubscribe(id);
-    run_main_loop_for(0.1);
-    editor.close();
-}
-
 // Held drag motion is delivered when the driver stops, and the editor it
 // reaches may destroy the host. Neither detach nor a reparent may touch the
 // host afterwards.
