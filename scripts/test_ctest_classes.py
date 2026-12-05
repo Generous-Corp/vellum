@@ -11,6 +11,7 @@ it also reads a configured build tree and checks the labels ctest reports.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -41,6 +42,46 @@ def load_manifest(path: Path = MANIFEST) -> dict[str, list[str]]:
     if set(classes) != set(CLASSES):
         raise AssertionError(f"{path}: classes must be exactly {CLASSES}, found {sorted(classes)}")
     return classes
+
+
+def tracked_files() -> list[str]:
+    return subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True,
+                          check=True).stdout.splitlines()
+
+
+def coverage_problems(document: dict, tracked: list[str]) -> list[str]:
+    """What is wrong with a manifest's gpu-only-coverage map: an entry for each
+    gpu or slow test the cheap lane does not run and for no other test, sorted,
+    each with at least one sorted, unique glob that matches a tracked file."""
+    spec = importlib.util.spec_from_file_location("classify_gpu_proof", ROOT / "scripts" / "classify_gpu_proof.py")
+    classifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(classifier)
+    classes = document["classes"]
+    gpu_only = (set(classes["gpu"]) | set(classes["slow"])) - set(document.get("cheap-lane-extra", []))
+    coverage = document.get("gpu-only-coverage")
+    if not isinstance(coverage, dict):
+        return ["the manifest has no gpu-only-coverage map"]
+    problems = []
+    if set(coverage) - gpu_only:
+        problems.append(f"entries for tests the cheap lane runs or that do not exist: {sorted(set(coverage) - gpu_only)}")
+    if gpu_only - set(coverage):
+        problems.append(f"gpu-lane-only tests without an entry: {sorted(gpu_only - set(coverage))}")
+    if list(coverage) != sorted(coverage):
+        problems.append("entries are not sorted")
+    for test, globs in coverage.items():
+        if not isinstance(globs, list) or not globs:
+            problems.append(f"{test}: name at least the test's own source")
+            continue
+        if globs != sorted(set(globs)):
+            problems.append(f"{test}: globs are not sorted and unique")
+        for glob in globs:
+            if not isinstance(glob, str) or glob.startswith(("/", "**")) or ".." in glob.split("/"):
+                problems.append(f"{test}: {glob!r} is not a repository glob")
+                continue
+            rule = classifier.glob_rule(glob)
+            if not any(rule.fullmatch(path) for path in tracked):
+                problems.append(f"{test}: {glob} matches no tracked file")
+    return problems
 
 
 def classes_by_test(classes: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -126,29 +167,22 @@ class CtestClassesTest(unittest.TestCase):
         # request that changes one of these paths, so a new test the cheap lane
         # does not run cannot land without saying what it alone can catch.
         document = json.loads(MANIFEST.read_text(encoding="utf-8"))
-        classes = document["classes"]
-        gpu_only = (set(classes["gpu"]) | set(classes["slow"])) - set(document.get("cheap-lane-extra", []))
-        coverage = document.get("gpu-only-coverage")
-        self.assertIsInstance(coverage, dict)
-        self.assertEqual(sorted(set(coverage) - gpu_only), [], "entries for tests the cheap lane runs or that do not exist")
-        self.assertEqual(sorted(gpu_only - set(coverage)), [], "gpu-lane-only tests without an entry")
-        self.assertEqual(list(coverage), sorted(coverage))
-        tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True,
-                                 check=True).stdout.splitlines()
+        tracked = tracked_files()
         self.assertGreater(len(tracked), 100, "git ls-files saw the repository")
-        spec = __import__("importlib.util").util.spec_from_file_location(
-            "classify_gpu_proof", ROOT / "scripts" / "classify_gpu_proof.py")
-        classifier = __import__("importlib.util").util.module_from_spec(spec)
-        spec.loader.exec_module(classifier)
-        for test, globs in coverage.items():
-            with self.subTest(test=test):
-                self.assertIsInstance(globs, list)
-                self.assertTrue(globs, "name at least the test's own source")
-                self.assertEqual(globs, sorted(set(globs)))
-                for glob in globs:
-                    self.assertFalse(glob.startswith(("/", "**")) or ".." in glob.split("/"), glob)
-                    rule = classifier.glob_rule(glob)
-                    self.assertTrue(any(rule.fullmatch(path) for path in tracked), f"{glob} matches no tracked file")
+        self.assertEqual(coverage_problems(document, tracked), [])
+
+    @HAS_MANIFEST
+    def test_a_test_leaving_the_cheap_lane_needs_a_coverage_entry(self) -> None:
+        # vellum.mirror-install-consumer has no entry because the cheap lane
+        # runs it (cheap-lane-extra). Should it ever leave that list, the paths
+        # it covers would lose their early proof unless it gains an entry.
+        document = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        self.assertIn("vellum.mirror-install-consumer", document["cheap-lane-extra"])
+        self.assertNotIn("vellum.mirror-install-consumer", document["gpu-only-coverage"])
+        moved = {**document, "cheap-lane-extra": [name for name in document["cheap-lane-extra"]
+                                                  if name != "vellum.mirror-install-consumer"]}
+        problems = coverage_problems(moved, tracked_files())
+        self.assertEqual(problems, ["gpu-lane-only tests without an entry: ['vellum.mirror-install-consumer']"])
 
     @HAS_MANIFEST
     def test_every_registered_test_has_one_class(self) -> None:

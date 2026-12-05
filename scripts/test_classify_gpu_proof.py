@@ -146,6 +146,28 @@ class EarlyProofTests(unittest.TestCase):
                 early, reason = classifier.early_proof([path], manifest)
                 self.assertEqual(early, expected, reason)
 
+    def test_an_ordinary_framework_change_stays_cheap(self) -> None:
+        # The map keeps the cheap lane's value: framework product code, which
+        # pr-fast tests also cover, is early only where a declared glob says
+        # a gpu-lane-only test alone covers it.
+        manifest = (ROOT / "scripts/ctest_classes.json").read_text(encoding="utf-8")
+        rules = classifier.gpu_only_coverage(manifest)
+        self.assertTrue(rules)
+        tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "framework/"], capture_output=True,
+                                 text=True, check=True).stdout.splitlines()
+        self.assertGreater(len(tracked), 100, "git ls-files saw framework/")
+        declared = {path for path in tracked if any(rule.fullmatch(path) for _, rule in rules)}
+        for path in ("framework/core/view/src/view.cpp",
+                     "framework/core/view/platform/mac/gpu_plugin_editor_host_mac.mm",
+                     "framework/core/view/platform/mac/window_host_mac.mm"):
+            with self.subTest(path=path):
+                self.assertIn(path, tracked)
+                self.assertNotIn(path, declared)
+                early, reason = classifier.early_proof([path], manifest)
+                self.assertFalse(early, reason)
+        # Only a few framework files are any gpu-lane-only test's own input.
+        self.assertLess(len(declared), 20, sorted(declared))
+
     def test_globs_match_within_their_directories(self) -> None:
         rule = classifier.glob_rule("tools/x/*.cmake")
         self.assertTrue(rule.fullmatch("tools/x/a.cmake"))
