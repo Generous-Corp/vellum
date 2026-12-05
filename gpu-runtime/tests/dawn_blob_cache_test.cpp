@@ -9,6 +9,7 @@
 
 #include "webgpu/webgpu_cpp.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -139,6 +140,113 @@ void unwritable_directory_falls_back_to_memory() {
     fs::remove(blocker, ec);
 }
 
+void namespaces_name_every_producer_field() {
+    gpu_runtime::detail::DawnCacheIdentity base{"1.1", "158", "5", "apple:0", "m5:0",
+                                                "metal-3", "driver 1", "26B131"};
+    const std::string reference = gpu_runtime::detail::dawn_cache_namespace(base);
+    std::string gpu_runtime::detail::DawnCacheIdentity::* fields[] = {
+        &gpu_runtime::detail::DawnCacheIdentity::dawn_version,
+        &gpu_runtime::detail::DawnCacheIdentity::skia_milestone,
+        &gpu_runtime::detail::DawnCacheIdentity::backend,
+        &gpu_runtime::detail::DawnCacheIdentity::vendor,
+        &gpu_runtime::detail::DawnCacheIdentity::device,
+        &gpu_runtime::detail::DawnCacheIdentity::architecture,
+        &gpu_runtime::detail::DawnCacheIdentity::driver,
+        &gpu_runtime::detail::DawnCacheIdentity::os_build};
+    int distinct = 0;
+    for (auto field : fields) {
+        auto changed = base;
+        changed.*field += "x";
+        if (gpu_runtime::detail::dawn_cache_namespace(changed) != reference) ++distinct;
+    }
+    check(distinct == 8, "a change to any producer field changes the namespace");
+    check(!gpu_runtime::detail::os_build_identity().empty(), "the OS build is known");
+}
+
+void namespaces_never_share_entries() {
+    DawnBlobCache cache("");
+    auto* old_driver = cache.scope("driver-1");
+    auto* new_driver = cache.scope("driver-2");
+    check(cache.scope("driver-1") == old_driver, "a namespace keeps one scope");
+    const auto key = bytes("same dawn key"), value = bytes("msl from driver 1");
+    old_driver->store(key.data(), key.size(), value.data(), value.size());
+    check(new_driver->load(key.data(), key.size(), nullptr, 0) == 0,
+          "another namespace does not see the entry under the same Dawn key");
+    check(old_driver->load(key.data(), key.size(), nullptr, 0) == value.size(),
+          "its own namespace does");
+}
+
+void an_oversized_file_is_refused_unread() {
+    const fs::path dir = fresh_dir("oversized");
+    fs::create_directories(dir);
+    const auto key = bytes("key-big");
+    const fs::path file = dir / DawnBlobCache::file_name(key.data(), key.size());
+    {
+        std::ofstream out(file, std::ios::binary);
+        out.seekp(static_cast<std::streamoff>(DawnBlobCache::kMaxValueBytes + 4096));
+        out.put('x');
+    }
+    DawnBlobCache cache(dir.string());
+    check(load(cache, key).empty() && cache.stats().oversized_files == 1,
+          "a file larger than any entry is refused before it is read");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+void tiny_entries_are_charged_their_overhead() {
+    // A budget of 2 KB holds 2048 one-byte values by payload alone, but only
+    // a handful once each entry pays for its key and map node.
+    DawnBlobCache cache("", {2048, 1u << 20});
+    int kept = 0;
+    for (int i = 0; i < 100; ++i) {
+        char k[9];
+        std::snprintf(k, sizeof k, "key%05d", i);
+        const std::uint8_t v = 1;
+        cache.store(reinterpret_cast<const std::uint8_t*>(k), 8, &v, 1);
+        if (cache.load(reinterpret_cast<const std::uint8_t*>(k), 8, nullptr, 0) == 1) ++kept;
+    }
+    check(kept > 0 && kept <= 2048 / 64,
+          "one-byte entries stop well short of the payload count once overhead is charged");
+}
+
+void the_directory_is_private_and_left_tidy() {
+    const fs::path dir = fresh_dir("tidy");
+    fs::create_directories(dir);
+    const fs::path stale = dir / "abc.bin.tmp.1.0";
+    const fs::path fresh = dir / "abc.bin.tmp.2.0";
+    std::ofstream(stale) << "left by a killed writer";
+    std::ofstream(fresh) << "a writer still working";
+    fs::last_write_time(stale, fs::file_time_type::clock::now() - std::chrono::hours(1));
+    DawnBlobCache cache(dir.string());
+    const auto key = bytes("key-tidy"), value = bytes("v");
+    cache.store(key.data(), key.size(), value.data(), value.size());
+    check(!fs::exists(stale), "an old temporary file is removed");
+    check(fs::exists(fresh), "a recent one is left for its writer");
+    const auto perms = fs::status(dir).permissions();
+    check((perms & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none,
+          "the directory is closed to other users");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+void the_first_stored_value_is_kept() {
+    const fs::path dir = fresh_dir("first");
+    const auto key = bytes("key-first"), first = bytes("first"), second = bytes("second");
+    {
+        DawnBlobCache one(dir.string());
+        one.store(key.data(), key.size(), first.data(), first.size());
+    }
+    {
+        DawnBlobCache other(dir.string());
+        other.store(key.data(), key.size(), second.data(), second.size());
+        check(other.stats().disk_writes == 0, "a second process does not replace the file");
+    }
+    DawnBlobCache reader(dir.string());
+    check(load(reader, key) == first, "the first value is the one on disk");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 // The same WGSL compiled on two devices: the first device stores Dawn's parse,
 // and the second loads it instead of parsing again.
 constexpr const char* kShader = R"(
@@ -198,6 +306,12 @@ int main() {
     ::setenv("VELLUM_GPU_CACHE_DIR", "off", 1);
     a_second_device_reuses_the_first_devices_work();
     memory_round_trip();
+    namespaces_name_every_producer_field();
+    namespaces_never_share_entries();
+    an_oversized_file_is_refused_unread();
+    tiny_entries_are_charged_their_overhead();
+    the_directory_is_private_and_left_tidy();
+    the_first_stored_value_is_kept();
     disk_survives_a_new_store();
     refuses_altered_files();
     unwritable_directory_falls_back_to_memory();

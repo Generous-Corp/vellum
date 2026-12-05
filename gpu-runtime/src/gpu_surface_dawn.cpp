@@ -16,6 +16,7 @@
 
 #include "dawn/native/DawnNative.h"
 #include "detail/dawn_blob_cache.hpp"
+#include "dawn/dawn_version.h"
 #include <cstdlib>
 #include "webgpu/webgpu_cpp.h"
 #include <gpu_runtime/gpu_diagnostics.hpp>
@@ -102,6 +103,25 @@ wgpu::BackendType dawn_backend_preference(
 
 // VELLUM_DAWN_BLOB_CACHE=0 turns the shared shader cache off, for a cold-cache
 // measurement or to rule the cache out when diagnosing a shader problem.
+// What produced this device's cache entries (see dawn_cache_namespace).
+detail::DawnCacheIdentity dawn_cache_identity(const wgpu::Adapter& adapter) {
+    detail::DawnCacheIdentity id;
+    id.dawn_version = std::to_string(DAWN_MAJOR_VERSION) + "." + std::to_string(DAWN_MINOR_VERSION);
+#ifdef GPU_RUNTIME_SKIA_MILESTONE
+    id.skia_milestone = std::to_string(GPU_RUNTIME_SKIA_MILESTONE);
+#endif
+    wgpu::AdapterInfo info{};
+    if (adapter && adapter.GetInfo(&info) == wgpu::Status::Success) {
+        id.backend = std::to_string(static_cast<int>(info.backendType));
+        id.vendor = dawn_string_view_to_string(info.vendor) + ":" + std::to_string(info.vendorID);
+        id.device = dawn_string_view_to_string(info.device) + ":" + std::to_string(info.deviceID);
+        id.architecture = dawn_string_view_to_string(info.architecture);
+        id.driver = dawn_string_view_to_string(info.description);
+    }
+    id.os_build = detail::os_build_identity();
+    return id;
+}
+
 bool dawn_blob_cache_enabled() {
     const char* env = std::getenv("VELLUM_DAWN_BLOB_CACHE");
     return !(env && std::string(env) == "0");
@@ -317,24 +337,25 @@ public:
         WGPUDawnCacheDeviceDescriptor cache_desc = WGPU_DAWN_CACHE_DEVICE_DESCRIPTOR_INIT;
         const auto* cache_chain = reinterpret_cast<const wgpu::ChainedStruct*>(&cache_desc.chain);
         const bool use_blob_cache = dawn_blob_cache_enabled();
+        std::string cache_namespace;
         if (use_blob_cache) {
-            auto& cache = detail::DawnBlobCache::process();
-            static constexpr char kIsolationKey[] = "vellum.gpu-runtime";
-            cache_desc.isolationKey = {kIsolationKey, sizeof(kIsolationKey) - 1};
+            cache_namespace = detail::dawn_cache_namespace(dawn_cache_identity(adapter_));
+            auto* scope = detail::DawnBlobCache::process().scope(cache_namespace);
+            cache_desc.isolationKey = {cache_namespace.data(), cache_namespace.size()};
             cache_desc.dawnLoadCacheDataCallbackInfo.callback =
                 [](size_t key_size, const uint8_t* key, size_t value_size, uint8_t* value,
                    void* userdata1, void*) -> size_t {
-                    return static_cast<detail::DawnBlobCache*>(userdata1)->load(
+                    return static_cast<detail::DawnBlobCache::Scope*>(userdata1)->load(
                         key, key_size, value, value_size);
                 };
-            cache_desc.dawnLoadCacheDataCallbackInfo.userdata1 = &cache;
+            cache_desc.dawnLoadCacheDataCallbackInfo.userdata1 = scope;
             cache_desc.dawnStoreCacheDataCallbackInfo.callback =
                 [](size_t key_size, const uint8_t* key, size_t value_size, const uint8_t* value,
                    void* userdata1, void*) {
-                    static_cast<detail::DawnBlobCache*>(userdata1)->store(
+                    static_cast<detail::DawnBlobCache::Scope*>(userdata1)->store(
                         key, key_size, value, value_size);
                 };
-            cache_desc.dawnStoreCacheDataCallbackInfo.userdata1 = &cache;
+            cache_desc.dawnStoreCacheDataCallbackInfo.userdata1 = scope;
             device_desc.nextInChain = cache_chain;
         }
         if (!enabled_toggles.empty() || !disabled_toggles.empty()) {
