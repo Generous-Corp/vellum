@@ -42,8 +42,11 @@ WOULD_EXCUSE = {"47309585773": [990, 997], "47318600741": [990, 997], "473328522
 NOT_EXCUSED = {"47281471301", "47294219960"}
 
 
+LOGS = json.loads((FIXTURES / "logs.json").read_text(encoding="utf-8"))["logs"]
+
+
 def log(run: str, kind: str) -> str:
-    return (FIXTURES / "logs" / f"{run}.{kind}.txt").read_text(encoding="utf-8")
+    return LOGS[f"{run}.{kind}"]
 
 
 def group(run: str) -> dict[str, Any]:
@@ -90,8 +93,7 @@ class FakeApi(fx.Api):
             return {"jobs": [{"name": fx.JOB_NAME, "id": int(run), "steps": steps}]}
         m = re.fullmatch(r"actions/jobs/(\d+)/logs", route)
         if m:
-            path = FIXTURES / "logs" / f"{m.group(1)}.joblog.txt"
-            return path.read_text(encoding="utf-8") if path.is_file() else None
+            return LOGS.get(f"{m.group(1)}.joblog")
         m = re.fullmatch(r"commits/([0-9a-f]{40})/pulls", route)
         if m:
             for v in self.pr_runs.values():
@@ -282,7 +284,7 @@ class ControlTests(unittest.TestCase):
             source = EVIDENCE["pr_runs"]["47294358172"]
             runs[run] = dict(source, event="merge_group", head_sha=g["head_sha"],
                              created_at="2026-12-04T09:00:00Z", updated_at="2026-12-04T09:30:00Z")
-            (FIXTURES / "logs" / f"{run}.joblog.txt").stat()
+            self.assertIn(f"{run}.joblog", LOGS)
         result = judge("47309585773", api=FakeApi(pr_runs=runs))
         self.assert_not_excused(result)
         self.assertEqual(result["tests"][0]["other_prs"], [])
