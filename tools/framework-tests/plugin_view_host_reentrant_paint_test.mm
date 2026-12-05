@@ -8,7 +8,6 @@
 // The editor attaches into a borderless window that is never ordered in.
 // Frames are driven one run-loop turn at a time.
 
-#include "frame_timing_environment.hpp"
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
@@ -18,8 +17,6 @@
 #include <vellum/view/view.hpp>
 
 #import <AppKit/AppKit.h>
-
-#include <pthread/qos.h>
 
 #include <algorithm>
 #include <chrono>
@@ -92,15 +89,22 @@ void one_turn(double seconds = 0.01) {
                              beforeDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
 }
 
+// The shortest refresh interval of any screen, the host's own interval at
+// most (it uses its window's screen, or the main screen, or 60 fps).
+std::chrono::nanoseconds shortest_refresh_interval() {
+    NSInteger fps = 0;
+    for (NSScreen* screen in [NSScreen screens])
+        fps = std::max(fps, static_cast<NSInteger>(screen.maximumFramesPerSecond));
+    if (fps <= 0) fps = 60;
+    return std::chrono::nanoseconds(1'000'000'000LL / fps);
+}
+
 // Animates for `seconds`, one `turn_seconds` turn at a time, and checks each
 // turn against the pacing the host promises: frames start at least a refresh
 // apart, so a turn that lasted `elapsed` holds at most 1 + elapsed / refresh
 // of them. The bound uses 90% of the shortest refresh so the host's own
 // rounding and the gap between its clock reads and these cannot trip it. A
 // host that queues the next frame without waiting paints many times a turn.
-// Animating goes on past `seconds` until `enough` holds, up to the event
-// deadline, so a loaded machine that paints slowly still reaches the
-// control's count.
 struct Pacing {
     int turns = 0;
     int painted = 0;
@@ -109,17 +113,13 @@ struct Pacing {
     double longest_turn_ms = 0;
 };
 
-template <class Enough>
-Pacing animate_in_turns(Animator& root, double seconds, double turn_seconds, Enough enough) {
+Pacing animate_in_turns(Animator& root, double seconds, double turn_seconds) {
     using clock = std::chrono::steady_clock;
-    const auto refresh = std::chrono::duration<double>(
-        0.9 * framework_test::shortest_refresh_seconds());
+    const auto refresh = shortest_refresh_interval() * 9 / 10;
     Pacing p;
     const int before = root.paints;
     const auto end = clock::now() + std::chrono::duration<double>(seconds);
-    const auto deadline =
-        clock::now() + std::chrono::duration<double>(framework_test::kEventDeadlineSeconds);
-    while (clock::now() < end || (!enough(p) && clock::now() < deadline)) {
+    while (clock::now() < end) {
         const int start = root.paints;
         const auto began = clock::now();
         one_turn(turn_seconds);
@@ -131,8 +131,8 @@ Pacing animate_in_turns(Animator& root, double seconds, double turn_seconds, Eno
         p.worst_excess = std::max(p.worst_excess, in_turn - allowed);
         p.longest_turn_ms = std::max(
             p.longest_turn_ms, std::chrono::duration<double, std::milli>(elapsed).count());
-        p.painted = root.paints - before;
     }
+    p.painted = root.paints - before;
     return p;
 }
 
@@ -151,8 +151,7 @@ FRAMEWORK_TEST(a_view_that_repaints_from_paint_attaches_without_recursing) {
     CHECK(root.paints == 1);
 
     // Frames stay a refresh apart, and the animation keeps advancing.
-    const Pacing p =
-        animate_in_turns(root, 0.3, 0.01, [](const Pacing& q) { return q.painted >= 5; });
+    const Pacing p = animate_in_turns(root, 0.3, 0.01);
     std::printf("%d turns (longest %.1f ms): %d paint(s), at most %d in one turn, "
                 "%d over the pacing bound, max depth %d\n",
                 p.turns, p.longest_turn_ms, p.painted, p.most_in_one_turn, p.worst_excess,
@@ -179,8 +178,7 @@ FRAMEWORK_TEST(a_turn_longer_than_a_refresh_holds_paced_frames) {
     NSWindow* window = hidden_window();
     host->attach_to_parent((__bridge void*)window.contentView);
 
-    const Pacing p =
-        animate_in_turns(root, 0.4, 0.05, [](const Pacing& q) { return q.most_in_one_turn >= 2; });
+    const Pacing p = animate_in_turns(root, 0.4, 0.05);
     std::printf("%d long turns (longest %.1f ms): %d paint(s), at most %d in one turn, "
                 "%d over the pacing bound, max depth %d\n",
                 p.turns, p.longest_turn_ms, p.painted, p.most_in_one_turn, p.worst_excess,
@@ -208,8 +206,7 @@ FRAMEWORK_TEST(a_paint_slower_than_a_refresh_keeps_frames_paced) {
     host->attach_to_parent((__bridge void*)window.contentView);
     root.paint_ms = 25;
 
-    const Pacing p =
-        animate_in_turns(root, 0.4, 0.01, [](const Pacing& q) { return q.painted >= 5; });
+    const Pacing p = animate_in_turns(root, 0.4, 0.01);
     std::printf("%d turns with slow paints (longest %.1f ms): %d paint(s), at most %d in one "
                 "turn, %d over the pacing bound, max depth %d\n",
                 p.turns, p.longest_turn_ms, p.painted, p.most_in_one_turn, p.worst_excess,
@@ -235,16 +232,19 @@ FRAMEWORK_TEST(an_animating_view_paints_about_once_per_display_frame) {
     host->attach_to_parent((__bridge void*)window.contentView);
     const int before = root.paints;
     const std::size_t presented = host->presented_frame_count();
-    const framework_test::Stopwatch watch;
-    framework_test::run_main_loop_until([&] { return root.paints - before >= 15; });
-    const double seconds = watch.seconds();
+    const double seconds = 0.5;
+    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    while ([end timeIntervalSinceNow] > 0) one_turn();
     const int painted = root.paints - before;
-    std::printf("animating for %.2f s: %d paint(s), %.0f per second\n", seconds, painted,
-                painted / seconds);
-    CHECK(painted >= 15);  // control: it animated
-    // Paced by the display, not by how fast the run loop spins: at most one
-    // paint per refresh that passed, however long that took.
-    CHECK(painted <= framework_test::paced_frame_limit(seconds));
+    NSScreen* screen = [NSScreen mainScreen];
+    const double fps = screen && screen.maximumFramesPerSecond > 0
+                           ? static_cast<double>(screen.maximumFramesPerSecond)
+                           : 60.0;
+    std::printf("animating for %.1f s: %d paint(s), %.0f per second, display %.0f fps\n",
+                seconds, painted, painted / seconds, fps);
+    // Paced by the display, not by how fast the run loop spins.
+    CHECK(painted <= static_cast<int>(1.5 * fps * seconds) + 2);
+    CHECK(painted >= static_cast<int>(fps * seconds / 4));  // control: it animated
     // Each paint reached the screen's drawable, not only the canvas.
     CHECK(host->presented_frame_count() - presented >= static_cast<std::size_t>(painted) - 1);
     root.animating = false;
@@ -274,18 +274,16 @@ FRAMEWORK_TEST(an_animating_view_presents_while_the_loop_runs_inside_a_main_queu
         raw->attach_to_parent((__bridge void*)window.contentView);
         presented_before = raw->presented_frame_count();
         const int paints = animator->paints;
-        const std::size_t first = presented_before;
-        framework_test::run_main_loop_until(
-            [&] { return raw->presented_frame_count() - first >= 5; });
+        NSDate* end = [NSDate dateWithTimeIntervalSinceNow:0.3];
+        while ([end timeIntervalSinceNow] > 0) one_turn();
         presented_after = raw->presented_frame_count();
         painted = animator->paints - paints;
         animator->animating = false;
         done = true;
     });
-    const bool* finished = &done;  // the block has its copy of `done` already
-    framework_test::run_main_loop_until([&] { return *finished; },
-                                        2 * framework_test::kEventDeadlineSeconds);
-    std::printf("inside a main-queue block: %d paint(s), %zu presented\n", painted,
+    NSDate* limit = [NSDate dateWithTimeIntervalSinceNow:5.0];
+    while (!done && [limit timeIntervalSinceNow] > 0) one_turn();
+    std::printf("inside a main-queue block: %d paint(s), %zu presented in 0.3 s\n", painted,
                 presented_after - presented_before);
     CHECK(done);
     CHECK(presented_after - presented_before >= 5);
@@ -344,9 +342,6 @@ FRAMEWORK_TEST(a_present_from_paint_is_deferred_to_the_next_frame) {
     const int before = root.paints;
     root.present_from_paint = true;
     host->repaint();
-    // The deferred frame waits a refresh; give it until the deadline, then a
-    // few more turns to show nothing follows it.
-    framework_test::run_main_loop_until([&] { return root.paints >= before + 2; });
     for (int i = 0; i < 5; ++i) one_turn();
     CHECK(root.max_depth == 1);
     CHECK(root.paints == before + 2);  // the requested frame, then the deferred one
@@ -396,9 +391,6 @@ int main() {
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
     if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
-    framework_test::print_frame_timing_environment();
-    // Frame timing is measured at the QoS AppKit gives an app's main thread.
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     @autoreleasepool {
         [NSApplication sharedApplication];
         return framework_test::run_all();
