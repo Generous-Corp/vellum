@@ -2,7 +2,8 @@
 """Run one ctest selection many times under CPU load and count failures.
 
     scripts/stress_test.py --build-dir build-gpu --regex '^vellum\\.framework\\.foo$' \\
-        --iterations 200 [--load 8] [--log-dir DIR] [--keep-all] [--ctest PATH]
+        --iterations 200 [--load 8] [--log-dir DIR] [--keep-all] [--timeout S] \\
+        [--ctest PATH]
 
 A timing-sensitive test that passes on a quiet machine can still fail on a
 loaded gate VM. This runs the selected tests `--iterations` times while
@@ -10,8 +11,11 @@ loaded gate VM. This runs the selected tests `--iterations` times while
 passed, how many failed, and each distinct failing check line
 (`file:line: CHECK(...) failed`) with its count. The full output of every
 failing run goes to `--log-dir` (default: a `stress-test` directory in the
-build directory); `--keep-all` runs ctest verbosely and keeps every run's
-output, for reading what passing runs printed.
+build directory), whose `run-*.log` files from an earlier invocation are
+removed first; `--keep-all` runs ctest verbosely and keeps every run's
+output, for reading what passing runs printed. A run that takes longer than
+`--timeout` seconds is stopped and counted as a failure, so one hung run
+cannot stall the rest.
 
 Run it where the flake shows: on a host or gate VM with a configured build of
 the test. To show a fix holds, run it on the old test first and record a
@@ -62,10 +66,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--log-dir", type=Path)
     parser.add_argument("--keep-all", action="store_true",
                         help="run ctest -V and keep every run's output, not only failures")
+    parser.add_argument("--timeout", type=float, default=600,
+                        help="seconds one run may take before it counts as failed")
     parser.add_argument("--ctest", default="ctest")
     args = parser.parse_args(argv)
-    if args.iterations < 1 or args.load < 0:
-        print("stress_test: --iterations must be >= 1 and --load >= 0", file=sys.stderr)
+    if args.iterations < 1 or args.load < 0 or args.timeout <= 0:
+        print("stress_test: --iterations must be >= 1, --load >= 0 and --timeout > 0",
+              file=sys.stderr)
         return 2
 
     selected = count_selected(args.ctest, args.build_dir, args.regex)
@@ -75,6 +82,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     log_dir = args.log_dir or args.build_dir / "stress-test"
     log_dir.mkdir(parents=True, exist_ok=True)
+    for stale in log_dir.glob("run-*.log"):
+        stale.unlink()
 
     burners = [multiprocessing.Process(target=busy, daemon=True) for _ in range(args.load)]
     for burner in burners:
@@ -84,19 +93,29 @@ def main(argv: list[str] | None = None) -> int:
     started = time.monotonic()
     try:
         for i in range(1, args.iterations + 1):
-            result = subprocess.run(
-                [args.ctest, "--test-dir", str(args.build_dir), "-R", args.regex,
-                 "-V" if args.keep_all else "--output-on-failure"],
-                capture_output=True, text=True)
-            output = result.stdout + result.stderr
+            try:
+                result = subprocess.run(
+                    [args.ctest, "--test-dir", str(args.build_dir), "-R", args.regex,
+                     "-V" if args.keep_all else "--output-on-failure"],
+                    capture_output=True, text=True, timeout=args.timeout)
+                output = result.stdout + result.stderr
+                returncode = result.returncode
+            except subprocess.TimeoutExpired as expired:
+                partial = [p.decode(errors="replace") if isinstance(p, bytes) else p
+                           for p in (expired.stdout, expired.stderr) if p]
+                timed_out = f"run timed out after {args.timeout:g} s"
+                output = "".join(partial) + f"\nstress_test: {timed_out}\n"
+                returncode = None
             if args.keep_all:
                 (log_dir / f"run-{i:04d}.log").write_text(output)
-            if result.returncode == 0:
+            if returncode == 0:
                 passed += 1
                 continue
             failed += 1
             (log_dir / f"run-{i:04d}.log").write_text(output)
             seen = {m.group(0).rsplit("/", 1)[-1] for m in CHECK_LINE.finditer(output)}
+            if returncode is None:
+                seen.add(timed_out)
             checks.update(seen or {"(no CHECK line; see the run's log)"})
     finally:
         for burner in burners:

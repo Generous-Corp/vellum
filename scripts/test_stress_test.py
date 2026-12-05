@@ -24,6 +24,9 @@ FAKE_CTEST = textwrap.dedent("""\
     state = Path(os.environ["FAKE_STATE"])
     run = int(state.read_text() or "0") + 1 if state.exists() else 1
     state.write_text(str(run))
+    if str(run) in os.environ.get("FAKE_HANG", "").split(","):
+        import time
+        time.sleep(30)
     if str(run) in os.environ.get("FAKE_FAIL", "").split(","):
         print("/w/tools/framework-tests/foo_test.mm:114: CHECK(most <= 1) failed")
         sys.exit(8)
@@ -43,8 +46,8 @@ class StressTestTest(unittest.TestCase):
         self.ctest.chmod(0o755)
 
     def run_script(self, iterations: int, selected: int = 1, fail: str = "",
-                   extra: tuple[str, ...] = ()) -> subprocess.CompletedProcess[str]:
-        env = {"FAKE_SELECTED": str(selected), "FAKE_FAIL": fail,
+                   extra: tuple[str, ...] = (), hang: str = "") -> subprocess.CompletedProcess[str]:
+        env = {"FAKE_SELECTED": str(selected), "FAKE_FAIL": fail, "FAKE_HANG": hang,
                "FAKE_STATE": str(self.dir / "state"), "PATH": "/usr/bin:/bin"}
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--build-dir", str(self.dir), "--regex", "foo",
@@ -71,6 +74,22 @@ class StressTestTest(unittest.TestCase):
         logs = sorted((self.dir / "logs").iterdir())
         self.assertEqual([p.name for p in logs], ["run-0001.log", "run-0002.log", "run-0003.log"])
         self.assertIn("tests passed", logs[0].read_text())
+
+    def test_logs_from_an_earlier_run_are_cleared(self) -> None:
+        logs = self.dir / "logs"
+        logs.mkdir()
+        (logs / "run-0009.log").write_text("an earlier run's failure")
+        (logs / "notes.txt").write_text("not a run log")
+        result = self.run_script(3, fail="2")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(sorted(p.name for p in logs.iterdir()), ["notes.txt", "run-0002.log"])
+
+    def test_a_hung_run_times_out_as_a_failure(self) -> None:
+        result = self.run_script(3, hang="2", extra=("--timeout", "2"))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("2 passed, 1 failed of 3 runs", result.stdout)
+        self.assertIn("timed out after 2 s", result.stdout)
+        self.assertIn("timed out after 2 s", (self.dir / "logs" / "run-0002.log").read_text())
 
     def test_a_selection_of_no_test_is_an_error_not_a_pass(self) -> None:
         result = self.run_script(3, selected=0)
