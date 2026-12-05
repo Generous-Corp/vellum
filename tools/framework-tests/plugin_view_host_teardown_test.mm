@@ -6,10 +6,13 @@
 // closes, so every reopen adds one more.
 //
 // A layer that has presented drawables has one more way to outlive its
-// editor: Metal releases each presented drawable on a dispatch worker, which
-// opens a Core Animation transaction there that holds the layer until it is
-// committed. The layer commits it from each drawable's presented handler. No
-// window is ordered in.
+// editor: Metal touches the layer on a dispatch worker around each
+// presentation, which opens a Core Animation transaction there that holds the
+// layer until it is committed. The layer commits it from each drawable's
+// presented handler. Metal can still touch the layer on that worker after the
+// handler returns; the next handler that runs there commits that, so a closed
+// layer can linger briefly but closed layers do not pile up. No window is
+// ordered in.
 
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
@@ -144,11 +147,34 @@ bool present_and_close(__weak NSView** view_out, __weak CALayer** layer_out) {
 // Counts presented handlers registered on Metal drawables, by wrapping
 // -[CAMetalDrawable addPresentedHandler:] for the whole test process.
 std::atomic<int> g_presented_handlers{0};
+std::atomic<int> g_handlers_run{0};
+std::atomic<int> g_handlers_left_open{0};
 IMP g_add_presented_handler = nullptr;
 
+// Changes a layer nobody else holds on the calling thread, which opens an
+// implicit Core Animation transaction there that retains it, and returns a
+// weak reference: it reads nil once that transaction is committed.
+__weak CALayer* open_transaction_on_this_thread() {
+    CALayer* sentinel = [CALayer new];
+    __weak CALayer* weak = sentinel;
+    sentinel.opacity = 0.5f;
+    return weak;
+}
+
+// Each presented handler runs after a transaction has been opened on its
+// worker, the way Metal's release of the drawable opens one, and is checked
+// to have committed it by the time it returns.
 void counting_add_presented_handler(id self, SEL cmd, id block) {
     g_presented_handlers.fetch_add(1);
-    reinterpret_cast<void (*)(id, SEL, id)>(g_add_presented_handler)(self, cmd, block);
+    void (^handler)(id<MTLDrawable>) = block;
+    id checked = ^(id<MTLDrawable> drawable) {
+        __weak CALayer* open = open_transaction_on_this_thread();
+        handler(drawable);
+        g_handlers_run.fetch_add(1);
+        if (open != nil)
+            g_handlers_left_open.fetch_add(1);
+    };
+    reinterpret_cast<void (*)(id, SEL, id)>(g_add_presented_handler)(self, cmd, checked);
 }
 
 bool count_presented_handlers() {
@@ -173,14 +199,14 @@ bool count_presented_handlers() {
 }
 
 FRAMEWORK_TEST(every_presented_drawable_commits_its_core_animation_transaction) {
-    // Metal releases presented drawables on a dispatch worker, and the release
-    // opens a Core Animation transaction there that holds the layer until it
-    // is committed. The layer commits it from each drawable's presented
-    // handler, so every drawable the editor acquires gets one. (The leak
-    // itself needs Metal's notification queue and a busy process; the reopen
-    // footprint probe measures that end to end.)
+    // Every drawable the editor acquires gets a presented handler, and each
+    // handler commits the transaction open on its worker when it runs. The
+    // test opens one on the worker before the handler, so this holds without
+    // depending on when Metal happens to touch the layer.
     CHECK(count_presented_handlers());
     const int before = g_presented_handlers.load();
+    const int run_before = g_handlers_run.load();
+    const int left_open_before = g_handlers_left_open.load();
     CountingRoot root;
     auto host = make_host(root, /*offscreen=*/false);
     if (!has_gpu(host.get()))
@@ -200,6 +226,13 @@ FRAMEWORK_TEST(every_presented_drawable_commits_its_core_animation_transaction) 
     CHECK(static_cast<std::uint64_t>(g_presented_handlers.load() - before) >= presented);
     host->detach();
     [window close];
+    // Presented handlers run on Metal's worker shortly after presentation.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (g_handlers_run.load() - run_before < static_cast<int>(presented) &&
+           std::chrono::steady_clock::now() < deadline)
+        drain_main_queue();
+    CHECK(g_handlers_run.load() - run_before >= static_cast<int>(presented));
+    CHECK(g_handlers_left_open.load() == left_open_before);
 }
 
 FRAMEWORK_TEST(closing_an_offscreen_editor_releases_its_view_and_layer_on_every_reopen) {
@@ -225,25 +258,34 @@ FRAMEWORK_TEST(destroying_an_attached_offscreen_editor_releases_its_layer) {
     CHECK(layer == nil);
 }
 
-FRAMEWORK_TEST(a_presenting_editor_reopens_and_releases_its_view) {
-    for (int i = 0; i < kOpens; ++i) {
+FRAMEWORK_TEST(presenting_editors_reopened_in_turn_do_not_accumulate_layers) {
+    // Each reopen releases its view. A closed layer can stay held for a while
+    // by a transaction Metal opens on its worker after the presented handler
+    // has run, until the next handler there commits it, so a few may linger
+    // but they do not pile up. That the handler commits is checked
+    // deterministically above; this is the end-to-end bound.
+    constexpr int kReopens = 6;
+    constexpr int kMayLinger = 2;
+    __weak CALayer* layers[kReopens] = {};
+    for (int i = 0; i < kReopens; ++i) {
         __weak NSView* view = nil;
-        __weak CALayer* layer = nil;
         // present_and_close checks that each reopen presents again.
-        if (!present_and_close(&view, &layer))
+        if (!present_and_close(&view, &layers[i]))
             return;
         CHECK(view == nil);
-        // The last presented drawables are released on Metal's worker after
-        // the close; give their presented handlers a moment. Without the
-        // commit the layer stays alive until that worker exits, for tens of
-        // seconds or for good.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (layer != nil && std::chrono::steady_clock::now() < deadline)
-            drain_main_queue();
-        std::printf("presenting open %d: layer %s after close\n", i + 1,
-                    layer == nil ? "released" : "still held");
-        CHECK(layer == nil);
     }
+    const auto still_held = [&] {
+        int held = 0;
+        for (auto& layer : layers)
+            held += layer != nil;
+        return held;
+    };
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (still_held() > 0 && std::chrono::steady_clock::now() < deadline)
+        drain_main_queue();
+    const int held = still_held();
+    std::printf("presenting reopens: %d of %d layers still held after close\n", held, kReopens);
+    CHECK(held <= kMayLinger);
 }
 
 FRAMEWORK_TEST(a_closed_editor_gives_up_its_layers_drawables) {

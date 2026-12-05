@@ -20,7 +20,10 @@
 // keeps the layer, and the surfaces of its drawables, alive until the worker
 // exits, which a busy process may never let happen. Every closed editor left
 // one such layer behind. The drawable's presented handler runs on that same
-// worker after the release, so it commits the transaction there.
+// worker after the release, so it commits the transaction there. Metal can
+// still touch the layer on the worker after the handler returns; the next
+// presented handler to run on that worker commits that, so a closed layer
+// can linger until then but closed layers do not accumulate.
 namespace {
 
 id<CAMetalDrawable> next_drawable_committing_on_present(id self, SEL cmd) {
