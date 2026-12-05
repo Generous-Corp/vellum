@@ -260,6 +260,10 @@ so agents preserve the same generated-versus-authored boundary. See
 [Import and reimport](docs/cli/import-reimport.md) for the complete ownership
 and conflict contract.
 
+An editor embedded in a plug-in has its own frame, focus and memory rules, and
+a way to measure them against the product's Pulp-UI build: see
+[Plug-in editor performance](docs/plugin-editor-performance.md).
+
 ## Capability and platform status
 
 This table is generated from

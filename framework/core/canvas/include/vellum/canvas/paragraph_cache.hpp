@@ -30,6 +30,21 @@
 /// frame, such as a meter readout, therefore cycles through probation without
 /// pushing out the labels that are repainted unchanged.
 ///
+/// One text in one style is kept at a few sizes at most
+/// (kMaxSizesPerText). A UI that scales its font sizes with the window draws
+/// every label at a new size on each resize step; each size is a different
+/// layout, but the older ones are seldom drawn again, and without this bound a
+/// live resize fills the cache with one stale entry per label per step. When a
+/// new size is stored, the least recently used size of the same text and style
+/// beyond the bound is dropped.
+///
+/// The key includes the text and the size, so each distinct string at each
+/// size can become its own entry: a readout formatted
+/// at every value during a drag, or a label whose font size scales
+/// continuously with the window, churns the cache with entries that may never
+/// be drawn again. Show readouts at the precision the label displays and
+/// change scaled font sizes in steps.
+///
 /// Windows can paint on different threads, so the map is guarded by a mutex
 /// and every use of an entry holds that entry's own mutex: SkParagraph
 /// mutates itself while painting and in queries. Entries are destroyed outside
@@ -87,6 +102,9 @@ class ParagraphCache {
     // long text respectively.
     static constexpr std::size_t kDefaultMaxEntries = 1024;
     static constexpr std::size_t kDefaultMaxBytes = 16u * 1024u * 1024u;
+    // Sizes kept for one text in one style; see the file comment. Four covers
+    // a text shown at a few sizes at once and the step a resize just left.
+    static constexpr std::size_t kMaxSizesPerText = 4;
 
   private:
     ParagraphCache() = default;
