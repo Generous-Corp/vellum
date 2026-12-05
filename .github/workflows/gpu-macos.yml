@@ -1280,6 +1280,8 @@ jobs:
           export VELLUM_MIRROR_LIVE_GPU=1
           # Each ctest exit and output is kept for the flake judgement; the
           # status file ends with `complete` only when the whole suite ran.
+          # The isolated suite log needs its own workspace for source paths.
+          printf "Working directory is '%s'\n" "$PWD"
           flake_out="$RUNNER_TEMP/flake/ctest"
           mkdir -p "$flake_out"
           : > "$flake_out/status"

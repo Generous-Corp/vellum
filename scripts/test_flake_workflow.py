@@ -193,6 +193,8 @@ class TestsStepTests(unittest.TestCase):
         self.assertIn("***Failed", out)
         self.assertIn("stderr line", out)
         self.assertIn("***Failed", result.stdout, "the job log still shows the output")
+        self.assertIn(f"Working directory is '{ROOT}'", result.stdout,
+                      "the suite log must carry its own source-path root")
 
     def test_a_run_first_failure_never_completes_the_status(self) -> None:
         result, status = self.run_tests(STUB_FIRST="8")
