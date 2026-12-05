@@ -847,7 +847,14 @@ public:
         // Focus can change without an input event (a script focuses or blurs a
         // field); a frame is where that is noticed.
         if (shares_keyboard_) sync_key_focus(view_, true);
-        if (!root_presentation_allowed() || paint_held_) return false;
+        if (paint_held_) return false;
+        // While presentation is deferred nothing is presented, but the frame
+        // clock is still driven: its subscribers tick before the first frame.
+        if (!root_presentation_allowed()) {
+            needs_repaint_.store(false, std::memory_order_relaxed);
+            update_frame_link();
+            return false;
+        }
         // An ordinary present lands when the GPU finishes, asynchronously,
         // while this view's insertion or resize reaches the window server with
         // the next Core Animation commit. When the commit wins, the window
@@ -874,9 +881,18 @@ public:
         decltype(skia_->begin_frame()) c = nullptr;
         {
             VELLUM_TRACE_SPAN("render", "drawable_acquire");
-            if (!gpu_ready_ || !gpu_->begin_frame()) return false;
+            // A frame that cannot be drawn still keeps the frame driver
+            // running for the clock's subscribers.
+            if (!gpu_ready_ || !gpu_->begin_frame()) {
+                update_frame_link();
+                return false;
+            }
             c = skia_->begin_frame();
-            if (!c) { gpu_->end_frame(); return false; }
+            if (!c) {
+                gpu_->end_frame();
+                update_frame_link();
+                return false;
+            }
         }
         // One span per painted editor frame. `frame` counts frames that
         // reached output, so an editor's first presented frame is frame 0;

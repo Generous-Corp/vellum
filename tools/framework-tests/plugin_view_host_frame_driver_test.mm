@@ -444,6 +444,36 @@ FRAMEWORK_TEST(drag_motion_is_delivered_once_per_refresh_while_the_link_runs) {
     editor.close();
 }
 
+// An editor opened with deferred presentation presents nothing until it
+// resumes, but its frame clock is driven from the start.
+FRAMEWORK_TEST(a_deferred_editor_ticks_its_subscribers_before_it_presents) {
+    Counter root;
+    Editor editor;
+    PluginViewHost::Options options = Editor::default_options();
+    options.defer_presentation = true;
+    if (!editor.open(root, options)) return;
+    run_main_loop_for(0.2);
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    int ticks = 0;
+    const int id = subscribe_dirtying(*clock, root, ticks);
+    root.request_repaint();
+    framework_test::run_main_loop_until([&] { return ticks >= kTicks; });
+    const int deferred_ticks = ticks;
+    const std::size_t deferred_presents = editor.presents();
+    editor.host->resume_presentation();
+    framework_test::run_main_loop_until([&] { return editor.presents() > 0; });
+    clock->unsubscribe(id);
+    std::printf("deferred: %d tick(s), %zu present(s); %zu present(s) after resuming\n",
+                deferred_ticks, deferred_presents, editor.presents());
+    CHECK(deferred_ticks >= kTicks);
+    CHECK(deferred_presents == 0);
+    CHECK(editor.presents() > 0);  // control: the editor presents once resumed
+    run_main_loop_for(0.1);
+    editor.close();
+}
+
 // A drag handler that closes the editor, as a plug-in that tears its editor
 // down from a gesture does.
 class ClosingDragView : public Counter {
