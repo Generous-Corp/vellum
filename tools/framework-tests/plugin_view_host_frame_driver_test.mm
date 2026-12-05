@@ -144,6 +144,38 @@ int subscribe_dirtying(FrameClock& clock, View& view, int& ticks) {
     });
 }
 
+// What one stretch of a running display link did: the subscriber's ticks and
+// the presents, and how long the stretch really lasted.
+struct Stretch {
+    int ticks = 0;
+    std::size_t presents = 0;
+    double seconds = 0;
+};
+
+// Runs the main run loop until the subscriber has ticked `ticks` more times
+// and the editor has presented as often, or the deadline passes. A link that
+// keeps running gets there on any machine, later on a loaded one; a stopped
+// link stays short of it.
+Stretch run_until_ticked(Editor& editor, const int& counter, int ticks) {
+    const int start_ticks = counter;
+    const std::size_t start = editor.presents();
+    const framework_test::Stopwatch watch;
+    framework_test::run_main_loop_until([&] {
+        return counter - start_ticks >= ticks &&
+               editor.presents() - start >= static_cast<std::size_t>(ticks);
+    });
+    return {counter - start_ticks, editor.presents() - start, watch.seconds()};
+}
+
+// The subscriber ticks and presents at most once per refresh that passed.
+void check_paced(const Stretch& s) {
+    const int limit = framework_test::paced_frame_limit(s.seconds);
+    CHECK(s.ticks <= limit);
+    CHECK(static_cast<int>(s.presents) <= limit);
+}
+
+constexpr int kTicks = 15;
+
 FRAMEWORK_TEST(the_host_gives_the_editor_a_frame_clock_and_ticks_its_subscribers) {
     Counter root;
     Editor editor;
@@ -157,29 +189,19 @@ FRAMEWORK_TEST(the_host_gives_the_editor_a_frame_clock_and_ticks_its_subscribers
     const int id = subscribe_dirtying(*clock, root, ticks);
     root.request_repaint();  // a new subscriber kicks one frame
 
-    const double fps = display_fps();
-    run_main_loop_for(0.1);
-    int start_ticks = ticks;
-    std::size_t start = editor.presents();
-    run_main_loop_for(kSeconds);
-    const int ticks_before = ticks - start_ticks;
-    const auto presents_before = editor.presents() - start;
-
+    const Stretch before = run_until_ticked(editor, ticks, kTicks);
     editor.click(150, 50);
-    run_main_loop_for(0.1);
-    start_ticks = ticks;
-    start = editor.presents();
-    run_main_loop_for(kSeconds);
-    const int ticks_after = ticks - start_ticks;
-    const auto presents_after = editor.presents() - start;
+    const Stretch after = run_until_ticked(editor, ticks, kTicks);
     clock->unsubscribe(id);
-    std::printf("subscribed %.1f s at %.0f fps: %d tick(s) %zu present(s) before a click, "
-                "%d tick(s) %zu present(s) after it\n",
-                kSeconds, fps, ticks_before, presents_before, ticks_after, presents_after);
-    // At least a third of the display rate: a loaded machine is late, never silent.
-    const int floor = static_cast<int>(fps * kSeconds / 3);
-    CHECK(ticks_before >= floor && static_cast<int>(presents_before) >= floor);
-    CHECK(ticks_after >= floor && static_cast<int>(presents_after) >= floor);
+    std::printf("subscribed: %d tick(s) %zu present(s) in %.2f s before a click, "
+                "%d tick(s) %zu present(s) in %.2f s after it (display %.0f fps)\n",
+                before.ticks, before.presents, before.seconds, after.ticks, after.presents,
+                after.seconds, display_fps());
+    // The link keeps ticking and presenting, before a click and after it.
+    CHECK(before.ticks >= kTicks && static_cast<int>(before.presents) >= kTicks);
+    CHECK(after.ticks >= kTicks && static_cast<int>(after.presents) >= kTicks);
+    check_paced(before);
+    check_paced(after);
     run_main_loop_for(0.1);
     editor.close();
 }
@@ -200,15 +222,20 @@ FRAMEWORK_TEST(a_static_editor_and_an_unchanged_subscriber_present_nothing) {
     int ticks = 0;
     bool live = true;
     clock->subscribe([&ticks, &live](float) { ++ticks; return live; });  // never dirties
+    start = editor.presents();
     root.request_repaint();
-    run_main_loop_for(0.2);  // the kick frame
+    framework_test::run_main_loop_until([&] { return editor.presents() > start; });  // the kick
+    run_main_loop_for(0.1);
 
     start = editor.presents();
     int start_ticks = ticks;
-    run_main_loop_for(kSeconds);
+    framework_test::run_main_loop_until([&] { return ticks - start_ticks >= kTicks; });
     const auto unchanged_presents = editor.presents() - start;
     const int ticked = ticks - start_ticks;
+    // The subscriber is called once more, says it is done, and is dropped.
     live = false;
+    start_ticks = ticks;
+    framework_test::run_main_loop_until([&] { return ticks > start_ticks; });
     run_main_loop_for(0.1);
     start_ticks = ticks;
     start = editor.presents();
@@ -220,7 +247,7 @@ FRAMEWORK_TEST(a_static_editor_and_an_unchanged_subscriber_present_nothing) {
                 kSeconds, static_presents, ticked, unchanged_presents, ticked_after_done,
                 presents_after_done);
     CHECK(static_presents == 0);
-    CHECK(ticked >= static_cast<int>(display_fps() * kSeconds / 3));  // control: it ticked
+    CHECK(ticked >= kTicks);  // control: it ticked
     CHECK(unchanged_presents == 0);
     CHECK(ticked_after_done == 0);
     CHECK(presents_after_done == 0);
@@ -239,20 +266,26 @@ FRAMEWORK_TEST(an_activity_probe_is_pumped_each_refresh_without_painting) {
     if (!clock) { editor.close(); return; }
     int looks = 0;
     const int id = clock->subscribe_activity([&looks](float) { ++looks; });
+    const std::size_t before_kick = editor.presents();
     root.request_repaint();
-    run_main_loop_for(0.2);
+    framework_test::run_main_loop_until([&] { return editor.presents() > before_kick; });
+    run_main_loop_for(0.1);
     const int start = looks;
     const std::size_t presents = editor.presents();
-    run_main_loop_for(kSeconds);
+    const framework_test::Stopwatch watch;
+    framework_test::run_main_loop_until([&] { return looks - start >= kTicks; });
+    const double seconds = watch.seconds();
     const int looked = looks - start;
     const auto painted = editor.presents() - presents;
     clock->unsubscribe_activity(id);
     run_main_loop_for(0.1);
     const int after = looks;
     run_main_loop_for(0.2);
-    std::printf("activity probe %.1f s: %d look(s), %zu present(s); %d after it left\n",
-                kSeconds, looked, painted, looks - after);
-    CHECK(looked >= static_cast<int>(display_fps() * kSeconds / 3));
+    std::printf("activity probe %.2f s: %d look(s), %zu present(s); %d after it left\n",
+                seconds, looked, painted, looks - after);
+    // Looked each refresh, and no more often.
+    CHECK(looked >= kTicks);
+    CHECK(looked <= framework_test::paced_frame_limit(seconds));
     CHECK(painted == 0);
     CHECK(looks == after);
     editor.close();
@@ -282,31 +315,39 @@ FRAMEWORK_TEST(a_second_repaint_source_adds_no_frames_while_a_subscriber_animate
                                                  counter->request_repaint();
                                              }];
     [[NSRunLoop currentRunLoop] addTimer:idle forMode:NSRunLoopCommonModes];
+    const std::size_t before_kick = editor.presents();
     root.request_repaint();
-    run_main_loop_for(0.2);
+    framework_test::run_main_loop_until([&] { return editor.presents() > before_kick; });
+    run_main_loop_for(0.1);
 
-    const double seconds = 1.0;
-    const double fps = display_fps();
+    // Both sources run until each has asked for kTicks * 2 repaints.
+    const int wanted = 2 * kTicks;
     const std::size_t start = editor.presents();
     const int start_ticks = ticks;
     const int start_fires = timer_fires;
     const int start_invalidations = g_invalidations;
-    run_main_loop_for(seconds);
+    const int* fires = &timer_fires;  // the timer has its copy of `timer_fires` already
+    const framework_test::Stopwatch watch;
+    framework_test::run_main_loop_until(
+        [&] { return ticks - start_ticks >= wanted && *fires - start_fires >= wanted; });
+    const double seconds = watch.seconds();
     const auto presents = editor.presents() - start;
     const int ticked = ticks - start_ticks;
     const int fired = timer_fires - start_fires;
     const int invalidations = g_invalidations - start_invalidations;
     [idle invalidate];
     clock->unsubscribe(id);
-    std::printf("%.1f s at %.0f fps with %d tick(s) and %d idle repaint(s): %zu present(s), "
-                "%d invalidation(s)\n",
-                seconds, fps, ticked, fired, presents, invalidations);
-    CHECK(fired >= 1 && ticked >= 1 && presents >= 1);  // control: both ran and painted
-    if (framework_test::frame_timing_bound_applies("both sources ran at about the display rate")) {
-        CHECK(fired >= 20 && ticked >= static_cast<int>(fps * seconds / 3));
-        CHECK(static_cast<int>(presents) >= static_cast<int>(fps * seconds / 3));
-    }
-    CHECK(static_cast<int>(presents) <= static_cast<int>(fps * seconds) + 2);
+    std::printf("%.2f s (display %.0f fps) with %d tick(s) and %d idle repaint(s): %zu "
+                "present(s), %d invalidation(s)\n",
+                seconds, display_fps(), ticked, fired, presents, invalidations);
+    CHECK(fired >= wanted && ticked >= wanted && presents >= 1);  // control: both ran
+    // Every present is a refresh's: the link ticks the subscriber before each
+    // frame it composites, so the idle timer's requests added none. One more
+    // allows a frame already in flight when the stretch began.
+    CHECK(static_cast<int>(presents) <= ticked + 1);
+    // And refreshes come no faster than the display.
+    CHECK(ticked <= framework_test::paced_frame_limit(seconds));
+    CHECK(static_cast<int>(presents) <= framework_test::paced_frame_limit(seconds));
     CHECK(invalidations <= 2);
     run_main_loop_for(0.1);
     editor.close();
@@ -334,20 +375,21 @@ FRAMEWORK_TEST(a_subscriber_ticks_while_the_loop_runs_inside_a_main_queue_block)
         counter->request_repaint();
         const std::size_t start = e->presents();
         const int start_ticks = *counted_ptr;
-        run_main_loop_for(0.3);
+        framework_test::run_main_loop_until([&] {
+            return *counted_ptr - start_ticks >= kTicks &&
+                   e->presents() - start >= static_cast<std::size_t>(kTicks);
+        });
         presents = e->presents() - start;
         ticked = *counted_ptr - start_ticks;
         done = true;
     });
-    NSDate* limit = [NSDate dateWithTimeIntervalSinceNow:5.0];
-    while (!done && [limit timeIntervalSinceNow] > 0)
-        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    const bool* finished = &done;  // the block has its copy of `done` already
+    framework_test::run_main_loop_until([&] { return *finished; },
+                                        2 * framework_test::kEventDeadlineSeconds);
     clock->unsubscribe(id);
-    std::printf("inside a main-queue block: %d tick(s), %zu present(s) in 0.3 s\n", ticked,
-                presents);
+    std::printf("inside a main-queue block: %d tick(s), %zu present(s)\n", ticked, presents);
     CHECK(done);
-    CHECK(ticked >= 5 && presents >= 5);
+    CHECK(ticked >= kTicks && static_cast<int>(presents) >= kTicks);
     run_main_loop_for(0.1);
     editor.close();
 }
@@ -374,13 +416,17 @@ FRAMEWORK_TEST(drag_motion_is_delivered_once_per_refresh_while_the_link_runs) {
     int ticks = 0;
     const int id = subscribe_dirtying(*clock, root, ticks);
     root.request_repaint();
-    run_main_loop_for(0.2);
+    // Only the link ticks the subscriber: two ticks mean it runs.
+    framework_test::run_main_loop_until([&] { return ticks >= 2; });
 
     [editor.view mouseDown:editor.mouse_at(NSEventTypeLeftMouseDown, 20, 50)];
     for (int i = 0; i < 10; ++i)
         [editor.view mouseDragged:editor.mouse_at(NSEventTypeLeftMouseDragged, 21 + i, 50)];
     const int delivered_at_once = root.drags;
-    run_main_loop_for(0.1);
+    // The next refresh delivers the held motion; a few more deliver nothing.
+    framework_test::run_main_loop_until([&] { return root.drags > delivered_at_once; });
+    const int ticks_at_delivery = ticks;
+    framework_test::run_main_loop_until([&] { return ticks - ticks_at_delivery >= 3; });
     const int delivered = root.drags;
     [editor.view mouseUp:editor.mouse_at(NSEventTypeLeftMouseUp, 31, 50)];
     clock->unsubscribe(id);

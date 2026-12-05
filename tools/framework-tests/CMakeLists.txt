@@ -526,7 +526,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             TIMEOUT 60)
         vellum_framework_gpu_probe(gpu-window-host-paint-request)
         # A plug-in editor that repaints from its own paint() is painted one
-        # queued frame per main-queue turn and never inside its own paint. The
+        # queued frame per display refresh and never inside its own paint. The
         # window is never ordered in.
         vellum_add_framework_test(plugin-view-host-reentrant-paint
             SOURCES plugin_view_host_reentrant_paint_test.mm
@@ -535,7 +535,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
         target_compile_options(vellum-framework-plugin-view-host-reentrant-paint-test PRIVATE -fobjc-arc)
         target_link_libraries(vellum-framework-plugin-view-host-reentrant-paint-test PRIVATE
-            "-framework AppKit")
+            "-framework AppKit" "-framework CoreVideo")
         set_tests_properties(vellum.framework.plugin-view-host-reentrant-paint PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-reentrant-paint)
@@ -549,7 +549,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
         target_compile_options(vellum-framework-plugin-view-host-idle-after-click-test PRIVATE -fobjc-arc)
         target_link_libraries(vellum-framework-plugin-view-host-idle-after-click-test PRIVATE
-            "-framework AppKit")
+            "-framework AppKit" "-framework CoreVideo")
         set_tests_properties(vellum.framework.plugin-view-host-idle-after-click PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-idle-after-click)
@@ -564,7 +564,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
         target_compile_options(vellum-framework-plugin-view-host-frame-driver-test PRIVATE -fobjc-arc)
         target_link_libraries(vellum-framework-plugin-view-host-frame-driver-test PRIVATE
-            "-framework AppKit")
+            "-framework AppKit" "-framework CoreVideo")
         set_tests_properties(vellum.framework.plugin-view-host-frame-driver PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-frame-driver)
