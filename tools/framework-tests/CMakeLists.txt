@@ -434,6 +434,15 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     target_compile_definitions(vellum-framework-text-raster-policy-test PRIVATE
         VELLUM_TEST_FONT_PATH="${PROJECT_SOURCE_DIR}/framework/external/fonts/JetBrainsMono-Regular.ttf")
     vellum_framework_gpu_probe(text-raster-policy)
+    # The paragraph cache keeps a few sizes of one label across a live resize.
+    vellum_add_framework_test(paragraph-cache-sizes
+        SOURCES paragraph_cache_sizes_test.cpp
+        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    target_include_directories(vellum-framework-paragraph-cache-sizes-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+    target_compile_definitions(vellum-framework-paragraph-cache-sizes-test PRIVATE
+        VELLUM_TEST_FONT_PATH="${PROJECT_SOURCE_DIR}/framework/external/fonts/JetBrainsMono-Regular.ttf")
+    vellum_framework_gpu_probe(paragraph-cache-sizes)
     # Caller-supplied SkSL whose names match Graphite's own runtime-effect names.
     vellum_add_framework_test(runtime-effect-names-gpu
         SOURCES runtime_effect_names_gpu_test.cpp
@@ -571,7 +580,7 @@ else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        "text_raster_policy_test.cpp")
+        "text_raster_policy_test.cpp" "paragraph_cache_sizes_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "canvas_path_raster_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
