@@ -185,9 +185,11 @@ FRAMEWORK_TEST(every_presented_drawable_commits_its_core_animation_transaction) 
     auto host = make_host(root, /*offscreen=*/false);
     if (!has_gpu(host.get()))
         return;
-    NSView* parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 120, 80)];
+    // A view in no window queues its repaints until it gets one, so the
+    // editor sits in a window that is never ordered in.
+    NSWindow* window = hidden_window();
     const auto frames = host->presented_frame_count();
-    host->attach_to_parent((__bridge void*)parent);
+    host->attach_to_parent((__bridge void*)window.contentView);
     for (int i = 0; i < 4; ++i) {
         host->repaint();
         [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
@@ -197,6 +199,7 @@ FRAMEWORK_TEST(every_presented_drawable_commits_its_core_animation_transaction) 
     CHECK(presented > 1);
     CHECK(static_cast<std::uint64_t>(g_presented_handlers.load() - before) >= presented);
     host->detach();
+    [window close];
 }
 
 FRAMEWORK_TEST(closing_an_offscreen_editor_releases_its_view_and_layer_on_every_reopen) {
