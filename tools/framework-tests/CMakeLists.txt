@@ -539,6 +539,18 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
         set_tests_properties(vellum.framework.plugin-view-host-reentrant-paint PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-reentrant-paint)
+        # Launched at background QoS, the timing environment reports the QoS the
+        # process started with, not the one main() raises its thread to, and
+        # the ordering case passes. The expression replaces the exit status, so
+        # it names both.
+        add_test(NAME vellum.framework.plugin-view-host-reentrant-paint-background-qos
+            COMMAND taskpolicy -c background
+                $<TARGET_FILE:vellum-framework-plugin-view-host-reentrant-paint-test>
+                --cases timing_bounds_read_the_scheduling_the_process_started_with)
+        set_tests_properties(vellum.framework.plugin-view-host-reentrant-paint-background-qos
+            PROPERTIES LABELS framework TIMEOUT 60
+            PASS_REGULAR_EXPRESSION
+            "frame-timing environment: nice=-?[0-9]+ qos=background.*PASS timing_bounds_read_the_scheduling_the_process_started_with")
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
             "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
