@@ -16,6 +16,7 @@
 namespace vellum::view {
 
 class NativeViewHost;
+class PluginViewHost;
 
 namespace detail {
 /// Observer list behind PluginViewHost::observe_gpu_surface(). Held by
@@ -37,6 +38,25 @@ struct GpuSurfaceLeaseState {
 bool note_lite_host_gpu_request();
 /// Requests noted by note_lite_host_gpu_request() in this process.
 std::size_t lite_host_gpu_request_count() noexcept;
+
+// Test seam, not for consumers: the framework tests use these functions to
+// move a macOS GPU plug-in editor between displays without a second screen.
+//
+/// Which display a window (an NSWindow*) is on: true with `display` filled in,
+/// or false to use the window's screen.
+using PluginEditorDisplayResolver = bool (*)(void* ns_window, std::uint32_t& display);
+/// A display's refresh interval in seconds: true with `nominal_dt` filled in,
+/// or false to ask CoreVideo.
+using PluginEditorDisplayInterval = bool (*)(std::uint32_t display, float& nominal_dt);
+/// Installs both for the macOS GPU plug-in editor host's frame driver;
+/// nullptr restores the default. Main thread only.
+void set_plugin_editor_display_seam(PluginEditorDisplayResolver resolver,
+                                    PluginEditorDisplayInterval interval);
+/// The display the frame driver's display link was last bound to, and the
+/// nominal interval the host seeds frames with. False while the driver is
+/// stopped, and for any other host.
+bool plugin_editor_frame_link_binding(PluginViewHost& host, std::uint32_t& display,
+                                      float& nominal_dt);
 }  // namespace detail
 
 // Platform-specific handle types

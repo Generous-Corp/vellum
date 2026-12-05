@@ -13,7 +13,10 @@ provenance/third-party-lock.json and NOTICE.md.
 with. Off: no Perfetto source or object was fetched or built, nothing compiles
 with PULP_TRACING_ENABLED, and no built library holds a Perfetto symbol. On: one
 Perfetto source was fetched and exactly one built library defines the Perfetto
-runtime, so the process has one trace session.
+runtime, so the process has one trace session. In both, the generated package
+config records the tracing state and Perfetto pins a consumer reads. With tests
+built, the framework tests' trace consumer, an image linked against the
+foundation library only, must reference that runtime and define none of its own.
 """
 
 from __future__ import annotations
@@ -31,6 +34,20 @@ RUNTIME_SYMBOL = "TracingMuxer"
 # The package libraries the build tree itself links, at its top level; an SDK a
 # test installs under the tree holds copies of them.
 LIBRARY_GLOBS = ("libvellum-mirror-*.dylib", "libvellum-skia-dawn-provider*.dylib", "libvellum-gpu*.dylib")
+# The framework tests' trace consumer: an image other than the foundation that
+# links the foundation library only and traces through its Perfetto, as a
+# plug-in's own objects do (tools/framework-tests/trace_consumer_test.cpp).
+CONSUMER_IMAGE = Path("tools/framework-tests/vellum-framework-trace-consumer-test")
+# The state one Perfetto runtime owns: the muxer, the track-event category
+# registry and its per-category enable flags. A consumer image must reference
+# them, never define them. Template instantiations that merely name the registry
+# as an argument are the consumer's own code and do not match.
+CATEGORY_REGISTRY = "__ZN8perfetto20perfetto_track_event8internal17kCategoryRegistryE"
+RUNTIME_OWNED = re.compile(
+    r"^__Z(?:TV)?N8perfetto8internal(?:12TracingMuxer|16TracingMuxerImpl)"
+    r"|^__ZN8perfetto20perfetto_track_event8internal"
+    r"(?:17kCategoryRegistry|24g_category_state_storage)E$")
+SESSION_API = "__ZN6vellum7runtime7Tracing"
 
 
 def pins(repo: Path) -> dict[str, str]:
@@ -164,12 +181,81 @@ def adapter_errors(ninja_text: str, build: Path) -> list[str]:
     return ["build.ninja has no compile of frame_trace_adapter.cpp"]
 
 
+def package_config_value(config_text: str, name: str) -> str | None:
+    # A value is either one quoted string, read without its quotes, or one
+    # unquoted word; a quote on only one side is not a line configure writes.
+    found = list(re.finditer(rf'^set\({name} (?:"([^"]*)"|([^\s")]+))\)$', config_text, re.MULTILINE))
+    if len(found) != 1:
+        return None
+    quoted, unquoted = found[0].groups()
+    return quoted if quoted is not None else unquoted
+
+
+def package_config_errors(config_text: str, expect: str, pin: dict[str, str] | None) -> list[str]:
+    """The generated VellumConfig.cmake records the tracing state a consumer reads.
+
+    On: Vellum_TRACING is ON and the Perfetto pins are the locked ones. Off:
+    Vellum_TRACING is OFF and the pins are empty, so no consumer links a
+    Perfetto runtime the foundation does not carry.
+    """
+    tracing = package_config_value(config_text, "Vellum_TRACING")
+    version = package_config_value(config_text, "Vellum_PERFETTO_VERSION")
+    digest = package_config_value(config_text, "Vellum_PERFETTO_SHA256")
+    if tracing is None or version is None or digest is None:
+        return ["VellumConfig.cmake does not set Vellum_TRACING, Vellum_PERFETTO_VERSION and "
+                "Vellum_PERFETTO_SHA256 exactly once each"]
+    want = ("ON", pin["version"], pin["sha256"]) if expect == "on" and pin else ("OFF", "", "")
+    if (tracing, version, digest) != want:
+        return [f"VellumConfig.cmake records tracing={tracing} perfetto={version or '-'} "
+                f"sha256={digest or '-'}, but this {expect} build should record "
+                f"tracing={want[0]} perfetto={want[1] or '-'} sha256={want[2] or '-'}"]
+    return []
+
+
+def cmake_true(value: str) -> bool:
+    """CMake's truth for a cache variable read as if(<variable>).
+
+    The build reads these options by name (if(VELLUM_BUILD_TESTS)), so a value
+    is true unless it is one of CMake's false constants: the empty string, 0,
+    OFF, NO, FALSE, N or IGNORE (any case), exactly NOTFOUND, or anything ending
+    in -NOTFOUND. Any other value, including an arbitrary word such as `custom`
+    or a number such as 0.0, counts as true. The NOTFOUND spellings are
+    case-sensitive. CMake drops trailing whitespace when it loads a cache entry
+    but keeps leading whitespace, so " OFF" is true and "OFF " is false.
+    """
+    value = value.rstrip()
+    if value.upper() in ("", "0", "OFF", "NO", "FALSE", "N", "IGNORE"):
+        return False
+    return not (value == "NOTFOUND" or value.endswith("-NOTFOUND"))
+
+
+def consumer_errors(image: Path) -> list[str]:
+    """The consumer image uses the foundation's Perfetto and carries none of its own."""
+    try:
+        defined = defined_symbols(image)
+        undefined = undefined_symbols(image)
+    except InspectionError as error:
+        return [str(error)]
+    errors = []
+    owned = sorted({symbol for symbol in defined if RUNTIME_OWNED.search(symbol)})
+    if owned:
+        errors.append(f"the consumer image {image.name} defines Perfetto runtime state itself "
+                      f"({', '.join(owned)}); it must resolve it from the foundation library")
+    if CATEGORY_REGISTRY not in undefined:
+        errors.append(f"the consumer image {image.name} does not reference the foundation's "
+                      "track-event category registry")
+    if not any(symbol.startswith(SESSION_API) for symbol in undefined):
+        errors.append(f"the consumer image {image.name} does not reference the foundation's "
+                      "vellum::runtime::Tracing session API")
+    return errors
+
+
 def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
     errors: list[str] = []
     cache = (build / "CMakeCache.txt").read_text(encoding="utf-8")
-    configured = re.search(rf"^{OPTION}:BOOL=(\w+)", cache, re.MULTILINE)
+    configured = re.search(rf"^{OPTION}:BOOL=(.*)$", cache, re.MULTILINE)
     value = configured.group(1) if configured else "OFF"
-    if (value == "ON") != (expect == "on"):
+    if cmake_true(value) != (expect == "on"):
         errors.append(f"expected a tracing-{expect} build, but {OPTION}={value}")
         return errors
 
@@ -180,6 +266,13 @@ def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
             if not found or found.group(1) != pin[key]:
                 errors.append(f"the configured {name} is {found.group(1) if found else 'unset'}, "
                               f"not the locked {pin[key]}; a build on another Perfetto is not the pinned one")
+
+    config = build / "VellumConfig.cmake"
+    if config.exists():
+        errors += package_config_errors(config.read_text(encoding="utf-8"), expect,
+                                        pins(repo) if expect == "on" else None)
+    else:
+        errors.append("the build has no generated VellumConfig.cmake to check")
 
     ninja = build / "build.ninja"
     text = ninja.read_text(encoding="utf-8", errors="replace") if ninja.exists() else ""
@@ -232,6 +325,14 @@ def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
             errors.append("no built mirror library was found to check; build the unit libraries first")
         elif len(runtimes) != 1:
             errors.append(f"exactly one library must define the Perfetto runtime, found {runtimes}")
+        tests = re.search(r"^VELLUM_BUILD_TESTS:BOOL=(.*)$", cache, re.MULTILINE)
+        if tests and cmake_true(tests.group(1)):
+            consumer = build / CONSUMER_IMAGE
+            if consumer.exists():
+                errors += consumer_errors(consumer)
+            else:
+                errors.append(f"a tracing-on build with tests has no {CONSUMER_IMAGE}; "
+                              "build the framework tests first")
     return errors
 
 

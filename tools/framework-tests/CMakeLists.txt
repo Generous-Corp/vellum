@@ -63,6 +63,11 @@ add_executable(vellum-framework-web-view-backend-stub-test
     "${PROJECT_SOURCE_DIR}/framework/core/view/src/web_view_backend_stub.cpp")
 target_include_directories(vellum-framework-web-view-backend-stub-test PRIVATE
     "${PROJECT_SOURCE_DIR}/framework/core/view/include")
+# It compiles a framework source, so a tracing build compiles it with the trace
+# switch like every other framework object.
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-web-view-backend-stub-test PRIVATE vellum-tracing)
+endif()
 set_target_properties(vellum-framework-web-view-backend-stub-test PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON)
@@ -434,6 +439,15 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     target_compile_definitions(vellum-framework-text-raster-policy-test PRIVATE
         VELLUM_TEST_FONT_PATH="${PROJECT_SOURCE_DIR}/framework/external/fonts/JetBrainsMono-Regular.ttf")
     vellum_framework_gpu_probe(text-raster-policy)
+    # The paragraph cache keeps a few sizes of one label across a live resize.
+    vellum_add_framework_test(paragraph-cache-sizes
+        SOURCES paragraph_cache_sizes_test.cpp
+        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    target_include_directories(vellum-framework-paragraph-cache-sizes-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+    target_compile_definitions(vellum-framework-paragraph-cache-sizes-test PRIVATE
+        VELLUM_TEST_FONT_PATH="${PROJECT_SOURCE_DIR}/framework/external/fonts/JetBrainsMono-Regular.ttf")
+    vellum_framework_gpu_probe(paragraph-cache-sizes)
     # Caller-supplied SkSL whose names match Graphite's own runtime-effect names.
     vellum_add_framework_test(runtime-effect-names-gpu
         SOURCES runtime_effect_names_gpu_test.cpp
@@ -464,6 +478,18 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "-framework AppKit" "-framework QuartzCore")
         set_tests_properties(vellum.framework.plugin-view-host-first-frame PROPERTIES TIMEOUT 120)
         vellum_framework_gpu_probe(plugin-view-host-first-frame)
+        # A plug-in editor's host view takes the first press in a non-key
+        # window. The window is never ordered in.
+        vellum_add_framework_test(plugin-view-host-first-mouse
+            SOURCES plugin_view_host_first_mouse_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-first-mouse-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-plugin-view-host-first-mouse-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-first-mouse-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-first-mouse PROPERTIES TIMEOUT 60)
+        vellum_framework_gpu_probe(plugin-view-host-first-mouse)
         # The editor trace slices: emitted by a tracing build (read back from
         # the trace file) and absent from an untraced one.
         vellum_add_framework_test(editor-trace-slices
@@ -514,7 +540,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             TIMEOUT 60)
         vellum_framework_gpu_probe(gpu-window-host-paint-request)
         # A plug-in editor that repaints from its own paint() is painted one
-        # queued frame per main-queue turn and never inside its own paint. The
+        # queued frame per display refresh and never inside its own paint. The
         # window is never ordered in.
         vellum_add_framework_test(plugin-view-host-reentrant-paint
             SOURCES plugin_view_host_reentrant_paint_test.mm
@@ -523,10 +549,23 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
         target_compile_options(vellum-framework-plugin-view-host-reentrant-paint-test PRIVATE -fobjc-arc)
         target_link_libraries(vellum-framework-plugin-view-host-reentrant-paint-test PRIVATE
-            "-framework AppKit")
+            "-framework AppKit" "-framework CoreVideo")
         set_tests_properties(vellum.framework.plugin-view-host-reentrant-paint PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-reentrant-paint)
+        # A plug-in editor the host resizes live paints and presents once per
+        # resize step. The window is never ordered in.
+        vellum_add_framework_test(plugin-view-host-live-resize
+            SOURCES plugin_view_host_live_resize_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-live-resize-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-plugin-view-host-live-resize-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-live-resize-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-live-resize PROPERTIES
+            TIMEOUT 60)
+        vellum_framework_gpu_probe(plugin-view-host-live-resize)
         # A click leaves a plug-in editor's frame rate where it was: an idle
         # editor paints nothing after it, and one the embedding ticks keeps its
         # rate. The window is never ordered in.
@@ -537,7 +576,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
         target_compile_options(vellum-framework-plugin-view-host-idle-after-click-test PRIVATE -fobjc-arc)
         target_link_libraries(vellum-framework-plugin-view-host-idle-after-click-test PRIVATE
-            "-framework AppKit")
+            "-framework AppKit" "-framework CoreVideo")
         set_tests_properties(vellum.framework.plugin-view-host-idle-after-click PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-idle-after-click)
@@ -552,15 +591,22 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
         target_compile_options(vellum-framework-plugin-view-host-frame-driver-test PRIVATE -fobjc-arc)
         target_link_libraries(vellum-framework-plugin-view-host-frame-driver-test PRIVATE
-            "-framework AppKit")
+            "-framework AppKit" "-framework CoreVideo")
+        # A host whose link stopped waits out each case's deadline before it
+        # fails; the timeout leaves room for that so the failures are reported.
+        # Freed memory is scribbled, so a host read after a callback closed it
+        # crashes instead of reading what it held.
         set_tests_properties(vellum.framework.plugin-view-host-frame-driver PROPERTIES
-            TIMEOUT 60)
+            TIMEOUT 120
+            ENVIRONMENT "MallocScribble=1")
         vellum_framework_gpu_probe(plugin-view-host-frame-driver)
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
             "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
             "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
+            "plugin_view_host_first_mouse_test.mm"
             "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
+            "plugin_view_host_live_resize_test.mm"
             "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
             "plugin_view_host_frame_driver_test.mm")
     endif()
@@ -568,13 +614,15 @@ else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
         "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
+        "plugin_view_host_first_mouse_test.mm"
         "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
+        "plugin_view_host_live_resize_test.mm"
         "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
         "plugin_view_host_frame_driver_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        "text_raster_policy_test.cpp")
+        "text_raster_policy_test.cpp" "paragraph_cache_sizes_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "canvas_path_raster_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
@@ -717,6 +765,20 @@ else()
         "native_trace_test.cpp")
 endif()
 
+# An image other than the foundation traces through the foundation's Perfetto
+# (VELLUM_ENABLE_TRACING). The test executable links the foundation and nothing
+# else that carries Perfetto, the way a plug-in's own objects do, so a dropped
+# export fails its link. check_tracing.py also requires that it defines no
+# Perfetto runtime of its own.
+if(VELLUM_ENABLE_TRACING AND TARGET Vellum::MirrorFoundation)
+    vellum_add_framework_test(trace-consumer
+        SOURCES trace_consumer_test.cpp
+        UNITS Vellum::MirrorFoundation)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "trace_consumer_test.cpp")
+endif()
+
 vellum_add_framework_test(widget-bridge-param-model
     SOURCES widget_bridge_param_model_test.cpp
     UNITS Vellum::MirrorView_script Vellum::Value)
@@ -823,6 +885,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(vellum-framework-macos-window-host-accessibility-test PRIVATE
         "-framework AppKit")
 
+    # The shared view accessibility methods are installed by the first view,
+    # not at image load; its own process, so no view exists before the check.
+    vellum_add_framework_test(macos-view-accessibility-install
+        SOURCES macos_view_accessibility_install_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_compile_options(vellum-framework-macos-view-accessibility-install-test PRIVATE -fobjc-arc)
+    target_link_libraries(vellum-framework-macos-view-accessibility-install-test PRIVATE
+        "-framework AppKit")
+
     vellum_add_framework_test(main-thread-timer
         SOURCES main_thread_timer_test.mm
         UNITS Vellum::MirrorFoundation)
@@ -878,6 +949,26 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-key-ownership PROPERTIES TIMEOUT 60)
 
+    # Opening, clicking and closing an editor loads no text-input frameworks.
+    # Its own executable, so it always starts in a fresh process: a case that
+    # types into a field leaves them loaded for the rest of its process. The
+    # window is ordered in off every screen.
+    vellum_add_framework_test(plugin-view-host-text-input-frameworks
+        SOURCES plugin_view_host_text_input_frameworks_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-text-input-frameworks-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-text-input-frameworks PROPERTIES TIMEOUT 60)
+
+    # The keyboard contract a plug-in editor keeps with its DAW, ported from the
+    # cases Pulp's own plug-in host is held to; the window is never ordered in.
+    vellum_add_framework_test(plugin-view-host-key-contract
+        SOURCES plugin_view_host_key_contract_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-key-contract-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-key-contract PROPERTIES TIMEOUT 60)
+
     # Modifier-key changes through the plug-in
     # view host; the window is never ordered in.
     vellum_add_framework_test(plugin-view-host-modifier-keys
@@ -915,6 +1006,8 @@ else()
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
         plugin_view_host_native_child_test.mm
         plugin_view_host_key_ownership_test.mm
+        plugin_view_host_text_input_frameworks_test.mm
+        plugin_view_host_key_contract_test.mm
         plugin_view_host_modifier_keys_test.mm
         mac_window_host_stationary_hover_test.mm
         plugin_view_host_stationary_hover_test.mm)
