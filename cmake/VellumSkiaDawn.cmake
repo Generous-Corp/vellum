@@ -216,9 +216,14 @@ if(APPLE)
     # initializer or Objective-C class reaches is dropped (about 12 MB of the
     # image). Exports, static initializers and ObjC metadata are the roots, so
     # nothing a client can reach is lost.
+    # The link map records every symbol the provider's inputs define, kept or
+    # dead-stripped; scripts/provider_exports.py reads it to judge what the
+    # export list leaves out.
+    set(VELLUM_PROVIDER_LINK_MAP "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider.map")
     target_link_options(vellum-skia-dawn-provider PRIVATE
         "LINKER:-exported_symbols_list,${_vellum_provider_exports}"
-        "LINKER:-dead_strip")
+        "LINKER:-dead_strip"
+        "LINKER:-map,${VELLUM_PROVIDER_LINK_MAP}")
     set_property(TARGET vellum-skia-dawn-provider APPEND PROPERTY LINK_DEPENDS
         "${_vellum_provider_exports}")
 endif()
