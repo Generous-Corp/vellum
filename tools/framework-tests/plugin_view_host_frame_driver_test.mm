@@ -397,13 +397,21 @@ FRAMEWORK_TEST(a_subscriber_ticks_while_the_loop_runs_inside_a_main_queue_block)
     if (!clock) { editor.close(); return; }
     int counted = 0;
     const int id = subscribe_dirtying(*clock, root, counted);
+    // The block owns what it reports. It reaches the test's stack objects only
+    // while `live` holds: if the deadline passes before the block starts, it
+    // stays queued past this case and must then do nothing.
+    struct Shared {
+        bool live = true;
+        bool done = false;
+        std::size_t presents = 0;
+        int ticked = 0;
+    };
+    const auto shared = std::make_shared<Shared>();
     Editor* e = &editor;
-    __block std::size_t presents = 0;
-    __block int ticked = 0;
-    __block bool done = false;
     int* counted_ptr = &counted;
     Counter* counter = &root;
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (!shared->live) return;
         counter->request_repaint();
         const std::size_t start = e->presents();
         const int start_ticks = *counted_ptr;
@@ -411,13 +419,18 @@ FRAMEWORK_TEST(a_subscriber_ticks_while_the_loop_runs_inside_a_main_queue_block)
             return *counted_ptr - start_ticks >= kTicks &&
                    e->presents() - start >= static_cast<std::size_t>(kTicks);
         });
-        presents = e->presents() - start;
-        ticked = *counted_ptr - start_ticks;
-        done = true;
+        shared->presents = e->presents() - start;
+        shared->ticked = *counted_ptr - start_ticks;
+        shared->done = true;
     });
-    const bool* finished = &done;  // the block has its copy of `done` already
-    framework_test::run_main_loop_until([&] { return *finished; },
+    framework_test::run_main_loop_until([&] { return shared->done; },
                                         2 * framework_test::kEventDeadlineSeconds);
+    // Either the block ran to the end or it has not started; it may not start
+    // once this case returns.
+    shared->live = false;
+    const bool done = shared->done;
+    const int ticked = shared->ticked;
+    const std::size_t presents = shared->presents;
     clock->unsubscribe(id);
     std::printf("inside a main-queue block: %d tick(s), %zu present(s)\n", ticked, presents);
     CHECK(done);
