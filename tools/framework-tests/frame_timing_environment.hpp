@@ -125,6 +125,21 @@ bool run_main_loop_until(Done done, double deadline_seconds = kEventDeadlineSeco
     return true;
 }
 
+// For a check that is judged only when the process is scheduled as an app:
+// true when the process started un-niced at default QoS or above. Otherwise
+// prints "SKIP timing bound: <what>: <why>" and returns false; the case still
+// runs its other checks.
+inline bool frame_timing_bound_applies(const char* what) {
+    const FrameTimingEnvironment& environment = startup_environment();
+    if (environment.nice <= 0 && environment.qos != QOS_CLASS_UTILITY &&
+        environment.qos != QOS_CLASS_BACKGROUND)
+        return true;
+    std::printf("SKIP timing bound: %s: frame-timing bounds need an un-niced, default-QoS "
+                "process; nice=%d qos=%s\n",
+                what, environment.nice, qos_class_name(environment.qos));
+    return false;
+}
+
 // Printed once per run, so a log shows what the timing checks ran under.
 inline void print_frame_timing_environment() {
     std::printf("frame-timing environment: nice=%d qos=%s shortest refresh %.2f ms\n",
