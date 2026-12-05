@@ -63,6 +63,11 @@ add_executable(vellum-framework-web-view-backend-stub-test
     "${PROJECT_SOURCE_DIR}/framework/core/view/src/web_view_backend_stub.cpp")
 target_include_directories(vellum-framework-web-view-backend-stub-test PRIVATE
     "${PROJECT_SOURCE_DIR}/framework/core/view/include")
+# It compiles a framework source, so a tracing build compiles it with the trace
+# switch like every other framework object.
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-web-view-backend-stub-test PRIVATE vellum-tracing)
+endif()
 set_target_properties(vellum-framework-web-view-backend-stub-test PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON)
@@ -535,7 +540,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             TIMEOUT 60)
         vellum_framework_gpu_probe(gpu-window-host-paint-request)
         # A plug-in editor that repaints from its own paint() is painted one
-        # queued frame per main-queue turn and never inside its own paint. The
+        # queued frame per display refresh and never inside its own paint. The
         # window is never ordered in.
         vellum_add_framework_test(plugin-view-host-reentrant-paint
             SOURCES plugin_view_host_reentrant_paint_test.mm
@@ -723,6 +728,20 @@ else()
         "native_trace_test.cpp")
 endif()
 
+# An image other than the foundation traces through the foundation's Perfetto
+# (VELLUM_ENABLE_TRACING). The test executable links the foundation and nothing
+# else that carries Perfetto, the way a plug-in's own objects do, so a dropped
+# export fails its link. check_tracing.py also requires that it defines no
+# Perfetto runtime of its own.
+if(VELLUM_ENABLE_TRACING AND TARGET Vellum::MirrorFoundation)
+    vellum_add_framework_test(trace-consumer
+        SOURCES trace_consumer_test.cpp
+        UNITS Vellum::MirrorFoundation)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        "trace_consumer_test.cpp")
+endif()
+
 vellum_add_framework_test(widget-bridge-param-model
     SOURCES widget_bridge_param_model_test.cpp
     UNITS Vellum::MirrorView_script Vellum::Value)
@@ -893,6 +912,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-key-ownership PROPERTIES TIMEOUT 60)
 
+    # Opening, clicking and closing an editor loads no text-input frameworks.
+    # Its own executable, so it always starts in a fresh process: a case that
+    # types into a field leaves them loaded for the rest of its process. The
+    # window is ordered in off every screen.
+    vellum_add_framework_test(plugin-view-host-text-input-frameworks
+        SOURCES plugin_view_host_text_input_frameworks_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-text-input-frameworks-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-text-input-frameworks PROPERTIES TIMEOUT 60)
+
     # The keyboard contract a plug-in editor keeps with its DAW, ported from the
     # cases Pulp's own plug-in host is held to; the window is never ordered in.
     vellum_add_framework_test(plugin-view-host-key-contract
@@ -939,6 +969,7 @@ else()
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
         plugin_view_host_native_child_test.mm
         plugin_view_host_key_ownership_test.mm
+        plugin_view_host_text_input_frameworks_test.mm
         plugin_view_host_key_contract_test.mm
         plugin_view_host_modifier_keys_test.mm
         mac_window_host_stationary_hover_test.mm

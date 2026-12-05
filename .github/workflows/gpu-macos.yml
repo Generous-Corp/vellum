@@ -232,7 +232,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(sed -n '/^project(Vellum/,/LANGUAGES/s/^ *VERSION \([0-9][0-9.]*\)$/\1/p' CMakeLists.txt)"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version has an unexpected form"; exit 1; }
           if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match CMakeLists version v$version"
             exit 1
@@ -453,7 +453,7 @@ jobs:
           set -euo pipefail
           cores="$(sysctl -n hw.ncpu)"
           memory_bytes="$(sysctl -n hw.memsize)"
-          [[ "$cores" =~ ^[1-9][0-9]*$ && "$memory_bytes" =~ ^[1-9][0-9]*$ ]]
+          [[ "$cores" =~ ^[1-9][0-9]*$ && "$memory_bytes" =~ ^[1-9][0-9]*$ ]] || { echo "::error::cores or memory_bytes have an unexpected form"; exit 1; }
           by_memory=$(( memory_bytes * 2 / 3 / 1024 / 1024 / 1024 ))
           jobs=$(( cores < by_memory ? cores : by_memory ))
           jobs=$(( jobs < 1 ? 1 : jobs > 16 ? 16 : jobs ))
@@ -520,8 +520,8 @@ jobs:
           PY
           python3 -I "$reader" > "$RUNNER_TEMP/renderer-lock-asset.txt"
           read -r url asset sha256 < "$RUNNER_TEMP/renderer-lock-asset.txt"
-          [[ "$url" =~ ^https://github\.com/danielraffel/skia-builder/releases/download/chrome/m[0-9]+(-attested\.[0-9]+)?/[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]
-          [[ "$sha256" =~ ^[0-9a-f]{64}$ && "$asset" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]
+          [[ "$url" =~ ^https://github\.com/danielraffel/skia-builder/releases/download/chrome/m[0-9]+(-attested\.[0-9]+)?/[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || { echo "::error::url has an unexpected form"; exit 1; }
+          [[ "$sha256" =~ ^[0-9a-f]{64}$ && "$asset" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || { echo "::error::sha256 or asset have an unexpected form"; exit 1; }
           archive="$RUNNER_TEMP/$asset"
           # Resumable, with curl's own exponential backoff (a fixed retry
           # delay would turn it off) inside the same three-minute budget as
@@ -561,8 +561,8 @@ jobs:
           PY
           python3 -I "$reader" > "$RUNNER_TEMP/v8-lock-asset.txt"
           read -r url asset sha256 < "$RUNNER_TEMP/v8-lock-asset.txt"
-          [[ "$url" =~ ^https://github\.com/danielraffel/v8-builder/releases/download/v8-m[0-9]+-[0-9.]+-[0-9a-f]+/v8-mac-arm64-[A-Za-z0-9._-]+\.zip$ ]]
-          [[ "$sha256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$url" =~ ^https://github\.com/danielraffel/v8-builder/releases/download/v8-m[0-9]+-[0-9.]+-[0-9a-f]+/v8-mac-arm64-[A-Za-z0-9._-]+\.zip$ ]] || { echo "::error::url has an unexpected form"; exit 1; }
+          [[ "$sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::sha256 has an unexpected form"; exit 1; }
           archive="$RUNNER_TEMP/$asset"
           curl --fail --location --silent --show-error \
             --retry 12 --retry-max-time 180 --retry-all-errors \
@@ -1401,7 +1401,8 @@ jobs:
           test "$elapsed" -lt 10
           # Measurement runs time more imports on the same VM.
           repeats="${HTML_IMPORT_REPEATS:-0}"
-          [[ "$repeats" =~ ^[0-9]+$ ]] && [ "$repeats" -le 50 ]
+          [[ "$repeats" =~ ^[0-9]+$ ]] || { echo "::error::repeats has an unexpected form"; exit 1; }
+          [ "$repeats" -le 50 ]
           for index in $(seq 1 "$repeats"); do
             extra="$RUNNER_TEMP/html-import-repeat-$index"
             run_json "$RUNNER_TEMP/html-import-repeat-$index-create.json" \
@@ -1972,7 +1973,7 @@ jobs:
           REUSED_RUN: ${{ needs.gpu-macos-arm64.outputs.reused_run }}
         run: |
           set -euo pipefail
-          [[ "$REUSED_RUN" =~ ^[1-9][0-9]*$ ]]
+          [[ "$REUSED_RUN" =~ ^[1-9][0-9]*$ ]] || { echo "::error::REUSED_RUN has an unexpected form"; exit 1; }
           echo "::notice::sterile-consumer passed on this tree in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$REUSED_RUN"
 
       - name: Report a change the proof does not cover
