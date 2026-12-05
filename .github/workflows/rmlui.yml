@@ -75,7 +75,7 @@ jobs:
           set -euo pipefail
           cores="$(sysctl -n hw.ncpu)"
           memory_bytes="$(sysctl -n hw.memsize)"
-          [[ "$cores" =~ ^[1-9][0-9]*$ && "$memory_bytes" =~ ^[1-9][0-9]*$ ]]
+          [[ "$cores" =~ ^[1-9][0-9]*$ && "$memory_bytes" =~ ^[1-9][0-9]*$ ]] || { echo "::error::cores or memory_bytes have an unexpected form"; exit 1; }
           by_memory=$(( memory_bytes * 2 / 3 / 1024 / 1024 / 1024 ))
           jobs=$(( cores < by_memory ? cores : by_memory ))
           jobs=$(( jobs < 1 ? 1 : jobs > 16 ? 16 : jobs ))
