@@ -217,6 +217,23 @@ struct FactoryReset {
     ~FactoryReset() { PluginViewHost::clear_factory(); }
 };
 
+// An editor host owned by a static object closes during static teardown, after
+// the paragraph cache's first use would have started its lifetime. It is built
+// before any cache access, so a function-local cache State would be destroyed
+// first and its close hook would lock a destroyed mutex. The process must exit
+// cleanly (run under a sanitizer or a debug mutex to see the failure).
+struct StaticEditorOwner {
+    vellum::view::View root;
+    std::unique_ptr<PluginViewHost> host;
+    StaticEditorOwner() {
+        PluginViewHost::set_factory(make_null_host);
+        host = PluginViewHost::create(root, PluginViewHost::Size{100, 100});
+        PluginViewHost::clear_factory();
+    }
+    ~StaticEditorOwner() { host.reset(); }
+};
+StaticEditorOwner g_static_editor_owner;
+
 FRAMEWORK_TEST(closing_an_editor_trims_the_cache_and_the_last_one_clears_it) {
     CHECK(register_fixture_font());
     auto surface = make_surface();
@@ -226,6 +243,8 @@ FRAMEWORK_TEST(closing_an_editor_trims_the_cache_and_the_last_one_clears_it) {
     FactoryReset factory;
     auto& cache = ParagraphCache::instance();
     cache.clear();
+    // The static owner's editor is open, so release it to make b the last one.
+    g_static_editor_owner.host.reset();
     vellum::view::View root_a, root_b;
     auto a = PluginViewHost::create(root_a, PluginViewHost::Size{100, 100});
     auto b = PluginViewHost::create(root_b, PluginViewHost::Size{100, 100});
@@ -245,7 +264,13 @@ FRAMEWORK_TEST(closing_an_editor_trims_the_cache_and_the_last_one_clears_it) {
 
     b.reset(); // the last editor closes: nothing stays
     CHECK(cache.stats().entries == 0);
+
+    // Reopen the static owner's editor so it closes at static teardown.
+    g_static_editor_owner.host = PluginViewHost::create(g_static_editor_owner.root,
+                                                        PluginViewHost::Size{100, 100});
+    CHECK(g_static_editor_owner.host != nullptr);
 }
+
 
 } // namespace
 

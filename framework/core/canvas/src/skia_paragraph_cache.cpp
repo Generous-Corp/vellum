@@ -234,9 +234,12 @@ struct State {
     }
 };
 
+// Never destroyed: an editor host owned by a static object may close during
+// static teardown, after a function-local State would already be gone, and
+// release_editor_text_caches() would then lock a destroyed mutex.
 State& state() {
-    static State s;
-    return s;
+    static State* s = new State;
+    return *s;
 }
 
 // The map lock, plus the entries it dropped: they are destroyed after the

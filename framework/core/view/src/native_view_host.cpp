@@ -1,10 +1,5 @@
 #include <vellum/view/native_view_host.hpp>
 
-namespace vellum::view::detail {
-// Defined in plugin_view_host.cpp.
-void release_editor_caches(bool counted);
-}
-
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/window_host.hpp>
@@ -269,6 +264,34 @@ void PluginViewHost::unregister_native_view(NativeViewHost* view) {
         attached_native_views_.end());
 }
 
+namespace detail {
+namespace {
+// Never destroyed, so an editor host owned by a static object can close during
+// static teardown.
+struct EditorCloseState {
+    std::atomic<int> open{0};
+    std::atomic<EditorCloseHook> hook{nullptr};
+};
+EditorCloseState& editor_close_state() {
+    static EditorCloseState* s = new EditorCloseState;
+    return *s;
+}
+} // namespace
+
+void set_editor_close_hook(EditorCloseHook hook) noexcept {
+    editor_close_state().hook.store(hook, std::memory_order_release);
+}
+void editor_host_opened() noexcept {
+    editor_close_state().open.fetch_add(1, std::memory_order_relaxed);
+}
+void editor_host_closed() noexcept {
+    auto& s = editor_close_state();
+    const bool last = s.open.fetch_sub(1, std::memory_order_relaxed) == 1;
+    if (auto hook = s.hook.load(std::memory_order_acquire))
+        hook(last);
+}
+} // namespace detail
+
 PluginViewHost::~PluginViewHost() {
     if (root_view_ && root_view_->plugin_view_host() == this)
         root_view_->set_plugin_view_host(nullptr);
@@ -285,7 +308,8 @@ PluginViewHost::~PluginViewHost() {
         if (v) v->on_host_destroyed();
     attached_native_views_.clear();
 
-    detail::release_editor_caches(counted_editor_);
+    if (counted_editor_)
+        detail::editor_host_closed();
 }
 
 void WindowHost::register_native_view(NativeViewHost* view) {

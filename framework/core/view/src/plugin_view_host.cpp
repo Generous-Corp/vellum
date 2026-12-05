@@ -2,7 +2,6 @@
 
 #include <vellum/canvas/paragraph_cache.hpp>
 
-#include <atomic>
 #include <mutex>
 #include <utility>
 
@@ -13,7 +12,6 @@ std::unique_ptr<PluginViewHost> make_platform_plugin_view_host(
 }
 namespace {
 std::mutex& factory_mutex() { static std::mutex m; return m; }
-std::atomic<int>& open_editor_hosts() { static std::atomic<int> n{0}; return n; }
 PluginViewHost::Factory& factory_slot() { static PluginViewHost::Factory f; return f; }
 }
 
@@ -37,21 +35,11 @@ std::unique_ptr<PluginViewHost> PluginViewHost::create(View& root, const Options
         host->root_view_ = &root;
         host->presentation_deferred_ = options.defer_presentation;
         host->counted_editor_ = true;
-        open_editor_hosts().fetch_add(1, std::memory_order_relaxed);
+        // Tooling owns the link to the text caches; View Core only runs the hook.
+        detail::set_editor_close_hook(&canvas::release_editor_text_caches);
+        detail::editor_host_opened();
     }
     return host;
 }
-
-namespace detail {
-// A closed editor leaves no text behind: the paragraphs only it drew are
-// dropped, and when the last editor host in the process closes, the cache is
-// cleared. The next editor builds what it draws again.
-void release_editor_caches(bool counted) {
-    if (!counted)
-        return;
-    const bool last = open_editor_hosts().fetch_sub(1, std::memory_order_relaxed) == 1;
-    canvas::release_editor_text_caches(last);
-}
-} // namespace detail
 } // namespace vellum::view
 
