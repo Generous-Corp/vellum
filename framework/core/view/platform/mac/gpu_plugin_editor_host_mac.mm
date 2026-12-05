@@ -33,6 +33,7 @@
 #include <mutex>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -46,9 +47,23 @@ NSArray* build_accessibility_elements(View& root, NSView* host);
 extern "C" NSArray* vellum_text_accessibility_elements_for_host_macos(const void* host);
 
 namespace vellum::view::detail {
+
+// How a plug-in editor's frame driver finds the display its window is on and
+// that display's refresh interval: true with both filled in, or false to use
+// the window's screen and CoreVideo. Tests install one to move an editor
+// between displays deterministically; nullptr restores the default.
+using PluginEditorDisplayResolver = bool (*)(void* ns_window, std::uint32_t& display,
+                                             float& nominal_dt);
+void set_plugin_editor_display_resolver(PluginEditorDisplayResolver resolver);
+// The display a macOS GPU plug-in editor's frame driver is bound to and the
+// nominal interval it seeds frames with. False while the driver is stopped.
+bool plugin_editor_frame_link_binding(PluginViewHost& host, std::uint32_t& display,
+                                      float& nominal_dt);
+
 namespace {
 class MacPluginViewHost;
 Class host_class(bool shares_keyboard);
+PluginEditorDisplayResolver g_display_resolver = nullptr;
 
 // Mirrors the order build_accessibility_elements() walks: every descendant of
 // the root, parents before children, keeping the views that pass the shared
@@ -1078,6 +1093,15 @@ public:
     // on none), and seed the first and wake frames' interval from it.
     void bind_frame_link_to_screen() {
         if (!frame_link_.is_open()) return;
+        std::uint32_t display = 0;
+        float nominal = 0.0f;
+        if (g_display_resolver != nullptr &&
+            g_display_resolver((__bridge void*)view_.window, display, nominal)) {
+            bound_display_ = display;
+            frame_link_.bind_to_display(bound_display_);
+            frame_pump_.set_nominal_dt(nominal);
+            return;
+        }
         NSScreen* screen = view_.window.screen ?: [NSScreen mainScreen];
         NSNumber* number = screen.deviceDescription[@"NSScreenNumber"];
         bound_display_ = number ? static_cast<CGDirectDisplayID>(number.unsignedIntValue)
@@ -1085,6 +1109,12 @@ public:
         frame_link_.bind_to_display(bound_display_);
         if (const float nominal = frame_link_.nominal_dt(); nominal > 0.0f)
             frame_pump_.set_nominal_dt(nominal);
+    }
+    bool frame_link_binding(std::uint32_t& display, float& nominal_dt) const {
+        if (!frame_link_.is_open()) return false;
+        display = bound_display_;
+        nominal_dt = frame_pump_.nominal_dt();
+        return true;
     }
     void stop_frame_link() {
         if (!frame_link_.is_open()) return;
@@ -1428,6 +1458,16 @@ Class host_class(bool shares_keyboard) {
     static Class owned = make_host_class("VellumOwnedKeyboardViewHost", false);
     return shares_keyboard ? shared : owned;
 }
+}
+
+void set_plugin_editor_display_resolver(PluginEditorDisplayResolver resolver) {
+    g_display_resolver = resolver;
+}
+
+bool plugin_editor_frame_link_binding(PluginViewHost& host, std::uint32_t& display,
+                                      float& nominal_dt) {
+    auto* mac = dynamic_cast<MacPluginViewHost*>(&host);
+    return mac != nullptr && mac->frame_link_binding(display, nominal_dt);
 }
 
 void install_view_accessibility_once() {

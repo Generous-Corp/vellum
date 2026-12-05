@@ -22,10 +22,20 @@
 #include <objc/runtime.h>
 #include <pthread/qos.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <memory>
 #include <string>
+
+// Seams of the macOS GPU plug-in editor host (gpu_plugin_editor_host_mac.mm).
+namespace vellum::view::detail {
+using PluginEditorDisplayResolver = bool (*)(void* ns_window, std::uint32_t& display,
+                                             float& nominal_dt);
+void set_plugin_editor_display_resolver(PluginEditorDisplayResolver resolver);
+bool plugin_editor_frame_link_binding(PluginViewHost& host, std::uint32_t& display,
+                                      float& nominal_dt);
+}
 
 // A window whose backing scale a test can change, as moving it to a screen
 // of another scale does.
@@ -606,6 +616,64 @@ FRAMEWORK_TEST(a_backing_scale_change_is_painted_by_the_next_refresh_at_the_new_
     CHECK(out.frames == 1);
     CHECK(out.painted_width == static_cast<uint32_t>(kWidth) * next);
     CHECK(out.painted_height == static_cast<uint32_t>(kHeight) * next);
+    e.close();
+}
+
+// The display every editor window is on while a case's resolver is installed.
+std::uint32_t g_display = 0;
+float g_display_dt = 0.0f;
+
+struct DisplayResolverScope {
+    DisplayResolverScope() {
+        vellum::view::detail::set_plugin_editor_display_resolver(
+            [](void*, std::uint32_t& display, float& nominal_dt) {
+                display = g_display;
+                nominal_dt = g_display_dt;
+                return true;
+            });
+    }
+    ~DisplayResolverScope() {
+        vellum::view::detail::set_plugin_editor_display_resolver(nullptr);
+    }
+};
+
+// Moving the editor's window to another screen rebinds its frame driver to
+// that screen's display and takes that display's refresh interval.
+FRAMEWORK_TEST(a_screen_change_rebinds_the_frame_driver_to_the_new_display) {
+    const DisplayResolverScope resolver;
+    constexpr std::uint32_t kFirst = 0x7e57'0001;
+    constexpr std::uint32_t kSecond = 0x7e57'0002;
+    g_display = kFirst;
+    g_display_dt = 1.0f / 60.0f;
+    PresentingEditor e;
+    if (!e.open()) { e.close(); return; }
+    std::uint32_t display = 0;
+    float dt = 0.0f;
+    const bool bound = vellum::view::detail::plugin_editor_frame_link_binding(
+        *e.editor.host, display, dt);
+    CHECK(bound && display == kFirst && dt == 1.0f / 60.0f);
+    // The window is now on another display, at 120 Hz.
+    g_display = kSecond;
+    g_display_dt = 1.0f / 120.0f;
+    std::uint32_t unmoved = 0;
+    float unmoved_dt = 0.0f;
+    vellum::view::detail::plugin_editor_frame_link_binding(*e.editor.host, unmoved, unmoved_dt);
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:NSWindowDidChangeScreenNotification
+                      object:e.editor.window];
+    std::uint32_t moved = 0;
+    float moved_dt = 0.0f;
+    const bool rebound = vellum::view::detail::plugin_editor_frame_link_binding(
+        *e.editor.host, moved, moved_dt);
+    // The rebound link keeps driving the editor.
+    const int looks = e.looks;
+    framework_test::run_main_loop_until([&] { return e.looks - looks >= kTicks; });
+    std::printf("display 0x%x at %.4f s; before the notification 0x%x; after it 0x%x at "
+                "%.4f s, %d look(s) since\n",
+                display, dt, unmoved, moved, moved_dt, e.looks - looks);
+    CHECK(unmoved == kFirst);  // control: nothing rebinds without the notification
+    CHECK(rebound && moved == kSecond && moved_dt == 1.0f / 120.0f);
+    CHECK(e.looks - looks >= kTicks);
     e.close();
 }
 
