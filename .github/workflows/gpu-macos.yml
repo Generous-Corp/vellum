@@ -1132,10 +1132,13 @@ jobs:
           (cd "$RUNNER_TEMP" && shasum -a 256 "$archive" > vellum-gpu-runtime.sha256)
 
       # A failed test in a merge group is judged by scripts/flake_exoneration.py
-      # (decisions/0017). The judge, its policy (scripts/flake_policy.json) and
+      # (decisions/0018). The judge, its policy (scripts/flake_policy.json) and
       # the quarantine reader come from main's tip below this entry, never from
-      # the entry's own tree. This step reads the mode before the tests run;
-      # the judge step reads the scripts again after them. Without a readable
+      # the entry's own tree. This step reads the mode before the tests run.
+      # In `shadow` (the default) nothing in this job waits on the judge: a
+      # failed suite only uploads its output, and flake-shadow-judge.yml judges
+      # it after this run has finished. In `enforce` the judge step below runs
+      # here and reads the scripts again after the tests. Without a readable
       # base, or before the base carries them, nothing is judged and every
       # failure stands.
       - name: Read the flake policy from the base
@@ -1165,6 +1168,9 @@ jobs:
              grep -qx 'flake policy: enforce'; then
             mode=enforce
           fi
+          # The shadow judge (flake-shadow-judge.yml) reads these from the
+          # uploaded input; the in-job judge reads the step outputs.
+          printf '{"main_sha": "%s", "workspace": "%s"}\n' "$base" "${GITHUB_WORKSPACE:-}" > "$dir/meta.json"
           # The judge step restores this PATH: the tests can change later steps' PATH.
           {
             echo "main_sha=$base"
@@ -1270,12 +1276,10 @@ jobs:
           fi
 
       - name: Judge a failed test run against known flakes
-        # Runs after a failed tests step. In `enforce` it fails the job unless
-        # every failed test is a known flake; in `shadow` it only records the
-        # verdict, which flake-quarantine.yml and the graduation count read.
+        # Runs only in `enforce`, after a failed tests step, and fails the job
+        # unless every failed test is a known flake.
         id: judge
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && !cancelled() && steps.tests.outcome == 'failure'
-        continue-on-error: ${{ steps.flake.outputs.mode != 'enforce' }}
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && !cancelled() && steps.tests.outcome == 'failure' && steps.flake.outputs.mode == 'enforce'
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1285,38 +1289,26 @@ jobs:
           FLAKE_PATH: ${{ steps.flake.outputs.path }}
         run: |
           set -uo pipefail
+          # Any doubt leaves the failure standing: this step exits 0 only for
+          # an excused verdict with verified graduation evidence.
           dir="$RUNNER_TEMP/flake"
-          if [ "${FLAKE_READY:-}" != true ] || [ ! -f "$dir/ctest/status" ]; then
+          if [ "${FLAKE_READY:-}" != true ] || [ "${FLAKE_MODE:-}" != enforce ] || [ ! -f "$dir/ctest/status" ]; then
             echo "::notice::This failure is not judged; it stands"
-            if [ "${FLAKE_MODE:-}" = enforce ]; then
-              exit 1
-            fi
-            exit 0
+            exit 1
           fi
           export PATH="$FLAKE_PATH"
-          export VELLUM_MIRROR_LIVE_GPU=1
           judge="$(mktemp -d "$RUNNER_TEMP/flake-judge.XXXXXX")"
           for name in flake_exoneration.py flake_policy.py flake_quarantine.py flake_policy.json; do
             if ! git show "$FLAKE_MAIN_SHA:scripts/$name" > "$judge/$name" 2>/dev/null; then
               echo "::notice::The base has no scripts/$name; this failure stands"
-              if [ "${FLAKE_MODE:-}" = enforce ]; then
-                exit 1
-              fi
-              exit 0
-            fi
-          done
-          # Enforcing needs the policy's graduation evidence to hold. It is
-          # checked before the judge reruns any test.
-          evidence=unverified
-          if [ "${FLAKE_MODE:-}" = enforce ]; then
-            floor="$(git log --diff-filter=A --format=%cI "$FLAKE_MAIN_SHA" -- scripts/flake_policy.json | tail -n 1)"
-            if python3 -I "$judge/flake_policy.py" verify --repo "$GITHUB_REPOSITORY" \
-                 --policy "$judge/flake_policy.json" --shadow-floor "$floor"; then
-              evidence=verified
-            else
-              echo "::error::The flake policy's graduation evidence does not verify; this failure stands"
               exit 1
             fi
+          done
+          floor="$(git log --diff-filter=A --format=%cI "$FLAKE_MAIN_SHA" -- scripts/flake_policy.json | tail -n 1)"
+          if ! python3 -I "$judge/flake_policy.py" verify --repo "$GITHUB_REPOSITORY" \
+               --policy "$judge/flake_policy.json" --shadow-floor "$floor"; then
+            echo "::error::The flake policy's graduation evidence does not verify; this failure stands"
+            exit 1
           fi
           python3 -I "$judge/flake_quarantine.py" active --repo "$GITHUB_REPOSITORY" \
             --policy "$judge/flake_policy.json" --out "$judge/quarantines.json" ||
@@ -1328,17 +1320,11 @@ jobs:
               gpu|other) outputs+=(--output "$part=$RUNNER_TEMP/ctest-$part.out") ;;
             esac
           done < "$dir/ctest/status"
-          verdict=0
-          python3 -I "$judge/flake_exoneration.py" judge --repo "$GITHUB_REPOSITORY" \
-            --event "$GITHUB_EVENT_NAME" --merge-sha "$GITHUB_SHA" --main-sha "$FLAKE_MAIN_SHA" \
-            --workspace "$GITHUB_WORKSPACE" --status-file "$dir/ctest/status" \
-            ${outputs[@]+"${outputs[@]}"} --quarantines "$judge/quarantines.json" \
-            --policy "$judge/flake_policy.json" --rerun-build-dir build-gpu \
-            --record-out "$dir/record/flake-verdict.json" || verdict=$?
-          if [ "${FLAKE_MODE:-}" != enforce ]; then
-            exit 0
-          fi
-          if [ "$verdict" -ne 0 ] || [ "$evidence" != verified ]; then
+          if ! python3 -I "$judge/flake_exoneration.py" judge --repo "$GITHUB_REPOSITORY" \
+               --event "$GITHUB_EVENT_NAME" --merge-sha "$GITHUB_SHA" --main-sha "$FLAKE_MAIN_SHA" \
+               --workspace "$GITHUB_WORKSPACE" --status-file "$dir/ctest/status" \
+               ${outputs[@]+"${outputs[@]}"} --quarantines "$judge/quarantines.json" \
+               --policy "$judge/flake_policy.json" --record-out "$dir/record/flake-verdict.json"; then
             exit 1
           fi
           echo "::warning::Every failed test is a known flake; the proof continues"
@@ -1348,10 +1334,26 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-flake-verdict
+          name: vellum-flake-verdict-${{ github.run_id }}
           path: ${{ runner.temp }}/flake/record/flake-verdict.json
           if-no-files-found: ignore
           retention-days: 30
+
+      - name: Keep the failed suite for the shadow flake judge
+        # Only in `shadow`: hands the suite's output to flake-shadow-judge.yml,
+        # which judges it once this run is over. Never fails the proof.
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && failure() && steps.tests.outcome == 'failure' && steps.flake.outputs.mode == 'shadow'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-flake-input
+          path: |
+            ${{ runner.temp }}/flake/meta.json
+            ${{ runner.temp }}/flake/ctest/
+            ${{ runner.temp }}/ctest-gpu.out
+            ${{ runner.temp }}/ctest-other.out
+          if-no-files-found: ignore
+          retention-days: 7
 
       # Runs only after the tests step passed, or after the judge excused
       # every failed test in `enforce` mode.

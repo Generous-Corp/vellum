@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Tests for scripts/flake_exoneration.py against real merge-queue history.
+"""Tests for scripts/flake_exoneration.py.
 
-The fixtures under scripts/fixtures/flake are trimmed excerpts of real
-gpu-macos-arm64 job logs and the GitHub API answers about the same runs: the
+scripts/fixtures/flake/unit.json holds real gpu-macos-arm64 job-log lines and
+GitHub API answers for five of the
 vellum.framework.plugin-view-host-reentrant-paint ejections of 2026-12-04, the
-pull_request runs that failed the same way, and the merge-group runs that
-proved main's tips. Every control mutates one real input and must come out
-not excused.
+pull_request runs that failed the same way and the merge-group runs that
+proved main's tips, with each suite trimmed to the tests around its failures.
+Every control mutates one real input and must come out not excused.
+scripts/test_flake_replay.py runs the same history checks over the untrimmed
+captures of all eight ejections.
 """
 from __future__ import annotations
 
@@ -28,21 +30,21 @@ import flake_exoneration as fx  # noqa: E402
 import flake_policy  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures/flake"
-EVIDENCE = json.loads((FIXTURES / "evidence.json").read_text(encoding="utf-8"))
+UNIT = json.loads((FIXTURES / "unit.json").read_text(encoding="utf-8"))
+EVIDENCE = UNIT["evidence"]
+LOGS = UNIT["logs"]
 REPO = EVIDENCE["repository"]
 WORKSPACE = EVIDENCE["workspace"]
 TEST = "vellum.framework.plugin-view-host-reentrant-paint"
 REENTRANT = fx.Signature(TEST, "tools/framework-tests/plugin_view_host_reentrant_paint_test.mm", 114,
                          "CHECK(most_in_one_turn <= 1)",
                          "a_view_that_repaints_from_paint_attaches_without_recursing")
-# What the rule decides for each real ejection. The first had no
-# corroboration yet; the second also failed another test.
-WOULD_EXCUSE = {"47309585773": [990, 997], "47318600741": [990, 997], "47332852224": [990, 997],
-                "47369395006": [990, 997], "47416266583": [990, 997], "47427265715": [997, 1014]}
-NOT_EXCUSED = {"47281471301", "47294219960"}
-
-
-LOGS = json.loads((FIXTURES / "logs.json").read_text(encoding="utf-8"))["logs"]
+# What the rule decides for each real ejection in the fixture: the corroborating
+# pull requests, or not excused (47294219960 also failed another test).
+# scripts/test_flake_replay.py replaces these with all eight.
+WOULD_EXCUSE = {"47309585773": [990, 997], "47318600741": [990, 997], "47416266583": [990, 997],
+                "47427265715": [997, 1014]}
+NOT_EXCUSED = {"47294219960": "2 failed CHECK lines"}
 
 
 def log(run: str, kind: str) -> str:
@@ -146,7 +148,7 @@ def args(run: str, temp: Path, *, suite: str | None = None, status: str = "seria
         main_sha=g["main_sha"] if g else "2212eae2660821a59aee1b2f747591c6dcc68ca5", workspace=WORKSPACE,
         status_file=str(temp / "status"), output=[f"serial={temp / 'suite.txt'}"],
         quarantines=str(qpath) if qpath else None, policy=str(temp / "policy.json"),
-        record_out=str(temp / "record.json"), run_id=run, run_attempt="1", rerun_build_dir=None)
+        record_out=str(temp / "record.json"), run_id=run, run_attempt="1", now=None)
 
 
 def judged_at(run: str) -> dt.datetime:
@@ -154,15 +156,10 @@ def judged_at(run: str) -> dt.datetime:
     return fx.parse_time(source["judged_at"])
 
 
-def passes(_name: str) -> bool:
-    return True
-
-
-def judge(run: str, api: fx.Api | None = None, now: dt.datetime | None = None,
-          rerun: Any = passes, **kw: Any) -> dict[str, Any]:
-    """The verdict on a captured run; by default each excused test passes its reruns."""
+def judge(run: str, api: fx.Api | None = None, now: dt.datetime | None = None, **kw: Any) -> dict[str, Any]:
+    """The verdict on a captured run, as of the moment its suite failed."""
     with tempfile.TemporaryDirectory() as d:
-        return fx.judge(args(run, Path(d), **kw), api=api or FakeApi(), now=now or judged_at(run), rerun=rerun)
+        return fx.judge(args(run, Path(d), **kw), api=api or FakeApi(), now=now or judged_at(run))
 
 
 class ParserTests(unittest.TestCase):
@@ -186,7 +183,7 @@ class ParserTests(unittest.TestCase):
         seen = fx.read_job_log(log("47294358172", "joblog"))
         self.assertEqual(seen.workspace, WORKSPACE)
         self.assertEqual(seen.signatures, {REENTRANT})
-        proof = fx.read_job_log(log("47281470142", "joblog"))
+        proof = fx.read_job_log(log(EVIDENCE["main_proofs"][group("47309585773")["main_sha"]], "joblog"))
         self.assertIn(TEST, proof.passed)
         self.assertNotIn(TEST, proof.not_passed)
 
@@ -199,7 +196,7 @@ class ParserTests(unittest.TestCase):
 
 
 class RealHistoryTests(unittest.TestCase):
-    def test_the_rule_would_have_excused_six_of_the_eight_ejections(self) -> None:
+    def test_the_corroborated_ejections_would_be_excused(self) -> None:
         for run, prs in WOULD_EXCUSE.items():
             with self.subTest(run=run):
                 result = judge(run)
@@ -208,16 +205,12 @@ class RealHistoryTests(unittest.TestCase):
                 self.assertEqual(result["tests"][0]["other_prs"], prs)
                 self.assertEqual(result["tests"][0]["excused_by"], "corroboration")
 
-    def test_the_first_ejection_had_no_corroboration_yet(self) -> None:
-        result = judge("47281471301")
-        self.assertFalse(result["excused"])
-        self.assertIn("failed on 0 other pull request", result["tests"][0]["reason"])
-
-    def test_a_run_where_another_test_also_failed_is_not_excused(self) -> None:
-        result = judge("47294219960")
-        self.assertFalse(result["excused"])
-        reasons = {t["test"]: t["reason"] for t in result["tests"]}
-        self.assertIn("2 failed CHECK lines", reasons["vellum.framework.design-ir-assets"])
+    def test_the_other_ejections_would_not_be_excused(self) -> None:
+        for run, why in NOT_EXCUSED.items():
+            with self.subTest(run=run):
+                result = judge(run)
+                self.assertFalse(result["excused"])
+                self.assertTrue(any(why in t["reason"] for t in result["tests"]), result["tests"])
 
     def test_a_pull_request_run_is_never_excused(self) -> None:
         result = judge("47426831457", event="pull_request")
@@ -241,24 +234,6 @@ class ControlTests(unittest.TestCase):
     def assert_not_excused(self, result: dict[str, Any]) -> None:
         self.assertFalse(result["excused"], result)
         self.assertFalse(result["acted"])
-
-    def test_a_failure_that_recurs_on_rerun(self) -> None:
-        reruns: list[str] = []
-        result = judge("47309585773", rerun=lambda name: reruns.append(name) or False)
-        self.assert_not_excused(result)
-        self.assertEqual(reruns, [TEST])
-        self.assertEqual(result["tests"][0]["reason"], "failed again when rerun")
-
-    def test_a_test_that_cannot_be_rerun(self) -> None:
-        self.assert_not_excused(judge("47309585773", rerun=lambda name: None))
-        # The real rerun refuses without a build directory, or for an odd name.
-        self.assertIsNone(fx.ctest_rerun(None, TEST))
-        self.assertIsNone(fx.ctest_rerun("build-gpu", "a test; rm -rf /"))
-
-    def test_a_blocked_run_is_never_rerun(self) -> None:
-        reruns: list[str] = []
-        judge("47294219960", rerun=lambda name: reruns.append(name) or True)
-        self.assertEqual(reruns, [])
 
     def test_a_different_assertion_in_the_same_test(self) -> None:
         suite = log("47309585773", "suite").replace("CHECK(most_in_one_turn <= 1)", "CHECK(max_depth <= 1)")
@@ -469,55 +444,102 @@ class ControlTests(unittest.TestCase):
                 fx.judge = original
 
 
-class RerunTests(unittest.TestCase):
-    STUB = """#!/bin/bash
-env > "$STUB_DIR/env.$$"
-n=$(cat "$STUB_DIR/count" 2>/dev/null || echo 0); echo $((n + 1)) > "$STUB_DIR/count"
-status=Passed; code=0
-if [ "$((n + 1))" = "${STUB_FAIL_ON:-0}" ]; then status='***Failed'; code=8; fi
-echo "1/1 Test #300: ${STUB_NAME} ....................   ${status}    2.70 sec"
-if [ "$code" = 8 ]; then
-  echo "0% tests passed, 1 tests failed out of 1"
-  echo "The following tests FAILED:"
-  echo "	300 - ${STUB_NAME} (Failed)"
-else
-  echo "100% tests passed, 0 tests failed out of 1"
-fi
-exit $code
-"""
+class ShadowJudgeTests(unittest.TestCase):
+    """flake-shadow-judge.yml judges the uploaded suite after the gate has finished."""
 
-    def rerun(self, **env: str) -> tuple[bool | None, int, str]:
-        import os
+    def input_dir(self, temp: Path, *, meta: Any = None, status: str = "serial 8\ncomplete\n") -> Path:
+        root = temp / "input"
+        (root / "flake/ctest").mkdir(parents=True)
+        g = group("47309585773")
+        meta = {"main_sha": g["main_sha"], "workspace": WORKSPACE} if meta is None else meta
+        (root / "flake/meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        (root / "flake/ctest/status").write_text(status, encoding="utf-8")
+        (root / "flake/ctest/serial.out").write_text(log("47309585773", "suite"), encoding="utf-8")
+        return root
+
+    def shadow_args(self, temp: Path, root: Path, policy: dict | None = None) -> argparse.Namespace:
+        path = temp / "policy.json"
+        path.write_text(json.dumps(policy) if policy else (Path(__file__).resolve().parent / "flake_policy.json")
+                        .read_text(encoding="utf-8"), encoding="utf-8")
+        return argparse.Namespace(repo=REPO, input=str(root), merge_sha=group("47309585773")["head_sha"],
+                                  run_id="47309585773", run_attempt="1",
+                                  now=fx.iso(judged_at("47309585773")), policy=str(path),
+                                  record_out=str(temp / "record.json"), cmd="shadow")
+
+    def test_the_uploaded_suite_gets_the_same_verdict_and_never_acts(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            stub = Path(d) / "ctest"
-            stub.write_text(self.STUB, encoding="utf-8")
-            stub.chmod(0o755)
-            saved = dict(os.environ)
-            os.environ.update({"PATH": f"{d}:{saved.get('PATH', '/usr/bin:/bin')}", "STUB_DIR": d,
-                               "STUB_NAME": TEST, "GH_TOKEN": "secret", **env})
-            try:
-                with contextlib.redirect_stdout(io.StringIO()):
-                    result = fx.ctest_rerun("build-gpu", TEST)
-            finally:
-                os.environ.clear()
-                os.environ.update(saved)
-            count = int((Path(d) / "count").read_text()) if (Path(d) / "count").is_file() else 0
-            envs = "".join(p.read_text() for p in Path(d).glob("env.*"))
-            return result, count, envs
+            temp = Path(d)
+            a = self.shadow_args(temp, self.input_dir(temp), policy=ModeTests().enforce_policy(8))
+            result = fx.shadow(a, api=FakeApi())
+        self.assertTrue(result["excused"])
+        self.assertEqual(result["tests"][0]["other_prs"], [990, 997])
+        self.assertEqual((result["mode"], result["acted"]), ("shadow", False))
 
-    def test_three_passing_reruns(self) -> None:
-        result, count, envs = self.rerun()
-        self.assertEqual((result, count), (True, 3))
-        self.assertNotIn("secret", envs, "a rerun test must not see the judge's token")
+    def test_a_bad_input_is_not_excused_and_never_fails_the_workflow(self) -> None:
+        cases = {"no workspace": {"main_sha": group("47309585773")["main_sha"]},
+                 "a short main sha": {"main_sha": "2212eae", "workspace": WORKSPACE}}
+        for name, meta in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                temp = Path(d)
+                a = self.shadow_args(temp, self.input_dir(temp, meta=meta))
+                original = fx.Api
+                fx.Api = lambda repo: FakeApi()  # type: ignore[assignment]
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        code = fx.main(["flake_exoneration.py", "shadow", "--repo", REPO, "--input", a.input,
+                                        "--merge-sha", a.merge_sha, "--run-id", a.run_id, "--now", a.now,
+                                        "--policy", a.policy, "--record-out", a.record_out])
+                finally:
+                    fx.Api = original  # type: ignore[assignment]
+                self.assertEqual(code, 0)
+                record = Path(a.record_out)
+                if record.is_file():
+                    self.assertFalse(json.loads(record.read_text(encoding="utf-8"))["excused"])
 
-    def test_any_failing_rerun_blocks(self) -> None:
-        for n in (1, 2, 3):
-            with self.subTest(failing_rerun=n):
-                result, count, _ = self.rerun(STUB_FAIL_ON=str(n))
-                self.assertEqual((result, count), (False, n))
 
-    def test_a_rerun_that_ran_another_test(self) -> None:
-        self.assertIsNone(self.rerun(STUB_NAME="vellum.other")[0])
+class VerdictRecordTests(unittest.TestCase):
+    """Only the judged run itself or main's shadow judge may write a verdict record."""
+
+    RUN = "47309585773"
+
+    def api(self, producer: dict | None, record: dict | None = None) -> FakeApi:
+        import zipfile
+        name = fx.verdict_artifact(self.RUN)
+        producer_id = (producer or {}).get("id", int(self.RUN))
+        rec = record or {"schema": fx.RECORD_SCHEMA, "repository": REPO, "run_id": self.RUN, "excused": True}
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(fx.VERDICT_FILE, json.dumps(rec))
+        overrides: dict[str, Any] = {
+            f"repos/{REPO}/actions/runs/{self.RUN}": main_proof_run(self.RUN, "a" * 40),
+            f"repos/{REPO}/actions/artifacts?name={name}&per_page=10": {"artifacts": [
+                {"id": 5, "name": name, "expired": False, "workflow_run": {"id": producer_id}}]}}
+        if producer:
+            overrides[f"repos/{REPO}/actions/runs/{producer_id}"] = producer
+        api = FakeApi(overrides)
+        api.raw_bytes = lambda path: buf.getvalue()  # type: ignore[method-assign]
+        return api
+
+    def shadow_run(self, **kw: Any) -> dict:
+        return {"id": 9, "path": fx.SHADOW_JUDGE_PATH, "event": "workflow_run", "head_branch": "main",
+                "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}, **kw}
+
+    def test_trusted_writers(self) -> None:
+        self.assertIsNotNone(fx.read_verdict_record(self.api(None), self.RUN))
+        self.assertIsNotNone(fx.read_verdict_record(self.api(self.shadow_run()), self.RUN))
+
+    def test_other_writers_and_records_are_refused(self) -> None:
+        cases = {
+            "another workflow": self.api(self.shadow_run(path=".github/workflows/rmlui.yml")),
+            "a pull_request run": self.api(self.shadow_run(event="pull_request")),
+            "a branch other than main": self.api(self.shadow_run(head_branch="feature")),
+            "a fork": self.api(self.shadow_run(head_repository={"full_name": "someone/vellum"})),
+            "a record for another run": self.api(None, {"schema": fx.RECORD_SCHEMA, "repository": REPO,
+                                                         "run_id": "1", "excused": True}),
+        }
+        for name, api in cases.items():
+            with self.subTest(name):
+                self.assertIsNone(fx.read_verdict_record(api, self.RUN))
 
 
 class ModeTests(unittest.TestCase):
@@ -533,7 +555,7 @@ class ModeTests(unittest.TestCase):
     def test_shadow_records_the_would_excuse_verdict_and_does_not_act(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             a = args("47309585773", Path(d))
-            result = fx.judge(a, api=FakeApi(), now=judged_at("47309585773"), rerun=passes)
+            result = fx.judge(a, api=FakeApi(), now=judged_at("47309585773"))
         self.assertEqual((result["mode"], result["excused"], result["acted"]), ("shadow", True, False))
 
     def test_enforce_acts_only_after_graduation(self) -> None:
@@ -570,7 +592,7 @@ class ModeTests(unittest.TestCase):
 
     def run_at(self, argv: list[str]) -> int:
         original = fx.judge
-        fx.judge = lambda a: original(a, now=judged_at("47309585773"), rerun=passes)  # type: ignore[assignment]
+        fx.judge = lambda a: original(a, now=judged_at("47309585773"))  # type: ignore[assignment]
         try:
             return fx.main(argv)
         finally:

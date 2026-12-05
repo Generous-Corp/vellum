@@ -217,7 +217,7 @@ class SweepTests(unittest.TestCase):
                          (SIG, dt.timedelta(days=14)))
 
     def test_shadow_sweep_writes_nothing(self) -> None:
-        api = ArtifactApi({"1": self.zip(record("1", self.NOW - dt.timedelta(hours=1)))})
+        api = RecordApi({"1": self.zip(record("1", self.NOW - dt.timedelta(hours=1)))})
         a = argparse.Namespace(repo=tfx.REPO, dry_run=False, policy=str(flake_policy.DEFAULT_PATH))
         writes: list[Any] = []
         with contextlib.redirect_stdout(io.StringIO()):
@@ -228,46 +228,56 @@ class SweepTests(unittest.TestCase):
     def zip(rec: dict) -> bytes:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
-            z.writestr(fq.RECORD_FILE, json.dumps(rec))
+            z.writestr(fx.VERDICT_FILE, json.dumps(rec))
         return buf.getvalue()
 
     def test_only_records_from_trusted_merge_group_runs_count(self) -> None:
         good = record("1", self.NOW - dt.timedelta(hours=1))
-        api = ArtifactApi({"1": self.zip(good), "2": self.zip(record("2", self.NOW)), "3": self.zip(record("99", self.NOW)),
-                           "4": b"not a zip"},
-                          runs={"2": {"event": "pull_request"}, "3": {}, "4": {}})
+        api = RecordApi({"1": self.zip(good), "2": self.zip(record("2", self.NOW)), "3": self.zip(record("99", self.NOW)),
+                         "4": b"not a zip"},
+                        runs={"2": {"event": "pull_request"}, "3": {}, "4": {}})
         records, refusals = fq.load_records(api, self.NOW)
         self.assertEqual([r["run_id"] for r in records], ["1"])
         self.assertEqual(len(refusals), 3)
+        old = RecordApi({"1": self.zip(good)}, created="2026-11-20T00:00:00Z")
+        self.assertEqual(fq.load_records(old, self.NOW), ([], []))
         with self.assertRaises(RuntimeError):
-            fq.load_records(ArtifactApi({}, listing=None), self.NOW)
+            fq.load_records(RecordApi({}, listing=None), self.NOW)
 
 
-class EvidenceApi(fq.Api):
-    """An issue citing runs 1..n, each with one uploaded verdict record."""
+class RecordApi(fq.Api):
+    """Failed merge-group runs, each with the verdict record its judge uploaded, and one issue body."""
 
-    def __init__(self, body: str, records: dict[str, dict], events: dict[str, str] | None = None) -> None:
+    def __init__(self, blobs: dict[str, bytes], runs: dict[str, dict] | None = None, listing: Any = "default",
+                 body: str = "", created: str = "2026-12-05T11:00:00Z") -> None:
         super().__init__(tfx.REPO, deadline_seconds=60)
-        self.body, self.records, self.events = body, records, events or {}
+        self.blobs, self.runs, self.listing, self.body, self.created = blobs, runs or {}, listing, body, created
 
     def raw(self, path: str) -> str | None:
         route = path.removeprefix(f"repos/{tfx.REPO}/")
+        if route.startswith("issues?"):
+            return "[]"
         if route.startswith("issues/"):
             return json.dumps({"body": self.body})
-        parts = route.split("?")[0].split("/")
-        if route.startswith("actions/runs/") and len(parts) == 3:
-            return json.dumps({"id": int(parts[2]), "event": self.events.get(parts[2], "merge_group"),
-                               "path": fx.WORKFLOW_PATH, "repository": {"full_name": tfx.REPO},
-                               "head_repository": {"full_name": tfx.REPO}})
-        if route.startswith("actions/runs/") and parts[3] == "artifacts":
-            if parts[2] not in self.records:
+        if route.startswith("actions/workflows/gpu-macos.yml/runs?"):
+            if self.listing is None:
+                return None
+            return json.dumps({"workflow_runs": [{"id": int(k), "created_at": self.created} for k in self.blobs]})
+        if route.startswith("actions/artifacts?name="):
+            run = route.split("=", 1)[1].split("&")[0].removeprefix(fx.VERDICT_ARTIFACT + "-")
+            if run not in self.blobs:
                 return json.dumps({"artifacts": []})
-            return json.dumps({"artifacts": [{"id": int(parts[2]), "name": fx.VERDICT_ARTIFACT, "expired": False,
-                                              "workflow_run": {"id": int(parts[2])}}]})
+            return json.dumps({"artifacts": [{"id": int(run), "name": fx.verdict_artifact(run), "expired": False,
+                                              "workflow_run": {"id": int(run)}}]})
+        if route.startswith("actions/runs/"):
+            run = route.split("/")[2]
+            base = {"id": int(run), "event": "merge_group", "path": fx.WORKFLOW_PATH,
+                    "repository": {"full_name": tfx.REPO}, "head_repository": {"full_name": tfx.REPO}}
+            return json.dumps({**base, **self.runs.get(run, {})})
         return None
 
     def raw_bytes(self, path: str) -> bytes | None:
-        return SweepTests.zip(self.records[path.split("/")[-2]])
+        return self.blobs.get(path.split("/")[-2])
 
 
 class EvidenceTests(unittest.TestCase):
@@ -277,7 +287,9 @@ class EvidenceTests(unittest.TestCase):
         body = fq.issue_body(SIG, self.START, cited or sorted(records), tfx.REPO)
         q = fq.parse_issue({"number": 7, "body": body, "created_at": fx.iso(self.START), "state": "open",
                             "labels": [], "user": {"login": fq.BOT_LOGIN}})
-        return fq.excusals_hold(EvidenceApi(body, records, **kw), q)
+        events = kw.pop("events", {})
+        return fq.excusals_hold(RecordApi({k: SweepTests.zip(v) for k, v in records.items()},
+                                          runs={k: {"event": e} for k, e in events.items()}, body=body), q)
 
     def recs(self, groups: list[list[int]], **kw: Any) -> dict[str, dict]:
         return {str(i + 1): record(str(i + 1), self.START - dt.timedelta(hours=i + 1), group=g, **kw)
@@ -304,33 +316,6 @@ class EvidenceTests(unittest.TestCase):
         for name, (records, cited, kw) in cases.items():
             with self.subTest(name):
                 self.assertFalse(self.holds(records, cited, **kw))
-
-
-class ArtifactApi(fq.Api):
-    def __init__(self, blobs: dict[str, bytes], runs: dict[str, dict] | None = None, listing: Any = "default") -> None:
-        super().__init__(tfx.REPO, deadline_seconds=60)
-        self.blobs, self.runs = blobs, runs or {}
-        self.listing = listing
-
-    def raw(self, path: str) -> str | None:
-        route = path.removeprefix(f"repos/{tfx.REPO}/")
-        if route.startswith("issues?"):
-            return "[]"
-        if route.startswith("actions/artifacts?"):
-            if self.listing is None:
-                return None
-            arts = [{"id": int(k), "created_at": "2026-12-05T11:00:00Z", "expired": False,
-                     "workflow_run": {"id": int(k)}} for k in self.blobs]
-            return json.dumps({"artifacts": arts})
-        if route.startswith("actions/runs/"):
-            run = route.split("/")[2]
-            base = {"id": int(run), "event": "merge_group", "path": fx.WORKFLOW_PATH,
-                    "repository": {"full_name": tfx.REPO}, "head_repository": {"full_name": tfx.REPO}}
-            return json.dumps({**base, **self.runs.get(run, {})})
-        return None
-
-    def raw_bytes(self, path: str) -> bytes | None:
-        return self.blobs.get(path.split("/")[-2])
 
 
 if __name__ == "__main__":

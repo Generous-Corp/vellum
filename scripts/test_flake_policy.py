@@ -135,10 +135,10 @@ class FakeApi:
         parts = tail.split("?")[0].split("/")
         if tail.startswith("actions/runs/") and len(parts) == 4 and parts[3] == "jobs":
             return {"jobs": [{"name": "gpu-macos-arm64", "id": int(parts[2]), "steps": []}]}
-        if tail.startswith("actions/runs/") and len(parts) == 4 and parts[3] == "artifacts":
-            if self.record is None or parts[2] != "1":
+        if tail.startswith("actions/artifacts?name="):
+            if self.record is None or tail.split("=", 1)[1].split("&")[0] != "vellum-flake-verdict-1":
                 return {"artifacts": []}
-            return {"artifacts": [{"id": 77, "name": "vellum-flake-verdict", "expired": False,
+            return {"artifacts": [{"id": 77, "name": "vellum-flake-verdict-1", "expired": False,
                                    "workflow_run": {"id": 1}}]}
         if tail.startswith("actions/runs/"):
             return self.runs.get(int(parts[2]))

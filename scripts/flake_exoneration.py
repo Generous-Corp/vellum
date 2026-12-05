@@ -30,10 +30,8 @@ report the test as `Failed` (never a timeout, crash or not-run), and its output
 must hold exactly one failed CHECK and one failed case. Any other failure in
 that test, or in any other test, blocks.
 
-Before it is excused, each failing test runs again 3 times in the same build
-and must pass every time; a failure that recurs, or a test that cannot be
-rerun, blocks. Corroboration shows the failure also happens elsewhere; the
-rerun shows it does not happen every time here.
+Nothing is retried: as in Pulp, the excusal rests on corroboration and the
+main-tip pass alone, never on running a failed test again.
 
 The run is clean otherwise when the step's status file records a completed
 suite whose ctest exits are all 0 or 8, every output file parses into exactly
@@ -41,10 +39,14 @@ one ctest run whose summary agrees with the results it printed, and the
 change scope (`compare/<main>...<merge sha>`) was read in full. Anything
 unreadable, ambiguous or malformed means not excused.
 
-Mode comes from scripts/flake_policy.json, read from the base the queue entry
-is judged against, never from the group's own tree: `shadow` (the default)
-records what it would excuse and changes nothing; only an `enforce` mode that
-passes scripts/flake_policy.py's graduation check lets the job continue.
+Mode comes from scripts/flake_policy.json, read from main, never from the
+group's own tree. In `shadow` (the default) the gate only uploads a failed
+suite's output, and flake-shadow-judge.yml runs this judge after the gate has
+finished, so the gate never waits on it; the verdict is recorded and changes
+nothing. Only an `enforce` mode that passes scripts/flake_policy.py's
+graduation check runs the judge inside the gate and lets an excused run
+continue. Either way the record is uploaded as
+`vellum-flake-verdict-<judged run id>`.
 
     flake_exoneration.py judge --repo O/R --event E --merge-sha SHA --main-sha SHA \\
         --workspace DIR --status-file F --output F [--output F] \\
@@ -77,6 +79,7 @@ VERDICT_FILE = "flake-verdict.json"
 MAX_RECORD_BYTES = 1 << 20
 QUARANTINE_SCHEMA = "vellum.flake-quarantines.v1"
 WORKFLOW_PATH = ".github/workflows/gpu-macos.yml"
+SHADOW_JUDGE_PATH = ".github/workflows/flake-shadow-judge.yml"
 JOB_NAME = "gpu-macos-arm64"
 FULL_SUITE_STEP = "Run native, capture, and sterile-consumer tests"
 CHEAP_STEP = "Run the pr-fast tests"
@@ -91,12 +94,7 @@ COMPARE_FILE_CAP = 300
 MAX_PAGES = 3
 MAX_LOGS = 40
 DEADLINE_SECONDS = 240
-# Each excused test runs again this many times and must pass every time, so a
-# failure that recurs (a real regression) is never excused.
-RERUNS = 3
-RERUN_TIMEOUT_SECONDS = 300
-# Credentials the judge holds that a rerun test must not see.
-SECRET_ENV = ("GH_TOKEN", "GITHUB_TOKEN")
+
 
 TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ")
 RESULT = re.compile(
@@ -651,16 +649,34 @@ def trusted_run(run: Any, repo: str, event: str) -> bool:
             and (run.get("head_repository") or {}).get("full_name") == repo)
 
 
+def verdict_artifact(run_id: Any) -> str:
+    return f"{VERDICT_ARTIFACT}-{run_id}"
+
+
+def trusted_producer(api: Api, artifact: dict, run_id: Any) -> bool:
+    """Whether a verdict artifact came from one of the two writers this repository trusts:
+    the judged merge-group run itself (`enforce`), or a flake-shadow-judge.yml run that
+    main's code started for it (`shadow`)."""
+    producer = (artifact.get("workflow_run") or {}).get("id")
+    if str(producer) == str(run_id):
+        return True
+    run = api.json(f"repos/{api.repo}/actions/runs/{producer}")
+    return (isinstance(run, dict) and run.get("path") == SHADOW_JUDGE_PATH
+            and run.get("event") == "workflow_run" and run.get("head_branch") == QUEUE_BRANCH
+            and (run.get("repository") or {}).get("full_name") == api.repo
+            and (run.get("head_repository") or {}).get("full_name") == api.repo)
+
+
 def read_verdict_record(api: Api, run_id: Any) -> dict | None:
-    """The verdict record a trusted merge-group run of gpu-macos.yml uploaded; None on any doubt."""
+    """The verdict record judged for a trusted merge-group run of gpu-macos.yml; None on any doubt."""
     run = api.json(f"repos/{api.repo}/actions/runs/{run_id}")
     if not trusted_run(run, api.repo, "merge_group") or str(run.get("id")) != str(run_id):
         return None
-    payload = api.json(f"repos/{api.repo}/actions/runs/{run_id}/artifacts?name={VERDICT_ARTIFACT}&per_page=10")
+    name = verdict_artifact(run_id)
+    payload = api.json(f"repos/{api.repo}/actions/artifacts?name={name}&per_page=10")
     arts = [x for x in (payload or {}).get("artifacts") or []
-            if x.get("name") == VERDICT_ARTIFACT and not x.get("expired")
-            and str((x.get("workflow_run") or {}).get("id")) == str(run_id)]
-    if len(arts) != 1:
+            if x.get("name") == name and not x.get("expired")]
+    if len(arts) != 1 or not trusted_producer(api, arts[0], run_id):
         return None
     blob = api.raw_bytes(f"repos/{api.repo}/actions/artifacts/{arts[0].get('id')}/zip")
     try:
@@ -878,34 +894,11 @@ def summary_markdown(result: dict[str, Any], mode: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def ctest_rerun(build_dir: str | None, name: str, times: int = RERUNS) -> bool | None:
-    """Whether `name` passes `times` reruns in a row; None when it cannot be rerun.
-
-    The rerun sees the job's environment without the judge's credentials.
-    """
-    if not build_dir or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", name):
-        return None
-    regex = "^" + re.sub(r"([.+])", r"\\\1", name) + "$"
-    env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
-    for _ in range(times):
-        try:
-            proc = subprocess.run(["ctest", "--test-dir", build_dir, "-R", regex, "--no-tests=error",
-                                   "--output-on-failure"], env=env, capture_output=True, text=True,
-                                  errors="replace", timeout=RERUN_TIMEOUT_SECONDS)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        print(proc.stdout, end="")
-        runs = parse_ctest(proc.stdout)
-        if len(runs) != 1 or consistency(runs[0]) or [r.name for r in runs[0].results] != [name]:
-            return None
-        if proc.returncode != 0 or runs[0].failures():
-            return False
-    return True
+SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
-def judge(a: argparse.Namespace, *, api: Api | None = None, now: dt.datetime | None = None,
-          rerun: Callable[[str], bool | None] | None = None) -> dict[str, Any]:
-    now = now or dt.datetime.now(dt.timezone.utc)
+def judge(a: argparse.Namespace, *, api: Api | None = None, now: dt.datetime | None = None) -> dict[str, Any]:
+    now = now or parse_time(getattr(a, "now", None)) or dt.datetime.now(dt.timezone.utc)
     mode, mode_reasons = flake_policy.effective_mode(flake_policy.load(a.policy), now)
     statuses, status_reason = read_status(read_text(a.status_file))
     outputs: dict[str, str | None] = {}
@@ -913,7 +906,12 @@ def judge(a: argparse.Namespace, *, api: Api | None = None, now: dt.datetime | N
         part, _, path = spec.partition("=")
         outputs[part] = read_text(path)
     api = api or Api(a.repo)
-    scope = read_scope(api, a.main_sha, a.merge_sha) if a.event == "merge_group" else Scope(reason="not a merge group")
+    if not (SHA.match(a.main_sha or "") and SHA.match(a.merge_sha or "")):
+        scope = Scope(reason="the main or merge commit is not a full SHA")
+    elif a.event != "merge_group":
+        scope = Scope(reason="not a merge group")
+    else:
+        scope = read_scope(api, a.main_sha, a.merge_sha)
     quarantined, _ = load_quarantines(a.quarantines, now)
     ev = Evidence(a.event, statuses, status_reason, outputs, a.workspace, scope, {}, {}, quarantined)
     first = verdict(ev)
@@ -927,20 +925,38 @@ def judge(a: argparse.Namespace, *, api: Api | None = None, now: dt.datetime | N
             ev.corroboration = {s: corroborating_prs(s, candidates, scope.prs, now, group_files=scope.files)
                                 for s in sigs}
     result = verdict(ev)
-    result["reruns"] = {}
-    if result["excused"]:
-        rerun = rerun or (lambda name: ctest_rerun(a.rerun_build_dir, name))
-        for t in result["tests"]:
-            passed = rerun(t["test"])
-            result["reruns"][t["test"]] = passed
-            if passed is not True:
-                t.update(excused_by=None, reason=("failed again when rerun" if passed is False
-                                                  else "could not be rerun"))
-        result["excused"] = all(t["excused_by"] for t in result["tests"])
     result.update(schema=RECORD_SCHEMA, repository=a.repo, run_id=str(a.run_id),
                   run_attempt=str(a.run_attempt), merge_sha=a.merge_sha, main_sha=a.main_sha,
                   decided_at=iso(now), mode=mode, mode_reasons=mode_reasons,
                   acted=bool(result["excused"] and mode == flake_policy.ENFORCE))
+    return result
+
+
+def shadow_args(a: argparse.Namespace) -> argparse.Namespace:
+    """The judge's arguments for a suite the gate uploaded (the `vellum-flake-input` artifact).
+
+    The artifact keeps the gate's layout under its RUNNER_TEMP: flake/meta.json
+    (main's tip and the workspace, written before the tests ran),
+    flake/ctest/status and serial.out, and ctest-gpu.out and ctest-other.out.
+    """
+    root = Path(a.input)
+    meta = json.loads((root / "flake/meta.json").read_text(encoding="utf-8"))
+    workspace = meta.get("workspace")
+    if not isinstance(workspace, str) or not workspace.startswith("/"):
+        raise ValueError("the input names no absolute workspace")
+    outputs = {"serial": root / "flake/ctest/serial.out", "gpu": root / "ctest-gpu.out",
+               "other": root / "ctest-other.out"}
+    return argparse.Namespace(
+        repo=a.repo, event="merge_group", merge_sha=a.merge_sha, main_sha=str(meta.get("main_sha") or ""),
+        workspace=workspace, status_file=str(root / "flake/ctest/status"),
+        output=[f"{part}={path}" for part, path in outputs.items()], quarantines=None, policy=a.policy,
+        record_out=a.record_out, run_id=a.run_id, run_attempt=a.run_attempt, now=a.now)
+
+
+def shadow(a: argparse.Namespace, *, api: Api | None = None) -> dict[str, Any]:
+    """Judge an uploaded suite after its run has finished. Shadow only: the record never acts."""
+    result = judge(shadow_args(a), api=api)
+    result.update(mode=flake_policy.SHADOW, acted=False)
     return result
 
 
@@ -960,8 +976,17 @@ def build_parser() -> argparse.ArgumentParser:
     j.add_argument("--record-out", required=True)
     j.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
     j.add_argument("--run-attempt", default=os.environ.get("GITHUB_RUN_ATTEMPT", "1"))
-    j.add_argument("--rerun-build-dir", default=None,
-                   help="ctest build directory each excused test is rerun in; without it nothing is excused")
+    j.add_argument("--now", default=None,
+                   help="judge as of this ISO time (the shadow judge passes the failed run's end)")
+    sh = sub.add_parser("shadow", help="judge a suite a failed merge-group run uploaded, after the run")
+    sh.add_argument("--repo", required=True)
+    sh.add_argument("--input", required=True, help="the downloaded vellum-flake-input artifact")
+    sh.add_argument("--merge-sha", required=True)
+    sh.add_argument("--run-id", required=True)
+    sh.add_argument("--run-attempt", default="1")
+    sh.add_argument("--now", required=True, help="when the judged run finished (ISO)")
+    sh.add_argument("--policy", default=str(flake_policy.DEFAULT_PATH))
+    sh.add_argument("--record-out", required=True)
     return ap
 
 
@@ -977,15 +1002,17 @@ def write_summary(text: str) -> None:
 def main(argv: list[str]) -> int:
     a = build_parser().parse_args(argv[1:])
     try:
-        result = judge(a)
+        result = shadow(a) if a.cmd == "shadow" else judge(a)
     except Exception as exc:  # noqa: BLE001 - any error means not excused
         print(f"::notice title=flake-exoneration::no verdict ({exc!r}); the failure stands")
-        return 1
+        return 0 if a.cmd == "shadow" else 1
     Path(a.record_out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.record_out).write_text(json.dumps(result, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     level = "warning" if result["excused"] else "notice"
     print(f"::{level} title=flake-exoneration::{json.dumps(result, sort_keys=True)}")
     write_summary(summary_markdown(result, result["mode"]))
+    if a.cmd == "shadow":
+        return 0
     return 0 if result["acted"] else 1
 
 

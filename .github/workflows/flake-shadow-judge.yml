@@ -1,0 +1,68 @@
+# Judges a failed merge-group run of the GPU proof as a possible known flake,
+# in shadow mode, after that run has finished (scripts/flake_exoneration.py,
+# decisions/0018). It runs outside the proof: the merge-group check has
+# already concluded when this starts, so it can neither delay an ejection nor
+# satisfy or skip a check. It records the verdict, as the
+# `vellum-flake-verdict-<run id>` artifact, for flake-quarantine.yml and the
+# graduation count, and changes nothing else. It runs main's code with a
+# read-only GITHUB_TOKEN; the uploaded suite output it reads is data only.
+name: Flake shadow judge
+
+on:
+  workflow_run:
+    workflows:
+      - Locked macOS GPU proof
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: vellum-flake-shadow-judge-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  judge:
+    name: flake-shadow-judge
+    if: >-
+      github.event.workflow_run.event == 'merge_group'
+      && github.event.workflow_run.conclusion == 'failure'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out main without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Judge the failed suite
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_FINISHED: ${{ github.event.workflow_run.updated_at }}
+        run: |
+          set -euo pipefail
+          input="$RUNNER_TEMP/flake-input"
+          if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name vellum-flake-input --dir "$input"; then
+            echo "::notice::Run $RUN_ID uploaded no flake input; nothing to judge"
+            exit 0
+          fi
+          python3 -I scripts/flake_exoneration.py shadow --input "$input" --run-id "$RUN_ID" \
+            --run-attempt "$RUN_ATTEMPT" --merge-sha "$RUN_SHA" --now "$RUN_FINISHED" \
+            --repo "$GITHUB_REPOSITORY" --record-out "$RUNNER_TEMP/flake/record/flake-verdict.json"
+
+      - name: Upload the flake verdict
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-flake-verdict-${{ github.event.workflow_run.id }}
+          path: ${{ runner.temp }}/flake/record/flake-verdict.json
+          if-no-files-found: ignore
+          retention-days: 30

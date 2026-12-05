@@ -2,7 +2,7 @@
 """Quarantine for a failure signature the merge-group gate keeps excusing as a flake.
 
 scripts/flake_exoneration.py records every verdict it reaches on a failed
-merge-group run as a `vellum-flake-verdict` artifact. A signature excused by
+merge-group run as a `vellum-flake-verdict-<run id>` artifact. A signature excused by
 corroboration on 3 or more runs in 7 days is a known flake, and this tool lets
 the gate excuse it for a bounded time without waiting for fresh corroboration:
 
@@ -39,12 +39,10 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import io
 import json
 import re
 import subprocess
 import sys
-import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -59,8 +57,6 @@ MARKER_RE = re.compile(r"<!--\s*" + re.escape(MARKER_SCHEMA) + r"\s+(\{.*?\})\s*
 FLAKE_LABEL = "ci:flake"
 QUARANTINE_LABEL = "flake-quarantine"
 BOT_LOGIN = "github-actions[bot]"
-ARTIFACT_NAME = fx.VERDICT_ARTIFACT
-RECORD_FILE = fx.VERDICT_FILE
 THRESHOLD = 3
 WINDOW_DAYS = 7
 QUARANTINE_DAYS = flake_policy.QUARANTINE_DAYS
@@ -272,40 +268,29 @@ def body_edited(api: fx.Api, number: int) -> bool | None:
     return issue["lastEditedAt"] is not None
 
 
-def trust_refusal(repo: str, artifact: dict, run: Any) -> str | None:
-    if not fx.trusted_run(run, repo, "merge_group"):
-        return "not this repository's merge-group gpu-macos run"
-    if run.get("id") != (artifact.get("workflow_run") or {}).get("id"):
-        return "the run differs from the artifact's run"
-    return None
-
-
 def load_records(api: fx.Api, now: dt.datetime, window_days: int = WINDOW_DAYS) -> tuple[list[dict], list[str]]:
+    """The verdict records judged for failed merge-group runs inside the window."""
     floor = now - dt.timedelta(days=window_days)
-    payload = api.json(f"repos/{api.repo}/actions/artifacts?name={ARTIFACT_NAME}&per_page=100")
-    if not isinstance(payload, dict) or not isinstance(payload.get("artifacts"), list):
-        raise RuntimeError("verdict artifacts could not be listed")
     records, refusals = [], []
-    for art in payload["artifacts"]:
-        created = fx.parse_time(art.get("created_at"))
-        if art.get("expired") or created is None or created < floor:
-            continue
-        run_id = (art.get("workflow_run") or {}).get("id")
-        why = trust_refusal(api.repo, art, api.json(f"repos/{api.repo}/actions/runs/{run_id}"))
-        if why:
-            refusals.append(f"artifact {art.get('id')}: {why}")
-            continue
-        blob = api.raw_bytes(f"repos/{api.repo}/actions/artifacts/{art['id']}/zip")
-        try:
-            with zipfile.ZipFile(io.BytesIO(blob or b"")) as z:
-                rec = json.loads(z.read(RECORD_FILE)[:MAX_RECORD_BYTES])
-        except (zipfile.BadZipFile, KeyError, ValueError):
-            refusals.append(f"artifact {art.get('id')}: record unreadable")
-            continue
-        if str(rec.get("run_id")) != str(run_id) or rec.get("repository") != api.repo:
-            refusals.append(f"artifact {art.get('id')}: record names another run")
-            continue
-        records.append(rec)
+    for page in range(1, 4):
+        payload = api.json(f"repos/{api.repo}/actions/workflows/gpu-macos.yml/runs?event=merge_group"
+                           f"&status=failure&per_page=100&page={page}")
+        runs = (payload or {}).get("workflow_runs") if isinstance(payload, dict) else None
+        if not isinstance(runs, list):
+            raise RuntimeError("failed merge-group runs could not be listed")
+        older = False
+        for run in runs:
+            created = fx.parse_time(run.get("created_at"))
+            if created is None or created < floor:
+                older = True
+                continue
+            rec = fx.read_verdict_record(api, run.get("id"))
+            if rec is None:
+                refusals.append(f"run {run.get('id')}: no trusted verdict record")
+                continue
+            records.append(rec)
+        if older or len(runs) < 100:
+            break
     return records, refusals
 
 
@@ -321,7 +306,7 @@ def issue_body(sig: fx.Signature, start: dt.datetime, runs: Iterable[str], repo:
             f"gate and only this exact failure is reported as advisory; any other failure blocks. "
             f"It ends on {fx.iso(end)}, or at once when this issue is closed or loses the "
             f"`{QUARANTINE_LABEL}` label. Editing this description ends it too.\n\n"
-            f"Written by `scripts/flake_quarantine.py` (decisions/0017).\n\n"
+            f"Written by `scripts/flake_quarantine.py` (decisions/0018).\n\n"
             f"{marker(sig, start, runs)}\n")
 
 
