@@ -151,5 +151,11 @@ class ExportListTests(unittest.TestCase):
             pe.main(["check", "--manifests", str(empty), "--exports", str(self.exports)])
 
 
+class CommittedListTests(unittest.TestCase):
+    def test_the_committed_list_matches_the_committed_manifests(self) -> None:
+        self.assertEqual(pe.main(["write", "--check"]), 0)
+        self.assertEqual(pe.main(["check"]), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
