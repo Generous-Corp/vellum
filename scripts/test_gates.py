@@ -296,6 +296,78 @@ class GatesTest(unittest.TestCase):
         self.assertIn("cannot clone", result.stderr)
 
 
+
+class ProductUiNodeTest(unittest.TestCase):
+    """check_product_ui prefers an installed Node 20 and, with none, still runs
+    on the default node under the same set -euo pipefail subshell gates.sh uses,
+    and reports a warning that gates.sh prints with the result."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.stub(self.bin / "node", "echo v26.1.0")
+        self.stub(self.bin / "npm", 'echo "npm $*"')
+        self.work = self.root / "work"
+        (self.work / "packages/vellum-ui/node_modules").mkdir(parents=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    @staticmethod
+    def stub(path: Path, body: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    def check(self) -> tuple[subprocess.CompletedProcess[str], str]:
+        text = (SCRIPTS / "gates.sh").read_text(encoding="utf-8")
+        functions = [re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.S | re.M)
+                     for name in ("gates_warn", "check_product_ui")]
+        for function in functions:
+            self.assertIsNotNone(function)
+        warn_file = self.root / "product-ui-packages.warn"
+        script = "".join(function.group(0) for function in functions) + "( set -euo pipefail; check_product_ui )\n"
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home), "GATES_WARN_FILE": str(warn_file)}
+        result = subprocess.run(["bash", "-c", script], cwd=self.work, env=env, capture_output=True, text=True,
+                                check=False)
+        warned = warn_file.read_text(encoding="utf-8") if warn_file.exists() else ""
+        return result, warned
+
+    def test_without_node_20_the_check_runs_on_the_default_node_and_warns(self) -> None:
+        result, warned = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("npm run check --prefix packages/vellum-design-ir", result.stdout)
+        self.assertIn("npm run check --prefix packages/vellum-ui", result.stdout)
+        self.assertIn("Node 20 not found; ran with node v26.1.0", warned)
+        self.assertIn("WARNING: Node 20 not found", result.stderr)
+
+    def test_an_installed_node_20_is_preferred_without_a_warning(self) -> None:
+        self.stub(self.home / ".nvm/versions/node/v20.11.1/bin/node", "echo v20.11.1")
+        result, warned = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("node v20.11.1", result.stdout)
+        self.assertEqual(warned, "")
+
+    def test_a_warning_is_printed_with_the_result(self) -> None:
+        text = (SCRIPTS / "gates.sh").read_text(encoding="utf-8")
+        report = re.search(r"^report_check\(\) \{\n.*?^\}\n", text, re.S | re.M)
+        self.assertIsNotNone(report)
+        work = self.root / "gates"
+        work.mkdir()
+        (work / "product-ui-packages.rc").write_text("0\n", encoding="utf-8")
+        (work / "product-ui-packages.sec").write_text("3\n", encoding="utf-8")
+        (work / "product-ui-packages.warn").write_text("Node 20 not found\n", encoding="utf-8")
+        script = f"WORK={work}; passed=(); failed=()\n" + report.group(0) + "report_check product-ui-packages\n"
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(),
+                         ["gates: PASS product-ui-packages (3s)", "gates: WARN product-ui-packages: Node 20 not found"])
+
+
 class PolicyVenvTest(unittest.TestCase):
     """The release-policy checks run with a hash-pinned venv gates.sh builds,
     not with whatever the user site holds. A local wheel stands in for PyYAML,
