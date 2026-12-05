@@ -191,6 +191,92 @@ jobs:
       sterile_vm_result: ${{ steps.sterile-in-vm.outputs.result }}
       sterile_in_proof_vm: ${{ steps.sterile-in-vm.outputs.reported }}
     steps:
+      # A merge-queue entry's group lives on refs/heads/gh-readonly-queue/main/
+      # pr-<n>-<sha> until the queue destroys it. The helper job that cancels
+      # a destroyed group's proof does so only when the entry gets a newer
+      # group, so the proof of an entry the queue sends back to waiting can
+      # still reach a runner later, for a commit that can no longer land.
+      # This stops it before anything is built. Only three answers in a row,
+      # ten seconds apart, each saying the ref is gone or names another
+      # commit, and then main not containing this commit (a re-run after the
+      # group landed proves as before), stop the proof; any other answer runs
+      # it. A stopped proof fails rather than passes: the required
+      # gpu-macos-arm64 check belongs to this commit alone, which no live
+      # group has, and a failure can never let a live group through on a
+      # misread answer. Until the repository variable
+      # VELLUM_DESTROYED_GROUP_STOP is `enforce`, the step only says it would
+      # stop, and the proof runs.
+      - name: Stop a proof whose merge group no longer exists
+        id: destroyed-group
+        if: github.event_name == 'merge_group'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUEUE_REF: ${{ github.ref }}
+          GROUP_SHA: ${{ github.sha }}
+          STOP_MODE: ${{ vars.VELLUM_DESTROYED_GROUP_STOP }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$QUEUE_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}$ ]]; then
+            echo "::notice::$QUEUE_REF is not a merge-queue ref; the proof runs"
+            exit 0
+          fi
+          [[ "$GROUP_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::GROUP_SHA has an unexpected form"; exit 1; }
+          answer="$(mktemp "$RUNNER_TEMP/queue-ref.XXXXXX")"
+          # The token reaches curl on stdin, never in its argument list.
+          ask() {
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl --config - --silent --show-error --max-time 20 --output "$answer" --write-out '%{http_code}' \
+                --header "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/$1"
+          }
+          field() {
+            python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]][sys.argv[3]] if sys.argv[3] else json.load(open(sys.argv[1]))[sys.argv[2]])' "$answer" "$1" "${2:-}" 2>/dev/null
+          }
+          runs() {
+            rm -f "$answer"
+            echo "$1"
+            exit 0
+          }
+          state=""
+          for attempt in 1 2 3; do
+            code="$(ask "git/ref/${QUEUE_REF#refs/}")" || code=unreadable
+            points=""
+            if [ "$code" = 200 ]; then
+              points="$(field object sha)" || points=""
+            fi
+            if [ "$code" = 200 ] && [ "$points" = "$GROUP_SHA" ]; then
+              runs "merge group $GROUP_SHA is live; the proof runs"
+            elif [ "$code" = 404 ]; then
+              state="is gone (HTTP 404)"
+            elif [ "$code" = 200 ] && [[ "$points" =~ ^[0-9a-f]{40}$ ]]; then
+              state="names $points"
+            else
+              runs "::warning::$QUEUE_REF could not be read (HTTP $code); the proof runs"
+            fi
+            if [ "$attempt" != 3 ]; then
+              sleep 10
+            fi
+          done
+          # A re-run after the group landed finds its ref gone too; main then
+          # contains this commit, and the proof runs as it always did.
+          code="$(ask "compare/main...$GROUP_SHA")" || code=unreadable
+          relation=""
+          if [ "$code" = 200 ]; then
+            relation="$(field status)" || relation=""
+          fi
+          case "$relation" in
+            identical|behind) runs "::notice::$GROUP_SHA is already in main; the proof runs" ;;
+            ahead|diverged) ;;
+            *) runs "::warning::whether main contains $GROUP_SHA could not be read (HTTP $code); the proof runs" ;;
+          esac
+          rm -f "$answer"
+          if [ "$STOP_MODE" != enforce ]; then
+            echo "::warning::would stop: merge group $GROUP_SHA no longer exists ($QUEUE_REF $state, and main does not contain it). VELLUM_DESTROYED_GROUP_STOP is not enforce, so the proof runs."
+            exit 0
+          fi
+          echo "::error::merge group $GROUP_SHA no longer exists: $QUEUE_REF $state, and main does not contain it. The queue destroyed this group, so its proof stops here, before any build."
+          exit 1
+
       # VELLUM_STERILE_CONSUMER_MODE chooses where a pull-request or queue
       # run's sterile-consumer journey runs. Unset, any other value, and every
       # other event: none of the sterile steps in this job run, and
@@ -1679,7 +1765,7 @@ jobs:
           retention-days: 14
 
       - name: Upload retained GPU evidence
-        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.destroyed-group.outcome != 'failure'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-macos-arm64-evidence
