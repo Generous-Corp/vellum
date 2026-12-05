@@ -1330,7 +1330,18 @@ class RunAllowlist(unittest.TestCase):
         self.assertEqual(text.count(self.QUEUE_BASE_NEW), 1)
         self.assertNotIn("merge_group.base_sha", text)
         self.assertEqual(policy.run_body_problems(name, text), [])
-        self.assertEqual(len(policy.RUN_ALLOWLIST[(name, "release-policy")]), 1)
+        # Every variant the job may run judges a queue entry by main's tip:
+        # its judging step reads the pull request's base and nothing else, and
+        # its script opens with the main-tip lines, ancestor check included.
+        lines = self.QUEUE_BASE_NEW.splitlines()
+        run_prefix = "".join(line[10:] + "\n" for line in lines[lines.index("        run: |") + 1:])
+        variants = policy.RUN_ALLOWLIST[(name, "release-policy")]
+        self.assertTrue(variants)
+        for variant in variants:
+            judging = [step for step in variant[1:] if "--from-base check" in str(step.get("run", ""))]
+            self.assertEqual(len(judging), 1)
+            self.assertEqual(judging[0].get("env"), {"BASE_SHA": "${{ github.event.pull_request.base.sha }}"})
+            self.assertTrue(str(judging[0]["run"]).startswith(run_prefix), str(judging[0]["run"])[:400])
         # The event-base step it replaced is no longer allowed.
         old = text.replace(self.QUEUE_BASE_NEW, self.QUEUE_BASE_OLD)
         self.assertNotEqual(old, text)

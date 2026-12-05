@@ -433,6 +433,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_stress_test.py",
+        "isolated": true
+      },
+      {
         "discover": "cli/tests",
         "pattern": "test_*.py"
       },
