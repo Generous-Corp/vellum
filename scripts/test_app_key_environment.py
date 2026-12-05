@@ -77,7 +77,7 @@ MAIN_REFS = "main refs only"
 # Jobs that read the key but do not declare the environment yet, with the refs
 # each can run on. The change that adds `environment: app-key` to a job removes
 # its entry here. Every reader declares it now, so nothing is pending.
-PENDING: dict[tuple[str, str], str] = {}
+PENDING = {}
 
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 
@@ -631,6 +631,9 @@ class AppKeyEnvironment(unittest.TestCase):
         # Control: the live base resolves (None until main carries this file).
         live = base_pending()
         self.assertTrue(live is None or set(PENDING) <= set(live))
+
+    def test_this_copy_can_become_the_base(self) -> None:
+        self.assertEqual(parse_pending(Path(__file__).read_text(encoding="utf-8")), PENDING)
 
     def test_malformed_environments_are_errors(self) -> None:
         for env in ("\n      name: app-key\n      url: [x]\n", "\n      name: app-key\n      other: x\n",

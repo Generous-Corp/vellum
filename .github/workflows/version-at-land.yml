@@ -15,7 +15,8 @@ name: Version at land
 # artifact. `push` checks out the planned main commit, applies the patch with
 # hooks off, and mints the App token only for git and gh, with a clean
 # environment. It never runs repository code. It reads the App key from
-# the `app-key` environment, which admits only runs on main.
+# the `app-key` environment; its main-only branch policy is an owner-verified
+# repository configuration precondition.
 on:
   push:
     branches: [main]
