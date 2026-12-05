@@ -1,6 +1,8 @@
 {
   "activation_blockers": [],
-  "budget_violations": [],
+  "budget_violations": [
+    "overdue-event-count-exceeded"
+  ],
   "coverage_gaps": [],
   "events": [
     {
@@ -13641,11 +13643,11 @@
       "source_repository": "Generous-Corp/vellum"
     }
   ],
-  "generated_at": "2026-12-03T17:20:23Z",
-  "health": "pass",
-  "maximum_pending_age_days": 3.263,
+  "generated_at": "2026-12-05T10:32:40Z",
+  "health": "fail",
+  "maximum_pending_age_days": 4.98,
   "observatory_effort_percent": 0.0,
-  "overdue": 0,
+  "overdue": 3,
   "pending": 11,
   "release_blockers": [],
   "repeated_generic_fixes": {},
