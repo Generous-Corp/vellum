@@ -20,13 +20,16 @@ namespace mirror_runtime = pulp::runtime;
 namespace {
 
 constexpr char kProviderLogProbeSymbol[] = "vellum_gpu_runtime_log_delivery_probe";
+// The exact record both probes log (gpu_runtime_hooks.cpp in the provider and
+// local_provider_log_probe.cpp in the control).
+constexpr std::string_view kProviderLogProbeMessage = "mirror-provider-log-delivery-probe";
 
 bool provider_log_reaches_this_sink(void* provider, bool* local_control_seen,
                                     const char* local_control_path) {
     static bool seen = false;
     auto previous = mirror_runtime::set_log_sink(
         [](mirror_runtime::LogLevel, std::string_view, std::string_view message) {
-            if (message.find("mirror-log-delivery-probe") != std::string_view::npos)
+            if (message == kProviderLogProbeMessage)
                 seen = true;
         });
 
