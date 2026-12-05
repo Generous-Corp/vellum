@@ -1269,10 +1269,10 @@ jobs:
             fi
           fi
 
-      # Runs after a failed tests step. In `enforce` it fails the job unless
-      # every failed test is a known flake; in `shadow` it only records the
-      # verdict, which flake-quarantine.yml and the graduation count read.
       - name: Judge a failed test run against known flakes
+        # Runs after a failed tests step. In `enforce` it fails the job unless
+        # every failed test is a known flake; in `shadow` it only records the
+        # verdict, which flake-quarantine.yml and the graduation count read.
         id: judge
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && !cancelled() && steps.tests.outcome == 'failure'
         continue-on-error: ${{ steps.flake.outputs.mode != 'enforce' }}

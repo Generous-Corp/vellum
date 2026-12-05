@@ -14,7 +14,9 @@ A failing test qualifies when it has one exact failure signature and either:
   the judgement, counted by pull request number. A corroborating run must be
   this repository's gpu-macos.yml, target main, belong to a pull request that
   is not in the group, not carry the head of any pull request in the group,
-  and its own change must not touch the test. Merge-group runs never count:
+  make none of the group's changes (no shared non-trivial changed line, so a
+  copy of a group entry never counts), and its own change must not touch the
+  test. Merge-group runs never count:
   a group carries every entry ahead of it, so one broken entry fails each
   group it joins. The test must also have passed in the merge-group run that
   proved main's tip, so a test that is new or already broken never qualifies;
@@ -401,18 +403,60 @@ class Candidate:
     files: tuple[ChangedFile, ...] | None
 
 
+# A changed line this short ("+  ],") says nothing about where it came from.
+MIN_SHARED_LINE = 12
+
+
+def file_names(f: ChangedFile) -> set[str]:
+    return {n for n in (f.filename, f.previous_filename) if n}
+
+
+def meaningful_lines(f: ChangedFile) -> set[str]:
+    return {line[1:].strip() for line in (f.changed_lines or "").splitlines()
+            if len(line[1:].strip()) >= MIN_SHARED_LINE}
+
+
+def shares_change(a: Iterable[ChangedFile], b: Iterable[ChangedFile]) -> str | None:
+    """Why two changes look like copies of each other, or None.
+
+    They share a change when a file both change has no patch on either side,
+    or both patches add or remove the same non-trivial line. Two pull requests
+    that each add their own entry to a shared manifest do not.
+    """
+    by_name: dict[str, list[ChangedFile]] = {}
+    for f in b:
+        for n in file_names(f):
+            by_name.setdefault(n, []).append(f)
+    for f in a:
+        for other in {id(o): o for n in file_names(f) for o in by_name.get(n, [])}.values():
+            if f.changed_lines is None or other.changed_lines is None:
+                return f"both change {f.filename}, one without a patch"
+            if meaningful_lines(f) & meaningful_lines(other):
+                return f"both make the same change to {f.filename}"
+    return None
+
+
 def corroborating_prs(sig: Signature, candidates: Iterable[Candidate], group_prs: Iterable[int],
-                      now: dt.datetime, hours: int = WINDOW_HOURS) -> dict[int, str]:
-    """pull request -> run id, for each other pull request whose head run corroborates `sig`."""
+                      now: dt.datetime, hours: int = WINDOW_HOURS,
+                      group_files: Iterable[ChangedFile] | None = ()) -> dict[int, str]:
+    """pull request -> run id, for each other pull request whose head run corroborates `sig`.
+
+    A corroborating pull request makes no change the group makes (see
+    shares_change), so a cherry-picked, rebased or superseded copy of a group
+    entry never counts.
+    """
     floor = now - dt.timedelta(hours=hours)
     excluded = set(group_prs)
+    if group_files is None:
+        return {}
+    group_files = tuple(group_files)
     out: dict[int, str] = {}
     for c in candidates:
         if c.pr in excluded or c.pr in out or not (floor <= c.finished_at <= now):
             continue
         if sig not in c.signatures or c.carries_group is not False:
             continue
-        if touches(sig, c.files) is not None:
+        if c.files is None or touches(sig, c.files) is not None or shares_change(c.files, group_files):
             continue
         out[c.pr] = c.run_id
     return out
@@ -756,7 +800,7 @@ def collect_candidates(api: Api, wanted: set[Signature], scope: Scope, now: dt.d
                              carries_any(api, head, scope.heads), pr_change_files(api, pr, head))
             out.append(cand)
             for s in sigs:
-                if corroborating_prs(s, [cand], scope.prs, now, hours):
+                if corroborating_prs(s, [cand], scope.prs, now, hours, scope.files):
                     found[s].add(pr)
         if older:
             break
@@ -880,7 +924,8 @@ def judge(a: argparse.Namespace, *, api: Api | None = None, now: dt.datetime | N
         ev.main_passed = main_tip_passed(api, a.main_sha, {s.test for s in sigs})
         if any(ev.main_passed.get(s.test) for s in sigs):
             candidates = collect_candidates(api, {s for s in sigs if ev.main_passed.get(s.test)}, scope, now)
-            ev.corroboration = {s: corroborating_prs(s, candidates, scope.prs, now) for s in sigs}
+            ev.corroboration = {s: corroborating_prs(s, candidates, scope.prs, now, group_files=scope.files)
+                                for s in sigs}
     result = verdict(ev)
     result["reruns"] = {}
     if result["excused"]:

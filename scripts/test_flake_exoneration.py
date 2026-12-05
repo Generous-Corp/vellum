@@ -345,6 +345,39 @@ class ControlTests(unittest.TestCase):
             with self.subTest(passed=passed):
                 self.assertFalse(fx.verdict(fx.Evidence(main_passed={TEST: passed}, **base))["excused"])
 
+    def test_corroboration_from_copies_of_a_group_entry(self) -> None:
+        # #990 and #997 rebuilt as copies of the group's #986: each carries the
+        # group's own change to the plug-in editor host.
+        g = group("47309585773")
+        copied = [f for f in g["compare"]["files"] if f["filename"].endswith("gpu_plugin_editor_host_mac.mm")]
+        copied = [dict(copied[0], changed_lines="+    host.acceptsFirstMouse = YES;  // first press reaches the editor")]
+        groups = {"47309585773": json.loads(json.dumps(g))}
+        groups["47309585773"]["compare"]["files"] = [
+            f if not f["filename"].endswith("gpu_plugin_editor_host_mac.mm") else copied[0]
+            for f in g["compare"]["files"]]
+        saved = dict(EVIDENCE["pr_files"])
+        try:
+            for pr in ("990", "997"):
+                EVIDENCE["pr_files"][pr] = saved[pr] + copied
+            result = judge("47309585773", api=FakeApi(groups=groups))
+        finally:
+            EVIDENCE["pr_files"].clear()
+            EVIDENCE["pr_files"].update(saved)
+        self.assert_not_excused(result)
+        # Control: the same group with the real, unrelated #990 and #997 is excused.
+        self.assertTrue(judge("47309585773", api=FakeApi(groups=groups))["excused"])
+
+    def test_what_counts_as_a_shared_change(self) -> None:
+        f = fx.ChangedFile
+        manifest_a = f("scripts/ctest_classes.json", None, '+      "vellum.framework.first-mouse",\n+    ],')
+        manifest_b = f("scripts/ctest_classes.json", None, '+      "vellum.provider-dead-strip",\n+    ],')
+        self.assertIsNone(fx.shares_change([manifest_a], [manifest_b]), "different entries, one shared bracket")
+        self.assertIsNotNone(fx.shares_change([manifest_a], [manifest_a]))
+        self.assertIsNotNone(fx.shares_change([f("x.cpp", None, None)], [f("x.cpp", None, "+ anything at all here")]))
+        renamed = f("y.cpp", "x.cpp", "+ the same moved line of code")
+        self.assertIsNotNone(fx.shares_change([renamed], [f("x.cpp", None, "- the same moved line of code")]))
+        self.assertIsNone(fx.shares_change([f("x.cpp", None, "+ a")], [f("z.cpp", None, "+ a")]))
+
     def test_corroboration_from_one_other_pull_request_is_not_enough(self) -> None:
         runs = {k: v for k, v in EVIDENCE["pr_runs"].items() if v["commit_pulls"][0]["number"] == 990}
         result = judge("47309585773", api=FakeApi(pr_runs=runs))
