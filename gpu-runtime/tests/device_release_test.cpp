@@ -7,6 +7,7 @@
 #include <gpu_runtime/gpu_surface.hpp>
 
 #include "detail/device_release.hpp"
+#include "webgpu/webgpu_cpp.h"
 
 #include <atomic>
 #include <chrono>
@@ -126,12 +127,61 @@ void a_destroyed_surface_releases_its_device_later() {
     check(after.completed == after.handed_over, "releases were left pending after the queue drained");
 }
 
+// The realistic close: the editor has just submitted a frame when the host
+// closes it. The surface goes while that work is still on the GPU; the release
+// queue must finish or cancel it without crashing, then release the device.
+void a_surface_closed_with_work_in_flight_releases_after_it() {
+    auto gpu = gpu_runtime::GpuSurface::create_dawn();
+    if (!gpu || !gpu->initialize({.width = 64, .height = 64})) {
+        std::printf("SKIP in-flight case: no Dawn device\n");
+        return;
+    }
+    wgpu::Device device = *static_cast<wgpu::Device*>(gpu->dawn_device_handle());
+    wgpu::Queue queue = *static_cast<wgpu::Queue*>(gpu->dawn_queue_handle());
+    wgpu::TextureDescriptor texture_desc{};
+    texture_desc.size = {2048, 2048, 1};
+    texture_desc.format = wgpu::TextureFormat::RGBA8Unorm;
+    texture_desc.usage = wgpu::TextureUsage::RenderAttachment;
+    wgpu::Texture target = device.CreateTexture(&texture_desc);
+    wgpu::TextureView view = target.CreateView();
+    for (int frame = 0; frame < 16; ++frame) {
+        wgpu::RenderPassColorAttachment color{};
+        color.view = view;
+        color.loadOp = wgpu::LoadOp::Clear;
+        color.storeOp = wgpu::StoreOp::Store;
+        color.clearValue = {frame / 16.0, 0.25, 0.5, 1.0};
+        wgpu::RenderPassDescriptor pass_desc{};
+        pass_desc.colorAttachmentCount = 1;
+        pass_desc.colorAttachments = &color;
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        encoder.BeginRenderPass(&pass_desc).End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+    }
+    std::atomic<bool> work_done_reported{false};
+    queue.OnSubmittedWorkDone(wgpu::CallbackMode::AllowSpontaneous,
+                              [&](wgpu::QueueWorkDoneStatus, wgpu::StringView) { work_done_reported = true; });
+    const auto before = device_release_stats();
+    // Close at once: only the surface's own references to the device go here.
+    view = nullptr;
+    target = nullptr;
+    queue = nullptr;
+    device = nullptr;
+    gpu.reset();
+    wait_for_device_releases();
+    const auto after = device_release_stats();
+    const auto released = (after.completed - before.completed) + (after.inline_released - before.inline_released);
+    check(released == 1, "a surface closed with work in flight did not release its device");
+    check(work_done_reported.load(), "the submitted work was neither completed nor cancelled by the release");
+}
+
 }  // namespace
 
 int main() {
     slow_releases_do_not_block_the_caller();
     a_burst_of_releases_keeps_a_bounded_backlog();
     a_destroyed_surface_releases_its_device_later();
+    a_surface_closed_with_work_in_flight_releases_after_it();
     if (failures == 0) std::printf("PASS device release\n");
     return failures == 0 ? 0 : 1;
 }
