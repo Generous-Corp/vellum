@@ -23,6 +23,15 @@ import release_request as rr  # noqa: E402
 import verify_release_tag_ruleset as ruleset  # noqa: E402
 import version_at_land as val  # noqa: E402
 
+
+# Fixture repositories must not read the developer's git configuration. A
+# global tag.gpgsign, for one, turns every bare `git tag` into an annotated tag
+# that needs a message; CI runners have no global configuration at all. Every
+# git this process starts, in a fixture or in the code under test, inherits this.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+
+
 COMMIT = "a" * 40
 OTHER = "b" * 40
 CMAKE = "project(Vellum\n    VERSION 0.1.10\n    LANGUAGES CXX)\n"

@@ -422,8 +422,8 @@ FRAMEWORK_TEST(a_modal_keeps_its_keys_and_hands_the_daw_every_other_key) {
 
 } // namespace
 
-int main() {
-    return framework_test::run_all();
+int main(int argc, char** argv) {
+    return framework_test::run_all(argc, argv);
 }
 
 // The same bare key in each kind of host: a plug-in host hands it to the DAW and

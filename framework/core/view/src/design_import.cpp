@@ -1027,6 +1027,34 @@ constexpr int kDirectoryAccessFlag = O_RDONLY;
 #endif
 constexpr int kDirectoryOpenFlags = kDirectoryAccessFlag | O_CLOEXEC | O_DIRECTORY;
 
+// True when the directory `dir_fd` is the directory identified by (device,
+// inode) or lies beneath it, judged by filesystem identity: each parent is
+// opened with ".." and compared by (device, inode), never by the spelling of a
+// path. A directory moved out of the tree leads out through its own "..", so it
+// never reaches the root.
+bool directory_within(int dir_fd, std::uint64_t device, std::uint64_t inode) {
+    constexpr int kMaxDepth = 4096;
+    FdCloser held{-1};
+    int current = dir_fd;
+    for (int depth = 0; depth < kMaxDepth; ++depth) {
+        struct stat here {};
+        if (::fstat(current, &here) != 0) return false;
+        if (static_cast<std::uint64_t>(here.st_dev) == device &&
+            static_cast<std::uint64_t>(here.st_ino) == inode)
+            return true;
+        const int parent = ::openat(current, "..", kDirectoryOpenFlags | O_NOFOLLOW);
+        if (parent < 0) return false;
+        struct stat up {};
+        const bool at_top = ::fstat(parent, &up) != 0 ||
+                            (up.st_dev == here.st_dev && up.st_ino == here.st_ino);
+        if (held.fd >= 0) ::close(held.fd);
+        held.fd = parent;
+        current = parent;
+        if (at_top) return false;
+    }
+    return false;
+}
+
 // The verdict for a component that would not open beneath `dir_fd`. A symlink
 // there was not one when the path was judged, so the tree changed since and
 // the link could lead anywhere: it is refused. Anything else is missing.
@@ -1043,8 +1071,9 @@ ContainedAssetStatus failed_component_status(int dir_fd, const char* name, int o
 // following a symlink. `relative` is already free of symlinks and `..`, so no
 // component is looked up by any path but its parent's descriptor, and what is
 // opened is reached only through entries of the base directory's own tree.
-int open_beneath(int base_fd, const fs::path& relative, ContainedAssetStatus& status,
-                 bool announce = true) {
+int open_beneath(const DesignDirectory& root, const fs::path& relative,
+                 ContainedAssetStatus& status, bool announce = true) {
+    const int base_fd = root.fd;
     const std::vector<fs::path> parts(relative.begin(), relative.end());
     for (const auto& part : parts) {
         if (part.empty() || part == "." || part == "..") {
@@ -1072,7 +1101,21 @@ int open_beneath(int base_fd, const fs::path& relative, ContainedAssetStatus& st
     }
     const char* leaf = parts.back().c_str();
     const int fd = ::openat(dir_fd, leaf, kLeafOpenFlags | O_NOFOLLOW);
-    if (fd < 0) status = failed_component_status(dir_fd, leaf, errno);
+    if (fd < 0) {
+        status = failed_component_status(dir_fd, leaf, errno);
+        return fd;
+    }
+    // Each directory on the way was opened by its parent's descriptor, so a
+    // directory moved out of the design after it was opened still leads on, to
+    // a file outside. The directory the leaf was opened from must still lie
+    // beneath the held design directory by identity; its "..", followed up,
+    // reaches the root only if it never left. Failing to establish that fails
+    // closed.
+    if (!directory_within(dir_fd, root.device, root.inode)) {
+        ::close(fd);
+        status = ContainedAssetStatus::outside;
+        return -1;
+    }
     return fd;
 }
 
@@ -1099,8 +1142,10 @@ bool path_names_directory(const fs::path& path, std::uint64_t device, std::uint6
 // A kernel that predates the flag may ignore it (macOS reuses an internal flag
 // value for O_RESOLVE_BENEATH), so the flag is trusted only after a probe, once
 // per process, sees it refuse a `..` that escapes. Without it the reader walks
-// one component at a time and relies on the descriptor path checks before and
-// after the read, which narrow but cannot close a rename race inside the tree.
+// one component at a time. The directory the leaf is opened from is then
+// checked by identity to lie beneath the held design directory, and before and
+// after the read the name is looked up again and must reach the same file;
+// these narrow but cannot close a rename race inside the tree.
 
 #if defined(__linux__) && !defined(__ANDROID__) && defined(SYS_openat2)
 struct OpenHow {
@@ -1198,7 +1243,7 @@ bool still_beneath(const DesignDirectory& root, int fd, const fs::path& relative
     if (::fstat(fd, &open_file) != 0) return false;
     ContainedAssetStatus again = ContainedAssetStatus::missing;
     const int second = kernel_beneath_enforced() ? open_beneath_in_kernel(root.fd, relative, again, false)
-                                                 : open_beneath(root.fd, relative, again, false);
+                                                 : open_beneath(root, relative, again, false);
     if (second < 0) return false;
     FdCloser closer{second};
     struct stat named_file {};
@@ -1233,7 +1278,7 @@ ContainedAssetStatus read_beneath(const DesignDirectory& root, const fs::path& r
     }
     ContainedAssetStatus status = ContainedAssetStatus::missing;
     const int fd = kernel_beneath_enforced() ? open_beneath_in_kernel(root.fd, relative, status)
-                                             : open_beneath(root.fd, relative, status);
+                                             : open_beneath(root, relative, status);
     if (fd < 0) return status;
     FdCloser closer{fd};
     VELLUM_CONTAINED_READ_STAGE("leaf-opened");

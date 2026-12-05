@@ -102,6 +102,7 @@
       "vellum.framework.plugin-view-host-modifier-keys",
       "vellum.framework.plugin-view-host-native-child",
       "vellum.framework.plugin-view-host-stationary-hover",
+      "vellum.framework.plugin-view-host-text-input-frameworks",
       "vellum.framework.plugin-view-host-wheel",
       "vellum.framework.pointer-input",
       "vellum.framework.react-materialization",
@@ -116,6 +117,7 @@
       "vellum.framework.stationary-hover",
       "vellum.framework.stitch-transport-bar-parity",
       "vellum.framework.text-button-measure",
+      "vellum.framework.trace-consumer",
       "vellum.framework.web-compat-react-shims",
       "vellum.framework.web-view",
       "vellum.framework.web-view-backend-stub",
@@ -251,6 +253,7 @@
       "vellum.web.vector-canvas-builder"
     ],
     "gpu": [
+      "gpu-runtime.blob-cache",
       "gpu-runtime.device",
       "gpu-runtime.graphite-old-sdk-host",
       "vellum.app-host",
@@ -360,6 +363,7 @@
       "vellum.gpu.transformed_shadow_and_text",
       "vellum.gpu.vector-assets",
       "vellum.macos-accessibility",
+      "vellum.provider-dead-strip",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
       "vellum.rmlui.first-frame-transform",
