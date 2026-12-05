@@ -2,7 +2,7 @@
 """Find the timing tests a pull request changed, and refuse unmarked ones.
 
     timing_tests.py check  --manifest M [--base-manifest B] --files0-from F
-    timing_tests.py select --manifest M [--base-manifest B] --files0-from F [--regex]
+    timing_tests.py select --manifest M [--base-manifest B] --files0-from F [--regex | --regex-each]
 
 A timing test asserts a bound that depends on how fast the machine runs: a
 frame rate, frames per run-loop turn, a gap between paints. One can pass on
@@ -18,7 +18,9 @@ of the pull request's manifest and the base's, so a pull request cannot take
 its own test off the list.
 
 select  prints the changed sources' tests that are on the timing list, one per
-        line, or with --regex one ctest -R expression (empty when none).
+        line; with --regex one ctest -R expression for all of them (empty when
+        none); with --regex-each one line per test: its name, a tab, and an
+        expression that matches only it.
 check   fails (exit 1) on a changed source whose test is in the gpu class, or
         in no class, that reads a clock but is not on the timing list and does
         not carry a `timing-stress-exempt: <reason>` comment. A test that
@@ -129,7 +131,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-manifest", type=Path)
     parser.add_argument("--files0-from", type=Path, required=True)
     parser.add_argument("--root", type=Path, default=Path("."))
-    parser.add_argument("--regex", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--regex", action="store_true")
+    mode.add_argument("--regex-each", action="store_true")
     args = parser.parse_args(argv)
     try:
         head = load(args.manifest, required=True)
@@ -140,7 +144,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.command == "select":
         names = select(paths, head, base)
-        print(regex(names) if args.regex else "\n".join(names))
+        if args.regex:
+            print(regex(names))
+        elif args.regex_each:
+            print("\n".join(f"{name}\t{regex([name])}" for name in names))
+        else:
+            print("\n".join(names))
         return 0
     found = violations(paths, head, base, args.root)
     for line in found:

@@ -1236,23 +1236,34 @@ jobs:
         run: |
           set -uo pipefail
           export VELLUM_MIRROR_LIVE_GPU=1
-          selection="$(python3 -I scripts/timing_tests.py select --regex --manifest scripts/ctest_classes.json \
+          selection="$(python3 -I scripts/timing_tests.py select --regex-each --manifest scripts/ctest_classes.json \
             --base-manifest "$RUNNER_TEMP/base-timing-classes.json" --files0-from "$RUNNER_TEMP/timing-paths")" || exit 1
           if [ -z "$selection" ]; then
             echo "::notice::No timing test changed; nothing to stress"
             exit 0
           fi
-          echo "::notice::Stressing $selection"
-          # The whole stress run has a budget of 10 minutes; a run that would
-          # take longer fails with a message that says so, not a job timeout.
-          status=0
-          python3 -I scripts/stress_test.py --build-dir build-gpu --regex "$selection" \
-            --iterations 100 --load "$(sysctl -n hw.ncpu)" --log-dir "$RUNNER_TEMP/timing-stress" \
-            --budget-seconds "${TIMING_STRESS_BUDGET_SECONDS:-600}" || status=$?
-          if [ "$status" -eq 3 ]; then
-            echo "::error::stress budget exceeded: 100 runs of $selection did not finish within ${TIMING_STRESS_BUDGET_SECONDS:-600} s; shorten the test or split it"
-          fi
-          exit "$status"
+          # Each changed timing test gets its own 100 runs and its own budget
+          # of 10 minutes; a test that would take longer fails with a message
+          # that says so, not a job timeout.
+          budget="${TIMING_STRESS_BUDGET_SECONDS:-600}"
+          failed=0
+          index=0
+          while IFS=$'\t' read -r test pattern; do
+            index=$((index + 1))
+            echo "::notice::Stressing $test"
+            status=0
+            python3 -I scripts/stress_test.py --build-dir build-gpu --regex "$pattern" \
+              --iterations 100 --load "$(sysctl -n hw.ncpu)" \
+              --log-dir "$RUNNER_TEMP/timing-stress/$index" --budget-seconds "$budget" \
+              < /dev/null || status=$?
+            if [ "$status" -eq 3 ]; then
+              echo "::error::stress budget exceeded: 100 runs of $test did not finish within $budget s; shorten the test or split it"
+            elif [ "$status" -ne 0 ]; then
+              echo "::error::$test failed under stress (stress_test.py exited $status)"
+            fi
+            [ "$status" -eq 0 ] || failed=1
+          done <<< "$selection"
+          exit "$failed"
 
       - name: Execute every declared parity proof
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && hashFiles('provenance/authority/expansions/full-design-import-render-v1/parity-completion-1.json') != ''

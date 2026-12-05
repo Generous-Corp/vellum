@@ -31,6 +31,8 @@ TIMED = "tools/framework-tests/frame_pace_test.mm"
 TIMED_NAME = "vellum.framework.frame-pace"
 CLOCKED = "tools/framework-tests/clocked_test.mm"
 CHEAP = "tools/framework-tests/cheap_clock_test.cpp"
+OTHER = "tools/framework-tests/idle_rate_test.mm"
+OTHER_NAME = "vellum.framework.idle-rate"
 
 
 def manifest(timing: list[str] | None = None, gpu: list[str] | None = None) -> str:
@@ -57,6 +59,8 @@ FAKE_CTEST = textwrap.dedent("""\
     if "-N" in args:
         print(f"Total Tests: {len(tests)}")
         sys.exit(0)
+    with open(os.environ["FAKE_STATE"] + ".runs", "a") as runs:
+        runs.write(",".join(tests) + "\\n")
     state = Path(os.environ["FAKE_STATE"])
     run = int(state.read_text()) + 1 if state.exists() else 1
     state.write_text(str(run))
@@ -172,6 +176,11 @@ class TimingTestsTest(unittest.TestCase):
         result = self.run_cli("select", [TIMED, CLOCKED, "docs/a.md"], manifest([TIMED_NAME]),
                               None, None, "--regex")
         self.assertEqual(result.stdout.strip(), r"^(vellum\.framework\.frame-pace)$")
+        result = self.run_cli("select", [TIMED, OTHER], manifest([TIMED_NAME, OTHER_NAME]),
+                              None, None, "--regex-each")
+        self.assertEqual(result.stdout.splitlines(), [
+            TIMED_NAME + "\t" + r"^(vellum\.framework\.frame-pace)$",
+            OTHER_NAME + "\t" + r"^(vellum\.framework\.idle-rate)$"])
         result = self.run_cli("select", [CLOCKED], manifest([TIMED_NAME]), None, None, "--regex")
         self.assertEqual(result.stdout.strip(), "")
 
@@ -258,8 +267,36 @@ class TimingStepTests(unittest.TestCase):
         self.assertEqual(self.run_step(CHECK_STEP, sha).returncode, 0)
         stressed = self.run_step(STRESS_STEP, sha, extra_env={
             "TIMING_STRESS_BUDGET_SECONDS": "1", "FAKE_SLEEP": "0.3"})
-        self.assertEqual(stressed.returncode, 3, stressed.stdout + stressed.stderr)
+        self.assertEqual(stressed.returncode, 1, stressed.stdout + stressed.stderr)
         self.assertIn("::error::stress budget exceeded", stressed.stdout)
+
+    def test_two_changed_timing_tests_each_get_their_own_runs_and_budget(self) -> None:
+        # Each test is stressed on its own: 100 runs of one, then 100 of the
+        # other, each under its own budget, so two tests never share one.
+        self.repo.commit({"scripts/ctest_classes.json": manifest([TIMED_NAME, OTHER_NAME],
+                                                                [TIMED_NAME, OTHER_NAME]),
+                          OTHER: "int y;\n"})
+        sha = self.repo.merge({TIMED: CLOCK_SOURCE + "// changed\n",
+                               OTHER: CLOCK_SOURCE + "// changed\n"})
+        self.assertEqual(self.run_step(CHECK_STEP, sha).returncode, 0)
+        both = f"{TIMED_NAME},{OTHER_NAME}"
+        stressed = self.run_step(STRESS_STEP, sha, tests=both)
+        self.assertEqual(stressed.returncode, 0, stressed.stdout + stressed.stderr)
+        runs = (self.dir / "ctest-runs.runs").read_text().splitlines()
+        self.assertEqual(runs, [TIMED_NAME] * 100 + [OTHER_NAME] * 100)
+        self.assertEqual(stressed.stdout.count("100 passed, 0 failed of 100 runs"), 2)
+
+    def test_a_failure_in_the_first_of_two_tests_still_stresses_the_second(self) -> None:
+        self.repo.commit({"scripts/ctest_classes.json": manifest([TIMED_NAME, OTHER_NAME],
+                                                                [TIMED_NAME, OTHER_NAME]),
+                          OTHER: "int y;\n"})
+        sha = self.repo.merge({TIMED: CLOCK_SOURCE + "// changed\n",
+                               OTHER: CLOCK_SOURCE + "// changed\n"})
+        self.assertEqual(self.run_step(CHECK_STEP, sha).returncode, 0)
+        stressed = self.run_step(STRESS_STEP, sha, fail="7", tests=f"{TIMED_NAME},{OTHER_NAME}")
+        self.assertEqual(stressed.returncode, 1, stressed.stdout)
+        self.assertIn(f"::error::{TIMED_NAME} failed under stress", stressed.stdout)
+        self.assertEqual(len((self.dir / "ctest-runs.runs").read_text().splitlines()), 200)
 
     def test_no_changed_timing_test_runs_nothing(self) -> None:
         sha = self.repo.merge({"docs/a.md": "x\n"})
