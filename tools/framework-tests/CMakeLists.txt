@@ -544,7 +544,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
         target_compile_options(vellum-framework-plugin-view-host-reentrant-paint-test PRIVATE -fobjc-arc)
         target_link_libraries(vellum-framework-plugin-view-host-reentrant-paint-test PRIVATE
-            "-framework AppKit")
+            "-framework AppKit" "-framework CoreVideo")
         set_tests_properties(vellum.framework.plugin-view-host-reentrant-paint PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-reentrant-paint)
