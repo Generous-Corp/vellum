@@ -1718,82 +1718,6 @@ run="$(sed -n 's/^run=//p' "$RUNNER_TEMP/gate.txt")"
 printf 'run=%s\n' "$run" >> "$GITHUB_OUTPUT"
 echo "dry run: $run ($(head -n 1 "$RUNNER_TEMP/gate-reason.txt"))" >> "$GITHUB_STEP_SUMMARY"'''),
         },
-    ], [
-        {
-            'workflow': {
-                'on': {
-                    'push': {
-                        'branches': [
-                            'main',
-                        ],
-                        'paths': [
-                            'provenance/pulp-observatory/cursor.json',
-                        ],
-                    },
-                    'schedule': [
-                        {
-                            'cron': '17 9 * * 1',
-                        },
-                    ],
-                    'workflow_dispatch': '',
-                },
-                'permissions': {
-                    'contents': 'read',
-                    'checks': 'read',
-                    'statuses': 'read',
-                },
-                'concurrency': {
-                    'group': "${{ github.event_name == 'push' && 'release-tag' || 'release-dry-run' }}",
-                    'cancel-in-progress': 'false',
-                },
-            },
-            'job': {
-                'runs-on': 'ubuntu-latest',
-                'permissions': {
-                    'actions': 'read',
-                    'contents': 'read',
-                },
-                'outputs': {
-                    'run': '${{ steps.gate.outputs.run }}',
-                },
-            },
-        },
-        {
-            'uses': 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
-            'with': {
-                'ref': '${{ github.sha }}',
-                'fetch-depth': '0',
-                'persist-credentials': 'false',
-            },
-        },
-        {
-            'env': {
-                'GH_TOKEN': '${{ github.token }}',
-            },
-            'run': _body(r'''
-set -euo pipefail
-for status in queued in_progress waiting pending requested; do
-  gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs" \
-    -f status="$status" -F per_page=100 > "$RUNNER_TEMP/runs-$status.json"
-done
-jq -s 'add' "$RUNNER_TEMP"/runs-*.json > "$RUNNER_TEMP/runs.json"'''),
-        },
-        {
-            'id': 'gate',
-            'env': {
-                'EVENT': '${{ github.event_name }}',
-                'BEFORE': '${{ github.event.before }}',
-            },
-            'run': _body(r'''
-set -euo pipefail
-test "$GITHUB_REF" = refs/heads/main
-python3 -I scripts/release_dry_run.py gate --event "$EVENT" --before "$BEFORE" --after "$GITHUB_SHA" \
-  --runs "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/gate.txt" 2> "$RUNNER_TEMP/gate-reason.txt"
-run="$(sed -n 's/^run=//p' "$RUNNER_TEMP/gate.txt")"
-[[ "$run" == true || "$run" == false ]] || { echo "::error::run has an unexpected form"; exit 1; }
-printf 'run=%s\n' "$run" >> "$GITHUB_OUTPUT"
-echo "dry run: $run ($(head -n 1 "$RUNNER_TEMP/gate-reason.txt"))" >> "$GITHUB_STEP_SUMMARY"'''),
-        },
     ]],
     ('release-tag.yml', 'dry-run-policy-check'): [[
         {
@@ -1860,75 +1784,6 @@ python3 -I scripts/release_dry_run.py plan --head "$GITHUB_SHA" --run-id "$GITHU
   --attempt "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/dry-run.txt"
 commit="$(sed -n 's/^commit=//p' "$RUNNER_TEMP/dry-run.txt")"
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-git checkout --quiet --detach "$commit"
-"$RUNNER_TEMP"/release-policy-venv/bin/python3 -I scripts/check_release_policy.py check
-printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"'''),
-        },
-    ], [
-        {
-            'workflow': {
-                'on': {
-                    'push': {
-                        'branches': [
-                            'main',
-                        ],
-                        'paths': [
-                            'provenance/pulp-observatory/cursor.json',
-                        ],
-                    },
-                    'schedule': [
-                        {
-                            'cron': '17 9 * * 1',
-                        },
-                    ],
-                    'workflow_dispatch': '',
-                },
-                'permissions': {
-                    'contents': 'read',
-                    'checks': 'read',
-                    'statuses': 'read',
-                },
-                'concurrency': {
-                    'group': "${{ github.event_name == 'push' && 'release-tag' || 'release-dry-run' }}",
-                    'cancel-in-progress': 'false',
-                },
-            },
-            'job': {
-                'needs': 'dry-run-gate',
-                'if': "needs.dry-run-gate.outputs.run == 'true'",
-                'runs-on': 'ubuntu-latest',
-                'permissions': {
-                    'contents': 'read',
-                },
-                'outputs': {
-                    'commit': '${{ steps.check.outputs.commit }}',
-                },
-            },
-        },
-        {
-            'uses': 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
-            'with': {
-                'ref': '${{ github.sha }}',
-                'fetch-depth': '0',
-                'persist-credentials': 'false',
-            },
-        },
-        {
-            'run': _body(r'''
-set -euo pipefail
-python3 -I -m venv "$RUNNER_TEMP/release-policy-venv"
-"$RUNNER_TEMP"/release-policy-venv/bin/python3 -I -m pip install --disable-pip-version-check \
-  --only-binary=:all: --require-hashes -r scripts/release_policy_requirements.txt'''),
-        },
-        {
-            'id': 'check',
-            'run': _body(r'''
-set -euo pipefail
-test "$GITHUB_REF" = refs/heads/main
-python3 -I scripts/release_dry_run.py plan --head "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
-  --attempt "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/dry-run.txt"
-commit="$(sed -n 's/^commit=//p' "$RUNNER_TEMP/dry-run.txt")"
-[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::commit has an unexpected form"; exit 1; }
 git checkout --quiet --detach "$commit"
 "$RUNNER_TEMP"/release-policy-venv/bin/python3 -I scripts/check_release_policy.py check
 printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"'''),
@@ -2161,146 +2016,7 @@ echo "pushed the dry-run tag $TAG at $OBJECT; sdk-release deletes it and its dra
           '  push "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$TAG:refs/tags/$TAG"\n'
           'test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$OBJECT"\n'
           'echo "pushed the dry-run tag $TAG at $OBJECT; sdk-release deletes it and its draft" >> '
-          '"$GITHUB_STEP_SUMMARY"'}], [
-        {
-            'workflow': {
-                'on': {
-                    'push': {
-                        'branches': [
-                            'main',
-                        ],
-                        'paths': [
-                            'provenance/pulp-observatory/cursor.json',
-                        ],
-                    },
-                    'schedule': [
-                        {
-                            'cron': '17 9 * * 1',
-                        },
-                    ],
-                    'workflow_dispatch': '',
-                },
-                'permissions': {
-                    'contents': 'read',
-                    'checks': 'read',
-                    'statuses': 'read',
-                },
-                'concurrency': {
-                    'group': "${{ github.event_name == 'push' && 'release-tag' || 'release-dry-run' }}",
-                    'cancel-in-progress': 'false',
-                },
-            },
-            'job': {
-                'needs': [
-                    'dry-run-gate',
-                    'dry-run-policy-check',
-                ],
-                'if': "needs.dry-run-gate.outputs.run == 'true'",
-                'runs-on': 'ubuntu-latest',
-                'environment': 'release',
-            },
-        },
-        {
-            'uses': 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
-            'with': {
-                'ref': '${{ github.sha }}',
-                'fetch-depth': '0',
-                'persist-credentials': 'false',
-            },
-        },
-        {
-            'id': 'dry-run',
-            'env': {
-                'POLICY_COMMIT': '${{ needs.dry-run-policy-check.outputs.commit }}',
-            },
-            'run': _body(r'''
-set -euo pipefail
-test "$GITHUB_REPOSITORY" = Generous-Corp/vellum
-test "$GITHUB_REF" = refs/heads/main
-python3 -I scripts/release_dry_run.py plan --head "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
-  --attempt "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/dry-run.txt"
-commit="$(sed -n 's/^commit=//p' "$RUNNER_TEMP/dry-run.txt")"
-tag="$(sed -n 's/^tag=//p' "$RUNNER_TEMP/dry-run.txt")"
-identity="$(sed -n 's/^identity=//p' "$RUNNER_TEMP/dry-run.txt")"
-[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::commit has an unexpected form"; exit 1; }
-[[ "$tag" =~ ^dry-run/(v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))/[1-9][0-9]*-[1-9][0-9]*$ ]] || { echo "::error::tag has an unexpected form"; exit 1; }
-test "$identity" = "${BASH_REMATCH[1]}"
-# The tagged commit's own release scripts decide, as on a release.
-# release-policy-check judged this commit with the YAML parser; it must
-# be the commit this job plans.
-test "$commit" = "$POLICY_COMMIT"
-git checkout --quiet --detach "$commit"
-python3 -I scripts/check_release_policy.py signer >> "$GITHUB_OUTPUT"
-# The signed message wraps v<version>'s attestation under its own
-# schema with the dry-run tag's name, so it can never pass for a release.
-python3 -I scripts/release_request.py attestation --commit "$commit" \
-  --attested-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --tag "$identity" --dry-run-tag "$tag" \
-  > "$RUNNER_TEMP/promotion-attestation.json"
-printf 'commit=%s\ntag=%s\n' "$commit" "$tag" >> "$GITHUB_OUTPUT"
-echo "dry run: $tag on $commit (release identity $identity)" >> "$GITHUB_STEP_SUMMARY"'''),
-        },
-        {
-            'id': 'sign',
-            'env': {
-                'RELEASE_TAG_SIGNING_KEY': '${{ secrets.RELEASE_TAG_SIGNING_KEY }}',
-                'TAG': '${{ steps.dry-run.outputs.tag }}',
-                'COMMIT': '${{ steps.dry-run.outputs.commit }}',
-                'PRINCIPAL': '${{ steps.dry-run.outputs.principal }}',
-            },
-            'run': _body(r'''
-set -euo pipefail
-test -n "$RELEASE_TAG_SIGNING_KEY"
-case "$TAG" in dry-run/v*) ;; *) exit 1 ;; esac
-key="$RUNNER_TEMP/release-signing-key"
-trap 'rm -f "$key"' EXIT
-(umask 077 && printf '%s\n' "$RELEASE_TAG_SIGNING_KEY" > "$key")
-git -c gpg.format=ssh -c user.signingkey="$key" \
-  -c user.name="Vellum release" -c user.email="$PRINCIPAL" \
-  tag -s -F "$RUNNER_TEMP/promotion-attestation.json" "$TAG" "$COMMIT"
-printf 'object=%s\n' "$(git rev-parse "refs/tags/$TAG")" >> "$GITHUB_OUTPUT"'''),
-        },
-        {
-            'env': {
-                'TAG': '${{ steps.dry-run.outputs.tag }}',
-                'COMMIT': '${{ steps.dry-run.outputs.commit }}',
-                'OBJECT': '${{ steps.sign.outputs.object }}',
-                'PRINCIPAL': '${{ steps.dry-run.outputs.principal }}',
-                'FINGERPRINT': '${{ steps.dry-run.outputs.fingerprint }}',
-            },
-            'run': _body(r'''
-set -euo pipefail
-python3 -I scripts/verify_release_tag.py --repo . --repository "$GITHUB_REPOSITORY" \
-  --tag-name "$TAG" --tag-object-sha "$OBJECT" --source-commit "$COMMIT" \
-  --allowed-signers provenance/release-signers.allowed_signers \
-  --expected-principal "$PRINCIPAL" --expected-fingerprint "$FINGERPRINT" \
-  --output "$RUNNER_TEMP/dry-run-trust.json"'''),
-        },
-        {
-            'id': 'push-token',
-            'uses': 'actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3',
-            'with': {
-                'app-id': '${{ vars.RELEASE_APP_ID }}',
-                'private-key': '${{ secrets.RELEASE_APP_PRIVATE_KEY }}',
-                'owner': 'Generous-Corp',
-                'repositories': 'vellum',
-                'permission-contents': 'write',
-            },
-        },
-        {
-            'env': {
-                'GH_TOKEN': '${{ steps.push-token.outputs.token }}',
-                'TAG': '${{ steps.dry-run.outputs.tag }}',
-                'OBJECT': '${{ steps.sign.outputs.object }}',
-            },
-            'run': _body(r'''
-set -euo pipefail
-case "$TAG" in dry-run/v*) ;; *) echo "::error::$TAG is not a dry-run tag"; exit 1 ;; esac
-git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
-  push "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$TAG:refs/tags/$TAG"
-test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$OBJECT"
-echo "pushed the dry-run tag $TAG at $OBJECT; sdk-release deletes it and its draft" >> "$GITHUB_STEP_SUMMARY"'''),
-        },
-    ]],
+          '"$GITHUB_STEP_SUMMARY"'}]],
     ('release-policy.yml', 'release-policy'): [[
         {
             'workflow': {
@@ -2357,78 +2073,6 @@ if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
   git merge-base --is-ancestor "$BASE_SHA" HEAD
 fi
 [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-base="$RUNNER_TEMP/policy-base"
-git worktree add --detach "$base" "$BASE_SHA"
-if ! grep -q -- '--from-base' "$base/scripts/check_release_policy.py"; then
-  echo "::notice::the base branch's check_release_policy.py predates --from-base; nothing to run"
-  exit 0
-fi
-"$RUNNER_TEMP"/release-policy-venv/bin/python3 -I "$base/scripts/check_release_policy.py" --root "$GITHUB_WORKSPACE" --from-base check'''),
-        },
-        {
-            'if': "github.event_name == 'pull_request'",
-            'env': {
-                'BASE_SHA': '${{ github.event.pull_request.base.sha }}',
-                'HEAD_SHA': '${{ github.event.pull_request.head.sha }}',
-            },
-            'run': 'python3 -I scripts/version_at_land.py lint --revisions "$BASE_SHA..$HEAD_SHA" || true',
-        },
-    ], [
-        {
-            'workflow': {
-                'on': {
-                    'pull_request': '',
-                    'merge_group': {
-                        'branches': [
-                            'main',
-                        ],
-                    },
-                    'push': {
-                        'branches': [
-                            'main',
-                        ],
-                    },
-                },
-                'permissions': {
-                    'contents': 'read',
-                },
-            },
-            'job': {
-                'runs-on': 'ubuntu-latest',
-            },
-        },
-        {
-            'uses': 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
-            'with': {
-                'fetch-depth': '0',
-                'persist-credentials': 'false',
-            },
-        },
-        {
-            'run': _body(r'''
-set -euo pipefail
-python3 -I -m venv "$RUNNER_TEMP/release-policy-venv"
-"$RUNNER_TEMP"/release-policy-venv/bin/python3 -I -m pip install --disable-pip-version-check \
-  --only-binary=:all: --require-hashes -r scripts/release_policy_requirements.txt'''),
-        },
-        {
-            'run': _body(r'''
-set -euo pipefail
-"$RUNNER_TEMP"/release-policy-venv/bin/python3 -I scripts/run_ci_lane.py --lane release-policy'''),
-        },
-        {
-            'if': "github.event_name != 'push'",
-            'env': {
-                'BASE_SHA': '${{ github.event.pull_request.base.sha }}',
-            },
-            'run': _body(r'''
-set -euo pipefail
-if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-  BASE_SHA="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')"
-  [ "$BASE_SHA" != "$(git rev-parse 'HEAD^{commit}')" ]
-  git merge-base --is-ancestor "$BASE_SHA" HEAD
-fi
-[[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::BASE_SHA has an unexpected form"; exit 1; }
 base="$RUNNER_TEMP/policy-base"
 git worktree add --detach "$base" "$BASE_SHA"
 if ! grep -q -- '--from-base' "$base/scripts/check_release_policy.py"; then
@@ -2589,149 +2233,6 @@ printf 'number=%s\ncurrent=%s\n' "$number" "$current" >> "$GITHUB_OUTPUT"'''),
                 'if-no-files-found': 'error',
             },
         },
-    ], [
-        {
-            'workflow': {
-                'on': {
-                    'push': {
-                        'branches': [
-                            'main',
-                        ],
-                    },
-                    'schedule': [
-                        {
-                            'cron': '41 */6 * * *',
-                        },
-                    ],
-                    'workflow_dispatch': '',
-                },
-                'permissions': {
-                    'contents': 'read',
-                    'pull-requests': 'read',
-                },
-                'concurrency': {
-                    'group': 'version-at-land',
-                    'cancel-in-progress': 'false',
-                },
-                'env': {
-                    'BUMP_BRANCH': 'automation/version-bump',
-                },
-            },
-            'job': {
-                'runs-on': 'ubuntu-latest',
-                'timeout-minutes': '15',
-                'outputs': {
-                    'action': '${{ steps.plan.outputs.action }}',
-                    'version': '${{ steps.plan.outputs.version }}',
-                    'main': '${{ steps.plan.outputs.main }}',
-                    'number': '${{ steps.standing.outputs.number }}',
-                    'current': '${{ steps.standing.outputs.current }}',
-                },
-            },
-        },
-        {
-            'uses': 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
-            'with': {
-                'ref': 'main',
-                'fetch-depth': '0',
-                'persist-credentials': 'false',
-            },
-        },
-        {
-            'id': 'plan',
-            'run': _body(r'''
-set -euo pipefail
-test "$GITHUB_REPOSITORY" = Generous-Corp/vellum
-main="$(git rev-parse HEAD)"
-if ! python3 -I scripts/version_at_land.py plan --commit "$main" --remote origin \
-  > "$RUNNER_TEMP/plan.txt" 2> "$RUNNER_TEMP/plan-reason.txt"; then
-  echo "::error::$(head -n 1 "$RUNNER_TEMP/plan-reason.txt")"
-  exit 1
-fi
-action="$(sed -n 's/^action=//p' "$RUNNER_TEMP/plan.txt")"
-version="$(sed -n 's/^version=//p' "$RUNNER_TEMP/plan.txt")"
-case "$action" in
-  bump) [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::version has an unexpected form"; exit 1; } ;;
-  none|pending) test -z "$version" ;;
-  *) false ;;
-esac
-[[ "$main" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::main has an unexpected form"; exit 1; }
-printf 'action=%s\nversion=%s\nmain=%s\n' "$action" "$version" "$main" >> "$GITHUB_OUTPUT"
-{ echo '### Version at land'; echo; cat "$RUNNER_TEMP/plan-reason.txt"; } >> "$GITHUB_STEP_SUMMARY"'''),
-        },
-        {
-            'if': "steps.plan.outputs.action == 'bump'",
-            'env': {
-                'VERSION': '${{ steps.plan.outputs.version }}',
-            },
-            'run': _body(r'''
-set -euo pipefail
-git switch -C "$BUMP_BRANCH"
-python3 -I scripts/version_at_land.py apply --to "$VERSION" > "$RUNNER_TEMP/surfaces.txt"
-xargs git add -- < "$RUNNER_TEMP/surfaces.txt"
-{
-  echo "chore(release): bump version to $VERSION"
-  echo
-  echo "Landing this pull request releases v$VERSION: release-tag.yml tags the"
-  echo "observatory reconcile that covers it."
-  echo
-  sed -n '1,$p' "$RUNNER_TEMP/plan-reason.txt"
-  echo
-  echo 'Version-Bump: skip reason="the version-at-land bump itself"'
-} > "$RUNNER_TEMP/message.txt"
-git -c user.name=vellum-version-at-land \
-  -c user.email=vellum-version-at-land@users.noreply.github.com \
-  commit --quiet --file "$RUNNER_TEMP/message.txt"
-mkdir -p "$RUNNER_TEMP/bump"
-git format-patch -1 --stdout HEAD > "$RUNNER_TEMP/bump/bump.patch"
-{
-  echo "Automated version bump from \`version-at-land.yml\`: **$VERSION**."
-  echo
-  echo "Landing it releases \`v$VERSION\`. release-tag.yml tags it only if this pull request is still exactly"
-  echo "the bump version-at-land derives. Lands by merge commit; never squash or rebase."
-  echo
-  echo '```'
-  cat "$RUNNER_TEMP/plan-reason.txt"
-  echo '```'
-} > "$RUNNER_TEMP/bump/body.md"'''),
-        },
-        {
-            'id': 'standing',
-            'if': "steps.plan.outputs.action == 'bump'",
-            'env': {
-                'GH_TOKEN': '${{ github.token }}',
-            },
-            'run': _body(r'''
-set -euo pipefail
-number="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open \
-  -f head="$GITHUB_REPOSITORY_OWNER:$BUMP_BRANCH" -f per_page=100 --jq '.[0].number // ""')"
-[[ -z "$number" || "$number" =~ ^[0-9]+$ ]] || { echo "::error::number has an unexpected form"; exit 1; }
-current=false
-if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRANCH"; then
-  ours="$(git -c core.hooksPath=/dev/null patch-id --stable < "$RUNNER_TEMP/bump/bump.patch" | cut -d' ' -f1)"
-  theirs="$(git -c core.hooksPath=/dev/null show FETCH_HEAD | git patch-id --stable | cut -d' ' -f1)"
-  bot="$(printf '%s\n%s\n%s\n%s' vellum-version-at-land vellum-version-at-land@users.noreply.github.com \
-    vellum-version-at-land vellum-version-at-land@users.noreply.github.com)"
-  if [ "$(git rev-list --count origin/main..FETCH_HEAD)" = 1 ] && [ -n "$ours" ] && [ "$ours" = "$theirs" ] \
-    && [ "$(git log -1 --format=%an%n%ae%n%cn%n%ce FETCH_HEAD)" = "$bot" ] \
-    && git log -1 --format=%B FETCH_HEAD \
-      | grep -qxF 'Version-Bump: skip reason="the version-at-land bump itself"'; then
-    current=true
-    echo "::notice::#$number already proposes this bump"
-  fi
-fi
-printf 'number=%s\ncurrent=%s\n' "$number" "$current" >> "$GITHUB_OUTPUT"'''),
-        },
-        {
-            'if': "steps.plan.outputs.action == 'bump' && steps.standing.outputs.current != 'true'",
-            'uses': 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a',
-            'with': {
-                'name': 'version-bump',
-                'path': '${{ runner.temp }}/bump/',
-                'retention-days': '3',
-                'if-no-files-found': 'error',
-            },
-        },
     ]],
     ('version-at-land.yml', 'push'): [[
         {
@@ -2865,6 +2366,8 @@ else
 fi'''),
         },
     ], [
+        # The same job reading the App key through the main-only `app-key`
+        # environment rather than the repository-level secret.
         {
             'workflow': {
                 'on': {
@@ -2895,6 +2398,7 @@ fi'''),
             'job': {
                 'needs': 'plan',
                 'if': "needs.plan.outputs.action == 'bump' && needs.plan.outputs.current != 'true'",
+                'environment': 'app-key',
                 'runs-on': 'ubuntu-latest',
                 'timeout-minutes': '10',
             },
@@ -2919,7 +2423,7 @@ fi'''),
             },
             'run': _body(r'''
 set -euo pipefail
-[[ "$MAIN" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::MAIN has an unexpected form"; exit 1; }
+[[ "$MAIN" =~ ^[0-9a-f]{40}$ ]]
 test "$(git rev-parse HEAD)" = "$MAIN"
 allowed=(
   CMakeLists.txt
@@ -2972,8 +2476,8 @@ test "$(git rev-parse HEAD^)" = "$MAIN"'''),
             },
             'run': _body(r'''
 set -euo pipefail
-[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::VERSION has an unexpected form"; exit 1; }
-[[ -z "$NUMBER" || "$NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::NUMBER has an unexpected form"; exit 1; }
+[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+[[ -z "$NUMBER" || "$NUMBER" =~ ^[0-9]+$ ]]
 clean() { /usr/bin/env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" GH_TOKEN="$GH_TOKEN" GIT_CONFIG_NOSYSTEM=1 "$@"; }
 auth="http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
 remote="https://github.com/$GITHUB_REPOSITORY"
