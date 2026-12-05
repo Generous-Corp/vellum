@@ -145,37 +145,47 @@ def undefined_symbols(path: Path) -> list[str]:
     return [line.split()[-1] for line in run_nm("-u", path) if line.strip()]
 
 
+def _compile_edges(ninja_text: str):
+    """Yield (object, edge text) for every Ninja C/C++ compile edge.
+
+    Ninja may wrap a long input list onto continuation lines. Keep the whole
+    edge together so source inspection does not depend on where the generator
+    placed the input token.
+    """
+    edges = re.compile(r"(?ms)^build (?P<edge>.*?)(?=^build |\Z)")
+    for match in edges.finditer(ninja_text):
+        edge = match.group("edge")
+        first = edge.splitlines()[0] if edge.splitlines() else ""
+        statement = re.match(r"(?P<object>\S+\.o):\s+\S*COMPILER__\S*(?:\s+.*)?$", first)
+        if statement:
+            yield statement.group("object"), edge
+
+
 def framework_compiles(ninja_text: str) -> list[tuple[str, str]]:
     """(source, DEFINES) of every compile statement of a framework/core source."""
     found = []
-    for block in ninja_text.split("\nbuild ")[1:]:
-        head, _, body = block.partition("\n\n")
-        statement = re.search(
-            r"(?m)^(?P<object>\S+\.o):\s+\S+\s+(?P<source>(?:\S*/)?framework/core/\S+)",
-            head,
+    for _object, edge in _compile_edges(ninja_text):
+        source = re.search(
+            r"(?<!\S)(?P<source>(?:\S*/)?framework/core/\S+\.(?:c|cc|cpp|cxx|m|mm|mxx))(?=\s|$)",
+            edge,
         )
-        if not statement:
+        if not source:
             continue
-        defines = re.search(r"^\s*DEFINES = (.*)$", head, re.MULTILINE)
-        found.append((statement.group("source"), defines.group(1) if defines else ""))
+        defines = re.search(r"^\s*DEFINES = (.*)$", edge, re.MULTILINE)
+        found.append((source.group("source"), defines.group(1) if defines else ""))
     return found
 
 
 def adapter_errors(ninja_text: str, build: Path) -> list[str]:
     """The framework's trace adapter must not depend on the renderer."""
-    for block in ninja_text.split("\nbuild ")[1:]:
-        head = block.partition("\n\n")[0]
-        statement = re.search(
-            r"(?m)^(?P<object>\S+\.o):\s+\S+\s+(?:\S*/)?frame_trace_adapter\.cpp(?:\s|$)",
-            head,
-        )
-        if not statement:
+    for object_path, edge in _compile_edges(ninja_text):
+        if not re.search(r"(?<!\S)(?:\S*/)?frame_trace_adapter\.cpp(?=\s|$)", edge):
             continue
-        includes = re.search(r"^\s*INCLUDES = (.*)$", head, re.MULTILINE)
+        includes = re.search(r"^\s*INCLUDES = (.*)$", edge, re.MULTILINE)
         errors = []
         if includes and "graphics/include" in includes.group(1):
             errors.append("the framework trace adapter compiles with the renderer's include directory")
-        obj = build / statement.group("object")
+        obj = build / object_path
         try:
             if any("graphics" in symbol for symbol in undefined_symbols(obj)):
                 errors.append("the framework trace adapter object references renderer symbols")
