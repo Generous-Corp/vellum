@@ -47,19 +47,6 @@ NSArray* build_accessibility_elements(View& root, NSView* host);
 extern "C" NSArray* vellum_text_accessibility_elements_for_host_macos(const void* host);
 
 namespace vellum::view::detail {
-
-// How a plug-in editor's frame driver finds the display its window is on and
-// that display's refresh interval: true with both filled in, or false to use
-// the window's screen and CoreVideo. Tests install one to move an editor
-// between displays deterministically; nullptr restores the default.
-using PluginEditorDisplayResolver = bool (*)(void* ns_window, std::uint32_t& display,
-                                             float& nominal_dt);
-void set_plugin_editor_display_resolver(PluginEditorDisplayResolver resolver);
-// The display a macOS GPU plug-in editor's frame driver is bound to and the
-// nominal interval it seeds frames with. False while the driver is stopped.
-bool plugin_editor_frame_link_binding(PluginViewHost& host, std::uint32_t& display,
-                                      float& nominal_dt);
-
 namespace {
 class MacPluginViewHost;
 Class host_class(bool shares_keyboard);

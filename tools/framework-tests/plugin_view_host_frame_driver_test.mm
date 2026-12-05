@@ -32,15 +32,6 @@
 #include <thread>
 #include <vector>
 
-// Seams of the macOS GPU plug-in editor host (gpu_plugin_editor_host_mac.mm).
-namespace vellum::view::detail {
-using PluginEditorDisplayResolver = bool (*)(void* ns_window, std::uint32_t& display,
-                                             float& nominal_dt);
-void set_plugin_editor_display_resolver(PluginEditorDisplayResolver resolver);
-bool plugin_editor_frame_link_binding(PluginViewHost& host, std::uint32_t& display,
-                                      float& nominal_dt);
-}
-
 // A window whose backing scale a test can change, as moving it to a screen
 // of another scale does.
 @interface ScaledWindow : NSWindow
@@ -640,14 +631,15 @@ FRAMEWORK_TEST(a_backing_scale_change_is_painted_by_the_next_refresh_at_the_new_
 std::uint32_t g_display = 0;
 float g_display_dt = 0.0f;
 
+bool resolve_test_display(void*, std::uint32_t& display, float& nominal_dt) {
+    display = g_display;
+    nominal_dt = g_display_dt;
+    return true;
+}
+
 struct DisplayResolverScope {
     DisplayResolverScope() {
-        vellum::view::detail::set_plugin_editor_display_resolver(
-            [](void*, std::uint32_t& display, float& nominal_dt) {
-                display = g_display;
-                nominal_dt = g_display_dt;
-                return true;
-            });
+        vellum::view::detail::set_plugin_editor_display_resolver(&resolve_test_display);
     }
     ~DisplayResolverScope() {
         vellum::view::detail::set_plugin_editor_display_resolver(nullptr);
