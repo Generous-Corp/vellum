@@ -116,6 +116,7 @@
       "vellum.framework.stationary-hover",
       "vellum.framework.stitch-transport-bar-parity",
       "vellum.framework.text-button-measure",
+      "vellum.framework.trace-consumer",
       "vellum.framework.web-compat-react-shims",
       "vellum.framework.web-view",
       "vellum.framework.web-view-backend-stub",
