@@ -19,7 +19,12 @@
         self.wantsLayer = YES;
 
         CAMetalLayer* layer = [CAMetalLayer layer];
-        layer.device = MTLCreateSystemDefaultDevice();
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        layer.device = device;
+#if !__has_feature(objc_arc)
+        // MTLCreateSystemDefaultDevice returns a +1 reference; the layer holds its own.
+        [device release];
+#endif
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
         layer.framebufferOnly = NO;
         CGFloat scale =
@@ -37,6 +42,16 @@
     }
     return self;
 }
+
+#if !__has_feature(objc_arc)
+- (void)dealloc {
+    // Compiled without ARC: the copied blocks capture host state and must be
+    // released with the view.
+    self.repaintBlock = nil;
+    self.backingChangedBlock = nil;
+    [super dealloc];
+}
+#endif
 
 - (BOOL)wantsUpdateLayer {
     return YES;
