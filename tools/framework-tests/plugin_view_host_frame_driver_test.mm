@@ -19,6 +19,7 @@
 #include <vellum/view/view.hpp>
 
 #import <AppKit/AppKit.h>
+#include <malloc/malloc.h>
 #include <objc/runtime.h>
 #include <pthread/qos.h>
 
@@ -26,6 +27,8 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
@@ -572,8 +575,9 @@ public:
 
 // Removing the clock on detach, or installing it again on reattach, runs the
 // views' clock-change hooks. When a hook closes the editor, the host touches
-// nothing of itself afterwards. The run sets MallocScribble, so a closed host
-// read afterwards crashes.
+// nothing of itself afterwards. The hook takes the closed host's storage back
+// from the allocator and fills it with 0x55 bytes until the call returns, so
+// a read of the closed host crashes rather than finding stale or reused data.
 void close_editor_from_clock_hook(bool on_reattach) {
     ClosingOnClockChange root;
     Editor editor;
@@ -581,9 +585,16 @@ void close_editor_from_clock_hook(bool on_reattach) {
     run_main_loop_for(0.1);
     if (on_reattach) editor.host->detach();
     bool closed = false;
+    bool poisoned = false;
+    void* poison = nullptr;
     root.on_change = [&] {
+        void* storage = editor.host.get();
+        const std::size_t size = malloc_size(storage);
         editor.host.reset();
         closed = true;
+        poison = std::malloc(size);
+        if (poison != nullptr) std::memset(poison, 0x55, size);
+        poisoned = poison == storage;
     };
     // The test holds the view no longer: only the host keeps it alive.
     editor.view = nil;
@@ -591,9 +602,11 @@ void close_editor_from_clock_hook(bool on_reattach) {
         editor.host->attach_to_parent((__bridge void*)editor.window.contentView);
     else
         editor.host->detach();
-    std::printf("%s: closed by the clock-change hook %d\n",
-                on_reattach ? "reattached" : "detached", closed);
+    std::free(poison);
+    std::printf("%s: closed by the clock-change hook %d, its storage poisoned %d\n",
+                on_reattach ? "reattached" : "detached", closed, poisoned);
     CHECK(closed);
+    CHECK(poisoned);  // control: the host's own storage held the pattern
     CHECK(editor.host == nullptr);
     CHECK(root.frame_clock() == nullptr);
     run_main_loop_for(0.1);
