@@ -146,7 +146,7 @@ def args(run: str, temp: Path, *, suite: str | None = None, status: str = "seria
         main_sha=g["main_sha"] if g else "2212eae2660821a59aee1b2f747591c6dcc68ca5", workspace=WORKSPACE,
         status_file=str(temp / "status"), output=[f"serial={temp / 'suite.txt'}"],
         quarantines=str(qpath) if qpath else None, policy=str(temp / "policy.json"),
-        record_out=str(temp / "record.json"), run_id=run, run_attempt="1")
+        record_out=str(temp / "record.json"), run_id=run, run_attempt="1", rerun_build_dir=None)
 
 
 def judged_at(run: str) -> dt.datetime:
@@ -154,9 +154,15 @@ def judged_at(run: str) -> dt.datetime:
     return fx.parse_time(source["judged_at"])
 
 
-def judge(run: str, api: fx.Api | None = None, now: dt.datetime | None = None, **kw: Any) -> dict[str, Any]:
+def passes(_name: str) -> bool:
+    return True
+
+
+def judge(run: str, api: fx.Api | None = None, now: dt.datetime | None = None,
+          rerun: Any = passes, **kw: Any) -> dict[str, Any]:
+    """The verdict on a captured run; by default each excused test passes its reruns."""
     with tempfile.TemporaryDirectory() as d:
-        return fx.judge(args(run, Path(d), **kw), api=api or FakeApi(), now=now or judged_at(run))
+        return fx.judge(args(run, Path(d), **kw), api=api or FakeApi(), now=now or judged_at(run), rerun=rerun)
 
 
 class ParserTests(unittest.TestCase):
@@ -235,6 +241,24 @@ class ControlTests(unittest.TestCase):
     def assert_not_excused(self, result: dict[str, Any]) -> None:
         self.assertFalse(result["excused"], result)
         self.assertFalse(result["acted"])
+
+    def test_a_failure_that_recurs_on_rerun(self) -> None:
+        reruns: list[str] = []
+        result = judge("47309585773", rerun=lambda name: reruns.append(name) or False)
+        self.assert_not_excused(result)
+        self.assertEqual(reruns, [TEST])
+        self.assertEqual(result["tests"][0]["reason"], "failed again when rerun")
+
+    def test_a_test_that_cannot_be_rerun(self) -> None:
+        self.assert_not_excused(judge("47309585773", rerun=lambda name: None))
+        # The real rerun refuses without a build directory, or for an odd name.
+        self.assertIsNone(fx.ctest_rerun(None, TEST))
+        self.assertIsNone(fx.ctest_rerun("build-gpu", "a test; rm -rf /"))
+
+    def test_a_blocked_run_is_never_rerun(self) -> None:
+        reruns: list[str] = []
+        judge("47294219960", rerun=lambda name: reruns.append(name) or True)
+        self.assertEqual(reruns, [])
 
     def test_a_different_assertion_in_the_same_test(self) -> None:
         suite = log("47309585773", "suite").replace("CHECK(most_in_one_turn <= 1)", "CHECK(max_depth <= 1)")
@@ -412,6 +436,57 @@ class ControlTests(unittest.TestCase):
                 fx.judge = original
 
 
+class RerunTests(unittest.TestCase):
+    STUB = """#!/bin/bash
+env > "$STUB_DIR/env.$$"
+n=$(cat "$STUB_DIR/count" 2>/dev/null || echo 0); echo $((n + 1)) > "$STUB_DIR/count"
+status=Passed; code=0
+if [ "$((n + 1))" = "${STUB_FAIL_ON:-0}" ]; then status='***Failed'; code=8; fi
+echo "1/1 Test #300: ${STUB_NAME} ....................   ${status}    2.70 sec"
+if [ "$code" = 8 ]; then
+  echo "0% tests passed, 1 tests failed out of 1"
+  echo "The following tests FAILED:"
+  echo "	300 - ${STUB_NAME} (Failed)"
+else
+  echo "100% tests passed, 0 tests failed out of 1"
+fi
+exit $code
+"""
+
+    def rerun(self, **env: str) -> tuple[bool | None, int, str]:
+        import os
+        with tempfile.TemporaryDirectory() as d:
+            stub = Path(d) / "ctest"
+            stub.write_text(self.STUB, encoding="utf-8")
+            stub.chmod(0o755)
+            saved = dict(os.environ)
+            os.environ.update({"PATH": f"{d}:{saved.get('PATH', '/usr/bin:/bin')}", "STUB_DIR": d,
+                               "STUB_NAME": TEST, "GH_TOKEN": "secret", **env})
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    result = fx.ctest_rerun("build-gpu", TEST)
+            finally:
+                os.environ.clear()
+                os.environ.update(saved)
+            count = int((Path(d) / "count").read_text()) if (Path(d) / "count").is_file() else 0
+            envs = "".join(p.read_text() for p in Path(d).glob("env.*"))
+            return result, count, envs
+
+    def test_three_passing_reruns(self) -> None:
+        result, count, envs = self.rerun()
+        self.assertEqual((result, count), (True, 3))
+        self.assertNotIn("secret", envs, "a rerun test must not see the judge's token")
+
+    def test_any_failing_rerun_blocks(self) -> None:
+        for n in (1, 2, 3):
+            with self.subTest(failing_rerun=n):
+                result, count, _ = self.rerun(STUB_FAIL_ON=str(n))
+                self.assertEqual((result, count), (False, n))
+
+    def test_a_rerun_that_ran_another_test(self) -> None:
+        self.assertIsNone(self.rerun(STUB_NAME="vellum.other")[0])
+
+
 class ModeTests(unittest.TestCase):
     def enforce_policy(self, confirmed: int, days: int = 6) -> dict[str, Any]:
         now = judged_at("47309585773")
@@ -425,7 +500,7 @@ class ModeTests(unittest.TestCase):
     def test_shadow_records_the_would_excuse_verdict_and_does_not_act(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             a = args("47309585773", Path(d))
-            result = fx.judge(a, api=FakeApi(), now=judged_at("47309585773"))
+            result = fx.judge(a, api=FakeApi(), now=judged_at("47309585773"), rerun=passes)
         self.assertEqual((result["mode"], result["excused"], result["acted"]), ("shadow", True, False))
 
     def test_enforce_acts_only_after_graduation(self) -> None:
@@ -462,7 +537,7 @@ class ModeTests(unittest.TestCase):
 
     def run_at(self, argv: list[str]) -> int:
         original = fx.judge
-        fx.judge = lambda a: original(a, now=judged_at("47309585773"))  # type: ignore[assignment]
+        fx.judge = lambda a: original(a, now=judged_at("47309585773"), rerun=passes)  # type: ignore[assignment]
         try:
             return fx.main(argv)
         finally:

@@ -41,8 +41,9 @@ def issue(number: int = 7, *, sig: fx.Signature = SIG, start: dt.datetime = CREA
             "assignees": [{"login": f"owner{i}"} for i in range(assignees)]}
 
 
-def active(issues: list[dict], now: dt.datetime, edited: bool | None = False) -> list[fq.Quarantine]:
-    return fq.active_quarantines(issues, lambda _n: edited, now)
+def active(issues: list[dict], now: dt.datetime, edited: bool | None = False,
+           evidence: bool = True) -> list[fq.Quarantine]:
+    return fq.active_quarantines(issues, lambda _n: edited, now, evidence=lambda _q: evidence)
 
 
 def judge_first(quarantines: list[fq.Quarantine], run: str = FIRST) -> dict[str, Any]:
@@ -86,6 +87,9 @@ class ActiveTests(unittest.TestCase):
                 qs = active(issues, now, edited)
                 self.assertEqual(qs, [])
                 self.assertFalse(judge_first(qs)["excused"])
+        with self.subTest("its excusals do not hold"):
+            qs = active([issue()], self.NOW, evidence=False)
+            self.assertEqual(qs, [])
 
     def test_a_quarantine_of_another_line_or_assertion_excuses_nothing(self) -> None:
         for other in (fx.Signature(SIG.test, SIG.file, 115, SIG.assertion, SIG.case),
@@ -155,9 +159,11 @@ class PolicyFixture:
                 "false_excusals": []}
 
 
-def record(run: str, at: dt.datetime, *, by: str = "corroboration", excused: bool = True, sig: fx.Signature = SIG) -> dict:
+def record(run: str, at: dt.datetime, *, by: str = "corroboration", excused: bool = True, sig: fx.Signature = SIG,
+           group: list[int] | None = None) -> dict:
     return {"schema": fx.RECORD_SCHEMA, "repository": tfx.REPO, "run_id": run, "decided_at": fx.iso(at),
-            "excused": excused, "tests": [{"test": sig.test, "signature": sig.as_dict(), "excused_by": by}]}
+            "excused": excused, "group_prs": group or [1000 + int(run)],
+            "tests": [{"test": sig.test, "signature": sig.as_dict(), "excused_by": by}]}
 
 
 class SweepTests(unittest.TestCase):
@@ -178,6 +184,13 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(fq.plan_sweep(self.recs(3, excused=False), [], self.NOW), [])
         duplicate = [record("1", self.NOW - dt.timedelta(hours=h)) for h in (1, 2, 3)]
         self.assertEqual(fq.plan_sweep(duplicate, [], self.NOW), [])
+        # Three requeues of one entry are one group, not three.
+        requeued = [record(str(i), self.NOW - dt.timedelta(hours=i + 1), group=[984]) for i in range(3)]
+        self.assertEqual(fq.plan_sweep(requeued, [], self.NOW), [])
+        mixed = [record(str(i), self.NOW - dt.timedelta(hours=i + 1), group=g)
+                 for i, g in enumerate(([984], [983, 984], [983, 984, 992]))]
+        self.assertEqual(len(fq.plan_sweep(mixed, [], self.NOW)), 1)
+        self.assertEqual(fq.plan_sweep([dict(r, group_prs=[]) for r in self.recs(3)], [], self.NOW), [])
         # Excusals from before the latest quarantine began do not re-open it.
         expired = issue(created=self.NOW - dt.timedelta(days=15), start=self.NOW - dt.timedelta(days=15),
                         labels=(fq.FLAKE_LABEL,))
@@ -228,6 +241,69 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(len(refusals), 3)
         with self.assertRaises(RuntimeError):
             fq.load_records(ArtifactApi({}, listing=None), self.NOW)
+
+
+class EvidenceApi(fq.Api):
+    """An issue citing runs 1..n, each with one uploaded verdict record."""
+
+    def __init__(self, body: str, records: dict[str, dict], events: dict[str, str] | None = None) -> None:
+        super().__init__(tfx.REPO, deadline_seconds=60)
+        self.body, self.records, self.events = body, records, events or {}
+
+    def raw(self, path: str) -> str | None:
+        route = path.removeprefix(f"repos/{tfx.REPO}/")
+        if route.startswith("issues/"):
+            return json.dumps({"body": self.body})
+        parts = route.split("?")[0].split("/")
+        if route.startswith("actions/runs/") and len(parts) == 3:
+            return json.dumps({"id": int(parts[2]), "event": self.events.get(parts[2], "merge_group"),
+                               "path": fx.WORKFLOW_PATH, "repository": {"full_name": tfx.REPO},
+                               "head_repository": {"full_name": tfx.REPO}})
+        if route.startswith("actions/runs/") and parts[3] == "artifacts":
+            if parts[2] not in self.records:
+                return json.dumps({"artifacts": []})
+            return json.dumps({"artifacts": [{"id": int(parts[2]), "name": fx.VERDICT_ARTIFACT, "expired": False,
+                                              "workflow_run": {"id": int(parts[2])}}]})
+        return None
+
+    def raw_bytes(self, path: str) -> bytes | None:
+        return SweepTests.zip(self.records[path.split("/")[-2]])
+
+
+class EvidenceTests(unittest.TestCase):
+    START = fx.parse_time("2026-12-05T00:00:00Z")
+
+    def holds(self, records: dict[str, dict], cited: list[str] | None = None, **kw: Any) -> bool:
+        body = fq.issue_body(SIG, self.START, cited or sorted(records), tfx.REPO)
+        q = fq.parse_issue({"number": 7, "body": body, "created_at": fx.iso(self.START), "state": "open",
+                            "labels": [], "user": {"login": fq.BOT_LOGIN}})
+        return fq.excusals_hold(EvidenceApi(body, records, **kw), q)
+
+    def recs(self, groups: list[list[int]], **kw: Any) -> dict[str, dict]:
+        return {str(i + 1): record(str(i + 1), self.START - dt.timedelta(hours=i + 1), group=g, **kw)
+                for i, g in enumerate(groups)}
+
+    def test_three_trusted_excusals_from_distinct_groups_hold(self) -> None:
+        self.assertTrue(self.holds(self.recs([[984], [983, 984], [1008]])))
+
+    def test_evidence_that_does_not_hold(self) -> None:
+        good = self.recs([[984], [983, 984], [1008]])
+        late = dict(good, **{"3": record("3", self.START + dt.timedelta(hours=1), group=[1008])})
+        old = dict(good, **{"3": record("3", self.START - dt.timedelta(days=8), group=[1008])})
+        cases = {
+            "one group requeued": (self.recs([[984], [984], [984]]), None, {}),
+            "a quarantine excusal": (self.recs([[1], [2], [3]], by="quarantine"), None, {}),
+            "another signature": (self.recs([[1], [2], [3]], sig=fx.Signature(SIG.test, SIG.file, 115,
+                                                                               SIG.assertion, SIG.case)), None, {}),
+            "decided after the quarantine began": (late, None, {}),
+            "outside the window": (old, None, {}),
+            "two runs cited": (good, ["1", "2"], {}),
+            "a cited run without a record": (good, ["1", "2", "9"], {}),
+            "a pull_request run": (good, None, {"events": {"2": "pull_request"}}),
+        }
+        for name, (records, cited, kw) in cases.items():
+            with self.subTest(name):
+                self.assertFalse(self.holds(records, cited, **kw))
 
 
 class ArtifactApi(fq.Api):

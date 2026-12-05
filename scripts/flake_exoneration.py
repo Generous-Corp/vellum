@@ -28,6 +28,11 @@ report the test as `Failed` (never a timeout, crash or not-run), and its output
 must hold exactly one failed CHECK and one failed case. Any other failure in
 that test, or in any other test, blocks.
 
+Before it is excused, each failing test runs again 3 times in the same build
+and must pass every time; a failure that recurs, or a test that cannot be
+rerun, blocks. Corroboration shows the failure also happens elsewhere; the
+rerun shows it does not happen every time here.
+
 The run is clean otherwise when the step's status file records a completed
 suite whose ctest exits are all 0 or 8, every output file parses into exactly
 one ctest run whose summary agrees with the results it printed, and the
@@ -48,6 +53,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime as dt
+import io
 import json
 import os
 import posixpath
@@ -55,6 +61,7 @@ import re
 import subprocess
 import sys
 import time
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -63,6 +70,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import flake_policy  # noqa: E402
 
 RECORD_SCHEMA = "vellum.flake-verdict.v1"
+VERDICT_ARTIFACT = "vellum-flake-verdict"
+VERDICT_FILE = "flake-verdict.json"
+MAX_RECORD_BYTES = 1 << 20
 QUARANTINE_SCHEMA = "vellum.flake-quarantines.v1"
 WORKFLOW_PATH = ".github/workflows/gpu-macos.yml"
 JOB_NAME = "gpu-macos-arm64"
@@ -78,7 +88,13 @@ COMPARE_FILE_CAP = 300
 # Upper bounds on what one judgement reads, so a busy day cannot hold the job.
 MAX_PAGES = 3
 MAX_LOGS = 40
-DEADLINE_SECONDS = 600
+DEADLINE_SECONDS = 240
+# Each excused test runs again this many times and must pass every time, so a
+# failure that recurs (a real regression) is never excused.
+RERUNS = 3
+RERUN_TIMEOUT_SECONDS = 300
+# Credentials the judge holds that a rerun test must not see.
+SECRET_ENV = ("GH_TOKEN", "GITHUB_TOKEN")
 
 TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ")
 RESULT = re.compile(
@@ -557,6 +573,15 @@ class Api:
         except ValueError:
             return None
 
+    def raw_bytes(self, path: str) -> bytes | None:
+        if time.monotonic() > self.deadline:
+            raise Deadline("the judgement ran out of time")
+        try:
+            proc = self.runner(["gh", "api", path], capture_output=True, timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return proc.stdout if proc.returncode == 0 else None
+
     def job_log(self, job_id: Any) -> str | None:
         if self.logs_read >= MAX_LOGS:
             raise Deadline(f"read {MAX_LOGS} job logs without a decision")
@@ -580,6 +605,37 @@ def trusted_run(run: Any, repo: str, event: str) -> bool:
     return (isinstance(run, dict) and run.get("path") == WORKFLOW_PATH and run.get("event") == event
             and (run.get("repository") or {}).get("full_name") == repo
             and (run.get("head_repository") or {}).get("full_name") == repo)
+
+
+def read_verdict_record(api: Api, run_id: Any) -> dict | None:
+    """The verdict record a trusted merge-group run of gpu-macos.yml uploaded; None on any doubt."""
+    run = api.json(f"repos/{api.repo}/actions/runs/{run_id}")
+    if not trusted_run(run, api.repo, "merge_group") or str(run.get("id")) != str(run_id):
+        return None
+    payload = api.json(f"repos/{api.repo}/actions/runs/{run_id}/artifacts?name={VERDICT_ARTIFACT}&per_page=10")
+    arts = [x for x in (payload or {}).get("artifacts") or []
+            if x.get("name") == VERDICT_ARTIFACT and not x.get("expired")
+            and str((x.get("workflow_run") or {}).get("id")) == str(run_id)]
+    if len(arts) != 1:
+        return None
+    blob = api.raw_bytes(f"repos/{api.repo}/actions/artifacts/{arts[0].get('id')}/zip")
+    try:
+        with zipfile.ZipFile(io.BytesIO(blob or b"")) as z:
+            rec = json.loads(z.read(VERDICT_FILE)[:MAX_RECORD_BYTES])
+    except (zipfile.BadZipFile, KeyError, ValueError):
+        return None
+    if (not isinstance(rec, dict) or rec.get("schema") != RECORD_SCHEMA or str(rec.get("run_id")) != str(run_id)
+            or rec.get("repository") != api.repo):
+        return None
+    return rec
+
+
+def excused_by_corroboration(rec: dict, sig: Signature) -> bool:
+    """Whether a verdict record excused (or would have excused) `sig` by corroboration."""
+    if not rec.get("excused"):
+        return False
+    return any(isinstance(t, dict) and t.get("excused_by") == "corroboration"
+               and Signature.from_dict(t.get("signature")) == sig for t in rec.get("tests") or [])
 
 
 def proof_job(api: Api, run_id: Any) -> dict | None:
@@ -778,7 +834,33 @@ def summary_markdown(result: dict[str, Any], mode: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def judge(a: argparse.Namespace, *, api: Api | None = None, now: dt.datetime | None = None) -> dict[str, Any]:
+def ctest_rerun(build_dir: str | None, name: str, times: int = RERUNS) -> bool | None:
+    """Whether `name` passes `times` reruns in a row; None when it cannot be rerun.
+
+    The rerun sees the job's environment without the judge's credentials.
+    """
+    if not build_dir or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", name):
+        return None
+    regex = "^" + re.sub(r"([.+])", r"\\\1", name) + "$"
+    env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
+    for _ in range(times):
+        try:
+            proc = subprocess.run(["ctest", "--test-dir", build_dir, "-R", regex, "--no-tests=error",
+                                   "--output-on-failure"], env=env, capture_output=True, text=True,
+                                  errors="replace", timeout=RERUN_TIMEOUT_SECONDS)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        print(proc.stdout, end="")
+        runs = parse_ctest(proc.stdout)
+        if len(runs) != 1 or consistency(runs[0]) or [r.name for r in runs[0].results] != [name]:
+            return None
+        if proc.returncode != 0 or runs[0].failures():
+            return False
+    return True
+
+
+def judge(a: argparse.Namespace, *, api: Api | None = None, now: dt.datetime | None = None,
+          rerun: Callable[[str], bool | None] | None = None) -> dict[str, Any]:
     now = now or dt.datetime.now(dt.timezone.utc)
     mode, mode_reasons = flake_policy.effective_mode(flake_policy.load(a.policy), now)
     statuses, status_reason = read_status(read_text(a.status_file))
@@ -800,6 +882,16 @@ def judge(a: argparse.Namespace, *, api: Api | None = None, now: dt.datetime | N
             candidates = collect_candidates(api, {s for s in sigs if ev.main_passed.get(s.test)}, scope, now)
             ev.corroboration = {s: corroborating_prs(s, candidates, scope.prs, now) for s in sigs}
     result = verdict(ev)
+    result["reruns"] = {}
+    if result["excused"]:
+        rerun = rerun or (lambda name: ctest_rerun(a.rerun_build_dir, name))
+        for t in result["tests"]:
+            passed = rerun(t["test"])
+            result["reruns"][t["test"]] = passed
+            if passed is not True:
+                t.update(excused_by=None, reason=("failed again when rerun" if passed is False
+                                                  else "could not be rerun"))
+        result["excused"] = all(t["excused_by"] for t in result["tests"])
     result.update(schema=RECORD_SCHEMA, repository=a.repo, run_id=str(a.run_id),
                   run_attempt=str(a.run_attempt), merge_sha=a.merge_sha, main_sha=a.main_sha,
                   decided_at=iso(now), mode=mode, mode_reasons=mode_reasons,
@@ -823,6 +915,8 @@ def build_parser() -> argparse.ArgumentParser:
     j.add_argument("--record-out", required=True)
     j.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
     j.add_argument("--run-attempt", default=os.environ.get("GITHUB_RUN_ATTEMPT", "1"))
+    j.add_argument("--rerun-build-dir", default=None,
+                   help="ctest build directory each excused test is rerun in; without it nothing is excused")
     return ap
 
 

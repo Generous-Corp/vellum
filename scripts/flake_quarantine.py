@@ -7,8 +7,8 @@ corroboration on 3 or more runs in 7 days is a known flake, and this tool lets
 the gate excuse it for a bounded time without waiting for fresh corroboration:
 
 - `sweep` (the scheduled flake-quarantine.yml workflow) counts verdict records
-  from trusted runs (this repository's gpu-macos.yml, merge_group event). A
-  signature at the threshold gets a new owner issue labelled `ci:flake` and
+  from trusted runs (this repository's gpu-macos.yml, merge_group event), one
+  per distinct set of group pull requests. A signature at the threshold gets a new owner issue labelled `ci:flake` and
   `flake-quarantine`, whose body carries a `vellum-flake-quarantine/v1` marker
   with the exact signature, its start and an expiry at most 14 days later. A
   quarantine whose expiry has passed loses the `flake-quarantine` label and
@@ -22,8 +22,10 @@ the gate excuse it for a bounded time without waiting for fresh corroboration:
 An issue quarantines its signature only while it is open, carries both
 labels, was opened by the workflow's bot, has at least one assignee (the
 owner), its body was never edited, its marker's start is within 10 minutes
-of the issue's creation, and the expiry has not passed and is at most 14
-days after creation. Closing the issue or removing the label ends it at
+of the issue's creation, the expiry has not passed and is at most 14 days
+after creation, and the runs its marker cites are trusted merge-group
+verdicts that excused exactly this signature by corroboration, from at least
+3 distinct groups in the 7 days before it began. Closing the issue or removing the label ends it at
 once. A quarantine never covers a run whose change touches the test (see
 flake_exoneration.py). Any read failure yields an empty list.
 
@@ -57,13 +59,13 @@ MARKER_RE = re.compile(r"<!--\s*" + re.escape(MARKER_SCHEMA) + r"\s+(\{.*?\})\s*
 FLAKE_LABEL = "ci:flake"
 QUARANTINE_LABEL = "flake-quarantine"
 BOT_LOGIN = "github-actions[bot]"
-ARTIFACT_NAME = "vellum-flake-verdict"
-RECORD_FILE = "flake-verdict.json"
+ARTIFACT_NAME = fx.VERDICT_ARTIFACT
+RECORD_FILE = fx.VERDICT_FILE
 THRESHOLD = 3
 WINDOW_DAYS = 7
 QUARANTINE_DAYS = flake_policy.QUARANTINE_DAYS
 START_SLACK = dt.timedelta(minutes=10)
-MAX_RECORD_BYTES = 1 << 20
+MAX_RECORD_BYTES = fx.MAX_RECORD_BYTES
 
 
 @dataclass(frozen=True)
@@ -124,14 +126,16 @@ def parse_issue(issue: dict, edited: bool | None = None) -> Quarantine | None:
 
 
 def active_quarantines(issues: Iterable[dict], edited: Callable[[int], bool | None], now: dt.datetime,
-                       bot: str = BOT_LOGIN) -> list[Quarantine]:
+                       bot: str = BOT_LOGIN, evidence: Callable[[Quarantine], bool] = lambda q: False
+                       ) -> list[Quarantine]:
+    """The quarantines in force: active by the issue's own state, and backed by their evidence."""
     out = []
     for issue in issues:
         q = parse_issue(issue)
         if q is None:
             continue
         q = Quarantine(**{**q.__dict__, "edited": edited(q.number)})
-        if q.active(now, bot):
+        if q.active(now, bot) and evidence(q):
             out.append(q)
     return out
 
@@ -142,12 +146,24 @@ def quarantine_list(qs: Iterable[Quarantine]) -> dict[str, Any]:
          "expires_at": fx.iso(q.expires_at)} for q in sorted(qs, key=lambda q: q.number)]}
 
 
+def group_key(rec: dict) -> frozenset[int] | None:
+    prs = rec.get("group_prs")
+    if not isinstance(prs, list) or not prs or not all(isinstance(p, int) for p in prs):
+        return None
+    return frozenset(prs)
+
+
 def count_excusals(records: Iterable[dict], now: dt.datetime, since: dict[fx.Signature, dt.datetime],
                    window_days: int = WINDOW_DAYS) -> dict[fx.Signature, set[str]]:
-    """signature -> distinct runs whose verdict excused it by corroboration inside the window."""
+    """signature -> runs whose verdict excused it by corroboration inside the window, one per
+    distinct set of group pull requests, so requeueing one entry counts once."""
     floor = now - dt.timedelta(days=window_days)
     out: dict[fx.Signature, set[str]] = {}
-    for rec in records:
+    groups: dict[fx.Signature, set[frozenset[int]]] = {}
+    for rec in sorted((r for r in records if isinstance(r, dict)), key=lambda r: str(r.get("decided_at"))):
+        key = group_key(rec)
+        if key is None:
+            continue
         if not isinstance(rec, dict) or rec.get("schema") != fx.RECORD_SCHEMA or not rec.get("excused"):
             continue
         at = fx.parse_time(rec.get("decided_at"))
@@ -157,10 +173,39 @@ def count_excusals(records: Iterable[dict], now: dt.datetime, since: dict[fx.Sig
             if not isinstance(t, dict) or t.get("excused_by") != "corroboration":
                 continue
             sig = fx.Signature.from_dict(t.get("signature"))
-            if sig is None or (sig in since and at <= since[sig]):
+            if sig is None or (sig in since and at <= since[sig]) or key in groups.get(sig, set()):
                 continue
+            groups.setdefault(sig, set()).add(key)
             out.setdefault(sig, set()).add(str(rec.get("run_id")))
     return out
+
+
+def excusals_hold(api: Any, q: Quarantine) -> bool:
+    """Whether the marker's excusal runs are trusted merge-group verdicts that excused exactly this
+    signature by corroboration, from at least THRESHOLD distinct groups, in the window before it began.
+
+    Every workflow's GITHUB_TOKEN writes issues as the same bot, so an issue
+    alone does not prove the sweep wrote it; the records it cites must.
+    """
+    issue = api.json(f"repos/{api.repo}/issues/{q.number}")
+    data = MARKER_RE.findall((issue or {}).get("body") or "")
+    try:
+        runs = json.loads(data[0]).get("excusal_runs") if len(data) == 1 else None
+    except ValueError:
+        return False
+    if not isinstance(runs, list) or len(set(map(str, runs))) < THRESHOLD:
+        return False
+    floor = q.quarantined_at - dt.timedelta(days=WINDOW_DAYS)
+    records = []
+    for run in sorted(set(map(str, runs))):
+        rec = fx.read_verdict_record(api, run)
+        at = fx.parse_time((rec or {}).get("decided_at"))
+        if rec is None or at is None or not (floor <= at <= q.quarantined_at):
+            return False
+        if not fx.excused_by_corroboration(rec, q.signature):
+            return False
+        records.append(rec)
+    return len(count_excusals(records, q.quarantined_at, {}).get(q.signature, set())) >= THRESHOLD
 
 
 @dataclass(frozen=True)
@@ -310,13 +355,7 @@ def apply(repo: str, actions: list[Action], now: dt.datetime, write: Callable[[s
 # --------------------------------------------------------------------------
 
 
-class Api(fx.Api):
-    def raw_bytes(self, path: str) -> bytes | None:
-        try:
-            proc = self.runner(["gh", "api", path], capture_output=True, timeout=120)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return proc.stdout if proc.returncode == 0 else None
+Api = fx.Api
 
 
 def cmd_active(a: argparse.Namespace, *, api: Any = None, now: dt.datetime | None = None) -> int:
@@ -333,7 +372,7 @@ def cmd_active(a: argparse.Namespace, *, api: Any = None, now: dt.datetime | Non
     if issues is None:
         print("::notice title=flake-quarantine::quarantine issues unreadable; none applies")
         return 0
-    qs = active_quarantines(issues, lambda n: body_edited(api, n), now)
+    qs = active_quarantines(issues, lambda n: body_edited(api, n), now, evidence=lambda q: excusals_hold(api, q))
     out.write_text(json.dumps(quarantine_list(qs)) + "\n", encoding="utf-8")
     print(f"flake-quarantine: {len(qs)} active quarantine(s): " + ", ".join(f"#{q.number}" for q in qs))
     return 0

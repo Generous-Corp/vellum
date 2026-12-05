@@ -48,7 +48,12 @@ so the evidence is ctest's own output and the job logs.
      touch the test; and it passed in the merge-group run that proved main's
      tip;
    - or it is **quarantined** (point 2), and the group changes no file in
-     the test source's directory.
+     the test source's directory;
+   - and, on either path, it then passes 3 reruns in a row in the same build.
+     A failure that recurs, or a test that cannot be rerun, blocks.
+     Corroboration shows the failure also happens elsewhere; the rerun shows
+     it does not happen every time here, which is what rules out a change
+     that breaks the test outright.
 
    Merge-group runs never corroborate. A group carries every entry ahead of it
    in the queue, so a broken entry fails each group it joins, and those
@@ -62,8 +67,14 @@ so the evidence is ctest's own output and the job logs.
    quarantines exactly that signature only while it is open, carries both
    labels, was opened by the workflow's bot, has an assignee (the owner), its
    body was never edited, its marker starts within 10 minutes of the issue's
-   creation, and the expiry has not passed. The expiry is at most 14 days
-   after the issue was created; the sweep then removes the
+   creation, the expiry has not passed, and the runs its marker cites are
+   trusted merge-group verdicts that excused exactly that signature by
+   corroboration in the 7 days before it began. Every workflow's
+   `GITHUB_TOKEN` writes issues as the same bot, so the cited records, not
+   the issue's author, prove that the sweep wrote it. Excusals count once
+   per distinct set of group pull requests, so requeueing one entry three
+   times is one excusal. The expiry is at most 14 days after the issue was
+   created; the sweep then removes the
    `flake-quarantine` label and comments, and a new quarantine needs 3 fresh
    excusals and a new issue. The quarantined test still runs in the gate, and
    a failure with exactly its signature is reported as advisory by the judge
@@ -85,28 +96,41 @@ so the evidence is ctest's own output and the job logs.
      to the confirmations decided after it.
 
    The check runs in the `release-policy` lane, so a pull request that flips
-   the mode early fails its required checks. `flake_policy.py verify --repo`
-   re-reads every confirmed pair through the GitHub API for the pull request
-   that makes the flip.
+   the mode early fails its required checks. Before an excused failure may
+   pass in `enforce`, the judge step also runs `flake_policy.py verify`,
+   which re-reads every confirmed pair through the GitHub API: the decision
+   run's uploaded verdict record must have excused the test at the recorded
+   time in a group carrying the recorded head, and the later passing run's
+   tree must carry every pull request head of that group. It also refuses a
+   `shadow_since` earlier than the commit that added the policy file.
 
 4. **The base decides.** The gate reads the judge, the quarantine reader and
    the policy from main's tip below the queue entry (`git show`), never from
-   the entry's own tree. A pull request cannot change how its own group is
-   judged, and a base that predates them judges nothing.
+   the entry's own tree, so a pull request cannot change them by editing
+   them. The mode is read before the tests run; the judge's scripts are read
+   again after them, and the judge runs with the PATH recorded before them.
+   Code the tests run executes as the job's user, as it always could, and
+   is trusted no further than ctest itself: the token the judge needs is
+   never in the tests' environment, a rerun test does not see it, and what
+   that code could forge (a verdict record) only opens an issue that a
+   person must assign before it does anything. A base that predates the
+   scripts judges nothing.
 
 5. **Fail closed.** Every doubt means not excused: an unreadable or truncated
    API answer, a missing log or status file, a ctest summary that disagrees
    with the results it printed, a ctest exit other than 0 or 8, a run-first
    failure, an ambiguous pull request for a commit, a corroborating head whose
    ancestry cannot be read, a file list at GitHub's cap, an unreadable main
-   proof, an expired, unowned, edited or over-long quarantine, a malformed
-   policy, or a judgement past its 10-minute read budget.
+   proof, an expired, unowned, edited or over-long quarantine or one whose
+   cited records do not hold, a malformed policy, graduation evidence that
+   does not verify, or a judgement past its 4-minute read budget.
 
 ## Consequences
 
 Replayed against the captured history (the fixtures in
 `scripts/fixtures/flake`), the rule would have excused six of the eight
-ejections, corroborated by #990 and #997 (and #1014 for the last). It would
+ejections, corroborated by #990 and #997 (#997 and #1014 for the last), had
+their reruns passed; the logs cannot show that, since the test ran once. It would
 not have excused the first (06:27), because no other pull request had failed
 that way yet, nor the second, because `vellum.framework.design-ir-assets`
 failed in the same run with two failed checks. Each of the controls in
@@ -124,7 +148,15 @@ failure, so every test has already run when the judge reads the output.
 In `enforce`, the tests step continues on error and the judge step right
 after it fails the job unless the verdict excuses the run, and the native
 self-test runs only after that. In `shadow` the tests step fails the job as
-before.
+before; the only difference is that a failed run waits for the judge (at most
+its 10-minute step limit, usually well under a minute) before the job ends.
+
+Known limits, all on the side of not excusing: a failure in a `run-first`
+test ends the step before the rest of the suite runs, so it is never judged;
+the search for corroborating runs reads failed runs only, so a pull request
+run that failed and then passed on a re-run attempt is not counted; and the
+main-tip requirement is unreadable when main's tip was proved by a reused
+pull-request proof.
 
 Rejected alternatives: retrying a failed test (it hides real intermittent
 regressions and doubles the cost of a real failure); counting merge-group

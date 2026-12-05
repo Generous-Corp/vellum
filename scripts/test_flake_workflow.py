@@ -27,6 +27,7 @@ POLICY = "Read the flake policy from the base"
 JUDGE = "Judge a failed test run against known flakes"
 UPLOAD = "Upload the flake verdict"
 SELF_TEST = "Capture the native GPU self-test"
+GATE = "steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''"
 
 STUB_CTEST = r"""#!/bin/bash
 # A stand-in for ctest: -N lists, -R runs the run-first tests, -L picks a split half.
@@ -98,19 +99,21 @@ class WiringTests(unittest.TestCase):
         s = steps()
         self.assertIn("\n        id: tests\n", s[TESTS])
         self.assertIn("\n        continue-on-error: ${{ steps.flake.outputs.mode == 'enforce' }}\n", s[TESTS])
-        self.assertIn("\n        if: ${{ !cancelled() && steps.tests.outcome == 'failure' }}\n", s[JUDGE])
+        self.assertIn(f"\n        if: {GATE} && !cancelled() && steps.tests.outcome == 'failure'\n", s[JUDGE])
         self.assertIn("\n        continue-on-error: ${{ steps.flake.outputs.mode != 'enforce' }}\n", s[JUDGE])
-        self.assertIn("\n        timeout-minutes: 15\n", s[JUDGE])
-        self.assertIn("\n        if: github.event_name == 'merge_group' && ", s[POLICY])
+        self.assertIn("\n        timeout-minutes: 10\n", s[JUDGE])
+        self.assertIn(f"\n        if: {GATE} && github.event_name == 'merge_group'\n", s[POLICY])
         self.assertIn("\n        continue-on-error: true\n", s[POLICY])
         self.assertIn("\n        continue-on-error: true\n", s[UPLOAD])
         # The self-test keeps the tests step's condition and its implicit success().
         self.assertNotIn("always()", s[SELF_TEST])
         self.assertNotIn("continue-on-error", s[SELF_TEST])
 
-    def test_the_test_step_carries_no_token(self) -> None:
-        self.assertNotIn("GH_TOKEN", steps()[TESTS])
-        self.assertNotIn("github.token", steps()[TESTS])
+    def test_no_step_before_the_judge_carries_a_token(self) -> None:
+        for name in (POLICY, TESTS):
+            with self.subTest(name):
+                self.assertNotIn("GH_TOKEN", steps()[name])
+                self.assertNotIn("github.token", steps()[name])
 
     def test_the_judge_runs_only_code_from_the_base(self) -> None:
         for name in (POLICY, JUDGE):
@@ -118,6 +121,8 @@ class WiringTests(unittest.TestCase):
                 script = extract(name)
                 self.assertNotRegex(script, r"python3 [^\n]*\bscripts/flake_")
         self.assertIn('git show "$base:scripts/$name"', extract(POLICY))
+        self.assertIn('git show "$FLAKE_MAIN_SHA:scripts/$name"', extract(JUDGE))
+        self.assertIn('export PATH="$FLAKE_PATH"', extract(JUDGE))
 
 
 class TestsStepTests(unittest.TestCase):
@@ -166,25 +171,43 @@ class TestsStepTests(unittest.TestCase):
         self.assertIn("::error::ctest exited 0 (gpu tests) and 8", result.stdout)
 
 
+STUBS = {
+    # Records its arguments and exits $STUB_VERDICT.
+    "flake_exoneration.py": "import json, os, sys\n"
+                            "open(os.environ['RUNNER_TEMP'] + '/judge-args.json', 'w').write(json.dumps(sys.argv[1:]))\n"
+                            "sys.exit(int(os.environ.get('STUB_VERDICT', '1')))\n",
+    "flake_quarantine.py": "import sys\nopen(sys.argv[sys.argv.index('--out') + 1], 'w').write('{}')\n",
+    "flake_policy.py": "import os, sys\nsys.exit(int(os.environ.get('STUB_VERIFY', '0')))\n",
+    "flake_policy.json": "{}\n",
+}
+
+
 class JudgeStepTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.temp)
-        base = self.temp / "flake/base"
-        base.mkdir(parents=True)
+        self.repo = self.temp / "repo"
+        (self.repo / "scripts").mkdir(parents=True)
+        for name, text in STUBS.items():
+            (self.repo / "scripts" / name).write_text(text, encoding="utf-8")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "init", "-q", "-b", "main"], cwd=self.repo, check=True)
+        subprocess.run([*git, "add", "scripts"], cwd=self.repo, check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "base"], cwd=self.repo, check=True)
+        self.base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, check=True, text=True,
+                                   capture_output=True).stdout.strip()
+        # A stale or tampered copy under the runner's temp directory is never run.
+        (self.temp / "flake/base").mkdir(parents=True)
+        (self.temp / "flake/base/flake_exoneration.py").write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
         (self.temp / "flake/ctest").mkdir()
         (self.temp / "flake/ctest/status").write_text("gpu 0\nother 8\ncomplete\n", encoding="utf-8")
-        # A stand-in judge: records its arguments and exits $STUB_VERDICT.
-        (base / "flake_exoneration.py").write_text(
-            "import json, os, sys\n"
-            "open(os.environ['RUNNER_TEMP'] + '/judge-args.json', 'w').write(json.dumps(sys.argv[1:]))\n"
-            "sys.exit(int(os.environ.get('STUB_VERDICT', '1')))\n", encoding="utf-8")
         self.script = extract(JUDGE)
 
     def run_judge(self, **env: str) -> subprocess.CompletedProcess[str]:
         return run_script(self.script, {"RUNNER_TEMP": str(self.temp), "GITHUB_REPOSITORY": "o/r",
                                         "GITHUB_EVENT_NAME": "merge_group", "GITHUB_SHA": "a" * 40,
-                                        "GITHUB_WORKSPACE": "/w", **env}, self.temp)
+                                        "GITHUB_WORKSPACE": "/w", "FLAKE_MAIN_SHA": self.base,
+                                        "FLAKE_PATH": os.environ.get("PATH", "/usr/bin:/bin"), **env}, self.repo)
 
     def judged(self) -> list[str] | None:
         path = self.temp / "judge-args.json"
@@ -193,21 +216,25 @@ class JudgeStepTests(unittest.TestCase):
     def test_shadow_judges_but_never_decides(self) -> None:
         for verdict in ("0", "1"):
             with self.subTest(verdict=verdict):
-                result = self.run_judge(FLAKE_READY="true", FLAKE_MODE="shadow", FLAKE_MAIN_SHA="b" * 40,
-                                        STUB_VERDICT=verdict)
+                result = self.run_judge(FLAKE_READY="true", FLAKE_MODE="shadow", STUB_VERDICT=verdict)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 args = self.judged()
                 self.assertIn(f"gpu={self.temp}/ctest-gpu.out", args)
                 self.assertIn(f"other={self.temp}/ctest-other.out", args)
-                self.assertEqual(args[args.index("--main-sha") + 1], "b" * 40)
+                self.assertEqual(args[args.index("--main-sha") + 1], self.base)
+                self.assertEqual(args[args.index("--rerun-build-dir") + 1], "build-gpu")
 
-    def test_enforce_continues_only_on_an_excusing_verdict(self) -> None:
-        self.assertEqual(self.run_judge(FLAKE_READY="true", FLAKE_MODE="enforce", STUB_VERDICT="1").returncode, 1)
-        self.assertEqual(self.run_judge(FLAKE_READY="true", FLAKE_MODE="enforce", STUB_VERDICT="0").returncode, 0)
+    def test_enforce_continues_only_on_an_excusing_verdict_with_verified_evidence(self) -> None:
+        ready = {"FLAKE_READY": "true", "FLAKE_MODE": "enforce"}
+        self.assertEqual(self.run_judge(**ready, STUB_VERDICT="1").returncode, 1)
+        self.assertEqual(self.run_judge(**ready, STUB_VERDICT="0").returncode, 0)
+        self.assertEqual(self.run_judge(**ready, STUB_VERDICT="0", STUB_VERIFY="1").returncode, 1)
 
     def test_an_unjudged_failure_stands(self) -> None:
         self.assertEqual(self.run_judge(FLAKE_MODE="enforce", STUB_VERDICT="0").returncode, 1)
         self.assertIsNone(self.judged())
+        missing = self.run_judge(FLAKE_READY="true", FLAKE_MODE="enforce", STUB_VERDICT="0", FLAKE_MAIN_SHA="0" * 40)
+        self.assertEqual(missing.returncode, 1)
         (self.temp / "flake/ctest/status").unlink()
         self.assertEqual(self.run_judge(FLAKE_READY="true", FLAKE_MODE="enforce", STUB_VERDICT="0").returncode, 1)
         self.assertEqual(self.run_judge().returncode, 0, "shadow: nothing to judge, the failure already stands")
@@ -248,11 +275,15 @@ class PolicyStepTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
 
+    def without_path(self, outputs: dict[str, str]) -> dict[str, str]:
+        self.assertTrue(outputs.pop("path"))
+        return outputs
+
     def test_a_queue_entry_that_flips_its_own_policy_is_still_shadow(self) -> None:
         base = self.git("rev-parse", "HEAD")
         sha = self.entry({"schema": "vellum.flake-policy.v1", "mode": "enforce", "shadow_since": None,
                           "confirmed": [], "false_excusals": []})
-        self.assertEqual(self.outputs(sha), {"main_sha": base, "mode": "shadow", "ready": "true"})
+        self.assertEqual(self.without_path(self.outputs(sha)), {"main_sha": base, "mode": "shadow", "ready": "true"})
 
     def test_an_enforcing_base_turns_the_judge_on(self) -> None:
         # The positive control for the test above: the step does read `enforce`.
@@ -270,7 +301,7 @@ class PolicyStepTests(unittest.TestCase):
         (self.repo / "x").write_text("x", encoding="utf-8")
         self.git("add", "x")
         self.git("commit", "-q", "-m", "entry")
-        self.assertEqual(self.outputs(self.git("rev-parse", "HEAD")),
+        self.assertEqual(self.without_path(self.outputs(self.git("rev-parse", "HEAD"))),
                          {"main_sha": base, "mode": "enforce", "ready": "true"})
 
     def test_no_base_below_the_entry_judges_nothing(self) -> None:

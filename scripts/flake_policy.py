@@ -16,12 +16,16 @@ evidence:
 - false_excusals: a would-excuse decision later shown to be a real failure.
   Each one resets the count: only confirmations decided after it count.
 
+`check` reads only the file. `verify` re-reads every confirmed pair through
+the GitHub API (the uploaded verdict record, both runs, the confirming run's
+tree and log) and refuses a shadow_since earlier than the policy file itself;
+the merge-group judge step runs it before it lets an excused failure pass.
+
 Anything malformed, missing or contradictory reads as shadow, and `check`
 exits 1, so a pull request that flips the mode early fails its checks.
-`verify` re-reads every confirmed pair through the GitHub API.
 
     flake_policy.py check [--policy F]
-    flake_policy.py verify --repo O/R [--policy F]
+    flake_policy.py verify --repo O/R --shadow-floor ISO [--policy F]
 """
 from __future__ import annotations
 
@@ -145,29 +149,61 @@ def check(policy: Any, now: dt.datetime) -> tuple[int, str]:
 
 
 def verify_pair(api: Any, entry: dict, repo: str) -> str | None:
-    """Why a confirmed pair does not hold, or None when the API shows it."""
+    """Why a confirmed pair does not hold, or None when the API shows it.
+
+    The decision run must be a trusted merge-group run whose uploaded verdict
+    record excused the test, at the recorded time, in a group carrying the
+    recorded pull request head. The confirming run must be a later trusted
+    merge-group run that passed, whose tree carries every pull request head of
+    the decision's group, and whose log shows the test passing.
+    """
     import flake_exoneration as fx  # imported here so `check` needs no sibling module
 
+    rec = fx.read_verdict_record(api, entry["run_id"])
+    if rec is None:
+        return "the decision run has no trusted verdict record"
+    if not rec.get("excused") or not any(isinstance(t, dict) and t.get("test") == entry["test"]
+                                         and t.get("excused_by") for t in rec.get("tests") or []):
+        return "the decision's record did not excuse the test"
+    if fx.parse_time(rec.get("decided_at")) != _time(entry["decided_at"]):
+        return "decided_at differs from the decision's record"
+    heads = rec.get("group_heads")
+    if (not isinstance(heads, list) or entry["head_sha"] not in heads
+            or entry["pr"] not in (rec.get("group_prs") or [])):
+        return "the decision's group does not carry the recorded pull request head"
     decided = api.json(f"repos/{repo}/actions/runs/{entry['run_id']}")
     confirming = api.json(f"repos/{repo}/actions/runs/{entry['confirming_run_id']}")
-    for name, run in (("decision", decided), ("confirming", confirming)):
-        if not fx.trusted_run(run, repo, "merge_group"):
-            return f"the {name} run is not this repository's merge-group gpu-macos run"
-    if decided.get("conclusion") != "failure" or confirming.get("conclusion") != "success":
-        return "the decision run did not fail or the confirming run did not pass"
-    if (fx.parse_time(confirming.get("created_at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc)) <= (
-            fx.parse_time(decided.get("created_at")) or dt.datetime.max.replace(tzinfo=dt.timezone.utc)):
-        return "the confirming run did not start after the decision run"
-    for run in (decided, confirming):
-        scope = fx.read_scope(api, run["head_branch"].rsplit("-", 1)[-1], run["head_sha"])
-        if not scope.read or entry["pr"] not in scope.prs or entry["head_sha"] not in scope.heads:
-            return f"run {run['id']} does not carry pull request #{entry['pr']} at {entry['head_sha']}"
+    if (decided or {}).get("conclusion") != "failure":
+        return "the decision run did not fail"
+    if not fx.trusted_run(confirming, repo, "merge_group") or confirming.get("conclusion") != "success":
+        return "the confirming run is not a passing merge-group gpu-macos run of this repository"
+    started = fx.parse_time(confirming.get("created_at"))
+    if started is None or started <= _time(entry["decided_at"]):
+        return "the confirming run did not start after the decision"
+    scope = fx.read_scope(api, str(rec.get("main_sha")), str(confirming.get("head_sha")))
+    if not scope.read or not set(heads) <= scope.heads:
+        return "the confirming run does not carry every pull request head of the decision's group"
     job = fx.proof_job(api, entry["confirming_run_id"])
     log = api.job_log(job.get("id")) if job else None
     seen = fx.read_job_log(log) if log else None
     if seen is None or entry["test"] not in seen.passed or entry["test"] in seen.not_passed:
         return "the confirming run's log does not show the test passing"
     return None
+
+
+def verify(api: Any, policy: dict, repo: str, shadow_floor: dt.datetime | None) -> list[str]:
+    """Every reason the recorded graduation evidence does not hold; empty when it does."""
+    out = []
+    since = _time(policy.get("shadow_since"))
+    if shadow_floor is None:
+        out.append("the time the policy file was added is unknown")
+    elif since is None or since < shadow_floor:
+        out.append("shadow_since is earlier than the policy file itself")
+    for entry in policy["confirmed"]:
+        why = verify_pair(api, entry, repo)
+        if why:
+            out.append(f"run {entry['run_id']} -> {entry['confirming_run_id']}: {why}")
+    return out
 
 
 def main(argv: list[str]) -> int:
@@ -178,6 +214,8 @@ def main(argv: list[str]) -> int:
     v = sub.add_parser("verify")
     v.add_argument("--repo", required=True)
     v.add_argument("--policy", default=str(DEFAULT_PATH))
+    v.add_argument("--shadow-floor", default="",
+                   help="when scripts/flake_policy.json was added (git log --diff-filter=A --format=%%cI)")
     a = ap.parse_args(argv[1:])
     policy = load(a.policy)
     now = dt.datetime.now(dt.timezone.utc)
@@ -191,14 +229,15 @@ def main(argv: list[str]) -> int:
         return 1
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import flake_exoneration as fx
-    api = fx.Api(a.repo)
-    failures = 0
-    for entry in policy["confirmed"]:
-        why = verify_pair(api, entry, a.repo)
-        print(f"run {entry['run_id']} -> {entry['confirming_run_id']}: {why or 'confirmed'}")
-        failures += 1 if why else 0
-    return 1 if failures else 0
-
+    try:
+        reasons = verify(fx.Api(a.repo), policy, a.repo, _time(a.shadow_floor))
+    except Exception as exc:  # noqa: BLE001 - anything unread fails the verification
+        reasons = [f"verification could not finish ({exc!r})"]
+    for reason in reasons:
+        print(f"flake policy verify: {reason}", file=sys.stderr)
+    if not reasons:
+        print(f"flake policy verify: {len(policy['confirmed'])} confirmed pair(s) hold")
+    return 1 if reasons else 0
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

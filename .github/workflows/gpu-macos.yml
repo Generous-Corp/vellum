@@ -1133,18 +1133,17 @@ jobs:
 
       # A failed test in a merge group is judged by scripts/flake_exoneration.py
       # (decisions/0017). The judge, its policy (scripts/flake_policy.json) and
-      # the quarantine reader come from the base this entry is judged against,
-      # never from the group's own tree, so a pull request cannot change how
-      # its own group is judged. Without a readable base, or before the base
-      # carries them, nothing is judged and every failure stands.
+      # the quarantine reader come from main's tip below this entry, never from
+      # the entry's own tree. This step reads the mode before the tests run;
+      # the judge step reads the scripts again after them. Without a readable
+      # base, or before the base carries them, nothing is judged and every
+      # failure stands.
       - name: Read the flake policy from the base
         id: flake
-        if: github.event_name == 'merge_group' && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'merge_group'
         # Never fails the proof: without its outputs the failure stands.
         continue-on-error: true
         timeout-minutes: 5
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           dir="$RUNNER_TEMP/flake"
@@ -1166,12 +1165,11 @@ jobs:
              grep -qx 'flake policy: enforce'; then
             mode=enforce
           fi
-          python3 -I "$dir/base/flake_quarantine.py" active --repo "$GITHUB_REPOSITORY" \
-            --policy "$dir/base/flake_policy.json" --out "$dir/quarantines.json" ||
-            echo '{}' > "$dir/quarantines.json"
+          # The judge step restores this PATH: the tests can change later steps' PATH.
           {
             echo "main_sha=$base"
             echo "mode=$mode"
+            echo "path=$PATH"
             echo "ready=true"
           } >> "$GITHUB_OUTPUT"
           echo "::notice::Flake judgement mode: $mode"
@@ -1276,14 +1274,15 @@ jobs:
       # verdict, which flake-quarantine.yml and the graduation count read.
       - name: Judge a failed test run against known flakes
         id: judge
-        if: ${{ !cancelled() && steps.tests.outcome == 'failure' }}
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && !cancelled() && steps.tests.outcome == 'failure'
         continue-on-error: ${{ steps.flake.outputs.mode != 'enforce' }}
-        timeout-minutes: 15
+        timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
           FLAKE_READY: ${{ steps.flake.outputs.ready }}
           FLAKE_MODE: ${{ steps.flake.outputs.mode }}
           FLAKE_MAIN_SHA: ${{ steps.flake.outputs.main_sha }}
+          FLAKE_PATH: ${{ steps.flake.outputs.path }}
         run: |
           set -uo pipefail
           dir="$RUNNER_TEMP/flake"
@@ -1294,6 +1293,21 @@ jobs:
             fi
             exit 0
           fi
+          export PATH="$FLAKE_PATH"
+          export VELLUM_MIRROR_LIVE_GPU=1
+          judge="$(mktemp -d "$RUNNER_TEMP/flake-judge.XXXXXX")"
+          for name in flake_exoneration.py flake_policy.py flake_quarantine.py flake_policy.json; do
+            if ! git show "$FLAKE_MAIN_SHA:scripts/$name" > "$judge/$name" 2>/dev/null; then
+              echo "::notice::The base has no scripts/$name; this failure stands"
+              if [ "${FLAKE_MODE:-}" = enforce ]; then
+                exit 1
+              fi
+              exit 0
+            fi
+          done
+          python3 -I "$judge/flake_quarantine.py" active --repo "$GITHUB_REPOSITORY" \
+            --policy "$judge/flake_policy.json" --out "$judge/quarantines.json" ||
+            echo '{}' > "$judge/quarantines.json"
           outputs=()
           while read -r part _; do
             case "$part" in
@@ -1302,21 +1316,29 @@ jobs:
             esac
           done < "$dir/ctest/status"
           verdict=0
-          python3 -I "$dir/base/flake_exoneration.py" judge --repo "$GITHUB_REPOSITORY" \
-            --event "$GITHUB_EVENT_NAME" --merge-sha "$GITHUB_SHA" --main-sha "${FLAKE_MAIN_SHA:-}" \
+          python3 -I "$judge/flake_exoneration.py" judge --repo "$GITHUB_REPOSITORY" \
+            --event "$GITHUB_EVENT_NAME" --merge-sha "$GITHUB_SHA" --main-sha "$FLAKE_MAIN_SHA" \
             --workspace "$GITHUB_WORKSPACE" --status-file "$dir/ctest/status" \
-            ${outputs[@]+"${outputs[@]}"} --quarantines "$dir/quarantines.json" \
-            --policy "$dir/base/flake_policy.json" --record-out "$dir/record/flake-verdict.json" || verdict=$?
+            ${outputs[@]+"${outputs[@]}"} --quarantines "$judge/quarantines.json" \
+            --policy "$judge/flake_policy.json" --rerun-build-dir build-gpu \
+            --record-out "$dir/record/flake-verdict.json" || verdict=$?
           if [ "${FLAKE_MODE:-}" != enforce ]; then
             exit 0
           fi
           if [ "$verdict" -ne 0 ]; then
             exit 1
           fi
+          # Enforcing also needs the policy's graduation evidence to hold.
+          floor="$(git log --diff-filter=A --format=%cI "$FLAKE_MAIN_SHA" -- scripts/flake_policy.json | tail -n 1)"
+          if ! python3 -I "$judge/flake_policy.py" verify --repo "$GITHUB_REPOSITORY" \
+               --policy "$judge/flake_policy.json" --shadow-floor "$floor"; then
+            echo "::error::The flake policy's graduation evidence does not verify; this failure stands"
+            exit 1
+          fi
           echo "::warning::Every failed test is a known flake; the proof continues"
 
       - name: Upload the flake verdict
-        if: ${{ !cancelled() && (steps.judge.outcome == 'success' || steps.judge.outcome == 'failure') }}
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && !cancelled() && steps.judge.outcome != 'skipped' && steps.judge.outcome != ''
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
