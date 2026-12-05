@@ -819,6 +819,7 @@ class LinuxCoveredSelectionTest(unittest.TestCase):
             "base unreadable": (doc, "", self.lanes(), "pull_request"),
             "base maps another script": (doc, self.manifest({"vellum.t": "tools/u.py"}), self.lanes(), "pull_request"),
             "claim misses the event": (doc, doc, self.lanes(claim={**CLAIM, "events": ["merge_group"]}), "pull_request"),
+            "claim misses the queue": (doc, doc, self.lanes(claim={**CLAIM, "events": ["pull_request"]}), "pull_request"),
             "entry passes arguments": (doc, doc, self.lanes({"args": ["--x"]}), "pull_request"),
             "no claim": (doc, doc, {"schema": "vellum.ci-lanes.v1", "lanes": {"x": [{"script": "tools/t.py"}]},
                                     "elsewhere": {}}, "pull_request"),

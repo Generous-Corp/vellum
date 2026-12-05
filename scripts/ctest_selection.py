@@ -27,8 +27,9 @@ selecting a partial set.
 
 linux-covered selects a test only when the change's manifest and the base's
 both map it to the same script, so a change can neither exempt a test of its
-own nor keep an exemption the base made for a different command. Any other
-event than pull_request or merge_group selects nothing.
+own nor keep an exemption the base made for a different command. The claim
+must cover both pull_request and merge_group, so a pull-request proof a queue
+run reuses left out what the queue run would. Any other event selects nothing.
 """
 from __future__ import annotations
 
@@ -116,7 +117,10 @@ def linux_covered(head: str, base: str, lanes: Path, event: str) -> list[str]:
     if not agreed:
         return []
     claimed = load_lanes(lanes)
-    return sorted(name for name, script in agreed.items() if event in claimed.get(script, set()))
+    # A claim must cover both events: a pull-request proof can be reused by a
+    # queue run, so the two must leave out the same tests.
+    return sorted(name for name, script in agreed.items()
+                  if claimed.get(script, set()) >= set(COVERED_EVENTS))
 
 
 def read(path: str) -> str:
