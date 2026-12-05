@@ -67,9 +67,33 @@
 }
 @end
 
+// Counts the times the observed view is asked to redraw after `armed` is set.
+@interface RedrawCounter : NSObject
+@property(nonatomic) BOOL armed;
+@property(nonatomic) int afterArmed;
+@end
+
+@implementation RedrawCounter
+- (void)observeValueForKeyPath:(NSString*)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary*)change
+                       context:(void*)context {
+    if (_armed) ++_afterArmed;
+}
+@end
+
 namespace {
 
 using namespace vellum::view;
+
+// A text field that runs a callback when it loses focus.
+struct BlurCallbackField final : vellum::view::TextEditor {
+    std::function<void()> on_blur;
+    void on_focus_changed(bool gained) override {
+        TextEditor::on_focus_changed(gained);
+        if (!gained && on_blur) on_blur();
+    }
+};
 
 // A text field that counts how often it lost focus.
 struct CountingField final : TextEditor {
@@ -895,6 +919,93 @@ FRAMEWORK_TEST(a_dialog_tab_handler_may_destroy_the_editor) {
         [daw.window.firstResponder keyDown:tab];
         CHECK(e.host == nullptr);
         CHECK(daw.daw_downs() == 0);
+    }
+}
+
+// The DAW takes the keyboard (moves first responder to its own control) and the
+// field's focus-loss callback closes the editor. Once the editor is closed the
+// host must not message its view again.
+FRAMEWORK_TEST(a_host_grab_whose_blur_closes_the_editor_leaves_its_view_alone) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        for (const bool forwarded : {true, false}) {
+            Daw daw;
+            Editor e;
+            CHECK(e.open(daw.content));
+            if (!e.view)
+                return;
+            auto field_owned = std::make_unique<BlurCallbackField>();
+            BlurCallbackField* field = field_owned.get();
+            field->set_bounds({10, 60, 150, 40});
+            e.root.add_child(std::move(field_owned));
+            transfer_input_focus(e.root, field);
+            e.sync();
+            CHECK(daw.window.firstResponder == e.view);
+
+            NSView* view = e.view;
+            RedrawCounter* counter = [RedrawCounter new];
+            [view addObserver:counter forKeyPath:@"needsDisplay" options:0 context:nullptr];
+            field->on_blur = [&e, counter] {
+                e.host.reset();
+                counter.armed = YES;
+            };
+            if (forwarded) {
+                // A chord the field declines goes to the DAW, which moves the
+                // keyboard to its own control while handling it.
+                daw.content.redirectTo = daw.keys;
+                [daw.window.firstResponder
+                    keyDown:daw.key(NSEventTypeKeyDown, @"s", 1, NSEventModifierFlagCommand)];
+            } else {
+                // The user clicks one of the DAW's own controls.
+                [daw.window makeFirstResponder:daw.keys];
+            }
+            CHECK(e.host == nullptr);
+            CHECK(daw.window.firstResponder == daw.keys);
+            CHECK(counter.afterArmed == 0);
+            [view removeObserver:counter forKeyPath:@"needsDisplay"];
+        }
+    }
+}
+
+// The DAW takes the keyboard while handling a forwarded Space and gets its
+// release directly. Later a dialog opens: Space presses its button rather than
+// going to the DAW as if it were still the old press.
+FRAMEWORK_TEST(a_dialog_after_a_host_grab_keeps_its_keys) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        auto popover_owned = std::make_unique<View>();
+        View* popover = popover_owned.get();
+        popover->set_bounds({50, 50, 200, 100});
+        e.root.add_child(std::move(popover_owned));
+        popover->claim_overlay();
+        popover->set_overlay_consumes_outside_click(true);
+        e.sync();
+        CHECK(daw.window.firstResponder == e.view);
+
+        daw.content.redirectTo = daw.keys;
+        [daw.window.firstResponder keyDown:daw.key(NSEventTypeKeyDown, @" ", 49)];
+        CHECK(daw.daw_downs() == 1);
+        CHECK(daw.window.firstResponder == daw.keys);
+        [daw.window.firstResponder keyUp:daw.key(NSEventTypeKeyUp, @" ", 49)];
+        daw.content.redirectTo = nil;
+
+        removed_views().push_back(e.root.remove_child(popover));
+        std::vector<std::unique_ptr<View>> controls;
+        controls.push_back(std::make_unique<PressButton>());
+        auto* button = static_cast<PressButton*>(controls.back().get());
+        open_dialog(e, std::move(controls));
+        transfer_input_focus(e.root, button);
+        e.sync();
+        CHECK(daw.window.firstResponder == e.view);
+
+        daw.press(@" ", 49);
+        CHECK(button->presses == 1);
+        CHECK(daw.daw_downs() == 1);
     }
 }
 

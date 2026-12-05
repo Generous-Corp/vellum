@@ -175,6 +175,18 @@ std::set<std::pair<const void*, unsigned short>>& forwarded_presses() {
     return codes;
 }
 
+// The DAW has taken the keyboard from this editor view: every press it was
+// forwarded is the DAW's now, release included, and none may route a later
+// press of the same key past the editor.
+void forget_forwarded_presses(NSView* host) {
+    auto& presses = forwarded_presses();
+    const void* id = (__bridge const void*)host;
+    for (auto it = presses.begin(); it != presses.end();) {
+        if (it->first == id) it = presses.erase(it);
+        else ++it;
+    }
+}
+
 struct KeyHandoff {
     explicit KeyHandoff(NSView* view) : prior(g_key_handoff_view) { g_key_handoff_view = view; }
     ~KeyHandoff() { g_key_handoff_view = prior; }
@@ -182,18 +194,22 @@ struct KeyHandoff {
 };
 
 // The host took the keyboard: end the input of a focused text field or
-// navigation view so it does not take the keyboard straight back.
+// navigation view so it does not take the keyboard straight back. The focus
+// callback may close the editor, so the view is kept alive across it and the
+// editor is checked again before the view is touched.
 void end_editor_key_input(NSView* host) {
+    CFAutorelease(CFRetain((__bridge CFTypeRef)host));
     objc_setAssociatedObject(host, &kPriorResponderKey, nil, OBJC_ASSOCIATION_RETAIN);
-    if (View* root = ((VellumMirrorView*)host).rootView) {
-        if (View* focus = focused_under(root)) {
-            if (focus->accepts_text_input() || focus->accepts_navigation_input()) {
-                focus->release_input_focus();
-                focus->on_focus_changed(false);
-                [host setNeedsDisplay:YES];
-            }
-        }
-    }
+    forget_forwarded_presses(host);
+    View* root = ((VellumMirrorView*)host).rootView;
+    if (root == nullptr) return;
+    View* focus = focused_under(root);
+    if (focus == nullptr || (!focus->accepts_text_input() && !focus->accepts_navigation_input()))
+        return;
+    focus->release_input_focus();
+    focus->on_focus_changed(false);
+    if (((VellumMirrorView*)host).rootView != root) return;  // the callback closed the editor
+    [host setNeedsDisplay:YES];
 }
 
 // The responder to restore is kept as an address only and never dereferenced:
