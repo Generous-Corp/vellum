@@ -106,9 +106,10 @@ public:
     struct Options {
         Size size = {400, 300};
         /// Request GPU rendering. Without it the macOS host paints with Skia's
-        /// raster backend and creates no GPU device. When GPU initialization
-        /// fails the macOS host falls back to that path, and a root that
-        /// requires_gpu_host() shows a notice saying so.
+        /// raster backend and creates no Metal or Dawn device. When GPU
+        /// initialization fails the macOS host falls back to that path. A root
+        /// that requires_gpu_host() but is painted on the CPU, either way,
+        /// shows a notice saying so.
         bool use_gpu = false;
 
         /// Presentation policy for this host. Embedded plug-in editors default

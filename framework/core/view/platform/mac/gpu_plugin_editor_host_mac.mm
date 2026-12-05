@@ -393,8 +393,13 @@ public:
         : root_(root), size_(o.size), background_rgb_(o.background_rgb),
           shares_keyboard_(o.keyboard == Options::Keyboard::shared_with_host) {
         mark_gpu_surface_pending();
+        // An editor that asks for no GPU paints on the CPU: no Metal device,
+        // no Dawn device, no Graphite context, no pipelines. Offscreen or not,
+        // the same choice holds, so a capture shows the path the editor uses.
+        const bool wants_gpu = o.use_gpu;
         view_ = [[host_class(shares_keyboard_) alloc]
-            initWithFrame:NSMakeRect(0, 0, size_.width, size_.height)];
+            initWithFrame:NSMakeRect(0, 0, size_.width, size_.height)
+            createsDevice:wants_gpu ? YES : NO];
         view_.rootView = &root_;
         view_.backgroundRGB = background_rgb_;
         view_.hostOwnsRootLayout = YES;
@@ -403,11 +408,7 @@ public:
         // frame on the main run loop (see queue_paint()).
         view_.repaintBlock = ^{ this->queue_paint(); };
         view_.backingChangedBlock = ^{ this->handle_backing_change(); };
-        // An editor that asks for no GPU paints on the CPU: no Dawn device,
-        // no Graphite context, no pipelines. Offscreen or not, the same
-        // choice holds, so a capture shows the path the editor really uses.
-        const bool wants_gpu = o.use_gpu;
-        if (wants_gpu && !gpu_init_fails_for_testing())
+        if (wants_gpu && gpu_init_failure_for_testing() != GpuInitFailure::create)
             gpu_ = render::GpuSurface::create_dawn();
         if (gpu_) {
             render::GpuSurface::Config c;
@@ -418,7 +419,8 @@ public:
             // no surface to present to.
             c.native_surface_handle =
                 o.offscreen ? nullptr : (__bridge void*)view_.metalLayer;
-            if (gpu_->initialize(c)) {
+            if (gpu_->initialize(c) &&
+                gpu_init_failure_for_testing() != GpuInitFailure::after_surface) {
                 render::SkiaSurface::Config sc;
                 sc.width = size_.width; sc.height = size_.height;
                 sc.scale_factor = static_cast<float>(scale);
@@ -434,18 +436,26 @@ public:
             gpu_.reset();
             cpu_paint_ = true;
             // A GPU editor whose device could not be made still opens,
-            // painted on the CPU, rather than staying blank.
-            if (wants_gpu) {
+            // painted on the CPU, rather than staying blank. Said once per
+            // process: every later editor would fail the same way.
+            static std::atomic<bool> fallback_logged{false};
+            if (wants_gpu && !fallback_logged.exchange(true))
                 runtime::log_warn("[plugin-gpu-host] gpu init failed falling_back=cpu-paint");
-                if (root_.requires_gpu_host()) show_gpu_unavailable_notice();
-            }
+            // However it got here, a root that needs the GPU says it has none.
+            if (root_.requires_gpu_host()) show_gpu_unavailable_notice();
         }
     }
-    // VELLUM_TEST_PLUGIN_GPU_INIT_FAILS=1 makes GPU initialization fail, so a
-    // test can drive the CPU fallback on a machine that has a GPU.
-    static bool gpu_init_fails_for_testing() {
+    // VELLUM_TEST_PLUGIN_GPU_INIT_FAILS makes GPU initialization fail, so a
+    // test can drive the CPU fallback on a machine that has a GPU: `1` before
+    // the device is created, `after-surface` once Dawn has configured the
+    // layer's surface (Graphite then fails).
+    enum class GpuInitFailure { none, create, after_surface };
+    static GpuInitFailure gpu_init_failure_for_testing() {
         const char* v = std::getenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS");
-        return v && v[0] == '1';
+        if (!v) return GpuInitFailure::none;
+        if (std::string(v) == "1") return GpuInitFailure::create;
+        if (std::string(v) == "after-surface") return GpuInitFailure::after_surface;
+        return GpuInitFailure::none;
     }
     // A view that needs the GPU says so in its own tree when it does not get
     // one: a label, which accessibility reads like any other.

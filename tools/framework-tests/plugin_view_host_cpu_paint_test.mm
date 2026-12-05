@@ -193,6 +193,10 @@ FRAMEWORK_TEST(an_editor_that_asks_for_no_gpu_makes_no_gpu_surface_and_paints_on
     if (!host) return;
     CHECK(host->gpu_surface() == nullptr);
     CHECK(!host->is_gpu_backed());
+    // Not even a Metal device: the layer never asked for one.
+    NSView* view = (__bridge NSView*)host->native_handle();
+    CHECK([view.layer isKindOfClass:[CAMetalLayer class]] &&
+          ((CAMetalLayer*)view.layer).device == nil);
     NSWindow* window = shown_window();
     host->attach_to_parent((__bridge void*)window.contentView);
     // Painted inside attach: the image is on the layer before attach returns.
@@ -223,28 +227,94 @@ FRAMEWORK_TEST(a_cpu_editor_paints_again_only_when_asked) {
     [window close];
 }
 
+// The first host in this process whose GPU initialization fails: the warning
+// is said once for the process, not once per host or per frame.
 FRAMEWORK_TEST(a_failed_gpu_initialization_falls_back_to_the_cpu_and_says_so_once) {
     LogCapture log;
-    ::setenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS", "1", 1);
+    for (int open = 0; open < 2; ++open) {
+        ::setenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS", "1", 1);
+        SceneRoot root;
+        auto host = make_host(root, true);
+        ::unsetenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS");
+        CHECK(host != nullptr);
+        if (!host) return;
+        CHECK(host->gpu_surface() == nullptr);
+        NSWindow* window = shown_window();
+        host->attach_to_parent((__bridge void*)window.contentView);
+        CHECK(has_content(layer_pixels(*host)));
+        for (int i = 0; i < 3; ++i) {
+            host->repaint();
+            run_queued_frames();
+        }
+        // A view that does not need the GPU gets no notice.
+        CHECK(root.child_count() == 0);
+        host->detach();
+        host.reset();
+        [window close];
+    }
+    CHECK(log.fallbacks->load() == 1);
+}
+
+// GPU initialization that fails after Dawn has configured the layer's
+// surface: the editor still opens on the CPU, with the scene on the layer.
+FRAMEWORK_TEST(a_gpu_initialization_that_fails_after_the_surface_falls_back_too) {
+    ::setenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS", "after-surface", 1);
     SceneRoot root;
     auto host = make_host(root, true);
     ::unsetenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS");
-    CHECK(host != nullptr);
+    CHECK(host != nullptr && host->gpu_surface() == nullptr);
     if (!host) return;
-    CHECK(host->gpu_surface() == nullptr);
     NSWindow* window = shown_window();
     host->attach_to_parent((__bridge void*)window.contentView);
     CHECK(has_content(layer_pixels(*host)));
-    for (int i = 0; i < 3; ++i) {
-        host->repaint();
-        run_queued_frames();
-    }
-    CHECK(log.fallbacks->load() == 1);
-    // A view that does not need the GPU gets no notice.
-    CHECK(root.child_count() == 0);
     host->detach();
     host.reset();
     [window close];
+}
+
+// A resize and a reopen each put a new frame on the layer at the new size.
+FRAMEWORK_TEST(a_cpu_editor_presents_after_a_resize_and_a_reopen) {
+    NSWindow* window = shown_window();
+    const size_t scale = size_t(window.backingScaleFactor);
+    {
+        SceneRoot root;
+        auto host = make_host(root, false);
+        host->attach_to_parent((__bridge void*)window.contentView);
+        const auto frames = host->presented_frame_count();
+        host->set_size(200, 120);
+        CHECK(host->presented_frame_count() > frames);
+        const Pixels resized = layer_pixels(*host);
+        CHECK(has_content(resized));
+        CHECK(resized.width == 200 * scale && resized.height == 120 * scale);
+        host->detach();
+    }
+    SceneRoot root;
+    auto reopened = make_host(root, false);
+    reopened->attach_to_parent((__bridge void*)window.contentView);
+    const Pixels frame = layer_pixels(*reopened);
+    CHECK(has_content(frame));
+    CHECK(frame.width == 160 * scale);
+    reopened->detach();
+    reopened.reset();
+    [window close];
+}
+
+// A root that needs the GPU but was given a CPU host by default, through
+// default Options or the Size overload, says so just the same.
+FRAMEWORK_TEST(a_root_that_needs_the_gpu_on_a_default_host_shows_the_notice) {
+    {
+        SceneRoot root;
+        root.set_requires_gpu_host(true);
+        auto host = make_host(root, false);
+        CHECK(root.child_count() == 1);
+    }
+    SceneRoot root;
+    root.set_requires_gpu_host(true);
+    auto host = PluginViewHost::create(root, PluginViewHost::Size{160, 100});
+    CHECK(host != nullptr && host->gpu_surface() == nullptr);
+    CHECK(root.child_count() == 1);
+    host.reset();
+    CHECK(root.child_count() == 0);
 }
 
 FRAMEWORK_TEST(an_editor_that_needs_the_gpu_shows_a_notice_in_its_view_tree_without_one) {
