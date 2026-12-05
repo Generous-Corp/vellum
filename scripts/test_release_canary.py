@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,15 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_canary as rc  # noqa: E402
 import version_at_land  # noqa: E402
+
+
+# Fixture repositories must not read the developer's git configuration. A
+# global tag.gpgsign, for one, turns every bare `git tag` into an annotated tag
+# that needs a message; CI runners have no global configuration at all. Every
+# git this process starts, in a fixture or in the code under test, inherits this.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+
 
 CMAKE = "cmake_minimum_required(VERSION 3.24)\nproject(Vellum\n    VERSION {version}\n    LANGUAGES CXX)\n"
 
