@@ -234,7 +234,14 @@ tests the base lists as `cheap-lane-extra` in `scripts/ctest_classes.json`
 need that archive). The list and the script that reads it come from the base,
 so a pull request cannot drop a test from the lane. The full proof runs the
 manifest's `run-first` tests before the rest of ctest, so the tests that most
-often fail end the job early. `sterile-consumer` prints a notice on a hosted runner. The
+often fail end the job early. On a pull request or queue run it runs the
+gpu-labelled tests in one ctest process and the pr-fast and slow tests in a
+second, side by side (`VELLUM_CTEST_PARALLEL=off` makes every run serial), and
+it leaves out the tests the manifest lists under `linux-covered`: each runs a
+script that a required Linux check runs on the same commit, as the
+`linux_covered` claim in `scripts/ci_lanes.json` records. Only a test the base
+lists with the same script is left out. Pushes, tags and the nightly run stay
+serial and run every test. `sterile-consumer` prints a notice on a hosted runner. The
 merge group runs the full GPU proof and `sterile-consumer` exactly as before,
 on the merged tree, so `main` keeps its guarantee. The cheap lane writes no
 `vellum-gpu-proof-tree` receipt, so the merge group never reuses a cheap run in
