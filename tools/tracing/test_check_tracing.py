@@ -63,5 +63,114 @@ class SymbolInspection(unittest.TestCase):
         self.assertTrue(any("failed" in e for e in errors), errors)
 
 
+REGISTRY = "__ZN8perfetto20perfetto_track_event8internal17kCategoryRegistryE"
+MUXER = "__ZN8perfetto8internal12TracingMuxer9instance_E"
+STATE = "__ZN8perfetto20perfetto_track_event8internal24g_category_state_storageE"
+ATTACH = "__ZN6vellum7runtime7Tracing6attachEv"
+
+
+def nm_by_flag(defined: str, undefined: str):
+    """nm -U lists `defined`, nm -u lists `undefined`."""
+    def run(argv, **_):
+        return subprocess.CompletedProcess(argv, 0, defined if argv[1] == "-U" else undefined, "")
+    return mock.patch.object(ct.subprocess, "run", side_effect=run)
+
+
+class ConsumerImage(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.image = Path(self.dir.name) / "vellum-framework-trace-consumer-test"
+        self.image.write_bytes(b"")
+        self.uses = f"{REGISTRY}\n{MUXER}\n{ATTACH}\n"
+
+    def test_an_image_that_resolves_everything_from_the_foundation_passes(self):
+        # The consumer's own instantiations name the registry as a template
+        # argument; they are not the registry.
+        local_template = (
+            "0000000000001000 t __ZN8perfetto10DataSourceINS_8internal20TrackEventDataSourceE9tls_stateE\n"
+            "0000000000001100 t __ZN8perfetto8internal10TrackEventIXadL_ZNS_20perfetto_track_event"
+            "8internal17kCategoryRegistryEEEE20TraceForCategoryBodyIJmEEEvjRKT_\n")
+        with nm_by_flag(local_template, self.uses):
+            self.assertEqual(ct.consumer_errors(self.image), [])
+
+    def test_an_image_carrying_its_own_runtime_fails(self):
+        # Linked with a second Perfetto, the image defines the muxer and the
+        # registry (hidden or not) instead of referencing them.
+        impl = "__ZN8perfetto8internal16TracingMuxerImpl11InitializeEv"
+        for symbol in (MUXER, REGISTRY, STATE, impl):
+            with self.subTest(symbol=symbol), nm_by_flag(f"0000000000002000 t {symbol}", self.uses):
+                errors = ct.consumer_errors(self.image)
+                self.assertTrue(any("defines Perfetto runtime state" in e for e in errors), errors)
+
+    def test_an_image_that_no_longer_references_the_registry_fails(self):
+        with nm_by_flag("", f"{ATTACH}\n"):
+            errors = ct.consumer_errors(self.image)
+        self.assertTrue(any("category registry" in e for e in errors), errors)
+
+    def test_an_image_that_no_longer_calls_the_session_api_fails(self):
+        with nm_by_flag("", f"{REGISTRY}\n"):
+            errors = ct.consumer_errors(self.image)
+        self.assertTrue(any("session API" in e for e in errors), errors)
+
+    def test_failed_nm_is_an_error(self):
+        with fake_nm("", returncode=1):
+            self.assertTrue(ct.consumer_errors(self.image))
+
+
+class CMakeTruth(unittest.TestCase):
+    def test_true_and_false_spellings(self):
+        for value in ("ON", "on", "TRUE", "Yes", "Y", "1", "2"):
+            self.assertTrue(ct.cmake_true(value), value)
+        for value in ("OFF", "FALSE", "NO", "N", "0", "", "IGNORE", "NOTFOUND"):
+            self.assertFalse(ct.cmake_true(value), value)
+
+    def test_variable_reads_follow_cmake(self):
+        # The build reads these options as if(<variable>): any value that is
+        # not a false constant is true, and NOTFOUND matches case-sensitively.
+        for value in ("custom", "0.0", "00", "-1", "notfound", "x-notfound", " OFF"):
+            self.assertTrue(ct.cmake_true(value), repr(value))
+        for value in ("-NOTFOUND", "VELLUM_BUILD_TESTS-NOTFOUND", "off", "ignore", "no", "OFF "):
+            self.assertFalse(ct.cmake_true(value), repr(value))
+
+
+class ConsumerGate(unittest.TestCase):
+    """A tracing-on build runs the consumer-image check whenever tests are on."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.build = Path(self.dir.name)
+        pin = {"version": "v1", "sha256": "0" * 64}
+        for patcher in (mock.patch.object(ct, "pins", return_value=pin),
+                        mock.patch.object(ct, "consumer_errors", return_value=["CONSUMER"])):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.consumer = ct.consumer_errors
+
+    def errors_with_tests(self, value: str, image: bool) -> list[str]:
+        (self.build / "CMakeCache.txt").write_text(
+            f"{ct.OPTION}:BOOL=ON\nVELLUM_PERFETTO_VERSION:STRING=v1\n"
+            f"VELLUM_PERFETTO_SHA256:STRING={'0' * 64}\nVELLUM_BUILD_TESTS:BOOL={value}\n",
+            encoding="utf-8")
+        if image:
+            (self.build / ct.CONSUMER_IMAGE).parent.mkdir(parents=True, exist_ok=True)
+            (self.build / ct.CONSUMER_IMAGE).write_bytes(b"")
+        return ct.build_errors(self.build, self.build, "on")
+
+    def test_a_custom_tests_value_still_checks_the_consumer_image(self):
+        self.assertIn("CONSUMER", self.errors_with_tests("custom", image=True))
+        self.consumer.assert_called_once()
+
+    def test_a_custom_tests_value_without_the_image_fails(self):
+        errors = self.errors_with_tests("custom", image=False)
+        self.assertTrue(any(str(ct.CONSUMER_IMAGE) in e for e in errors), errors)
+
+    def test_a_notfound_tests_value_skips_the_consumer_image(self):
+        errors = self.errors_with_tests("VELLUM_BUILD_TESTS-NOTFOUND", image=True)
+        self.assertNotIn("CONSUMER", errors)
+        self.consumer.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
