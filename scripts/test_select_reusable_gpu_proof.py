@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -34,6 +35,10 @@ ATTEMPT = 2
 NOW = datetime(2026, 11, 4, 12, 0, 0, tzinfo=timezone.utc)
 
 
+DROP = object()
+MAIN_TIP = "d" * 40
+
+
 def receipt_zip(**changes) -> bytes:
     value = {
         "schema": selector.RECEIPT_SCHEMA,
@@ -43,8 +48,12 @@ def receipt_zip(**changes) -> bytes:
         "run_attempt": ATTEMPT,
         "commit": "c" * 40,
         "tree": TREE,
+        "left_out": [],
+        "left_out_base": None,
     }
     value.update(changes)
+    for key in [key for key, item in value.items() if item is DROP]:
+        del value[key]
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as bundle:
         bundle.writestr(selector.RECEIPT_FILE, json.dumps(value))
@@ -97,10 +106,10 @@ class FakeGitHub:
         assert match, path
         return self.archives[int(match.group(1))]
 
-    def select(self) -> int:
+    def select(self, main_tip: str = MAIN_TIP) -> int:
         return selector.select(
             repository=REPO, tree=TREE, head_sha=HEAD,
-            api=self.api, download=self.download, now=lambda: NOW,
+            api=self.api, download=self.download, now=lambda: NOW, main_tip=main_tip,
         )
 
 
@@ -211,6 +220,45 @@ class SelectorTests(unittest.TestCase):
         for step in ("Record the tree this pull-request proof covered", "Upload the proven-tree receipt"):
             block = workflow.split(f"      - name: {step}\n", 1)[1].split("\n      - name:", 1)[0]
             self.assertIn("steps.depth.outputs.cheap != 'true'", block, step)
+
+    def test_a_proof_that_left_tests_out_needs_main_tip_as_its_base(self) -> None:
+        left = ["vellum.provenance-unit"]
+        # Chosen against main's tip: the queue run would leave out the same tests.
+        github = FakeGitHub()
+        github.archives[7] = receipt_zip(left_out=left, left_out_base=MAIN_TIP)
+        self.assertEqual(github.select(), RUN_ID)
+        for label, changes, main_tip in (
+            ("another base", {"left_out": left, "left_out_base": "e" * 40}, MAIN_TIP),
+            ("no base", {"left_out": left, "left_out_base": None}, MAIN_TIP),
+            ("main unknown", {"left_out": left, "left_out_base": MAIN_TIP}, ""),
+            ("list missing", {"left_out": DROP}, MAIN_TIP),
+            ("list malformed", {"left_out": "vellum.provenance-unit"}, MAIN_TIP),
+            ("empty name", {"left_out": [""]}, MAIN_TIP),
+        ):
+            with self.subTest(case=label):
+                github = FakeGitHub()
+                github.archives[7] = receipt_zip(**changes)
+                with self.assertRaises(selector.Decline) as caught:
+                    github.select(main_tip=main_tip)
+                self.assertIn("left out", str(caught.exception))
+        # A proof that left nothing out is reused whatever its base.
+        github = FakeGitHub()
+        github.archives[7] = receipt_zip(left_out=[], left_out_base="e" * 40)
+        self.assertEqual(github.select(main_tip=""), RUN_ID)
+
+    def test_main_tip_reads_the_fetched_main_or_nothing(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-main-tip-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        run = lambda *a: subprocess.run(["git", "-C", str(tmp), *a], check=True,  # noqa: E731
+                                        capture_output=True, text=True).stdout.strip()
+        run("init", "-q")
+        self.assertEqual(selector.main_tip(tmp), "")
+        run("-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false",
+            "commit", "-q", "--allow-empty", "-m", "x")
+        head = run("rev-parse", "HEAD")
+        self.assertEqual(selector.main_tip(tmp), "")  # control: no origin/main yet
+        run("update-ref", "refs/remotes/origin/main", head)
+        self.assertEqual(selector.main_tip(tmp), head)
 
     def test_a_receipt_archive_with_extra_files_is_refused(self) -> None:
         buffer = io.BytesIO()

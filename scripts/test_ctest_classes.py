@@ -671,6 +671,18 @@ def parse_add_tests(text: str) -> dict[str, list[str]]:
     return found
 
 
+def mentions(name: str, root: Path = ROOT) -> int:
+    """How often a test name appears as a token in the tracked CMake files."""
+    listing = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", "*CMakeLists.txt", "*.cmake"],
+                             check=True, capture_output=True, text=True).stdout
+    pattern = re.compile(rf"(?<![A-Za-z0-9_.+-]){re.escape(name)}(?![A-Za-z0-9_.+-])")
+    total = 0
+    for relative in filter(None, listing.split("\0")):
+        text = re.sub(r"(?m)^\s*#.*$", "", (root / relative).read_text(encoding="utf-8", errors="replace"))
+        total += len(pattern.findall(text))
+    return total
+
+
 def runs_exactly(arguments: list[str], script: str) -> bool:
     """True when a test's add_test arguments run `python <script>` and nothing else."""
     return arguments == ["COMMAND", '"${Python3_EXECUTABLE}"', script,
@@ -701,6 +713,18 @@ class LinuxCoveredManifestTest(unittest.TestCase):
                 self.assertIn(name, load_manifest()["slow"] + load_manifest()["pr-fast"],
                               "a covered test must not be a gpu test")
 
+    @HAS_MANIFEST
+    def test_each_covered_test_is_defined_once_and_named_nowhere_else(self) -> None:
+        # A fixture, dependency or property naming a covered test would change
+        # what the Mac runs once the test is left out; so would a second definition.
+        covered = json.loads(MANIFEST.read_text(encoding="utf-8")).get("linux-covered", {})
+        self.assertTrue(covered)  # control: the list is read
+        self.assertGreater(mentions("vellum.rmlui.lua"), 1,
+                         "control: the scan sees a name a property also uses")
+        for name in covered:
+            with self.subTest(test=name):
+                self.assertEqual(mentions(name), 1, f"{name} must appear only in its add_test")
+
     def test_a_test_with_another_command_or_arguments_is_not_exact(self) -> None:
         # Negative controls for the command check.
         text = ('add_test(NAME a COMMAND "${Python3_EXECUTABLE}"\n    tools/t.py\n'
@@ -714,6 +738,47 @@ class LinuxCoveredManifestTest(unittest.TestCase):
         parsed = parse_add_tests(text)
         self.assertEqual({n: runs_exactly(a, "tools/t.py") for n, a in parsed.items()},
                          {"a": True, "b": False, "c": False, "d": False})
+
+
+RECEIPT_STEP = "      - name: Record the tree this pull-request proof covered\n"
+
+
+class ProofTreeReceiptTest(unittest.TestCase):
+    """The proof-tree receipt carries what the ctest step left out."""
+
+    def record(self, left_out: str | None, base: str | None) -> dict:
+        step = workflow_step(RECEIPT_STEP)
+        script = "\n".join(line[10:] for line in step.split("        run: |\n", 1)[1].splitlines())
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-receipt-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        run = lambda *a: subprocess.run(["git", "-C", str(tmp), *a], check=True,  # noqa: E731
+                                        capture_output=True, text=True).stdout.strip()
+        run("init", "-q")
+        run("-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false",
+            "commit", "-q", "--allow-empty", "-m", "x")
+        temp = tmp / "temp"
+        temp.mkdir()
+        if left_out is not None:
+            (temp / "ctest-left-out").write_text(left_out)
+        if base is not None:
+            (temp / "ctest-left-out-base").write_text(base)
+        result = subprocess.run(["bash", "-e", "-c", script], cwd=tmp, capture_output=True, text=True, env={
+            **os.environ, "RUNNER_TEMP": str(temp), "GITHUB_SHA": run("rev-parse", "HEAD"),
+            "GITHUB_EVENT_NAME": "pull_request", "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_RUN_ID": "5", "GITHUB_RUN_ATTEMPT": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads((temp / "gpu-proof-tree" / "gpu-proof-tree.json").read_text(encoding="utf-8"))
+
+    def test_the_receipt_records_the_left_out_tests_and_their_base(self) -> None:
+        receipt = self.record("vellum.provenance-unit\n", "d" * 40 + "\n")
+        self.assertEqual(receipt["left_out"], ["vellum.provenance-unit"])
+        self.assertEqual(receipt["left_out_base"], "d" * 40)
+        receipt = self.record("", "")
+        self.assertEqual((receipt["left_out"], receipt["left_out_base"]), ([], None))
+
+    def test_a_missing_record_fails_the_step(self) -> None:
+        with self.assertRaises(AssertionError):
+            self.record(None, None)
 
 
 class LinuxCoveredSelectionTest(unittest.TestCase):
@@ -835,7 +900,12 @@ class LinuxCoveredStepTest(unittest.TestCase):
             ["bash", "-e", "-c", script], cwd=work, capture_output=True, text=True,
             env={**os.environ, "CTEST_PARALLEL_SETTING": setting, "RUNNER_TEMP": str(work),
                  "GITHUB_EVENT_NAME": event, "GITHUB_SHA": head})
+        self.work, self.base = work, base
         return result.returncode, result.stdout + result.stderr
+
+    def left_out(self) -> tuple[str, str]:
+        return ((self.work / "ctest-left-out").read_text(encoding="utf-8"),
+                (self.work / "ctest-left-out-base").read_text(encoding="utf-8"))
 
     def ran(self, out: str, name: str) -> int:
         return len(re.findall(rf"\b{re.escape(name)}\b \.+\s+Passed", out))
@@ -851,6 +921,8 @@ class LinuxCoveredStepTest(unittest.TestCase):
                     self.assertEqual(code, 0, out)
                     self.assertEqual(self.ran(out, "t.e"), 0, out)
                     self.assertIn("Left to the required Linux check", out)
+                    # The receipt inputs name the test and the base that chose it.
+                    self.assertEqual(self.left_out(), ("t.e\n", self.base + "\n"))
                     for name in ("t.a", "t.b", "t.c", "t.d"):
                         self.assertEqual(self.ran(out, name), 1, name)
                     self.assertNotIn("running them serially", out)
@@ -872,6 +944,7 @@ class LinuxCoveredStepTest(unittest.TestCase):
                 self.assertEqual(code, 0, out)
                 for name in self.TESTS:
                     self.assertEqual(self.ran(out, name), 1, (label, name, out))
+                self.assertEqual(self.left_out(), ("", ""), label)
 
     def test_run_first_and_covered_tests_combine(self) -> None:
         code, out = self.run_step(event="pull_request", head_covered=self.COVERED, base_covered=self.COVERED,

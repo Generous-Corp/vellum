@@ -18,6 +18,10 @@ It prints one workflow run ID, and exits 0, only when every one of these holds:
   ``skipped``).
 * That attempt uploaded the tree receipt, and the receipt names this exact
   tree, this run, and this attempt.
+* The receipt lists the ctest tests the proof left to a required Linux check
+  (``left_out``). Either it left none out, or it chose them against main's
+  current tip (``left_out_base``), the base a queue run judges against, so
+  the queue run would have left out the same tests.
 * That attempt started no more than MAX_AGE before now. The heavy steps are
   a pure function of the tree, but a few proof steps read external state
   (Pulp's history, the attested view-audio archive); the queue run re-checks
@@ -87,6 +91,16 @@ def queue_commit(root: Path, merge_group_sha: str) -> tuple[str, str]:
     return tree, parents[1]
 
 
+def main_tip(root: Path) -> str:
+    """main's tip as the checkout fetched it, or "" when there is none."""
+    result = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "-q", "--verify", "refs/remotes/origin/main^{commit}"],
+        text=True, capture_output=True,
+    )
+    tip = result.stdout.strip()
+    return tip if result.returncode == 0 and SHA40.fullmatch(tip) else ""
+
+
 def read_receipt(archive: bytes) -> dict[str, Any]:
     with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
         names = bundle.namelist()
@@ -110,9 +124,20 @@ def started_at(value: Any) -> datetime:
     return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
+def check_left_out(receipt: dict[str, Any], run_id: int, main_tip: str) -> None:
+    left_out = receipt.get("left_out")
+    if not isinstance(left_out, list) or not all(isinstance(name, str) and name for name in left_out):
+        raise Decline(f"run {run_id} receipt does not list the tests it left out")
+    if left_out and not (SHA40.fullmatch(main_tip) and receipt.get("left_out_base") == main_tip):
+        raise Decline(
+            f"run {run_id} left out {left_out} against {receipt.get('left_out_base')!r}, "
+            f"not main's tip {main_tip or 'unknown'}"
+        )
+
+
 def check_run(
     run: dict[str, Any], *, repository: str, head_sha: str, tree: str,
-    api: Api, download: Download, now: Clock,
+    api: Api, download: Download, now: Clock, main_tip: str = "",
 ) -> int:
     run_id = run.get("id")
     attempt = run.get("run_attempt")
@@ -182,6 +207,7 @@ def check_run(
                 raise Decline(
                     f"run {run_id} receipt {key} is {receipt.get(key)!r}, not {value!r}"
                 )
+        check_left_out(receipt, run_id, main_tip)
         return run_id
     raise Decline(f"run {run_id} attempt {attempt} uploaded no tree receipt")
 
@@ -204,7 +230,7 @@ def successful_runs(api: Api, repository: str, head_sha: str) -> list[dict[str, 
 
 def select(
     *, repository: str, tree: str, head_sha: str, api: Api, download: Download,
-    now: Clock = lambda: datetime.now(timezone.utc),
+    now: Clock = lambda: datetime.now(timezone.utc), main_tip: str = "",
 ) -> int:
     runs = successful_runs(api, repository, head_sha)
     reasons = []
@@ -217,7 +243,7 @@ def select(
         try:
             return check_run(
                 run, repository=repository, head_sha=head_sha, tree=tree,
-                api=api, download=download, now=now,
+                api=api, download=download, now=now, main_tip=main_tip,
             )
         except Decline as reason:
             reasons.append(str(reason))
@@ -244,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
         tree, head_sha = queue_commit(args.root, args.merge_group_sha)
         run_id = select(
             repository=args.repository, tree=tree, head_sha=head_sha,
-            api=gh_api, download=gh_download,
+            api=gh_api, download=gh_download, main_tip=main_tip(args.root),
         )
     except Decline as reason:
         print(f"no reusable proof: {reason}", file=sys.stderr)

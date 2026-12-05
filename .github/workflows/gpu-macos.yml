@@ -1163,9 +1163,14 @@ jobs:
           # claim, scripts/test_ci_lanes.py proves it). Only a name the base
           # maps to the same script is left out, so a change cannot exempt a
           # test of its own. The base is the one the SDK step judges against.
+          # The names left out and the base that chose them go into the
+          # proof-tree receipt, so a queue run reuses this proof only when it
+          # would have left out the same tests.
+          : > "$RUNNER_TEMP/ctest-left-out"
+          : > "$RUNNER_TEMP/ctest-left-out-base"
           event="${GITHUB_EVENT_NAME:-}"
           if [ "$event" = pull_request ] || [ "$event" = merge_group ]; then
-            base="$GITHUB_SHA^1"
+            base="$(git rev-parse -q --verify "$GITHUB_SHA^1^{commit}")" || base=""
             if [ "$event" = merge_group ]; then
               base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
                 [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
@@ -1178,7 +1183,11 @@ jobs:
             covered="$(python3 -I scripts/ctest_selection.py linux-covered scripts/ctest_classes.json \
               --base "$base_classes" --lanes scripts/ci_lanes.json --event "$event" --regex)" || exit 1
             if [ -n "$covered" ]; then
-              echo "::notice::Left to the required Linux check on this $event: $(python3 -I scripts/ctest_selection.py linux-covered scripts/ctest_classes.json --base "$base_classes" --lanes scripts/ci_lanes.json --event "$event" | paste -sd ' ' -)"
+              python3 -I scripts/ctest_selection.py linux-covered scripts/ctest_classes.json \
+                --base "$base_classes" --lanes scripts/ci_lanes.json --event "$event" \
+                > "$RUNNER_TEMP/ctest-left-out" || exit 1
+              printf '%s\n' "$base" > "$RUNNER_TEMP/ctest-left-out-base"
+              echo "::notice::Left to the required Linux check on this $event: $(paste -sd ' ' - < "$RUNNER_TEMP/ctest-left-out")"
               if [ -n "$first" ]; then excl=(-E "$first|$covered"); else excl=(-E "$covered"); fi
             fi
           fi
@@ -1479,6 +1488,13 @@ jobs:
               "commit": os.environ["GITHUB_SHA"],
               "tree": tree,
           }
+          # The ctest step leaves the base's linux-covered tests out, so the
+          # same tree can mean a different test set under another base.
+          temp = os.environ["RUNNER_TEMP"]
+          with open(os.path.join(temp, "ctest-left-out"), encoding="utf-8") as handle:
+              receipt["left_out"] = [line for line in handle.read().splitlines() if line]
+          with open(os.path.join(temp, "ctest-left-out-base"), encoding="utf-8") as handle:
+              receipt["left_out_base"] = handle.read().strip() or None
           with open(sys.argv[1], "w", encoding="utf-8") as handle:
               json.dump(receipt, handle, indent=2, sort_keys=True)
               handle.write("\n")
