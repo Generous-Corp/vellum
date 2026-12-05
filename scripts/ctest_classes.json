@@ -289,6 +289,8 @@
       "vellum.framework.plugin-view-host-first-mouse-required-failure",
       "vellum.framework.plugin-view-host-idle-after-click",
       "vellum.framework.plugin-view-host-idle-after-click-required-failure",
+      "vellum.framework.plugin-view-host-live-resize",
+      "vellum.framework.plugin-view-host-live-resize-required-failure",
       "vellum.framework.plugin-view-host-offscreen",
       "vellum.framework.plugin-view-host-offscreen-required-failure",
       "vellum.framework.plugin-view-host-reentrant-paint",
