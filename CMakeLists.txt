@@ -417,6 +417,18 @@ if(VELLUM_BUILD_TESTS)
                 "$<TARGET_FILE:vellum-dawn-provider-topology-test>"
                 "$<TARGET_FILE:vellum-gpu>"
                 "$<TARGET_FILE:vellum-skia-dawn-provider>")
+        if(APPLE)
+            # Every in-tree consumer of the provider (apps, tools and tests)
+            # finds each symbol it binds or coalesces in the export list. A
+            # coalesced one that is missing would link and load, and leave the
+            # consumer with its own copy of a Vellum singleton.
+            add_test(NAME vellum.provider-exports-in-tree
+                COMMAND "${Python3_EXECUTABLE}" -I
+                    "${CMAKE_CURRENT_SOURCE_DIR}/scripts/provider_exports.py" check
+                    --build-dir "${CMAKE_CURRENT_BINARY_DIR}"
+                    --provider "$<TARGET_FILE:vellum-skia-dawn-provider>"
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        endif()
 
         add_executable(vellum-legacy-config-caller-test
             graphics/tests/legacy_config_caller_test.cpp)
@@ -641,6 +653,11 @@ if(VELLUM_BUILD_TESTS)
     add_test(NAME vellum.ci-runner-policy
         COMMAND "${Python3_EXECUTABLE}"
             scripts/test_ci_runner_policy.py
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    # The provider exports what its consumers bind or coalesce; a symbol a
+    # consumer manifest needs and the list lacks fails here.
+    add_test(NAME vellum.provider-exports
+        COMMAND "${Python3_EXECUTABLE}" -I scripts/test_provider_exports.py
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME vellum.renderer-lock-drift
         COMMAND "${Python3_EXECUTABLE}" -I scripts/check_renderer_lock.py
