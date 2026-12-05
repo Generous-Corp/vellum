@@ -1093,13 +1093,16 @@ def ccache_policy_problems(files: dict[str, str]) -> list[str]:
     return problems
 
 
-def workflow_and_action_texts() -> dict[str, str]:
-    files = {str(path.relative_to(ROOT)): path.read_text(encoding="utf-8")
-             for path in sorted(WORKFLOWS.glob("*.yml"))}
-    actions = ROOT / ".github" / "actions"
+def workflow_and_action_texts(root: Path = ROOT) -> dict[str, str]:
+    """Every workflow (.yml and .yaml, both of which Actions loads) and local
+    action under root, by path relative to it."""
+    workflows = root / ".github" / "workflows"
+    files = {str(path.relative_to(root)): path.read_text(encoding="utf-8")
+             for path in sorted([*workflows.glob("*.yml"), *workflows.glob("*.yaml")])}
+    actions = root / ".github" / "actions"
     if actions.is_dir():
         for path in sorted(actions.rglob("action.y*ml")):
-            files[str(path.relative_to(ROOT))] = path.read_text(encoding="utf-8")
+            files[str(path.relative_to(root))] = path.read_text(encoding="utf-8")
     return files
 
 
@@ -2898,6 +2901,383 @@ class ReleaseShapeTests(unittest.TestCase):
         # Refused by the `cmp` against the trusted copy (it reports on stdout
         # or stderr), not by setup.
         self.assertIn(str(self.runner / "trusted/install_core.py"), result.stdout + result.stderr)
+
+
+# A `[[ ... ]]` or `(( ... ))` test that fails does not stop a script under
+# `set -e` in bash before 4.1, and Actions runs every macOS job's steps with
+# /bin/bash, which is 3.2 on macOS. A test whose failure only `set -e` would
+# catch (a statement of its own, or the last command of an && or || list,
+# redirected or not) stops the step on Linux and checks nothing on a Mac. A
+# test followed by && stops nothing on any bash. Every guard states its exit:
+# `[[ ... ]] || { echo "::error::..."; exit 1; }`.
+#
+# The reader below is a small shell lexer, not a parser, and it fails closed:
+# quoting and comments are tracked before continuations and heredoc markers;
+# every heredoc body is read as shell, whatever reads it; and a run script it
+# cannot follow (an unterminated quote, a quoted run: value split over lines,
+# a folded run: value holding a test) is reported rather than skipped.
+SHELL_TEST = re.compile(r"\[\[[ \t](?:[^\]]|\](?!\]))*[ \t]\]\]"
+                        r"|(?<![$\w])\(\((?:[^()]|\([^()]*\))*\)\)")
+MASKED_TEST = re.compile(r"^\x00(\d+)\x00(?:\s+\d*[<>]&?\S+)*$")
+CONDITION_LIST = re.compile(r"^(?:if|elif|while|until|for|!)\b")
+LIST_PREFIX = re.compile(r"^(?:then|do|else|\{|\(|[^\s()$]+\))\s+")
+TESTISH = re.compile(r"\[\[|\(\(")
+
+
+def decode_yaml_scalar(value: str) -> str | None:
+    """The text of a one-line YAML scalar: plain, single- or double-quoted.
+    None for a quoted scalar that does not close on its line."""
+    if not value or value[0] not in "'\"":
+        return value
+    quote, body = value[0], value[1:]
+    if quote == "'":
+        match = re.fullmatch(r"((?:[^']|'')*)'\s*(?:#.*)?", body)
+        return match.group(1).replace("''", "'") if match else None
+    match = re.fullmatch(r'((?:[^"\\]|\\.)*)"\s*(?:#.*)?', body)
+    if not match:
+        return None
+    escapes = {"n": "\n", "t": "\t", '"': '"', "\\": "\\", "/": "/", "0": "\0", " ": " "}
+    return re.sub(r"\\(.)", lambda m: escapes.get(m.group(1), m.group(0)), match.group(1))
+
+
+def run_scripts(text: str) -> list[list[tuple[int, str]]]:
+    """Each `run:` script in a workflow, as (line number, line) pairs. A run
+    value the reader cannot decode becomes a script of one line that reads
+    `\\x01` and the reason, which unguarded_tests reports."""
+    lines = text.splitlines()
+    scripts: list[list[tuple[int, str]]] = []
+    index = 0
+    while index < len(lines):
+        block = re.match(r"^(\s*)(?:-\s+)?run:\s*([|>])[-+0-9]*\s*(?:#.*)?$", lines[index])
+        inline = re.match(r"^\s*(?:-\s+)?run:\s*(\S.*)$", lines[index])
+        if block:
+            indent = len(block.group(1))
+            body: list[tuple[int, str]] = []
+            cursor = index + 1
+            while cursor < len(lines) and (not lines[cursor].strip()
+                                           or indent_of(lines[cursor]) > indent):
+                body.append((cursor + 1, lines[cursor]))
+                cursor += 1
+            if block.group(2) == ">" and any(TESTISH.search(line) for _, line in body):
+                body = [(index + 1, "\x01a folded run: value holding a test; write it as `run: |`")]
+            scripts.append(body)
+            index = cursor
+            continue
+        if inline:
+            value = decode_yaml_scalar(inline.group(1).strip())
+            scripts.append([(index + 1, value if value is not None else
+                             "\x01a quoted run: value that does not close on its line")])
+        index += 1
+    return scripts
+
+
+def lex_line(line: str, quote: str) -> tuple[str, str, bool, list[tuple[str, bool]]]:
+    """One physical line, read from quoting state `quote` ("", "'" or "\\"").
+
+    Returns the line with comments removed and quoted text replaced by Q, the
+    quoting state at its end, whether it ends in an unquoted backslash, and
+    the heredoc delimiters it opens as (word, strip leading tabs)."""
+    out: list[str] = []
+    heredocs: list[tuple[str, bool]] = []
+    i, n = 0, len(line)
+    while i < n:
+        char = line[i]
+        if quote == "'":
+            if char == "'":
+                quote = ""
+            i += 1
+            continue
+        if quote == '"':
+            if char == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if char == '"':
+                quote = ""
+            i += 1
+            continue
+        if char == "\\":
+            if i + 1 == n:
+                return "".join(out), quote, True, heredocs
+            out.append(line[i:i + 2])
+            i += 2
+            continue
+        if char in "'\"":
+            quote = char
+            out.append("Q")
+            i += 1
+            continue
+        if char == "#" and (i == 0 or line[i - 1] in " \t;&|()"):
+            break
+        if line.startswith("<<", i) and not line.startswith("<<<", i):
+            match = re.match(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2", line[i:])
+            if match:
+                heredocs.append((match.group(3), match.group(1) == "-"))
+                out.append(" HEREDOC ")
+                i += match.end()
+                continue
+        out.append(char)
+        i += 1
+    return "".join(out), quote, False, heredocs
+
+
+def shell_commands(body: list[tuple[int, str]]) -> tuple[list[tuple[int, str, str]], list[tuple[int, str]]]:
+    """A script's commands as (first line number, lexed text, raw text), with
+    every heredoc body read as a script of its own, and the places the lexer
+    could not follow, as (line number, reason)."""
+    commands: list[tuple[int, str, str]] = []
+    problems: list[tuple[int, str]] = []
+    lexed, raw, start, quote = "", "", 0, ""
+    pending: list[tuple[str, bool]] = []
+    cursor = 0
+    while cursor < len(body):
+        number, line = body[cursor]
+        cursor += 1
+        if line.startswith("\x01"):
+            problems.append((number, line[1:]))
+            continue
+        if not lexed and not raw:
+            start = number
+        text, quote, continued, opened = lex_line(line.strip(), quote)
+        pending += opened
+        piece = line.strip()[:-1].rstrip() if continued else line.strip()
+        raw = f"{raw} {piece}" if raw else piece
+        lexed = f"{lexed} {text.strip()}" if lexed else text.strip()
+        if quote or continued or re.search(r"(?:&&|\|\||\|)$", lexed) or lexed.count("[[") > lexed.count("]]"):
+            continue
+        commands.append((start, lexed, raw))
+        lexed, raw = "", ""
+        for word, strip_tabs in pending:
+            inner: list[tuple[int, str]] = []
+            while cursor < len(body):
+                inner_number, inner_line = body[cursor]
+                cursor += 1
+                candidate = inner_line.strip() if strip_tabs else inner_line.strip(" ")
+                if candidate.strip() == word:
+                    break
+                inner.append((inner_number, inner_line))
+            else:
+                problems.append((start, f"heredoc {word} never ends"))
+            more_commands, more_problems = shell_commands(inner)
+            commands += more_commands
+            problems += more_problems
+        pending = []
+    if quote or lexed:
+        problems.append((start, "the script ends inside a quote or a continued command"))
+    return commands, problems
+
+
+def unguarded_tests(text: str) -> list[tuple[int, str]]:
+    """Every `[[ ... ]]` or `(( ... ))` in a workflow's run scripts whose
+    failure stops nothing on macOS's bash 3.2, as (line number, the command
+    it is in), and every place the reader could not follow, as (line number,
+    the reason). Tests in an if, elif, while, until or for condition, after
+    `!`, or followed by `||` are not reported."""
+    found: list[tuple[int, str]] = []
+    for body in run_scripts(text):
+        commands, problems = shell_commands(body)
+        found += [(number, f"cannot lint: {reason}") for number, reason in problems]
+        for number, line, raw in commands:
+            tests: list[str] = []
+
+            def mask(match: re.Match[str]) -> str:
+                tests.append(match.group(0))
+                return f"\x00{len(tests) - 1}\x00"
+
+            masked = SHELL_TEST.sub(mask, line)
+            for statement in re.split(r";;|;|\bthen\b|\bdo\b|\belse\b", masked):
+                statement = statement.strip()
+                while (shorter := LIST_PREFIX.sub("", statement, count=1).strip()) != statement:
+                    statement = shorter
+                statement = statement.rstrip("}) ").strip()
+                if not statement or CONDITION_LIST.match(statement):
+                    continue
+                parts = re.split(r"(&&|\|\|)", statement)
+                items, operators = [part.strip() for part in parts[0::2]], parts[1::2]
+                for position, item in enumerate(items):
+                    if not MASKED_TEST.match(item):
+                        continue
+                    after = operators[position] if position < len(operators) else None
+                    if after == "||":
+                        continue
+                    found.append((number, " ".join(raw.split())))
+    return found
+
+
+def explicit_guards(text: str) -> list[tuple[int, str]]:
+    """Every `[[ ... ]] || { echo "::error::..."; exit 1; }` guard, as
+    (line number, the guard statement without any case pattern or `;;`)."""
+    found = []
+    for body in run_scripts(text):
+        for number, line in body:
+            match = re.search(r"(\[\[ (?:[^\]]|\](?!\]))* \]\] \|\| \{ echo \"::error::[^\"]*\"; exit 1; \})", line)
+            if match:
+                found.append((number, match.group(1)))
+    return found
+
+
+def release_path_workflows() -> list[str]:
+    """The workflows scripts/release_dry_run.py names as release paths."""
+    source = (ROOT / "scripts/release_dry_run.py").read_text(encoding="utf-8")
+    paths = source.split("RELEASE_PATHS = (", 1)[1].split(")", 1)[0]
+    return re.findall(r'"\.github/workflows/([^"]+)"', paths)
+
+
+# Bare guards in jobs whose exact steps check_release_policy.py pins in
+# RUN_ALLOWLIST. The base branch's copy of that check judges every pull
+# request, so these steps change in two: RUN_ALLOWLIST already lists each job's
+# explicit-form sequence as a second variant, and the change that rewrites the
+# steps removes these entries and the old variants. Each entry is a workflow
+# and a line as written, with how many times the line stands bare there.
+PINNED_BARE_GUARDS: dict[tuple[str, str], int] = {
+    ("release-policy.yml", '[[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]'): 1,
+    ("release-tag.yml", '[[ "$run" == true || "$run" == false ]]'): 1,
+    ("release-tag.yml", '[[ "$commit" =~ ^[0-9a-f]{40}$ ]]'): 2,
+    ("release-tag.yml", r'[[ "$tag" =~ ^dry-run/(v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))'
+                        r'/[1-9][0-9]*-[1-9][0-9]*$ ]]'): 1,
+    ("version-at-land.yml", r'bump) [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ;;'): 1,
+    ("version-at-land.yml", '[[ "$main" =~ ^[0-9a-f]{40}$ ]]'): 1,
+    ("version-at-land.yml", '[[ -z "$number" || "$number" =~ ^[0-9]+$ ]]'): 1,
+    ("version-at-land.yml", '[[ "$MAIN" =~ ^[0-9a-f]{40}$ ]]'): 1,
+    ("version-at-land.yml", r'[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]'): 1,
+    ("version-at-land.yml", '[[ -z "$NUMBER" || "$NUMBER" =~ ^[0-9]+$ ]]'): 1,
+}
+
+
+class BareBracketGuardTests(unittest.TestCase):
+    def test_no_workflow_guard_relies_on_set_e_for_a_bracket_test(self) -> None:
+        problems = []
+        pinned: dict[tuple[str, str], int] = {}
+        for name, text in workflow_and_action_texts().items():
+            for number, line in unguarded_tests(text):
+                key = (Path(name).name, line)
+                if key in PINNED_BARE_GUARDS:
+                    pinned[key] = pinned.get(key, 0) + 1
+                else:
+                    problems.append(f"{name}:{number}: {line}")
+        self.assertEqual(problems, [], "write each guard as "
+                         "`[[ ... ]] || { echo \"::error::...\"; exit 1; }`:\n" + "\n".join(problems))
+        # An entry no longer found bare, or found more often, is stale.
+        self.assertEqual(pinned, PINNED_BARE_GUARDS)
+
+    def test_a_planted_unguarded_test_is_found_in_every_position(self) -> None:
+        # The control: each form whose failure falls through on bash 3.2, or
+        # on every bash, is reported, wherever bash reads it (a heredoc body,
+        # after a quoted `<<` marker or a comment ending in `\`, a decoded YAML
+        # scalar); condition lists, `!`, `|| ...`, the explicit guard,
+        # arithmetic expansion and quoted text are not; and a script the
+        # reader cannot follow is reported, not skipped.
+        workflow = textwrap.dedent("""\
+            jobs:
+              j:
+                steps:
+                  - run: |
+                      set -euo pipefail
+                      [[ "$A" =~ ^[0-9]+$ ]]
+                      true; [[ "$B" == x ]]
+                      case "$C" in
+                        y) [[ "$D" == y ]] ;;
+                      esac
+                      if true; then [[ "$E" == e ]]; fi
+                      if [[ "$F" == f ]]; then :; fi
+                      [[ "$G" == g ]] || echo g
+                      [[ "$H" == h ]] || { echo "::error::H has an unexpected form"; exit 1; }
+                      ! [[ "$I" == i ]]
+                      true &&
+                        [[ "$J" == j ]]
+                      bash <<'EOF'
+                      [[ "$K" == k ]]
+                      EOF
+                      false || [[ "$M" == m ]]
+                      [[ "$N" == n ]] 2>/dev/null
+                      [[ "$O" == \\
+                        o ]]
+                      (( P > 0 ))
+                      [[ "$R" == r ]] && echo r
+                      while (( S < 3 )); do S=$(( S + 1 )); done
+                      for (( T = 0; T < 2; T++ )); do :; done
+                      if [[ "$U" == u ]] && [[ "$V" == v ]]; then :; fi
+                      ((i++))
+                      [[\t"$X" == x\t]]
+                      echo '<<EOF' "[[ quoted ]]"
+                      [[ "$Y" == y ]]
+                      # a comment that ends in a backslash \\
+                      [[ "$Z" == z ]]
+                      echo "it's (( fine ))"
+                  - run: | # a comment on the block header
+                      [[ "$W" == w ]]
+                  - run: '[[ "$L" == l ]]'
+                  - run: "[[ \\"$Q\\" == q ]]"
+                  - run: "[[ unclosed
+                  - run: >
+                      [[ "$F2" == f ]]
+            """).replace("\\t", "\t")
+        found = [line for _, line in unguarded_tests(workflow)]
+        self.assertEqual(found, ['[[ "$A" =~ ^[0-9]+$ ]]', 'true; [[ "$B" == x ]]',
+                                 'y) [[ "$D" == y ]] ;;', 'if true; then [[ "$E" == e ]]; fi',
+                                 'true && [[ "$J" == j ]]', '[[ "$K" == k ]]',
+                                 'false || [[ "$M" == m ]]',
+                                 '[[ "$N" == n ]] 2>/dev/null', '[[ "$O" == o ]]', '(( P > 0 ))',
+                                 '[[ "$R" == r ]] && echo r', '((i++))', '[[ "$X" == x ]]',
+                                 '[[ "$Y" == y ]]', '[[ "$Z" == z ]]', '[[ "$W" == w ]]',
+                                 '[[ "$L" == l ]]', '[[ "$Q" == q ]]',
+                                 'cannot lint: a quoted run: value that does not close on its line',
+                                 'cannot lint: a folded run: value holding a test; write it as `run: |`'])
+
+    def test_a_yaml_workflow_is_linted_too(self) -> None:
+        # Actions loads .github/workflows/*.yaml as well as *.yml; the lint's
+        # file list must reach one.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / ".github/workflows/planted.yaml").write_text(
+                "jobs:\n  j:\n    steps:\n      - run: |\n          [[ \"$Y\" == y ]]\n", encoding="utf-8")
+            texts = workflow_and_action_texts(root)
+            self.assertEqual(list(texts), [".github/workflows/planted.yaml"])
+            self.assertEqual([line for _, line in unguarded_tests(texts[".github/workflows/planted.yaml"])],
+                             ['[[ "$Y" == y ]]'])
+
+    def test_every_guard_stops_the_step_under_the_mac_runner_shell(self) -> None:
+        # Each explicit guard, as written in its workflow, run the way Actions
+        # runs a macOS step (/bin/bash, which is 3.2 there) with every variable
+        # it tests set to a malformed value: the step must stop at the guard.
+        bash = "/bin/bash" if Path("/bin/bash").exists() else shutil.which("bash")
+        self.assertIsNotNone(bash)
+        release = set(release_path_workflows())
+        self.assertIn("sdk-release.yml", release)
+        count = 0
+        for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]):
+            for number, guard in explicit_guards(path.read_text(encoding="utf-8")):
+                count += 1
+                with self.subTest(workflow=path.name, line=number, release_path=path.name in release):
+                    names = set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", guard))
+                    env = {"PATH": "/usr/bin:/bin", **{name: "not/a-valid../value" for name in names},
+                           "RUNNER_TEMP": "/nonexistent/runner-temp"}
+                    done = subprocess.run([bash, "-eo", "pipefail", "-c", guard + "\necho REACHED\n"],
+                                          env=env, capture_output=True, text=True, check=False)
+                    self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                    self.assertNotIn("REACHED", done.stdout)
+                    self.assertIn("::error::", done.stdout)
+        self.assertEqual(count, 38)
+
+    def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
+        # Why the explicit form exists. Runs only where /bin/bash is older
+        # than 4.1 (macOS); elsewhere the bare form happens to stop the step.
+        bash = Path("/bin/bash")
+        if not bash.exists():
+            self.skipTest("no /bin/bash")
+        version = subprocess.run([str(bash), "-c", "echo ${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"],
+                                 capture_output=True, text=True, check=True).stdout.strip()
+        major, minor = (int(part) for part in version.split("."))
+        if (major, minor) >= (4, 1):
+            self.skipTest(f"/bin/bash is {version}; set -e stops on a failed [[ ]] there")
+        bare = subprocess.run([str(bash), "-eo", "pipefail", "-c", '[[ x == y ]]\necho REACHED\n'],
+                              capture_output=True, text=True, check=False)
+        self.assertEqual((bare.returncode, bare.stdout.strip()), (0, "REACHED"))
+        explicit = subprocess.run([str(bash), "-eo", "pipefail", "-c",
+                                   '[[ x == y ]] || { echo "::error::x has an unexpected form"; exit 1; }\necho REACHED\n'],
+                                  capture_output=True, text=True, check=False)
+        self.assertEqual(explicit.returncode, 1)
+        self.assertNotIn("REACHED", explicit.stdout)
 
 
 if __name__ == "__main__":
