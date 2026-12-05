@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Run one ctest selection many times under CPU load and count failures.
+
+    scripts/stress_test.py --build-dir build-gpu --regex '^vellum\\.framework\\.foo$' \\
+        --iterations 200 [--load 8] [--log-dir DIR] [--keep-all] [--timeout S] \\
+        [--ctest PATH]
+
+A timing-sensitive test that passes on a quiet machine can still fail on a
+loaded gate VM. This runs the selected tests `--iterations` times while
+`--load` busy-loop processes compete for the CPU, and prints how many runs
+passed, how many failed, and each distinct failing check line
+(`file:line: CHECK(...) failed`) with its count. The full output of every
+failing run goes to `--log-dir` (default: a `stress-test` directory in the
+build directory), whose `run-*.log` files from an earlier invocation are
+removed first; `--keep-all` runs ctest verbosely and keeps every run's
+output, for reading what passing runs printed. A run that takes longer than
+`--timeout` seconds is stopped and counted as a failure, so one hung run
+cannot stall the rest.
+
+Run it where the flake shows: on a host or gate VM with a configured build of
+the test. To show a fix holds, run it on the old test first and record a
+non-zero failure count, then on the fixed one; a zero with no failing
+baseline says nothing about the fix.
+
+Exit status: 0 when every run passed, 1 when any run failed, 2 when the
+arguments are wrong or the regex selects no test (a selection that runs
+nothing must not read as a pass).
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import multiprocessing
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+CHECK_LINE = re.compile(r"[^\s:]+:\d+: CHECK\(.*\) failed")
+
+
+def busy() -> None:
+    while True:
+        pass
+
+
+def count_selected(ctest: str, build_dir: Path, regex: str) -> int:
+    result = subprocess.run([ctest, "--test-dir", str(build_dir), "-N", "-R", regex],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        return 0
+    match = re.search(r"Total Tests:\s*(\d+)", result.stdout)
+    return int(match.group(1)) if match else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--build-dir", required=True, type=Path)
+    parser.add_argument("--regex", required=True, help="ctest -R selection")
+    parser.add_argument("--iterations", type=int, default=100)
+    parser.add_argument("--load", type=int, default=os.cpu_count() or 4,
+                        help="busy-loop processes to run alongside (0 for none)")
+    parser.add_argument("--log-dir", type=Path)
+    parser.add_argument("--keep-all", action="store_true",
+                        help="run ctest -V and keep every run's output, not only failures")
+    parser.add_argument("--timeout", type=float, default=600,
+                        help="seconds one run may take before it counts as failed")
+    parser.add_argument("--ctest", default="ctest")
+    args = parser.parse_args(argv)
+    if args.iterations < 1 or args.load < 0 or args.timeout <= 0:
+        print("stress_test: --iterations must be >= 1, --load >= 0 and --timeout > 0",
+              file=sys.stderr)
+        return 2
+
+    selected = count_selected(args.ctest, args.build_dir, args.regex)
+    if selected == 0:
+        print(f"stress_test: '{args.regex}' selects no test in {args.build_dir}",
+              file=sys.stderr)
+        return 2
+    log_dir = args.log_dir or args.build_dir / "stress-test"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    for stale in log_dir.glob("run-*.log"):
+        stale.unlink()
+
+    burners = [multiprocessing.Process(target=busy, daemon=True) for _ in range(args.load)]
+    for burner in burners:
+        burner.start()
+    passed = failed = 0
+    checks: collections.Counter[str] = collections.Counter()
+    started = time.monotonic()
+    try:
+        for i in range(1, args.iterations + 1):
+            # ctest runs in its own process group, so a timeout stops the test
+            # it launched as well, not only ctest.
+            run = subprocess.Popen(
+                [args.ctest, "--test-dir", str(args.build_dir), "-R", args.regex,
+                 "-V" if args.keep_all else "--output-on-failure"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                start_new_session=True)
+            try:
+                stdout, stderr = run.communicate(timeout=args.timeout)
+                returncode = run.returncode
+                output = stdout + stderr
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(run.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                stdout, stderr = run.communicate()
+                timed_out = f"run timed out after {args.timeout:g} s"
+                output = stdout + stderr + f"\nstress_test: {timed_out}\n"
+                returncode = None
+            if args.keep_all:
+                (log_dir / f"run-{i:04d}.log").write_text(output)
+            if returncode == 0:
+                passed += 1
+                continue
+            failed += 1
+            (log_dir / f"run-{i:04d}.log").write_text(output)
+            seen = {m.group(0).rsplit("/", 1)[-1] for m in CHECK_LINE.finditer(output)}
+            if returncode is None:
+                seen.add(timed_out)
+            checks.update(seen or {"(no CHECK line; see the run's log)"})
+    finally:
+        for burner in burners:
+            burner.terminate()
+        for burner in burners:
+            burner.join()
+
+    elapsed = time.monotonic() - started
+    print(f"stress_test: {passed} passed, {failed} failed of {args.iterations} runs "
+          f"({selected} test(s) each, load {args.load}, {elapsed:.0f} s)")
+    for line, count in checks.most_common():
+        print(f"  {count:4d}  {line}")
+    if failed:
+        print(f"stress_test: failing runs' output is in {log_dir}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
