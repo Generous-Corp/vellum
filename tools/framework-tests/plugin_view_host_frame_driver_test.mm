@@ -22,11 +22,15 @@
 #include <objc/runtime.h>
 #include <pthread/qos.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
+#include <vector>
 
 // Seams of the macOS GPU plug-in editor host (gpu_plugin_editor_host_mac.mm).
 namespace vellum::view::detail {
@@ -741,6 +745,51 @@ FRAMEWORK_TEST(a_drag_handler_may_close_the_editor_while_it_detaches) {
 
 FRAMEWORK_TEST(a_drag_handler_may_close_the_editor_while_it_is_reparented) {
     close_editor_from_held_drag(true);
+}
+
+// A tick an old display link queued and the run loop had not yet run when the
+// editor was reparented belongs to that link and is dropped. Were it run, it
+// would take the new link's first tick, a resume, and the tick after it would
+// measure from the old link's timestamp, across the whole busy stretch.
+FRAMEWORK_TEST(a_tick_queued_by_a_stopped_link_does_not_tick_the_new_one) {
+    Counter root;
+    Editor editor;
+    if (!editor.open(root)) return;
+    run_main_loop_for(0.2);
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    std::vector<float> dts;
+    View* target = &root;
+    std::vector<float>* seen = &dts;
+    const int id = clock->subscribe([target, seen](float dt) {
+        seen->push_back(dt);
+        target->request_repaint();
+        return true;
+    });
+    root.request_repaint();
+    framework_test::run_main_loop_until([&] { return dts.size() >= 3; });
+    NSView* other = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kWidth, kHeight)];
+    [editor.window.contentView addSubview:other];
+
+    // The main thread is busy for several refreshes, short of the pump's
+    // wake threshold: the running link queues a tick that waits for the run
+    // loop, and the editor is reparented before it runs.
+    constexpr double kBusySeconds = 0.15;
+    std::this_thread::sleep_for(std::chrono::duration<double>(kBusySeconds));
+    const std::size_t first = dts.size();
+    editor.host->attach_to_parent((__bridge void*)other);
+    framework_test::run_main_loop_until([&] { return dts.size() >= first + 3; });
+    clock->unsubscribe(id);
+    float longest = 0.0f;
+    for (std::size_t i = first; i < dts.size() && i < first + 3; ++i)
+        longest = std::max(longest, dts[i]);
+    std::printf("after reparenting: %zu tick(s), longest of the first three %.3f s\n",
+                dts.size() - first, longest);
+    CHECK(dts.size() >= first + 3);
+    CHECK(longest < kBusySeconds / 2);
+    run_main_loop_for(0.1);
+    editor.close();
 }
 
 FRAMEWORK_TEST(the_frame_clock_is_cleared_on_detach_and_restored_on_attach) {

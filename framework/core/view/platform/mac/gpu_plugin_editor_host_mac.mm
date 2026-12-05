@@ -1080,6 +1080,9 @@ public:
         view_.coalescePointerInput = YES;
         // Time spent stopped is not animation time.
         frame_pump_.suspend();
+        // A block an earlier link queued may still be waiting on the run loop;
+        // the new generation makes it drop itself.
+        frame_link_generation_.fetch_add(1, std::memory_order_acq_rel);
         frame_link_.resume();
         if (!frame_link_logged_) {
             frame_link_logged_ = true;
@@ -1147,13 +1150,18 @@ public:
     // nothing to do is recorded as skipped and asks the main thread to stop the
     // link; any other hands one tick to the main run loop, at most one queued
     // at a time. The run loop, not the main dispatch queue, so an embedding
-    // that runs its loop inside a main-queue block still gets frames.
+    // that runs its loop inside a main-queue block still gets frames. Each
+    // block carries the link generation it was queued under and does nothing
+    // once a later link has started: its timestamp and queue flag belong to a
+    // link that is gone.
     static CVReturn frame_link_callback(CVDisplayLinkRef, const CVTimeStamp*,
                                         const CVTimeStamp* output_time, CVOptionFlags,
                                         CVOptionFlags*, void* context) {
         auto* host = static_cast<MacPluginViewHost*>(context);
         const std::shared_ptr<std::atomic<bool>> alive = host->alive_;
         if (!alive->load(std::memory_order_acquire)) return kCVReturnSuccess;
+        const std::uint64_t generation =
+            host->frame_link_generation_.load(std::memory_order_acquire);
         const bool dispatch = should_dispatch_host_frame(
             host->frame_pump_, host->needs_repaint_.load(std::memory_order_relaxed),
             host->continuous_frames_.load(std::memory_order_relaxed),
@@ -1166,15 +1174,22 @@ public:
             return kCVReturnSuccess;
         if (!dispatch) {
             run_on_main_loop(^{
-                if (alive->load(std::memory_order_acquire)) host->stop_frame_link_if_idle();
+                if (alive->load(std::memory_order_acquire) &&
+                    host->is_current_frame_link(generation))
+                    host->stop_frame_link_if_idle();
             });
             return kCVReturnSuccess;
         }
         const double frame_time = mac_frame_timing::display_link_seconds(output_time);
         run_on_main_loop(^{
-            if (alive->load(std::memory_order_acquire)) host->run_frame_tick(alive, frame_time);
+            if (alive->load(std::memory_order_acquire) && host->is_current_frame_link(generation))
+                host->run_frame_tick(alive, frame_time);
         });
         return kCVReturnSuccess;
+    }
+    bool is_current_frame_link(std::uint64_t generation) const {
+        return frame_link_.is_open() &&
+               frame_link_generation_.load(std::memory_order_acquire) == generation;
     }
     void stop_frame_link_if_idle() {
         frame_link_stop_queued_.store(false, std::memory_order_release);
@@ -1375,7 +1390,8 @@ private:
     bool painting_ = false;
     std::chrono::steady_clock::time_point paint_started_{};
     // The display-link frame driver (see start_frame_link()). The link thread
-    // reads the three flags below; everything else is main-thread state.
+    // reads the flags and the generation below; everything else is
+    // main-thread state.
     FrameClock frame_clock_;
     HostFramePump frame_pump_;
     mac_frame_timing::MacDisplayLinkDriver frame_link_;
@@ -1383,6 +1399,8 @@ private:
     std::atomic<bool> continuous_frames_{false};
     std::atomic<bool> frame_tick_queued_{false};
     std::atomic<bool> frame_link_stop_queued_{false};
+    // Bumped each time a link starts; see frame_link_callback().
+    std::atomic<std::uint64_t> frame_link_generation_{0};
     CGDirectDisplayID bound_display_ = 0;
     id screen_observer_ = nil;
     bool frame_link_unavailable_ = false;
