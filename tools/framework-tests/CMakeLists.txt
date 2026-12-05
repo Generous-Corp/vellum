@@ -565,8 +565,10 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
         target_compile_options(vellum-framework-plugin-view-host-frame-driver-test PRIVATE -fobjc-arc)
         target_link_libraries(vellum-framework-plugin-view-host-frame-driver-test PRIVATE
             "-framework AppKit" "-framework CoreVideo")
+        # A host whose link stopped waits out each case's deadline before it
+        # fails; the timeout leaves room for that so the failures are reported.
         set_tests_properties(vellum.framework.plugin-view-host-frame-driver PROPERTIES
-            TIMEOUT 60)
+            TIMEOUT 120)
         vellum_framework_gpu_probe(plugin-view-host-frame-driver)
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
