@@ -5,6 +5,7 @@
 //   device_release_unload_test unload <module>           drain on: survives
 //   device_release_unload_test unload-no-drain <module>  drain off: crashes (control)
 //   device_release_unload_test exit                      prints the release before exiting
+//   device_release_unload_test exit-no-drain             exits before it (control)
 
 #include "detail/device_release.hpp"
 
@@ -41,7 +42,8 @@ int unload(const char* path, bool disable_drain) {
     return 0;
 }
 
-int exit_with_release_queued() {
+int exit_with_release_queued(bool disable_drain) {
+    if (disable_drain) gpu_runtime::detail::disable_device_release_drain_for_test();
     gpu_runtime::detail::release_device_in_background([] {
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         std::printf("released before exit\n");
@@ -55,7 +57,8 @@ int exit_with_release_queued() {
 int main(int argc, char** argv) {
     if (argc >= 3 && std::strcmp(argv[1], "unload") == 0) return unload(argv[2], false);
     if (argc >= 3 && std::strcmp(argv[1], "unload-no-drain") == 0) return unload(argv[2], true);
-    if (argc >= 2 && std::strcmp(argv[1], "exit") == 0) return exit_with_release_queued();
+    if (argc >= 2 && std::strcmp(argv[1], "exit") == 0) return exit_with_release_queued(false);
+    if (argc >= 2 && std::strcmp(argv[1], "exit-no-drain") == 0) return exit_with_release_queued(true);
     std::fprintf(stderr, "usage: %s unload|unload-no-drain <module> | exit\n", argv[0]);
     return 2;
 }

@@ -7,6 +7,7 @@
       "gpu-runtime.device-api-closure-unit",
       "gpu-runtime.device-api-consumer",
       "gpu-runtime.device-release-exit",
+      "gpu-runtime.device-release-exit-no-drain",
       "gpu-runtime.device-release-unload",
       "gpu-runtime.device-release-unload-no-drain",
       "gpu-runtime.graphite-host-checker-unit",
