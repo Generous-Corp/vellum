@@ -396,10 +396,14 @@ SKIP_RECEIPT_STEPS = {
     "Upload the classifier-skip equivalence receipt",
 }
 SKIP_RECEIPT_IF = "steps.classify.outputs.unaffected == 'true' && github.event_name == 'merge_group'"
+# Runs before the proof to avoid spending a runner on a destroyed merge group.
+DESTROYED_GROUP_STEP = "Stop a proof whose merge group no longer exists"
 
 
 def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
     steps = job_steps(text, "gpu-macos-arm64")
+    test.assertEqual(steps[0], (DESTROYED_GROUP_STEP, "github.event_name == 'merge_group'"))
+    steps = steps[1:]
     # The in-VM sterile journey's starting environment is recorded before
     # checkout, only under its switch; the steps prove nothing.
     for name, condition in steps[:len(STERILE_VM_LEADING_STEPS)]:
@@ -451,6 +455,9 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
             continue
         if name in STERILE_VM_TRAILING_STEPS:
             test.assertEqual(condition, STERILE_VM_TRAILING_STEPS[name], name)
+            continue
+        if name == "Upload retained GPU evidence":
+            test.assertEqual(condition, f"always() && {GPU_GATE} && steps.destroyed-group.outcome != 'failure'", name)
             continue
         # No subTest here: a mutation test must see this failure raised.
         test.assertNotIn("||", condition, f"gpu-macos-arm64 {name!r}")
