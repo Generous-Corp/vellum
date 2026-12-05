@@ -166,7 +166,7 @@ def framework_compiles(ninja_text: str) -> list[tuple[str, str]]:
     found = []
     for _object, edge in _compile_edges(ninja_text):
         source = re.search(
-            r"(?<!\S)(?P<source>(?:\S*/)?framework/core/\S+\.(?:c|cc|cpp|cxx|m|mm|mxx))(?=\s|$)",
+            r"(?<!\S)(?P<source>(?:\S*/)?framework/core/\S+\.(?:c|cc|cpp|cxx|m|mm|mxx))(?=\s|\$|$)",
             edge,
         )
         if not source:
@@ -179,7 +179,7 @@ def framework_compiles(ninja_text: str) -> list[tuple[str, str]]:
 def adapter_errors(ninja_text: str, build: Path) -> list[str]:
     """The framework's trace adapter must not depend on the renderer."""
     for object_path, edge in _compile_edges(ninja_text):
-        if not re.search(r"(?<!\S)(?:\S*/)?frame_trace_adapter\.cpp(?=\s|$)", edge):
+        if not re.search(r"(?<!\S)(?:\S*/)?frame_trace_adapter\.cpp(?=\s|\$|$)", edge):
             continue
         includes = re.search(r"^\s*INCLUDES = (.*)$", edge, re.MULTILINE)
         errors = []

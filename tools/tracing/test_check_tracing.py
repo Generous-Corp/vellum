@@ -86,6 +86,21 @@ class SymbolInspection(unittest.TestCase):
             [("/build/framework/core/render/src/frame_trace_adapter.cpp", "-DPULP_TRACING_ENABLED=1")],
         )
 
+    def test_compiler_edges_accept_ninja_continuation_marker_after_source(self):
+        ninja = (
+            "ninja_required_version = 1.11\n\n"
+            "# compile statements\n"
+            "build CMakeFiles/pulp-gpu-device.dir/frame_trace_adapter.cpp.o: "
+            "CXX_COMPILER__pulp-gpu-device_unscanned_ $\n"
+            "  /build/framework/core/render/src/frame_trace_adapter.cpp$\n"
+            "  DEFINES = -DPULP_TRACING_ENABLED=1\n\n"
+            "build all: phony CMakeFiles/pulp-gpu-device.dir/frame_trace_adapter.cpp.o\n"
+        )
+        self.assertEqual(
+            ct.framework_compiles(ninja),
+            [("/build/framework/core/render/src/frame_trace_adapter.cpp", "-DPULP_TRACING_ENABLED=1")],
+        )
+
 
 REGISTRY = "__ZN8perfetto20perfetto_track_event8internal17kCategoryRegistryE"
 MUXER = "__ZN8perfetto8internal12TracingMuxer9instance_E"
