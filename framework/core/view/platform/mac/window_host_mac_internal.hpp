@@ -52,6 +52,12 @@ struct WindowOptions;
 // non-positive step or repeat count — disables the drive rather than
 // guessing, so a typo cannot silently drag off-window and report a
 // plausible-looking idle trace.
+namespace vellum::view::detail {
+// Adds the accessibility methods CPU and Metal hosts share to their common
+// view class. Every new view calls it; only the first call does the work.
+void install_view_accessibility_once();
+}  // namespace vellum::view::detail
+
 namespace vellum::view::mac_test_drag {
 
 enum class Mode { disabled, bands, minimap, rect };
