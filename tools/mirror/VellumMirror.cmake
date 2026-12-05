@@ -384,6 +384,18 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         # installed choke headers is lifted (gpu_surface_guard.py). PRIVATE,
         # so it never reaches an installed consumer.
         target_compile_definitions("${_vellum_mirror_target}" PRIVATE VELLUM_MIRROR_BUILD=1)
+        # The frame trace bridge is Vellum-owned and therefore is not part of
+        # the Pulp closure's source list. Keep its emitters beside the GPU
+        # device archive so traced renderer objects resolve them from the one
+        # framework adapter, while the source remains a no-op when tracing is
+        # disabled.
+        if(_vellum_mirror_target STREQUAL "pulp-gpu-device" AND APPLE)
+            target_sources("${_vellum_mirror_target}" PRIVATE
+                "${PROJECT_SOURCE_DIR}/framework/core/render/src/frame_trace_adapter.cpp")
+            target_include_directories("${_vellum_mirror_target}" PRIVATE
+                "${PROJECT_SOURCE_DIR}/framework/core/render/include"
+                "${PROJECT_SOURCE_DIR}/framework/core/runtime/include")
+        endif()
         if(APPLE)
             target_compile_definitions("${_vellum_mirror_target}" PRIVATE
                 PULP_VIEW_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX}
