@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -119,22 +120,38 @@ bool validate_surface(
 // The self-test renders and reads back one frame, which takes well under a
 // second. A step that never returns (a drawable, a GPU wait or a readback the
 // driver never completes) is a hang, not slowness, so a watchdog ends the
-// process after kSelfTestDeadline and names the step it was stuck in, long
-// before a test runner's timeout would kill it without a word.
-constexpr auto kSelfTestDeadline = std::chrono::seconds(120);
+// process after the deadline and names the step it was stuck in, long before
+// a test runner's timeout would kill it without a word.
+//
+// Two environment variables exist for the watchdog's own test:
+// VELLUM_GPU_NATIVE_SELF_TEST_DEADLINE_MS shortens the deadline, and
+// VELLUM_GPU_NATIVE_SELF_TEST_STALL names a step that then never returns.
+constexpr auto kSelfTestDeadline = std::chrono::milliseconds(120'000);
 std::atomic<const char*> g_self_test_step{"starting"};
+
+std::chrono::milliseconds self_test_deadline() {
+    const char* value = std::getenv("VELLUM_GPU_NATIVE_SELF_TEST_DEADLINE_MS");
+    if (value == nullptr) return kSelfTestDeadline;
+    const long long ms = std::atoll(value);
+    return ms > 0 ? std::chrono::milliseconds(ms) : kSelfTestDeadline;
+}
 
 void self_test_step(const char* step) {
     g_self_test_step.store(step, std::memory_order_release);
+    const char* stall = std::getenv("VELLUM_GPU_NATIVE_SELF_TEST_STALL");
+    if (stall != nullptr && std::string_view(stall) == step) {
+        for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
 }
 
 void start_self_test_watchdog() {
-    std::thread([] {
-        std::this_thread::sleep_for(kSelfTestDeadline);
+    const auto deadline = self_test_deadline();
+    std::thread([deadline] {
+        std::this_thread::sleep_for(deadline);
         std::fprintf(stderr,
-                     "vellum-gpu-native: self-test did not finish within %lld s; "
+                     "vellum-gpu-native: self-test did not finish within %lld ms; "
                      "stuck in: %s\n",
-                     static_cast<long long>(kSelfTestDeadline.count()),
+                     static_cast<long long>(deadline.count()),
                      g_self_test_step.load(std::memory_order_acquire));
         std::fflush(stderr);
         _exit(124);

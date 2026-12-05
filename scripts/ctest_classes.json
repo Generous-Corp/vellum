@@ -313,6 +313,7 @@
       "vellum.gpu-adapter-probe",
       "vellum.gpu-adapter-probe-rules",
       "vellum.gpu-native",
+      "vellum.gpu-native-watchdog",
       "vellum.gpu.alpha_and_luminance_masks",
       "vellum.gpu.animation",
       "vellum.gpu.attributed_text_runs_materialization",
