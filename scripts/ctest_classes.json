@@ -251,6 +251,7 @@
       "vellum.web.vector-canvas-builder"
     ],
     "gpu": [
+      "gpu-runtime.blob-cache",
       "gpu-runtime.device",
       "gpu-runtime.graphite-old-sdk-host",
       "vellum.app-host",
