@@ -2506,10 +2506,9 @@ namespace {
 // emits '.' regardless of locale so the `d` string parses identically on every
 // host.
 std::string svg_num(float v) {
-    if (v == 0.0f) return "0";  // also normalizes -0
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "%.3f", v);
-    std::string s(buf);
+    // NaN and the infinities are not SVG numbers; a path never carries them.
+    if (v == 0.0f || !std::isfinite(v)) return "0";  // also normalizes -0
+    std::string s = format_number(v, std::chars_format::fixed, 3);
     const auto dot = s.find('.');
     if (dot != std::string::npos) {
         auto last = s.find_last_not_of('0');
@@ -2548,7 +2547,7 @@ std::optional<float> float_attr(const IRNode& n, std::initializer_list<const cha
         auto it = n.attributes.find(k);
         if (it == n.attributes.end() || it->second.empty()) continue;
         char* end = nullptr;
-        const float v = std::strtof(it->second.c_str(), &end);
+        const float v = c_strtof(it->second.c_str(), &end);
         if (end != it->second.c_str()) return v;
     }
     return std::nullopt;
@@ -2673,6 +2672,8 @@ void synthesize_node(IRNode& n) {
         return;
     const float w = n.style.width.value_or(0.0f);
     const float h = n.style.height.value_or(0.0f);
+    // A box with no finite size has no shape to trace.
+    if (!std::isfinite(w) || !std::isfinite(h)) return;
     const bool is_line = (n.type == "line" || n.type == "svg_line");
     // A line spans a diagonal, so one extent may legitimately be 0 (a perfectly
     // horizontal/vertical rule). Every other primitive needs real area.

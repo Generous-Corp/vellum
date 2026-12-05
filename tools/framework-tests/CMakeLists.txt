@@ -167,6 +167,75 @@ vellum_add_framework_test(native-materializer-part1
     SOURCES native_materializer_part1_test.cpp
     UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)
 
+# Document text cannot break out of generated code. Besides inspecting the
+# generated text, the test runs each output through a real tool: node executes
+# the JavaScript, the C++ compiler checks the baked C++ against the framework
+# headers, and swiftc parses the Swift when the build found it. Node is
+# required, since only executing the JavaScript catches a breakout within one
+# line: without it the test fails, unless the build was configured with
+# VELLUM_CODEGEN_NODE_OPTIONAL=ON, which skips the JavaScript execution for a
+# machine without node. The tool runner is POSIX.
+option(VELLUM_CODEGEN_NODE_OPTIONAL
+    "Skip, rather than fail, the codegen-breakout JavaScript execution when node is missing" OFF)
+if(UNIX)
+    vellum_add_framework_test(codegen-breakout
+        SOURCES codegen_breakout_test.cpp
+        UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import)
+    find_program(VELLUM_CODEGEN_NODE node)
+    find_program(VELLUM_CODEGEN_SWIFTC swiftc)
+    set(_codegen_cxx_args)
+    if(CMAKE_OSX_SYSROOT)
+        list(APPEND _codegen_cxx_args -isysroot "${CMAKE_OSX_SYSROOT}")
+    endif()
+    if(APPLE)
+        list(APPEND _codegen_cxx_args -arch arm64)
+    endif()
+    foreach(_include IN LISTS _vellum_framework_test_includes)
+        list(APPEND _codegen_cxx_args "-I${_include}")
+    endforeach()
+    string(JOIN "|" _codegen_cxx_args ${_codegen_cxx_args})
+    # Every variable the test reads is set here, empty when unknown, so the
+    # caller's environment cannot supply one.
+    if(VELLUM_CODEGEN_NODE_OPTIONAL)
+        set(_codegen_node_optional 1)
+    else()
+        set(_codegen_node_optional 0)
+    endif()
+    set(_codegen_node "")
+    if(VELLUM_CODEGEN_NODE)
+        set(_codegen_node "${VELLUM_CODEGEN_NODE}")
+    endif()
+    set(_codegen_swiftc "")
+    if(VELLUM_CODEGEN_SWIFTC)
+        set(_codegen_swiftc "${VELLUM_CODEGEN_SWIFTC}")
+    endif()
+    set(_codegen_environment
+        "CODEGEN_CXX=${CMAKE_CXX_COMPILER}"
+        "CODEGEN_CXX_ARGS=${_codegen_cxx_args}"
+        "CODEGEN_SWIFTC=${_codegen_swiftc}"
+        "CODEGEN_BREAKOUT_CASE=")
+    set_tests_properties(vellum.framework.codegen-breakout PROPERTIES
+        ENVIRONMENT "${_codegen_environment};CODEGEN_NODE=${_codegen_node};CODEGEN_NODE_OPTIONAL=${_codegen_node_optional}")
+
+    # The required mode fails without node, and the optional mode skips: each
+    # runs only the case that checks for node, with node removed.
+    set(_codegen_node_case node_is_available_unless_the_build_made_it_optional)
+    add_test(NAME vellum.framework.codegen-breakout-missing-node
+        COMMAND vellum-framework-codegen-breakout-test)
+    set_tests_properties(vellum.framework.codegen-breakout-missing-node PROPERTIES
+        LABELS framework
+        ENVIRONMENT "CODEGEN_NODE=;CODEGEN_NODE_OPTIONAL=0;CODEGEN_BREAKOUT_CASE=${_codegen_node_case}"
+        PASS_REGULAR_EXPRESSION "node is required.*FAIL ${_codegen_node_case}\n1 cases, 1 failed")
+    add_test(NAME vellum.framework.codegen-breakout-optional-node
+        COMMAND vellum-framework-codegen-breakout-test)
+    set_tests_properties(vellum.framework.codegen-breakout-optional-node PROPERTIES
+        LABELS framework
+        ENVIRONMENT "CODEGEN_NODE=;CODEGEN_NODE_OPTIONAL=1;CODEGEN_BREAKOUT_CASE=${_codegen_node_case}"
+        PASS_REGULAR_EXPRESSION "SKIP: node is not available.*PASS ${_codegen_node_case}\n1 cases, 0 failed")
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES codegen_breakout_test.cpp)
+endif()
+
 vellum_add_framework_test(native-materializer-part2
     SOURCES native_materializer_part2_test.cpp
     UNITS Vellum::MirrorView_script Vellum::MirrorDesign_import Vellum::MirrorCanvas)

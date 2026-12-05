@@ -3,6 +3,7 @@
 #include <vellum/view/design_codegen.hpp>
 
 #include "design_import_native_common.hpp"
+#include "design_ir_helpers.hpp"
 
 #include <optional>
 #include <set>
@@ -62,8 +63,8 @@ void collect_components(const IRNode& node,
                         EmitContext& ctx,
                         std::optional<LayoutDirection> parent_direction,
                         bool root = false);
-void emit_line(std::ostringstream& out, int depth, int spaces, std::string_view text);
-void emit_optional_float(std::ostringstream& out,
+void emit_line(CodeStream& out, int depth, int spaces, std::string_view text);
+void emit_optional_float(CodeStream& out,
                          int depth,
                          const CppExportOptions& opts,
                          std::string_view target,
@@ -77,45 +78,48 @@ std::string float_expr(const EmitContext& ctx, float value);
 std::string asset_id_expr(const EmitContext& ctx, std::string_view asset_id);
 std::optional<std::string> flex_align_value_expr(std::string_view value);
 
-void emit_common_layout(std::ostringstream& out,
+void emit_common_layout(CodeStream& out,
                         int depth,
                         const EmitContext& ctx,
                         std::string_view var,
                         const IRNode& node,
                         std::optional<LayoutDirection> parent_direction);
-void emit_visual_style(std::ostringstream& out,
+void emit_visual_style(CodeStream& out,
                        int depth,
                        const EmitContext& ctx,
                        std::string_view var,
                        const IRNode& node,
                        const IRStyle& style);
-void emit_label_style(std::ostringstream& out,
+void emit_label_style(CodeStream& out,
                       int depth,
                       const EmitContext& ctx,
                       std::string_view var,
                       const IRStyle& style);
-void emit_svg_paint(std::ostringstream& out,
+// Writes an SVG widget's fill and stroke. Only SvgPathWidget takes CSS
+// gradients; a rect or line drops them.
+void emit_svg_paint(CodeStream& out,
                     int depth,
                     const EmitContext& ctx,
                     std::string_view var,
                     const IRNode& node,
-                    bool supports_fill);
+                    bool supports_fill,
+                    bool supports_gradients);
 
-void emit_function(std::ostringstream& out,
+void emit_function(CodeStream& out,
                    EmitContext& ctx,
                    std::string_view function_name,
                    const IRNode& node,
                    const ResolvedNativeNode& resolved,
                    std::optional<LayoutDirection> parent_direction,
                    std::string_view comment = {});
-void emit_namespace_open(std::ostringstream& out, std::string_view ns);
-void emit_namespace_close(std::ostringstream& out, std::string_view ns);
+void emit_namespace_open(CodeStream& out, std::string_view ns);
+void emit_namespace_close(CodeStream& out, std::string_view ns);
 std::string trim_trailing_blank_lines(std::string text);
-void emit_tokens(std::ostringstream& out, const DesignIR& ir, const EmitContext& ctx);
-void emit_asset_constants(std::ostringstream& out,
+void emit_tokens(CodeStream& out, const DesignIR& ir, const EmitContext& ctx);
+void emit_asset_constants(CodeStream& out,
                           const IRAssetManifest& manifest,
                           const EmitContext& ctx);
-void emit_manifest(std::ostringstream& out,
+void emit_manifest(CodeStream& out,
                    const IRAssetManifest& manifest,
                    const EmitContext& ctx);
 
