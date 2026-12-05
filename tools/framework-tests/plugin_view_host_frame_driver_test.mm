@@ -32,15 +32,14 @@
 #include <thread>
 #include <vector>
 
-// A window whose backing scale a test can change, as moving it to a screen
+// A window whose backing scale the test can change, as moving it to a screen
 // of another scale does.
-@interface ScaledWindow : NSWindow
-@property(nonatomic) CGFloat scaleOverride;  // 0: the screen's own
+@interface ControlledWindow : NSWindow
+@property(nonatomic) CGFloat fakeScale;
 @end
-
-@implementation ScaledWindow
+@implementation ControlledWindow
 - (CGFloat)backingScaleFactor {
-    return self.scaleOverride > 0 ? self.scaleOverride : [super backingScaleFactor];
+    return self.fakeScale > 0 ? self.fakeScale : [super backingScaleFactor];
 }
 @end
 
@@ -83,27 +82,31 @@ void count_invalidations(NSView* view) {
 struct Editor {
     std::unique_ptr<PluginViewHost> host;
     NSView* view = nil;
-    NSWindow* window = nil;
+    ControlledWindow* window = nil;
+    bool defer_presentation = false;
 
-    static PluginViewHost::Options default_options() {
+    // A second window for the editor to move to.
+    static ControlledWindow* make_window() {
+        ControlledWindow* w =
+            [[ControlledWindow alloc] initWithContentRect:NSMakeRect(0, 0, kWidth, kHeight)
+                                                styleMask:NSWindowStyleMaskBorderless
+                                                  backing:NSBackingStoreBuffered
+                                                    defer:NO];
+        w.releasedWhenClosed = NO;
+        return w;
+    }
+
+    bool open(View& root) {
         PluginViewHost::Options options;
         options.size = {static_cast<uint32_t>(kWidth), static_cast<uint32_t>(kHeight)};
         options.use_gpu = true;
         options.background_rgb = 0x05070A;
-        return options;
-    }
-
-    bool open(View& root, const PluginViewHost::Options& options = default_options(),
-              Class window_class = [NSWindow class]) {
+        options.defer_presentation = defer_presentation;
         host = PluginViewHost::create(root, options);
         CHECK(host != nullptr && host->gpu_surface() != nullptr);
         if (!host || !host->gpu_surface()) return false;
         // Never ordered in: nothing reaches the screen.
-        window = [[window_class alloc] initWithContentRect:NSMakeRect(0, 0, kWidth, kHeight)
-                                                 styleMask:NSWindowStyleMaskBorderless
-                                                   backing:NSBackingStoreBuffered
-                                                     defer:NO];
-        window.releasedWhenClosed = NO;
+        window = make_window();
         view = (__bridge NSView*)host->native_handle();
         count_invalidations(view);
         host->attach_to_parent((__bridge void*)window.contentView);
@@ -474,15 +477,14 @@ FRAMEWORK_TEST(drag_motion_is_delivered_once_per_refresh_while_the_link_runs) {
     editor.close();
 }
 
-// An editor opened with deferred presentation presents nothing until it
-// resumes, but its frame clock is driven from the start.
-FRAMEWORK_TEST(a_deferred_editor_ticks_its_subscribers_before_it_presents) {
+// A host opened with defer_presentation presents nothing until it resumes, but
+// its frame callbacks run: the clock ticks its subscribers meanwhile.
+FRAMEWORK_TEST(a_deferred_editor_ticks_its_subscribers_and_presents_nothing_until_resumed) {
     Counter root;
     Editor editor;
-    PluginViewHost::Options options = Editor::default_options();
-    options.defer_presentation = true;
-    if (!editor.open(root, options)) return;
-    run_main_loop_for(0.2);
+    editor.defer_presentation = true;
+    if (!editor.open(root)) return;
+    run_main_loop_for(0.1);
     FrameClock* clock = root.frame_clock();
     CHECK(clock != nullptr);
     if (!clock) { editor.close(); return; }
@@ -490,18 +492,127 @@ FRAMEWORK_TEST(a_deferred_editor_ticks_its_subscribers_before_it_presents) {
     const int id = subscribe_dirtying(*clock, root, ticks);
     root.request_repaint();
     framework_test::run_main_loop_until([&] { return ticks >= kTicks; });
-    const int deferred_ticks = ticks;
-    const std::size_t deferred_presents = editor.presents();
+    std::printf("deferred: %d tick(s), %zu present(s)\n", ticks, editor.presents());
+    CHECK(ticks >= kTicks);
+    CHECK(editor.presents() == 0);
+    CHECK(root.paints == 0);
     editor.host->resume_presentation();
-    framework_test::run_main_loop_until([&] { return editor.presents() > 0; });
+    framework_test::run_main_loop_until([&] { return editor.presents() >= 2; });
+    CHECK(editor.presents() >= 2);
     clock->unsubscribe(id);
-    std::printf("deferred: %d tick(s), %zu present(s); %zu present(s) after resuming\n",
-                deferred_ticks, deferred_presents, editor.presents());
-    CHECK(deferred_ticks >= kTicks);
-    CHECK(deferred_presents == 0);
-    CHECK(editor.presents() > 0);  // control: the editor presents once resumed
     run_main_loop_for(0.1);
     editor.close();
+}
+
+// A resize or a backing change of an editor that is already presenting waits
+// for the next refresh: the call does no GPU work, and the refresh presents
+// one frame at the new size.
+FRAMEWORK_TEST(a_resize_or_backing_change_of_a_presenting_editor_waits_for_the_next_refresh) {
+    Counter root;
+    Editor editor;
+    if (!editor.open(root)) return;
+    run_main_loop_for(0.2);
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    int ticks = 0;
+    const int id = subscribe_dirtying(*clock, root, ticks);
+    root.request_repaint();
+    framework_test::run_main_loop_until([&] { return ticks >= 5 && editor.presents() >= 5; });
+    vellum::render::GpuSurface* gpu = editor.host->gpu_surface();
+    CHECK(gpu != nullptr);
+    if (!gpu) { clock->unsubscribe(id); editor.close(); return; }
+
+    // Resize.
+    const uint32_t old_width = gpu->width();
+    const uint32_t old_height = gpu->height();
+    const CGFloat scale = editor.view.layer.contentsScale;
+    std::size_t before = editor.presents();
+    editor.host->set_size(300, 150);
+    CHECK(editor.presents() == before);
+    CHECK(gpu->width() == old_width && gpu->height() == old_height);
+    framework_test::run_main_loop_until([&] { return editor.presents() > before; });
+    const auto resize_frames = editor.presents() - before;
+    std::printf("resize: %zu frame(s) at %u x %u\n", resize_frames, gpu->width(), gpu->height());
+    CHECK(resize_frames == 1);
+    CHECK(gpu->width() == static_cast<uint32_t>(300 * scale));
+    CHECK(gpu->height() == static_cast<uint32_t>(150 * scale));
+
+    // Backing scale.
+    const CGFloat new_scale = scale > 1.5 ? 1.0 : 2.0;
+    editor.window.fakeScale = new_scale;
+    const uint32_t scaled_width = gpu->width();
+    before = editor.presents();
+    [editor.view viewDidChangeBackingProperties];
+    CHECK(editor.presents() == before);
+    CHECK(gpu->width() == scaled_width);
+    framework_test::run_main_loop_until([&] { return editor.presents() > before; });
+    const auto backing_frames = editor.presents() - before;
+    std::printf("backing %.0fx: %zu frame(s) at %u x %u\n", new_scale, backing_frames,
+                gpu->width(), gpu->height());
+    CHECK(backing_frames == 1);
+    CHECK(gpu->width() == static_cast<uint32_t>(300 * new_scale));
+    CHECK(gpu->height() == static_cast<uint32_t>(150 * new_scale));
+    clock->unsubscribe(id);
+    run_main_loop_for(0.1);
+    editor.close();
+}
+
+// Held drag motion is delivered when the driver stops, and the editor it
+// reaches may destroy the host. Neither detach nor a reparent may touch the
+// host afterwards.
+class DestroyOnDrag : public Counter {
+public:
+    void on_mouse_event(const MouseEvent& e) override {
+        if (e.phase == MousePhase::drag && on_drag) {
+            auto run = std::move(on_drag);
+            on_drag = nullptr;
+            run();
+        }
+    }
+    std::function<void()> on_drag;
+};
+
+enum class Leave { detach, reparent };
+
+void destroy_host_from_held_drag(Leave leave) {
+    DestroyOnDrag root;
+    root.set_bounds({0, 0, kWidth, kHeight});
+    Editor editor;
+    if (!editor.open(root)) return;
+    run_main_loop_for(0.2);
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    int ticks = 0;
+    subscribe_dirtying(*clock, root, ticks);
+    root.request_repaint();
+    framework_test::run_main_loop_until([&] { return ticks >= 2; });
+
+    [editor.view mouseDown:editor.mouse_at(NSEventTypeLeftMouseDown, 20, 50)];
+    for (int i = 0; i < 3; ++i)
+        [editor.view mouseDragged:editor.mouse_at(NSEventTypeLeftMouseDragged, 21 + i, 50)];
+    Editor* e = &editor;
+    root.on_drag = [e] { e->host.reset(); };
+    ControlledWindow* other = Editor::make_window();
+    if (leave == Leave::detach)
+        editor.host->detach();
+    else
+        editor.host->attach_to_parent((__bridge void*)other.contentView);
+    CHECK(editor.host == nullptr);
+    CHECK(root.frame_clock() == nullptr);
+    // Frames the destroyed host had queued must find nothing to run.
+    run_main_loop_for(0.1);
+    [other close];
+    [editor.window close];
+}
+
+FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_detach_is_safe) {
+    destroy_host_from_held_drag(Leave::detach);
+}
+
+FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_a_reparent_is_safe) {
+    destroy_host_from_held_drag(Leave::reparent);
 }
 
 // Records the GPU surface size each frame is painted at.
@@ -526,8 +637,8 @@ struct PresentingEditor {
     int looks = 0;
     int probe = -1;
 
-    bool open(Class window_class = [NSWindow class]) {
-        if (!editor.open(root, Editor::default_options(), window_class)) return false;
+    bool open() {
+        if (!editor.open(root)) return false;
         root.gpu = editor.host->gpu_surface();
         run_main_loop_for(0.2);
         FrameClock* clock = root.frame_clock();
@@ -605,14 +716,14 @@ FRAMEWORK_TEST(a_live_resize_is_painted_by_the_next_refresh_at_the_new_size) {
 // makes.
 FRAMEWORK_TEST(a_backing_scale_change_is_painted_by_the_next_refresh_at_the_new_scale) {
     PresentingEditor e;
-    if (!e.open([ScaledWindow class])) { e.close(); return; }
+    if (!e.open()) { e.close(); return; }
     vellum::render::GpuSurface* gpu = e.editor.host->gpu_surface();
     const uint32_t scale = gpu->width() / static_cast<uint32_t>(kWidth);
     const uint32_t next = scale == 2 ? 1 : 2;
-    auto* window = (ScaledWindow*)e.editor.window;
+    ControlledWindow* window = e.editor.window;
     NSView* view = e.editor.view;
     const auto out = e.apply([&] {
-        window.scaleOverride = next;
+        window.fakeScale = next;
         [view viewDidChangeBackingProperties];
     });
     std::printf("backing scale %u to %u: presented at once %d, surface resized at once %d, "
@@ -686,72 +797,6 @@ FRAMEWORK_TEST(a_screen_change_rebinds_the_frame_driver_to_the_new_display) {
     e.close();
 }
 
-// A drag handler that closes the editor, as a plug-in that tears its editor
-// down from a gesture does.
-class ClosingDragView : public Counter {
-public:
-    void on_mouse_event(const MouseEvent& e) override {
-        if (e.phase != MousePhase::drag || !on_drag) return;
-        const std::function<void()> close = std::move(on_drag);
-        on_drag = nullptr;
-        close();
-    }
-    std::function<void()> on_drag;
-};
-
-// Stopping the link delivers held drag motion. When that motion's handler
-// closes the editor, detaching or reparenting it touches nothing of the closed
-// host. The run sets MallocScribble, so a closed host read afterwards crashes.
-void close_editor_from_held_drag(bool reparent) {
-    ClosingDragView root;
-    root.set_bounds({0, 0, kWidth, kHeight});
-    Editor editor;
-    if (!editor.open(root)) return;
-    run_main_loop_for(0.2);
-    FrameClock* clock = root.frame_clock();
-    CHECK(clock != nullptr);
-    if (!clock) { editor.close(); return; }
-    int ticks = 0;
-    subscribe_dirtying(*clock, root, ticks);
-    root.request_repaint();
-    // Only the link ticks the subscriber: two ticks mean it runs.
-    framework_test::run_main_loop_until([&] { return ticks >= 2; });
-    NSView* other = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kWidth, kHeight)];
-    [editor.window.contentView addSubview:other];
-
-    bool closed = false;
-    root.on_drag = [&] {
-        editor.host.reset();
-        closed = true;
-    };
-    [editor.view mouseDown:editor.mouse_at(NSEventTypeLeftMouseDown, 20, 50)];
-    for (int i = 0; i < 3; ++i)
-        [editor.view mouseDragged:editor.mouse_at(NSEventTypeLeftMouseDragged, 21 + i, 50)];
-    const bool held = !closed;
-    // The test holds the view no longer: only the host keeps it alive.
-    editor.view = nil;
-    if (reparent)
-        editor.host->attach_to_parent((__bridge void*)other);
-    else
-        editor.host->detach();
-    std::printf("%s with held drag motion: held %d, closed by its handler %d\n",
-                reparent ? "reparented" : "detached", held, closed);
-    CHECK(held);
-    CHECK(closed);
-    CHECK(editor.host == nullptr);
-    CHECK(root.frame_clock() == nullptr);
-    run_main_loop_for(0.1);
-    [editor.window close];
-}
-
-FRAMEWORK_TEST(a_drag_handler_may_close_the_editor_while_it_detaches) {
-    close_editor_from_held_drag(false);
-}
-
-FRAMEWORK_TEST(a_drag_handler_may_close_the_editor_while_it_is_reparented) {
-    close_editor_from_held_drag(true);
-}
-
 // A tick an old display link queued and the run loop had not yet run when the
 // editor was reparented belongs to that link and is dropped. Were it run, it
 // would take the new link's first tick, a resume, and the tick after it would
@@ -796,7 +841,6 @@ FRAMEWORK_TEST(a_tick_queued_by_a_stopped_link_does_not_tick_the_new_one) {
     run_main_loop_for(0.1);
     editor.close();
 }
-
 FRAMEWORK_TEST(the_frame_clock_is_cleared_on_detach_and_restored_on_attach) {
     Counter root;
     Editor editor;

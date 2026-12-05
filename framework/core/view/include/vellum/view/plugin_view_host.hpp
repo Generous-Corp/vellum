@@ -39,11 +39,13 @@ bool note_lite_host_gpu_request();
 /// Requests noted by note_lite_host_gpu_request() in this process.
 std::size_t lite_host_gpu_request_count() noexcept;
 
+// Test seam, not for consumers: the framework tests use these two functions to
+// move a macOS GPU plug-in editor between displays without a second screen.
+//
 /// How the macOS GPU plug-in editor host's frame driver finds the display its
 /// window (an NSWindow*) is on and that display's refresh interval in seconds:
 /// true with both filled in, or false to use the window's screen and
-/// CoreVideo. A test installs one to move an editor between displays without
-/// a second screen; nullptr restores the default. Main thread only.
+/// CoreVideo. nullptr restores the default. Main thread only.
 using PluginEditorDisplayResolver = bool (*)(void* ns_window, std::uint32_t& display,
                                              float& nominal_dt);
 void set_plugin_editor_display_resolver(PluginEditorDisplayResolver resolver);
