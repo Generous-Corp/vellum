@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <cstdio>
 #include <mutex>
 #include <string>
@@ -33,30 +34,31 @@ void check(bool condition, const char* what) {
     }
 }
 
-double ms_since(Clock::time_point start) {
-    return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-}
-
 void slow_releases_do_not_block_the_caller() {
 #if defined(__APPLE__)
     const auto before = device_release_stats();
     const auto caller = std::this_thread::get_id();
     std::atomic<bool> off_caller{true};
+    // Each release waits (bounded) until the caller has returned from every
+    // handoff. Released inline, the first one would see the flag unset.
+    std::atomic<bool> handoffs_returned{false};
+    std::atomic<bool> ran_before_handoffs_returned{false};
     std::mutex order_lock;
     std::vector<int> order;
-    const auto start = Clock::now();
     for (int i = 0; i < 4; ++i) {
         release_device_in_background([&, i] {
             if (std::this_thread::get_id() == caller) off_caller = false;
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            const auto deadline = Clock::now() + std::chrono::seconds(5);
+            while (!handoffs_returned.load() && Clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!handoffs_returned.load()) ran_before_handoffs_returned = true;
             const std::lock_guard<std::mutex> lock(order_lock);
             order.push_back(i);
         });
     }
-    const double handoff_ms = ms_since(start);
-    // Four 50 ms releases run inline would take at least 200 ms.
-    check(handoff_ms < 100.0, "handing four slow releases over blocked the caller");
+    handoffs_returned = true;
     wait_for_device_releases();
+    check(!ran_before_handoffs_returned.load(), "a handoff waited for its release to run");
     check(off_caller.load(), "a release ran on the thread that handed it over");
     check(order == std::vector<int>({0, 1, 2, 3}), "releases did not run one at a time, in order");
     const auto after = device_release_stats();
@@ -90,12 +92,15 @@ void a_burst_of_releases_keeps_a_bounded_backlog() {
 #endif
 }
 
+bool gpu_device_available() {
+    auto probe = gpu_runtime::GpuSurface::create_dawn();
+    const bool ok = probe && probe->initialize({.width = 16, .height = 16});
+    probe.reset();
+    wait_for_device_releases();
+    return ok;
+}
+
 void a_destroyed_surface_releases_its_device_later() {
-    std::string error;
-    if (!gpu_runtime::register_native_dawn_bootstrap("org.vellum.device-release-test", &error)) {
-        std::printf("SKIP surface case: Dawn bootstrap unavailable: %s\n", error.c_str());
-        return;
-    }
     // Many surfaces created and destroyed back to back, as a host does when
     // an editor is closed and reopened quickly: every device is released, and
     // none is left waiting once the queue drains.
@@ -104,11 +109,7 @@ void a_destroyed_surface_releases_its_device_later() {
     for (int i = 0; i < 32; ++i) {
         auto gpu = gpu_runtime::GpuSurface::create_dawn();
         if (!gpu || !gpu->initialize({.width = 64, .height = 64})) {
-            if (i == 0) {
-                std::printf("SKIP surface case: no Dawn device\n");
-                return;
-            }
-            check(false, "a later surface failed to initialize");
+            check(false, "a surface failed to initialize");
             break;
         }
         ++created;
@@ -133,7 +134,7 @@ void a_destroyed_surface_releases_its_device_later() {
 void a_surface_closed_with_work_in_flight_releases_after_it() {
     auto gpu = gpu_runtime::GpuSurface::create_dawn();
     if (!gpu || !gpu->initialize({.width = 64, .height = 64})) {
-        std::printf("SKIP in-flight case: no Dawn device\n");
+        check(false, "the in-flight case's surface failed to initialize");
         return;
     }
     wgpu::Device device = *static_cast<wgpu::Device*>(gpu->dawn_device_handle());
@@ -177,11 +178,33 @@ void a_surface_closed_with_work_in_flight_releases_after_it() {
 
 }  // namespace
 
-int main() {
-    slow_releases_do_not_block_the_caller();
-    a_burst_of_releases_keeps_a_bounded_backlog();
+// Exit status for "no GPU here": a skip, unless the lane is provisioned with a
+// GPU, where it is a failure.
+#ifdef GPU_RUNTIME_REQUIRE_GPU_DEVICE
+constexpr int kNoGpu = 1;
+#else
+constexpr int kNoGpu = 77;
+#endif
+
+int main(int argc, char** argv) {
+    const bool surfaces = argc >= 2 && std::strcmp(argv[1], "surfaces") == 0;
+    if (!surfaces) {
+        slow_releases_do_not_block_the_caller();
+        a_burst_of_releases_keeps_a_bounded_backlog();
+        if (failures == 0) std::printf("PASS device release queue\n");
+        return failures == 0 ? 0 : 1;
+    }
+    std::string error;
+    if (!gpu_runtime::register_native_dawn_bootstrap("org.vellum.device-release-test", &error)) {
+        std::printf("%s Dawn bootstrap unavailable: %s\n", kNoGpu == 77 ? "SKIP" : "FAIL", error.c_str());
+        return kNoGpu;
+    }
+    if (!gpu_device_available()) {
+        std::printf("%s no Dawn device\n", kNoGpu == 77 ? "SKIP" : "FAIL");
+        return kNoGpu;
+    }
     a_destroyed_surface_releases_its_device_later();
     a_surface_closed_with_work_in_flight_releases_after_it();
-    if (failures == 0) std::printf("PASS device release\n");
+    if (failures == 0) std::printf("PASS device release surfaces\n");
     return failures == 0 ? 0 : 1;
 }

@@ -275,8 +275,16 @@ if(GPU_RUNTIME_BUILD_TESTS)
             target_compile_definitions(gpu-runtime-device-release-test PRIVATE
                 GPU_RUNTIME_HOST_OWNS_DAWN_PROCS=1)
         endif()
-        add_test(NAME gpu-runtime.device-release COMMAND gpu-runtime-device-release-test)
-        set_tests_properties(gpu-runtime.device-release PROPERTIES TIMEOUT 120)
+        # The queue cases need no GPU; the surface cases skip (77) without
+        # one, and fail instead where the build requires a GPU.
+        add_test(NAME gpu-runtime.device-release-queue COMMAND gpu-runtime-device-release-test queue)
+        set_tests_properties(gpu-runtime.device-release-queue PROPERTIES TIMEOUT 60)
+        add_test(NAME gpu-runtime.device-release COMMAND gpu-runtime-device-release-test surfaces)
+        set_tests_properties(gpu-runtime.device-release PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+        if(VELLUM_REQUIRE_GPU)
+            target_compile_definitions(gpu-runtime-device-release-test PRIVATE
+                GPU_RUNTIME_REQUIRE_GPU_DEVICE=1)
+        endif()
         if(APPLE)
             # A plug-in links gpu-runtime statically and can be unloaded right
             # after its editor closes: the module carries its own copy of the
