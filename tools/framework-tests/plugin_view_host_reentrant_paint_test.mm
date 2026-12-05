@@ -1,13 +1,14 @@
 // A plug-in editor that animates by asking for a repaint from its own paint()
-// must not paint inside that paint. The host queues one frame on the main
-// run loop instead, one display refresh after the paint began, so frames are
-// at least a refresh apart, the animation advances at about the display rate,
-// and nothing recurses. A queued frame does nothing once the host is gone or
-// its view is detached.
+// must not paint inside that paint. The host queues one frame on the main run
+// loop instead, one display refresh after the paint began, so consecutive
+// frames are at least a refresh apart, the animation advances at about the
+// display rate, and nothing recurses. A queued frame does nothing once the
+// host is gone or its view is detached.
 //
 // The editor attaches into a borderless window that is never ordered in.
 // Frames are driven one run-loop turn at a time.
 
+#include "frame_timing_environment.hpp"
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
@@ -18,12 +19,15 @@
 
 #import <AppKit/AppKit.h>
 
+#include <pthread/qos.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -39,6 +43,7 @@ public:
         ++depth;
         max_depth = std::max(max_depth, depth);
         ++paints;
+        if (depth == 1) painted_at.push_back(std::chrono::steady_clock::now());
         if (paint_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(paint_ms));
         if (depth == 1) {
             if (animating) request_repaint();
@@ -52,6 +57,7 @@ public:
     int depth = 0;
     int max_depth = 0;
     int paints = 0;
+    std::vector<std::chrono::steady_clock::time_point> painted_at;
     bool animating = false;
     bool present_from_paint = false;
     int paint_ms = 0;  // how long each paint takes, as on a slow GPU
@@ -138,6 +144,16 @@ Pacing animate_in_turns(Animator& root, double seconds, double turn_seconds) {
 
 constexpr int kTurns = 20;
 
+// The shortest time between two consecutive paints from `first` on.
+double shortest_gap_ms(const Animator& view, std::size_t first) {
+    double shortest = 1e9;
+    for (std::size_t i = first + 1; i < view.painted_at.size(); ++i)
+        shortest = std::min(shortest, std::chrono::duration<double, std::milli>(
+                                          view.painted_at[i] - view.painted_at[i - 1])
+                                          .count());
+    return shortest;
+}
+
 FRAMEWORK_TEST(a_view_that_repaints_from_paint_attaches_without_recursing) {
     Animator root;
     root.animating = true;
@@ -150,14 +166,28 @@ FRAMEWORK_TEST(a_view_that_repaints_from_paint_attaches_without_recursing) {
     CHECK(root.max_depth == 1);
     CHECK(root.paints == 1);
 
-    // Frames stay a refresh apart, and the animation keeps advancing.
+    // Frames stay a refresh apart, never painted back to back, and the
+    // animation keeps advancing.
+    const std::size_t first = root.painted_at.size() - 1;  // the attach paint
     const Pacing p = animate_in_turns(root, 0.3, 0.01);
+    const double refresh_ms =
+        std::chrono::duration<double, std::milli>(shortest_refresh_interval()).count();
+    const double shortest = shortest_gap_ms(root, first);
     std::printf("%d turns (longest %.1f ms): %d paint(s), at most %d in one turn, "
-                "%d over the pacing bound, max depth %d\n",
+                "%d over the pacing bound, shortest gap %.2f ms (refresh %.2f ms), "
+                "max depth %d\n",
                 p.turns, p.longest_turn_ms, p.painted, p.most_in_one_turn, p.worst_excess,
-                root.max_depth);
+                shortest, refresh_ms, root.max_depth);
     CHECK(root.max_depth == 1);
     CHECK(p.worst_excess <= 0);
+    // The host starts the next frame one refresh after the previous frame
+    // started. The view paints later in each frame, after the host's own work
+    // (focus sync, layout, acquiring a drawable), which takes up to a few
+    // milliseconds on a loaded machine, so a gap measured here can fall short
+    // of a refresh by that much. Painting back to back leaves well under a
+    // millisecond.
+    if (framework_test::frame_timing_bound_applies("paints at least half a refresh apart"))
+        CHECK(shortest >= 0.5 * refresh_ms);
     CHECK(p.painted >= 5);  // control: the animation advanced
 
     root.animating = false;
@@ -391,6 +421,9 @@ int main() {
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
     if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
+    framework_test::print_frame_timing_environment();
+    // Frame timing is measured at the QoS AppKit gives an app's main thread.
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     @autoreleasepool {
         [NSApplication sharedApplication];
         return framework_test::run_all();
