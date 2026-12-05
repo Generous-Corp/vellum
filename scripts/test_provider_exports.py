@@ -350,5 +350,82 @@ class LinkedControlTests(unittest.TestCase):
         self.assertEqual(status, 1)
 
 
+FIXTURE_HEADER = """\
+#pragma once
+namespace vellum { namespace fixture {
+struct Widget {
+    Widget();
+    ~Widget();
+    void paint();
+    void inline_member() {}
+    Widget(const Widget&) = default;
+    static int count;
+    static constexpr int kLimit = 1;
+};
+struct Shape {
+    virtual ~Shape();
+    virtual void draw() = 0;
+};
+int free_function(int);
+inline int inline_function() { return 1; }
+template <class T> T templated(T value);
+extern int global_value;
+namespace detail { void helper(); }
+}}
+"""
+
+
+@unittest.skipUnless(sys.platform == "darwin" and shutil.which("xcrun"), "needs the macOS clang")
+class PublicApiTests(unittest.TestCase):
+    def prefix(self, root: Path, headers: dict[str, str]) -> Path:
+        for relative, text in headers.items():
+            path = root / "mirror" / "include" / "vellum" / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return root
+
+    def symbols(self, headers: dict[str, str]) -> set[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            found, failures = pe.public_symbols(self.prefix(Path(tmp), headers), 2, ["xcrun", "clang++"])
+            self.assertEqual(failures, [])
+            return found
+
+    def test_out_of_line_declarations_are_public(self) -> None:
+        found = self.symbols({"fixture/api.hpp": FIXTURE_HEADER})
+        for symbol in ("__ZN6vellum7fixture6WidgetC1Ev", "__ZN6vellum7fixture6WidgetC2Ev",
+                       "__ZN6vellum7fixture6WidgetD1Ev", "__ZN6vellum7fixture6WidgetD2Ev",
+                       "__ZN6vellum7fixture6Widget5paintEv", "__ZN6vellum7fixture6Widget5countE",
+                       "__ZN6vellum7fixture13free_functionEi", "__ZN6vellum7fixture12global_valueE",
+                       "__ZN6vellum7fixture6detail6helperEv", "__ZN6vellum7fixture5ShapeD0Ev"):
+            self.assertIn(symbol, found)
+
+    def test_inline_defaulted_pure_template_and_constexpr_are_not(self) -> None:
+        found = self.symbols({"fixture/api.hpp": FIXTURE_HEADER})
+        for fragment in ("inline_member", "inline_function", "templated", "kLimit", "4drawEv",
+                         "WidgetC1ERKS1_"):
+            self.assertFalse([s for s in found if fragment in s], fragment)
+
+    def test_a_header_outside_the_supported_surface_is_skipped(self) -> None:
+        found = self.symbols({
+            "mirror/gpu_surface_unsupported.hpp": '#pragma once\n#error "outside the supported surface"\n',
+            "render/unsupported.hpp": "#include <vellum/mirror/gpu_surface_unsupported.hpp>\n",
+            "fixture/api.hpp": FIXTURE_HEADER})
+        self.assertIn("__ZN6vellum7fixture13free_functionEi", found)
+
+    def test_a_header_that_does_not_compile_is_an_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = self.prefix(Path(tmp), {"fixture/broken.hpp": "namespace vellum { int f( }\n"})
+            _, failures = pe.public_symbols(prefix, 1, ["xcrun", "clang++"])
+            self.assertEqual(len(failures), 1)
+            self.assertEqual(pe.main(["public", "--prefix", str(prefix)]), 2)
+
+    def test_type_metadata_is_exported_by_pattern(self) -> None:
+        rules = [r for r in pe.render({"__ZN6vellum7fixture13free_functionEi"}).splitlines()
+                 if r and not r.startswith("#")]
+        for symbol in ("__ZTIN6vellum7fixture5ShapeE", "__ZTVN6vellum7fixture5ShapeE",
+                       "__ZTSN11gpu_runtime10GpuSurfaceE"):
+            self.assertTrue(any(__import__("fnmatch").fnmatchcase(symbol, r) for r in rules), symbol)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -366,6 +366,7 @@
       "vellum.macos-accessibility",
       "vellum.provider-dead-strip",
       "vellum.provider-exports-in-tree",
+      "vellum.provider-public-api",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
       "vellum.rmlui.first-frame-transform",

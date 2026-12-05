@@ -431,6 +431,18 @@ if(VELLUM_BUILD_TESTS)
                     --provider "$<TARGET_FILE:vellum-skia-dawn-provider>"
                     --provider-map "${VELLUM_PROVIDER_LINK_MAP}"
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+            # Every out-of-line function, constructor, destructor and data the
+            # installed public headers declare, and the provider defines, is
+            # exported, whether or not a known consumer calls it yet. Installs
+            # this build to a scratch prefix to read its headers.
+            add_test(NAME vellum.provider-public-api
+                COMMAND "${Python3_EXECUTABLE}" -I
+                    "${CMAKE_CURRENT_SOURCE_DIR}/scripts/provider_exports.py" public
+                    --install-build "${CMAKE_CURRENT_BINARY_DIR}"
+                    --provider "$<TARGET_FILE:vellum-skia-dawn-provider>"
+                    --provider-map "${VELLUM_PROVIDER_LINK_MAP}"
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+            set_tests_properties(vellum.provider-public-api PROPERTIES TIMEOUT 900)
             # The provider is dead-stripped against its export list: unreachable
             # archive code is gone, and exports, initializers and Objective-C
             # classes remain.
