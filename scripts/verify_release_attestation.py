@@ -53,6 +53,8 @@ def attestation_problems(
         return ["immutable release attestation has no subjects"]
     expected = tag_purl(repository, tag)
     matches = [row for row in subjects if isinstance(row, dict) and row.get("uri") == expected]
+    # TODO: confirm whether GitHub's package subject uses sha256 for Git SHA-256
+    # repositories before accepting 64-character tag object IDs here.
     if len(matches) != 1 or matches[0].get("digest") != {"sha1": tag_object_sha}:
         return ["immutable release attestation tag object differs"]
     return []

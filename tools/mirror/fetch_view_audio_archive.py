@@ -73,7 +73,7 @@ MANIFEST_SCHEMA = "pulp.view-audio-archive.v1"
 INDEX_SCHEMA = "vellum.mirror-receipt-index.v1"
 RECEIPT_SCHEMA = "pulp.vellum.export-receipt.v2"
 SIGNER_WORKFLOW_PATH = ".github/workflows/view-audio-archive.yml"
-SHA40 = re.compile(r"^[0-9a-f]{40}$")
+SHA40 = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 # Descriptor key -> the six release assets, in Pulp's verify-release contract.
 ASSETS = ("archive", "manifest", "symbol_floor", "symbol_floor_gate", "checksums",

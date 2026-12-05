@@ -508,7 +508,7 @@ def assert_sdk_mismatch_wiring(test: unittest.TestCase, text: str) -> None:
         dict(job_steps(text, "gpu-macos-arm64"))[upload_name],
         f"{GPU_GATE} && failure() && steps.sdk-reproducible.outcome == 'failure'",
     )
-    test.assertRegex(upload, r"(?m)^        uses: actions/upload-artifact@[0-9a-f]{40}$")
+    test.assertRegex(upload, r"(?m)^        uses: actions/upload-artifact@(?:[0-9a-f]{64}|[0-9a-f]{40})$")
     test.assertIn("          name: vellum-sdk-reproducibility-mismatch\n", upload)
     paths = re.search(r"(?m)^          path: \|\n((?:            .+\n)+)", upload)
     test.assertIsNotNone(paths)

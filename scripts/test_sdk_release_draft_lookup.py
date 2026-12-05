@@ -558,6 +558,12 @@ class ReleaseAttestationTest(unittest.TestCase):
             self.assertEqual(vra.main(base + ["--tag-object-sha", self.REHEARSAL_SHA]), 0)
             self.assertEqual(vra.main(base + ["--tag-object-sha", "f" * 40]), 1)
 
+    def test_sha256_tag_object_ids_remain_rejected_until_attestation_format_is_confirmed(self) -> None:
+        sha = "a" * 64
+        value = attestation("v0.1.10", "v0.1.10", sha)
+        self.assertEqual(self.problems(value, "v0.1.10", sha),
+                         ["the expected tag object is not a full SHA-1"])
+
 
 if __name__ == "__main__":
     unittest.main()

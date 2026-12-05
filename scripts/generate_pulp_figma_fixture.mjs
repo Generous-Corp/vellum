@@ -33,7 +33,7 @@ const fflatePackage = JSON.parse(fflatePackageBytes.toString('utf8'));
 const commit = git(repository, ['rev-parse', sourceRef]).trim();
 const sourceBlobs = Object.fromEntries(SOURCE_PATHS.map((path) => {
     const line = git(repository, ['ls-tree', commit, path]).trim();
-    const match = /^100644 blob ([0-9a-f]{40})\t/.exec(line);
+    const match = /^100644 blob ((?:[0-9a-f]{64}|[0-9a-f]{40}))\t/.exec(line);
     if (!match) throw new Error(`${path} is not a regular tracked file at ${commit}`);
     const worktreeBlob = git(repository, ['hash-object', path]).trim();
     if (worktreeBlob !== match[1]) {

@@ -313,7 +313,7 @@ def mirror_edge_exempt(
 POLICY_IMPLEMENTATION_PATHS = {
     "scripts/verify_sdk_artifact.py",
 }
-SHA_RE = re.compile(r"[0-9a-f]{40}")
+SHA_RE = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})")
 # An empty file is identical everywhere and proves no copying.
 EMPTY_BLOB_SHA = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
 UTC_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
@@ -883,8 +883,8 @@ def mirror_edge_table_pin_errors(
     if pin.get("schema") != "vellum.mirror-edge-table-pin.v1" \
             or pin.get("pulp_repository") != "Generous-Corp/pulp" \
             or pin.get("pulp_path") != PULP_MIRROR_EDGE_TABLE \
-            or not re.fullmatch(r"[0-9a-f]{40}", str(pin.get("pulp_commit", ""))) \
-            or not re.fullmatch(r"[0-9a-f]{40}", str(pin.get("git_blob", ""))):
+            or not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", str(pin.get("pulp_commit", ""))) \
+            or not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", str(pin.get("git_blob", ""))):
         return [f"{pin_path.name} must name Generous-Corp/pulp, {PULP_MIRROR_EDGE_TABLE}, a commit and a git blob"]
     errors: list[str] = []
     if git_blob_sha(table.read_bytes()) != pin["git_blob"]:
@@ -1114,7 +1114,7 @@ def renderer_binding_errors(
     where = f"{RENDERER_LOCK} {RENDERER_BINDING_KEY}"
     commit = binding.get(RENDERER_BINDING_COMMIT_KEY) if isinstance(binding, dict) else None
     if (not isinstance(binding, dict) or set(binding) != {RENDERER_BINDING_COMMIT_KEY}
-            or not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit)):
+            or not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", commit)):
         return [f"{where} must be exactly {{\"{RENDERER_BINDING_COMMIT_KEY}\": <40 lowercase hex>}}"]
     try:
         main = git(pulp_root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main")

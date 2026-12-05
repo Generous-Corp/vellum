@@ -668,7 +668,7 @@ def main(argv: list[str]) -> int:
             for path in apply(args.root, args.to):
                 print(path)
             return 0
-        if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
+        if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", args.commit):
             raise VersionError("the commit must be a full SHA")
         retired_tags = json.loads(git(ROOT, "show", f"{args.commit}:{RETIRED_TAGS}"))
         result = plan(ROOT, args.commit, remote_release_tags(ROOT, args.remote), retired_tags)
