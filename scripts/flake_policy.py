@@ -1,28 +1,16 @@
 #!/usr/bin/env python3
 """The flake-exoneration mode and the evidence that must exist before it may enforce.
 
-scripts/flake_policy.json is the one switch for scripts/flake_exoneration.py and
-scripts/flake_quarantine.py. `shadow` (the default) computes and records every
-verdict but changes no job outcome and writes no issue. `enforce` lets an
-excused merge-group run continue and lets the sweep open and expire quarantine
-issues, and it takes effect only when the file also records the graduation
-evidence:
+scripts/flake_policy.json requests a mode, but enforcement is unavailable until
+an isolated trusted suite-evidence producer exists. Counts and timestamps are
+necessary historical checks, not authentication. `check` rejects every enforce
+request and `verify` always reports the missing producer. Shadow observations
+remain available and cannot change a job outcome or write quarantine issues.
 
-- shadow_since: when shadow verdicts started being recorded; at least 5 days
-  before now;
-- confirmed: at least 8 distinct would-excuse decisions, each confirmed by a
-  later merge-group run of the same pull request head that passed the test,
-  all decided after shadow_since and after the latest false excusal;
-- false_excusals: a would-excuse decision later shown to be a real failure.
-  Each one resets the count: only confirmations decided after it count.
-
-`check` reads only the file. `verify` re-reads every confirmed pair through
-the GitHub API (the uploaded verdict record, both runs, the confirming run's
-tree and log) and refuses a shadow_since earlier than the policy file itself;
-the merge-group judge step runs it before it lets an excused failure pass.
-
-Anything malformed, missing or contradictory reads as shadow, and `check`
-exits 1, so a pull request that flips the mode early fails its checks.
+The historical checks retain the five-day window and eight distinct decisions,
+with false excusals resetting the count. They are not an activation mechanism.
+A future producer must bind the repository, run attempt, head, exact suite step,
+status and test results outside the process identity that executes PR code.
 
     flake_policy.py check [--policy F]
     flake_policy.py verify --repo O/R --shadow-floor ISO [--policy F]
@@ -43,6 +31,10 @@ MIN_SHADOW_DAYS = 5
 MIN_CONFIRMED = 8
 QUARANTINE_DAYS = 14
 DEFAULT_PATH = Path(__file__).resolve().parent / "flake_policy.json"
+AUTHENTICATED_EVIDENCE_REQUIRED = (
+    "enforcement requires an isolated trusted suite-evidence producer; "
+    "PR-controlled output and shadow observations cannot authorize it"
+)
 
 
 def _time(value: Any) -> dt.datetime | None:
@@ -108,7 +100,9 @@ def problems(policy: Any) -> list[str]:
 
 def graduation(policy: dict, now: dt.datetime) -> list[str]:
     """Why the evidence does not yet allow enforcing; empty when it does."""
-    out = []
+    # Counts cannot turn PR-controlled stdout into authenticated evidence.
+    # Remove this refusal only with a trusted producer and verification path.
+    out = [AUTHENTICATED_EVIDENCE_REQUIRED]
     since = _time(policy.get("shadow_since"))
     if since is None:
         out.append("shadow_since is not set")
@@ -184,7 +178,9 @@ def verify_pair(api: Any, entry: dict, repo: str) -> str | None:
     if not scope.read or not set(heads) <= scope.heads:
         return "the confirming run does not carry every pull request head of the decision's group"
     job = fx.proof_job(api, entry["confirming_run_id"])
-    log = api.job_log(job.get("id")) if job else None
+    if job is None or fx.step_conclusion(job, fx.FULL_SUITE_STEP) != "success":
+        return "the confirming run's full-suite step did not succeed"
+    log = api.suite_log(job, "success")
     seen = fx.read_job_log(log) if log else None
     if seen is None or entry["test"] not in seen.passed or entry["test"] in seen.not_passed:
         return "the confirming run's log does not show the test passing"
@@ -193,7 +189,7 @@ def verify_pair(api: Any, entry: dict, repo: str) -> str | None:
 
 def verify(api: Any, policy: dict, repo: str, shadow_floor: dt.datetime | None) -> list[str]:
     """Every reason the recorded graduation evidence does not hold; empty when it does."""
-    out = []
+    out = [AUTHENTICATED_EVIDENCE_REQUIRED]
     since = _time(policy.get("shadow_since"))
     if shadow_floor is None:
         out.append("the time the policy file was added is unknown")

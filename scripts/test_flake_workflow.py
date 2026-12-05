@@ -95,7 +95,7 @@ class WiringTests(unittest.TestCase):
     def test_the_judge_follows_the_tests_and_gates_the_self_test(self) -> None:
         names = list(steps())
         i = names.index(TESTS)
-        self.assertEqual(names[i - 1:i + 5], [POLICY, TESTS, JUDGE, UPLOAD, KEEP, SELF_TEST])
+        self.assertEqual(names[i - 1:i + 4], [POLICY, TESTS, JUDGE, KEEP, SELF_TEST])
 
     def test_only_an_enforcing_base_policy_lets_a_failed_suite_continue(self) -> None:
         s = steps()
@@ -107,7 +107,7 @@ class WiringTests(unittest.TestCase):
         self.assertIn("\n        timeout-minutes: 10\n", s[JUDGE])
         self.assertIn(f"\n        if: {GATE} && github.event_name == 'merge_group'\n", s[POLICY])
         self.assertIn("\n        continue-on-error: true\n", s[POLICY])
-        self.assertIn("\n        continue-on-error: true\n", s[UPLOAD])
+        self.assertNotIn(UPLOAD, s)
         # The self-test keeps the tests step's condition and its implicit success().
         self.assertNotIn("always()", s[SELF_TEST])
         self.assertNotIn("continue-on-error", s[SELF_TEST])
@@ -126,7 +126,7 @@ class WiringTests(unittest.TestCase):
         judging = [name for name, body in s.items() if re.search(r"flake_exoneration\.py\"? judge", body)]
         self.assertEqual(judging, [JUDGE])
         self.assertIn("steps.flake.outputs.mode == 'enforce'", s[JUDGE].splitlines()[4])
-        self.assertIn("steps.judge.outcome != 'skipped'", s[UPLOAD])
+        self.assertNotIn("vellum-flake-verdict-${{ github.run_id }}", WORKFLOW.read_text())
 
     def test_the_shadow_judge_is_its_own_workflow_after_the_proof(self) -> None:
         text = SHADOW_WORKFLOW.read_text(encoding="utf-8")
@@ -325,7 +325,7 @@ class PolicyStepTests(unittest.TestCase):
                           "confirmed": [], "false_excusals": []})
         self.assertEqual(self.without_path(self.outputs(sha)), {"main_sha": base, "mode": "shadow", "ready": "true"})
 
-    def test_an_enforcing_base_turns_the_judge_on(self) -> None:
+    def test_even_an_enforcing_base_stays_shadow_without_a_trusted_producer(self) -> None:
         # The positive control for the test above: the step does read `enforce`.
         import datetime as dt
         now = dt.datetime.now(dt.timezone.utc)
@@ -342,7 +342,7 @@ class PolicyStepTests(unittest.TestCase):
         self.git("add", "x")
         self.git("commit", "-q", "-m", "entry")
         self.assertEqual(self.without_path(self.outputs(self.git("rev-parse", "HEAD"))),
-                         {"main_sha": base, "mode": "enforce", "ready": "true"})
+                         {"main_sha": base, "mode": "shadow", "ready": "true"})
 
     def test_no_base_below_the_entry_judges_nothing(self) -> None:
         self.assertEqual(self.outputs(self.git("rev-parse", "HEAD")), {})

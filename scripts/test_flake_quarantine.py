@@ -161,7 +161,7 @@ class PolicyFixture:
 
 def record(run: str, at: dt.datetime, *, by: str = "corroboration", excused: bool = True, sig: fx.Signature = SIG,
            group: list[int] | None = None) -> dict:
-    return {"schema": fx.RECORD_SCHEMA, "repository": tfx.REPO, "run_id": run, "decided_at": fx.iso(at),
+    return {"schema": fx.RECORD_SCHEMA, "evidence_authority": "authenticated-suite", "repository": tfx.REPO, "run_id": run, "decided_at": fx.iso(at),
             "excused": excused, "group_prs": group or [1000 + int(run)],
             "tests": [{"test": sig.test, "signature": sig.as_dict(), "excused_by": by}]}
 
@@ -268,9 +268,14 @@ class RecordApi(fq.Api):
             if run not in self.blobs:
                 return json.dumps({"artifacts": []})
             return json.dumps({"artifacts": [{"id": int(run), "name": fx.verdict_artifact(run), "expired": False,
-                                              "workflow_run": {"id": int(run)}}]})
+                                              "workflow_run": {"id": int(run) + 100000}}]})
         if route.startswith("actions/runs/"):
             run = route.split("/")[2]
+            if int(run) >= 100000:
+                return json.dumps({"id": int(run), "event": "workflow_run", "path": fx.SHADOW_JUDGE_PATH,
+                                   "status": "completed", "conclusion": "success",
+                                   "head_branch": "main", "repository": {"full_name": tfx.REPO},
+                                   "head_repository": {"full_name": tfx.REPO}})
             base = {"id": int(run), "event": "merge_group", "path": fx.WORKFLOW_PATH,
                     "repository": {"full_name": tfx.REPO}, "head_repository": {"full_name": tfx.REPO}}
             return json.dumps({**base, **self.runs.get(run, {})})

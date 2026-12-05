@@ -39,14 +39,12 @@ one ctest run whose summary agrees with the results it printed, and the
 change scope (`compare/<main>...<merge sha>`) was read in full. Anything
 unreadable, ambiguous or malformed means not excused.
 
-Mode comes from scripts/flake_policy.json, read from main, never from the
-group's own tree. In `shadow` (the default) the gate only uploads a failed
-suite's output, and flake-shadow-judge.yml runs this judge after the gate has
-finished, so the gate never waits on it; the verdict is recorded and changes
-nothing. Only an `enforce` mode that passes scripts/flake_policy.py's
-graduation check runs the judge inside the gate and lets an excused run
-continue. Either way the record is uploaded as
-`vellum-flake-verdict-<judged run id>`.
+This implementation produces observation-only records. The policy cannot enable
+enforcement until an isolated trusted suite-evidence producer exists. Shadow
+runs after the failed gate and changes nothing. Only the separate main workflow
+publishes observations; PR job artifacts never qualify as trusted verdicts.
+GitHub's numbered suite log file scopes corroboration and confirmation, but
+PR-controlled stdout remains untrusted even when published by main.
 
     flake_exoneration.py judge --repo O/R --event E --merge-sha SHA --main-sha SHA \\
         --workspace DIR --status-file F --output F [--output F] \\
@@ -74,6 +72,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import flake_policy  # noqa: E402
 
 RECORD_SCHEMA = "vellum.flake-verdict.v1"
+OBSERVATION_SCHEMA = "vellum.flake-observation.v1"
 VERDICT_ARTIFACT = "vellum-flake-verdict"
 VERDICT_FILE = "flake-verdict.json"
 MAX_RECORD_BYTES = 1 << 20
@@ -624,6 +623,41 @@ class Api:
             return None
         return proc.stdout if proc.returncode == 0 else None
 
+    def suite_log(self, job: dict, conclusion: str) -> str | None:
+        """Read only the suite's file in GitHub's run-attempt log archive.
+
+        Step numbers and conclusions come from the Jobs API, never log text.
+        This scopes observations; test stdout still is not authenticated proof.
+        """
+        steps = [s for s in job.get("steps") or [] if s.get("name") == FULL_SUITE_STEP]
+        if len(steps) != 1 or steps[0].get("conclusion") != conclusion:
+            return None
+        number = steps[0].get("number")
+        run_id, attempt = job.get("run_id"), job.get("run_attempt")
+        if any(not isinstance(v, int) or isinstance(v, bool) or v < 1
+               for v in (number, run_id, attempt)):
+            return None
+        self.logs_read += 1
+        if self.logs_read > MAX_LOGS:
+            raise Deadline(f"read {MAX_LOGS} suite logs without a decision")
+        blob = self.raw_bytes(f"repos/{self.repo}/actions/runs/{run_id}/attempts/{attempt}/logs")
+        try:
+            with zipfile.ZipFile(io.BytesIO(blob or b"")) as archive:
+                name = f"{JOB_NAME}/{number}_{FULL_SUITE_STEP}.txt"
+                entries = [entry for entry in archive.infolist() if entry.filename == name]
+                if len(entries) != 1 or entries[0].file_size > 16 * MAX_RECORD_BYTES:
+                    return None
+                text = archive.read(entries[0]).decode("utf-8")
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            return None
+        runs = parse_ctest(strip_timestamps(text))
+        if not runs or any(consistency(run) is not None for run in runs):
+            return None
+        failed = any(run.failures() for run in runs)
+        if failed != (conclusion == "failure"):
+            return None
+        return text
+
     def job_log(self, job_id: Any) -> str | None:
         if self.logs_read >= MAX_LOGS:
             raise Deadline(f"read {MAX_LOGS} job logs without a decision")
@@ -654,14 +688,18 @@ def verdict_artifact(run_id: Any) -> str:
 
 
 def trusted_producer(api: Api, artifact: dict, run_id: Any) -> bool:
-    """Whether a verdict artifact came from one of the two writers this repository trusts:
-    the judged merge-group run itself (`enforce`), or a flake-shadow-judge.yml run that
-    main's code started for it (`shadow`)."""
+    """Only main's separate judge may publish verdict records.
+
+    The judged job runs PR code, so its artifact credentials cannot authenticate
+    a verdict, even when the artifact names the same run.
+    """
     producer = (artifact.get("workflow_run") or {}).get("id")
-    if str(producer) == str(run_id):
-        return True
+    if not producer or str(producer) == str(run_id):
+        return False
     run = api.json(f"repos/{api.repo}/actions/runs/{producer}")
-    return (isinstance(run, dict) and run.get("path") == SHADOW_JUDGE_PATH
+    return (isinstance(run, dict) and str(run.get("id")) == str(producer)
+            and run.get("status") == "completed" and run.get("conclusion") == "success"
+            and run.get("path") == SHADOW_JUDGE_PATH
             and run.get("event") == "workflow_run" and run.get("head_branch") == QUEUE_BRANCH
             and (run.get("repository") or {}).get("full_name") == api.repo
             and (run.get("head_repository") or {}).get("full_name") == api.repo)
@@ -684,7 +722,9 @@ def read_verdict_record(api: Api, run_id: Any) -> dict | None:
             rec = json.loads(z.read(VERDICT_FILE)[:MAX_RECORD_BYTES])
     except (zipfile.BadZipFile, KeyError, ValueError):
         return None
-    if (not isinstance(rec, dict) or rec.get("schema") != RECORD_SCHEMA or str(rec.get("run_id")) != str(run_id)
+    if (not isinstance(rec, dict) or rec.get("schema") != RECORD_SCHEMA
+            or rec.get("evidence_authority") != "authenticated-suite"
+            or str(rec.get("run_id")) != str(run_id)
             or rec.get("repository") != api.repo):
         return None
     return rec
@@ -805,7 +845,7 @@ def collect_candidates(api: Api, wanted: set[Signature], scope: Scope, now: dt.d
             if (job is None or step_conclusion(job, FULL_SUITE_STEP) != "failure"
                     or step_conclusion(job, CHEAP_STEP) not in ("skipped", None)):
                 continue
-            log = api.job_log(job.get("id"))
+            log = api.suite_log(job, "failure")
             if log is None:
                 continue
             sigs = read_job_log(log).signatures & wanted
@@ -835,7 +875,7 @@ def main_tip_passed(api: Api, main_sha: str, tests: Iterable[str]) -> dict[str, 
         job = proof_job(api, run.get("id"))
         if job is None or step_conclusion(job, FULL_SUITE_STEP) != "success":
             continue
-        log = api.job_log(job.get("id"))
+        log = api.suite_log(job, "success")
         if log is None:
             continue
         seen = read_job_log(log)
@@ -925,10 +965,12 @@ def judge(a: argparse.Namespace, *, api: Api | None = None, now: dt.datetime | N
             ev.corroboration = {s: corroborating_prs(s, candidates, scope.prs, now, group_files=scope.files)
                                 for s in sigs}
     result = verdict(ev)
-    result.update(schema=RECORD_SCHEMA, repository=a.repo, run_id=str(a.run_id),
+    # These inputs were produced by PR-controlled processes. Publishing from
+    # main authenticates the observer, not the suite it observed.
+    result.update(schema=OBSERVATION_SCHEMA, repository=a.repo, run_id=str(a.run_id),
                   run_attempt=str(a.run_attempt), merge_sha=a.merge_sha, main_sha=a.main_sha,
                   decided_at=iso(now), mode=mode, mode_reasons=mode_reasons,
-                  acted=bool(result["excused"] and mode == flake_policy.ENFORCE))
+                  acted=False, evidence_authority="observation-only")
     return result
 
 

@@ -3,9 +3,10 @@
 # decisions/0018). It runs outside the proof: the merge-group check has
 # already concluded when this starts, so it can neither delay an ejection nor
 # satisfy or skip a check. It records the verdict, as the
-# `vellum-flake-verdict-<run id>` artifact, for flake-quarantine.yml and the
-# graduation count, and changes nothing else. It runs main's code with a
-# read-only GITHUB_TOKEN; the uploaded suite output it reads is data only.
+# `vellum-flake-verdict-<run id>` artifact, as an observation only. It cannot
+# count toward graduation or authorize a quarantine. It runs main's code with a
+# read-only GITHUB_TOKEN; the uploaded suite output it reads is untrusted data.
+# The record uses vellum.flake-observation.v1 and never authorizes enforcement.
 name: Flake shadow judge
 
 on:

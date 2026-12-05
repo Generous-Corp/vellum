@@ -66,6 +66,13 @@ class FakeApi(fx.Api):
         self.groups = EVIDENCE["groups"] if groups is None else groups
         self.calls: list[str] = []
 
+    def suite_log(self, job: dict, conclusion: str) -> str | None:
+        # Historical excerpts exercise the decision algorithm. The archive
+        # reader has separate tests with complete, step-scoped API fixtures.
+        if fx.step_conclusion(job, fx.FULL_SUITE_STEP) != conclusion:
+            return None
+        return self.job_log(job.get("id"))
+
     def answer(self, path: str) -> Any:
         url = urlparse(path)
         query = parse_qs(url.query)
@@ -374,6 +381,19 @@ class ControlTests(unittest.TestCase):
         result = judge("47309585773", now=early)
         self.assert_not_excused(result)
 
+    def test_corroboration_ignores_matching_output_outside_the_suite(self) -> None:
+        api = FakeApi()
+        api.suite_log = lambda _job, _conclusion: None
+        g = group("47309585773")
+        candidates = fx.collect_candidates(api, {REENTRANT}, fx.scope_from_compare(g["compare"]),
+                                           judged_at("47309585773"))
+        self.assertEqual(candidates, [])
+
+    def test_main_proof_ignores_matching_output_outside_the_suite(self) -> None:
+        api = FakeApi()
+        api.suite_log = lambda _job, _conclusion: None
+        self.assertEqual(fx.main_tip_passed(api, group("47309585773")["main_sha"], [TEST]), {TEST: None})
+
     def test_a_pull_request_run_that_ran_only_the_cheap_lane(self) -> None:
         runs = {k: dict(v, steps=[{"name": fx.FULL_SUITE_STEP, "conclusion": "skipped"},
                                   {"name": fx.CHEAP_STEP, "conclusion": "failure"}])
@@ -497,8 +517,50 @@ class ShadowJudgeTests(unittest.TestCase):
                     self.assertFalse(json.loads(record.read_text(encoding="utf-8"))["excused"])
 
 
+class SuiteLogTests(unittest.TestCase):
+    PASS = "1/1 Test #1: vellum.framework.x .... Passed 1.0 sec\n100% tests passed, 0 tests failed out of 1\n"
+    FAIL = ("1/1 Test #1: vellum.framework.x ....***Failed 1.0 sec\n"
+            "0% tests passed, 1 tests failed out of 1\nThe following tests FAILED:\n"
+            "  1 - vellum.framework.x (Failed)\n")
+
+    def read(self, suite: str | None, conclusion: str = "success", **overrides: Any) -> str | None:
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(f"{fx.JOB_NAME}/7_Unrelated step.txt", self.PASS)
+            if suite is not None:
+                z.writestr(f"{fx.JOB_NAME}/8_{fx.FULL_SUITE_STEP}.txt", suite)
+        api = fx.Api(REPO)
+        paths = []
+        def raw(path: str) -> bytes:
+            paths.append(path)
+            return buf.getvalue()
+        api.raw_bytes = raw
+        job = {"run_id": 11, "run_attempt": 2, "steps": [
+            {"name": fx.FULL_SUITE_STEP, "conclusion": conclusion, "number": 8}], **overrides}
+        result = api.suite_log(job, conclusion)
+        if paths:
+            self.assertEqual(paths, [f"repos/{REPO}/actions/runs/11/attempts/2/logs"])
+        return result
+
+    def test_exact_success_and_failure_step_logs_are_read(self) -> None:
+        self.assertEqual(self.read(self.PASS), self.PASS)
+        self.assertEqual(self.read(self.FAIL, "failure"), self.FAIL)
+
+    def test_other_steps_and_inconsistent_suite_logs_are_rejected(self) -> None:
+        for suite in (None, "no tests ran", self.PASS.replace("out of 1", "out of 2"),
+                      self.PASS.split("100%")[0], self.FAIL):
+            with self.subTest(suite=suite):
+                self.assertIsNone(self.read(suite))
+        self.assertIsNone(self.read(self.PASS, "failure"))
+        self.assertIsNone(self.read(self.PASS, run_attempt=None))
+        self.assertIsNone(self.read(self.PASS, steps=[]))
+        step = {"name": fx.FULL_SUITE_STEP, "conclusion": "success", "number": 8}
+        self.assertIsNone(self.read(self.PASS, steps=[step, step]))
+
+
 class VerdictRecordTests(unittest.TestCase):
-    """Only the judged run itself or main's shadow judge may write a verdict record."""
+    """Only main's separate judge may publish verdict records."""
 
     RUN = "47309585773"
 
@@ -506,7 +568,8 @@ class VerdictRecordTests(unittest.TestCase):
         import zipfile
         name = fx.verdict_artifact(self.RUN)
         producer_id = (producer or {}).get("id", int(self.RUN))
-        rec = record or {"schema": fx.RECORD_SCHEMA, "repository": REPO, "run_id": self.RUN, "excused": True}
+        rec = record or {"schema": fx.RECORD_SCHEMA, "repository": REPO, "run_id": self.RUN, "excused": True,
+                         "evidence_authority": "authenticated-suite"}
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
             z.writestr(fx.VERDICT_FILE, json.dumps(rec))
@@ -521,15 +584,26 @@ class VerdictRecordTests(unittest.TestCase):
         return api
 
     def shadow_run(self, **kw: Any) -> dict:
-        return {"id": 9, "path": fx.SHADOW_JUDGE_PATH, "event": "workflow_run", "head_branch": "main",
+        return {"id": 9, "status": "completed", "conclusion": "success", "path": fx.SHADOW_JUDGE_PATH, "event": "workflow_run", "head_branch": "main",
                 "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}, **kw}
 
+    def test_a_same_run_artifact_is_not_a_trusted_verdict(self) -> None:
+        self.assertFalse(fx.trusted_producer(self.api(None),
+                         {"workflow_run": {"id": int(self.RUN)}}, self.RUN))
+        self.assertIsNone(fx.read_verdict_record(self.api(None), self.RUN))
+
     def test_trusted_writers(self) -> None:
-        self.assertIsNotNone(fx.read_verdict_record(self.api(None), self.RUN))
         self.assertIsNotNone(fx.read_verdict_record(self.api(self.shadow_run()), self.RUN))
 
     def test_other_writers_and_records_are_refused(self) -> None:
         cases = {
+            "failed producer": self.api(self.shadow_run(conclusion="failure")),
+            "unfinished producer": self.api(self.shadow_run(status="in_progress")),
+            "unattested old record": self.api(self.shadow_run(), {
+                "schema": fx.RECORD_SCHEMA, "repository": REPO, "run_id": self.RUN, "excused": True}),
+            "observation from main": self.api(self.shadow_run(), {
+                "schema": fx.OBSERVATION_SCHEMA, "repository": REPO, "run_id": self.RUN,
+                "excused": True, "evidence_authority": "observation-only"}),
             "another workflow": self.api(self.shadow_run(path=".github/workflows/rmlui.yml")),
             "a pull_request run": self.api(self.shadow_run(event="pull_request")),
             "a branch other than main": self.api(self.shadow_run(head_branch="feature")),
@@ -558,9 +632,12 @@ class ModeTests(unittest.TestCase):
             result = fx.judge(a, api=FakeApi(), now=judged_at("47309585773"))
         self.assertEqual((result["mode"], result["excused"], result["acted"]), ("shadow", True, False))
 
-    def test_enforce_acts_only_after_graduation(self) -> None:
+    def test_even_a_graduated_policy_cannot_act_without_authenticated_evidence(self) -> None:
         acted = judge("47309585773", policy=self.enforce_policy(8))
-        self.assertEqual((acted["mode"], acted["acted"]), ("enforce", True))
+        self.assertEqual((acted["mode"], acted["acted"]), ("shadow", False))
+        self.assertEqual(acted["schema"], fx.OBSERVATION_SCHEMA)
+        self.assertEqual(acted["evidence_authority"], "observation-only")
+        self.assertIn(flake_policy.AUTHENTICATED_EVIDENCE_REQUIRED, acted["mode_reasons"])
         for policy in (self.enforce_policy(7), self.enforce_policy(8, days=4)):
             with self.subTest(policy=len(policy["confirmed"])):
                 result = judge("47309585773", policy=policy)
@@ -568,10 +645,10 @@ class ModeTests(unittest.TestCase):
 
     def test_enforce_never_acts_on_a_failure_that_is_not_excused(self) -> None:
         result = judge("47294219960", policy=self.enforce_policy(8))
-        self.assertEqual((result["mode"], result["acted"]), ("enforce", False))
+        self.assertEqual((result["mode"], result["acted"]), ("shadow", False))
 
     def test_main_exits_zero_only_when_it_acts(self) -> None:
-        for policy, code in ((None, 1), (self.enforce_policy(8), 0)):
+        for policy, code in ((None, 1), (self.enforce_policy(8), 1)):
             with self.subTest(code=code), tempfile.TemporaryDirectory() as d:
                 a = args("47309585773", Path(d), policy=policy)
                 argv = ["flake_exoneration.py", "judge", "--repo", REPO, "--event", "merge_group",
@@ -587,7 +664,7 @@ class ModeTests(unittest.TestCase):
                     fx.Api = original_api  # type: ignore[assignment]
                 self.assertEqual(got, code)
                 record = json.loads(Path(a.record_out).read_text(encoding="utf-8"))
-                self.assertEqual(record["schema"], fx.RECORD_SCHEMA)
+                self.assertEqual(record["schema"], fx.OBSERVATION_SCHEMA)
                 self.assertTrue(record["excused"])
 
     def run_at(self, argv: list[str]) -> int:

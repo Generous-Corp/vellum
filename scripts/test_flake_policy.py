@@ -9,6 +9,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from typing import Any
 
@@ -40,9 +41,10 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(data["mode"], fp.SHADOW)
         self.assertEqual(fp.check(data, NOW), (0, "flake policy: shadow"))
 
-    def test_enforce_takes_effect_at_both_thresholds(self) -> None:
-        self.assertEqual(fp.effective_mode(policy(), NOW), (fp.ENFORCE, []))
-        self.assertEqual(fp.check(policy(), NOW)[0], 0)
+    def test_thresholds_cannot_authorize_untrusted_observations(self) -> None:
+        self.assertEqual(fp.effective_mode(policy(), NOW),
+                         (fp.SHADOW, [fp.AUTHENTICATED_EVIDENCE_REQUIRED]))
+        self.assertEqual(fp.check(policy(), NOW)[0], 1)
 
     def test_enforce_is_refused_before_either_threshold(self) -> None:
         for name, data in {"4 days in shadow": policy(days=4), "7 confirmations": policy(n=7),
@@ -74,7 +76,7 @@ class PolicyTests(unittest.TestCase):
         reset_at = NOW - dt.timedelta(days=2)
         data["false_excusals"][0]["found_at"] = iso(reset_at)
         data["confirmed"] += confirmed(8, reset_at, first_id=500)
-        self.assertEqual(fp.effective_mode(data, NOW)[0], fp.ENFORCE)
+        self.assertEqual(fp.graduation(data, NOW), [fp.AUTHENTICATED_EVIDENCE_REQUIRED])
 
     def test_a_malformed_policy_reads_as_shadow_and_fails_the_check(self) -> None:
         bad = {
@@ -134,12 +136,17 @@ class FakeApi:
         tail = path.split("/", 3)[3]
         parts = tail.split("?")[0].split("/")
         if tail.startswith("actions/runs/") and len(parts) == 4 and parts[3] == "jobs":
-            return {"jobs": [{"name": "gpu-macos-arm64", "id": int(parts[2]), "steps": []}]}
+            return {"jobs": [{"name": "gpu-macos-arm64", "id": int(parts[2]), "steps": [
+                {"name": "Run native, capture, and sterile-consumer tests", "conclusion": "success"}]}]}
         if tail.startswith("actions/artifacts?name="):
             if self.record is None or tail.split("=", 1)[1].split("&")[0] != "vellum-flake-verdict-1":
                 return {"artifacts": []}
             return {"artifacts": [{"id": 77, "name": "vellum-flake-verdict-1", "expired": False,
-                                   "workflow_run": {"id": 1}}]}
+                                   "workflow_run": {"id": 3}}]}
+        if tail == "actions/runs/3":
+            return {"id": 3, "status": "completed", "conclusion": "success", "path": ".github/workflows/flake-shadow-judge.yml", "event": "workflow_run",
+                    "head_branch": "main", "repository": {"full_name": REPO},
+                    "head_repository": {"full_name": REPO}}
         if tail.startswith("actions/runs/"):
             return self.runs.get(int(parts[2]))
         if tail == f"compare/{MAIN}...{self.runs[2]['head_sha']}":
@@ -151,7 +158,7 @@ class FakeApi:
     def raw_bytes(self, _path: str) -> bytes | None:
         return verdict_zip(self.record) if self.record else None
 
-    def job_log(self, _job: Any) -> str | None:
+    def suite_log(self, _job: Any, conclusion: str) -> str | None:
         return self.log
 
 
@@ -167,6 +174,7 @@ class VerifyTests(unittest.TestCase):
     def record(self, **overrides: Any) -> dict:
         return {"schema": "vellum.flake-verdict.v1", "repository": REPO, "run_id": "1", "excused": True,
                 "decided_at": "2026-12-10T01:00:00Z", "main_sha": MAIN, "group_prs": [5, 6],
+                "evidence_authority": "authenticated-suite",
                 "group_heads": [HEAD, OTHER],
                 "tests": [{"test": "vellum.framework.x", "excused_by": "corroboration"}], **overrides}
 
@@ -179,6 +187,21 @@ class VerifyTests(unittest.TestCase):
                        [HEAD, OTHER] if heads is None else heads,
                        log or "300/300 Test #300: vellum.framework.x ....   Passed    1.00 sec\n"
                               "100% tests passed, 0 tests failed out of 1\n")
+
+    def test_a_confirming_job_must_run_the_full_suite_successfully(self) -> None:
+        import flake_exoneration as fx
+        for conclusion in (None, "skipped", "failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                steps = [] if conclusion is None else [
+                    {"name": fx.FULL_SUITE_STEP, "conclusion": conclusion}]
+                with mock.patch.object(fx, "proof_job", return_value={"id": 2, "steps": steps}):
+                    self.assertIsNotNone(fp.verify_pair(self.api(), self.ENTRY, REPO))
+
+    def test_confirmation_ignores_a_matching_pass_outside_the_suite(self) -> None:
+        api = self.api()
+        api.job_log = lambda _job: api.log
+        api.suite_log = lambda _job, _conclusion: None
+        self.assertIsNotNone(fp.verify_pair(api, self.ENTRY, REPO))
 
     def test_a_real_pair_verifies(self) -> None:
         self.assertIsNone(fp.verify_pair(self.api(), self.ENTRY, REPO))
@@ -208,7 +231,7 @@ class VerifyTests(unittest.TestCase):
     def test_shadow_since_cannot_predate_the_policy_file(self) -> None:
         data = dict(policy(), confirmed=[])
         floor = fp._time(data["shadow_since"])
-        self.assertEqual(fp.verify(self.api(), data, REPO, floor), [])
+        self.assertEqual(fp.verify(self.api(), data, REPO, floor), [fp.AUTHENTICATED_EVIDENCE_REQUIRED])
         self.assertTrue(fp.verify(self.api(), data, REPO, floor + dt.timedelta(days=1)))
         self.assertTrue(fp.verify(self.api(), data, REPO, None))
 

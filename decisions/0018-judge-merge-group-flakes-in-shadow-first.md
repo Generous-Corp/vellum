@@ -2,11 +2,11 @@
 
 - Date: 2026-12-05
 - Status: proposed. It is accepted when its pull request lands. The tooling
-  starts in shadow mode; moving it to `enforce` is a later pull request that
-  must pass the graduation check below.
+  starts in shadow mode. Enforcement is unavailable until an isolated trusted
+  suite-evidence producer and its verifier exist; a policy change cannot enable it.
 - Related: Decision 0017 (merge-queue check timeout and build concurrency)
   sets how long a queue group may hold its place; this decision is about
-  which failed groups need not be ejected at all.
+  which failed groups might be classified as flakes.
 
 ## Problem
 
@@ -84,40 +84,45 @@ output and the job logs.
    advisory. Any other failure in that test, and any failure in any other
    test, blocks.
 
-3. **Shadow first, and shadow costs the queue nothing.**
-   `scripts/flake_policy.json` is the only switch.
-   - In `shadow`, the default, the gate does not judge. A failed suite only
-     uploads its output (the `vellum-flake-input` artifact, a few seconds),
-     and the job fails exactly as before. `flake-shadow-judge.yml`, a separate
-     workflow that starts when the GPU proof run has completed, judges it
-     afterwards and records the verdict as `vellum-flake-verdict-<run id>`.
-     It cannot delay an ejection or satisfy a check, and the sweep writes no
-     issue.
-   - `enforce` takes effect only when `scripts/flake_policy.py check` passes,
-     which needs `shadow_since` at least 5 days before now, and at least 8
-     distinct would-excuse decisions in `confirmed`, each a merge-group run
-     whose shadow verdict would have excused it, paired with a later
-     merge-group run whose tree carries every pull request head of that
-     group and that passed the test, decided after `shadow_since` and after
-     the latest entry in `false_excusals` (a would-excuse decision later
-     shown to be a real failure resets the count).
-   - The check runs in the `release-policy` lane, so a pull request that
-     flips the mode early fails its required checks. In `enforce` the judge
-     runs inside the gate, after a failed tests step, and first runs
-     `flake_policy.py verify`, which re-reads every confirmed pair through
-     the GitHub API (the uploaded verdict record, both runs, the tree and the
-     log) and refuses a `shadow_since` earlier than the commit that added the
-     policy file.
+3. **Shadow observations cost the queue nothing.**
+   A failed suite uploads its output as `vellum-flake-input`, and the job
+   fails exactly as before. The separate main-only `flake-shadow-judge.yml`
+   reads it after the proof has finished and publishes an observation as
+   `vellum-flake-verdict-<run id>`. The artifact name is retained for readers,
+   but its schema is `vellum.flake-observation.v1`, its authority is
+   `observation-only`, and `acted` is always false. These records cannot
+   authorize graduation or quarantine. Old verdicts without authenticated
+   suite authority are rejected too.
 
-4. **The base decides.** The gate reads the policy, and in `enforce` the
-   judge and the quarantine reader, from main's tip below the queue entry
-   (`git show`), never from the entry's own tree; the shadow judge runs
-   main's code. A pull request cannot change them by editing them. Code the
-   tests run executes as the job's user, as it always could, and is trusted
-   no further than ctest itself: no step before the judge holds a token, and
-   what that code could forge (a shadow verdict) only opens an issue that a
-   person must assign before it does anything. A base that predates the
-   scripts judges nothing.
+   The five-day window, eight distinct confirmations and false-excusal reset
+   remain necessary historical checks. They are not sufficient to activate
+   enforcement: `flake_policy.py check` rejects every request for `enforce`,
+   and `verify` reports the missing authenticated producer even if the
+   historical checks pass. Changing the policy JSON cannot lift this refusal.
+   The quarantine commands therefore remain read-only.
+
+4. **Publisher identity is not suite authenticity.** Only a completed,
+   successful `workflow_run` of the separate judge on main can publish a
+   record that the trusted-record reader considers. An artifact from the
+   judged run itself is always rejected, including a pre-upload with the
+   expected name. The reader rejects ambiguous artifacts and observation
+   records; the current producer never emits an authenticated verdict.
+
+   Corroboration, main-tip observations and confirmation read the exact
+   numbered full-suite step file in GitHub's run-attempt log archive. The
+   Jobs API supplies the run, attempt, step number and conclusion. Missing,
+   duplicate, skipped or failed confirmation steps do not count. A complete
+   ctest summary must agree with the results and the step conclusion.
+   Output in other steps or whole-job logs never counts.
+
+   Step scoping prevents unrelated output from entering the observation,
+   but tests still execute PR code as the runner user. That code can forge
+   stdout and uploaded input. A main-only publisher does not cure that.
+   Activation requires a separate producer outside that process identity
+   which binds repository, run attempt, head, suite step, completion status
+   and results to verifiable evidence. Adding that producer and verifier is
+   a code change requiring review, not a policy toggle. Existing shadow
+   observations cannot be promoted retrospectively into authenticated proof.
 
 5. **Fail closed.** Every doubt means not excused: an unreadable or truncated
    API answer, a missing log, status file or input, a ctest summary that
@@ -147,8 +152,8 @@ intermittent failure can still be excused once; the main-tip requirement
 stops it being excused again after it lands.
 
 Deviation from Pulp's row 34: Pulp requires the test to have passed by name
-in main's tip JUnit report. Vellum has no JUnit report, so the judge reads
-the merge-group run that proved main's tip and requires its log to show the
+in main's tip JUnit report. Vellum has no JUnit report, so the observer reads
+the merge-group run that proved main's tip and requires its suite step to show the
 test `Passed`; a reused or unreadable proof means not excused. Pulp also runs
 the tests `--stop-on-failure` skipped; Vellum's suite does not stop on a
 failure, so every test has already run when the judge reads the output.

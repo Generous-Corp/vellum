@@ -1415,16 +1415,6 @@ jobs:
           fi
           echo "::warning::Every failed test is a known flake; the proof continues"
 
-      - name: Upload the flake verdict
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && !cancelled() && steps.judge.outcome != 'skipped' && steps.judge.outcome != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: vellum-flake-verdict-${{ github.run_id }}
-          path: ${{ runner.temp }}/flake/record/flake-verdict.json
-          if-no-files-found: ignore
-          retention-days: 30
-
       - name: Keep the failed suite for the shadow flake judge
         # Only in `shadow`: hands the suite's output to flake-shadow-judge.yml,
         # which judges it once this run is over. Never fails the proof.
