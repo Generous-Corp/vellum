@@ -140,6 +140,48 @@ FRAMEWORK_TEST(the_first_presented_frame_marks_editor_first_present_once) {
     CHECK(later && later->find("editor_first_present") == std::string::npos);
 }
 
+// A host may size the editor before it parents it (CLAP and AU set the size
+// first). The frame that resize paints is composited nowhere, so it is not the
+// editor's first present; the first frame painted inside a parent is.
+FRAMEWORK_TEST(a_resize_before_the_editor_is_parented_does_not_mark_first_present) {
+    View root;
+    auto host = make_host(root, false);
+    CHECK(host != nullptr);
+    if (!host || host->gpu_surface() == nullptr) {
+        CHECK(host != nullptr && host->gpu_surface() != nullptr);
+        return;
+    }
+    const auto resized = trace_bytes_around([&] { host->set_size(300, 150); });
+    // Control: the resize did present, so the mark below is not absent
+    // merely because nothing reached output.
+    CHECK(host->presented_frame_count() >= 1);
+    if (!resized)
+        return; // compiled out: nothing to read
+    CHECK(resized->find("editor_first_present") == std::string::npos);
+
+    NSView* parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 150)];
+    const auto attached = trace_bytes_around([&] {
+        CHECK(host->try_attach_to_parent((__bridge void*)parent));
+    });
+    CHECK(attached.has_value());
+    if (!attached)
+        return;
+    const auto count = [](const std::string& bytes) {
+        std::size_t n = 0;
+        for (auto at = bytes.find("editor_first_present"); at != std::string::npos;
+             at = bytes.find("editor_first_present", at + 1))
+            ++n;
+        return n;
+    };
+    CHECK(count(*attached) == 1);
+    // A later presented frame is not a first present.
+    const auto frames = host->presented_frame_count();
+    const auto later = trace_bytes_around([&] { CHECK(host->present_first_frame()); });
+    CHECK(host->presented_frame_count() > frames); // control: a frame was presented
+    CHECK(later && count(*later) == 0);
+    host->detach();
+}
+
 } // namespace
 
 int main() {
