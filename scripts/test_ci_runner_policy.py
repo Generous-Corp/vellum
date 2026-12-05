@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -2902,6 +2903,169 @@ class ReleaseShapeTests(unittest.TestCase):
         self.assertIn(str(self.runner / "trusted/install_core.py"), result.stdout + result.stderr)
 
 
+class DestroyedMergeGroupStepTests(unittest.TestCase):
+    """The proof stops, failing, only when three answers in a row say its
+    merge group's ref is gone or names another commit, main does not contain
+    the commit, and VELLUM_DESTROYED_GROUP_STOP is `enforce`; until then it
+    says it would stop. Any other answer runs the proof."""
+
+    STEP = "Stop a proof whose merge group no longer exists"
+    SHA = "a" * 40
+    OTHER = "b" * 40
+    TOKEN = "token-that-must-not-reach-argv"
+    REF = "refs/heads/gh-readonly-queue/main/pr-983-" + "c" * 40
+    CURL = textwrap.dedent("""\
+        #!/bin/sh
+        out=""; prev=""; url=""
+        for arg in "$@"; do
+          [ "$prev" = "--output" ] && out="$arg"
+          prev="$arg"; url="$arg"
+        done
+        echo "curl $*" >> "$CALLS"
+        cat >> "$STDIN_SEEN"
+        case "$url" in
+          */compare/*) file="$COMPARE" ;;
+          *) file="$RESPONSES" ;;
+        esac
+        line="$(head -n 1 "$file")"
+        tail -n +2 "$file" > "$file.next"; mv "$file.next" "$file"
+        set -- $line
+        [ "$1" = fail ] && exit 7
+        case "${2:-}" in
+          "") : > "$out" ;;
+          garbage) echo "not json" > "$out" ;;
+          noobject) echo '{"message": "x"}' > "$out" ;;
+          ahead|behind|identical|diverged) printf '{"status":"%s"}' "$2" > "$out" ;;
+          *) printf '{"object":{"sha":"%s"}}' "$2" > "$out" ;;
+        esac
+        printf '%s' "$1"
+        """)
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for name, body in (("curl", self.CURL), ("sleep", "#!/bin/sh\necho sleep >> \"$CALLS\"\n")):
+            (self.bin / name).write_text(body, encoding="utf-8")
+            (self.bin / name).chmod(0o755)
+        self.temp = self.root / "runner-temp"
+        self.temp.mkdir()
+        self.script = self.root / "step.sh"
+        subprocess.run([sys.executable, "-I", str(ROOT / "scripts/extract_workflow_step.py"),
+                        "--workflow", str(WORKFLOWS / "gpu-macos.yml"), "--job", "gpu-macos-arm64",
+                        "--step", self.STEP, "--output", str(self.script)], check=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def stop(self, *responses: str, compare: tuple[str, ...] = ("200 ahead",), mode: str = "enforce",
+             ref: str | None = None) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        for name, lines in (("responses", responses), ("compare", compare)):
+            (self.root / name).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+        for name in ("calls", "stdin"):
+            (self.root / name).write_text("", encoding="utf-8")
+        # /bin/bash is the shell Actions runs a macOS step with (3.2 there).
+        bash = "/bin/bash" if Path("/bin/bash").exists() else "bash"
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "CALLS": str(self.root / "calls"),
+               "STDIN_SEEN": str(self.root / "stdin"), "RESPONSES": str(self.root / "responses"),
+               "COMPARE": str(self.root / "compare"), "RUNNER_TEMP": str(self.temp),
+               "GH_TOKEN": self.TOKEN, "QUEUE_REF": ref or self.REF, "GROUP_SHA": self.SHA,
+               "STOP_MODE": mode, "GITHUB_API_URL": "https://api.github.invalid",
+               "GITHUB_REPOSITORY": "Generous-Corp/vellum"}
+        done = subprocess.run([bash, "--noprofile", "--norc", "-e", "-o", "pipefail", str(self.script)],
+                              env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True,
+                              check=False, timeout=60)
+        self.assertEqual(list(self.temp.iterdir()), [], "the step leaves nothing in RUNNER_TEMP")
+        return done, (self.root / "calls").read_text(encoding="utf-8").splitlines()
+
+    def kinds(self, calls: list[str]) -> list[str]:
+        return ["compare" if "/compare/main..." in call else "ref" if call.startswith("curl") else call
+                for call in calls]
+
+    def test_a_live_group_runs_its_proof(self) -> None:
+        done, calls = self.stop(f"200 {self.SHA}")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("is live", done.stdout)
+        self.assertEqual(self.kinds(calls), ["ref"])
+        self.assertIn("/repos/Generous-Corp/vellum/git/ref/heads/gh-readonly-queue/main/pr-983-", calls[0])
+
+    def test_a_destroyed_group_stops_its_proof_with_a_failure(self) -> None:
+        for answers in (("404",) * 3, (f"200 {self.OTHER}",) * 3, ("404", f"200 {self.OTHER}", "404")):
+            for relation in ("200 ahead", "200 diverged"):
+                with self.subTest(answers=answers, relation=relation):
+                    done, calls = self.stop(*answers, compare=(relation,))
+                    self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                    self.assertIn(f"::error::merge group {self.SHA} no longer exists", done.stdout)
+                    self.assertEqual(self.kinds(calls), ["ref", "sleep", "ref", "sleep", "ref", "compare"])
+
+    def test_until_enforced_it_only_says_it_would_stop(self) -> None:
+        for mode in ("", "warn", "ENFORCE"):
+            with self.subTest(mode=mode):
+                done, _ = self.stop("404", "404", "404", mode=mode)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn("::warning::would stop: merge group " + self.SHA, done.stdout)
+                self.assertNotIn("::error::", done.stdout)
+
+    def test_fewer_than_three_answers_are_not_enough(self) -> None:
+        for answers in (("404", f"200 {self.SHA}"), (f"200 {self.OTHER}", "404", f"200 {self.SHA}")):
+            with self.subTest(answers=answers):
+                done, calls = self.stop(*answers)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertNotIn("compare", self.kinds(calls))
+
+    def test_a_rerun_after_the_group_landed_runs_the_proof(self) -> None:
+        for relation in ("200 behind", "200 identical"):
+            with self.subTest(relation=relation):
+                done, _ = self.stop("404", "404", "404", compare=(relation,))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn("is already in main; the proof runs", done.stdout)
+
+    def test_an_unclear_answer_runs_the_proof(self) -> None:
+        cases = [((answer,), ("200 ahead",)) for answer in ("500", "fail", "200 garbage", "200 noobject", "403", "429")]
+        cases += [(("404", "502"), ("200 ahead",))]
+        cases += [(("404",) * 3, (relation,)) for relation in ("500", "fail", "200 garbage", "200 noobject")]
+        for answers, compare in cases:
+            with self.subTest(answers=answers, compare=compare):
+                done, _ = self.stop(*answers, compare=compare)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn("the proof runs", done.stdout)
+
+    def test_a_ref_that_is_not_a_queue_ref_runs_the_proof_without_asking(self) -> None:
+        done, calls = self.stop(ref="refs/heads/main")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(calls, [])
+
+    def test_the_token_reaches_curl_on_stdin_only(self) -> None:
+        done, calls = self.stop("404", "404", "404")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertFalse(any(self.TOKEN in call for call in calls))
+        self.assertIn(f'header = "Authorization: Bearer {self.TOKEN}"',
+                      (self.root / "stdin").read_text(encoding="utf-8"))
+
+    def test_the_stop_reads_as_a_defect_not_infrastructure(self) -> None:
+        # gpu_proof_guard.py retries a run once when its failure looks like
+        # infrastructure; the stop must never look like that.
+        spec = importlib.util.spec_from_file_location("gpu_proof_guard", ROOT / "scripts/gpu_proof_guard.py")
+        assert spec and spec.loader
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        self.assertEqual(guard.DESTROYED_GROUP_STEP, self.STEP)
+        for answers in (("404",) * 3, (f"200 {self.OTHER}",) * 3):
+            done, _ = self.stop(*answers)
+            self.assertEqual(done.returncode, 1)
+            log = done.stdout + "##[error]Process completed with exit code 1.\n"
+            self.assertFalse(any(rule.search(log) for rule in guard.INFRA_SIGNATURES), log)
+
+    def test_it_is_the_first_step_and_a_stop_uploads_no_evidence(self) -> None:
+        steps = gpu_steps("gpu-macos-arm64")
+        self.assertEqual(next(iter(steps)), self.STEP)
+        self.assertIn("id: destroyed-group", steps[self.STEP])
+        self.assertIn("if: github.event_name == 'merge_group'", steps[self.STEP])
+        self.assertIn("STOP_MODE: ${{ vars.VELLUM_DESTROYED_GROUP_STOP }}", steps[self.STEP])
+        self.assertIn("&& steps.destroyed-group.outcome != 'failure'", steps["Upload retained GPU evidence"])
+
+
 # A `[[ ... ]]` or `(( ... ))` test that fails does not stop a script under
 # `set -e` in bash before 4.1, and Actions runs every macOS job's steps with
 # /bin/bash, which is 3.2 on macOS. A test whose failure only `set -e` would
@@ -3256,7 +3420,7 @@ class BareBracketGuardTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertNotIn("REACHED", done.stdout)
                     self.assertIn("::error::", done.stdout)
-        self.assertEqual(count, 38)
+        self.assertEqual(count, 39)
 
     def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
         # Why the explicit form exists. Runs only where /bin/bash is older
