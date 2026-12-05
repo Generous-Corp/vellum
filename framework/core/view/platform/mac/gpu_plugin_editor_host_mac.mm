@@ -37,6 +37,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -639,7 +640,8 @@ class MacPluginViewHost final : public PluginViewHost {
 public:
     MacPluginViewHost(View& root, const Options& o)
         : root_(root), size_(o.size), background_rgb_(o.background_rgb),
-          shares_keyboard_(o.keyboard == Options::Keyboard::shared_with_host) {
+          shares_keyboard_(o.keyboard == Options::Keyboard::shared_with_host),
+          offscreen_(o.offscreen) {
         mark_gpu_surface_pending();
         // An editor that asks for no GPU paints on the CPU: no Metal device,
         // no Dawn device, no Graphite context, no pipelines. Offscreen or not,
@@ -869,6 +871,26 @@ public:
         // field); a frame is where that is noticed.
         if (shares_keyboard_) sync_key_focus(view_, true);
         if (!root_presentation_allowed() || paint_held_) return false;
+        // This frame answers every repaint requested before it: a frame still
+        // queued is dropped rather than presented as a second one. An editor
+        // that lays out for a new size (asking for a repaint) and then calls
+        // set_size() paints that size once. A frame that does not reach
+        // output answers nothing: the queued frame is restored, so it still
+        // runs from the run loop.
+        const bool answered_queued = paint_queued_;
+        const bool answered_starts_chain = queued_paint_starts_chain_;
+        const std::uint64_t answered_generation = queued_paint_generation_;
+        if (paint_queued_) {
+            paint_queued_ = false;
+            queued_paint_starts_chain_ = false;
+        }
+        const auto restore_queued_paint = [&] {
+            if (answered_queued && !paint_queued_ &&
+                queued_paint_generation_ == answered_generation) {
+                paint_queued_ = true;
+                queued_paint_starts_chain_ = answered_starts_chain;
+            }
+        };
         // An ordinary present lands when the GPU finishes, asynchronously,
         // while this view's insertion or resize reaches the window server with
         // the next Core Animation commit. When the commit wins, the window
@@ -904,9 +926,16 @@ public:
             clear_pending_dirty();
             return reached;
         }
-        if (!gpu_ready_ || !gpu_->begin_frame()) return false;
+        if (!gpu_ready_ || !gpu_->begin_frame()) {
+            restore_queued_paint();
+            return false;
+        }
         auto* c = skia_->begin_frame();
-        if (!c) { gpu_->end_frame(); return false; }
+        if (!c) {
+            gpu_->end_frame();
+            restore_queued_paint();
+            return false;
+        }
         // One span per painted editor frame. `frame` counts frames that
         // reached output, so an editor's first presented frame is frame 0;
         // `root_children` is what the root holds, and `width`/`height` are the
@@ -929,16 +958,23 @@ public:
         }
         const bool reached = render::frame_reached_output(outcome);
         if (reached) {
-            const bool first_present = presented_frame_count_++ == 0;
+            ++presented_frame_count_;
             // The end of an editor open, for a trace that compares editor
-            // stacks: the first frame this host presents. A plug-in editor
+            // stacks: the first frame this host presents where it can be
+            // seen, inside a parent view or into an offscreen host's surface.
+            // A host may size the editor before parenting it, and that frame
+            // is composited nowhere, so it does not count. A plug-in editor
             // marks the start with `editor_attach_begin` when it attaches.
-            if (first_present)
+            if (!first_present_marked_ && (offscreen_ || view_.superview != nil)) {
+                first_present_marked_ = true;
                 vellum_native_trace_instant("editor_first_present", "");
+            }
             // A frame painted before the view has a parent is composited
             // nowhere; the attach that parents it presents again.
             if (settling_depth_ == 0 && view_.superview != nil)
                 live_frame_presented_ = true;
+        } else {
+            restore_queued_paint();
         }
         clear_pending_dirty();
         return reached;
@@ -960,12 +996,13 @@ public:
         if (!in_hover_settle_frame_ || painting_) queued_paint_starts_chain_ = true;
         if (paint_queued_) return;
         paint_queued_ = true;
+        const std::uint64_t generation = ++queued_paint_generation_;
         const std::shared_ptr<std::atomic<bool>> alive = alive_;
         MacPluginViewHost* host = this;
         dispatch_block_t run = ^{
             // The host may be gone by the time the run loop gets here.
             if (!alive->load(std::memory_order_acquire)) return;
-            host->run_queued_paint(alive);
+            host->run_queued_paint(alive, generation);
         };
         if (!painting_) {
             run_on_main_loop(run);
@@ -984,11 +1021,16 @@ public:
         if (fps <= 0) fps = 60;
         return std::chrono::nanoseconds(1'000'000'000LL / fps);
     }
-    // Runs from the main run loop. A frame for a detached view paints nothing.
+    // Runs from the main run loop. A frame for a detached view paints nothing,
+    // and neither does one a paint since it was queued already answered.
     // Paint callbacks may throw or destroy this host: a throw is logged rather
     // than let out of a block the run loop runs, and nothing of the host is
     // touched once its token says it is gone.
-    void run_queued_paint(const std::shared_ptr<std::atomic<bool>>& alive) {
+    void run_queued_paint(const std::shared_ptr<std::atomic<bool>>& alive,
+                          std::uint64_t generation) {
+        // A paint since this frame was queued answered it, or a later request
+        // queued a frame of its own.
+        if (!paint_queued_ || generation != queued_paint_generation_) return;
         paint_queued_ = false;
         const bool from_settle = !queued_paint_starts_chain_;
         queued_paint_starts_chain_ = false;
@@ -1178,6 +1220,10 @@ private:
 
     View& root_; VellumMirrorMetalView* view_ = nil; Size size_{};
     uint32_t background_rgb_ = kEditorHostClearRgb; bool shares_keyboard_ = true;
+    // An offscreen host presents into its own surface, with no parent view.
+    bool offscreen_ = false;
+    // Whether `editor_first_present` has been marked (see paint()).
+    bool first_present_marked_ = false;
     bool gpu_ready_ = false;
     // Paints with Skia's raster backend into the layer's contents (see
     // present_cpu_frame()): an editor that asked for no GPU, or one whose GPU
@@ -1195,6 +1241,7 @@ private:
     // One queued frame at a time (see queue_paint()); whether a request that
     // did not come from a hover settle joined it; and whether a paint runs.
     bool paint_queued_ = false;
+    std::uint64_t queued_paint_generation_ = 0;
     bool queued_paint_starts_chain_ = false;
     bool painting_ = false;
     std::chrono::steady_clock::time_point paint_started_{};
