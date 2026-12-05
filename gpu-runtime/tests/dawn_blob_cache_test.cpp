@@ -15,9 +15,14 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
-#include <unistd.h>
 #include <string>
 #include <vector>
+
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -25,6 +30,22 @@ using gpu_runtime::detail::DawnBlobCache;
 namespace fs = std::filesystem;
 
 int failures = 0;
+
+int process_id() {
+#if defined(_WIN32)
+    return _getpid();
+#else
+    return static_cast<int>(::getpid());
+#endif
+}
+
+void set_env(const char* name, const char* value) {
+#if defined(_WIN32)
+    _putenv_s(name, value);
+#else
+    ::setenv(name, value, 1);
+#endif
+}
 
 void check(bool condition, const char* what) {
     if (!condition) {
@@ -44,7 +65,7 @@ std::vector<std::uint8_t> load(DawnBlobCache& cache, const std::vector<std::uint
 
 fs::path fresh_dir(const char* name) {
     fs::path dir = fs::temp_directory_path() / ("gpu-runtime-blob-cache-test-" +
-                                                std::to_string(::getpid()) + "-" + name);
+                                                std::to_string(process_id()) + "-" + name);
     std::error_code ec;
     fs::remove_all(dir, ec);
     return dir;
@@ -193,6 +214,16 @@ void an_oversized_file_is_refused_unread() {
     fs::remove_all(dir, ec);
 }
 
+void an_oversized_value_is_refused_before_allocation() {
+    DawnBlobCache cache("");
+    const auto key = bytes("key-huge");
+    const std::uint8_t one = 1;
+    // The size is a lie: store must refuse on size alone, never reading or copying it.
+    cache.store(key.data(), key.size(), &one, DawnBlobCache::kMaxValueBytes + 1);
+    check(cache.load(key.data(), key.size(), nullptr, 0) == 0,
+          "a value over the entry limit is not stored");
+}
+
 void tiny_entries_are_charged_their_overhead() {
     // A budget of 2 KB holds 2048 one-byte values by payload alone, but only
     // a handful once each entry pays for its key and map node.
@@ -303,12 +334,13 @@ void a_second_device_reuses_the_first_devices_work() {
 
 int main() {
     // The process store reads its directory once; this run keeps it in memory.
-    ::setenv("VELLUM_GPU_CACHE_DIR", "off", 1);
+    set_env("VELLUM_GPU_CACHE_DIR", "off");
     a_second_device_reuses_the_first_devices_work();
     memory_round_trip();
     namespaces_name_every_producer_field();
     namespaces_never_share_entries();
     an_oversized_file_is_refused_unread();
+    an_oversized_value_is_refused_before_allocation();
     tiny_entries_are_charged_their_overhead();
     the_directory_is_private_and_left_tidy();
     the_first_stored_value_is_kept();
