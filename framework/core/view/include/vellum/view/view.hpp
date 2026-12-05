@@ -788,10 +788,8 @@ public:
         static bool active() { return depth() > 0; }
 
     private:
-        static int& depth() {
-            static thread_local int d = 0;
-            return d;
-        }
+        // Out of line (view.cpp): one counter per thread for every image.
+        static int& depth();
     };
 
     /// True when `hit_test` must skip this view because it is disabled.

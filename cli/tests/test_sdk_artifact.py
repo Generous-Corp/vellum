@@ -40,6 +40,47 @@ VERSION = current_version()
 
 @unittest.skipUnless(shutil.which("cmake") and (shutil.which("shasum") or shutil.which("sha256sum")), "CMake/checksum tools unavailable")
 class SdkArtifactTests(unittest.TestCase):
+    def test_runtime_image_manifest_accepts_raw_consumer_definitions(self) -> None:
+        module = runpy.run_path(str(REPO / "scripts/install_core.py"))
+        images = {
+            "provider": "lib/libvellum-skia-dawn-provider-a1b2c3d4.dylib",
+            "canvas": "mirror/lib/libvellum-mirror-canvas-a1b2c3d4.dylib",
+            "foundation": "mirror/lib/libvellum-mirror-foundation-a1b2c3d4.dylib",
+            "state-core": "mirror/lib/libvellum-mirror-state-core-a1b2c3d4.dylib",
+            "compile_definitions": ["VELLUM_RUNTIME_LOG_SHARED_STATE=1"],
+        }
+        self.assertEqual(module["runtime_images"](json.dumps(images).encode()), {
+            name: images[name] for name in ("provider", "canvas", "foundation", "state-core")
+        })
+
+    def test_runtime_image_manifest_rejects_split_compile_definition(self) -> None:
+        module = runpy.run_path(str(REPO / "scripts/install_core.py"))
+        images = {
+            "provider": "lib/libvellum-skia-dawn-provider.dylib",
+            "canvas": "mirror/lib/libvellum-mirror-canvas.dylib",
+            "foundation": "mirror/lib/libvellum-mirror-foundation.dylib",
+            "state-core": "mirror/lib/libvellum-mirror-state-core.dylib",
+            "compile_definitions": ["ONE=1;TWO=2"],
+        }
+        with self.assertRaisesRegex(module["InstallError"], "invalid SDK runtime image paths"):
+            module["runtime_images"](json.dumps(images).encode())
+
+    def test_runtime_image_manifest_requires_the_shared_log_definition(self) -> None:
+        module = runpy.run_path(str(REPO / "scripts/install_core.py"))
+        images = {
+            "provider": "lib/libvellum-skia-dawn-provider.dylib",
+            "canvas": "mirror/lib/libvellum-mirror-canvas.dylib",
+            "foundation": "mirror/lib/libvellum-mirror-foundation.dylib",
+            "state-core": "mirror/lib/libvellum-mirror-state-core.dylib",
+        }
+        # A manifest from before compile_definitions existed is still read.
+        self.assertEqual(module["runtime_images"](json.dumps(images).encode()), images)
+        for definitions in ([], ["UNRELATED=1"], ["VELLUM_RUNTIME_LOG_SHARED_STATE=0"]):
+            with self.subTest(definitions=definitions):
+                manifest = {**images, "compile_definitions": definitions}
+                with self.assertRaisesRegex(module["InstallError"], "invalid SDK runtime image paths"):
+                    module["runtime_images"](json.dumps(manifest).encode())
+
     def test_installed_backend_inspection_does_not_write_bytecode(self) -> None:
         module = runpy.run_path(str(VALIDATOR))
         load_backend = module["load_installed_native_backend"]
