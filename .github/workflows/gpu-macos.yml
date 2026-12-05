@@ -1139,6 +1139,11 @@ jobs:
           # and slow ones (also one at a time). The labels are the classes of
           # scripts/ctest_classes.json, disjoint and complete by construction,
           # and the counts are checked here too: any gap runs the serial pass.
+          # A gpu-labelled test never runs beside another: they all run in
+          # one process, and every ctest that runs tests here passes -j1, so a
+          # CTEST_PARALLEL_LEVEL in the runner's environment cannot change
+          # that. The overlap check below sends a test carrying both labels
+          # to the serial pass.
           gpu_label='^gpu$'
           other_label='^(pr-fast|slow)$'
           # The tests the manifest lists under run-first run before the rest,
@@ -1154,7 +1159,7 @@ jobs:
               echo "::error::ctest found $first_have of the $first_want tests the manifest lists in run-first"
               exit 1
             fi
-            ctest --test-dir build-gpu -R "$first" --no-tests=error --output-on-failure || exit 1
+            ctest --test-dir build-gpu -j1 -R "$first" --no-tests=error --output-on-failure || exit 1
             excl=(-E "$first")
           fi
           # On a pull request or queue run the Mac leaves out the tests the
@@ -1209,7 +1214,7 @@ jobs:
             fi
           fi
           if [ "$serial" = true ]; then
-            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} --output-on-failure
+            ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} --output-on-failure
           else
             # Each process keeps its own log: both would otherwise write
             # build-gpu/Testing/Temporary/LastTest.log. ctest has no option to
@@ -1218,10 +1223,10 @@ jobs:
             # them, and ctest ignores a cost file it cannot parse, so the
             # processes can overwrite each other's copies without changing a
             # result. The trial run checks the logs for ctest errors.
-            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} -L "$gpu_label" --no-tests=error --output-on-failure \
+            ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} -L "$gpu_label" --no-tests=error --output-on-failure \
               --output-log "$RUNNER_TEMP/ctest-gpu.log" > "$RUNNER_TEMP/ctest-gpu.out" 2>&1 &
             gpu_pid=$!
-            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
+            ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
               --output-log "$RUNNER_TEMP/ctest-other.log" > "$RUNNER_TEMP/ctest-other.out" 2>&1 &
             other_pid=$!
             gpu_status=0

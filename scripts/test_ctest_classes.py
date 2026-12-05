@@ -457,6 +457,101 @@ class ParallelSplitTest(unittest.TestCase):
         self.assertIn("run-first", out + err)
 
 
+def running_ctest_lines(step: str) -> list[str]:
+    """Every ctest invocation in a step that runs tests (not -N listings)."""
+    lines = [line.strip() for line in step.splitlines() if re.search(r"\bctest --test-dir build-gpu\b", line)]
+    return [line for line in lines if " -N " not in f" {line} "]
+
+
+class GpuTestsNeverOverlapTest(unittest.TestCase):
+    """No two gpu-labelled tests run at once, at any parallel level."""
+
+    def test_every_running_ctest_in_the_full_proof_is_pinned_to_one_job(self) -> None:
+        lines = running_ctest_lines(workflow_step(FULL_STEP))
+        self.assertGreaterEqual(len(lines), 4, lines)  # control: run-first, serial, gpu, other
+        for line in lines:
+            self.assertIn(" -j1 ", f" {line} ", line)
+            self.assertNotRegex(line, r"(?:^|\s)(?:-j(?!1\b)\S*|--parallel)", line)
+        gpu_runs = [line for line in lines if '"$gpu_label"' in line]
+        self.assertEqual(len(gpu_runs), 1, lines)
+
+    def test_a_step_without_the_pin_is_caught(self) -> None:
+        # Negative control: the same check on the step with -j1 removed.
+        step = workflow_step(FULL_STEP).replace(" -j1 ", " ")
+        self.assertTrue([line for line in running_ctest_lines(step) if " -j1 " not in f" {line} "])
+
+    @unittest.skipUnless(CMAKE, "cmake is required")
+    def test_gpu_tests_run_one_at_a_time_beside_the_other_process(self) -> None:
+        step = workflow_step(FULL_STEP)
+        body = step.split("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in body.splitlines()).split("./build-gpu/apps/gpu-native", 1)[0]
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-overlap-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        log = tmp / "times.log"
+        gpu = ["g.a", "g.b", "g.c", "g.d"]
+        other = ["o.a", "o.b", "o.c", "o.d"]
+
+        def run(classes: dict[str, list[str]], both: str = "") -> tuple[int, str, dict[str, tuple[float, float]]]:
+            source = tmp / f"src{len(list(tmp.iterdir()))}"
+            (source / "cmake").mkdir(parents=True)
+            shutil.copy(MODULE, source / "cmake" / "VellumTestClasses.cmake")
+            (source / "ctest_classes.json").write_text(json.dumps(
+                {"schema": "vellum.ctest-classes.v1", "classes": classes}))
+            stamp = "python3 -c \"import sys,time;open(sys.argv[1],'a').write(sys.argv[2]+' '+str(time.time())+chr(10))\""
+            (source / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.24)\nproject(vellum NONE)\nenable_testing()\n"
+                + "".join(f'add_test(NAME {t} COMMAND sh -c "{stamp.replace(chr(34), chr(92) + chr(34))} {log} start-{t}; '
+                          f'sleep 0.4; {stamp.replace(chr(34), chr(92) + chr(34))} {log} end-{t}")\n'
+                          for t in gpu + other)
+                + (f"set_tests_properties({both} PROPERTIES LABELS gpu)\n" if both else "")
+                + "include(cmake/VellumTestClasses.cmake)\n"
+                'vellum_apply_test_classes("${CMAKE_CURRENT_SOURCE_DIR}/ctest_classes.json")\n')
+            work = tmp / f"work-{source.name}"
+            (work / "scripts").mkdir(parents=True)
+            shutil.copy(SELECTION, work / "scripts" / "ctest_selection.py")
+            (work / "scripts" / "ctest_classes.json").write_text(json.dumps(
+                {"schema": "vellum.ctest-classes.v1", "classes": classes}))
+            subprocess.run([CMAKE, "-S", str(source), "-B", str(work / "build-gpu")], check=True,
+                           capture_output=True, env={**os.environ, "VELLUM_UNLISTED_TEST_POLICY": "fail"})
+            if log.exists():
+                log.unlink()
+            result = subprocess.run(
+                ["bash", "-e", "-c", script], cwd=work, capture_output=True, text=True,
+                env={**os.environ, "CTEST_PARALLEL_SETTING": "split", "RUNNER_TEMP": str(work),
+                     "CTEST_PARALLEL_LEVEL": "4", "GITHUB_EVENT_NAME": "push"})
+            spans: dict[str, list[float]] = {}
+            for line in log.read_text().splitlines() if log.exists() else []:
+                mark, when = line.split()
+                kind, name = mark.split("-", 1)
+                spans.setdefault(name, [0.0, 0.0])[0 if kind == "start" else 1] = float(when)
+            return result.returncode, result.stdout + result.stderr, {k: (v[0], v[1]) for k, v in spans.items()}
+
+        def overlaps(a: tuple[float, float], b: tuple[float, float]) -> bool:
+            return a[0] < b[1] and b[0] < a[1]
+
+        classes = {"pr-fast": other[:2], "gpu": gpu, "slow": other[2:]}
+        code, out, spans = run(classes)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted(spans), sorted(gpu + other), out)
+        self.assertIn("ctest gpu tests", out)  # control: the split path ran
+        for i, a in enumerate(gpu):
+            for b in gpu[i + 1:]:
+                self.assertFalse(overlaps(spans[a], spans[b]), (a, b, spans))
+        # Control: the two processes really ran at the same time, so the
+        # check above would see an overlap if the gpu process ran in parallel.
+        self.assertTrue(any(overlaps(spans[g], spans[o]) for g in gpu for o in other), spans)
+
+        # A test that also carries the gpu label never reaches the other
+        # process: the overlap check sends the whole pass to the serial run.
+        code, out, spans = run(classes, both="o.a")
+        self.assertEqual(code, 0, out)
+        self.assertIn("running them serially", out)
+        names = sorted(spans)
+        for i, a in enumerate(names):
+            for b in names[i + 1:]:
+                self.assertFalse(overlaps(spans[a], spans[b]), (a, b, spans))
+
+
 class CtestSelectionTest(unittest.TestCase):
     """scripts/ctest_selection.py reads the manifest's optional test lists."""
 
