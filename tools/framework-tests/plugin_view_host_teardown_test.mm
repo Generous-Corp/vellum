@@ -114,21 +114,21 @@ bool open_and_close(bool offscreen, bool detach_first, __weak NSView** view_out,
     return true;
 }
 
-// Opens a presenting editor the way a host often does before showing it: in a
-// parent view that is in no window. It presents its open frame, a resize and
-// a few ordinary repaints, then closes.
+// Opens a presenting editor in a window that is never ordered in. It presents
+// its open frame, a resize and a few ordinary repaints, then closes. (A parent
+// view in no window presents nothing until it gets one.)
 bool present_and_close(__weak NSView** view_out, __weak CALayer** layer_out) {
     @autoreleasepool {
         CountingRoot root;
         auto host = make_host(root, /*offscreen=*/false);
         if (!has_gpu(host.get()))
             return false;
-        NSView* parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 120, 80)];
+        NSWindow* window = hidden_window();
         NSView* view = (__bridge NSView*)host->native_handle();
         *view_out = view;
         *layer_out = view.layer;
         const auto frames = host->presented_frame_count();
-        host->attach_to_parent((__bridge void*)parent);
+        host->attach_to_parent((__bridge void*)window.contentView);
         host->set_size(160, 100);
         for (int i = 0; i < 4; ++i) {
             host->repaint();
@@ -139,6 +139,7 @@ bool present_and_close(__weak NSView** view_out, __weak CALayer** layer_out) {
         host->detach();
         host.reset();
         view = nil;
+        [window close];
     }
     drain_main_queue();
     return true;
