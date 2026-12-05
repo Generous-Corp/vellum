@@ -86,6 +86,8 @@ public:
     // No one Dawn blob is this large; anything larger is refused, on disk
     // unread.
     static constexpr std::size_t kMaxValueBytes = 8u << 20;
+    // Dawn keys are small; a larger one is refused before any copy.
+    static constexpr std::size_t kMaxKeyBytes = 64u << 10;
     static constexpr std::size_t kEntryOverhead = 128;
     static constexpr std::size_t kMaxEntries = 16384;
 

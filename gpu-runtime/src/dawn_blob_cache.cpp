@@ -284,6 +284,7 @@ void DawnBlobCache::write_file(const std::string& key, const std::vector<std::ui
 
 std::size_t DawnBlobCache::load(const std::uint8_t* key, std::size_t key_size,
                                 std::uint8_t* value, std::size_t value_size) {
+    if (key_size > kMaxKeyBytes) return 0;
     const std::string k(reinterpret_cast<const char*>(key), key_size);
     Value found;
     {
@@ -311,7 +312,7 @@ void DawnBlobCache::store(const std::uint8_t* key, std::size_t key_size,
                           const std::uint8_t* value, std::size_t value_size) {
     if (!key || key_size == 0 || !value || value_size == 0) return;
     // Refuse before allocating: a huge blob must not reach the vector below.
-    if (value_size > kMaxValueBytes) return;
+    if (value_size > kMaxValueBytes || key_size > kMaxKeyBytes) return;
     const std::string k(reinterpret_cast<const char*>(key), key_size);
     auto v = std::make_shared<const std::vector<std::uint8_t>>(value, value + value_size);
     {

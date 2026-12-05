@@ -224,6 +224,14 @@ void an_oversized_value_is_refused_before_allocation() {
           "a value over the entry limit is not stored");
 }
 
+void an_oversized_key_is_refused_before_allocation() {
+    DawnBlobCache cache("");
+    const std::uint8_t one = 1;
+    cache.store(&one, DawnBlobCache::kMaxKeyBytes + 1, &one, 1);
+    check(cache.load(&one, DawnBlobCache::kMaxKeyBytes + 1, nullptr, 0) == 0,
+          "a key over the limit is neither stored nor loaded");
+}
+
 void tiny_entries_are_charged_their_overhead() {
     // A budget of 2 KB holds 2048 one-byte values by payload alone, but only
     // a handful once each entry pays for its key and map node.
@@ -341,6 +349,7 @@ int main() {
     namespaces_never_share_entries();
     an_oversized_file_is_refused_unread();
     an_oversized_value_is_refused_before_allocation();
+    an_oversized_key_is_refused_before_allocation();
     tiny_entries_are_charged_their_overhead();
     the_directory_is_private_and_left_tidy();
     the_first_stored_value_is_kept();
