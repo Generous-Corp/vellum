@@ -295,6 +295,32 @@ class ControlTests(unittest.TestCase):
         result = judge("47309585773", api=FakeApi(pr_runs=runs))
         self.assert_not_excused(result)
 
+    def test_corroboration_from_pull_requests_inside_a_multi_entry_group(self) -> None:
+        # The 47318600741 group carries #983, #984 and #992; relabel the real
+        # corroborating runs as two of them.
+        relabel = {990: 983, 997: 984}
+        runs = {k: dict(v, commit_pulls=[{"number": relabel.get(v["commit_pulls"][0]["number"], 1), "base": {"ref": "main"}}],
+                        pull_requests=[]) for k, v in EVIDENCE["pr_runs"].items()}
+        result = judge("47318600741", api=FakeApi(pr_runs=runs))
+        self.assert_not_excused(result)
+        self.assertEqual(result["tests"][0]["other_prs"], [])
+        # The pure rule refuses them too, whatever collected the candidates.
+        now = judged_at("47318600741")
+        cands = [fx.Candidate(str(i), pr, "f" * 40, now, {REENTRANT}, False, ()) for i, pr in enumerate((983, 984))]
+        self.assertEqual(fx.corroborating_prs(REENTRANT, cands, {983, 984, 992}, now), {})
+        self.assertEqual(sorted(fx.corroborating_prs(REENTRANT, cands, {992}, now)), [983, 984])
+
+    def test_an_unread_main_proof_blocks_even_with_corroboration(self) -> None:
+        g = group("47309585773")
+        base = dict(event="merge_group", statuses={"serial": 8}, status_reason="",
+                    outputs={"serial": log("47309585773", "suite")}, workspace=WORKSPACE,
+                    scope=fx.scope_from_compare(g["compare"]), corroboration={REENTRANT: {990: "1", 997: "2"}},
+                    quarantined=set())
+        self.assertTrue(fx.verdict(fx.Evidence(main_passed={TEST: True}, **base))["excused"])
+        for passed in (None, False):
+            with self.subTest(passed=passed):
+                self.assertFalse(fx.verdict(fx.Evidence(main_passed={TEST: passed}, **base))["excused"])
+
     def test_corroboration_from_one_other_pull_request_is_not_enough(self) -> None:
         runs = {k: v for k, v in EVIDENCE["pr_runs"].items() if v["commit_pulls"][0]["number"] == 990}
         result = judge("47309585773", api=FakeApi(pr_runs=runs))
