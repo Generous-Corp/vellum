@@ -1305,6 +1305,19 @@ jobs:
               exit 0
             fi
           done
+          # Enforcing needs the policy's graduation evidence to hold. It is
+          # checked before the judge reruns any test.
+          evidence=unverified
+          if [ "${FLAKE_MODE:-}" = enforce ]; then
+            floor="$(git log --diff-filter=A --format=%cI "$FLAKE_MAIN_SHA" -- scripts/flake_policy.json | tail -n 1)"
+            if python3 -I "$judge/flake_policy.py" verify --repo "$GITHUB_REPOSITORY" \
+                 --policy "$judge/flake_policy.json" --shadow-floor "$floor"; then
+              evidence=verified
+            else
+              echo "::error::The flake policy's graduation evidence does not verify; this failure stands"
+              exit 1
+            fi
+          fi
           python3 -I "$judge/flake_quarantine.py" active --repo "$GITHUB_REPOSITORY" \
             --policy "$judge/flake_policy.json" --out "$judge/quarantines.json" ||
             echo '{}' > "$judge/quarantines.json"
@@ -1325,14 +1338,7 @@ jobs:
           if [ "${FLAKE_MODE:-}" != enforce ]; then
             exit 0
           fi
-          if [ "$verdict" -ne 0 ]; then
-            exit 1
-          fi
-          # Enforcing also needs the policy's graduation evidence to hold.
-          floor="$(git log --diff-filter=A --format=%cI "$FLAKE_MAIN_SHA" -- scripts/flake_policy.json | tail -n 1)"
-          if ! python3 -I "$judge/flake_policy.py" verify --repo "$GITHUB_REPOSITORY" \
-               --policy "$judge/flake_policy.json" --shadow-floor "$floor"; then
-            echo "::error::The flake policy's graduation evidence does not verify; this failure stands"
+          if [ "$verdict" -ne 0 ] || [ "$evidence" != verified ]; then
             exit 1
           fi
           echo "::warning::Every failed test is a known flake; the proof continues"

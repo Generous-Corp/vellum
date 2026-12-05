@@ -45,8 +45,11 @@ so the evidence is ctest's own output and the job logs.
      number, from this repository's `gpu-macos.yml`, targeting main, from a
      pull request outside the group, on a head that does not contain any
      group pull request's head, from a pull request whose own change does not
-     touch the test; and it passed in the merge-group run that proved main's
-     tip;
+     touch the test and makes none of the group's changes (no changed line
+     of 12 or more characters in common with the group's diff, and no shared
+     file without a patch), so a cherry-picked, rebased or superseded copy of
+     a group entry never counts; and it passed in the merge-group run that
+     proved main's tip;
    - or it is **quarantined** (point 2), and the group changes no file in
      the test source's directory;
    - and, on either path, it then passes 3 reruns in a row in the same build.
@@ -97,8 +100,9 @@ so the evidence is ctest's own output and the job logs.
 
    The check runs in the `release-policy` lane, so a pull request that flips
    the mode early fails its required checks. Before an excused failure may
-   pass in `enforce`, the judge step also runs `flake_policy.py verify`,
-   which re-reads every confirmed pair through the GitHub API: the decision
+   pass in `enforce`, the judge step runs `flake_policy.py verify` first,
+   before any rerun. It re-reads every confirmed pair through the GitHub
+   API: the decision
    run's uploaded verdict record must have excused the test at the recorded
    time in a group carrying the recorded head, and the later passing run's
    tree must carry every pull request head of that group. It also refuses a
