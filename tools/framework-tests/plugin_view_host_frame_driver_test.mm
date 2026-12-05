@@ -138,10 +138,13 @@ struct Editor {
 
     std::size_t presents() const { return host->presented_frame_count(); }
 
+    // Safe after an open that failed part way, so its assertion is what
+    // reports the failure.
     void close() {
-        host->detach();
+        if (host) host->detach();
         host.reset();
         [window close];
+        window = nil;
     }
 };
 
@@ -861,6 +864,40 @@ FRAMEWORK_TEST(a_tick_queued_by_a_stopped_link_does_not_tick_the_new_one) {
     run_main_loop_for(0.1);
     editor.close();
 }
+// A drag the refresh delivers may detach the editor. The rest of that
+// refresh belongs to the stopped link: it ticks no subscriber.
+FRAMEWORK_TEST(a_refresh_whose_drag_detaches_the_editor_ticks_nothing_after_it) {
+    DestroyOnDrag root;
+    root.set_bounds({0, 0, kWidth, kHeight});
+    Editor editor;
+    if (!editor.open(root)) { editor.close(); return; }
+    run_main_loop_for(0.2);
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    int ticks = 0;
+    subscribe_dirtying(*clock, root, ticks);
+    root.request_repaint();
+    // Only the link ticks the subscriber: two ticks mean it runs.
+    framework_test::run_main_loop_until([&] { return ticks >= 2; });
+    int ticks_at_detach = -1;
+    Editor* e = &editor;
+    root.on_drag = [e, &ticks, &ticks_at_detach] {
+        e->host->detach();
+        ticks_at_detach = ticks;
+    };
+    [editor.view mouseDown:editor.mouse_at(NSEventTypeLeftMouseDown, 20, 50)];
+    [editor.view mouseDragged:editor.mouse_at(NSEventTypeLeftMouseDragged, 21, 50)];
+    // The next refresh delivers the held drag, which detaches the editor.
+    framework_test::run_main_loop_until([&] { return ticks_at_detach >= 0; });
+    run_main_loop_for(0.2);
+    std::printf("detached by a refresh's drag: %d tick(s) after it\n",
+                ticks_at_detach >= 0 ? ticks - ticks_at_detach : -1);
+    CHECK(ticks_at_detach >= 0);
+    CHECK(ticks == ticks_at_detach);
+    editor.close();
+}
+
 FRAMEWORK_TEST(the_frame_clock_is_cleared_on_detach_and_restored_on_attach) {
     Counter root;
     Editor editor;

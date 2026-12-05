@@ -1213,7 +1213,7 @@ public:
         const double frame_time = mac_frame_timing::display_link_seconds(output_time);
         run_on_main_loop(^{
             if (alive->load(std::memory_order_acquire) && host->is_current_frame_link(generation))
-                host->run_frame_tick(alive, frame_time);
+                host->run_frame_tick(alive, generation, frame_time);
         });
         return kCVReturnSuccess;
     }
@@ -1230,7 +1230,8 @@ public:
     // One refresh on the main run loop: tick the clock, its subscribers and
     // the animations, then paint when that or a request dirtied the editor.
     // Callbacks may throw or destroy this host, as in run_queued_paint().
-    void run_frame_tick(const std::shared_ptr<std::atomic<bool>>& alive, double frame_time) {
+    void run_frame_tick(const std::shared_ptr<std::atomic<bool>>& alive, std::uint64_t generation,
+                        double frame_time) {
         frame_tick_queued_.store(false, std::memory_order_release);
         if (!frame_link_.is_open()) return;
 #if __has_feature(objc_arc)
@@ -1242,17 +1243,24 @@ public:
             stop_frame_link();
             return;
         }
+        // A callback may also detach or reparent the editor, which stops this
+        // link and may start another: the rest of the tick belongs to a link
+        // that is gone, and its timestamp must not reach the new one.
+        const auto tick_still_current = [&] {
+            return alive->load(std::memory_order_acquire) &&
+                   is_current_frame_link(generation) && view.superview != nil;
+        };
         try {
             // Drag motion held since the last refresh, before the frame
             // decision: a refresh that paints nothing still delivers input.
             [view flushCoalescedPointerInput];
-            if (!alive->load(std::memory_order_acquire)) return;
+            if (!tick_still_current()) return;
             const auto tick = begin_host_frame(&root_, frame_clock_, frame_pump_, frame_time,
                                                needs_repaint_.load(std::memory_order_relaxed));
-            if (!alive->load(std::memory_order_acquire)) return;
+            if (!tick_still_current()) return;
             if (tick.should_render) {
                 advance_host_frame(&root_, frame_clock_, tick.dt);
-                if (!alive->load(std::memory_order_acquire)) return;
+                if (!tick_still_current()) return;
             }
             if (tick.animating) {
                 // Animations change what is drawn without asking for it.
