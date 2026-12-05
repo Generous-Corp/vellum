@@ -22,6 +22,10 @@ set_target_properties(vellum-gpu-native PROPERTIES
 if(VELLUM_BUILD_TESTS)
     add_test(NAME vellum.gpu-native
         COMMAND $<TARGET_FILE:vellum-gpu-native> --self-test)
+    # The self-test takes under a second; its own watchdog fails it after
+    # 120 s, naming the step that hung. The timeout is the backstop if the
+    # watchdog itself cannot run.
     set_tests_properties(vellum.gpu-native PROPERTIES
-        ENVIRONMENT "MTL_DEBUG_LAYER=0")
+        ENVIRONMENT "MTL_DEBUG_LAYER=0"
+        TIMEOUT 300)
 endif()

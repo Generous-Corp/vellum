@@ -8,6 +8,7 @@
 //
 // The editor attaches into a borderless window that is never ordered in.
 
+#include "frame_timing_environment.hpp"
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
@@ -19,10 +20,28 @@
 
 #import <AppKit/AppKit.h>
 #include <objc/runtime.h>
+#include <pthread/qos.h>
 
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <string>
+#include <thread>
+#include <vector>
+
+// A window whose backing scale the test can change, as moving it to a screen
+// of another scale does.
+@interface ControlledWindow : NSWindow
+@property(nonatomic) CGFloat fakeScale;
+@end
+@implementation ControlledWindow
+- (CGFloat)backingScaleFactor {
+    return self.fakeScale > 0 ? self.fakeScale : [super backingScaleFactor];
+}
+@end
 
 namespace {
 
@@ -63,22 +82,31 @@ void count_invalidations(NSView* view) {
 struct Editor {
     std::unique_ptr<PluginViewHost> host;
     NSView* view = nil;
-    NSWindow* window = nil;
+    ControlledWindow* window = nil;
+    bool defer_presentation = false;
+
+    // A second window for the editor to move to.
+    static ControlledWindow* make_window() {
+        ControlledWindow* w =
+            [[ControlledWindow alloc] initWithContentRect:NSMakeRect(0, 0, kWidth, kHeight)
+                                                styleMask:NSWindowStyleMaskBorderless
+                                                  backing:NSBackingStoreBuffered
+                                                    defer:NO];
+        w.releasedWhenClosed = NO;
+        return w;
+    }
 
     bool open(View& root) {
         PluginViewHost::Options options;
         options.size = {static_cast<uint32_t>(kWidth), static_cast<uint32_t>(kHeight)};
         options.use_gpu = true;
         options.background_rgb = 0x05070A;
+        options.defer_presentation = defer_presentation;
         host = PluginViewHost::create(root, options);
         CHECK(host != nullptr && host->gpu_surface() != nullptr);
         if (!host || !host->gpu_surface()) return false;
         // Never ordered in: nothing reaches the screen.
-        window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, kWidth, kHeight)
-                                             styleMask:NSWindowStyleMaskBorderless
-                                               backing:NSBackingStoreBuffered
-                                                 defer:NO];
-        window.releasedWhenClosed = NO;
+        window = make_window();
         view = (__bridge NSView*)host->native_handle();
         count_invalidations(view);
         host->attach_to_parent((__bridge void*)window.contentView);
@@ -142,6 +170,38 @@ int subscribe_dirtying(FrameClock& clock, View& view, int& ticks) {
     });
 }
 
+// What one stretch of a running display link did: the subscriber's ticks and
+// the presents, and how long the stretch really lasted.
+struct Stretch {
+    int ticks = 0;
+    std::size_t presents = 0;
+    double seconds = 0;
+};
+
+// Runs the main run loop until the subscriber has ticked `ticks` more times
+// and the editor has presented as often, or the deadline passes. A link that
+// keeps running gets there on any machine, later on a loaded one; a stopped
+// link stays short of it.
+Stretch run_until_ticked(Editor& editor, const int& counter, int ticks) {
+    const int start_ticks = counter;
+    const std::size_t start = editor.presents();
+    const framework_test::Stopwatch watch;
+    framework_test::run_main_loop_until([&] {
+        return counter - start_ticks >= ticks &&
+               editor.presents() - start >= static_cast<std::size_t>(ticks);
+    });
+    return {counter - start_ticks, editor.presents() - start, watch.seconds()};
+}
+
+// The subscriber ticks and presents at most once per refresh that passed.
+void check_paced(const Stretch& s) {
+    const int limit = framework_test::paced_frame_limit(s.seconds);
+    CHECK(s.ticks <= limit);
+    CHECK(static_cast<int>(s.presents) <= limit);
+}
+
+constexpr int kTicks = 15;
+
 FRAMEWORK_TEST(the_host_gives_the_editor_a_frame_clock_and_ticks_its_subscribers) {
     Counter root;
     Editor editor;
@@ -155,29 +215,19 @@ FRAMEWORK_TEST(the_host_gives_the_editor_a_frame_clock_and_ticks_its_subscribers
     const int id = subscribe_dirtying(*clock, root, ticks);
     root.request_repaint();  // a new subscriber kicks one frame
 
-    const double fps = display_fps();
-    run_main_loop_for(0.1);
-    int start_ticks = ticks;
-    std::size_t start = editor.presents();
-    run_main_loop_for(kSeconds);
-    const int ticks_before = ticks - start_ticks;
-    const auto presents_before = editor.presents() - start;
-
+    const Stretch before = run_until_ticked(editor, ticks, kTicks);
     editor.click(150, 50);
-    run_main_loop_for(0.1);
-    start_ticks = ticks;
-    start = editor.presents();
-    run_main_loop_for(kSeconds);
-    const int ticks_after = ticks - start_ticks;
-    const auto presents_after = editor.presents() - start;
+    const Stretch after = run_until_ticked(editor, ticks, kTicks);
     clock->unsubscribe(id);
-    std::printf("subscribed %.1f s at %.0f fps: %d tick(s) %zu present(s) before a click, "
-                "%d tick(s) %zu present(s) after it\n",
-                kSeconds, fps, ticks_before, presents_before, ticks_after, presents_after);
-    // At least a third of the display rate: a loaded machine is late, never silent.
-    const int floor = static_cast<int>(fps * kSeconds / 3);
-    CHECK(ticks_before >= floor && static_cast<int>(presents_before) >= floor);
-    CHECK(ticks_after >= floor && static_cast<int>(presents_after) >= floor);
+    std::printf("subscribed: %d tick(s) %zu present(s) in %.2f s before a click, "
+                "%d tick(s) %zu present(s) in %.2f s after it (display %.0f fps)\n",
+                before.ticks, before.presents, before.seconds, after.ticks, after.presents,
+                after.seconds, display_fps());
+    // The link keeps ticking and presenting, before a click and after it.
+    CHECK(before.ticks >= kTicks && static_cast<int>(before.presents) >= kTicks);
+    CHECK(after.ticks >= kTicks && static_cast<int>(after.presents) >= kTicks);
+    check_paced(before);
+    check_paced(after);
     run_main_loop_for(0.1);
     editor.close();
 }
@@ -198,15 +248,20 @@ FRAMEWORK_TEST(a_static_editor_and_an_unchanged_subscriber_present_nothing) {
     int ticks = 0;
     bool live = true;
     clock->subscribe([&ticks, &live](float) { ++ticks; return live; });  // never dirties
+    start = editor.presents();
     root.request_repaint();
-    run_main_loop_for(0.2);  // the kick frame
+    framework_test::run_main_loop_until([&] { return editor.presents() > start; });  // the kick
+    run_main_loop_for(0.1);
 
     start = editor.presents();
     int start_ticks = ticks;
-    run_main_loop_for(kSeconds);
+    framework_test::run_main_loop_until([&] { return ticks - start_ticks >= kTicks; });
     const auto unchanged_presents = editor.presents() - start;
     const int ticked = ticks - start_ticks;
+    // The subscriber is called once more, says it is done, and is dropped.
     live = false;
+    start_ticks = ticks;
+    framework_test::run_main_loop_until([&] { return ticks > start_ticks; });
     run_main_loop_for(0.1);
     start_ticks = ticks;
     start = editor.presents();
@@ -218,7 +273,7 @@ FRAMEWORK_TEST(a_static_editor_and_an_unchanged_subscriber_present_nothing) {
                 kSeconds, static_presents, ticked, unchanged_presents, ticked_after_done,
                 presents_after_done);
     CHECK(static_presents == 0);
-    CHECK(ticked >= static_cast<int>(display_fps() * kSeconds / 3));  // control: it ticked
+    CHECK(ticked >= kTicks);  // control: it ticked
     CHECK(unchanged_presents == 0);
     CHECK(ticked_after_done == 0);
     CHECK(presents_after_done == 0);
@@ -237,20 +292,26 @@ FRAMEWORK_TEST(an_activity_probe_is_pumped_each_refresh_without_painting) {
     if (!clock) { editor.close(); return; }
     int looks = 0;
     const int id = clock->subscribe_activity([&looks](float) { ++looks; });
+    const std::size_t before_kick = editor.presents();
     root.request_repaint();
-    run_main_loop_for(0.2);
+    framework_test::run_main_loop_until([&] { return editor.presents() > before_kick; });
+    run_main_loop_for(0.1);
     const int start = looks;
     const std::size_t presents = editor.presents();
-    run_main_loop_for(kSeconds);
+    const framework_test::Stopwatch watch;
+    framework_test::run_main_loop_until([&] { return looks - start >= kTicks; });
+    const double seconds = watch.seconds();
     const int looked = looks - start;
     const auto painted = editor.presents() - presents;
     clock->unsubscribe_activity(id);
     run_main_loop_for(0.1);
     const int after = looks;
     run_main_loop_for(0.2);
-    std::printf("activity probe %.1f s: %d look(s), %zu present(s); %d after it left\n",
-                kSeconds, looked, painted, looks - after);
-    CHECK(looked >= static_cast<int>(display_fps() * kSeconds / 3));
+    std::printf("activity probe %.2f s: %d look(s), %zu present(s); %d after it left\n",
+                seconds, looked, painted, looks - after);
+    // Looked each refresh, and no more often.
+    CHECK(looked >= kTicks);
+    CHECK(looked <= framework_test::paced_frame_limit(seconds));
     CHECK(painted == 0);
     CHECK(looks == after);
     editor.close();
@@ -280,28 +341,39 @@ FRAMEWORK_TEST(a_second_repaint_source_adds_no_frames_while_a_subscriber_animate
                                                  counter->request_repaint();
                                              }];
     [[NSRunLoop currentRunLoop] addTimer:idle forMode:NSRunLoopCommonModes];
+    const std::size_t before_kick = editor.presents();
     root.request_repaint();
-    run_main_loop_for(0.2);
+    framework_test::run_main_loop_until([&] { return editor.presents() > before_kick; });
+    run_main_loop_for(0.1);
 
-    const double seconds = 1.0;
-    const double fps = display_fps();
+    // Both sources run until each has asked for kTicks * 2 repaints.
+    const int wanted = 2 * kTicks;
     const std::size_t start = editor.presents();
     const int start_ticks = ticks;
     const int start_fires = timer_fires;
     const int start_invalidations = g_invalidations;
-    run_main_loop_for(seconds);
+    const int* fires = &timer_fires;  // the timer has its copy of `timer_fires` already
+    const framework_test::Stopwatch watch;
+    framework_test::run_main_loop_until(
+        [&] { return ticks - start_ticks >= wanted && *fires - start_fires >= wanted; });
+    const double seconds = watch.seconds();
     const auto presents = editor.presents() - start;
     const int ticked = ticks - start_ticks;
     const int fired = timer_fires - start_fires;
     const int invalidations = g_invalidations - start_invalidations;
     [idle invalidate];
     clock->unsubscribe(id);
-    std::printf("%.1f s at %.0f fps with %d tick(s) and %d idle repaint(s): %zu present(s), "
-                "%d invalidation(s)\n",
-                seconds, fps, ticked, fired, presents, invalidations);
-    CHECK(fired >= 20 && ticked >= static_cast<int>(fps * seconds / 3));  // control: both ran
-    CHECK(static_cast<int>(presents) >= static_cast<int>(fps * seconds / 3));
-    CHECK(static_cast<int>(presents) <= static_cast<int>(fps * seconds) + 2);
+    std::printf("%.2f s (display %.0f fps) with %d tick(s) and %d idle repaint(s): %zu "
+                "present(s), %d invalidation(s)\n",
+                seconds, display_fps(), ticked, fired, presents, invalidations);
+    CHECK(fired >= wanted && ticked >= wanted && presents >= 1);  // control: both ran
+    // Every present is a refresh's: the link ticks the subscriber before each
+    // frame it composites, so the idle timer's requests added none. One more
+    // allows a frame already in flight when the stretch began.
+    CHECK(static_cast<int>(presents) <= ticked + 1);
+    // And refreshes come no faster than the display.
+    CHECK(ticked <= framework_test::paced_frame_limit(seconds));
+    CHECK(static_cast<int>(presents) <= framework_test::paced_frame_limit(seconds));
     CHECK(invalidations <= 2);
     run_main_loop_for(0.1);
     editor.close();
@@ -319,30 +391,44 @@ FRAMEWORK_TEST(a_subscriber_ticks_while_the_loop_runs_inside_a_main_queue_block)
     if (!clock) { editor.close(); return; }
     int counted = 0;
     const int id = subscribe_dirtying(*clock, root, counted);
+    // The block owns what it reports. It reaches the test's stack objects only
+    // while `live` holds: if the deadline passes before the block starts, it
+    // stays queued past this case and must then do nothing.
+    struct Shared {
+        bool live = true;
+        bool done = false;
+        std::size_t presents = 0;
+        int ticked = 0;
+    };
+    const auto shared = std::make_shared<Shared>();
     Editor* e = &editor;
-    __block std::size_t presents = 0;
-    __block int ticked = 0;
-    __block bool done = false;
     int* counted_ptr = &counted;
     Counter* counter = &root;
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (!shared->live) return;
         counter->request_repaint();
         const std::size_t start = e->presents();
         const int start_ticks = *counted_ptr;
-        run_main_loop_for(0.3);
-        presents = e->presents() - start;
-        ticked = *counted_ptr - start_ticks;
-        done = true;
+        framework_test::run_main_loop_until([&] {
+            return *counted_ptr - start_ticks >= kTicks &&
+                   e->presents() - start >= static_cast<std::size_t>(kTicks);
+        });
+        shared->presents = e->presents() - start;
+        shared->ticked = *counted_ptr - start_ticks;
+        shared->done = true;
     });
-    NSDate* limit = [NSDate dateWithTimeIntervalSinceNow:5.0];
-    while (!done && [limit timeIntervalSinceNow] > 0)
-        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    framework_test::run_main_loop_until([&] { return shared->done; },
+                                        2 * framework_test::kEventDeadlineSeconds);
+    // Either the block ran to the end or it has not started; it may not start
+    // once this case returns.
+    shared->live = false;
+    const bool done = shared->done;
+    const int ticked = shared->ticked;
+    const std::size_t presents = shared->presents;
     clock->unsubscribe(id);
-    std::printf("inside a main-queue block: %d tick(s), %zu present(s) in 0.3 s\n", ticked,
-                presents);
+    std::printf("inside a main-queue block: %d tick(s), %zu present(s)\n", ticked, presents);
     CHECK(done);
-    CHECK(ticked >= 5 && presents >= 5);
+    CHECK(ticked >= kTicks && static_cast<int>(presents) >= kTicks);
     run_main_loop_for(0.1);
     editor.close();
 }
@@ -369,13 +455,17 @@ FRAMEWORK_TEST(drag_motion_is_delivered_once_per_refresh_while_the_link_runs) {
     int ticks = 0;
     const int id = subscribe_dirtying(*clock, root, ticks);
     root.request_repaint();
-    run_main_loop_for(0.2);
+    // Only the link ticks the subscriber: two ticks mean it runs.
+    framework_test::run_main_loop_until([&] { return ticks >= 2; });
 
     [editor.view mouseDown:editor.mouse_at(NSEventTypeLeftMouseDown, 20, 50)];
     for (int i = 0; i < 10; ++i)
         [editor.view mouseDragged:editor.mouse_at(NSEventTypeLeftMouseDragged, 21 + i, 50)];
     const int delivered_at_once = root.drags;
-    run_main_loop_for(0.1);
+    // The next refresh delivers the held motion; a few more deliver nothing.
+    framework_test::run_main_loop_until([&] { return root.drags > delivered_at_once; });
+    const int ticks_at_delivery = ticks;
+    framework_test::run_main_loop_until([&] { return ticks - ticks_at_delivery >= 3; });
     const int delivered = root.drags;
     [editor.view mouseUp:editor.mouse_at(NSEventTypeLeftMouseUp, 31, 50)];
     clock->unsubscribe(id);
@@ -453,6 +543,317 @@ FRAMEWORK_TEST(an_editor_taken_out_of_its_window_with_its_container_stops_painti
     [window close];
 }
 
+// A host opened with defer_presentation presents nothing until it resumes, but
+// its frame callbacks run: the clock ticks its subscribers meanwhile.
+FRAMEWORK_TEST(a_deferred_editor_ticks_its_subscribers_and_presents_nothing_until_resumed) {
+    Counter root;
+    Editor editor;
+    editor.defer_presentation = true;
+    if (!editor.open(root)) return;
+    run_main_loop_for(0.1);
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    int ticks = 0;
+    const int id = subscribe_dirtying(*clock, root, ticks);
+    root.request_repaint();
+    framework_test::run_main_loop_until([&] { return ticks >= kTicks; });
+    std::printf("deferred: %d tick(s), %zu present(s)\n", ticks, editor.presents());
+    CHECK(ticks >= kTicks);
+    CHECK(editor.presents() == 0);
+    CHECK(root.paints == 0);
+    editor.host->resume_presentation();
+    framework_test::run_main_loop_until([&] { return editor.presents() >= 2; });
+    CHECK(editor.presents() >= 2);
+    clock->unsubscribe(id);
+    run_main_loop_for(0.1);
+    editor.close();
+}
+
+// Held drag motion is delivered when the driver stops, and the editor it
+// reaches may destroy the host. Neither detach nor a reparent may touch the
+// host afterwards.
+class DestroyOnDrag : public Counter {
+public:
+    void on_mouse_event(const MouseEvent& e) override {
+        if (e.phase == MousePhase::drag && on_drag) {
+            auto run = std::move(on_drag);
+            on_drag = nullptr;
+            run();
+        }
+    }
+    std::function<void()> on_drag;
+};
+
+enum class Leave { detach, reparent };
+
+void destroy_host_from_held_drag(Leave leave) {
+    DestroyOnDrag root;
+    root.set_bounds({0, 0, kWidth, kHeight});
+    Editor editor;
+    if (!editor.open(root)) return;
+    run_main_loop_for(0.2);
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    int ticks = 0;
+    subscribe_dirtying(*clock, root, ticks);
+    root.request_repaint();
+    framework_test::run_main_loop_until([&] { return ticks >= 2; });
+
+    [editor.view mouseDown:editor.mouse_at(NSEventTypeLeftMouseDown, 20, 50)];
+    for (int i = 0; i < 3; ++i)
+        [editor.view mouseDragged:editor.mouse_at(NSEventTypeLeftMouseDragged, 21 + i, 50)];
+    Editor* e = &editor;
+    root.on_drag = [e] { e->host.reset(); };
+    ControlledWindow* other = Editor::make_window();
+    if (leave == Leave::detach)
+        editor.host->detach();
+    else
+        editor.host->attach_to_parent((__bridge void*)other.contentView);
+    CHECK(editor.host == nullptr);
+    CHECK(root.frame_clock() == nullptr);
+    // Frames the destroyed host had queued must find nothing to run.
+    run_main_loop_for(0.1);
+    [other close];
+    [editor.window close];
+}
+
+FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_detach_is_safe) {
+    destroy_host_from_held_drag(Leave::detach);
+}
+
+FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_a_reparent_is_safe) {
+    destroy_host_from_held_drag(Leave::reparent);
+}
+
+// Records the GPU surface size each frame is painted at.
+class SizeRecorder : public Counter {
+public:
+    void paint(vellum::canvas::Canvas& canvas) override {
+        Counter::paint(canvas);
+        if (gpu == nullptr) return;
+        width = gpu->width();
+        height = gpu->height();
+    }
+    vellum::render::GpuSurface* gpu = nullptr;
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
+
+// An editor that has presented an ordinary frame, with its display link kept
+// running by an activity probe that never paints.
+struct PresentingEditor {
+    SizeRecorder root;
+    Editor editor;
+    int looks = 0;
+    int probe = -1;
+
+    bool open() {
+        if (!editor.open(root)) return false;
+        root.gpu = editor.host->gpu_surface();
+        run_main_loop_for(0.2);
+        FrameClock* clock = root.frame_clock();
+        CHECK(clock != nullptr);
+        if (!clock) return false;
+        int* counter = &looks;
+        probe = clock->subscribe_activity([counter](float) { ++*counter; });
+        const std::size_t before = editor.presents();
+        root.request_repaint();
+        framework_test::run_main_loop_until(
+            [&] { return editor.presents() > before && looks >= 2; });
+        run_main_loop_for(0.1);
+        CHECK(editor.presents() > before && looks >= 2);
+        return editor.presents() > before && looks >= 2;
+    }
+
+    // What one change did: whether it presented or resized the GPU surface
+    // before returning, and the frames the next refreshes presented.
+    struct Outcome {
+        bool presented_at_once = false;
+        bool resized_at_once = false;
+        std::size_t frames = 0;
+        uint32_t painted_width = 0;
+        uint32_t painted_height = 0;
+    };
+
+    template <typename Change>
+    Outcome apply(Change change) {
+        vellum::render::GpuSurface* gpu = editor.host->gpu_surface();
+        const std::size_t before = editor.presents();
+        const uint32_t width = gpu->width();
+        const uint32_t height = gpu->height();
+        change();
+        Outcome out;
+        out.presented_at_once = editor.presents() != before;
+        out.resized_at_once = gpu->width() != width || gpu->height() != height;
+        framework_test::run_main_loop_until([&] { return editor.presents() > before; });
+        // Long enough for any further frame the change asked for.
+        run_main_loop_for(0.2);
+        out.frames = editor.presents() - before;
+        out.painted_width = root.width;
+        out.painted_height = root.height;
+        return out;
+    }
+
+    void close() {
+        if (FrameClock* clock = root.frame_clock(); clock && probe >= 0)
+            clock->unsubscribe_activity(probe);
+        editor.close();
+    }
+};
+
+// A live resize of an editor that already presents does no GPU work inside
+// the resize call: the next refresh reconfigures the surfaces and presents
+// one frame at the new size.
+FRAMEWORK_TEST(a_live_resize_is_painted_by_the_next_refresh_at_the_new_size) {
+    PresentingEditor e;
+    if (!e.open()) { e.close(); return; }
+    vellum::render::GpuSurface* gpu = e.editor.host->gpu_surface();
+    const uint32_t scale = gpu->width() / static_cast<uint32_t>(kWidth);
+    const auto out = e.apply([&] { e.editor.host->set_size(300, 150); });
+    std::printf("resize to 300x150 at scale %u: presented at once %d, surface resized at once "
+                "%d, %zu frame(s), painted at %ux%u\n",
+                scale, out.presented_at_once, out.resized_at_once, out.frames,
+                out.painted_width, out.painted_height);
+    CHECK(!out.presented_at_once);
+    CHECK(!out.resized_at_once);
+    CHECK(out.frames == 1);
+    CHECK(out.painted_width == 300 * scale);
+    CHECK(out.painted_height == 150 * scale);
+    e.close();
+}
+
+// The same for a backing-scale change, as moving to a screen of another scale
+// makes.
+FRAMEWORK_TEST(a_backing_scale_change_is_painted_by_the_next_refresh_at_the_new_scale) {
+    PresentingEditor e;
+    if (!e.open()) { e.close(); return; }
+    vellum::render::GpuSurface* gpu = e.editor.host->gpu_surface();
+    const uint32_t scale = gpu->width() / static_cast<uint32_t>(kWidth);
+    const uint32_t next = scale == 2 ? 1 : 2;
+    ControlledWindow* window = e.editor.window;
+    NSView* view = e.editor.view;
+    const auto out = e.apply([&] {
+        window.fakeScale = next;
+        [view viewDidChangeBackingProperties];
+    });
+    std::printf("backing scale %u to %u: presented at once %d, surface resized at once %d, "
+                "%zu frame(s), painted at %ux%u\n",
+                scale, next, out.presented_at_once, out.resized_at_once, out.frames,
+                out.painted_width, out.painted_height);
+    CHECK(!out.presented_at_once);
+    CHECK(!out.resized_at_once);
+    CHECK(out.frames == 1);
+    CHECK(out.painted_width == static_cast<uint32_t>(kWidth) * next);
+    CHECK(out.painted_height == static_cast<uint32_t>(kHeight) * next);
+    e.close();
+}
+
+// The display every editor window is on while a case's resolver is installed.
+std::uint32_t g_display = 0;
+float g_display_dt = 0.0f;
+
+bool resolve_test_display(void*, std::uint32_t& display, float& nominal_dt) {
+    display = g_display;
+    nominal_dt = g_display_dt;
+    return true;
+}
+
+struct DisplayResolverScope {
+    DisplayResolverScope() {
+        vellum::view::detail::set_plugin_editor_display_resolver(&resolve_test_display);
+    }
+    ~DisplayResolverScope() {
+        vellum::view::detail::set_plugin_editor_display_resolver(nullptr);
+    }
+};
+
+// Moving the editor's window to another screen rebinds its frame driver to
+// that screen's display and takes that display's refresh interval.
+FRAMEWORK_TEST(a_screen_change_rebinds_the_frame_driver_to_the_new_display) {
+    const DisplayResolverScope resolver;
+    constexpr std::uint32_t kFirst = 0x7e57'0001;
+    constexpr std::uint32_t kSecond = 0x7e57'0002;
+    g_display = kFirst;
+    g_display_dt = 1.0f / 60.0f;
+    PresentingEditor e;
+    if (!e.open()) { e.close(); return; }
+    std::uint32_t display = 0;
+    float dt = 0.0f;
+    const bool bound = vellum::view::detail::plugin_editor_frame_link_binding(
+        *e.editor.host, display, dt);
+    CHECK(bound && display == kFirst && dt == 1.0f / 60.0f);
+    // The window is now on another display, at 120 Hz.
+    g_display = kSecond;
+    g_display_dt = 1.0f / 120.0f;
+    std::uint32_t unmoved = 0;
+    float unmoved_dt = 0.0f;
+    vellum::view::detail::plugin_editor_frame_link_binding(*e.editor.host, unmoved, unmoved_dt);
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:NSWindowDidChangeScreenNotification
+                      object:e.editor.window];
+    std::uint32_t moved = 0;
+    float moved_dt = 0.0f;
+    const bool rebound = vellum::view::detail::plugin_editor_frame_link_binding(
+        *e.editor.host, moved, moved_dt);
+    // The rebound link keeps driving the editor.
+    const int looks = e.looks;
+    framework_test::run_main_loop_until([&] { return e.looks - looks >= kTicks; });
+    std::printf("display 0x%x at %.4f s; before the notification 0x%x; after it 0x%x at "
+                "%.4f s, %d look(s) since\n",
+                display, dt, unmoved, moved, moved_dt, e.looks - looks);
+    CHECK(unmoved == kFirst);  // control: nothing rebinds without the notification
+    CHECK(rebound && moved == kSecond && moved_dt == 1.0f / 120.0f);
+    CHECK(e.looks - looks >= kTicks);
+    e.close();
+}
+
+// A tick an old display link queued and the run loop had not yet run when the
+// editor was reparented belongs to that link and is dropped. Were it run, it
+// would take the new link's first tick, a resume, and the tick after it would
+// measure from the old link's timestamp, across the whole busy stretch.
+FRAMEWORK_TEST(a_tick_queued_by_a_stopped_link_does_not_tick_the_new_one) {
+    Counter root;
+    Editor editor;
+    if (!editor.open(root)) return;
+    run_main_loop_for(0.2);
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    std::vector<float> dts;
+    View* target = &root;
+    std::vector<float>* seen = &dts;
+    const int id = clock->subscribe([target, seen](float dt) {
+        seen->push_back(dt);
+        target->request_repaint();
+        return true;
+    });
+    root.request_repaint();
+    framework_test::run_main_loop_until([&] { return dts.size() >= 3; });
+    NSView* other = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kWidth, kHeight)];
+    [editor.window.contentView addSubview:other];
+
+    // The main thread is busy for several refreshes, short of the pump's
+    // wake threshold: the running link queues a tick that waits for the run
+    // loop, and the editor is reparented before it runs.
+    constexpr double kBusySeconds = 0.15;
+    std::this_thread::sleep_for(std::chrono::duration<double>(kBusySeconds));
+    const std::size_t first = dts.size();
+    editor.host->attach_to_parent((__bridge void*)other);
+    framework_test::run_main_loop_until([&] { return dts.size() >= first + 3; });
+    clock->unsubscribe(id);
+    float longest = 0.0f;
+    for (std::size_t i = first; i < dts.size() && i < first + 3; ++i)
+        longest = std::max(longest, dts[i]);
+    std::printf("after reparenting: %zu tick(s), longest of the first three %.3f s\n",
+                dts.size() - first, longest);
+    CHECK(dts.size() >= first + 3);
+    CHECK(longest < kBusySeconds / 2);
+    run_main_loop_for(0.1);
+    editor.close();
+}
+
 FRAMEWORK_TEST(the_frame_clock_is_cleared_on_detach_and_restored_on_attach) {
     Counter root;
     Editor editor;
@@ -487,6 +888,9 @@ int main(int argc, char** argv) {
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
     if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
+    framework_test::print_frame_timing_environment();
+    // Frame timing is measured at the QoS AppKit gives an app's main thread.
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     @autoreleasepool {
         [NSApplication sharedApplication];
         return framework_test::run_all(argc, argv);

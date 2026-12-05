@@ -9,6 +9,7 @@
 
 #include "framework_test.hpp"
 
+#include <vellum/view/modal.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/text_editor.hpp>
@@ -33,6 +34,20 @@
 - (BOOL)performKeyEquivalent:(NSEvent*)event { ++_equivalents; return NO; }
 @end
 
+// Counts every change of a window's first responder.
+@interface FirstResponderCounter : NSObject
+@property(nonatomic) int changes;
+@end
+
+@implementation FirstResponderCounter
+- (void)observeValueForKeyPath:(NSString*)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary*)change
+                       context:(void*)context {
+    ++_changes;
+}
+@end
+
 namespace {
 
 using namespace vellum::view;
@@ -43,6 +58,18 @@ struct KeyEatingKnob final : View {
     bool on_key_event(const KeyEvent&) override { return true; }
 };
 
+// A view that claims the keyboard for navigation while focused and answers
+// every key it is offered, as a step grid or piano roll with arrow-key
+// navigation would.
+struct NavigatingGrid final : View {
+    int downs = 0;
+    bool accepts_navigation_input() const override { return true; }
+    bool on_key_event(const KeyEvent& event) override {
+        if (event.is_down) ++downs;
+        return true;
+    }
+};
+
 struct Fixture {
     NSWindow* window = nil;
     KeyRecordingHost* daw = nil;
@@ -50,6 +77,7 @@ struct Fixture {
     View root;
     View* knob = nullptr;
     TextEditor* field = nullptr;
+    NavigatingGrid* grid = nullptr;
     std::unique_ptr<PluginViewHost> host;
 
     bool open(PluginViewHost::Options::Keyboard keyboard =
@@ -69,6 +97,11 @@ struct Fixture {
         field = f.get();
         field->set_bounds({200, 0, 150, 40});
         root.add_child(std::move(f));
+        auto g = std::make_unique<NavigatingGrid>();
+        grid = g.get();
+        grid->set_focusable(true);
+        grid->set_bounds({0, 150, 200, 100});
+        root.add_child(std::move(g));
         root.set_bounds({0, 0, 400, 300});
         PluginViewHost::Options options;
         options.size = {400, 300};
@@ -203,10 +236,193 @@ FRAMEWORK_TEST(a_focused_text_field_keeps_its_keys_and_returns_the_keyboard) {
     }
 }
 
+// A click that focuses nothing that takes keys leaves the DAW's keyboard where
+// it was: on whichever of the DAW's views held it, not on the editor and not
+// on the DAW's container. Moving first responder, or handing AppKit an input
+// context, makes it initialize its text-input machinery, which loads hundreds
+// of system frameworks into the host process. A click into a text field does
+// take the keyboard, with an input context for typing, and leaving the field
+// gives the keyboard back to that same view.
+FRAMEWORK_TEST(a_click_off_a_text_field_never_moves_the_daws_keyboard) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Fixture f;
+        CHECK(f.open());
+        if (!f.editor_view)
+            return;
+        KeyRecordingHost* daw_field = [[KeyRecordingHost alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
+        [f.daw addSubview:daw_field];
+        CHECK([f.window makeFirstResponder:daw_field]);
+        FirstResponderCounter* counter = [FirstResponderCounter new];
+        [f.window addObserver:counter forKeyPath:@"firstResponder" options:0 context:nullptr];
+
+        [f.editor_view mouseDown:f.mouse(NSEventTypeLeftMouseDown, 50, 50)];
+        [f.editor_view mouseUp:f.mouse(NSEventTypeLeftMouseUp, 50, 50)];
+        CHECK(f.window.firstResponder == daw_field);
+        CHECK(counter.changes == 0);
+        // No text field is focused, so the editor offers AppKit no input
+        // context either.
+        CHECK([f.editor_view inputContext] == nil);
+        f.press(@"a", 0);
+        CHECK(daw_field.downs == 1);
+
+        // A click into the text field takes the keyboard for the field.
+        [f.editor_view mouseDown:f.mouse(NSEventTypeLeftMouseDown, 260, 20)];
+        [f.editor_view mouseUp:f.mouse(NSEventTypeLeftMouseUp, 260, 20)];
+        CHECK(focused_input_under_root(f.root) == f.field);
+        CHECK(f.window.firstResponder == f.editor_view);
+        CHECK([f.editor_view inputContext] != nil);
+        f.press(@"x", 7);
+        CHECK(f.field->text() == "x");
+        CHECK(daw_field.downs == 1);
+
+        // Clicking a knob ends the edit and returns the keyboard to the DAW
+        // view that had it.
+        [f.editor_view mouseDown:f.mouse(NSEventTypeLeftMouseDown, 50, 50)];
+        [f.editor_view mouseUp:f.mouse(NSEventTypeLeftMouseUp, 50, 50)];
+        CHECK(f.window.firstResponder == daw_field);
+        [f.window removeObserver:counter forKeyPath:@"firstResponder"];
+    }
+}
+
+// Logic's Musical Typing keys, its octave and velocity keys, and Space for
+// transport, as AppKit key codes.
+struct DawKey {
+    NSString* chars;
+    unsigned short code;
+};
+const DawKey kDawKeys[] = {{@"a", 0}, {@"w", 13}, {@"s", 1}, {@"z", 6}, {@"c", 8}, {@" ", 49}};
+
+NSString* function_key(unichar ch) {
+    return [NSString stringWithCharacters:&ch length:1];
+}
+
+// A view that holds the keyboard for navigation keeps the navigation keys and
+// nothing else: every Musical Typing key still reaches the DAW, down and up,
+// whether the last click landed on a plain control or on the navigation view.
+FRAMEWORK_TEST(musical_typing_keys_reach_the_host_while_a_navigation_view_holds_the_keyboard) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Fixture f;
+        CHECK(f.open());
+        if (!f.editor_view)
+            return;
+
+        // After a click on a control that takes no keys.
+        [f.editor_view mouseDown:f.mouse(NSEventTypeLeftMouseDown, 50, 50)];
+        [f.editor_view mouseUp:f.mouse(NSEventTypeLeftMouseUp, 50, 50)];
+        for (const auto& k : kDawKeys)
+            f.press(k.chars, k.code);
+        CHECK(f.daw.downs == 6);
+        CHECK(f.daw.ups == 6);
+
+        // After a click on the navigation view, which takes the keyboard.
+        [f.editor_view mouseDown:f.mouse(NSEventTypeLeftMouseDown, 50, 200)];
+        [f.editor_view mouseUp:f.mouse(NSEventTypeLeftMouseUp, 50, 200)];
+        CHECK(focused_input_under_root(f.root) == f.grid);
+        CHECK(f.window.firstResponder == f.editor_view);
+        for (const auto& k : kDawKeys)
+            f.press(k.chars, k.code);
+        CHECK(f.daw.downs == 12);
+        CHECK(f.daw.ups == 12);
+        CHECK(f.grid->downs == 0);
+
+        // The navigation keys stay with the view.
+        f.press(function_key(NSRightArrowFunctionKey), 124);
+        f.press(function_key(NSDownArrowFunctionKey), 125);
+        CHECK(f.grid->downs == 2);
+        CHECK(f.daw.downs == 12);
+
+        // Handing keys to the DAW costs the view neither its focus nor the
+        // editor its hold on the keyboard.
+        CHECK(focused_input_under_root(f.root) == f.grid);
+        CHECK(f.window.firstResponder == f.editor_view);
+    }
+}
+
+// A button in a dialog: Space and Enter press it, and it takes no other key.
+struct DialogButton final : View {
+    int presses = 0;
+    bool on_key_event(const KeyEvent& event) override {
+        if (event.is_down && (event.key == KeyCode::space || event.key == KeyCode::enter)) {
+            ++presses;
+            return true;
+        }
+        return false;
+    }
+};
+
+// A modal dialog is something the user works in, so it keeps the keys that
+// operate it: Tab and Shift-Tab move between its controls, Space presses one,
+// Escape dismisses it. Every other key, Musical Typing included, still reaches
+// the DAW.
+FRAMEWORK_TEST(a_modal_keeps_its_keys_and_hands_the_daw_every_other_key) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Fixture f;
+        CHECK(f.open());
+        if (!f.editor_view)
+            return;
+        bool dismissed = false;
+        auto modal = std::make_unique<ModalOverlay>();
+        modal->set_bounds({0, 0, 400, 300});
+        modal->on_dismiss = [&dismissed] { dismissed = true; };
+        auto first_owned = std::make_unique<DialogButton>();
+        DialogButton* first = first_owned.get();
+        first->set_focusable(true);
+        first->set_bounds({100, 120, 90, 40});
+        modal->add_child(std::move(first_owned));
+        auto second_owned = std::make_unique<DialogButton>();
+        DialogButton* second = second_owned.get();
+        second->set_focusable(true);
+        second->set_bounds({210, 120, 90, 40});
+        modal->add_child(std::move(second_owned));
+        f.root.add_child(std::move(modal));
+        f.sync();
+        CHECK(f.window.firstResponder == f.editor_view);
+
+        // Musical Typing keys reach the DAW with nothing focused in the dialog.
+        f.press(@"a", 0);
+        f.press(@"w", 13);
+        CHECK(f.daw.downs == 2);
+        CHECK(f.daw.ups == 2);
+
+        // Tab and Shift-Tab move focus between the dialog's controls and wrap
+        // inside it: focus never lands on the knob or field behind the dialog.
+        transfer_input_focus(f.root, first);
+        f.sync();
+        f.press(@"\t", 48);
+        CHECK(focused_input_under_root(f.root) == second);
+        f.press(@"\t", 48);
+        CHECK(focused_input_under_root(f.root) == first);
+        f.press(@"\x19", 48, NSEventModifierFlagShift);
+        CHECK(focused_input_under_root(f.root) == second);
+        f.press(@"\x19", 48, NSEventModifierFlagShift);
+        CHECK(focused_input_under_root(f.root) == first);
+        CHECK(f.daw.downs == 2);
+
+        // Space presses the focused control.
+        f.press(@" ", 49);
+        CHECK(first->presses == 1);
+        CHECK(f.daw.downs == 2);
+
+        // With a control focused, other keys still go to the DAW.
+        f.press(@"s", 1);
+        CHECK(f.daw.downs == 3);
+        CHECK(f.daw.ups == 3);
+        CHECK(focused_input_under_root(f.root) == first);
+        CHECK(f.window.firstResponder == f.editor_view);
+
+        f.press(@"\x1b", 53);
+        CHECK(dismissed);
+        CHECK(f.daw.downs == 3);
+    }
+}
+
 } // namespace
 
-int main() {
-    return framework_test::run_all();
+int main(int argc, char** argv) {
+    return framework_test::run_all(argc, argv);
 }
 
 // The same bare key in each kind of host: a plug-in host hands it to the DAW and
