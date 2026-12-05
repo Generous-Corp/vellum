@@ -9,6 +9,9 @@
 // and a resize before any ordinary frame, with the transaction instead. These
 // tests watch the layer's presentsWithTransaction flag around each present.
 // No window is ordered in.
+//
+// timing-stress-exempt: the clock times an attach for the log and bounds a wait
+// for the window server; no check depends on how long anything took.
 
 #include "framework_test.hpp"
 #include "gpu_required.hpp"

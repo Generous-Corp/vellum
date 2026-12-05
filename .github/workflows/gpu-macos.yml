@@ -443,6 +443,25 @@ jobs:
             --defer-mirror-identity \
             --output "$RUNNER_TEMP/provenance-report.json"
 
+      # A test whose result depends on how fast the machine runs must be on
+      # the manifest's `timing` list, so the stress step below runs it, or
+      # say in its source why the clock it reads cannot change its result.
+      # The base's timing list counts too, so a pull request cannot drop its
+      # own test from it. See scripts/timing_tests.py. A pull request that
+      # changes a gpu-class framework test takes this full proof
+      # (scripts/classify_gpu_proof.py).
+      - name: Check changed tests that read a clock
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
+        timeout-minutes: 5
+        run: |
+          set -uo pipefail
+          base="$GITHUB_SHA^1"
+          git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/timing-paths" || exit 1
+          git show "$base:scripts/ctest_classes.json" > "$RUNNER_TEMP/base-timing-classes.json" 2>/dev/null ||
+            : > "$RUNNER_TEMP/base-timing-classes.json"
+          python3 -I scripts/timing_tests.py check --manifest scripts/ctest_classes.json \
+            --base-manifest "$RUNNER_TEMP/base-timing-classes.json" --files0-from "$RUNNER_TEMP/timing-paths"
+
       # The job owns its whole machine: a disposable fleet VM (6 cores,
       # 10 GiB) or a hosted runner (3 cores, 7 GiB). Size every build to it
       # rather than to a constant, allowing 1.5 GiB per compile job.
@@ -1206,6 +1225,25 @@ jobs:
           file "$RUNNER_TEMP/vellum-gpu-proof.png"
           shasum -a 256 "$RUNNER_TEMP/vellum-gpu-proof.png" \
             > "$RUNNER_TEMP/vellum-gpu-proof.sha256"
+
+      # A timing test can pass once and fail often on a loaded gate VM, and
+      # then fails merge group after merge group. A pull request that changes
+      # one runs it 100 times beside one busy loop per core before it can
+      # merge, and any failure fails the proof.
+      - name: Stress the changed timing tests
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
+        run: |
+          set -uo pipefail
+          export VELLUM_MIRROR_LIVE_GPU=1
+          selection="$(python3 -I scripts/timing_tests.py select --regex --manifest scripts/ctest_classes.json \
+            --base-manifest "$RUNNER_TEMP/base-timing-classes.json" --files0-from "$RUNNER_TEMP/timing-paths")" || exit 1
+          if [ -z "$selection" ]; then
+            echo "::notice::No timing test changed; nothing to stress"
+            exit 0
+          fi
+          echo "::notice::Stressing $selection"
+          python3 -I scripts/stress_test.py --build-dir build-gpu --regex "$selection" \
+            --iterations 100 --load "$(sysctl -n hw.ncpu)" --log-dir "$RUNNER_TEMP/timing-stress"
 
       - name: Execute every declared parity proof
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && hashFiles('provenance/authority/expansions/full-design-import-render-v1/parity-completion-1.json') != ''

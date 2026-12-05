@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""scripts/timing_tests.py, and the two gpu-macos.yml steps that use it.
+
+The step tests run the workflow's own step text, extracted by
+scripts/extract_workflow_step.py, against a real merge commit, with a stand-in
+`ctest` on PATH. The control is a planted flaky test: the stress step must fail
+when a changed timing test fails one run in a hundred.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "timing_tests.py"
+STRESS = ROOT / "scripts" / "stress_test.py"
+EXTRACT = ROOT / "scripts" / "extract_workflow_step.py"
+WORKFLOW = ROOT / ".github" / "workflows" / "gpu-macos.yml"
+CHECK_STEP = "Check changed tests that read a clock"
+STRESS_STEP = "Stress the changed timing tests"
+
+TIMED = "tools/framework-tests/frame_pace_test.mm"
+TIMED_NAME = "vellum.framework.frame-pace"
+CLOCKED = "tools/framework-tests/clocked_test.mm"
+CHEAP = "tools/framework-tests/cheap_clock_test.cpp"
+
+
+def manifest(timing: list[str] | None = None, gpu: list[str] | None = None) -> str:
+    document = {"schema": "vellum.ctest-classes.v1",
+                "classes": {"pr-fast": ["vellum.framework.cheap-clock"],
+                            "gpu": gpu if gpu is not None else [TIMED_NAME, "vellum.framework.clocked"],
+                            "slow": []}}
+    if timing is not None:
+        document["timing"] = timing
+    return json.dumps(document)
+
+
+CLOCK_SOURCE = "auto t = std::chrono::steady_clock::now();\n"
+EXEMPT_SOURCE = "// timing-stress-exempt: only a deadline\n" + CLOCK_SOURCE
+
+# Stands in for ctest. `-N -R` lists FAKE_TESTS; a run fails on the runs
+# FAKE_FAIL names (1-based, counted in FAKE_STATE), the planted flake.
+FAKE_CTEST = textwrap.dedent("""\
+    import os, re, sys
+    from pathlib import Path
+    args = sys.argv[1:]
+    pattern = args[args.index("-R") + 1] if "-R" in args else ""
+    tests = [t for t in os.environ.get("FAKE_TESTS", "").split(",") if t and re.search(pattern, t)]
+    if "-N" in args:
+        print(f"Total Tests: {len(tests)}")
+        sys.exit(0)
+    state = Path(os.environ["FAKE_STATE"])
+    run = int(state.read_text()) + 1 if state.exists() else 1
+    state.write_text(str(run))
+    if str(run) in os.environ.get("FAKE_FAIL", "").split(","):
+        print("/w/tools/framework-tests/frame_pace_test.mm:40: CHECK(gap >= refresh) failed")
+        sys.exit(8)
+    print("100% tests passed")
+""")
+
+
+class Repo:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        root.mkdir()
+        self.git("init", "-q", "-b", "main")
+        for key, value in (("user.email", "t@example.invalid"), ("user.name", "t"),
+                           ("commit.gpgsign", "false")):
+            self.git("config", key, value)
+
+    def git(self, *arguments: str) -> str:
+        return subprocess.run(["git", "-C", str(self.root), *arguments], check=True,
+                              text=True, capture_output=True).stdout.strip()
+
+    def write(self, files: dict[str, str | None]) -> None:
+        for path, content in files.items():
+            target = self.root / path
+            if content is None:
+                target.unlink()
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+
+    def commit(self, files: dict[str, str | None], message: str = "c") -> None:
+        self.write(files)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def merge(self, files: dict[str, str | None]) -> str:
+        """A pull request with these changes, merged as GitHub's merge ref is."""
+        self.git("checkout", "-q", "-b", "topic")
+        self.commit(files, "topic")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "topic")
+        return self.git("rev-parse", "HEAD")
+
+
+class TimingTestsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+
+    def run_cli(self, command: str, paths: list[str], head: str, base: str | None = None,
+                files: dict[str, str] | None = None, *extra: str):
+        for path, content in (files or {}).items():
+            target = self.dir / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+        (self.dir / "head.json").write_text(head)
+        (self.dir / "paths").write_bytes(b"\0".join(p.encode() for p in paths))
+        argv = [sys.executable, "-I", str(SCRIPT), command, "--manifest", str(self.dir / "head.json"),
+                "--files0-from", str(self.dir / "paths"), "--root", str(self.dir), *extra]
+        if base is not None:
+            (self.dir / "base.json").write_text(base)
+            argv += ["--base-manifest", str(self.dir / "base.json")]
+        return subprocess.run(argv, text=True, capture_output=True, timeout=60, check=False)
+
+    def test_check_refuses_a_gpu_test_that_reads_a_clock_unmarked(self) -> None:
+        # The planted fixture: the lint's control.
+        result = self.run_cli("check", [CLOCKED], manifest([TIMED_NAME]), files={CLOCKED: CLOCK_SOURCE})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("clocked_test.mm (vellum.framework.clocked) reads a clock", result.stderr)
+
+    def test_check_refuses_a_new_unclassed_test_that_reads_a_clock(self) -> None:
+        path = "tools/framework-tests/brand_new_test.mm"
+        result = self.run_cli("check", [path], manifest([]), files={path: CLOCK_SOURCE})
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_check_accepts_a_listed_exempt_cheap_or_clockless_test(self) -> None:
+        cases = (
+            ([TIMED], manifest([TIMED_NAME]), {TIMED: CLOCK_SOURCE}),
+            ([CLOCKED], manifest([]), {CLOCKED: EXEMPT_SOURCE}),
+            ([CHEAP], manifest([]), {CHEAP: CLOCK_SOURCE}),
+            ([CLOCKED], manifest([]), {CLOCKED: "int x;\n"}),
+            # Deleted by the change: nothing to read.
+            ([CLOCKED], manifest([]), {}),
+            # Not a test source.
+            (["tools/framework-tests/framework_test.hpp"], manifest([]),
+             {"tools/framework-tests/framework_test.hpp": CLOCK_SOURCE}),
+        )
+        for paths, head, files in cases:
+            with self.subTest(paths=paths, files=list(files)):
+                shutil.rmtree(self.dir / "tools", ignore_errors=True)
+                result = self.run_cli("check", paths, head, files=files)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_an_exempt_marker_needs_a_reason(self) -> None:
+        result = self.run_cli("check", [CLOCKED], manifest([]),
+                              files={CLOCKED: "// timing-stress-exempt:\n" + CLOCK_SOURCE})
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_the_base_timing_list_still_counts(self) -> None:
+        # The pull request drops its own test from the list; the base keeps it.
+        result = self.run_cli("select", [TIMED], manifest([]), manifest([TIMED_NAME]))
+        self.assertEqual(result.stdout.split(), [TIMED_NAME])
+        result = self.run_cli("check", [TIMED], manifest([]), manifest([TIMED_NAME]),
+                              {TIMED: CLOCK_SOURCE})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_select_names_only_changed_timing_tests(self) -> None:
+        result = self.run_cli("select", [TIMED, CLOCKED, "docs/a.md"], manifest([TIMED_NAME]),
+                              None, None, "--regex")
+        self.assertEqual(result.stdout.strip(), r"^(vellum\.framework\.frame-pace)$")
+        result = self.run_cli("select", [CLOCKED], manifest([TIMED_NAME]), None, None, "--regex")
+        self.assertEqual(result.stdout.strip(), "")
+
+    def test_a_malformed_manifest_is_an_error(self) -> None:
+        for head in ("not json", json.dumps({"schema": "other"}),
+                     json.dumps({"schema": "vellum.ctest-classes.v1", "classes": {}, "timing": "x"})):
+            with self.subTest(head=head):
+                result = self.run_cli("select", [TIMED], head)
+                self.assertEqual(result.returncode, 2, result.stdout)
+
+    def test_the_repository_starts_green(self) -> None:
+        listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "tools/framework-tests"],
+                                check=True, capture_output=True).stdout
+        (self.dir / "paths").write_bytes(listed)
+        result = subprocess.run(
+            [sys.executable, "-I", str(SCRIPT), "check", "--manifest",
+             str(ROOT / "scripts" / "ctest_classes.json"), "--files0-from", str(self.dir / "paths"),
+             "--root", str(ROOT)], text=True, capture_output=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Control: the same instrument finds the clocks it is excused from.
+        self.assertGreater(listed.count(b"_test."), 50)
+
+
+class TimingStepTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        self.repo = Repo(self.dir / "repo")
+        self.repo.commit({
+            "scripts/timing_tests.py": SCRIPT.read_text(),
+            "scripts/stress_test.py": STRESS.read_text(),
+            "scripts/ctest_classes.json": manifest([TIMED_NAME]),
+            TIMED: "int x;\n",
+            "build-gpu/.keep": "",
+        }, "base")
+        self.temp = self.dir / "runner-temp"
+        self.temp.mkdir()
+        self.bin = self.dir / "bin"
+        self.bin.mkdir()
+        fake = self.dir / "fake_ctest.py"
+        fake.write_text(FAKE_CTEST)
+        for name, body in (("ctest", f'exec "{sys.executable}" "{fake}" "$@"'),
+                           ("sysctl", "echo 2")):
+            tool = self.bin / name
+            tool.write_text(f"#!/bin/sh\n{body}\n")
+            tool.chmod(0o755)
+
+    def step(self, name: str) -> Path:
+        out = self.dir / (name.replace(" ", "-") + ".sh")
+        subprocess.run([sys.executable, str(EXTRACT), "--workflow", str(WORKFLOW),
+                        "--job", "gpu-macos-arm64", "--step", name, "--output", str(out)],
+                       check=True, capture_output=True, text=True)
+        return out
+
+    def run_step(self, name: str, sha: str, fail: str = "", tests: str = TIMED_NAME):
+        env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "GITHUB_SHA": sha,
+               "RUNNER_TEMP": str(self.temp), "FAKE_TESTS": tests, "FAKE_FAIL": fail,
+               "FAKE_STATE": str(self.dir / "ctest-runs")}
+        return subprocess.run(["bash", str(self.step(name))], cwd=self.repo.root, env=env,
+                              text=True, capture_output=True, timeout=600, check=False)
+
+    def test_a_planted_flaky_timing_test_fails_the_stress_step(self) -> None:
+        sha = self.repo.merge({TIMED: CLOCK_SOURCE + "// changed\n"})
+        checked = self.run_step(CHECK_STEP, sha)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        # Fails one run in a hundred: the 63rd.
+        stressed = self.run_step(STRESS_STEP, sha, fail="63")
+        self.assertNotEqual(stressed.returncode, 0, stressed.stdout)
+        self.assertIn("99 passed, 1 failed of 100 runs", stressed.stdout)
+        self.assertIn("frame_pace_test.mm:40: CHECK(gap >= refresh) failed", stressed.stdout)
+
+    def test_a_stable_timing_test_passes_after_a_hundred_runs(self) -> None:
+        sha = self.repo.merge({TIMED: CLOCK_SOURCE + "// changed\n"})
+        self.assertEqual(self.run_step(CHECK_STEP, sha).returncode, 0)
+        stressed = self.run_step(STRESS_STEP, sha)
+        self.assertEqual(stressed.returncode, 0, stressed.stdout + stressed.stderr)
+        self.assertIn("100 passed, 0 failed of 100 runs", stressed.stdout)
+
+    def test_no_changed_timing_test_runs_nothing(self) -> None:
+        sha = self.repo.merge({"docs/a.md": "x\n"})
+        self.assertEqual(self.run_step(CHECK_STEP, sha).returncode, 0)
+        stressed = self.run_step(STRESS_STEP, sha, fail="1")
+        self.assertEqual(stressed.returncode, 0, stressed.stderr)
+        self.assertIn("nothing to stress", stressed.stdout)
+        self.assertFalse((self.dir / "ctest-runs").exists())
+
+    def test_a_timing_test_the_build_lacks_fails_rather_than_passing_empty(self) -> None:
+        sha = self.repo.merge({TIMED: CLOCK_SOURCE + "// changed\n"})
+        self.assertEqual(self.run_step(CHECK_STEP, sha).returncode, 0)
+        stressed = self.run_step(STRESS_STEP, sha, tests="")
+        self.assertNotEqual(stressed.returncode, 0)
+
+    def test_the_check_step_fails_an_unmarked_clock_reading_gpu_test(self) -> None:
+        sha = self.repo.merge({CLOCKED: CLOCK_SOURCE})
+        checked = self.run_step(CHECK_STEP, sha)
+        self.assertEqual(checked.returncode, 1, checked.stderr)
+        self.assertIn("reads a clock", checked.stderr)
+
+    def test_dropping_a_test_from_the_list_still_stresses_it(self) -> None:
+        sha = self.repo.merge({TIMED: CLOCK_SOURCE + "// changed\n",
+                               "scripts/ctest_classes.json": manifest([])})
+        self.assertEqual(self.run_step(CHECK_STEP, sha).returncode, 0)
+        stressed = self.run_step(STRESS_STEP, sha, fail="5")
+        self.assertNotEqual(stressed.returncode, 0, stressed.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

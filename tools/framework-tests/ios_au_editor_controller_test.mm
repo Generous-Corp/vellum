@@ -1,3 +1,6 @@
+// timing-stress-exempt: the clock is a 1 s deadline for the editor to open; the
+// checks are about the calls the controller made.
+
 #import <integrations/vellum-auv3-ios/ios_au_editor_controller.h>
 
 #include <vellum/view/plugin_view_host.hpp>

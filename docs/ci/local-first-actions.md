@@ -247,10 +247,30 @@ A pull request runs the full proof now, as it did before, when any of these hold
   on a GPU: `graphics/`, `gpu-runtime/`, `apps/`, `packages/vellum-swift/`,
   shader sources, `provenance/third-party-lock.json`, the proof workflow and
   the classifier itself;
+- a changed path is a framework test source
+  (`tools/framework-tests/<name>_test.mm` or `.cpp`) whose test the base
+  classes as `gpu`, or does not class yet, so a pull request runs the GPU
+  test it adds or changes before the merge group does;
 - the pull request carries the `gpu-proof` label (the labels are read when the
   job starts, so add the label and re-run the job);
 - the base has no `--early-proof` flag, the label list cannot be read, or the
   verdict is anything but `cheap`: every doubt takes the full proof.
+
+A test whose result depends on how fast the machine runs (a frame rate,
+frames per run-loop turn, a gap between paints) can pass on its pull request
+and still fail often on a loaded gate VM. The manifest lists those tests under
+`timing`. When a pull request changes one, its full proof runs it 100 times
+beside one busy loop per core (`scripts/stress_test.py`), and a single failure
+fails the proof. The base's list counts too, so a pull request cannot take its
+own test off it. A changed gpu-class framework test that reads a clock must be
+on the list or carry a `timing-stress-exempt: <reason>` comment saying why the
+clock cannot change its result; `scripts/timing_tests.py check` fails the proof
+otherwise. To stress a test by hand:
+
+```sh
+python3 scripts/stress_test.py --build-dir build-gpu \
+    --regex '^vellum\.framework\.plugin-view-host-reentrant-paint$' --iterations 100 --load 8
+```
 
 The cheap lane runs on the same runner class as the old pull-request proof
 (`VELLUM_LOCAL_MACOS_RUNS_ON_JSON`). No separate build-only class is

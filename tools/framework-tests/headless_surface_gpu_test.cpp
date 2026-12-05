@@ -4,6 +4,8 @@
 // ink in the readback, because a draw call can return true while recording
 // nothing. Offscreen only. The executable exits 77 (skipped) when there is no
 // adapter.
+//
+// timing-stress-exempt: the clock only makes a unique temporary directory name.
 
 #include "framework_test.hpp"
 

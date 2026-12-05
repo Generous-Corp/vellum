@@ -437,6 +437,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_timing_tests.py",
+        "isolated": true
+      },
+      {
         "discover": "cli/tests",
         "pattern": "test_*.py"
       },
