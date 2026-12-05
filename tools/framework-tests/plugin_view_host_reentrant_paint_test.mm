@@ -1,13 +1,14 @@
 // A plug-in editor that animates by asking for a repaint from its own paint()
-// must not paint inside that paint. The host queues one frame on the main
-// queue instead, one display refresh after the paint began, so each
-// main-queue turn paints at most once, the animation advances at about the
-// display rate, and nothing recurses. A queued frame does nothing once the
-// host is gone or its view is detached.
+// must not paint inside that paint. The host queues one frame on the main run
+// loop instead, one display refresh after the paint began, so consecutive
+// frames are a refresh apart, the animation advances at about the display
+// rate, and nothing recurses. A queued frame does nothing once the host is
+// gone or its view is detached.
 //
 // The editor attaches into a borderless window that is never ordered in.
-// Frames are driven one run-loop turn at a time.
+// Frames are driven by running the main run loop.
 
+#include "frame_timing_environment.hpp"
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
@@ -18,10 +19,14 @@
 
 #import <AppKit/AppKit.h>
 
+#include <pthread/qos.h>
+
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -37,6 +42,7 @@ public:
         ++depth;
         max_depth = std::max(max_depth, depth);
         ++paints;
+        if (depth == 1) painted_at.push_back(std::chrono::steady_clock::now());
         if (depth == 1) {
             if (animating) request_repaint();
             if (present_from_paint) {
@@ -49,6 +55,7 @@ public:
     int depth = 0;
     int max_depth = 0;
     int paints = 0;
+    std::vector<std::chrono::steady_clock::time_point> painted_at;
     bool animating = false;
     bool present_from_paint = false;
 };
@@ -76,14 +83,33 @@ bool has_gpu(PluginViewHost* host) {
     return host != nullptr && host->gpu_surface() != nullptr;
 }
 
-// One run-loop turn. It drains the main queue at most once, and that drain
-// runs only the blocks queued before it started.
+// One pass of the main run loop, waiting up to 10 ms for work. A pass is not
+// a frame boundary: the host's frames are run-loop blocks, which do not end a
+// pass, so a pass that overruns its limit (the timeout fires late on a loaded
+// machine) can run two frames that are a refresh apart.
 void one_turn() {
     [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
                              beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
 }
 
 constexpr int kTurns = 20;
+
+double display_fps() {
+    NSScreen* screen = [NSScreen mainScreen];
+    return screen && screen.maximumFramesPerSecond > 0
+               ? static_cast<double>(screen.maximumFramesPerSecond)
+               : 60.0;
+}
+
+// The shortest time between two consecutive paints from `first` on.
+double shortest_gap_ms(const Animator& view, std::size_t first) {
+    double shortest = 1e9;
+    for (std::size_t i = first + 1; i < view.painted_at.size(); ++i)
+        shortest = std::min(shortest, std::chrono::duration<double, std::milli>(
+                                          view.painted_at[i] - view.painted_at[i - 1])
+                                          .count());
+    return shortest;
+}
 
 FRAMEWORK_TEST(a_view_that_repaints_from_paint_attaches_without_recursing) {
     Animator root;
@@ -97,21 +123,25 @@ FRAMEWORK_TEST(a_view_that_repaints_from_paint_attaches_without_recursing) {
     CHECK(root.max_depth == 1);
     CHECK(root.paints == 1);
 
-    // Each turn paints at most once, and the animation keeps advancing.
-    int most_in_one_turn = 0;
-    int turns = 0;
+    // Consecutive frames are paced a display refresh apart, never painted
+    // back to back, and the animation keeps advancing.
     const int before = root.paints;
+    const std::size_t first = root.painted_at.size() - 1;  // the attach paint
     NSDate* end = [NSDate dateWithTimeIntervalSinceNow:0.3];
-    while ([end timeIntervalSinceNow] > 0) {
-        const int start = root.paints;
-        one_turn();
-        ++turns;
-        most_in_one_turn = std::max(most_in_one_turn, root.paints - start);
-    }
-    std::printf("%d turns: %d paint(s), at most %d in one turn, max depth %d\n", turns,
-                root.paints - before, most_in_one_turn, root.max_depth);
+    while ([end timeIntervalSinceNow] > 0) one_turn();
+    const double refresh_ms = 1000.0 / display_fps();
+    const double shortest = shortest_gap_ms(root, first);
+    std::printf("0.3 s: %d paint(s), shortest gap %.2f ms (refresh %.2f ms), max depth %d\n",
+                root.paints - before, shortest, refresh_ms, root.max_depth);
     CHECK(root.max_depth == 1);
-    CHECK(most_in_one_turn <= 1);
+    // The host starts the next frame one refresh after the previous frame
+    // started. The view paints later in each frame, after the host's own work
+    // (focus sync, layout, acquiring a drawable), which takes up to a few
+    // milliseconds on a loaded machine, so a gap measured here can fall short
+    // of a refresh by that much. Painting back to back leaves well under a
+    // millisecond.
+    if (framework_test::frame_timing_bound_applies("paints at least half a refresh apart"))
+        CHECK(shortest >= 0.5 * refresh_ms);
     CHECK(root.paints - before >= 5);  // control: the animation advanced
 
     root.animating = false;
@@ -289,6 +319,9 @@ int main() {
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
     if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
+    framework_test::print_frame_timing_environment();
+    // Frame timing is measured at the QoS AppKit gives an app's main thread.
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     @autoreleasepool {
         [NSApplication sharedApplication];
         return framework_test::run_all();
