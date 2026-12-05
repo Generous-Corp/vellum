@@ -3,6 +3,7 @@
 
     scripts/stress_test.py --build-dir build-gpu --regex '^vellum\\.framework\\.foo$' \\
         --iterations 200 [--load 8] [--log-dir DIR] [--keep-all] [--timeout S] \\
+        [--budget-seconds S] \\
         [--ctest PATH]
 
 A timing-sensitive test that passes on a quiet machine can still fail on a
@@ -22,9 +23,14 @@ the test. To show a fix holds, run it on the old test first and record a
 non-zero failure count, then on the fixed one; a zero with no failing
 baseline says nothing about the fix.
 
+`--budget-seconds` bounds the whole run: when the runs so far have used it up
+and runs remain, it stops and reports "stress budget exceeded" with how many
+runs it completed, rather than leaving a caller's timeout to kill it.
+
 Exit status: 0 when every run passed, 1 when any run failed, 2 when the
 arguments are wrong or the regex selects no test (a selection that runs
-nothing must not read as a pass).
+nothing must not read as a pass), 3 when the budget ran out before every run
+finished and none had failed.
 """
 
 from __future__ import annotations
@@ -64,6 +70,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--iterations", type=int, default=100)
     parser.add_argument("--load", type=int, default=os.cpu_count() or 4,
                         help="busy-loop processes to run alongside (0 for none)")
+    parser.add_argument("--budget-seconds", type=float,
+                        help="stop and fail once the runs have taken this long")
     parser.add_argument("--log-dir", type=Path)
     parser.add_argument("--keep-all", action="store_true",
                         help="run ctest -V and keep every run's output, not only failures")
@@ -71,9 +79,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="seconds one run may take before it counts as failed")
     parser.add_argument("--ctest", default="ctest")
     args = parser.parse_args(argv)
-    if args.iterations < 1 or args.load < 0 or args.timeout <= 0:
-        print("stress_test: --iterations must be >= 1, --load >= 0 and --timeout > 0",
-              file=sys.stderr)
+    if (args.iterations < 1 or args.load < 0 or args.timeout <= 0
+            or (args.budget_seconds is not None and args.budget_seconds <= 0)):
+        print("stress_test: --iterations must be >= 1, --load >= 0, and --timeout and "
+              "--budget-seconds > 0", file=sys.stderr)
         return 2
 
     selected = count_selected(args.ctest, args.build_dir, args.regex)
@@ -90,10 +99,20 @@ def main(argv: list[str] | None = None) -> int:
     for burner in burners:
         burner.start()
     passed = failed = 0
+    over_budget = False
     checks: collections.Counter[str] = collections.Counter()
     started = time.monotonic()
     try:
         for i in range(1, args.iterations + 1):
+            # A run may take its own timeout, but no more than what is left of
+            # the budget; one cut short by the budget is not counted.
+            limit = args.timeout
+            if args.budget_seconds is not None:
+                left = args.budget_seconds - (time.monotonic() - started)
+                if left <= 0:
+                    over_budget = True
+                    break
+                limit = min(limit, left)
             # ctest runs in its own process group, so a timeout stops the test
             # it launched as well, not only ctest.
             run = subprocess.Popen(
@@ -102,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 start_new_session=True)
             try:
-                stdout, stderr = run.communicate(timeout=args.timeout)
+                stdout, stderr = run.communicate(timeout=limit)
                 returncode = run.returncode
                 output = stdout + stderr
             except subprocess.TimeoutExpired:
@@ -111,6 +130,9 @@ def main(argv: list[str] | None = None) -> int:
                 except ProcessLookupError:
                     pass
                 stdout, stderr = run.communicate()
+                if limit < args.timeout:
+                    over_budget = True
+                    break
                 timed_out = f"run timed out after {args.timeout:g} s"
                 output = stdout + stderr + f"\nstress_test: {timed_out}\n"
                 returncode = None
@@ -134,11 +156,15 @@ def main(argv: list[str] | None = None) -> int:
     elapsed = time.monotonic() - started
     print(f"stress_test: {passed} passed, {failed} failed of {args.iterations} runs "
           f"({selected} test(s) each, load {args.load}, {elapsed:.0f} s)")
+    if over_budget:
+        print(f"stress_test: stress budget exceeded: {passed + failed} of {args.iterations} runs "
+              f"finished in {elapsed:.0f} s (budget {args.budget_seconds:.0f} s)")
     for line, count in checks.most_common():
         print(f"  {count:4d}  {line}")
     if failed:
         print(f"stress_test: failing runs' output is in {log_dir}")
-    return 1 if failed else 0
+        return 1
+    return 3 if over_budget else 0
 
 
 if __name__ == "__main__":

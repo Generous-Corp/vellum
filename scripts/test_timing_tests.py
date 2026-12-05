@@ -60,6 +60,8 @@ FAKE_CTEST = textwrap.dedent("""\
     state = Path(os.environ["FAKE_STATE"])
     run = int(state.read_text()) + 1 if state.exists() else 1
     state.write_text(str(run))
+    import time
+    time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
     if str(run) in os.environ.get("FAKE_FAIL", "").split(","):
         print("/w/tools/framework-tests/frame_pace_test.mm:40: CHECK(gap >= refresh) failed")
         sys.exit(8)
@@ -225,8 +227,10 @@ class TimingStepTests(unittest.TestCase):
                        check=True, capture_output=True, text=True)
         return out
 
-    def run_step(self, name: str, sha: str, fail: str = "", tests: str = TIMED_NAME):
-        env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "GITHUB_SHA": sha,
+    def run_step(self, name: str, sha: str, fail: str = "", tests: str = TIMED_NAME,
+                 extra_env: dict[str, str] | None = None):
+        env = {**os.environ, **(extra_env or {}), "PATH": f"{self.bin}:{os.environ['PATH']}",
+               "GITHUB_SHA": sha,
                "RUNNER_TEMP": str(self.temp), "FAKE_TESTS": tests, "FAKE_FAIL": fail,
                "FAKE_STATE": str(self.dir / "ctest-runs")}
         return subprocess.run(["bash", str(self.step(name))], cwd=self.repo.root, env=env,
@@ -248,6 +252,14 @@ class TimingStepTests(unittest.TestCase):
         stressed = self.run_step(STRESS_STEP, sha)
         self.assertEqual(stressed.returncode, 0, stressed.stdout + stressed.stderr)
         self.assertIn("100 passed, 0 failed of 100 runs", stressed.stdout)
+
+    def test_a_stress_run_past_its_budget_fails_and_says_so(self) -> None:
+        sha = self.repo.merge({TIMED: CLOCK_SOURCE + "// changed\n"})
+        self.assertEqual(self.run_step(CHECK_STEP, sha).returncode, 0)
+        stressed = self.run_step(STRESS_STEP, sha, extra_env={
+            "TIMING_STRESS_BUDGET_SECONDS": "1", "FAKE_SLEEP": "0.3"})
+        self.assertEqual(stressed.returncode, 3, stressed.stdout + stressed.stderr)
+        self.assertIn("::error::stress budget exceeded", stressed.stdout)
 
     def test_no_changed_timing_test_runs_nothing(self) -> None:
         sha = self.repo.merge({"docs/a.md": "x\n"})

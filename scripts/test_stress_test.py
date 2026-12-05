@@ -18,7 +18,7 @@ SCRIPT = Path(__file__).resolve().parent / "stress_test.py"
 # iterations FAKE_FAIL names (1-based, counted in a state file) and prints a
 # check line like a framework test's.
 FAKE_CTEST = textwrap.dedent("""\
-    import os, sys
+    import os, sys, time
     from pathlib import Path
     if "-N" in sys.argv:
         print(f"Total Tests: {os.environ['FAKE_SELECTED']}")
@@ -32,6 +32,7 @@ FAKE_CTEST = textwrap.dedent("""\
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         Path(os.environ["FAKE_STATE"] + ".pid").write_text(str(child.pid))
         child.wait()
+    time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
     if str(run) in os.environ.get("FAKE_FAIL", "").split(","):
         print("/w/tools/framework-tests/foo_test.mm:114: CHECK(most <= 1) failed")
         sys.exit(8)
@@ -51,8 +52,10 @@ class StressTestTest(unittest.TestCase):
         self.ctest.chmod(0o755)
 
     def run_script(self, iterations: int, selected: int = 1, fail: str = "",
-                   extra: tuple[str, ...] = (), hang: str = "") -> subprocess.CompletedProcess[str]:
+                   extra: tuple[str, ...] = (), hang: str = "",
+                   sleep: float = 0) -> subprocess.CompletedProcess[str]:
         env = {"FAKE_SELECTED": str(selected), "FAKE_FAIL": fail, "FAKE_HANG": hang,
+               "FAKE_SLEEP": str(sleep),
                "FAKE_STATE": str(self.dir / "state"), "PATH": "/usr/bin:/bin"}
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--build-dir", str(self.dir), "--regex", "foo",
@@ -107,6 +110,25 @@ class StressTestTest(unittest.TestCase):
         else:
             os.kill(hung, 9)
             self.fail(f"the hung test process {hung} outlived its timed-out run")
+
+    def test_a_hung_run_is_cut_at_the_budget_not_its_own_timeout(self) -> None:
+        result = self.run_script(3, hang="1", extra=("--budget-seconds", "1", "--timeout", "60"))
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("stress budget exceeded: 0 of 3 runs", result.stdout)
+
+    def test_a_run_that_outlasts_its_budget_stops_and_says_so(self) -> None:
+        result = self.run_script(50, extra=("--budget-seconds", "1"), sleep=0.3)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("stress budget exceeded", result.stdout)
+        self.assertNotIn("50 passed", result.stdout)
+
+    def test_a_failure_within_the_budget_still_reads_as_a_failure(self) -> None:
+        result = self.run_script(50, fail="1", extra=("--budget-seconds", "1"), sleep=0.3)
+        self.assertEqual(result.returncode, 1, result.stdout)
+
+    def test_a_run_inside_its_budget_passes(self) -> None:
+        result = self.run_script(3, extra=("--budget-seconds", "60"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_a_selection_of_no_test_is_an_error_not_a_pass(self) -> None:
         result = self.run_script(3, selected=0)

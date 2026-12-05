@@ -1229,7 +1229,8 @@ jobs:
       # A timing test can pass once and fail often on a loaded gate VM, and
       # then fails merge group after merge group. A pull request that changes
       # one runs it 100 times beside one busy loop per core before it can
-      # merge, and any failure fails the proof.
+      # merge, and any failure, or running past the step's budget, fails the
+      # proof.
       - name: Stress the changed timing tests
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
         run: |
@@ -1242,8 +1243,16 @@ jobs:
             exit 0
           fi
           echo "::notice::Stressing $selection"
+          # The whole stress run has a budget of 10 minutes; a run that would
+          # take longer fails with a message that says so, not a job timeout.
+          status=0
           python3 -I scripts/stress_test.py --build-dir build-gpu --regex "$selection" \
-            --iterations 100 --load "$(sysctl -n hw.ncpu)" --log-dir "$RUNNER_TEMP/timing-stress"
+            --iterations 100 --load "$(sysctl -n hw.ncpu)" --log-dir "$RUNNER_TEMP/timing-stress" \
+            --budget-seconds "${TIMING_STRESS_BUDGET_SECONDS:-600}" || status=$?
+          if [ "$status" -eq 3 ]; then
+            echo "::error::stress budget exceeded: 100 runs of $selection did not finish within ${TIMING_STRESS_BUDGET_SECONDS:-600} s; shorten the test or split it"
+          fi
+          exit "$status"
 
       - name: Execute every declared parity proof
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && hashFiles('provenance/authority/expansions/full-design-import-render-v1/parity-completion-1.json') != ''
