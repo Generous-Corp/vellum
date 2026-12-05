@@ -97,8 +97,10 @@ def load_lanes(path: Path):
         for entries in manifest["lanes"].values():
             for entry in entries:
                 claim = lanes.linux_covered(entry)
-                # Only a bare `python3 -I <script>` entry matches the ctest
-                # command, which passes the script no arguments.
+                # The ctest command passes the script no arguments, so only
+                # an entry that passes none runs the same test. The lane runs
+                # it under -I and ctest does not; the claim is that the
+                # script's result does not depend on that.
                 if claim is not None and set(entry) <= {"script", "isolated", "linux_covered"}:
                     claimed.setdefault(entry["script"], set()).update(claim["events"])
     except lanes.LaneError as error:

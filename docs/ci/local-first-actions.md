@@ -240,10 +240,14 @@ second, side by side (`VELLUM_CTEST_PARALLEL=off` makes every run serial), and
 it leaves out the tests the manifest lists under `linux-covered`: each runs a
 script that a required Linux check runs on the same commit, as the
 `linux_covered` claim in `scripts/ci_lanes.json` records. Only a test the base
-lists with the same script is left out. Pushes, tags and the nightly run stay
-serial and run every test. `sterile-consumer` prints a notice on a hosted runner. The
-merge group runs the full GPU proof and `sterile-consumer` exactly as before,
-on the merged tree, so `main` keeps its guarantee. The cheap lane writes no
+lists with the same script is left out. A push to `main` usually reports the
+proof its queue entry already passed on the same tree; when it builds its own,
+it runs every test serially, as do tags and the nightly run. The proof-tree
+receipt records the tests a pull-request proof left out and the base that chose
+them, and the queue reuses that proof only when the base is main's tip.
+`sterile-consumer` prints a notice on a hosted runner. The merge group runs the
+full GPU proof (split, with the same Linux-covered tests left out) and
+`sterile-consumer` on the merged tree, so `main` keeps its guarantee. The cheap lane writes no
 `vellum-gpu-proof-tree` receipt, so the merge group never reuses a cheap run in
 place of a GPU proof.
 
