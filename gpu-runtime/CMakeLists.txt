@@ -277,6 +277,37 @@ if(GPU_RUNTIME_BUILD_TESTS)
         endif()
         add_test(NAME gpu-runtime.device-release COMMAND gpu-runtime-device-release-test)
         set_tests_properties(gpu-runtime.device-release PROPERTIES TIMEOUT 120)
+        if(APPLE)
+            # A plug-in links gpu-runtime statically and can be unloaded right
+            # after its editor closes: the module carries its own copy of the
+            # device-release queue, as a plug-in does, and the host unloads it
+            # with a release still queued.
+            add_library(gpu-runtime-device-release-module MODULE
+                tests/device_release_module.cpp src/device_release.cpp)
+            target_include_directories(gpu-runtime-device-release-module PRIVATE src)
+            target_compile_features(gpu-runtime-device-release-module PRIVATE cxx_std_20)
+            add_executable(gpu-runtime-device-release-unload-test
+                tests/device_release_unload_test.cpp src/device_release.cpp)
+            target_include_directories(gpu-runtime-device-release-unload-test PRIVATE src)
+            target_compile_features(gpu-runtime-device-release-unload-test PRIVATE cxx_std_20)
+            add_test(NAME gpu-runtime.device-release-unload
+                COMMAND gpu-runtime-device-release-unload-test unload
+                    $<TARGET_FILE:gpu-runtime-device-release-module>)
+            set_tests_properties(gpu-runtime.device-release-unload PROPERTIES
+                PASS_REGULAR_EXPRESSION "module release finished.*PASS survived unload|PASS survived unload"
+                FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 60)
+            # Control: without the drain the same unload crashes, so the test
+            # above can tell the drain apart from luck.
+            add_test(NAME gpu-runtime.device-release-unload-no-drain
+                COMMAND gpu-runtime-device-release-unload-test unload-no-drain
+                    $<TARGET_FILE:gpu-runtime-device-release-module>)
+            set_tests_properties(gpu-runtime.device-release-unload-no-drain PROPERTIES
+                WILL_FAIL TRUE TIMEOUT 60)
+            add_test(NAME gpu-runtime.device-release-exit
+                COMMAND gpu-runtime-device-release-unload-test exit)
+            set_tests_properties(gpu-runtime.device-release-exit PROPERTIES
+                PASS_REGULAR_EXPRESSION "released before exit" TIMEOUT 60)
+        endif()
     endif()
     if(GPU_RUNTIME_BUILD_GRAPHITE_HOST_TESTS)
         if(NOT APPLE OR NOT GPU_RUNTIME_HAS_DEVICE)

@@ -1,7 +1,7 @@
 // A GpuSurface hands its Dawn device to the device-release queue when it is
 // destroyed, so the thread that destroys it does not wait for the device's
-// worker threads to be joined. Releases run one at a time, in order, and all of
-// them finish.
+// worker threads to be joined. Releases run one at a time, in order, all of
+// them finish, and the backlog stays bounded.
 
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <gpu_runtime/gpu_surface.hpp>
@@ -64,18 +64,41 @@ void slow_releases_do_not_block_the_caller() {
 #endif
 }
 
+void a_burst_of_releases_keeps_a_bounded_backlog() {
+#if defined(__APPLE__)
+    wait_for_device_releases();
+    const auto before = device_release_stats();
+    std::atomic<int> ran{0};
+    for (int i = 0; i < 12; ++i) {
+        release_device_in_background([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            ++ran;
+        });
+    }
+    wait_for_device_releases();
+    const auto after = device_release_stats();
+    check(ran.load() == 12, "a release in the burst did not run");
+    check(after.peak_pending <= gpu_runtime::detail::kMaxPendingDeviceReleases,
+          "more releases waited on the queue than its bound");
+    check(after.inline_released - before.inline_released >= 12 - gpu_runtime::detail::kMaxPendingDeviceReleases,
+          "handoffs past the bound did not run on the calling thread");
+    check(after.completed - before.completed == after.handed_over - before.handed_over,
+          "a queued release did not complete");
+#endif
+}
+
 void a_destroyed_surface_releases_its_device_later() {
     std::string error;
     if (!gpu_runtime::register_native_dawn_bootstrap("org.vellum.device-release-test", &error)) {
         std::printf("SKIP surface case: Dawn bootstrap unavailable: %s\n", error.c_str());
         return;
     }
-    // Several surfaces created and destroyed back to back, as a host does when
+    // Many surfaces created and destroyed back to back, as a host does when
     // an editor is closed and reopened quickly: every device is released, and
     // none is left waiting once the queue drains.
     const auto before = device_release_stats();
     int created = 0;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 32; ++i) {
         auto gpu = gpu_runtime::GpuSurface::create_dawn();
         if (!gpu || !gpu->initialize({.width = 64, .height = 64})) {
             if (i == 0) {
@@ -90,12 +113,14 @@ void a_destroyed_surface_releases_its_device_later() {
     }
     wait_for_device_releases();
     const auto after = device_release_stats();
+    const auto released = (after.completed - before.completed) + (after.inline_released - before.inline_released);
+    check(released == static_cast<unsigned>(created), "a destroyed surface's device was not released");
 #if defined(__APPLE__)
-    check(after.handed_over - before.handed_over == static_cast<unsigned>(created),
-          "a destroyed surface did not hand its device to the release queue");
+    check(after.handed_over - before.handed_over > 0,
+          "no destroyed surface handed its device to the release queue");
+    check(after.peak_pending <= gpu_runtime::detail::kMaxPendingDeviceReleases,
+          "closing surfaces back to back kept more devices waiting than the bound");
 #endif
-    check(after.completed - before.completed == static_cast<unsigned>(created),
-          "a handed-over device was not released");
     check(after.completed == after.handed_over, "releases were left pending after the queue drained");
 }
 
@@ -103,6 +128,7 @@ void a_destroyed_surface_releases_its_device_later() {
 
 int main() {
     slow_releases_do_not_block_the_caller();
+    a_burst_of_releases_keeps_a_bounded_backlog();
     a_destroyed_surface_releases_its_device_later();
     if (failures == 0) std::printf("PASS device release\n");
     return failures == 0 ? 0 : 1;
