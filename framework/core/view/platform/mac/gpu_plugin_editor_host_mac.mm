@@ -27,6 +27,7 @@
 #include <objc/runtime.h>
 #include <objc/message.h>
 #include <algorithm>
+#include <mutex>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -97,7 +98,8 @@ NSArray* editor_accessibility_children(VellumMirrorView* host) {
 }
 
 // CPU and Metal hosts share the same accessibility tree. The methods are added
-// to their common view class once when this image loads.
+// to their common view class once, when the first view is created, so loading
+// the image initializes no AppKit class.
 void add_method(Class cls, SEL selector, const char* return_type, id block) {
     char types[8];
     std::snprintf(types, sizeof types, "%s@:", return_type);
@@ -124,9 +126,6 @@ void install_view_accessibility() {
     });
 }
 
-__attribute__((constructor)) void install_view_accessibility_at_load() {
-    install_view_accessibility();
-}
 
 
 // ── Keyboard ownership ───────────────────────────────────────────────────────
@@ -1138,6 +1137,11 @@ Class host_class(bool shares_keyboard) {
     static Class owned = make_host_class("VellumOwnedKeyboardViewHost", false);
     return shares_keyboard ? shared : owned;
 }
+}
+
+void install_view_accessibility_once() {
+    static std::once_flag once;
+    std::call_once(once, install_view_accessibility);
 }
 
 std::unique_ptr<PluginViewHost> make_platform_plugin_view_host(View& root, const PluginViewHost::Options& o) {
