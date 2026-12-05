@@ -748,33 +748,44 @@ FRAMEWORK_TEST(a_backing_scale_change_is_painted_by_the_next_refresh_at_the_new_
     e.close();
 }
 
-// The display every editor window is on while a case's resolver is installed.
+// Two fake displays with different refresh intervals, and the one every
+// editor window is on while a case's seam is installed.
+constexpr std::uint32_t kFirstDisplay = 0x7e57'0001;
+constexpr std::uint32_t kSecondDisplay = 0x7e57'0002;
 std::uint32_t g_display = 0;
-float g_display_dt = 0.0f;
 
-bool resolve_test_display(void*, std::uint32_t& display, float& nominal_dt) {
+bool resolve_test_display(void*, std::uint32_t& display) {
     display = g_display;
-    nominal_dt = g_display_dt;
     return true;
 }
 
-struct DisplayResolverScope {
-    DisplayResolverScope() {
-        vellum::view::detail::set_plugin_editor_display_resolver(&resolve_test_display);
+// Answers for the display the link was bound to, so an interval reaches the
+// editor only through a bind.
+bool test_display_interval(std::uint32_t display, float& nominal_dt) {
+    if (display == kFirstDisplay) nominal_dt = 1.0f / 60.0f;
+    else if (display == kSecondDisplay) nominal_dt = 1.0f / 120.0f;
+    else return false;
+    return true;
+}
+
+struct DisplaySeamScope {
+    DisplaySeamScope() {
+        vellum::view::detail::set_plugin_editor_display_seam(&resolve_test_display,
+                                                             &test_display_interval);
     }
-    ~DisplayResolverScope() {
-        vellum::view::detail::set_plugin_editor_display_resolver(nullptr);
+    ~DisplaySeamScope() {
+        vellum::view::detail::set_plugin_editor_display_seam(nullptr, nullptr);
     }
 };
 
-// Moving the editor's window to another screen rebinds its frame driver to
-// that screen's display and takes that display's refresh interval.
+// Moving the editor's window to another screen rebinds its frame driver's
+// display link to that screen's display and takes that display's refresh
+// interval. Both are read from the link's own binding.
 FRAMEWORK_TEST(a_screen_change_rebinds_the_frame_driver_to_the_new_display) {
-    const DisplayResolverScope resolver;
-    constexpr std::uint32_t kFirst = 0x7e57'0001;
-    constexpr std::uint32_t kSecond = 0x7e57'0002;
+    const DisplaySeamScope seam;
+    constexpr std::uint32_t kFirst = kFirstDisplay;
+    constexpr std::uint32_t kSecond = kSecondDisplay;
     g_display = kFirst;
-    g_display_dt = 1.0f / 60.0f;
     PresentingEditor e;
     if (!e.open()) { e.close(); return; }
     std::uint32_t display = 0;
@@ -784,7 +795,6 @@ FRAMEWORK_TEST(a_screen_change_rebinds_the_frame_driver_to_the_new_display) {
     CHECK(bound && display == kFirst && dt == 1.0f / 60.0f);
     // The window is now on another display, at 120 Hz.
     g_display = kSecond;
-    g_display_dt = 1.0f / 120.0f;
     std::uint32_t unmoved = 0;
     float unmoved_dt = 0.0f;
     vellum::view::detail::plugin_editor_frame_link_binding(*e.editor.host, unmoved, unmoved_dt);

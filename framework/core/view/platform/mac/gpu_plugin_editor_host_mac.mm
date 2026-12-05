@@ -51,6 +51,7 @@ namespace {
 class MacPluginViewHost;
 Class host_class(bool shares_keyboard);
 PluginEditorDisplayResolver g_display_resolver = nullptr;
+PluginEditorDisplayInterval g_display_interval = nullptr;
 
 // Mirrors the order build_accessibility_elements() walks: every descendant of
 // the root, parents before children, keeping the views that pass the shared
@@ -1122,26 +1123,26 @@ public:
     // on none), and seed the first and wake frames' interval from it.
     void bind_frame_link_to_screen() {
         if (!frame_link_.is_open()) return;
-        std::uint32_t display = 0;
-        float nominal = 0.0f;
+        std::uint32_t resolved = 0;
         if (g_display_resolver != nullptr &&
-            g_display_resolver((__bridge void*)view_.window, display, nominal)) {
-            bound_display_ = display;
-            frame_link_.bind_to_display(bound_display_);
-            frame_pump_.set_nominal_dt(nominal);
-            return;
+            g_display_resolver((__bridge void*)view_.window, resolved)) {
+            bound_display_ = resolved;
+        } else {
+            NSScreen* screen = view_.window.screen ?: [NSScreen mainScreen];
+            NSNumber* number = screen.deviceDescription[@"NSScreenNumber"];
+            bound_display_ = number ? static_cast<CGDirectDisplayID>(number.unsignedIntValue)
+                                    : CGMainDisplayID();
         }
-        NSScreen* screen = view_.window.screen ?: [NSScreen mainScreen];
-        NSNumber* number = screen.deviceDescription[@"NSScreenNumber"];
-        bound_display_ = number ? static_cast<CGDirectDisplayID>(number.unsignedIntValue)
-                                : CGMainDisplayID();
         frame_link_.bind_to_display(bound_display_);
-        if (const float nominal = frame_link_.nominal_dt(); nominal > 0.0f)
-            frame_pump_.set_nominal_dt(nominal);
+        // The interval is the one of the display the link is now bound to.
+        float nominal = 0.0f;
+        if (g_display_interval == nullptr || !g_display_interval(frame_link_.display(), nominal))
+            nominal = frame_link_.nominal_dt();
+        if (nominal > 0.0f) frame_pump_.set_nominal_dt(nominal);
     }
     bool frame_link_binding(std::uint32_t& display, float& nominal_dt) const {
         if (!frame_link_.is_open()) return false;
-        display = bound_display_;
+        display = frame_link_.display();
         nominal_dt = frame_pump_.nominal_dt();
         return true;
     }
@@ -1512,8 +1513,10 @@ Class host_class(bool shares_keyboard) {
 }
 }
 
-void set_plugin_editor_display_resolver(PluginEditorDisplayResolver resolver) {
+void set_plugin_editor_display_seam(PluginEditorDisplayResolver resolver,
+                                    PluginEditorDisplayInterval interval) {
     g_display_resolver = resolver;
+    g_display_interval = interval;
 }
 
 bool plugin_editor_frame_link_binding(PluginViewHost& host, std::uint32_t& display,
