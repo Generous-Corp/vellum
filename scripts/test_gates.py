@@ -18,6 +18,14 @@ import unittest
 import zipfile
 
 
+# Fixture repositories must not read the developer's git configuration. A
+# global tag.gpgsign, for one, turns every bare `git tag` into an annotated tag
+# that needs a message; CI runners have no global configuration at all. Every
+# git this process starts, in a fixture or in the code under test, inherits this.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+
+
 SCRIPTS = Path(__file__).resolve().parent
 EM_DASH = "—"
 
