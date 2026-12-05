@@ -565,7 +565,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
         target_compile_options(vellum-framework-plugin-view-host-teardown-test PRIVATE -fobjc-arc)
         target_link_libraries(vellum-framework-plugin-view-host-teardown-test PRIVATE
-            "-framework AppKit" "-framework QuartzCore")
+            "-framework AppKit" "-framework Metal" "-framework QuartzCore")
         set_tests_properties(vellum.framework.plugin-view-host-teardown PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-teardown)
