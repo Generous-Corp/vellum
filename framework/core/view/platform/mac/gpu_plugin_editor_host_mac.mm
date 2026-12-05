@@ -428,6 +428,7 @@ public:
     ~MacPluginViewHost() override {
         alive_->store(false, std::memory_order_release);
         // Stopping waits for a callback in flight, so none runs past here.
+        // alive_ is already false: nothing is delivered to the editor.
         stop_frame_link();
         remove_frame_clock();
         view_.repaintBlock = nil;
@@ -447,8 +448,10 @@ public:
         install_frame_clock();
         if (p && view_ && view_.superview != p) {
             // The link is bound to the old window's screen; the paint below
-            // starts it again for the new one when the editor needs it.
-            stop_frame_link();
+            // starts it again for the new one when the editor needs it. Held
+            // drag motion is delivered by the stop, and the editor it reaches
+            // may destroy this host: nothing below runs then.
+            if (!stop_frame_link()) return;
             [view_ removeFromSuperview];
             // A new parent composites this layer from scratch: its first
             // frame goes out with the transaction that inserts it.
@@ -472,7 +475,9 @@ public:
     }
     bool is_attached() const noexcept override { return view_ && view_.superview != nil; }
     void detach() override {
-        stop_frame_link();
+        // Held drag motion is delivered by the stop; the editor may destroy
+        // this host from it.
+        if (!stop_frame_link()) return;
         remove_frame_clock();
         [view_ removeFromSuperview];
     }
@@ -561,6 +566,9 @@ public:
         return paint();
     }
     std::size_t presented_frame_count() const override { return presented_frame_count_; }
+    std::uint32_t frame_driver_display() const override {
+        return frame_link_.is_open() ? static_cast<std::uint32_t>(bound_display_) : 0;
+    }
     std::vector<uint8_t> capture_back_buffer_png() override {
         if (!gpu_ready_ || !gpu_->begin_frame()) return {};
         auto* c = skia_->begin_frame();
@@ -591,7 +599,17 @@ public:
         // Focus can change without an input event (a script focuses or blurs a
         // field); a frame is where that is noticed.
         if (shares_keyboard_) sync_key_focus(view_, true);
-        if (!root_presentation_allowed() || paint_held_) return false;
+        if (!root_presentation_allowed()) {
+            // Nothing is presented while the open is deferred, but the editor's
+            // frame callbacks run: the link starts for a subscriber or an
+            // animation, and ticks until they are done. A request made now is
+            // answered by the paint that resume_presentation() asks for, so it
+            // must not keep the link dispatching in the meantime.
+            needs_repaint_.store(false, std::memory_order_relaxed);
+            update_frame_link();
+            return false;
+        }
+        if (paint_held_) return false;
         // An ordinary present lands when the GPU finishes, asynchronously,
         // while this view's insertion or resize reaches the window server with
         // the next Core Animation commit. When the commit wins, the window
@@ -814,8 +832,11 @@ public:
         if (const float nominal = frame_link_.nominal_dt(); nominal > 0.0f)
             frame_pump_.set_nominal_dt(nominal);
     }
-    void stop_frame_link() {
-        if (!frame_link_.is_open()) return;
+    // Stops the link. Held drag motion is delivered on the way out, and the
+    // editor it reaches may destroy this host: returns false then, and the
+    // caller must not touch the host again.
+    bool stop_frame_link() {
+        if (!frame_link_.is_open()) return true;
         view_.coalescePointerInput = NO;
         frame_link_.stop();
         if (screen_observer_) {
@@ -831,7 +852,15 @@ public:
         // Nothing releases held motion once the link is stopped: deliver it
         // now, unless the host is being destroyed. A repaint it asks for takes
         // the run-loop path.
-        if (alive_->load(std::memory_order_acquire)) [view_ flushCoalescedPointerInput];
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        if (!alive->load(std::memory_order_acquire)) return false;
+#if __has_feature(objc_arc)
+        VellumMirrorMetalView* view = view_;
+#else
+        VellumMirrorMetalView* view = [[view_ retain] autorelease];
+#endif
+        [view flushCoalescedPointerInput];
+        return alive->load(std::memory_order_acquire);
     }
     // Runs on the display link's thread and reads only atomics. A refresh with
     // nothing to do is recorded as skipped and asks the main thread to stop the

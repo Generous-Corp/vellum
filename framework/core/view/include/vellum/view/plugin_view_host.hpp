@@ -265,6 +265,11 @@ public:
     /// return zero.
     virtual std::size_t presented_frame_count() const { return 0; }
 
+    /// The display the host's frame driver is bound to while it runs, or 0
+    /// when no driver runs. Hosts without a display-paced driver return 0.
+    /// For installed-consumer and framework tests.
+    virtual std::uint32_t frame_driver_display() const { return 0; }
+
     /// Allow the root view to be painted after a deferred open. UI thread
     /// only. Idempotent. Platform hosts that support deferral schedule their
     /// first root frame here. Base-class hosts simply request a repaint.
