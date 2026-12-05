@@ -125,6 +125,52 @@ class CMakeTruth(unittest.TestCase):
         for value in ("OFF", "FALSE", "NO", "N", "0", "", "IGNORE", "NOTFOUND"):
             self.assertFalse(ct.cmake_true(value), value)
 
+    def test_variable_reads_follow_cmake(self):
+        # The build reads these options as if(<variable>): any value that is
+        # not a false constant is true, and NOTFOUND matches case-sensitively.
+        for value in ("custom", "0.0", "00", "-1", "notfound", "x-notfound", " OFF"):
+            self.assertTrue(ct.cmake_true(value), repr(value))
+        for value in ("-NOTFOUND", "VELLUM_BUILD_TESTS-NOTFOUND", "off", "ignore", "no", "OFF "):
+            self.assertFalse(ct.cmake_true(value), repr(value))
+
+
+class ConsumerGate(unittest.TestCase):
+    """A tracing-on build runs the consumer-image check whenever tests are on."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.build = Path(self.dir.name)
+        pin = {"version": "v1", "sha256": "0" * 64}
+        for patcher in (mock.patch.object(ct, "pins", return_value=pin),
+                        mock.patch.object(ct, "consumer_errors", return_value=["CONSUMER"])):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.consumer = ct.consumer_errors
+
+    def errors_with_tests(self, value: str, image: bool) -> list[str]:
+        (self.build / "CMakeCache.txt").write_text(
+            f"{ct.OPTION}:BOOL=ON\nVELLUM_PERFETTO_VERSION:STRING=v1\n"
+            f"VELLUM_PERFETTO_SHA256:STRING={'0' * 64}\nVELLUM_BUILD_TESTS:BOOL={value}\n",
+            encoding="utf-8")
+        if image:
+            (self.build / ct.CONSUMER_IMAGE).parent.mkdir(parents=True, exist_ok=True)
+            (self.build / ct.CONSUMER_IMAGE).write_bytes(b"")
+        return ct.build_errors(self.build, self.build, "on")
+
+    def test_a_custom_tests_value_still_checks_the_consumer_image(self):
+        self.assertIn("CONSUMER", self.errors_with_tests("custom", image=True))
+        self.consumer.assert_called_once()
+
+    def test_a_custom_tests_value_without_the_image_fails(self):
+        errors = self.errors_with_tests("custom", image=False)
+        self.assertTrue(any(str(ct.CONSUMER_IMAGE) in e for e in errors), errors)
+
+    def test_a_notfound_tests_value_skips_the_consumer_image(self):
+        errors = self.errors_with_tests("VELLUM_BUILD_TESTS-NOTFOUND", image=True)
+        self.assertNotIn("CONSUMER", errors)
+        self.consumer.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

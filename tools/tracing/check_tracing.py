@@ -181,14 +181,20 @@ def adapter_errors(ninja_text: str, build: Path) -> list[str]:
 
 
 def cmake_true(value: str) -> bool:
-    """CMake's if(<constant>) truth: 1, ON, YES, TRUE, Y, or a non-zero number."""
-    value = value.strip()
-    if value.upper() in ("ON", "YES", "TRUE", "Y"):
-        return True
-    try:
-        return float(value) != 0
-    except ValueError:
+    """CMake's truth for a cache variable read as if(<variable>).
+
+    The build reads these options by name (if(VELLUM_BUILD_TESTS)), so a value
+    is true unless it is one of CMake's false constants: the empty string, 0,
+    OFF, NO, FALSE, N or IGNORE (any case), exactly NOTFOUND, or anything ending
+    in -NOTFOUND. Any other value, including an arbitrary word such as `custom`
+    or a number such as 0.0, counts as true. The NOTFOUND spellings are
+    case-sensitive. CMake drops trailing whitespace when it loads a cache entry
+    but keeps leading whitespace, so " OFF" is true and "OFF " is false.
+    """
+    value = value.rstrip()
+    if value.upper() in ("", "0", "OFF", "NO", "FALSE", "N", "IGNORE"):
         return False
+    return not (value == "NOTFOUND" or value.endswith("-NOTFOUND"))
 
 
 def consumer_errors(image: Path) -> list[str]:

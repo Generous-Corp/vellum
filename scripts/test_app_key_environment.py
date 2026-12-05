@@ -77,15 +77,11 @@ MAIN_REFS = "main refs only"
 # Jobs that read the key but do not declare the environment yet, with the refs
 # each can run on. The change that adds `environment: app-key` to a job removes
 # its entry here.
+#
+# version-at-land.yml is a release workflow: check_release_policy.py's
+# RUN_ALLOWLIST pins its job settings and the base branch's copy judges a pull
+# request, so its environment line lands after the allowlist variant does.
 PENDING = {
-    ("authority-activation.yml", "authority-active"): ANY_REF,
-    ("authority-release.yml", "finalize-authority-release"): ANY_REF,
-    ("pulp-observatory-receiver.yml", "receiver"): ANY_REF,
-    ("pulp-observatory-watchdog.yml", "watchdog"): ANY_REF,
-    ("release-publish-rehearsal.yml", "rehearse-publication"): ANY_REF,
-    ("release-publish-rehearsal.yml", "clean-rehearsal"): ANY_REF,
-    ("sdk-release.yml", "finalize-sdk-release"): MAIN_REFS,
-    ("sdk-release.yml", "clean-dry-run"): MAIN_REFS,
     ("version-at-land.yml", "push"): ANY_REF,
 }
 
