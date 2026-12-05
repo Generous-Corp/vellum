@@ -17,10 +17,11 @@
 // Sinks: `set_log_sink` installs one process-wide callback that receives
 // (level, category, message) for every record. It is the hook for file logs
 // (`FileLogSink`), test capture (`CaptureLogSink`) and diagnostics surfaces; see
-// <vellum/runtime/log_sink.hpp>. The registry belongs to the runtime library
-// the image links: a plug-in and its host link their own copies, which keeps
-// one plug-in's sink from receiving another's records, while the plug-in's own
-// images (its binary and the Vellum libraries beside it) share one.
+// <vellum/runtime/log_sink.hpp>. The registry belongs to the loaded runtime
+// image, so every caller that shares that image shares one sink. Images that
+// load their own copy of the runtime library (a plug-in bundle beside its host,
+// for example) each have their own registry and do not see each other's
+// records.
 //
 // Two builds of this header exist side by side. The Vellum libraries, and
 // every target that links one, compile with VELLUM_RUNTIME_LOG_SHARED_STATE

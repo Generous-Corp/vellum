@@ -65,6 +65,22 @@ class SdkArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(module["InstallError"], "invalid SDK runtime image paths"):
             module["runtime_images"](json.dumps(images).encode())
 
+    def test_runtime_image_manifest_requires_the_shared_log_definition(self) -> None:
+        module = runpy.run_path(str(REPO / "scripts/install_core.py"))
+        images = {
+            "provider": "lib/libvellum-skia-dawn-provider.dylib",
+            "canvas": "mirror/lib/libvellum-mirror-canvas.dylib",
+            "foundation": "mirror/lib/libvellum-mirror-foundation.dylib",
+            "state-core": "mirror/lib/libvellum-mirror-state-core.dylib",
+        }
+        # A manifest from before compile_definitions existed is still read.
+        self.assertEqual(module["runtime_images"](json.dumps(images).encode()), images)
+        for definitions in ([], ["UNRELATED=1"], ["VELLUM_RUNTIME_LOG_SHARED_STATE=0"]):
+            with self.subTest(definitions=definitions):
+                manifest = {**images, "compile_definitions": definitions}
+                with self.assertRaisesRegex(module["InstallError"], "invalid SDK runtime image paths"):
+                    module["runtime_images"](json.dumps(manifest).encode())
+
     def test_installed_backend_inspection_does_not_write_bytecode(self) -> None:
         module = runpy.run_path(str(VALIDATOR))
         load_backend = module["load_installed_native_backend"]

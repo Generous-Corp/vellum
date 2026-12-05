@@ -24,8 +24,20 @@ constexpr char kProviderLogProbeSymbol[] = "vellum_gpu_runtime_log_delivery_prob
 // local_provider_log_probe.cpp in the control).
 constexpr std::string_view kProviderLogProbeMessage = "mirror-provider-log-delivery-probe";
 
-bool provider_log_reaches_this_sink(void* provider, bool* local_control_seen,
-                                    const char* local_control_path) {
+// Whether `function` is defined by the image loaded from `image_path`. dlsym on
+// a library handle also searches that library's dependencies, so a handle alone
+// does not say which image defines a symbol.
+bool defined_by(void* function, const char* image_path) {
+    Dl_info info{};
+    return dladdr(function, &info) != 0 && info.dli_fname != nullptr &&
+           std::strcmp(info.dli_fname, image_path) == 0;
+}
+
+// Result codes: 0 the provider's own probe reached this sink; 1 it did not;
+// 2 the probe resolved from the provider handle is defined by another image;
+// 3 the defining-image check accepted a probe another image defines; 4 setup.
+int provider_log_reaches_this_sink(void* provider, const char* provider_path,
+                                   bool* local_control_seen, const char* local_control_path) {
     static bool seen = false;
     auto previous = mirror_runtime::set_log_sink(
         [](mirror_runtime::LogLevel, std::string_view, std::string_view message) {
@@ -37,12 +49,16 @@ bool provider_log_reaches_this_sink(void* provider, bool* local_control_seen,
     // must not reach this consumer's shared sink.
     void* const local_control = dlopen(local_control_path, RTLD_NOW | RTLD_LOCAL);
     if (local_control == nullptr)
-        return false;
+        return 4;
     using LogProbe = void (*)();
     auto const local_probe = reinterpret_cast<LogProbe>(
         dlsym(local_control, kProviderLogProbeSymbol));
     if (local_probe == nullptr)
-        return false;
+        return 4;
+    // Control for the check below: a probe that another image defines is
+    // rejected as the provider's.
+    if (defined_by(reinterpret_cast<void*>(local_probe), provider_path))
+        return 3;
     local_probe();
     *local_control_seen = seen;
     seen = false;
@@ -50,10 +66,14 @@ bool provider_log_reaches_this_sink(void* provider, bool* local_control_seen,
     auto const provider_probe = reinterpret_cast<LogProbe>(
         dlsym(provider, kProviderLogProbeSymbol));
     if (provider_probe == nullptr)
-        return false;
+        return 4;
+    // The record must come from provider code, not from a dependency the
+    // handle search reached that also logs through the shared registry.
+    if (!defined_by(reinterpret_cast<void*>(provider_probe), provider_path))
+        return 2;
     provider_probe();
     mirror_runtime::set_log_sink(std::move(previous));
-    return seen;
+    return seen ? 0 : 1;
 }
 
 } // namespace
@@ -112,8 +132,12 @@ int main(int argc, char** argv) {
     // Resolve the probe from the provider handle itself. A dependency's
     // accessor cannot make this check pass without provider-originated delivery.
     bool local_control_seen = false;
-    if (!provider_log_reaches_this_sink(provider, &local_control_seen, argv[3]))
-        return 9;
+    switch (provider_log_reaches_this_sink(provider, provider_path, &local_control_seen, argv[3])) {
+    case 0: break;
+    case 2: return 11;
+    case 3: return 12;
+    default: return 9;
+    }
     if (local_control_seen)
         return 10;
     void* const shared = dlsym(provider, VELLUM_MIRROR_LOG_REGISTRY_SYMBOL);
