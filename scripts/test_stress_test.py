@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 SCRIPT = Path(__file__).resolve().parent / "stress_test.py"
@@ -25,8 +27,11 @@ FAKE_CTEST = textwrap.dedent("""\
     run = int(state.read_text() or "0") + 1 if state.exists() else 1
     state.write_text(str(run))
     if str(run) in os.environ.get("FAKE_HANG", "").split(","):
-        import time
-        time.sleep(30)
+        # Hang in a grandchild, as ctest's test binary would.
+        import subprocess
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        Path(os.environ["FAKE_STATE"] + ".pid").write_text(str(child.pid))
+        child.wait()
     if str(run) in os.environ.get("FAKE_FAIL", "").split(","):
         print("/w/tools/framework-tests/foo_test.mm:114: CHECK(most <= 1) failed")
         sys.exit(8)
@@ -90,6 +95,18 @@ class StressTestTest(unittest.TestCase):
         self.assertIn("2 passed, 1 failed of 3 runs", result.stdout)
         self.assertIn("timed out after 2 s", result.stdout)
         self.assertIn("timed out after 2 s", (self.dir / "logs" / "run-0002.log").read_text())
+        # The hung grandchild was killed too; allow a moment for it to be reaped.
+        hung = int((self.dir / "state.pid").read_text())
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(hung, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(hung, 9)
+            self.fail(f"the hung test process {hung} outlived its timed-out run")
 
     def test_a_selection_of_no_test_is_an_error_not_a_pass(self) -> None:
         result = self.run_script(3, selected=0)

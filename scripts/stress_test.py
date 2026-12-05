@@ -34,6 +34,7 @@ import collections
 import multiprocessing
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -93,18 +94,25 @@ def main(argv: list[str] | None = None) -> int:
     started = time.monotonic()
     try:
         for i in range(1, args.iterations + 1):
+            # ctest runs in its own process group, so a timeout stops the test
+            # it launched as well, not only ctest.
+            run = subprocess.Popen(
+                [args.ctest, "--test-dir", str(args.build_dir), "-R", args.regex,
+                 "-V" if args.keep_all else "--output-on-failure"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                start_new_session=True)
             try:
-                result = subprocess.run(
-                    [args.ctest, "--test-dir", str(args.build_dir), "-R", args.regex,
-                     "-V" if args.keep_all else "--output-on-failure"],
-                    capture_output=True, text=True, timeout=args.timeout)
-                output = result.stdout + result.stderr
-                returncode = result.returncode
-            except subprocess.TimeoutExpired as expired:
-                partial = [p.decode(errors="replace") if isinstance(p, bytes) else p
-                           for p in (expired.stdout, expired.stderr) if p]
+                stdout, stderr = run.communicate(timeout=args.timeout)
+                returncode = run.returncode
+                output = stdout + stderr
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(run.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                stdout, stderr = run.communicate()
                 timed_out = f"run timed out after {args.timeout:g} s"
-                output = "".join(partial) + f"\nstress_test: {timed_out}\n"
+                output = stdout + stderr + f"\nstress_test: {timed_out}\n"
                 returncode = None
             if args.keep_all:
                 (log_dir / f"run-{i:04d}.log").write_text(output)
