@@ -27,6 +27,18 @@
 #include <memory>
 #include <string>
 
+// A window whose backing scale a test can change, as moving it to a screen
+// of another scale does.
+@interface ScaledWindow : NSWindow
+@property(nonatomic) CGFloat scaleOverride;  // 0: the screen's own
+@end
+
+@implementation ScaledWindow
+- (CGFloat)backingScaleFactor {
+    return self.scaleOverride > 0 ? self.scaleOverride : [super backingScaleFactor];
+}
+@end
+
 namespace {
 
 using namespace vellum::view;
@@ -472,6 +484,129 @@ FRAMEWORK_TEST(a_deferred_editor_ticks_its_subscribers_before_it_presents) {
     CHECK(editor.presents() > 0);  // control: the editor presents once resumed
     run_main_loop_for(0.1);
     editor.close();
+}
+
+// Records the GPU surface size each frame is painted at.
+class SizeRecorder : public Counter {
+public:
+    void paint(vellum::canvas::Canvas& canvas) override {
+        Counter::paint(canvas);
+        if (gpu == nullptr) return;
+        width = gpu->width();
+        height = gpu->height();
+    }
+    vellum::render::GpuSurface* gpu = nullptr;
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
+
+// An editor that has presented an ordinary frame, with its display link kept
+// running by an activity probe that never paints.
+struct PresentingEditor {
+    SizeRecorder root;
+    Editor editor;
+    int looks = 0;
+    int probe = -1;
+
+    bool open(Class window_class = [NSWindow class]) {
+        if (!editor.open(root, Editor::default_options(), window_class)) return false;
+        root.gpu = editor.host->gpu_surface();
+        run_main_loop_for(0.2);
+        FrameClock* clock = root.frame_clock();
+        CHECK(clock != nullptr);
+        if (!clock) return false;
+        int* counter = &looks;
+        probe = clock->subscribe_activity([counter](float) { ++*counter; });
+        const std::size_t before = editor.presents();
+        root.request_repaint();
+        framework_test::run_main_loop_until(
+            [&] { return editor.presents() > before && looks >= 2; });
+        run_main_loop_for(0.1);
+        CHECK(editor.presents() > before && looks >= 2);
+        return editor.presents() > before && looks >= 2;
+    }
+
+    // What one change did: whether it presented or resized the GPU surface
+    // before returning, and the frames the next refreshes presented.
+    struct Outcome {
+        bool presented_at_once = false;
+        bool resized_at_once = false;
+        std::size_t frames = 0;
+        uint32_t painted_width = 0;
+        uint32_t painted_height = 0;
+    };
+
+    template <typename Change>
+    Outcome apply(Change change) {
+        vellum::render::GpuSurface* gpu = editor.host->gpu_surface();
+        const std::size_t before = editor.presents();
+        const uint32_t width = gpu->width();
+        const uint32_t height = gpu->height();
+        change();
+        Outcome out;
+        out.presented_at_once = editor.presents() != before;
+        out.resized_at_once = gpu->width() != width || gpu->height() != height;
+        framework_test::run_main_loop_until([&] { return editor.presents() > before; });
+        // Long enough for any further frame the change asked for.
+        run_main_loop_for(0.2);
+        out.frames = editor.presents() - before;
+        out.painted_width = root.width;
+        out.painted_height = root.height;
+        return out;
+    }
+
+    void close() {
+        if (FrameClock* clock = root.frame_clock(); clock && probe >= 0)
+            clock->unsubscribe_activity(probe);
+        editor.close();
+    }
+};
+
+// A live resize of an editor that already presents does no GPU work inside
+// the resize call: the next refresh reconfigures the surfaces and presents
+// one frame at the new size.
+FRAMEWORK_TEST(a_live_resize_is_painted_by_the_next_refresh_at_the_new_size) {
+    PresentingEditor e;
+    if (!e.open()) { e.close(); return; }
+    vellum::render::GpuSurface* gpu = e.editor.host->gpu_surface();
+    const uint32_t scale = gpu->width() / static_cast<uint32_t>(kWidth);
+    const auto out = e.apply([&] { e.editor.host->set_size(300, 150); });
+    std::printf("resize to 300x150 at scale %u: presented at once %d, surface resized at once "
+                "%d, %zu frame(s), painted at %ux%u\n",
+                scale, out.presented_at_once, out.resized_at_once, out.frames,
+                out.painted_width, out.painted_height);
+    CHECK(!out.presented_at_once);
+    CHECK(!out.resized_at_once);
+    CHECK(out.frames == 1);
+    CHECK(out.painted_width == 300 * scale);
+    CHECK(out.painted_height == 150 * scale);
+    e.close();
+}
+
+// The same for a backing-scale change, as moving to a screen of another scale
+// makes.
+FRAMEWORK_TEST(a_backing_scale_change_is_painted_by_the_next_refresh_at_the_new_scale) {
+    PresentingEditor e;
+    if (!e.open([ScaledWindow class])) { e.close(); return; }
+    vellum::render::GpuSurface* gpu = e.editor.host->gpu_surface();
+    const uint32_t scale = gpu->width() / static_cast<uint32_t>(kWidth);
+    const uint32_t next = scale == 2 ? 1 : 2;
+    auto* window = (ScaledWindow*)e.editor.window;
+    NSView* view = e.editor.view;
+    const auto out = e.apply([&] {
+        window.scaleOverride = next;
+        [view viewDidChangeBackingProperties];
+    });
+    std::printf("backing scale %u to %u: presented at once %d, surface resized at once %d, "
+                "%zu frame(s), painted at %ux%u\n",
+                scale, next, out.presented_at_once, out.resized_at_once, out.frames,
+                out.painted_width, out.painted_height);
+    CHECK(!out.presented_at_once);
+    CHECK(!out.resized_at_once);
+    CHECK(out.frames == 1);
+    CHECK(out.painted_width == static_cast<uint32_t>(kWidth) * next);
+    CHECK(out.painted_height == static_cast<uint32_t>(kHeight) * next);
+    e.close();
 }
 
 // A drag handler that closes the editor, as a plug-in that tears its editor
