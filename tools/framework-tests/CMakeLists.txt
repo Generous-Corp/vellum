@@ -474,6 +474,18 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "-framework AppKit" "-framework QuartzCore")
         set_tests_properties(vellum.framework.plugin-view-host-first-frame PROPERTIES TIMEOUT 120)
         vellum_framework_gpu_probe(plugin-view-host-first-frame)
+        # A plug-in editor's host view takes the first press in a non-key
+        # window. The window is never ordered in.
+        vellum_add_framework_test(plugin-view-host-first-mouse
+            SOURCES plugin_view_host_first_mouse_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-first-mouse-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-plugin-view-host-first-mouse-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-first-mouse-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-first-mouse PROPERTIES TIMEOUT 60)
+        vellum_framework_gpu_probe(plugin-view-host-first-mouse)
         # The editor trace slices: emitted by a tracing build (read back from
         # the trace file) and absent from an untraced one.
         vellum_add_framework_test(editor-trace-slices
@@ -510,17 +522,62 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
         set_tests_properties(vellum.framework.gpu-window-host-stationary-hover PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(gpu-window-host-stationary-hover)
+        # A view that repaints from its own paint() keeps animating in the GPU
+        # window host, and an idle one stops. The window is never ordered in.
+        vellum_add_framework_test(gpu-window-host-paint-request
+            SOURCES gpu_window_host_paint_request_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-gpu-window-host-paint-request-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-gpu-window-host-paint-request-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-gpu-window-host-paint-request-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.gpu-window-host-paint-request PROPERTIES
+            TIMEOUT 60)
+        vellum_framework_gpu_probe(gpu-window-host-paint-request)
+        # A plug-in editor that repaints from its own paint() is painted one
+        # queued frame per main-queue turn and never inside its own paint. The
+        # window is never ordered in.
+        vellum_add_framework_test(plugin-view-host-reentrant-paint
+            SOURCES plugin_view_host_reentrant_paint_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-reentrant-paint-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-plugin-view-host-reentrant-paint-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-reentrant-paint-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-reentrant-paint PROPERTIES
+            TIMEOUT 60)
+        vellum_framework_gpu_probe(plugin-view-host-reentrant-paint)
+        # A click leaves a plug-in editor's frame rate where it was: an idle
+        # editor paints nothing after it, and one the embedding ticks keeps its
+        # rate. The window is never ordered in.
+        vellum_add_framework_test(plugin-view-host-idle-after-click
+            SOURCES plugin_view_host_idle_after_click_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-idle-after-click-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-plugin-view-host-idle-after-click-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-idle-after-click-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-idle-after-click PROPERTIES
+            TIMEOUT 60)
+        vellum_framework_gpu_probe(plugin-view-host-idle-after-click)
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
             "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
             "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
-            "editor_trace_slices_test.mm")
+            "plugin_view_host_first_mouse_test.mm"
+            "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
+            "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm")
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
         "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
-        "editor_trace_slices_test.mm")
+        "plugin_view_host_first_mouse_test.mm"
+        "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
+        "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
@@ -828,6 +885,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-key-ownership PROPERTIES TIMEOUT 60)
 
+    # The keyboard contract a plug-in editor keeps with its DAW, ported from the
+    # cases Pulp's own plug-in host is held to; the window is never ordered in.
+    vellum_add_framework_test(plugin-view-host-key-contract
+        SOURCES plugin_view_host_key_contract_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-key-contract-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-key-contract PROPERTIES TIMEOUT 60)
+
     # Modifier-key changes through the plug-in
     # view host; the window is never ordered in.
     vellum_add_framework_test(plugin-view-host-modifier-keys
@@ -865,6 +931,7 @@ else()
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
         plugin_view_host_native_child_test.mm
         plugin_view_host_key_ownership_test.mm
+        plugin_view_host_key_contract_test.mm
         plugin_view_host_modifier_keys_test.mm
         mac_window_host_stationary_hover_test.mm
         plugin_view_host_stationary_hover_test.mm)

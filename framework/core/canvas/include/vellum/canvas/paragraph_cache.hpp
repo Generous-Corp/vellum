@@ -45,6 +45,13 @@
 /// kProbationIdle. Plug-in editor hosts trim the cache when they close and
 /// clear it when the last one closes, so a closed editor leaves no text behind.
 ///
+/// The key includes the text and the size, so each distinct string at each
+/// size can become its own entry: a readout formatted
+/// at every value during a drag, or a label whose font size scales
+/// continuously with the window, churns the cache with entries that may never
+/// be drawn again. Show readouts at the precision the label displays and
+/// change scaled font sizes in steps.
+///
 /// Windows can paint on different threads, so the map is guarded by a mutex
 /// and every use of an entry holds that entry's own mutex: SkParagraph
 /// mutates itself while painting and in queries. Entries are destroyed outside
