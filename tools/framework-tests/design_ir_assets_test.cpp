@@ -576,12 +576,13 @@ FRAMEWORK_TEST(a_hard_linked_design_file_loads_with_a_warning) {
         std::string codes;
         for (const auto& code : diagnostic_codes(linked)) codes += code + " ";
         std::error_code count_error;
+        const auto link_count = fs::hard_link_count(design / "linked.png", count_error);
         std::printf("hard-link case: diagnostic codes [%s], assets %zu, hash empty %d, "
-                    "hard_link_count %ju\n",
+                    "hard_link_count %s\n",
                     codes.c_str(), linked.assets.size(),
                     linked.assets.empty() ? -1 : (linked.assets[0].content_hash.empty() ? 1 : 0),
-                    static_cast<std::uintmax_t>(
-                        fs::hard_link_count(design / "linked.png", count_error)));
+                    count_error ? ("error: " + count_error.message()).c_str()
+                                : std::to_string(link_count).c_str());
     }
     CHECK(diagnostic_codes(linked) == std::vector<std::string>{"asset-hard-linked"});
     CHECK(linked.assets.size() == 1 && !linked.assets[0].content_hash.empty());
