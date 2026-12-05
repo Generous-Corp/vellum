@@ -63,5 +63,73 @@ class SymbolInspection(unittest.TestCase):
         self.assertTrue(any("failed" in e for e in errors), errors)
 
 
+PIN = {"version": "v57.2", "sha256": "c" * 64}
+
+
+class PackageConfig(unittest.TestCase):
+    def config(self, tracing, version="", digest=""):
+        return (f"set(Vellum_TRACING {tracing})\n"
+                f'set(Vellum_PERFETTO_VERSION "{version}")\n'
+                f'set(Vellum_PERFETTO_SHA256 "{digest}")\n')
+
+    def test_on_and_off_builds_record_their_state(self):
+        self.assertEqual(ct.package_config_errors(self.config("ON", "v57.2", "c" * 64), "on", PIN), [])
+        self.assertEqual(ct.package_config_errors(self.config("OFF"), "off", None), [])
+
+    def test_a_mismatched_state_or_pin_fails(self):
+        cases = [(self.config("OFF"), "on", PIN),
+                 (self.config("ON", "v57.1", "c" * 64), "on", PIN),
+                 (self.config("ON", "v57.2", "d" * 64), "on", PIN),
+                 (self.config("ON", "v57.2", "c" * 64), "off", None),
+                 (self.config("OFF", "v57.2", "c" * 64), "off", None)]
+        for text, expect, pin in cases:
+            with self.subTest(text=text, expect=expect):
+                self.assertTrue(ct.package_config_errors(text, expect, pin))
+
+    def test_the_lines_configure_writes_parse_without_their_quotes(self):
+        # Verbatim from a generated VellumConfig.cmake: a quoted value is read
+        # without its closing quote, and an empty quoted value as empty.
+        generated_on = (
+            "# compiles against the same release. OFF, with empty pins, otherwise.\n"
+            "set(Vellum_TRACING ON)\n"
+            'set(Vellum_PERFETTO_VERSION "v57.2")\n'
+            'set(Vellum_PERFETTO_SHA256 "' + "c" * 64 + '")\n'
+            "\ncheck_required_components(Vellum)\n")
+        generated_off = ("set(Vellum_TRACING OFF)\n"
+                         'set(Vellum_PERFETTO_VERSION "")\n'
+                         'set(Vellum_PERFETTO_SHA256 "")\n')
+        self.assertEqual(ct.package_config_errors(generated_on, "on", PIN), [])
+        self.assertEqual(ct.package_config_errors(generated_off, "off", None), [])
+        # Control: a value that really carries a stray quote is a mismatch.
+        stray = generated_on.replace('"v57.2"', '"v57.2\\""')
+        self.assertTrue(ct.package_config_errors(stray, "on", PIN))
+
+    def test_empty_quoted_value_is_preserved(self):
+        text = 'set(Vellum_PERFETTO_VERSION "")\n'
+        self.assertEqual(ct.package_config_value(text, "Vellum_PERFETTO_VERSION"), "")
+
+    def test_quoted_empty_and_unquoted_values_parse_exactly(self):
+        quoted = ('set(Vellum_TRACING ON)\n'
+                  'set(Vellum_PERFETTO_VERSION "v57.2")\n'
+                  'set(Vellum_PERFETTO_SHA256 "' + "c" * 64 + '")\n')
+        self.assertEqual(ct.package_config_errors(quoted, "on", PIN), [])
+        empty = 'set(Vellum_TRACING OFF)\nset(Vellum_PERFETTO_VERSION "")\nset(Vellum_PERFETTO_SHA256 "")\n'
+        self.assertEqual(ct.package_config_errors(empty, "off", None), [])
+        unquoted = ("set(Vellum_TRACING ON)\nset(Vellum_PERFETTO_VERSION v57.2)\n"
+                    "set(Vellum_PERFETTO_SHA256 " + "c" * 64 + ")\n")
+        self.assertEqual(ct.package_config_errors(unquoted, "on", PIN), [])
+
+    def test_a_quote_on_one_side_only_fails(self):
+        for broken in ('"v57.2', 'v57.2"'):
+            with self.subTest(value=broken):
+                text = self.config("ON", "v57.2", "c" * 64).replace('"v57.2"', broken)
+                self.assertTrue(ct.package_config_errors(text, "on", PIN), text)
+
+    def test_a_missing_or_repeated_setting_fails(self):
+        self.assertTrue(ct.package_config_errors("set(Vellum_TRACING ON)\n", "on", PIN))
+        doubled = self.config("OFF") + "set(Vellum_TRACING ON)\n"
+        self.assertTrue(ct.package_config_errors(doubled, "off", None))
+
+
 if __name__ == "__main__":
     unittest.main()
