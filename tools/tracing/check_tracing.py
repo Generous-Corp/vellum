@@ -150,12 +150,14 @@ def framework_compiles(ninja_text: str) -> list[tuple[str, str]]:
     found = []
     for block in ninja_text.split("\nbuild ")[1:]:
         head, _, body = block.partition("\n\n")
-        first = head.splitlines()[0]
-        statement = re.match(r"\S+\.o:\s+\S*COMPILER__\S+\s+(\S*/framework/core/\S+)", first)
+        statement = re.search(
+            r"(?m)^(?P<object>\S+\.o):\s+\S+\s+(?P<source>(?:\S*/)?framework/core/\S+)",
+            head,
+        )
         if not statement:
             continue
         defines = re.search(r"^\s*DEFINES = (.*)$", head, re.MULTILINE)
-        found.append((statement.group(1), defines.group(1) if defines else ""))
+        found.append((statement.group("source"), defines.group(1) if defines else ""))
     return found
 
 
@@ -163,14 +165,17 @@ def adapter_errors(ninja_text: str, build: Path) -> list[str]:
     """The framework's trace adapter must not depend on the renderer."""
     for block in ninja_text.split("\nbuild ")[1:]:
         head = block.partition("\n\n")[0]
-        statement = re.match(r"(\S+\.o):\s+\S*COMPILER__\S+\s+\S*/frame_trace_adapter\.cpp", head.splitlines()[0])
+        statement = re.search(
+            r"(?m)^(?P<object>\S+\.o):\s+\S+\s+(?:\S*/)?frame_trace_adapter\.cpp(?:\s|$)",
+            head,
+        )
         if not statement:
             continue
         includes = re.search(r"^\s*INCLUDES = (.*)$", head, re.MULTILINE)
         errors = []
         if includes and "graphics/include" in includes.group(1):
             errors.append("the framework trace adapter compiles with the renderer's include directory")
-        obj = build / statement.group(1)
+        obj = build / statement.group("object")
         try:
             if any("graphics" in symbol for symbol in undefined_symbols(obj)):
                 errors.append("the framework trace adapter object references renderer symbols")

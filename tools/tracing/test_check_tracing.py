@@ -62,6 +62,18 @@ class SymbolInspection(unittest.TestCase):
             errors = ct.adapter_errors(ninja, Path(self.dir.name))
         self.assertTrue(any("failed" in e for e in errors), errors)
 
+    def test_relative_framework_source_paths_are_detected(self):
+        ninja = (
+            "\nbuild CMakeFiles/pulp-gpu-device.dir/framework/core/render/src/"
+            "frame_trace_adapter.cpp.o: CXX_COMPILER__pulp-gpu-device_unscanned_ "
+            "framework/core/render/src/frame_trace_adapter.cpp\n"
+            "  INCLUDES = -I/framework/core/render/include\n\n"
+        )
+        self.assertEqual(
+            ct.framework_compiles(ninja),
+            [("framework/core/render/src/frame_trace_adapter.cpp", "")],
+        )
+
 
 REGISTRY = "__ZN8perfetto20perfetto_track_event8internal17kCategoryRegistryE"
 MUXER = "__ZN8perfetto8internal12TracingMuxer9instance_E"
