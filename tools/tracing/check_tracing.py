@@ -165,11 +165,21 @@ def _compile_edges(ninja_text: str):
 def framework_compiles(ninja_text: str) -> list[tuple[str, str]]:
     """(source, DEFINES) of every compile statement of a framework/core source."""
     found = []
-    for _object, edge in _compile_edges(ninja_text):
+    for object_path, edge in _compile_edges(ninja_text):
         source = re.search(
             r"(?<!\S)(?P<source>(?:\S*/)?framework/core/\S+\.(?:c|cc|cpp|cxx|m|mm|mxx))(?=\s|\$|$)",
             edge,
         )
+        # CMake's Ninja generator can omit an explicit input when the source
+        # is carried by a generated edge variable.  The object path still
+        # preserves the source-relative framework path, so use it as the
+        # checked fallback instead of silently treating the build as empty.
+        if not source:
+            source = re.search(
+                r"(?P<source>framework/core/\S+\.(?:c|cc|cpp|cxx|m|mm|mxx))"
+                r"(?=\.o(?:\s|$)|\s|\$|$)",
+                object_path,
+            )
         if not source:
             continue
         defines = re.search(r"^\s*DEFINES = (.*)$", edge, re.MULTILINE)
@@ -180,7 +190,10 @@ def framework_compiles(ninja_text: str) -> list[tuple[str, str]]:
 def adapter_errors(ninja_text: str, build: Path) -> list[str]:
     """The framework's trace adapter must not depend on the renderer."""
     for object_path, edge in _compile_edges(ninja_text):
-        if not re.search(r"(?<!\S)(?:\S*/)?frame_trace_adapter\.cpp(?=\s|\$|$)", edge):
+        if not (
+            re.search(r"(?<!\S)(?:\S*/)?frame_trace_adapter\.cpp(?=\s|\$|$)", edge)
+            or re.search(r"(?:^|/)frame_trace_adapter\.cpp\.o$", object_path)
+        ):
             continue
         includes = re.search(r"^\s*INCLUDES = (.*)$", edge, re.MULTILINE)
         errors = []

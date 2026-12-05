@@ -101,6 +101,17 @@ class SymbolInspection(unittest.TestCase):
             [("/build/framework/core/render/src/frame_trace_adapter.cpp", "-DPULP_TRACING_ENABLED=1")],
         )
 
+    def test_object_path_recovers_a_generated_framework_source_input(self):
+        ninja = (
+            "\nbuild CMakeFiles/pulp-gpu-device.dir/framework/core/render/src/"
+            "frame_trace_adapter.cpp.o: CXX_COMPILER__pulp-gpu-device_unscanned_ $\n"
+            "  DEFINES = -DPULP_TRACING_ENABLED=1\n\n"
+        )
+        self.assertEqual(
+            ct.framework_compiles(ninja),
+            [("framework/core/render/src/frame_trace_adapter.cpp", "-DPULP_TRACING_ENABLED=1")],
+        )
+
 
 PIN = {"version": "v57.2", "sha256": "c" * 64}
 
