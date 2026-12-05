@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -204,6 +205,52 @@ class TimingTestsTest(unittest.TestCase):
         self.assertGreater(listed.count(b"_test."), 50)
 
 
+def stress_step_limits(text: str) -> dict[str, int | None]:
+    """The stress step's own numbers, read from the workflow text."""
+    start = text.index(f"      - name: {STRESS_STEP}\n")
+    end = text.index("\n      - name: ", start + 1)
+    step = text[start:end]
+    job_start = text.index("\n  gpu-macos-arm64:\n")
+    job_head = text[job_start:text.index("\n    steps:\n", job_start)]
+
+    def number(pattern: str, source: str) -> int | None:
+        match = re.search(pattern, source)
+        return int(match.group(1)) if match else None
+
+    return {
+        "max_tests": number(r"\n {10}max_tests=(\d+)\n", step),
+        "budget": number(r'budget="\$\{TIMING_STRESS_BUDGET_SECONDS:-(\d+)\}"', step),
+        "step_minutes": number(r"\n {8}timeout-minutes: (\d+)\n", step),
+        "job_minutes": number(r"\n {4}timeout-minutes: (\d+)\n", job_head),
+    }
+
+
+class StressStepLimitTests(unittest.TestCase):
+    def test_the_step_timeout_covers_every_budget_it_can_spend(self) -> None:
+        limits = stress_step_limits(WORKFLOW.read_text(encoding="utf-8"))
+        self.assertIsNotNone(limits["max_tests"])
+        self.assertIsNotNone(limits["budget"])
+        self.assertIsNotNone(limits["step_minutes"])
+        # Every budget, plus room for burners to start and logs to write,
+        # ends before the step's own timeout, so the budget message is what
+        # a slow run reports.
+        self.assertGreaterEqual(limits["step_minutes"] * 60,
+                                limits["max_tests"] * limits["budget"] + 120)
+        # The job's limit (GitHub's 360-minute default when unset) leaves
+        # the rest of the proof, about 40 minutes, room beside the step.
+        job = limits["job_minutes"] if limits["job_minutes"] is not None else 360
+        self.assertGreaterEqual(job, limits["step_minutes"] + 90)
+
+    def test_the_reader_sees_a_drift(self) -> None:
+        # Control: the same reader flags a step whose timeout no longer
+        # covers its budgets.
+        text = WORKFLOW.read_text(encoding="utf-8").replace("          max_tests=4\n",
+                                                            "          max_tests=9\n")
+        limits = stress_step_limits(text)
+        self.assertEqual(limits["max_tests"], 9)
+        self.assertLess(limits["step_minutes"] * 60, limits["max_tests"] * limits["budget"] + 120)
+
+
 class TimingStepTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -297,6 +344,18 @@ class TimingStepTests(unittest.TestCase):
         self.assertEqual(stressed.returncode, 1, stressed.stdout)
         self.assertIn(f"::error::{TIMED_NAME} failed under stress", stressed.stdout)
         self.assertEqual(len((self.dir / "ctest-runs.runs").read_text().splitlines()), 200)
+
+    def test_more_changed_timing_tests_than_the_step_allows_fail_before_running(self) -> None:
+        names = [f"vellum.framework.rate-{i}" for i in range(5)]
+        paths = [f"tools/framework-tests/rate_{i}_test.mm" for i in range(5)]
+        self.repo.commit({"scripts/ctest_classes.json": manifest(names, names),
+                          **{p: "int y;\n" for p in paths}})
+        sha = self.repo.merge({p: CLOCK_SOURCE for p in paths})
+        self.assertEqual(self.run_step(CHECK_STEP, sha).returncode, 0)
+        stressed = self.run_step(STRESS_STEP, sha, tests=",".join(names))
+        self.assertEqual(stressed.returncode, 1, stressed.stdout)
+        self.assertIn("5 timing tests changed; a pull request may change at most 4", stressed.stdout)
+        self.assertFalse((self.dir / "ctest-runs.runs").exists())
 
     def test_no_changed_timing_test_runs_nothing(self) -> None:
         sha = self.repo.merge({"docs/a.md": "x\n"})

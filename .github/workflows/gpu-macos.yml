@@ -1233,14 +1233,23 @@ jobs:
       # proof.
       - name: Stress the changed timing tests
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
+        # At most max_tests budgets of 600 s each, plus 5 minutes; checked
+        # against both in scripts/test_timing_tests.py.
+        timeout-minutes: 45
         run: |
           set -uo pipefail
           export VELLUM_MIRROR_LIVE_GPU=1
+          max_tests=4
           selection="$(python3 -I scripts/timing_tests.py select --regex-each --manifest scripts/ctest_classes.json \
             --base-manifest "$RUNNER_TEMP/base-timing-classes.json" --files0-from "$RUNNER_TEMP/timing-paths")" || exit 1
           if [ -z "$selection" ]; then
             echo "::notice::No timing test changed; nothing to stress"
             exit 0
+          fi
+          count="$(printf '%s\n' "$selection" | wc -l | tr -d ' ')"
+          if [ "$count" -gt "$max_tests" ]; then
+            echo "::error::$count timing tests changed; a pull request may change at most $max_tests, so its stress runs fit the step's time limit. Split the pull request."
+            exit 1
           fi
           # Each changed timing test gets its own 100 runs and its own budget
           # of 10 minutes; a test that would take longer fails with a message
