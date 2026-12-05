@@ -92,6 +92,17 @@ struct PressButton final : View {
     }
 };
 
+// A text field inside a modal records keys that must reach the dialog before
+// the DAW gets a chance to claim them as key equivalents.
+struct ModalTextField final : TextEditor {
+    int modal_keys = 0;
+    bool on_key_event(const KeyEvent& event) override {
+        if (event.is_down && (event.key == KeyCode::space || event.key == KeyCode::enter))
+            ++modal_keys;
+        return TextEditor::on_key_event(event);
+    }
+};
+
 // A control that declines every key, counting what it was offered.
 struct DecliningControl final : View {
     int offered = 0;
@@ -587,6 +598,34 @@ FRAMEWORK_TEST(a_dialog_keeps_its_keys_from_a_daw_that_claims_transport) {
         // Musical Typing still reaches the DAW.
         daw.press(@"w", 13);
         CHECK(daw.daw_downs() == 1);
+    }
+}
+
+// A text field inside a dialog owns plain text, but the dialog still owns its
+// Space and Return key equivalents before the DAW can claim transport.
+FRAMEWORK_TEST(a_modal_text_field_receives_key_equivalents_before_the_daw) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        daw.content.claimsTransport = YES;
+        Editor e;
+        CHECK(e.open(daw.content));
+        if (!e.view)
+            return;
+        std::vector<std::unique_ptr<View>> controls;
+        controls.push_back(std::make_unique<ModalTextField>());
+        auto* field = static_cast<ModalTextField*>(controls.back().get());
+        controls.push_back(std::make_unique<PressButton>());
+        open_dialog(e, std::move(controls));
+        transfer_input_focus(e.root, field);
+        e.sync();
+        CHECK(daw.window.firstResponder == e.view);
+
+        daw.press(@" ", 49);
+        daw.press(@"\r", 36);
+        CHECK(field->modal_keys == 2);
+        CHECK(daw.content.claimed == 0);
+        CHECK(daw.daw_downs() == 0);
     }
 }
 

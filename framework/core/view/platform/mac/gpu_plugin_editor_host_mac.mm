@@ -541,18 +541,20 @@ void install_key_ownership(Class cls) {
     // claim a plain key; a Command chord reaches the root's global hook.
     add_typed_method(cls, @selector(performKeyEquivalent:), std::string(@encode(BOOL)) + "@:@", ^BOOL(VellumMirrorView* host, NSEvent* event) {
         View* root = host.rootView;
-        if (root == nullptr || text_field_owns_keys(root))
-            return super_bool_event(host, @selector(performKeyEquivalent:), event);
         // A DAW can claim Space or Return here, before keyDown:, for its
         // transport. While a dialog holds the editor's keyboard, its keys are
-        // the dialog's: take them now and route them as keyDown: would.
+        // the dialog's: take them now and route them as keyDown: would. This
+        // must run before the text-field fast path, because a field inside a
+        // dialog owns plain keys but the dialog still owns its key equivalents.
         if (!is_command_or_control(event) && host.window.firstResponder == host &&
-            modal_owning_keys(root) != nullptr &&
+            root != nullptr && dialog_holding_keys(root) != nullptr &&
             is_modal_dialog_key(mac_geometry::key_code_from_ns(event.keyCode),
                                 mac_geometry::modifiers_from_ns_flags(event.modifierFlags))) {
             [host keyDown:event];
             return YES;
         }
+        if (root == nullptr || text_field_owns_keys(root))
+            return super_bool_event(host, @selector(performKeyEquivalent:), event);
         if ((event.modifierFlags & NSEventModifierFlagCommand) == 0) return NO;
         KeyEvent key;
         key.key = mac_geometry::key_code_from_ns(event.keyCode);
