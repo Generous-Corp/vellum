@@ -103,6 +103,8 @@ public:
         nonblocking,
     };
 
+    // Options is a public aggregate: fields are only ever appended (see the
+    // end of the struct), never inserted or reordered.
     struct Options {
         Size size = {400, 300};
         /// Request GPU rendering. The macOS built-in host is always GPU-backed
@@ -130,15 +132,6 @@ public:
         /// Other platform hosts may treat this as unsupported and present
         /// normally.
         bool defer_presentation = false;
-
-        /// The caller presents the open frame. attach_to_parent() parents the
-        /// view and paints nothing itself; the caller finishes opening the
-        /// editor (an `editor_opened()` that mounts its content) and then calls
-        /// present_first_frame(), so the first frame shows the opened editor
-        /// and the open takes one drawable instead of two. A frame stays queued
-        /// on the run loop in case present_first_frame() never comes. Other
-        /// platform hosts may treat this as unsupported and paint at attach.
-        bool caller_presents_first_frame = false;
 
         /// The editor's own background, 0xRRGGBB. The host paints it wherever
         /// the view tree does not: the native layer before the first frame,
@@ -174,6 +167,17 @@ public:
         /// that embeds this host sets `owned`. macOS honours it; other
         /// platform hosts deliver keys as before.
         Keyboard keyboard = Keyboard::shared_with_host;
+
+        /// The caller presents the open frame. attach_to_parent() parents the
+        /// view and paints nothing itself; the caller finishes opening the
+        /// editor (an `editor_opened()` that mounts its content) and then calls
+        /// present_first_frame(), so the first frame shows the opened editor
+        /// and the open takes one drawable instead of two. A frame stays queued
+        /// on the run loop in case present_first_frame() never comes. Other
+        /// platform hosts may treat this as unsupported and paint at attach.
+        bool caller_presents_first_frame = false;
+        // New fields go at the end of Options, after every existing one, so
+        // positional initializers and compiled callers keep their offsets.
     };
 
     // Create a plugin view host for the given view tree.
