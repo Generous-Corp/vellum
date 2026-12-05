@@ -253,6 +253,7 @@
     ],
     "gpu": [
       "gpu-runtime.device",
+      "gpu-runtime.device-release",
       "gpu-runtime.graphite-old-sdk-host",
       "vellum.app-host",
       "vellum.app-host-agent-workflow",
