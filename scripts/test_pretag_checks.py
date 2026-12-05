@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import json
 import subprocess
@@ -14,6 +15,15 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pretag_checks as pc  # noqa: E402
+
+
+# Fixture repositories must not read the developer's git configuration. A
+# global tag.gpgsign, for one, turns every bare `git tag` into an annotated tag
+# that needs a message; CI runners have no global configuration at all. Every
+# git this process starts, in a fixture or in the code under test, inherits this.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+
 
 COMMIT = "a" * 40
 STEPS = {check.step for check in pc.CHECKS}

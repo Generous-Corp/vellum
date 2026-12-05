@@ -15,6 +15,9 @@
 // Dawn's C++ API, the one a Skia Graphite renderer shares the device through.
 
 #include "dawn/native/DawnNative.h"
+#include "detail/dawn_blob_cache.hpp"
+#include "dawn/dawn_version.h"
+#include <cstdlib>
 #include "webgpu/webgpu_cpp.h"
 #include <gpu_runtime/gpu_diagnostics.hpp>
 #include <gpu_runtime/gpu_proc_installer.hpp>
@@ -98,11 +101,42 @@ wgpu::BackendType dawn_backend_preference(
     return wgpu::BackendType::Undefined;
 }
 
+// VELLUM_DAWN_BLOB_CACHE=0 turns the shared shader cache off, for a cold-cache
+// measurement or to rule the cache out when diagnosing a shader problem.
+// What produced this device's cache entries (see dawn_cache_namespace).
+detail::DawnCacheIdentity dawn_cache_identity(const wgpu::Adapter& adapter) {
+    detail::DawnCacheIdentity id;
+    id.dawn_version = std::to_string(DAWN_MAJOR_VERSION) + "." + std::to_string(DAWN_MINOR_VERSION);
+#ifdef GPU_RUNTIME_SKIA_MILESTONE
+    id.skia_milestone = std::to_string(GPU_RUNTIME_SKIA_MILESTONE);
+#endif
+    wgpu::AdapterInfo info{};
+    if (adapter && adapter.GetInfo(&info) == wgpu::Status::Success) {
+        id.backend = std::to_string(static_cast<int>(info.backendType));
+        id.vendor = dawn_string_view_to_string(info.vendor) + ":" + std::to_string(info.vendorID);
+        id.device = dawn_string_view_to_string(info.device) + ":" + std::to_string(info.deviceID);
+        id.architecture = dawn_string_view_to_string(info.architecture);
+        id.driver = dawn_string_view_to_string(info.description);
+    }
+    id.os_build = detail::os_build_identity();
+    return id;
+}
+
+bool dawn_blob_cache_enabled() {
+    const char* env = std::getenv("VELLUM_DAWN_BLOB_CACHE");
+    return !(env && std::string(env) == "0");
+}
+
 } // namespace
 
 class DawnGpuSurface : public GpuSurface {
 public:
     ~DawnGpuSurface() override {
+        if (device_ && dawn_blob_cache_enabled()) {
+            const auto s = detail::DawnBlobCache::process().stats();
+            detail::log_info("GpuSurface: dawn blob cache memory_hits={} disk_hits={} misses={} stores={} disk_writes={} rejected={} memory_bytes={}",
+                s.memory_hits, s.disk_hits, s.misses, s.stores, s.disk_writes, s.rejected_files, s.memory_bytes);
+        }
         // Release in reverse order — native instance last (owns the backend)
         current_texture_ = nullptr;
         surface_ = nullptr;
@@ -295,11 +329,41 @@ public:
         std::vector<const char*> disabled_toggles =
             gpu_surface_disabled_toggles(timestamp_query_requested);
 
+        // Dawn's shader parse and WGSL-to-MSL translation results go to one
+        // process-wide store, so a device created for a later editor (or a
+        // later process, through the store's directory) skips them.
+        // The C struct: Dawn's C++ callback helper has no converter for these
+        // two callback types.
+        WGPUDawnCacheDeviceDescriptor cache_desc = WGPU_DAWN_CACHE_DEVICE_DESCRIPTOR_INIT;
+        const auto* cache_chain = reinterpret_cast<const wgpu::ChainedStruct*>(&cache_desc.chain);
+        const bool use_blob_cache = dawn_blob_cache_enabled();
+        std::string cache_namespace;
+        if (use_blob_cache) {
+            cache_namespace = detail::dawn_cache_namespace(dawn_cache_identity(adapter_));
+            auto* scope = detail::DawnBlobCache::process().scope(cache_namespace);
+            cache_desc.isolationKey = {cache_namespace.data(), cache_namespace.size()};
+            cache_desc.dawnLoadCacheDataCallbackInfo.callback =
+                [](size_t key_size, const uint8_t* key, size_t value_size, uint8_t* value,
+                   void* userdata1, void*) -> size_t {
+                    return static_cast<detail::DawnBlobCache::Scope*>(userdata1)->load(
+                        key, key_size, value, value_size);
+                };
+            cache_desc.dawnLoadCacheDataCallbackInfo.userdata1 = scope;
+            cache_desc.dawnStoreCacheDataCallbackInfo.callback =
+                [](size_t key_size, const uint8_t* key, size_t value_size, const uint8_t* value,
+                   void* userdata1, void*) {
+                    static_cast<detail::DawnBlobCache::Scope*>(userdata1)->store(
+                        key, key_size, value, value_size);
+                };
+            cache_desc.dawnStoreCacheDataCallbackInfo.userdata1 = scope;
+            device_desc.nextInChain = cache_chain;
+        }
         if (!enabled_toggles.empty() || !disabled_toggles.empty()) {
             toggles_desc.enabledToggleCount = enabled_toggles.size();
             toggles_desc.enabledToggles = enabled_toggles.data();
             toggles_desc.disabledToggleCount = disabled_toggles.size();
             toggles_desc.disabledToggles = disabled_toggles.data();
+            if (use_blob_cache) toggles_desc.nextInChain = cache_chain;
             device_desc.nextInChain = &toggles_desc;
         }
 

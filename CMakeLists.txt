@@ -428,6 +428,13 @@ if(VELLUM_BUILD_TESTS)
                     --build-dir "${CMAKE_CURRENT_BINARY_DIR}"
                     --provider "$<TARGET_FILE:vellum-skia-dawn-provider>"
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+            # The provider is dead-stripped against its export list: unreachable
+            # archive code is gone, and exports, initializers and Objective-C
+            # classes remain.
+            add_test(NAME vellum.provider-dead-strip
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/test_provider_dead_strip.py"
+                    "$<TARGET_FILE:vellum-skia-dawn-provider>")
         endif()
 
         add_executable(vellum-legacy-config-caller-test
