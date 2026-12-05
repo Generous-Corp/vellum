@@ -253,6 +253,7 @@
       "vellum.web.vector-canvas-builder"
     ],
     "gpu": [
+      "gpu-runtime.blob-cache",
       "gpu-runtime.device",
       "gpu-runtime.graphite-old-sdk-host",
       "vellum.app-host",
@@ -360,6 +361,7 @@
       "vellum.gpu.transformed_shadow_and_text",
       "vellum.gpu.vector-assets",
       "vellum.macos-accessibility",
+      "vellum.provider-dead-strip",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
       "vellum.rmlui.first-frame-transform",
