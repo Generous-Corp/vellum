@@ -912,6 +912,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-key-ownership PROPERTIES TIMEOUT 60)
 
+    # Opening, clicking and closing an editor loads no text-input frameworks.
+    # Its own executable, so it always starts in a fresh process: a case that
+    # types into a field leaves them loaded for the rest of its process. The
+    # window is ordered in off every screen.
+    vellum_add_framework_test(plugin-view-host-text-input-frameworks
+        SOURCES plugin_view_host_text_input_frameworks_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-text-input-frameworks-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-text-input-frameworks PROPERTIES TIMEOUT 60)
+
     # The keyboard contract a plug-in editor keeps with its DAW, ported from the
     # cases Pulp's own plug-in host is held to; the window is never ordered in.
     vellum_add_framework_test(plugin-view-host-key-contract
@@ -958,6 +969,7 @@ else()
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
         plugin_view_host_native_child_test.mm
         plugin_view_host_key_ownership_test.mm
+        plugin_view_host_text_input_frameworks_test.mm
         plugin_view_host_key_contract_test.mm
         plugin_view_host_modifier_keys_test.mm
         mac_window_host_stationary_hover_test.mm
