@@ -1013,6 +1013,19 @@ if(APPLE AND CMAKE_OSX_ARCHITECTURES)
 else()
     set(VELLUM_PACKAGE_ARCHITECTURES "${CMAKE_SYSTEM_PROCESSOR}")
 endif()
+# Whether the foundation library carries and exports the process's Perfetto
+# runtime, and the Perfetto release that built it. A consumer that traces (a
+# Pulp plug-in) links that runtime instead of its own and must compile against
+# the same release, so the package records both.
+if(VELLUM_ENABLE_TRACING AND VELLUM_PACKAGE_HAS_MIRROR)
+    set(VELLUM_PACKAGE_TRACING ON)
+    set(VELLUM_PACKAGE_PERFETTO_VERSION "${VELLUM_PERFETTO_VERSION}")
+    set(VELLUM_PACKAGE_PERFETTO_SHA256 "${VELLUM_PERFETTO_SHA256}")
+else()
+    set(VELLUM_PACKAGE_TRACING OFF)
+    set(VELLUM_PACKAGE_PERFETTO_VERSION "")
+    set(VELLUM_PACKAGE_PERFETTO_SHA256 "")
+endif()
 configure_package_config_file(
     cmake/VellumConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfig.cmake"
