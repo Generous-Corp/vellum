@@ -121,6 +121,36 @@ class CtestClassesTest(unittest.TestCase):
         self.assertEqual(repeated, {})
 
     @HAS_MANIFEST
+    def test_every_gpu_lane_only_test_declares_the_paths_only_it_covers(self) -> None:
+        # scripts/classify_gpu_proof.py runs the early full proof for a pull
+        # request that changes one of these paths, so a new test the cheap lane
+        # does not run cannot land without saying what it alone can catch.
+        document = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        classes = document["classes"]
+        gpu_only = (set(classes["gpu"]) | set(classes["slow"])) - set(document.get("cheap-lane-extra", []))
+        coverage = document.get("gpu-only-coverage")
+        self.assertIsInstance(coverage, dict)
+        self.assertEqual(sorted(set(coverage) - gpu_only), [], "entries for tests the cheap lane runs or that do not exist")
+        self.assertEqual(sorted(gpu_only - set(coverage)), [], "gpu-lane-only tests without an entry")
+        self.assertEqual(list(coverage), sorted(coverage))
+        tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True,
+                                 check=True).stdout.splitlines()
+        self.assertGreater(len(tracked), 100, "git ls-files saw the repository")
+        spec = __import__("importlib.util").util.spec_from_file_location(
+            "classify_gpu_proof", ROOT / "scripts" / "classify_gpu_proof.py")
+        classifier = __import__("importlib.util").util.module_from_spec(spec)
+        spec.loader.exec_module(classifier)
+        for test, globs in coverage.items():
+            with self.subTest(test=test):
+                self.assertIsInstance(globs, list)
+                self.assertTrue(globs, "name at least the test's own source")
+                self.assertEqual(globs, sorted(set(globs)))
+                for glob in globs:
+                    self.assertFalse(glob.startswith(("/", "**")) or ".." in glob.split("/"), glob)
+                    rule = classifier.glob_rule(glob)
+                    self.assertTrue(any(rule.fullmatch(path) for path in tracked), f"{glob} matches no tracked file")
+
+    @HAS_MANIFEST
     def test_every_registered_test_has_one_class(self) -> None:
         registered = registered_tests()
         self.assertGreater(len(registered), 40, "the scan found the registrations")
