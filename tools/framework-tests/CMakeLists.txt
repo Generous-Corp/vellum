@@ -576,8 +576,11 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "-framework AppKit" "-framework CoreVideo")
         # A host whose link stopped waits out each case's deadline before it
         # fails; the timeout leaves room for that so the failures are reported.
+        # Freed memory is scribbled, so a host read after a callback closed it
+        # crashes instead of reading what it held.
         set_tests_properties(vellum.framework.plugin-view-host-frame-driver PROPERTIES
-            TIMEOUT 120)
+            TIMEOUT 120
+            ENVIRONMENT "MallocScribble=1")
         vellum_framework_gpu_probe(plugin-view-host-frame-driver)
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES

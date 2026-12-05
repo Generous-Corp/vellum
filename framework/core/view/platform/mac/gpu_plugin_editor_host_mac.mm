@@ -696,7 +696,11 @@ public:
         if (p && view_ && view_.superview != p) {
             // The link is bound to the old window's screen; the paint below
             // starts it again for the new one when the editor needs it.
+            // Stopping delivers held drag motion, whose handler may destroy
+            // this host.
+            const std::shared_ptr<std::atomic<bool>> alive = alive_;
             stop_frame_link();
+            if (!alive->load(std::memory_order_acquire)) return;
             [view_ removeFromSuperview];
             // A new parent composites this layer from scratch: its first
             // frame goes out with the transaction that inserts it.
@@ -720,7 +724,11 @@ public:
     }
     bool is_attached() const noexcept override { return view_ && view_.superview != nil; }
     void detach() override {
+        // Stopping delivers held drag motion, whose handler may destroy this
+        // host.
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
         stop_frame_link();
+        if (!alive->load(std::memory_order_acquire)) return;
         remove_frame_clock();
         [view_ removeFromSuperview];
     }
@@ -1078,8 +1086,16 @@ public:
         frame_link_stop_queued_.store(false, std::memory_order_release);
         // Nothing releases held motion once the link is stopped: deliver it
         // now, unless the host is being destroyed. A repaint it asks for takes
-        // the run-loop path.
-        if (alive_->load(std::memory_order_acquire)) [view_ flushCoalescedPointerInput];
+        // the run-loop path. The drag handler may destroy this host, so the
+        // view is kept alive across it, nothing of the host is touched after
+        // it, and every caller checks its lifetime token before going on.
+        if (!alive_->load(std::memory_order_acquire)) return;
+#if __has_feature(objc_arc)
+        VellumMirrorMetalView* view = view_;
+#else
+        VellumMirrorMetalView* view = [[view_ retain] autorelease];
+#endif
+        [view flushCoalescedPointerInput];
     }
     // Runs on the display link's thread and reads only atomics. A refresh with
     // nothing to do is recorded as skipped and asks the main thread to stop the

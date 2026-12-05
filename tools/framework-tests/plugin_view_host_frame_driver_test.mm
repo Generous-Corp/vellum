@@ -23,6 +23,7 @@
 #include <pthread/qos.h>
 
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -67,19 +68,24 @@ struct Editor {
     NSView* view = nil;
     NSWindow* window = nil;
 
-    bool open(View& root) {
+    static PluginViewHost::Options default_options() {
         PluginViewHost::Options options;
         options.size = {static_cast<uint32_t>(kWidth), static_cast<uint32_t>(kHeight)};
         options.use_gpu = true;
         options.background_rgb = 0x05070A;
+        return options;
+    }
+
+    bool open(View& root, const PluginViewHost::Options& options = default_options(),
+              Class window_class = [NSWindow class]) {
         host = PluginViewHost::create(root, options);
         CHECK(host != nullptr && host->gpu_surface() != nullptr);
         if (!host || !host->gpu_surface()) return false;
         // Never ordered in: nothing reaches the screen.
-        window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, kWidth, kHeight)
-                                             styleMask:NSWindowStyleMaskBorderless
-                                               backing:NSBackingStoreBuffered
-                                                 defer:NO];
+        window = [[window_class alloc] initWithContentRect:NSMakeRect(0, 0, kWidth, kHeight)
+                                                 styleMask:NSWindowStyleMaskBorderless
+                                                   backing:NSBackingStoreBuffered
+                                                     defer:NO];
         window.releasedWhenClosed = NO;
         view = (__bridge NSView*)host->native_handle();
         count_invalidations(view);
@@ -436,6 +442,72 @@ FRAMEWORK_TEST(drag_motion_is_delivered_once_per_refresh_while_the_link_runs) {
     CHECK(delivered >= 1 && delivered <= 2);
     run_main_loop_for(0.1);
     editor.close();
+}
+
+// A drag handler that closes the editor, as a plug-in that tears its editor
+// down from a gesture does.
+class ClosingDragView : public Counter {
+public:
+    void on_mouse_event(const MouseEvent& e) override {
+        if (e.phase != MousePhase::drag || !on_drag) return;
+        const std::function<void()> close = std::move(on_drag);
+        on_drag = nullptr;
+        close();
+    }
+    std::function<void()> on_drag;
+};
+
+// Stopping the link delivers held drag motion. When that motion's handler
+// closes the editor, detaching or reparenting it touches nothing of the closed
+// host. The run sets MallocScribble, so a closed host read afterwards crashes.
+void close_editor_from_held_drag(bool reparent) {
+    ClosingDragView root;
+    root.set_bounds({0, 0, kWidth, kHeight});
+    Editor editor;
+    if (!editor.open(root)) return;
+    run_main_loop_for(0.2);
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    int ticks = 0;
+    subscribe_dirtying(*clock, root, ticks);
+    root.request_repaint();
+    // Only the link ticks the subscriber: two ticks mean it runs.
+    framework_test::run_main_loop_until([&] { return ticks >= 2; });
+    NSView* other = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kWidth, kHeight)];
+    [editor.window.contentView addSubview:other];
+
+    bool closed = false;
+    root.on_drag = [&] {
+        editor.host.reset();
+        closed = true;
+    };
+    [editor.view mouseDown:editor.mouse_at(NSEventTypeLeftMouseDown, 20, 50)];
+    for (int i = 0; i < 3; ++i)
+        [editor.view mouseDragged:editor.mouse_at(NSEventTypeLeftMouseDragged, 21 + i, 50)];
+    const bool held = !closed;
+    // The test holds the view no longer: only the host keeps it alive.
+    editor.view = nil;
+    if (reparent)
+        editor.host->attach_to_parent((__bridge void*)other);
+    else
+        editor.host->detach();
+    std::printf("%s with held drag motion: held %d, closed by its handler %d\n",
+                reparent ? "reparented" : "detached", held, closed);
+    CHECK(held);
+    CHECK(closed);
+    CHECK(editor.host == nullptr);
+    CHECK(root.frame_clock() == nullptr);
+    run_main_loop_for(0.1);
+    [editor.window close];
+}
+
+FRAMEWORK_TEST(a_drag_handler_may_close_the_editor_while_it_detaches) {
+    close_editor_from_held_drag(false);
+}
+
+FRAMEWORK_TEST(a_drag_handler_may_close_the_editor_while_it_is_reparented) {
+    close_editor_from_held_drag(true);
 }
 
 FRAMEWORK_TEST(the_frame_clock_is_cleared_on_detach_and_restored_on_attach) {
