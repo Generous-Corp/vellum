@@ -1027,74 +1027,6 @@ constexpr int kDirectoryAccessFlag = O_RDONLY;
 #endif
 constexpr int kDirectoryOpenFlags = kDirectoryAccessFlag | O_CLOEXEC | O_DIRECTORY;
 
-// The kernel's current path for an open descriptor.
-bool descriptor_path(int fd, fs::path& out) {
-#if defined(__APPLE__)
-    char opened[PATH_MAX] = {};
-    if (::fcntl(fd, F_GETPATH, opened) != 0) return false;
-    out = fs::path(opened);
-#else
-    std::error_code ec;
-    out = fs::read_symlink("/proc/self/fd/" + std::to_string(fd), ec);
-    if (ec) return false;
-#endif
-    return out.is_absolute();
-}
-
-// True when `inner` lies strictly beneath `outer`, compared component by
-// component. Only a fast path: spelling is not identity (see directory_within).
-bool path_strictly_beneath(const fs::path& inner, const fs::path& outer) {
-    auto in = inner.begin();
-    for (auto out = outer.begin(); out != outer.end(); ++out, ++in)
-        if (in == inner.end() || *in != *out) return false;
-    return in != inner.end();
-}
-
-// True when the directory `dir_fd` is `root` or lies beneath it, judged by
-// filesystem identity: each parent is opened with ".." and compared by
-// (device, inode), never by the spelling of a path. Text comparison is wrong on
-// a case-insensitive volume, where the kernel's path for a descriptor can
-// differ in case from the caller's spelling of the same directory.
-bool directory_within(int dir_fd, std::uint64_t device, std::uint64_t inode) {
-    constexpr int kMaxDepth = 4096;
-    FdCloser held{-1};
-    int current = dir_fd;
-    for (int depth = 0; depth < kMaxDepth; ++depth) {
-        struct stat here {};
-        if (::fstat(current, &here) != 0) return false;
-        if (static_cast<std::uint64_t>(here.st_dev) == device &&
-            static_cast<std::uint64_t>(here.st_ino) == inode)
-            return true;
-        const int parent = ::openat(current, "..", kDirectoryOpenFlags | O_NOFOLLOW);
-        if (parent < 0) return false;
-        struct stat up {};
-        const bool at_top = ::fstat(parent, &up) != 0 ||
-                            (up.st_dev == here.st_dev && up.st_ino == here.st_ino);
-        if (held.fd >= 0) ::close(held.fd);
-        held.fd = parent;
-        current = parent;
-        if (at_top) return false;
-    }
-    return false;
-}
-
-// True when `file_fd` is a regular file strictly beneath the directory
-// identified by (device, inode): the directory the kernel says holds the file
-// is, or lies within, that directory, and the file's own path still names the
-// open file. By identity throughout, so the spelling of any path is moot.
-bool file_strictly_beneath(int file_fd, const fs::path& file_path, std::uint64_t device,
-                           std::uint64_t inode) {
-    struct stat opened {};
-    struct stat named {};
-    if (::fstat(file_fd, &opened) != 0 || ::lstat(file_path.c_str(), &named) != 0 ||
-        opened.st_dev != named.st_dev || opened.st_ino != named.st_ino)
-        return false;
-    const int parent = ::open(file_path.parent_path().c_str(), kDirectoryOpenFlags);
-    if (parent < 0) return false;
-    FdCloser closer{parent};
-    return directory_within(parent, device, inode);
-}
-
 // The verdict for a component that would not open beneath `dir_fd`. A symlink
 // there was not one when the path was judged, so the tree changed since and
 // the link could lead anywhere: it is refused. Anything else is missing.
@@ -1111,7 +1043,8 @@ ContainedAssetStatus failed_component_status(int dir_fd, const char* name, int o
 // following a symlink. `relative` is already free of symlinks and `..`, so no
 // component is looked up by any path but its parent's descriptor, and what is
 // opened is reached only through entries of the base directory's own tree.
-int open_beneath(int base_fd, const fs::path& relative, ContainedAssetStatus& status) {
+int open_beneath(int base_fd, const fs::path& relative, ContainedAssetStatus& status,
+                 bool announce = true) {
     const std::vector<fs::path> parts(relative.begin(), relative.end());
     for (const auto& part : parts) {
         if (part.empty() || part == "." || part == "..") {
@@ -1135,7 +1068,7 @@ int open_beneath(int base_fd, const fs::path& relative, ContainedAssetStatus& st
         if (held.fd >= 0) ::close(held.fd);
         held.fd = next;
         dir_fd = next;
-        VELLUM_CONTAINED_READ_STAGE("directory-opened");
+        if (announce) VELLUM_CONTAINED_READ_STAGE("directory-opened");
     }
     const char* leaf = parts.back().c_str();
     const int fd = ::openat(dir_fd, leaf, kLeafOpenFlags | O_NOFOLLOW);
@@ -1150,39 +1083,6 @@ bool path_names_directory(const fs::path& path, std::uint64_t device, std::uint6
     return ::lstat(path.c_str(), &named) == 0 && S_ISDIR(named.st_mode) &&
            static_cast<std::uint64_t>(named.st_dev) == device &&
            static_cast<std::uint64_t>(named.st_ino) == inode;
-}
-
-// True when the open file `fd` still lies strictly beneath the design
-// directory: its parent chain, followed by identity, reaches the directory
-// that was opened (device and inode), and that directory's own path still
-// names it. Without a kernel path for the file the answer is no. This holds
-// after the kernel-confined open as well: the confinement governs the lookup,
-// not a directory moved out of the tree while the file was being read.
-bool still_beneath(const DesignDirectory& root, int fd) {
-    struct stat held {};
-    if (::fstat(root.fd, &held) != 0 ||
-        static_cast<std::uint64_t>(held.st_dev) != root.device ||
-        static_cast<std::uint64_t>(held.st_ino) != root.inode)
-        return false;
-    fs::path file_path;
-    if (!descriptor_path(fd, file_path)) return false;
-    // The path must still name this very file. Linux reports an unlinked file
-    // as "<path> (deleted)", which reads as a path beneath the design but names
-    // nothing, so a file removed from the design never passes on its text.
-    struct stat open_file {};
-    struct stat named_file {};
-    if (::fstat(fd, &open_file) != 0 || ::lstat(file_path.c_str(), &named_file) != 0 ||
-        open_file.st_dev != named_file.st_dev || open_file.st_ino != named_file.st_ino)
-        return false;
-    // Identity decides. The kernel's two paths agreeing textually is a cheap
-    // proof of the same thing, so it is taken first; when they disagree (a
-    // case-insensitive volume can spell them differently) the parent chain is
-    // followed by device and inode, which is what a mismatch needs.
-    fs::path root_path;
-    const bool beneath =
-        (descriptor_path(root.fd, root_path) && path_strictly_beneath(file_path, root_path)) ||
-        file_strictly_beneath(fd, file_path, root.device, root.inode);
-    return beneath && path_names_directory(root.resolved, root.device, root.inode);
 }
 
 // ── Kernel-enforced lookup beneath the design directory ──
@@ -1258,36 +1158,67 @@ bool kernel_beneath_enforced() {
 }
 
 // Opens `relative` beneath the held directory in one kernel-confined lookup.
-int open_beneath_in_kernel(int base_fd, const fs::path& relative, ContainedAssetStatus& status) {
-    VELLUM_CONTAINED_READ_STAGE("before-leaf-open");
+int open_beneath_in_kernel(int base_fd, const fs::path& relative, ContainedAssetStatus& status,
+                           bool announce = true) {
+    if (announce) VELLUM_CONTAINED_READ_STAGE("before-leaf-open");
     const int fd = open_kernel_beneath(base_fd, relative.c_str(), kLeafOpenFlags | O_NOFOLLOW);
     if (fd >= 0) return fd;
     const int error = errno;
     if (kernel_refused_escape(error)) {
-        VELLUM_CONTAINED_READ_STAGE("kernel-refused");
+        if (announce) VELLUM_CONTAINED_READ_STAGE("kernel-refused");
         status = ContainedAssetStatus::outside;
     } else {
         // A symlink at the leaf, or anywhere on Linux (RESOLVE_NO_SYMLINKS), was
         // not there when the path was judged: the tree changed since, and it is
         // refused.
-        if (error == ELOOP) VELLUM_CONTAINED_READ_STAGE("kernel-refused-symlink");
+        if (announce && error == ELOOP) VELLUM_CONTAINED_READ_STAGE("kernel-refused-symlink");
         status = error == ELOOP ? ContainedAssetStatus::outside : ContainedAssetStatus::missing;
     }
     return -1;
 }
 
+// True when the open file `fd` is still what `relative` names beneath the held
+// design directory. Judged by identity, never by a path the kernel reports for
+// the descriptor: the name is looked up again from the held directory, one
+// confined lookup like the first, and must reach the same (device, inode). A
+// directory on the way that was moved out of the tree, or a file removed from
+// it, makes the second lookup fail or reach something else, so the read is
+// refused. A kernel's path for an open file is not an identity: on macOS a
+// file with several hard links reports whichever link was looked up last, so
+// an asset whose other name lies outside the design would be refused at random.
+// The design directory itself must still be the one that was opened, and its
+// path must still name it.
+bool still_beneath(const DesignDirectory& root, int fd, const fs::path& relative) {
+    struct stat held {};
+    if (::fstat(root.fd, &held) != 0 ||
+        static_cast<std::uint64_t>(held.st_dev) != root.device ||
+        static_cast<std::uint64_t>(held.st_ino) != root.inode)
+        return false;
+    struct stat open_file {};
+    if (::fstat(fd, &open_file) != 0) return false;
+    ContainedAssetStatus again = ContainedAssetStatus::missing;
+    const int second = kernel_beneath_enforced() ? open_beneath_in_kernel(root.fd, relative, again, false)
+                                                 : open_beneath(root.fd, relative, again, false);
+    if (second < 0) return false;
+    FdCloser closer{second};
+    struct stat named_file {};
+    if (::fstat(second, &named_file) != 0 || open_file.st_dev != named_file.st_dev ||
+        open_file.st_ino != named_file.st_ino)
+        return false;
+    return path_names_directory(root.resolved, root.device, root.inode);
+}
+
 // Reads `relative` beneath the held design directory. The directory's path
 // must still name it. The file is opened beneath its descriptor: in one
 // kernel-confined lookup where the kernel enforces one, else one component at
-// a time. Before the read and again after it, the file must still lie beneath
-// the directory (still_beneath), as defence in depth: a directory on the way
-// moved out of the tree, or moved out between the check and the read, is
-// refused and the bytes are discarded. On the walk, a subtree moved out and
-// back between those checks is not seen; the kernel-confined lookup does not
-// depend on them. On macOS, F_GETPATH on a file with more
-// than one hard link can report another link's path while that link is being
-// looked up, so a hard-linked asset whose other name lies outside can rarely
-// be refused; the check fails closed and nothing outside is returned.
+// a time. Before the read and again after it, the name must still reach the
+// open file (still_beneath), as defence in depth: a directory on the way moved
+// out of the tree, or moved out between the check and the read, is refused and
+// the bytes are discarded. On the walk, a subtree moved out and back between
+// those checks is not seen; the kernel-confined lookup does not depend on them.
+// A hard-linked asset whose other name lies outside is read like any file in
+// the design: the checks compare the identity of what the design's own name
+// reaches, never a path the kernel reports for the descriptor.
 ContainedAssetStatus read_beneath(const DesignDirectory& root, const fs::path& relative,
                                   const fs::path&, std::uint64_t max_bytes,
                                   std::vector<std::uint8_t>& bytes, bool& present,
@@ -1306,11 +1237,11 @@ ContainedAssetStatus read_beneath(const DesignDirectory& root, const fs::path& r
     if (fd < 0) return status;
     FdCloser closer{fd};
     VELLUM_CONTAINED_READ_STAGE("leaf-opened");
-    if (!still_beneath(root, fd)) return ContainedAssetStatus::outside;
+    if (!still_beneath(root, fd, relative)) return ContainedAssetStatus::outside;
     VELLUM_CONTAINED_READ_STAGE("checked");
     status = read_open_file(fd, max_bytes, bytes, link_count);
     VELLUM_CONTAINED_READ_STAGE("read");
-    if (!still_beneath(root, fd)) {
+    if (!still_beneath(root, fd, relative)) {
         bytes.clear();
         return ContainedAssetStatus::outside;
     }
