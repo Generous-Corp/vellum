@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Keep the Skia/Dawn provider's Mach-O export list to what its consumers use.
 
-    provider_exports.py collect --provider LIB [--out FILE] PATH...
+    provider_exports.py collect --provider LIB [--provider-map MAP] [--out FILE] PATH...
     provider_exports.py write [--manifests DIR] [--out FILE] [--check]
     provider_exports.py check [--manifests DIR] [--exports FILE]
-                              [--build-dir DIR --provider LIB]
+                              [--build-dir DIR --provider LIB --provider-map MAP]
 
 The provider exports only the symbols some consumer binds, plus the public C
 entry points. Every export costs dyld time when a plug-in loads, and every
@@ -17,28 +17,37 @@ A consumer needs two kinds of provider symbols:
               missing one fails the consumer's link
   coalesced   the consumer has its own weak copy of a Vellum-owned symbol (an
               inline function's static, a guard variable, a typeinfo or
-              vtable) and dyld coalesces it with the provider's; a missing one
-              links and loads, and then the consumer and the provider each keep
-              their own instance
+              vtable) that the provider also defines, and dyld coalesces the
+              two; a missing one links and loads, and then the consumer and the
+              provider each keep their own instance
 
 The second kind fails silently, which is why the list is derived from what the
-consumers bind rather than written by hand, and why `check` runs on every
-build.
+consumers bind rather than written by hand.
 
 collect   writes the symbols the given Mach-O files (or every Mach-O under the
           given directories that links the provider) need from LIB, one per
-          line. LIB is the provider they were built against; its definitions,
-          private ones included, decide which coalesced symbols it owns.
+          line. Which coalesced symbols the provider defines comes from MAP
+          (the provider's link map) when given, otherwise from LIB itself, which
+          is only right for a provider not trimmed by a list under review.
 write     regenerates the export list from the committed consumer manifests
           (cmake/provider-consumers/*.symbols); --check fails instead of
           writing when the list differs from what the manifests give.
-check     fails when any manifest symbol is missing from the export list.
-          With --build-dir and --provider it also collects the in-tree
-          consumers of that build and fails when one needs a symbol the list
-          lacks.
+check     with manifests: fails when one names a symbol the list does not
+          export, or when the list is not exactly what they generate. With
+          --build-dir: collects every consumer of the built provider in that
+          build and fails when one needs a symbol the built provider does not
+          export, taking the provider's definitions from its link map (kept
+          and dead-stripped), so a definition the list let the linker strip
+          still counts.
+
+Where it runs: the vellum.provider-exports CTest runs this file's unit tests
+(fixtures, and on macOS a provider and consumer it links itself). On a macOS
+build with tests, vellum.provider-exports-in-tree runs `check --build-dir`
+over that build. Consumers outside Vellum's build are covered only through
+their committed manifests.
 
 Exit status: 0 when everything is covered, 1 when a symbol is missing or the
-list is stale, 2 on a usage error or when nothing was found to check.
+list is stale, 2 on a usage error or when a file could not be inspected.
 """
 
 from __future__ import annotations
@@ -54,21 +63,10 @@ DEFAULT_EXPORTS = ROOT / "cmake" / "skia_dawn_provider.exports"
 DEFAULT_MANIFESTS = ROOT / "cmake" / "provider-consumers"
 PROVIDER_PREFIX = "libvellum-skia-dawn-provider"
 
-# Symbols Vellum owns: its own namespaces and its in-tree GPU runtime,
-# including qualified members, inline statics and their guards, thread-local
-# wrappers, RTTI, vtables and thunks. Only these are coalesced with the
-# provider's copy; other weak symbols belong to the C++ runtime or the system.
-OWNED = (
-    "__ZN6vellum*", "__ZN[KRVO]6vellum*", "__ZNK[RO]6vellum*",
-    "__ZZN6vellum*", "__ZZNK6vellum*", "__ZGVZN6vellum*", "__ZGVZNK6vellum*",
-    "__ZTHN6vellum*", "__ZTWN6vellum*", "__ZT[IVS]N6vellum*", "__ZTTN6vellum*",
-    "__ZT[hv]*_N6vellum*", "__ZT[hv]*_NK6vellum*", "__ZTc*_N6vellum*",
-    "__ZTc*_NK6vellum*",
-    "__ZN11gpu_runtime*", "__ZN[KRVO]11gpu_runtime*", "__ZZN11gpu_runtime*",
-    "__ZZNK11gpu_runtime*", "__ZGVZN11gpu_runtime*", "__ZGVZNK11gpu_runtime*",
-    "__ZTHN11gpu_runtime*", "__ZTWN11gpu_runtime*", "__ZT[IVS]N11gpu_runtime*",
-    "__ZT[hv]*_N11gpu_runtime*", "__ZT[hv]*_NK11gpu_runtime*",
-)
+# Namespaces whose symbols Vellum owns: its own and its in-tree GPU runtime.
+# Only these are coalesced with the provider's copy; other weak symbols belong
+# to the C++ runtime or the system.
+OWNED_SCOPES = ("6vellum", "11gpu_runtime")
 
 # Public C entry points, exported whole whether or not a known consumer calls
 # them: they are the stable ABI for hosts outside this list.
@@ -87,15 +85,84 @@ HEADER = """\
 """
 
 
+class InspectionError(Exception):
+    """A Mach-O file that should have been read could not be, or read as
+    something this tool does not understand. The check cannot vouch for it."""
+
+
+class UsageError(Exception):
+    """The command was given inputs it cannot work with."""
+
+
 def run(cmd: list[str]) -> str:
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+    except OSError as error:
+        raise InspectionError(f"{cmd[0]}: {error}") from error
     if result.returncode != 0:
-        raise SystemExit(f"provider_exports: {' '.join(cmd[:3])} failed: {result.stderr.strip()[:400]}")
+        raise InspectionError(f"{' '.join(cmd[:3])} failed: {result.stderr.strip()[:400]}")
     return result.stdout
 
 
+def _number(text: str) -> str | None:
+    """Skip a mangled <number> (an optional n, then digits); None if absent."""
+    i = 1 if text.startswith("n") else 0
+    j = i
+    while j < len(text) and text[j].isdigit():
+        j += 1
+    return text[j:] if j > i else None
+
+
+def _call_offset(text: str) -> str | None:
+    """Skip a <call-offset>: h <number> _ | v <number> _ <number> _."""
+    if text.startswith("h"):
+        rest = _number(text[1:])
+        return rest[1:] if rest is not None and rest.startswith("_") else None
+    if text.startswith("v"):
+        rest = _number(text[1:])
+        if rest is None or not rest.startswith("_"):
+            return None
+        rest = _number(rest[1:])
+        return rest[1:] if rest is not None and rest.startswith("_") else None
+    return None
+
+
+def _name_owned(text: str) -> bool:
+    """Whether the <name> or <encoding> at the start of `text` lies in an owned
+    namespace: a nested name N [r][V][K][R|O] <scope>..., or a local name
+    Z <encoding> E ... whose enclosing function is one."""
+    if text.startswith("N"):
+        text = text[1:]
+        for qualifier in "rVK":
+            if text.startswith(qualifier):
+                text = text[1:]
+        if text[:1] in ("R", "O"):
+            text = text[1:]
+        return text.startswith(OWNED_SCOPES)
+    if text.startswith("Z"):
+        return _name_owned(text[1:])
+    return False
+
+
 def owned(symbol: str) -> bool:
-    return any(fnmatch.fnmatchcase(symbol, pattern) for pattern in OWNED)
+    """Whether a mangled Mach-O symbol names an entity Vellum owns: a member,
+    a function's local static or its guard, a thread-local wrapper, RTTI, a
+    vtable or VTT, or a thunk to one of those."""
+    if not symbol.startswith("__Z"):
+        return False
+    text = symbol[3:]
+    if text.startswith(("GV", "TH", "TW")):
+        return _name_owned(text[2:])
+    if text.startswith(("TI", "TV", "TS", "TT")):
+        return _name_owned(text[2:])
+    if text.startswith("Tc"):
+        rest = _call_offset(text[2:])
+        rest = _call_offset(rest) if rest is not None else None
+        return rest is not None and _name_owned(rest)
+    if text.startswith("T"):
+        rest = _call_offset(text[1:])
+        return rest is not None and _name_owned(rest)
+    return _name_owned(text)
 
 
 def defined_symbols(provider: Path) -> set[str]:
@@ -103,30 +170,56 @@ def defined_symbols(provider: Path) -> set[str]:
     return set(run(["nm", "-U", "-j", str(provider)]).split())
 
 
+FIXUP_TYPES = ("bind", "rebase")
+
+
 def provider_binds(binary: Path) -> tuple[set[str], set[str]]:
-    """(bound from the provider, weak-coalesced) symbols of one Mach-O file."""
+    """(bound from the provider, weak-coalesced) symbols of one Mach-O file.
+
+    The output must be one arm64 image's fixup table: a second slice, another
+    architecture or a line this parser does not recognise is an
+    InspectionError, never "no binds"."""
     bound: set[str] = set()
     coalesced: set[str] = set()
+    headers = 0
+    table = False
     for line in run(["xcrun", "dyld_info", "-fixups", str(binary)]).splitlines():
         fields = line.split()
-        if len(fields) < 5 or fields[3] != "bind":
+        if not fields:
             continue
-        library, _, symbol = fields[4].partition("/")
-        if library.startswith(PROVIDER_PREFIX):
-            bound.add(symbol)
-        elif library == "<weak-def-coalesce>":
-            coalesced.add(symbol)
+        if line.endswith("]:") and "[" in line:
+            headers += 1
+            if not line.endswith("[arm64]:"):
+                raise InspectionError(f"{binary}: not an arm64-only image ({line.strip()})")
+            continue
+        if fields == ["-fixups:"]:
+            table = True
+            continue
+        if fields[:5] == ["segment", "section", "address", "type", "target"]:
+            continue
+        if len(fields) >= 5 and fields[2].startswith("0x") and fields[3] in FIXUP_TYPES:
+            if fields[3] == "bind":
+                library, _, symbol = fields[4].partition("/")
+                if library.startswith(PROVIDER_PREFIX):
+                    bound.add(symbol)
+                elif library == "<weak-def-coalesce>":
+                    coalesced.add(symbol)
+            continue
+        raise InspectionError(f"{binary}: unrecognised fixup line: {line.strip()[:200]}")
+    if headers != 1 or not table:
+        raise InspectionError(f"{binary}: expected one arm64 fixup table, found {headers} image(s)")
     return bound, coalesced
 
 
 def links_provider(path: Path) -> bool:
-    if not path.is_file() or path.suffix in {".o", ".a", ".py", ".json", ".txt", ".cmake", ".sh"}:
+    if path.is_symlink() or not path.is_file() or \
+            path.suffix in {".o", ".a", ".py", ".json", ".txt", ".cmake", ".sh"}:
         return False
     try:
         with path.open("rb") as handle:
             magic = handle.read(4)
-    except OSError:
-        return False
+    except OSError as error:
+        raise InspectionError(f"{path}: cannot be read: {error}") from error
     if magic not in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
         return False
     # The provider, or a copy of it (a test fixture can rename one), is not
@@ -137,8 +230,8 @@ def links_provider(path: Path) -> bool:
     # that coalesce with the provider's even where they do not link it.
     if path.name.startswith("libvellum-") and path.suffix == ".dylib":
         return True
-    result = subprocess.run(["otool", "-L", str(path)], capture_output=True, text=True)
-    return PROVIDER_PREFIX in result.stdout
+    libraries = run(["otool", "-L", str(path)])
+    return PROVIDER_PREFIX in libraries
 
 
 def consumers(paths: list[Path]) -> list[Path]:
@@ -151,14 +244,56 @@ def consumers(paths: list[Path]) -> list[Path]:
     return found
 
 
-def needed(binaries: list[Path], provider: Path) -> set[str]:
-    defined = defined_symbols(provider)
+def map_definitions(link_map: Path) -> set[str]:
+    """Every symbol the provider's link defined, kept or dead-stripped, from
+    the linker map ld writes with -map. Coalescing is decided by what the
+    provider's inputs define, not by what survived the export list under test:
+    a weak definition the list leaves out can be stripped from the provider
+    while a consumer still carries its own copy."""
+    try:
+        text = link_map.read_text(encoding="utf-8", errors="replace")
+    except OSError as error:
+        raise UsageError(f"{link_map}: cannot be read: {error}") from error
+    # ld writes a dead-stripped section only when it stripped something.
+    if "# Symbols:" not in text:
+        raise InspectionError(f"{link_map}: not a linker map (no symbol section)")
+    found: set[str] = set()
+    for line in text.splitlines():
+        if line.startswith("#") or "\t" not in line:
+            continue
+        # address <tab> size <tab> [ file] name
+        tail = line.split("]", 1)
+        if len(tail) == 2:
+            name = tail[1].strip()
+            if name:
+                found.add(name)
+    if not found:
+        raise InspectionError(f"{link_map}: no symbols read")
+    return found
+
+
+def needed(binaries: list[Path], provider: Path, definitions: set[str] | None = None) -> set[str]:
+    """What `binaries` need from the provider: every symbol they bind from it,
+    and every Vellum-owned weak symbol they coalesce that the provider also
+    defines. `definitions` is that definition set; without it, the symbols the
+    provider image itself defines (right for an untrimmed provider only)."""
+    defined = definitions if definitions is not None else defined_symbols(provider)
     symbols: set[str] = set()
     for binary in binaries:
         bound, coalesced = provider_binds(binary)
         symbols |= bound
         symbols |= {s for s in coalesced if owned(s) and s in defined}
     return symbols
+
+
+def image_exports(library: Path) -> set[str]:
+    """The symbols a built image exports, re-exports included."""
+    found: set[str] = set()
+    for line in run(["xcrun", "dyld_info", "-exports", str(library)]).splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and (fields[0].startswith("0x") or fields[0] == "[re-export]"):
+            found.add(fields[1])
+    return found
 
 
 def read_symbols(path: Path) -> set[str]:
@@ -169,7 +304,7 @@ def read_symbols(path: Path) -> set[str]:
 def manifest_union(manifests: Path) -> set[str]:
     files = sorted(manifests.glob("*.symbols"))
     if not files:
-        raise SystemExit(f"provider_exports: no consumer manifests in {manifests}")
+        raise UsageError(f"no consumer manifests in {manifests}")
     union: set[str] = set()
     for file in files:
         union |= read_symbols(file)
@@ -177,7 +312,11 @@ def manifest_union(manifests: Path) -> set[str]:
 
 
 def export_rules(exports: Path) -> list[str]:
-    return [line.strip() for line in exports.read_text(encoding="utf-8").splitlines()
+    try:
+        text = exports.read_text(encoding="utf-8")
+    except OSError as error:
+        raise UsageError(f"{exports}: cannot be read: {error}") from error
+    return [line.strip() for line in text.splitlines()
             if line.strip() and not line.lstrip().startswith("#")]
 
 
@@ -208,16 +347,20 @@ def literal_pattern(symbol: str) -> str:
     version of the provider defines (one that moved to another SDK library).
     Bracketing the first character keeps the entry an exact match that a build
     without the symbol skips; `check` still fails when a consumer of this build
-    needs a symbol its provider does not export."""
+    needs a symbol its provider does not export. A symbol spelled with a
+    character the export-list syntax treats as a wildcard, or with
+    whitespace, cannot be written exactly and is refused."""
+    if not symbol or any(c in symbol for c in "*?[]\\") or any(c.isspace() for c in symbol):
+        raise UsageError(f"cannot write an exact export pattern for {symbol!r}")
     return f"[{symbol[0]}]{symbol[1:]}"
 
 
 def cmd_collect(args: argparse.Namespace) -> int:
     binaries = consumers(args.paths)
     if not binaries:
-        print("provider_exports: no Mach-O file here links the provider", file=sys.stderr)
-        return 2
-    text = "".join(f"{s}\n" for s in sorted(needed(binaries, args.provider)))
+        raise UsageError("no Mach-O file here links the provider")
+    definitions = map_definitions(args.provider_map) if args.provider_map else None
+    text = "".join(f"{s}\n" for s in sorted(needed(binaries, args.provider, definitions)))
     if args.out:
         args.out.write_text(text, encoding="utf-8")
     else:
@@ -229,7 +372,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
 def cmd_write(args: argparse.Namespace) -> int:
     text = render(manifest_union(args.manifests))
     if args.check:
-        if args.out.read_text(encoding="utf-8") != text:
+        if export_rules(args.out) is not None and args.out.read_text(encoding="utf-8") != text:
             print(f"provider_exports: {args.out} is stale; run `scripts/provider_exports.py write`",
                   file=sys.stderr)
             return 1
@@ -249,22 +392,31 @@ def report(label: str, absent: list[str]) -> None:
 
 def cmd_check(args: argparse.Namespace) -> int:
     status = 0
-    # A build-tree check stands alone before any manifest is committed; without
-    # one, a missing or empty manifest directory is a usage error.
+    # Committed manifests: every symbol they name is exported, and the export
+    # list is exactly what they generate, so a list that kept extra exports
+    # after a consumer stopped needing them is stale too. A build-tree check
+    # stands alone before any manifest is committed; without one, a missing or
+    # empty manifest directory is a usage error.
     if args.manifests.is_dir() or not args.build_dir:
-        absent = missing(manifest_union(args.manifests), args.exports)
+        union = manifest_union(args.manifests)
+        absent = missing(union, args.exports)
         if absent:
             report("the consumer manifests need", absent)
             status = 1
+        if args.exports.read_text(encoding="utf-8") != render(union):
+            print(f"provider_exports: {args.exports} is not what the manifests generate; "
+                  "run `scripts/provider_exports.py write`", file=sys.stderr)
+            status = 1
     if args.build_dir:
-        if not args.provider:
-            print("provider_exports: --build-dir needs --provider", file=sys.stderr)
-            return 2
+        if not args.provider or not args.provider_map:
+            raise UsageError("--build-dir needs --provider and --provider-map")
         binaries = consumers([args.build_dir])
         if not binaries:
-            print(f"provider_exports: no consumer of the provider in {args.build_dir}", file=sys.stderr)
-            return 2
-        absent = missing(needed(binaries, args.provider), args.exports)
+            raise UsageError(f"no consumer of the provider in {args.build_dir}")
+        # Checked against what the built provider actually exports, with the
+        # provider's definitions taken from its link map, before dead-stripping.
+        need = needed(binaries, args.provider, map_definitions(args.provider_map))
+        absent = sorted(need - image_exports(args.provider))
         if absent:
             report(f"the {len(binaries)} in-tree consumer(s) need", absent)
             print("provider_exports: collect them into cmake/provider-consumers/vellum-in-tree.symbols "
@@ -280,6 +432,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     collect = sub.add_parser("collect")
     collect.add_argument("--provider", required=True, type=Path)
+    collect.add_argument("--provider-map", type=Path)
     collect.add_argument("--out", type=Path)
     collect.add_argument("paths", nargs="+", type=Path)
     write = sub.add_parser("write")
@@ -291,8 +444,17 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--exports", type=Path, default=DEFAULT_EXPORTS)
     check.add_argument("--build-dir", type=Path)
     check.add_argument("--provider", type=Path)
+    check.add_argument("--provider-map", type=Path)
     args = parser.parse_args(argv)
-    return {"collect": cmd_collect, "write": cmd_write, "check": cmd_check}[args.command](args)
+    command = {"collect": cmd_collect, "write": cmd_write, "check": cmd_check}[args.command]
+    try:
+        return command(args)
+    except UsageError as error:
+        print(f"provider_exports: {error}", file=sys.stderr)
+        return 2
+    except InspectionError as error:
+        print(f"provider_exports: cannot inspect: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

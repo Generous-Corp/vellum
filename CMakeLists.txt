@@ -419,15 +419,25 @@ if(VELLUM_BUILD_TESTS)
                 "$<TARGET_FILE:vellum-skia-dawn-provider>")
         if(APPLE)
             # Every in-tree consumer of the provider (apps, tools and tests)
-            # finds each symbol it binds or coalesces in the export list. A
-            # coalesced one that is missing would link and load, and leave the
-            # consumer with its own copy of a Vellum singleton.
+            # finds each symbol it binds or coalesces exported by the built
+            # provider. A coalesced one that is missing would link and load,
+            # and leave the consumer with its own copy of a Vellum singleton.
+            # The provider's definitions come from its link map, so one the
+            # export list let the linker strip still counts.
             add_test(NAME vellum.provider-exports-in-tree
                 COMMAND "${Python3_EXECUTABLE}" -I
                     "${CMAKE_CURRENT_SOURCE_DIR}/scripts/provider_exports.py" check
                     --build-dir "${CMAKE_CURRENT_BINARY_DIR}"
                     --provider "$<TARGET_FILE:vellum-skia-dawn-provider>"
+                    --provider-map "${VELLUM_PROVIDER_LINK_MAP}"
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+            # The provider is dead-stripped against its export list: unreachable
+            # archive code is gone, and exports, initializers and Objective-C
+            # classes remain.
+            add_test(NAME vellum.provider-dead-strip
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/test_provider_dead_strip.py"
+                    "$<TARGET_FILE:vellum-skia-dawn-provider>")
         endif()
 
         add_executable(vellum-legacy-config-caller-test
@@ -654,8 +664,9 @@ if(VELLUM_BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}"
             scripts/test_ci_runner_policy.py
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-    # The provider exports what its consumers bind or coalesce; a symbol a
-    # consumer manifest needs and the list lacks fails here.
+    # Unit tests of scripts/provider_exports.py: fixtures, and on macOS a
+    # provider and consumer the test links itself. The build-tree check is
+    # vellum.provider-exports-in-tree.
     add_test(NAME vellum.provider-exports
         COMMAND "${Python3_EXECUTABLE}" -I scripts/test_provider_exports.py
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -1001,6 +1012,19 @@ if(APPLE AND CMAKE_OSX_ARCHITECTURES)
     set(VELLUM_PACKAGE_ARCHITECTURES "${CMAKE_OSX_ARCHITECTURES}")
 else()
     set(VELLUM_PACKAGE_ARCHITECTURES "${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+# Whether the foundation library carries and exports the process's Perfetto
+# runtime, and the Perfetto release that built it. A consumer that traces (a
+# Pulp plug-in) links that runtime instead of its own and must compile against
+# the same release, so the package records both.
+if(VELLUM_ENABLE_TRACING AND VELLUM_PACKAGE_HAS_MIRROR)
+    set(VELLUM_PACKAGE_TRACING ON)
+    set(VELLUM_PACKAGE_PERFETTO_VERSION "${VELLUM_PERFETTO_VERSION}")
+    set(VELLUM_PACKAGE_PERFETTO_SHA256 "${VELLUM_PERFETTO_SHA256}")
+else()
+    set(VELLUM_PACKAGE_TRACING OFF)
+    set(VELLUM_PACKAGE_PERFETTO_VERSION "")
+    set(VELLUM_PACKAGE_PERFETTO_SHA256 "")
 endif()
 configure_package_config_file(
     cmake/VellumConfig.cmake.in

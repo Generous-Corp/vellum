@@ -70,4 +70,12 @@ if(@VELLUM_PACKAGE_HAS_MIRROR@)
     include("${PACKAGE_PREFIX_DIR}/mirror/lib/cmake/VellumMirror/VellumMirrorTargets.cmake")
 endif()
 
+# VELLUM_ENABLE_TRACING: ON when the foundation library carries the process's
+# one Perfetto runtime and exports it, with the Perfetto release it was built
+# from. A consumer that traces links that runtime rather than its own and
+# compiles against the same release. OFF, with empty pins, otherwise.
+set(Vellum_TRACING @VELLUM_PACKAGE_TRACING@)
+set(Vellum_PERFETTO_VERSION "@VELLUM_PACKAGE_PERFETTO_VERSION@")
+set(Vellum_PERFETTO_SHA256 "@VELLUM_PACKAGE_PERFETTO_SHA256@")
+
 check_required_components(Vellum)

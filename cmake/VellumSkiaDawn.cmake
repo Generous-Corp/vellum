@@ -211,8 +211,19 @@ add_library(vellum-skia-dawn-provider SHARED
 add_library(Vellum::SkiaDawnProvider ALIAS vellum-skia-dawn-provider)
 if(APPLE)
     set(_vellum_provider_exports "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.exports")
+    # Dead-strip against the export list: whole-archive linking pulls every
+    # object of the locked archives in, and code no exported symbol,
+    # initializer or Objective-C class reaches is dropped (about 12 MB of the
+    # image). Exports, static initializers and ObjC metadata are the roots, so
+    # nothing a client can reach is lost.
+    # The link map records every symbol the provider's inputs define, kept or
+    # dead-stripped; scripts/provider_exports.py reads it to judge what the
+    # export list leaves out.
+    set(VELLUM_PROVIDER_LINK_MAP "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider.map")
     target_link_options(vellum-skia-dawn-provider PRIVATE
-        "LINKER:-exported_symbols_list,${_vellum_provider_exports}")
+        "LINKER:-exported_symbols_list,${_vellum_provider_exports}"
+        "LINKER:-dead_strip"
+        "LINKER:-map,${VELLUM_PROVIDER_LINK_MAP}")
     set_property(TARGET vellum-skia-dawn-provider APPEND PROPERTY LINK_DEPENDS
         "${_vellum_provider_exports}")
 endif()
