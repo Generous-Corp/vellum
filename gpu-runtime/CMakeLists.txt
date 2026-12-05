@@ -137,6 +137,7 @@ endif()
 
 if(GPU_RUNTIME_HAS_DEVICE)
     set(_gpu_runtime_device_sources
+        src/dawn_blob_cache.cpp
         src/dawn_native_bootstrap.cpp
         src/device_release.cpp
         src/gpu_compute.cpp
@@ -258,10 +259,22 @@ if(GPU_RUNTIME_BUILD_TESTS)
                 GPU_RUNTIME_HOST_OWNS_DAWN_PROCS=1)
         endif()
         add_test(NAME gpu-runtime.device COMMAND gpu-runtime-device-test)
+        add_executable(gpu-runtime-blob-cache-test tests/dawn_blob_cache_test.cpp)
+        target_link_libraries(gpu-runtime-blob-cache-test PRIVATE VellumGpuRuntime::Device VellumGpuRuntime::Dawn)
+        target_include_directories(gpu-runtime-blob-cache-test PRIVATE src)
+        if(GPU_RUNTIME_HOST_OWNS_DAWN_PROCS)
+            target_compile_definitions(gpu-runtime-blob-cache-test PRIVATE
+                GPU_RUNTIME_HOST_OWNS_DAWN_PROCS=1)
+        endif()
+        add_test(NAME gpu-runtime.blob-cache COMMAND gpu-runtime-blob-cache-test)
         add_executable(gpu-runtime-device-release-test tests/device_release_test.cpp)
         target_link_libraries(gpu-runtime-device-release-test PRIVATE
             VellumGpuRuntime::Device VellumGpuRuntime::Dawn)
         target_include_directories(gpu-runtime-device-release-test PRIVATE src)
+        if(GPU_RUNTIME_HOST_OWNS_DAWN_PROCS)
+            target_compile_definitions(gpu-runtime-device-release-test PRIVATE
+                GPU_RUNTIME_HOST_OWNS_DAWN_PROCS=1)
+        endif()
         add_test(NAME gpu-runtime.device-release COMMAND gpu-runtime-device-release-test)
         set_tests_properties(gpu-runtime.device-release PROPERTIES TIMEOUT 120)
     endif()
