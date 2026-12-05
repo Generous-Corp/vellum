@@ -1,0 +1,18 @@
+Working directory is '/Users/admin/actions-runner/_work/vellum/vellum'
+300/335 Test #300: vellum.framework.plugin-view-host-reentrant-paint .....................***Failed    2.75 sec
+  /Users/admin/actions-runner/_work/vellum/vellum/tools/framework-tests/plugin_view_host_reentrant_paint_test.mm:114: CHECK(most_in_one_turn <= 1) failed
+attach: 1 paint(s), max depth 1
+20 turns: 16 paint(s), at most 2 in one turn, max depth 1
+FAIL a_view_that_repaints_from_paint_attaches_without_recursing
+animating for 0.5 s: 26 paint(s), 52 per second, display 60 fps
+PASS an_animating_view_paints_about_once_per_display_frame
+inside a main-queue block: 17 paint(s), 17 presented in 0.3 s
+PASS an_animating_view_presents_while_the_loop_runs_inside_a_main_queue_block
+idle: 1 paint(s) after attach, 0 more over 20 turns
+PASS an_idle_view_stops_painting_after_attach
+PASS repaint_requests_coalesce_into_one_queued_frame
+PASS a_present_from_paint_is_deferred_to_the_next_frame
+PASS a_frame_queued_before_the_host_is_destroyed_does_nothing
+PASS a_frame_queued_before_detach_paints_nothing
+8 cases, 1 failed, 0 skipped
+

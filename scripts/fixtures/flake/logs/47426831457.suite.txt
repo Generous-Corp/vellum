@@ -1,0 +1,353 @@
+  1/333 Test   #1: vellum.foundation ....................................................   Passed    0.00 sec
+  2/333 Test   #2: vellum.limits-drift ..................................................   Passed    0.32 sec
+  3/333 Test   #3: vellum.web.editor-gesture ............................................   Passed    0.03 sec
+  4/333 Test   #4: vellum.web.superconvolver-view-layout ................................   Passed    0.05 sec
+  5/333 Test   #5: vellum.web.superconvolver-field ......................................   Passed    0.07 sec
+  6/333 Test   #6: vellum.web.backdrop-backend ..........................................   Passed    0.03 sec
+  7/333 Test   #7: vellum.web.perceptual-gate ...........................................   Passed    0.04 sec
+  8/333 Test   #8: vellum.feature-versions-drift ........................................   Passed    0.03 sec
+  9/333 Test   #9: vellum.limits-production-drift .......................................   Passed    0.03 sec
+ 10/333 Test  #10: vellum.value.param-model .............................................   Passed    0.00 sec
+ 11/333 Test  #11: vellum.value.param-metadata ..........................................   Passed    0.00 sec
+ 12/333 Test  #12: vellum.value.feed ....................................................   Passed    0.06 sec
+ 13/333 Test  #13: vellum.runtime .......................................................   Passed    0.00 sec
+ 14/333 Test  #14: vellum.utf8-text .....................................................   Passed    0.00 sec
+ 15/333 Test  #15: vellum.dawn-bootstrap ................................................   Passed    0.24 sec
+ 16/333 Test  #16: vellum.dawn-bootstrap-source-audit ...................................   Passed    0.67 sec
+ 17/333 Test  #17: vellum.capture-stats .................................................   Passed    0.01 sec
+ 18/333 Test  #18: vellum.paint-command .................................................   Passed    0.01 sec
+ 19/333 Test  #19: vellum.hit-test ......................................................   Passed    0.01 sec
+ 20/333 Test  #20: vellum.pointer-router ................................................   Passed    0.00 sec
+ 21/333 Test  #21: vellum.image-node ....................................................   Passed    0.01 sec
+ 22/333 Test  #22: vellum.image-decode-queue ............................................   Passed    0.09 sec
+ 23/333 Test  #23: vellum.grouping ......................................................   Passed    0.01 sec
+ 24/333 Test  #24: vellum.blend-mode ....................................................   Passed    0.01 sec
+ 25/333 Test  #25: vellum.layer-cache ...................................................   Passed    0.01 sec
+ 26/333 Test  #26: vellum.vector-asset ..................................................   Passed    0.01 sec
+ 27/333 Test  #27: vellum.plot ..........................................................   Passed    0.02 sec
+ 28/333 Test  #28: vellum.text-layout ...................................................   Passed    0.01 sec
+ 29/333 Test  #29: vellum.damage ........................................................   Passed    0.01 sec
+ 30/333 Test  #30: vellum.token-receipts ................................................   Passed    0.01 sec
+ 31/333 Test  #31: vellum.animation .....................................................   Passed    0.43 sec
+ 32/333 Test  #32: vellum.feature-versions ..............................................   Passed    0.00 sec
+ 33/333 Test  #33: vellum.frame-pump ....................................................   Passed    0.00 sec
+ 34/333 Test  #34: vellum.frame-driver ..................................................   Passed    0.01 sec
+ 35/333 Test  #35: vellum.effects .......................................................   Passed    0.01 sec
+ 36/333 Test  #36: vellum.render-cache ..................................................   Passed    0.01 sec
+ 37/333 Test  #37: vellum.web.canvas-shell-lowering .....................................   Passed    0.01 sec
+ 38/333 Test  #38: vellum.authoring .....................................................   Passed    0.02 sec
+ 39/333 Test  #39: vellum.authoring-ui-bundle ...........................................   Passed    0.03 sec
+ 40/333 Test  #40: vellum.authoring-phase3-fixture ......................................   Passed    0.07 sec
+ 41/333 Test  #41: vellum.dawn-provider-bootstrap .......................................   Passed    0.24 sec
+ 42/333 Test  #42: vellum.dawn-provider-topology ........................................   Passed    0.69 sec
+ 43/333 Test  #43: vellum.legacy-config-caller ..........................................   Passed    0.24 sec
+ 44/333 Test  #44: vellum.gpu.text-shaping-concurrency ..................................   Passed    0.28 sec
+ 45/333 Test  #45: vellum.gpu.packaged_text_fallback_weights ............................   Passed    0.27 sec
+ 46/333 Test  #46: vellum.gpu.repeating_linear_gradient_non_square ......................   Passed    0.47 sec
+ 47/333 Test  #47: vellum.gpu.outset_shadow_spread_diagonal .............................   Passed    0.58 sec
+ 48/333 Test  #48: vellum.gpu.attributed_text_runs_materialization ......................   Passed    0.56 sec
+ 49/333 Test  #49: vellum.gpu.textured_triangle_mesh ....................................   Passed    0.62 sec
+ 50/333 Test  #50: vellum.gpu.scene_version_refusal .....................................   Passed    0.37 sec
+ 51/333 Test  #51: vellum.gpu.node_transform_rotation_scale .............................   Passed    0.50 sec
+ 52/333 Test  #52: vellum.gpu.group_opacity_layers ......................................   Passed    0.65 sec
+ 53/333 Test  #53: vellum.gpu.per_corner_radii ..........................................   Passed    0.61 sec
+ 54/333 Test  #54: vellum.gpu.radii_overflow_scaling ....................................   Passed    0.59 sec
+ 55/333 Test  #55: vellum.gpu.faded_command_layers ......................................   Passed    0.99 sec
+ 56/333 Test  #56: vellum.gpu.nested_faded_shadow_layers ................................   Passed    0.75 sec
+ 57/333 Test  #57: vellum.gpu.transformed_shadow_and_text ...............................   Passed    0.64 sec
+ 58/333 Test  #58: vellum.gpu.path_fill_rule_and_stroke .................................   Passed    0.54 sec
+ 59/333 Test  #59: vellum.gpu.path_arc_gradient_and_refusal .............................   Passed    0.54 sec
+ 60/333 Test  #60: vellum.gpu.path_damage_bounds_contain_paint ..........................   Passed    0.72 sec
+ 61/333 Test  #61: vellum.gpu.nested_rounded_and_path_clips .............................   Passed    0.83 sec
+ 62/333 Test  #62: vellum.gpu.transformed_clip ..........................................   Passed    0.49 sec
+ 63/333 Test  #63: vellum.gpu.subtree_clip_keeps_own_shadow .............................   Passed    0.49 sec
+ 64/333 Test  #64: vellum.gpu.clipped_text_overflow .....................................   Passed    0.50 sec
+ 65/333 Test  #65: vellum.gpu.alpha_and_luminance_masks .................................   Passed    0.68 sec
+ 66/333 Test  #66: vellum.gpu.isolated_overlap_matches_flat .............................   Passed    0.71 sec
+ 67/333 Test  #67: vellum.gpu.grouping_version_refusal ..................................   Passed    0.47 sec
+ 68/333 Test  #68: vellum.gpu.tier1_mode_captures .......................................   Passed    3.48 sec
+ 69/333 Test  #69: vellum.gpu.tier2_mode_captures .......................................   Passed    5.45 sec
+ 70/333 Test  #70: vellum.gpu.blend_with_opacity ........................................   Passed    0.52 sec
+ 71/333 Test  #71: vellum.gpu.blend_stays_inside_an_isolated_parent .....................   Passed    0.49 sec
+ 72/333 Test  #72: vellum.gpu.blend_layer_cache_matches_direct ..........................   Passed    1.64 sec
+ 73/333 Test  #73: vellum.gpu.blend_version_refusal .....................................   Passed    0.48 sec
+ 74/333 Test  #74: vellum.gpu.clearing_blend_scope_is_the_enclosing_group ...............   Passed    1.10 sec
+ 75/333 Test  #75: vellum.gpu.source_out_clears_beyond_its_source .......................   Passed    0.51 sec
+ 76/333 Test  #76: vellum.gpu.masked_blend_refusal ......................................   Passed    0.37 sec
+ 77/333 Test  #77: vellum.gpu.design-ir-compositing .....................................   Passed    0.70 sec
+ 78/333 Test  #78: vellum.install-consumer ..............................................   Passed    3.44 sec
+ 79/333 Test  #79: vellum.value.install-consumer ........................................   Passed    1.71 sec
+ 80/333 Test  #80: vellum.install-arch-guard ............................................   Passed    1.72 sec
+ 81/333 Test  #81: vellum.install-consumer-nested-libdir ................................   Passed  265.37 sec
+ 82/333 Test  #82: vellum.install-legacy-config-consumer ................................   Passed    2.05 sec
+ 83/333 Test  #83: vellum.sdk-artifact ..................................................   Passed   23.48 sec
+ 84/333 Test  #84: vellum.authoring-phase3-contracts ....................................   Passed    0.06 sec
+ 85/333 Test  #85: vellum.authoring-illustrator-to-svg ..................................   Passed    1.96 sec
+ 86/333 Test  #86: vellum.design-tool-verbatim-move .....................................   Passed    0.65 sec
+ 87/333 Test  #87: vellum.cli-illustrator-to-svg ........................................   Passed    0.81 sec
+ 88/333 Test  #88: vellum.source-contracts ..............................................   Passed    0.17 sec
+ 89/333 Test  #89: vellum.source-adapter-detect .........................................   Passed    2.96 sec
+ 90/333 Test  #90: vellum.fidelity-golden-regression ....................................   Passed    2.36 sec
+ 91/333 Test  #91: vellum.fidelity-layout-parity ........................................   Passed    1.55 sec
+ 92/333 Test  #92: vellum.fidelity-region-diff ..........................................   Passed    8.90 sec
+ 93/333 Test  #93: vellum.design-ab .....................................................   Passed    1.99 sec
+ 94/333 Test  #94: vellum.fidelity-montage ..............................................   Passed    1.76 sec
+ 95/333 Test  #95: vellum.fidelity-reference-diff .......................................   Passed    5.85 sec
+ 96/333 Test  #96: vellum.source-support-manifest .......................................   Passed    0.13 sec
+ 97/333 Test  #97: vellum.parity-packaging-unit .........................................   Passed    1.14 sec
+ 98/333 Test  #98: vellum.parity-harness-unit ...........................................   Passed   30.34 sec
+ 99/333 Test  #99: vellum.parity-frames-lane-unit .......................................   Passed    9.07 sec
+100/333 Test #100: vellum.ci-runner-policy ..............................................   Passed    4.43 sec
+101/333 Test #101: vellum.renderer-lock-drift ...........................................   Passed    0.97 sec
+102/333 Test #102: vellum.renderer-lock-drift-unit ......................................   Passed    1.23 sec
+103/333 Test #103: vellum.renderer-platform-evidence-unit ...............................   Passed    1.09 sec
+104/333 Test #104: vellum.skia-dawn-platform-selection ..................................   Passed    0.35 sec
+105/333 Test #105: vellum.threejs-payload ...............................................   Passed    0.04 sec
+106/333 Test #106: vellum.threejs-payload-unit ..........................................   Passed    0.18 sec
+107/333 Test #107: vellum.gpu-runtime-artifact-unit .....................................   Passed    1.29 sec
+108/333 Test #108: vellum.sdk-artifact-builder-unit .....................................   Passed    0.10 sec
+109/333 Test #109: vellum.rmlui-sdk-artifact-unit .......................................   Passed    0.64 sec
+110/333 Test #110: vellum.tracing-source ................................................   Passed    0.04 sec
+111/333 Test #111: vellum.draco-source ..................................................   Passed    0.04 sec
+112/333 Test #112: vellum.draco-build-state .............................................   Passed    0.43 sec
+113/333 Test #113: vellum.draco-check-unit ..............................................   Passed    0.09 sec
+114/333 Test #114: vellum.tracing-check-unit ............................................   Passed    0.07 sec
+115/333 Test #115: vellum.tracing-slice-names ...........................................   Passed    0.02 sec
+116/333 Test #116: vellum.tracing-slice-names-unit ......................................   Passed    0.05 sec
+117/333 Test #117: vellum.tracing-refused-Linux-x86-64- .................................   Passed    0.02 sec
+118/333 Test #118: vellum.tracing-refused-Windows-AMD64- ................................   Passed    0.02 sec
+119/333 Test #119: vellum.tracing-refused-Darwin-x86-64- ................................   Passed    0.04 sec
+120/333 Test #120: vellum.tracing-refused-Linux-x86-64-bypass ...........................   Passed    0.02 sec
+121/333 Test #121: vellum.tracing-refused-Darwin-x86-64-bypass ..........................   Passed    0.05 sec
+122/333 Test #122: vellum.tracing-refused-Darwin-arm64-x86-64 ...........................   Passed    0.06 sec
+123/333 Test #123: vellum.tracing-refused-Darwin-arm64-arm64--SEMICOLON-x86-64 ..........   Passed    0.04 sec
+124/333 Test #124: vellum.tracing-build-state ...........................................   Passed    0.70 sec
+125/333 Test #125: vellum.provenance-unit ...............................................   Passed  239.34 sec
+126/333 Test #126: vellum.mirror-export-unit ............................................   Passed   23.65 sec
+127/333 Test #127: vellum.provenance-retirement .........................................   Passed   22.61 sec
+128/333 Test #128: vellum.downstream-consumer-registry-unit .............................   Passed    0.04 sec
+129/333 Test #129: vellum.downstream-consumer-registry ..................................   Passed    0.04 sec
+130/333 Test #130: vellum.mirror-package-unit ...........................................   Passed   59.06 sec
+131/333 Test #131: vellum.mirror-platform-record-gate ...................................   Passed    0.13 sec
+132/333 Test #132: vellum.mirror-platform-targets .......................................   Passed    2.38 sec
+133/333 Test #133: vellum.mirror-export-targets .........................................   Passed    1.05 sec
+134/333 Test #134: vellum.mirror-value-consumer .........................................   Passed    1.74 sec
+135/333 Test #135: vellum.mirror-js-bytecode-consumer ...................................   Passed    4.19 sec
+136/333 Test #136: vellum.mirror-js-bytecode-collision ..................................   Passed    0.75 sec
+137/333 Test #137: vellum.mirror-js-bytecode-cross-configure ............................   Passed    0.53 sec
+138/333 Test #138: vellum.mirror-yoga-shared-exception-typeinfo .........................   Passed    0.31 sec
+139/333 Test #139: vellum-notices-manifest ..............................................   Passed    0.06 sec
+140/333 Test #140: gpu-runtime.bootstrap ................................................   Passed    0.00 sec
+141/333 Test #141: gpu-runtime.device ...................................................   Passed    0.48 sec
+142/333 Test #142: gpu-runtime.device-api-consumer ......................................   Passed    0.00 sec
+143/333 Test #143: gpu-runtime.device-api-closure .......................................   Passed    0.03 sec
+144/333 Test #144: gpu-runtime.device-api-closure-unit ..................................   Passed    0.05 sec
+145/333 Test #145: gpu-runtime.graphite-host-platform ...................................   Passed    0.03 sec
+146/333 Test #146: gpu-runtime.graphite-host-checker-unit ...............................   Passed    0.08 sec
+147/333 Test #147: gpu-runtime.renderer-lock-reader .....................................   Passed    0.05 sec
+148/333 Test #148: vellum.scene-capture-harness .........................................   Passed    6.04 sec
+149/333 Test #149: vellum.scene-capture-harness.record ..................................   Passed    1.88 sec
+150/333 Test #150: vellum.scene-capture-harness.compare .................................   Passed    1.86 sec
+151/333 Test #151: vellum.gpu.partial-present ...........................................   Passed  316.23 sec
+152/333 Test #152: vellum.gpu.rectangle-batches .........................................   Passed    3.17 sec
+153/333 Test #153: vellum.gpu.animation .................................................   Passed    5.33 sec
+154/333 Test #154: vellum.gpu.test-environment ..........................................   Passed    0.31 sec
+155/333 Test #155: vellum.gpu.frame-driver ..............................................   Passed    1.00 sec
+156/333 Test #156: vellum.gpu.render-cache ..............................................   Passed   14.14 sec
+157/333 Test #157: vellum.gpu.device-recovery ...........................................   Passed    4.63 sec
+158/333 Test #158: vellum.gpu.image-node ................................................   Passed    2.27 sec
+159/333 Test #159: vellum.gpu.partial-present-native ....................................   Passed    0.78 sec
+160/333 Test #160: vellum.gpu.layer-cache ...............................................   Passed    9.13 sec
+161/333 Test #161: vellum.gpu.effects ...................................................   Passed   77.41 sec
+162/333 Test #162: vellum.layer-text-extent .............................................   Passed    0.27 sec
+163/333 Test #163: vellum.gpu.vector-assets .............................................   Passed   31.13 sec
+164/333 Test #164: vellum.web.vector-canvas-oracle ......................................   Passed   37.69 sec
+165/333 Test #165: vellum.web.vector-canvas-builder .....................................   Passed    0.04 sec
+166/333 Test #166: vellum.gpu.text-layout ...............................................   Passed   13.80 sec
+167/333 Test #167: vellum.gpu.plots .....................................................   Passed   16.26 sec
+168/333 Test #168: vellum.gpu.frame-debug ...............................................   Passed    3.13 sec
+169/333 Test #169: vellum.gpu.portable-sha256 ...........................................   Passed    0.25 sec
+170/333 Test #170: vellum.clock-and-source ..............................................   Passed    0.02 sec
+171/333 Test #171: vellum.service-bridge ................................................   Passed    0.01 sec
+172/333 Test #172: vellum.rendered-tree-materializer ....................................   Passed    0.02 sec
+173/333 Test #173: vellum.gpu.token-theme ...............................................   Passed    3.80 sec
+174/333 Test #174: vellum.design-pipeline ...............................................   Passed    0.27 sec
+175/333 Test #175: vellum.import-detect-unit ............................................   Passed    0.01 sec
+176/333 Test #176: vellum.import-detect-report ..........................................   Passed    0.01 sec
+177/333 Test #177: vellum.import-detect-data ............................................   Passed    0.01 sec
+178/333 Test #178: vellum.import-detect-behavior ........................................   Passed    0.01 sec
+179/333 Test #179: vellum.design-tool-io ................................................   Passed    0.00 sec
+180/333 Test #180: vellum.design-tool-cli ...............................................   Passed   17.81 sec
+181/333 Test #181: vellum.tweak-store ...................................................   Passed    0.26 sec
+182/333 Test #182: vellum.cli-design-emit ...............................................   Passed   24.62 sec
+183/333 Test #183: vellum.design-emit-compile ...........................................   Passed    0.25 sec
+184/333 Test #184: vellum.design-debug-contracts ........................................   Passed    0.35 sec
+185/333 Test #185: vellum.cli-design-debug ..............................................   Passed    1.24 sec
+186/333 Test #186: vellum.smoke-native ..................................................   Passed    0.05 sec
+187/333 Test #187: vellum.app-host-manual-clock-capture .................................   Passed    4.43 sec
+188/333 Test #188: vellum.app-host-visual-fixtures ......................................   Passed    6.74 sec
+189/333 Test #189: vellum.app-host-canvas-asset .........................................   Passed   40.35 sec
+190/333 Test #190: vellum.app-host-design-anchor-dump ...................................   Passed    0.82 sec
+191/333 Test #191: vellum.app-host-html-import-geometry .................................   Passed   43.54 sec
+192/333 Test #192: vellum.app-host ......................................................   Passed    0.50 sec
+193/333 Test #193: vellum.app-host-state-persistence ....................................   Passed    1.31 sec
+194/333 Test #194: vellum.app-host-text-ime-accessibility ...............................   Passed    0.68 sec
+195/333 Test #195: vellum.app-host-phase3-scenario ......................................   Passed    2.46 sec
+196/333 Test #196: vellum.macos-accessibility ...........................................   Passed    0.01 sec
+197/333 Test #197: vellum.component-registry-bounds .....................................   Passed    0.01 sec
+198/333 Test #198: vellum.gpu-native ....................................................   Passed    0.67 sec
+199/333 Test #199: vellum.gpu-adapter-probe-rules .......................................   Passed    0.24 sec
+200/333 Test #200: vellum.gpu-adapter-probe .............................................   Passed    1.73 sec
+201/333 Test #201: vellum.host-c ........................................................   Passed    0.61 sec
+202/333 Test #202: vellum.host-c-dawn-topology ..........................................   Passed    0.64 sec
+203/333 Test #203: vellum.host-c-exports ................................................   Passed    0.04 sec
+204/333 Test #204: vellum.swift-host-proof-prefix .......................................   Passed    0.61 sec
+205/333 Test #205: vellum.swift-host-proof ..............................................   Passed   12.32 sec
+206/333 Test #206: vellum.swift-host-proof-native .......................................   Passed    0.05 sec
+207/333 Test #207: vellum.swift-host-proof-unit .........................................   Passed    0.45 sec
+208/333 Test #208: vellum.rmlui.plugin-view .............................................   Passed    0.26 sec
+209/333 Test #209: vellum.rmlui.link-boundary-clean .....................................   Passed    0.33 sec
+210/333 Test #210: vellum.rmlui.link-boundary-private ...................................   Passed    0.30 sec
+211/333 Test #211: vellum.rmlui.link-boundary-near_match ................................   Passed    0.29 sec
+212/333 Test #212: vellum.rmlui.link-boundary-genex .....................................   Passed    0.28 sec
+213/333 Test #213: vellum.rmlui.link-boundary-alias .....................................   Passed    0.28 sec
+214/333 Test #214: vellum.rmlui.link-boundary-unlinked_renderer .........................   Passed    0.28 sec
+215/333 Test #215: vellum.rmlui.link-boundary-unlinked_plugin_view ......................   Passed    0.29 sec
+216/333 Test #216: vellum.rmlui.backend .................................................   Passed    0.01 sec
+217/333 Test #217: vellum.rmlui.idle-update .............................................   Passed    0.01 sec
+218/333 Test #218: vellum.rmlui.image-compare ...........................................   Passed    0.00 sec
+219/333 Test #219: vellum.rmlui.midi-learn ..............................................   Passed    0.00 sec
+220/333 Test #220: vellum.rmlui.settings ................................................   Passed    0.00 sec
+221/333 Test #221: vellum.rmlui.midi-panic ..............................................   Passed    0.00 sec
+222/333 Test #222: vellum.rmlui.settings-bridge .........................................   Passed    0.00 sec
+223/333 Test #223: vellum.rmlui.two-instances ...........................................   Passed    0.00 sec
+224/333 Test #224: vellum.rmlui.log-sink ................................................   Passed    0.00 sec
+225/333 Test #225: vellum.rmlui.core-flattening .........................................   Passed    0.00 sec
+226/333 Test #226: vellum.rmlui.native-parent-host ......................................   Passed    0.04 sec
+227/333 Test #227: vellum.rmlui.hot-reload ..............................................   Passed    0.01 sec
+228/333 Test #228: vellum.rmlui.soft-render-golden ......................................   Passed    0.01 sec
+229/333 Test #229: vellum.rmlui.vellum-renderer .........................................   Passed    0.62 sec
+230/333 Test #230: vellum.rmlui.install-consumer ........................................   Passed    1.14 sec
+231/333 Test #231: vellum.rmlui.deployment-target-build-27.0 ............................   Passed    0.06 sec
+232/333 Test #232: vellum.rmlui.deployment-target-legacy-27.0 ...........................   Passed    0.06 sec
+233/333 Test #233: vellum.rmlui.deployment-target-legacy-10.13 ..........................   Passed    0.06 sec
+234/333 Test #234: vellum.framework.web-view-header-consumer ............................   Passed    0.00 sec
+235/333 Test #235: vellum.framework.web-view-backend-stub ...............................   Passed    0.00 sec
+236/333 Test #236: vellum.framework.font-container-route ................................   Passed    0.00 sec
+237/333 Test #237: vellum.framework.modifier-keys .......................................   Passed    0.25 sec
+238/333 Test #238: vellum.framework.stationary-hover ....................................   Passed    0.26 sec
+239/333 Test #239: vellum.framework.host-pointer-session ................................   Passed    0.26 sec
+240/333 Test #240: vellum.framework.pointer-input .......................................   Passed    0.25 sec
+241/333 Test #241: vellum.framework.widget-bridge .......................................   Passed    0.84 sec
+242/333 Test #242: vellum.framework.gpu-surface-lease ...................................   Passed    0.25 sec
+243/333 Test #243: vellum.framework.render-surface-logic ................................   Passed    0.25 sec
+244/333 Test #244: vellum.framework.skp-capture .........................................   Passed    0.25 sec
+245/333 Test #245: vellum.framework.canvas-raster-parity ................................   Passed    0.25 sec
+246/333 Test #246: vellum.framework.text-button-measure .................................   Passed    0.26 sec
+247/333 Test #247: vellum.framework.react-materialization ...............................   Passed    0.35 sec
+248/333 Test #248: vellum.framework.web-compat-react-shims ..............................   Passed    2.22 sec
+249/333 Test #249: vellum.framework.fader-parity ........................................   Passed    0.26 sec
+250/333 Test #250: vellum.framework.native-materializer-part1 ...........................   Passed    0.29 sec
+251/333 Test #251: vellum.framework.native-materializer-part2 ...........................   Passed    0.26 sec
+252/333 Test #252: vellum.framework.design-import-jsx-runtime ...........................   Passed    0.28 sec
+253/333 Test #253: vellum.framework.design-import-react-runtime .........................   Passed    0.33 sec
+254/333 Test #254: vellum.framework.runtime-import-parsers ..............................   Passed    0.31 sec
+255/333 Test #255: vellum.framework.stitch-transport-bar-parity .........................   Passed    0.38 sec
+256/333 Test #256: vellum.framework.design-import-designmd ..............................   Passed    0.24 sec
+257/333 Test #257: vellum.framework.design-ir-assets ....................................   Passed    0.47 sec
+258/333 Test #258: vellum.framework.design-ir-assets-exchange ...........................   Passed    5.25 sec
+259/333 Test #259: vellum.framework.design-asset-containment-seam .......................   Passed    0.25 sec
+260/333 Test #260: vellum.framework.design-asset-containment-seam-exchange ..............   Passed    0.25 sec
+261/333 Test #261: vellum.framework.design-asset-containment-seam-kernel ................   Passed    0.24 sec
+262/333 Test #262: vellum.framework.design-asset-containment-seam-case-insensitive ......   Passed    0.24 sec
+263/333 Test #263: vellum.framework.selection-without-names-fails .......................   Passed    0.24 sec
+264/333 Test #264: vellum.framework.selection-empty-except-list-fails ...................   Passed    0.24 sec
+265/333 Test #265: vellum.framework.selection-delimiter-only-except-list-fails ..........   Passed    0.24 sec
+266/333 Test #266: vellum.framework.design-asset-containment-seam-absent ................   Passed    0.52 sec
+267/333 Test #267: vellum.framework.native-materializer-part3 ...........................   Passed    0.26 sec
+268/333 Test #268: vellum.framework.native-materializer-part4 ...........................   Passed    0.27 sec
+269/333 Test #269: vellum.framework.param-model-binding .................................   Passed    0.24 sec
+270/333 Test #270: vellum.framework.knob-fine-drag ......................................   Passed    0.24 sec
+271/333 Test #271: vellum.framework.v8-engine ...........................................   Passed    0.31 sec
+272/333 Test #272: vellum.framework.draco-decoder .......................................   Passed    0.24 sec
+273/333 Test #273: vellum.framework.webgpu-error-scopes .................................   Passed    0.31 sec
+274/333 Test #274: vellum.framework.gpu-surface-device ..................................   Passed    0.25 sec
+275/333 Test #275: vellum.framework.gpu-surface-device-required-failure .................   Passed    0.25 sec
+276/333 Test #276: vellum.framework.headless-surface-gpu ................................   Passed    1.10 sec
+277/333 Test #277: vellum.framework.headless-surface-gpu-required-failure ...............   Passed    0.26 sec
+278/333 Test #278: vellum.framework.skia-surface-frames .................................   Passed    0.72 sec
+279/333 Test #279: vellum.framework.skia-surface-frames-required-failure ................   Passed    0.27 sec
+280/333 Test #280: vellum.framework.canvas-path-raster ..................................   Passed    3.55 sec
+281/333 Test #281: vellum.framework.canvas-path-raster-required-failure .................   Passed    0.26 sec
+282/333 Test #282: vellum.framework.text-raster-policy ..................................   Passed    1.39 sec
+283/333 Test #283: vellum.framework.text-raster-policy-required-failure .................   Passed    0.27 sec
+284/333 Test #284: vellum.framework.runtime-effect-names-gpu ............................   Passed    0.55 sec
+285/333 Test #285: vellum.framework.runtime-effect-names-gpu-required-failure ...........   Passed    0.25 sec
+286/333 Test #286: vellum.framework.plugin-view-host-offscreen ..........................   Passed    0.33 sec
+287/333 Test #287: vellum.framework.plugin-view-host-offscreen-required-failure .........   Passed    0.25 sec
+288/333 Test #288: vellum.framework.plugin-view-host-first-frame ........................   Passed    1.72 sec
+289/333 Test #289: vellum.framework.plugin-view-host-first-frame-required-failure .......   Passed    0.25 sec
+290/333 Test #290: vellum.framework.plugin-view-host-first-mouse ........................   Passed    0.34 sec
+291/333 Test #291: vellum.framework.plugin-view-host-first-mouse-required-failure .......   Passed    0.25 sec
+292/333 Test #292: vellum.framework.editor-trace-slices .................................   Passed    1.24 sec
+293/333 Test #293: vellum.framework.editor-trace-slices-required-failure ................   Passed    0.25 sec
+294/333 Test #294: vellum.framework.gpu-surface-swapchain-macos .........................   Passed    0.88 sec
+295/333 Test #295: vellum.framework.gpu-surface-swapchain-macos-required-failure ........   Passed    0.26 sec
+296/333 Test #296: vellum.framework.gpu-window-host-stationary-hover ....................   Passed    0.86 sec
+297/333 Test #297: vellum.framework.gpu-window-host-stationary-hover-required-failure ...   Passed    0.27 sec
+298/333 Test #298: vellum.framework.gpu-window-host-paint-request .......................   Passed    1.48 sec
+299/333 Test #299: vellum.framework.gpu-window-host-paint-request-required-failure ......   Passed    0.27 sec
+300/333 Test #300: vellum.framework.plugin-view-host-reentrant-paint ....................***Failed    2.73 sec
+  /Users/admin/actions-runner/_work/vellum/vellum/tools/framework-tests/plugin_view_host_reentrant_paint_test.mm:114: CHECK(most_in_one_turn <= 1) failed
+attach: 1 paint(s), max depth 1
+20 turns: 16 paint(s), at most 2 in one turn, max depth 1
+FAIL a_view_that_repaints_from_paint_attaches_without_recursing
+animating for 0.5 s: 27 paint(s), 54 per second, display 60 fps
+PASS an_animating_view_paints_about_once_per_display_frame
+inside a main-queue block: 16 paint(s), 16 presented in 0.3 s
+PASS an_animating_view_presents_while_the_loop_runs_inside_a_main_queue_block
+idle: 1 paint(s) after attach, 0 more over 20 turns
+PASS an_idle_view_stops_painting_after_attach
+PASS repaint_requests_coalesce_into_one_queued_frame
+PASS a_present_from_paint_is_deferred_to_the_next_frame
+PASS a_frame_queued_before_the_host_is_destroyed_does_nothing
+PASS a_frame_queued_before_detach_paints_nothing
+8 cases, 1 failed, 0 skipped
+
+301/333 Test #301: vellum.framework.plugin-view-host-reentrant-paint-required-failure ...   Passed    0.27 sec
+302/333 Test #302: vellum.framework.threejs-modules .....................................   Passed    0.46 sec
+303/333 Test #303: vellum.framework.threejs-scene .......................................   Passed    0.57 sec
+304/333 Test #304: vellum.framework.threejs-render ......................................   Passed    1.23 sec
+305/333 Test #305: vellum.framework.gpu-capabilities ....................................   Passed    0.24 sec
+306/333 Test #306: vellum.framework.webgpu-multi-draw ...................................   Passed    0.63 sec
+307/333 Test #307: vellum.framework.render-pass .........................................   Passed    0.25 sec
+308/333 Test #308: vellum.framework.wgsl-validate-accepts-valid .........................   Passed    0.03 sec
+309/333 Test #309: vellum.framework.wgsl-validate-rejects-invalid .......................   Passed    0.02 sec
+310/333 Test #310: vellum.framework.wgsl-validate-creates-stamp-dir .....................   Passed    0.01 sec
+311/333 Test #311: vellum.framework.widget-bridge-param-model ...........................   Passed    0.37 sec
+312/333 Test #312: vellum.framework.accessibility-tree ..................................   Passed    0.24 sec
+313/333 Test #313: vellum.framework.accessibility-provider ..............................   Passed    0.25 sec
+314/333 Test #314: vellum.framework.scripted-ui-param-model .............................   Passed    0.33 sec
+315/333 Test #315: vellum.framework.design-codegen-web-grid .............................   Passed    0.26 sec
+316/333 Test #316: vellum.framework.design-frame-host-param .............................   Passed    0.24 sec
+317/333 Test #317: vellum.framework.host-param-surface-model ............................   Passed    0.24 sec
+318/333 Test #318: vellum.framework.js-bytecode-embed ...................................   Passed    0.25 sec
+319/333 Test #319: vellum.framework.jsx-lock ............................................   Passed    0.24 sec
+320/333 Test #320: vellum.framework.macos-accessibility-roles ...........................   Passed    0.27 sec
+321/333 Test #321: vellum.framework.macos-text-accessibility ............................   Passed    0.27 sec
+322/333 Test #322: vellum.framework.macos-window-host-accessibility .....................   Passed    0.34 sec
+323/333 Test #323: vellum.framework.main-thread-timer ...................................   Passed    0.39 sec
+324/333 Test #324: vellum.framework.native-dialog-delivery ..............................   Passed    0.02 sec
+325/333 Test #325: vellum.framework.web-view ............................................   Passed    2.01 sec
+326/333 Test #326: vellum.framework.plugin-view-host-native-child .......................   Passed    0.28 sec
+327/333 Test #327: vellum.framework.plugin-view-host-cursor .............................   Passed    0.27 sec
+328/333 Test #328: vellum.framework.plugin-view-host-wheel ..............................   Passed    0.27 sec
+329/333 Test #329: vellum.framework.plugin-view-host-key-ownership ......................   Passed    0.28 sec
+330/333 Test #330: vellum.framework.plugin-view-host-modifier-keys ......................   Passed    0.29 sec
+331/333 Test #331: vellum.framework.mac-window-host-stationary-hover ....................   Passed    0.31 sec
+332/333 Test #332: vellum.framework.plugin-view-host-stationary-hover ...................   Passed    4.17 sec
+333/333 Test #333: vellum.framework.accessibility-geometry ..............................   Passed    0.05 sec
+99% tests passed, 1 tests failed out of 333
+The following tests FAILED:
+	300 - vellum.framework.plugin-view-host-reentrant-paint (Failed) framework gpu
+Errors while running CTest

@@ -1,0 +1,8 @@
+{
+  "schema": "vellum.flake-policy.v1",
+  "note": "The switch for scripts/flake_exoneration.py and scripts/flake_quarantine.py; see scripts/flake_policy.py and decisions/0017. Stay in shadow until shadow_since is at least 5 days old and confirmed holds at least 8 distinct would-excuse decisions with no false excusal after them; flake_policy.py check refuses enforce before that, and flake_policy.py verify re-reads each confirmed pair.",
+  "mode": "shadow",
+  "shadow_since": null,
+  "confirmed": [],
+  "false_excusals": []
+}

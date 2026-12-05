@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""Tests for scripts/flake_exoneration.py against real merge-queue history.
+
+The fixtures under scripts/fixtures/flake are trimmed excerpts of real
+gpu-macos-arm64 job logs and the GitHub API answers about the same runs: the
+vellum.framework.plugin-view-host-reentrant-paint ejections of 2026-12-04, the
+pull_request runs that failed the same way, and the merge-group runs that
+proved main's tips. Every control mutates one real input and must come out
+not excused.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import io
+import json
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import flake_exoneration as fx  # noqa: E402
+import flake_policy  # noqa: E402
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures/flake"
+EVIDENCE = json.loads((FIXTURES / "evidence.json").read_text(encoding="utf-8"))
+REPO = EVIDENCE["repository"]
+WORKSPACE = EVIDENCE["workspace"]
+TEST = "vellum.framework.plugin-view-host-reentrant-paint"
+REENTRANT = fx.Signature(TEST, "tools/framework-tests/plugin_view_host_reentrant_paint_test.mm", 114,
+                         "CHECK(most_in_one_turn <= 1)",
+                         "a_view_that_repaints_from_paint_attaches_without_recursing")
+# What the rule decides for each real ejection. The first had no
+# corroboration yet; the second also failed another test.
+WOULD_EXCUSE = {"47309585773": [990, 997], "47318600741": [990, 997], "47332852224": [990, 997],
+                "47369395006": [990, 997], "47416266583": [990, 997], "47427265715": [997, 1014]}
+NOT_EXCUSED = {"47281471301", "47294219960"}
+
+
+def log(run: str, kind: str) -> str:
+    return (FIXTURES / "logs" / f"{run}.{kind}.txt").read_text(encoding="utf-8")
+
+
+def group(run: str) -> dict[str, Any]:
+    return EVIDENCE["groups"][run]
+
+
+class FakeApi(fx.Api):
+    """Serves the captured API answers; any path it does not know reads as unreadable."""
+
+    def __init__(self, overrides: dict[str, Any] | None = None, *, pr_runs: dict[str, Any] | None = None,
+                 groups: dict[str, Any] | None = None) -> None:
+        super().__init__(REPO, deadline_seconds=60)
+        self.overrides = overrides or {}
+        self.pr_runs = EVIDENCE["pr_runs"] if pr_runs is None else pr_runs
+        self.groups = EVIDENCE["groups"] if groups is None else groups
+        self.calls: list[str] = []
+
+    def answer(self, path: str) -> Any:
+        url = urlparse(path)
+        query = parse_qs(url.query)
+        route = url.path.removeprefix(f"repos/{REPO}/")
+        if route == "actions/workflows/gpu-macos.yml/runs" and query.get("event") == ["pull_request"]:
+            if query.get("page") != ["1"]:
+                return {"workflow_runs": []}
+            runs = [dict(v, id=int(k), repository={"full_name": v["repository"]},
+                         head_repository={"full_name": v["head_repository"]})
+                    for k, v in self.pr_runs.items()]
+            runs.sort(key=lambda r: r["created_at"], reverse=True)
+            return {"workflow_runs": runs}
+        if route == "actions/workflows/gpu-macos.yml/runs" and query.get("event") == ["merge_group"]:
+            sha = query["head_sha"][0]
+            run = EVIDENCE["main_proofs"].get(sha)
+            return {"workflow_runs": [] if run is None else [main_proof_run(run, sha)]}
+        m = re.fullmatch(r"actions/runs/(\d+)/jobs", route)
+        if m:
+            run = m.group(1)
+            if run in self.pr_runs:
+                steps = self.pr_runs[run]["steps"]
+            elif run in EVIDENCE["main_proofs"].values():
+                steps = [{"name": fx.FULL_SUITE_STEP, "conclusion": "success"},
+                         {"name": fx.CHEAP_STEP, "conclusion": "skipped"}]
+            else:
+                return None
+            return {"jobs": [{"name": fx.JOB_NAME, "id": int(run), "steps": steps}]}
+        m = re.fullmatch(r"actions/jobs/(\d+)/logs", route)
+        if m:
+            path = FIXTURES / "logs" / f"{m.group(1)}.joblog.txt"
+            return path.read_text(encoding="utf-8") if path.is_file() else None
+        m = re.fullmatch(r"commits/([0-9a-f]{40})/pulls", route)
+        if m:
+            for v in self.pr_runs.values():
+                if v["head_sha"] == m.group(1):
+                    return v["commit_pulls"]
+            return None
+        m = re.fullmatch(r"pulls/(\d+)/files", route)
+        if m:
+            return EVIDENCE["pr_files"].get(m.group(1))
+        m = re.fullmatch(r"compare/([0-9a-f]{40}|main)\.\.\.([0-9a-f]{40})", route)
+        if m:
+            base, head = m.groups()
+            for v in self.groups.values():
+                if v["head_sha"] == head and v["main_sha"] == base:
+                    return v["compare"]
+            for v in self.pr_runs.values():
+                if v["head_sha"] == head:
+                    if base == "main":
+                        return {"status": v["head_compare_status"], "files": v["head_files"]}
+                    status = v["carries"].get(base)
+                    return None if status is None else {"status": status}
+        return None
+
+    def raw(self, path: str) -> str | None:
+        self.calls.append(path)
+        value = self.overrides[path] if path in self.overrides else self.answer(path)
+        if value is None:
+            return None
+        return value if isinstance(value, str) else json.dumps(value)
+
+
+def main_proof_run(run: str, sha: str) -> dict[str, Any]:
+    return {"id": int(run), "head_sha": sha, "event": "merge_group", "path": fx.WORKFLOW_PATH,
+            "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}}
+
+
+def args(run: str, temp: Path, *, suite: str | None = None, status: str = "serial 8\ncomplete\n",
+         event: str = "merge_group", policy: dict | None = None, quarantines: dict | None = None) -> argparse.Namespace:
+    g = group(run) if run in EVIDENCE["groups"] else None
+    (temp / "suite.txt").write_text(log(run, "suite") if suite is None else suite, encoding="utf-8")
+    (temp / "status").write_text(status, encoding="utf-8")
+    (temp / "policy.json").write_text(json.dumps(policy or json.loads(
+        (Path(__file__).resolve().parent / "flake_policy.json").read_text(encoding="utf-8"))), encoding="utf-8")
+    qpath = None
+    if quarantines is not None:
+        qpath = temp / "quarantines.json"
+        qpath.write_text(json.dumps(quarantines), encoding="utf-8")
+    return argparse.Namespace(
+        repo=REPO, event=event, merge_sha=g["head_sha"] if g else EVIDENCE["pr_runs"][run]["head_sha"],
+        main_sha=g["main_sha"] if g else "2212eae2660821a59aee1b2f747591c6dcc68ca5", workspace=WORKSPACE,
+        status_file=str(temp / "status"), output=[f"serial={temp / 'suite.txt'}"],
+        quarantines=str(qpath) if qpath else None, policy=str(temp / "policy.json"),
+        record_out=str(temp / "record.json"), run_id=run, run_attempt="1")
+
+
+def judged_at(run: str) -> dt.datetime:
+    source = EVIDENCE["groups"].get(run) or EVIDENCE["pr_runs"][run]
+    return fx.parse_time(source["judged_at"])
+
+
+def judge(run: str, api: fx.Api | None = None, now: dt.datetime | None = None, **kw: Any) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory() as d:
+        return fx.judge(args(run, Path(d), **kw), api=api or FakeApi(), now=now or judged_at(run))
+
+
+class ParserTests(unittest.TestCase):
+    def test_every_real_ejection_parses_into_one_consistent_run(self) -> None:
+        for run in [*WOULD_EXCUSE, *NOT_EXCUSED, "47426831457"]:
+            with self.subTest(run=run):
+                runs = fx.parse_ctest(log(run, "suite"))
+                self.assertEqual(len(runs), 1)
+                self.assertIsNone(fx.consistency(runs[0]))
+                failures = runs[0].failures()
+                self.assertIn(TEST, [r.name for r in failures])
+
+    def test_the_real_failure_yields_the_exact_signature(self) -> None:
+        for run in WOULD_EXCUSE:
+            with self.subTest(run=run):
+                (result,) = fx.parse_ctest(log(run, "suite"))[0].failures()
+                sig, why = fx.signature_of(result, WORKSPACE)
+                self.assertEqual((sig, why), (REENTRANT, ""))
+
+    def test_a_job_log_names_its_workspace_and_signature(self) -> None:
+        seen = fx.read_job_log(log("47294358172", "joblog"))
+        self.assertEqual(seen.workspace, WORKSPACE)
+        self.assertEqual(seen.signatures, {REENTRANT})
+        proof = fx.read_job_log(log("47281470142", "joblog"))
+        self.assertIn(TEST, proof.passed)
+        self.assertNotIn(TEST, proof.not_passed)
+
+    def test_ctest_stderr_inside_the_failed_list_is_tolerated(self) -> None:
+        # The real 47416266583 log prints "Errors while running CTest" between
+        # the list header and its one item.
+        text = log("47416266583", "suite")
+        self.assertIn("The following tests FAILED:\nErrors while running CTest\n", text)
+        self.assertIsNone(fx.consistency(fx.parse_ctest(text)[0]))
+
+
+class RealHistoryTests(unittest.TestCase):
+    def test_the_rule_would_have_excused_six_of_the_eight_ejections(self) -> None:
+        for run, prs in WOULD_EXCUSE.items():
+            with self.subTest(run=run):
+                result = judge(run)
+                self.assertTrue(result["excused"], result)
+                self.assertFalse(result["acted"], "shadow mode must never act")
+                self.assertEqual(result["tests"][0]["other_prs"], prs)
+                self.assertEqual(result["tests"][0]["excused_by"], "corroboration")
+
+    def test_the_first_ejection_had_no_corroboration_yet(self) -> None:
+        result = judge("47281471301")
+        self.assertFalse(result["excused"])
+        self.assertIn("failed on 0 other pull request", result["tests"][0]["reason"])
+
+    def test_a_run_where_another_test_also_failed_is_not_excused(self) -> None:
+        result = judge("47294219960")
+        self.assertFalse(result["excused"])
+        reasons = {t["test"]: t["reason"] for t in result["tests"]}
+        self.assertIn("2 failed CHECK lines", reasons["vellum.framework.design-ir-assets"])
+
+    def test_a_pull_request_run_is_never_excused(self) -> None:
+        result = judge("47426831457", event="pull_request")
+        self.assertFalse(result["excused"])
+        self.assertIn("only merge-group runs are judged, not 'pull_request'", result["run_reasons"])
+
+    def test_a_pull_request_that_touches_the_test_never_corroborates(self) -> None:
+        # Real: pull request #1019 changes a script that names the test.
+        files = fx.changed_files(EVIDENCE["pr_files"]["1019"])
+        self.assertIsNotNone(fx.touches(REENTRANT, files))
+
+    def test_the_judge_reads_the_queue_once_and_stops_when_corroborated(self) -> None:
+        api = FakeApi()
+        judge("47309585773", api=api)
+        self.assertLessEqual(api.logs_read, 4)
+
+
+class ControlTests(unittest.TestCase):
+    """A real failure is never excused."""
+
+    def assert_not_excused(self, result: dict[str, Any]) -> None:
+        self.assertFalse(result["excused"], result)
+        self.assertFalse(result["acted"])
+
+    def test_a_different_assertion_in_the_same_test(self) -> None:
+        suite = log("47309585773", "suite").replace("CHECK(most_in_one_turn <= 1)", "CHECK(max_depth <= 1)")
+        result = judge("47309585773", suite=suite)
+        self.assert_not_excused(result)
+        self.assertEqual(result["tests"][0]["signature"]["assertion"], "CHECK(max_depth <= 1)")
+        self.assertEqual(result["tests"][0]["other_prs"], [])
+
+    def test_the_same_assertion_on_a_different_line(self) -> None:
+        suite = log("47309585773", "suite").replace("paint_test.mm:114:", "paint_test.mm:115:")
+        self.assert_not_excused(judge("47309585773", suite=suite))
+
+    def test_the_same_assertion_in_a_different_case(self) -> None:
+        suite = log("47309585773", "suite").replace(
+            "FAIL a_view_that_repaints_from_paint_attaches_without_recursing", "FAIL an_idle_view_stops")
+        self.assert_not_excused(judge("47309585773", suite=suite))
+
+    def test_a_second_failure_in_the_same_test(self) -> None:
+        suite = log("47309585773", "suite").replace(
+            "CHECK(most_in_one_turn <= 1) failed\n",
+            "CHECK(most_in_one_turn <= 1) failed\n"
+            f"  {WORKSPACE}/tools/framework-tests/plugin_view_host_reentrant_paint_test.mm:120: CHECK(depth <= 1) failed\n")
+        result = judge("47309585773", suite=suite)
+        self.assert_not_excused(result)
+        self.assertIn("2 failed CHECK lines", result["tests"][0]["reason"])
+
+    def test_an_exception_timeout_or_crash_is_never_a_flake(self) -> None:
+        base = log("47309585773", "suite")
+        for status in ("***Timeout", "***Exception: SegFault", "***Not Run"):
+            with self.subTest(status=status):
+                suite = base.replace("....................***Failed    2.70 sec",
+                                     f"....................{status}    2.70 sec")
+                self.assert_not_excused(judge("47309585773", suite=suite))
+        thrown = base.replace("FAIL a_view", "  unexpected exception: boom\nFAIL a_view")
+        self.assert_not_excused(judge("47309585773", suite=thrown))
+
+    def test_a_check_outside_the_workspace(self) -> None:
+        suite = log("47309585773", "suite").replace(WORKSPACE, "/tmp/elsewhere")
+        self.assert_not_excused(judge("47309585773", suite=suite))
+
+    def test_corroboration_only_from_merge_group_runs(self) -> None:
+        # The other ejections all failed the same way, but as merge-group runs.
+        runs = {}
+        for run, g in EVIDENCE["groups"].items():
+            if run == "47309585773":
+                continue
+            source = EVIDENCE["pr_runs"]["47294358172"]
+            runs[run] = dict(source, event="merge_group", head_sha=g["head_sha"],
+                             created_at="2026-12-04T09:00:00Z", updated_at="2026-12-04T09:30:00Z")
+            (FIXTURES / "logs" / f"{run}.joblog.txt").stat()
+        result = judge("47309585773", api=FakeApi(pr_runs=runs))
+        self.assert_not_excused(result)
+        self.assertEqual(result["tests"][0]["other_prs"], [])
+
+    def test_corroboration_only_from_the_groups_own_pull_request(self) -> None:
+        runs = {k: dict(v, commit_pulls=[{"number": 986, "base": {"ref": "main"}}], pull_requests=[])
+                for k, v in EVIDENCE["pr_runs"].items()}
+        result = judge("47309585773", api=FakeApi(pr_runs=runs))
+        self.assert_not_excused(result)
+
+    def test_corroboration_from_one_other_pull_request_is_not_enough(self) -> None:
+        runs = {k: v for k, v in EVIDENCE["pr_runs"].items() if v["commit_pulls"][0]["number"] == 990}
+        result = judge("47309585773", api=FakeApi(pr_runs=runs))
+        self.assert_not_excused(result)
+        self.assertEqual(result["tests"][0]["other_prs"], [990])
+
+    def test_corroborating_heads_that_carry_a_group_pull_request(self) -> None:
+        runs = {k: dict(v, carries={h: "ahead" for h in v["carries"]}) for k, v in EVIDENCE["pr_runs"].items()}
+        self.assert_not_excused(judge("47309585773", api=FakeApi(pr_runs=runs)))
+
+    def test_corroboration_whose_independence_is_unreadable(self) -> None:
+        runs = {k: dict(v, carries={}) for k, v in EVIDENCE["pr_runs"].items()}
+        self.assert_not_excused(judge("47309585773", api=FakeApi(pr_runs=runs)))
+
+    def test_corroboration_outside_the_window(self) -> None:
+        late = fx.parse_time("2026-12-05T12:00:00Z")
+        self.assert_not_excused(judge("47309585773", now=late))
+        early = fx.parse_time("2026-12-04T09:40:00Z")  # before #997's run finished
+        result = judge("47309585773", now=early)
+        self.assert_not_excused(result)
+
+    def test_a_pull_request_run_that_ran_only_the_cheap_lane(self) -> None:
+        runs = {k: dict(v, steps=[{"name": fx.FULL_SUITE_STEP, "conclusion": "skipped"},
+                                  {"name": fx.CHEAP_STEP, "conclusion": "failure"}])
+                for k, v in EVIDENCE["pr_runs"].items()}
+        self.assert_not_excused(judge("47309585773", api=FakeApi(pr_runs=runs)))
+
+    def test_a_group_that_names_the_test_in_a_changed_line(self) -> None:
+        g = json.loads(json.dumps(group("47309585773")))
+        g["compare"]["files"][0]["changed_lines"] = "+    vellum_add_framework_test(plugin-view-host-reentrant-paint"
+        result = judge("47309585773", api=FakeApi(groups={"47309585773": g}))
+        self.assert_not_excused(result)
+        self.assertIn("the group touches the test", result["tests"][0]["reason"])
+
+    def test_a_group_file_without_a_patch(self) -> None:
+        g = json.loads(json.dumps(group("47309585773")))
+        g["compare"]["files"][0]["changed_lines"] = None
+        self.assert_not_excused(judge("47309585773", api=FakeApi(groups={"47309585773": g})))
+
+    def test_an_unreadable_or_truncated_change_scope(self) -> None:
+        g = group("47309585773")
+        path = f"repos/{REPO}/compare/{g['main_sha']}...{g['head_sha']}"
+        self.assert_not_excused(judge("47309585773", api=FakeApi({path: None})))
+        truncated = dict(g["compare"], total_commits=g["compare"]["total_commits"] + 1)
+        self.assert_not_excused(judge("47309585773", api=FakeApi({path: truncated})))
+
+    def test_main_tip_proof_unreadable_or_failing(self) -> None:
+        g = group("47309585773")
+        proof = EVIDENCE["main_proofs"][g["main_sha"]]
+        self.assert_not_excused(judge("47309585773", api=FakeApi({f"repos/{REPO}/actions/jobs/{proof}/logs": None})))
+        failing = log(proof, "joblog").replace("   Passed    2.70 sec", "***Failed    2.70 sec")
+        result = judge("47309585773", api=FakeApi({f"repos/{REPO}/actions/jobs/{proof}/logs": failing}))
+        self.assert_not_excused(result)
+        self.assertIn("did not pass in the run that proved main's tip", result["tests"][0]["reason"])
+
+    def test_every_github_read_failing(self) -> None:
+        class Dead(FakeApi):
+            def raw(self, path: str) -> str | None:
+                return None
+        self.assert_not_excused(judge("47309585773", api=Dead()))
+
+    def test_a_status_file_that_is_missing_incomplete_or_odd(self) -> None:
+        for status in ("", "serial 8\n", "serial 1\ncomplete\n", "serial 0\ncomplete\n",
+                       "serial 8\nserial 8\ncomplete\n", "serial eight\ncomplete\n",
+                       "serial 8\nother 8\ncomplete\n"):
+            with self.subTest(status=status):
+                self.assert_not_excused(judge("47309585773", status=status))
+
+    def test_output_that_disagrees_with_its_summary(self) -> None:
+        base = log("47309585773", "suite")
+        dropped = re.sub(r"(?m)^299/333 Test #299: .*\n", "", base)
+        self.assert_not_excused(judge("47309585773", suite=dropped))
+        self.assert_not_excused(judge("47309585773", suite=base.replace("1 tests failed", "2 tests failed")))
+        self.assert_not_excused(judge("47309585773", suite=base + base))
+
+    def test_a_judge_crash_reports_no_verdict(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            a = args("47309585773", Path(d))
+            argv = ["flake_exoneration.py", "judge", "--repo", REPO, "--event", "merge_group",
+                    "--merge-sha", a.merge_sha, "--main-sha", a.main_sha, "--workspace", WORKSPACE,
+                    "--status-file", a.status_file, "--output", a.output[0], "--policy", "/nonexistent",
+                    "--record-out", str(Path(d) / "out/record.json")]
+            original = fx.judge
+            fx.judge = lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(fx.main(argv), 1)
+            finally:
+                fx.judge = original
+
+
+class ModeTests(unittest.TestCase):
+    def enforce_policy(self, confirmed: int, days: int = 6) -> dict[str, Any]:
+        now = judged_at("47309585773")
+        since = now - dt.timedelta(days=days)
+        return {"schema": flake_policy.SCHEMA, "mode": "enforce", "shadow_since": fx.iso(since),
+                "confirmed": [{"run_id": 100 + i, "confirming_run_id": 200 + i, "pr": 1, "head_sha": "a" * 40,
+                               "test": TEST, "decided_at": fx.iso(since + dt.timedelta(hours=1 + i)),
+                               "confirmed_at": fx.iso(since + dt.timedelta(hours=2 + i))}
+                              for i in range(confirmed)], "false_excusals": []}
+
+    def test_shadow_records_the_would_excuse_verdict_and_does_not_act(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            a = args("47309585773", Path(d))
+            result = fx.judge(a, api=FakeApi(), now=judged_at("47309585773"))
+        self.assertEqual((result["mode"], result["excused"], result["acted"]), ("shadow", True, False))
+
+    def test_enforce_acts_only_after_graduation(self) -> None:
+        acted = judge("47309585773", policy=self.enforce_policy(8))
+        self.assertEqual((acted["mode"], acted["acted"]), ("enforce", True))
+        for policy in (self.enforce_policy(7), self.enforce_policy(8, days=4)):
+            with self.subTest(policy=len(policy["confirmed"])):
+                result = judge("47309585773", policy=policy)
+                self.assertEqual((result["mode"], result["acted"]), ("shadow", False))
+
+    def test_enforce_never_acts_on_a_failure_that_is_not_excused(self) -> None:
+        result = judge("47294219960", policy=self.enforce_policy(8))
+        self.assertEqual((result["mode"], result["acted"]), ("enforce", False))
+
+    def test_main_exits_zero_only_when_it_acts(self) -> None:
+        for policy, code in ((None, 1), (self.enforce_policy(8), 0)):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as d:
+                a = args("47309585773", Path(d), policy=policy)
+                argv = ["flake_exoneration.py", "judge", "--repo", REPO, "--event", "merge_group",
+                        "--merge-sha", a.merge_sha, "--main-sha", a.main_sha, "--workspace", WORKSPACE,
+                        "--status-file", a.status_file, "--output", a.output[0], "--policy", a.policy,
+                        "--record-out", a.record_out, "--run-id", "47309585773"]
+                original_api = fx.Api
+                fx.Api = lambda repo: FakeApi()  # type: ignore[assignment]
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        got = self.run_at(argv)
+                finally:
+                    fx.Api = original_api  # type: ignore[assignment]
+                self.assertEqual(got, code)
+                record = json.loads(Path(a.record_out).read_text(encoding="utf-8"))
+                self.assertEqual(record["schema"], fx.RECORD_SCHEMA)
+                self.assertTrue(record["excused"])
+
+    def run_at(self, argv: list[str]) -> int:
+        original = fx.judge
+        fx.judge = lambda a: original(a, now=judged_at("47309585773"))  # type: ignore[assignment]
+        try:
+            return fx.main(argv)
+        finally:
+            fx.judge = original
+
+
+if __name__ == "__main__":
+    unittest.main()

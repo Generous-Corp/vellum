@@ -1,0 +1,3 @@
+Working directory is '/Users/admin/actions-runner/_work/vellum/vellum'
+298/331 Test #298: vellum.framework.plugin-view-host-reentrant-paint ....................   Passed    2.70 sec
+299/331 Test #299: vellum.framework.plugin-view-host-reentrant-paint-required-failure ...   Passed    0.30 sec
