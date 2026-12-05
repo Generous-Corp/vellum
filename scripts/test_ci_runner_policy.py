@@ -2909,20 +2909,45 @@ class ReleaseShapeTests(unittest.TestCase):
 # redirected or not) stops the step on Linux and checks nothing on a Mac. A
 # test followed by && stops nothing on any bash. Every guard states its exit:
 # `[[ ... ]] || { echo "::error::..."; exit 1; }`.
-SHELL_TEST = re.compile(r"\[\[ (?:[^\]]|\](?!\]))* \]\]|(?<![$\w])\(\( (?:[^)]|\)(?!\)))* \)\)")
-QUOTED_TEXT = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+#
+# The reader below is a small shell lexer, not a parser, and it fails closed:
+# quoting and comments are tracked before continuations and heredoc markers;
+# every heredoc body is read as shell, whatever reads it; and a run script it
+# cannot follow (an unterminated quote, a quoted run: value split over lines,
+# a folded run: value holding a test) is reported rather than skipped.
+SHELL_TEST = re.compile(r"\[\[[ \t](?:[^\]]|\](?!\]))*[ \t]\]\]"
+                        r"|(?<![$\w])\(\((?:[^()]|\([^()]*\))*\)\)")
 MASKED_TEST = re.compile(r"^\x00(\d+)\x00(?:\s+\d*[<>]&?\S+)*$")
 CONDITION_LIST = re.compile(r"^(?:if|elif|while|until|for|!)\b")
 LIST_PREFIX = re.compile(r"^(?:then|do|else|\{|\(|[^\s()$]+\))\s+")
+TESTISH = re.compile(r"\[\[|\(\(")
+
+
+def decode_yaml_scalar(value: str) -> str | None:
+    """The text of a one-line YAML scalar: plain, single- or double-quoted.
+    None for a quoted scalar that does not close on its line."""
+    if not value or value[0] not in "'\"":
+        return value
+    quote, body = value[0], value[1:]
+    if quote == "'":
+        match = re.fullmatch(r"((?:[^']|'')*)'\s*(?:#.*)?", body)
+        return match.group(1).replace("''", "'") if match else None
+    match = re.fullmatch(r'((?:[^"\\]|\\.)*)"\s*(?:#.*)?', body)
+    if not match:
+        return None
+    escapes = {"n": "\n", "t": "\t", '"': '"', "\\": "\\", "/": "/", "0": "\0", " ": " "}
+    return re.sub(r"\\(.)", lambda m: escapes.get(m.group(1), m.group(0)), match.group(1))
 
 
 def run_scripts(text: str) -> list[list[tuple[int, str]]]:
-    """Each `run:` script in a workflow, as (line number, line) pairs."""
+    """Each `run:` script in a workflow, as (line number, line) pairs. A run
+    value the reader cannot decode becomes a script of one line that reads
+    `\\x01` and the reason, which unguarded_tests reports."""
     lines = text.splitlines()
     scripts: list[list[tuple[int, str]]] = []
     index = 0
     while index < len(lines):
-        block = re.match(r"^(\s*)(?:-\s+)?run:\s*[|>][-+0-9]*\s*(?:#.*)?$", lines[index])
+        block = re.match(r"^(\s*)(?:-\s+)?run:\s*([|>])[-+0-9]*\s*(?:#.*)?$", lines[index])
         inline = re.match(r"^\s*(?:-\s+)?run:\s*(\S.*)$", lines[index])
         if block:
             indent = len(block.group(1))
@@ -2932,66 +2957,132 @@ def run_scripts(text: str) -> list[list[tuple[int, str]]]:
                                            or indent_of(lines[cursor]) > indent):
                 body.append((cursor + 1, lines[cursor]))
                 cursor += 1
+            if block.group(2) == ">" and any(TESTISH.search(line) for _, line in body):
+                body = [(index + 1, "\x01a folded run: value holding a test; write it as `run: |`")]
             scripts.append(body)
             index = cursor
             continue
         if inline:
-            value = inline.group(1).strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-                value = value[1:-1]
-            scripts.append([(index + 1, value)])
+            value = decode_yaml_scalar(inline.group(1).strip())
+            scripts.append([(index + 1, value if value is not None else
+                             "\x01a quoted run: value that does not close on its line")])
         index += 1
     return scripts
 
 
-def logical_lines(body: list[tuple[int, str]]) -> list[tuple[int, str]]:
-    """A script's commands as (first line number, text), with heredoc bodies
-    dropped and a line joined to the next when it ends in `\\`, &&, || or |,
-    or leaves a `[[` open."""
-    joined: list[tuple[int, str]] = []
-    heredoc: str | None = None
-    text, start = "", 0
-    for number, line in body:
-        if heredoc is not None:
-            if line.strip() == heredoc:
-                heredoc = None
+def lex_line(line: str, quote: str) -> tuple[str, str, bool, list[tuple[str, bool]]]:
+    """One physical line, read from quoting state `quote` ("", "'" or "\\"").
+
+    Returns the line with comments removed and quoted text replaced by Q, the
+    quoting state at its end, whether it ends in an unquoted backslash, and
+    the heredoc delimiters it opens as (word, strip leading tabs)."""
+    out: list[str] = []
+    heredocs: list[tuple[str, bool]] = []
+    i, n = 0, len(line)
+    while i < n:
+        char = line[i]
+        if quote == "'":
+            if char == "'":
+                quote = ""
+            i += 1
             continue
-        opener = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", line)
-        if opener and "<<<" not in line:
-            heredoc = opener.group(1)
-        if not text:
+        if quote == '"':
+            if char == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if char == '"':
+                quote = ""
+            i += 1
+            continue
+        if char == "\\":
+            if i + 1 == n:
+                return "".join(out), quote, True, heredocs
+            out.append(line[i:i + 2])
+            i += 2
+            continue
+        if char in "'\"":
+            quote = char
+            out.append("Q")
+            i += 1
+            continue
+        if char == "#" and (i == 0 or line[i - 1] in " \t;&|()"):
+            break
+        if line.startswith("<<", i) and not line.startswith("<<<", i):
+            match = re.match(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2", line[i:])
+            if match:
+                heredocs.append((match.group(3), match.group(1) == "-"))
+                out.append(" HEREDOC ")
+                i += match.end()
+                continue
+        out.append(char)
+        i += 1
+    return "".join(out), quote, False, heredocs
+
+
+def shell_commands(body: list[tuple[int, str]]) -> tuple[list[tuple[int, str, str]], list[tuple[int, str]]]:
+    """A script's commands as (first line number, lexed text, raw text), with
+    every heredoc body read as a script of its own, and the places the lexer
+    could not follow, as (line number, reason)."""
+    commands: list[tuple[int, str, str]] = []
+    problems: list[tuple[int, str]] = []
+    lexed, raw, start, quote = "", "", 0, ""
+    pending: list[tuple[str, bool]] = []
+    cursor = 0
+    while cursor < len(body):
+        number, line = body[cursor]
+        cursor += 1
+        if line.startswith("\x01"):
+            problems.append((number, line[1:]))
+            continue
+        if not lexed and not raw:
             start = number
-        text = f"{text} {line.strip()}" if text else line.strip()
-        if text.endswith("\\"):
-            text = text[:-1].rstrip()
+        text, quote, continued, opened = lex_line(line.strip(), quote)
+        pending += opened
+        piece = line.strip()[:-1].rstrip() if continued else line.strip()
+        raw = f"{raw} {piece}" if raw else piece
+        lexed = f"{lexed} {text.strip()}" if lexed else text.strip()
+        if quote or continued or re.search(r"(?:&&|\|\||\|)$", lexed) or lexed.count("[[") > lexed.count("]]"):
             continue
-        if re.search(r"(?:&&|\|\||\|)$", text) or text.count("[[ ") > text.count(" ]]"):
-            continue
-        joined.append((start, text))
-        text = ""
-    if text:
-        joined.append((start, text))
-    return joined
+        commands.append((start, lexed, raw))
+        lexed, raw = "", ""
+        for word, strip_tabs in pending:
+            inner: list[tuple[int, str]] = []
+            while cursor < len(body):
+                inner_number, inner_line = body[cursor]
+                cursor += 1
+                candidate = inner_line.strip() if strip_tabs else inner_line.strip(" ")
+                if candidate.strip() == word:
+                    break
+                inner.append((inner_number, inner_line))
+            else:
+                problems.append((start, f"heredoc {word} never ends"))
+            more_commands, more_problems = shell_commands(inner)
+            commands += more_commands
+            problems += more_problems
+        pending = []
+    if quote or lexed:
+        problems.append((start, "the script ends inside a quote or a continued command"))
+    return commands, problems
 
 
 def unguarded_tests(text: str) -> list[tuple[int, str]]:
     """Every `[[ ... ]]` or `(( ... ))` in a workflow's run scripts whose
     failure stops nothing on macOS's bash 3.2, as (line number, the command
-    line it is on). Tests in an if, elif, while, until or for condition, after
+    it is in), and every place the reader could not follow, as (line number,
+    the reason). Tests in an if, elif, while, until or for condition, after
     `!`, or followed by `||` are not reported."""
     found: list[tuple[int, str]] = []
     for body in run_scripts(text):
-        for number, line in logical_lines(body):
-            if line.startswith("#"):
-                continue
+        commands, problems = shell_commands(body)
+        found += [(number, f"cannot lint: {reason}") for number, reason in problems]
+        for number, line, raw in commands:
             tests: list[str] = []
 
             def mask(match: re.Match[str]) -> str:
                 tests.append(match.group(0))
                 return f"\x00{len(tests) - 1}\x00"
 
-            masked = QUOTED_TEXT.sub("Q", SHELL_TEST.sub(mask, line))
-            masked = re.sub(r"\s#.*$", "", masked)
+            masked = SHELL_TEST.sub(mask, line)
             for statement in re.split(r";;|;|\bthen\b|\bdo\b|\belse\b", masked):
                 statement = statement.strip()
                 while (shorter := LIST_PREFIX.sub("", statement, count=1).strip()) != statement:
@@ -3007,7 +3098,7 @@ def unguarded_tests(text: str) -> list[tuple[int, str]]:
                     after = operators[position] if position < len(operators) else None
                     if after == "||":
                         continue
-                    found.append((number, line))
+                    found.append((number, " ".join(raw.split())))
     return found
 
 
@@ -3069,8 +3160,11 @@ class BareBracketGuardTests(unittest.TestCase):
 
     def test_a_planted_unguarded_test_is_found_in_every_position(self) -> None:
         # The control: each form whose failure falls through on bash 3.2, or
-        # on every bash, is reported; condition lists, `!`, `|| ...`, the
-        # explicit guard, arithmetic expansion and heredoc text are not.
+        # on every bash, is reported, wherever bash reads it (a heredoc body,
+        # after a quoted `<<` marker or a comment ending in `\`, a decoded YAML
+        # scalar); condition lists, `!`, `|| ...`, the explicit guard,
+        # arithmetic expansion and quoted text are not; and a script the
+        # reader cannot follow is reported, not skipped.
         workflow = textwrap.dedent("""\
             jobs:
               j:
@@ -3089,7 +3183,7 @@ class BareBracketGuardTests(unittest.TestCase):
                       ! [[ "$I" == i ]]
                       true &&
                         [[ "$J" == j ]]
-                      cat <<'EOF'
+                      bash <<'EOF'
                       [[ "$K" == k ]]
                       EOF
                       false || [[ "$M" == m ]]
@@ -3101,16 +3195,32 @@ class BareBracketGuardTests(unittest.TestCase):
                       while (( S < 3 )); do S=$(( S + 1 )); done
                       for (( T = 0; T < 2; T++ )); do :; done
                       if [[ "$U" == u ]] && [[ "$V" == v ]]; then :; fi
+                      ((i++))
+                      [[\t"$X" == x\t]]
+                      echo '<<EOF' "[[ quoted ]]"
+                      [[ "$Y" == y ]]
+                      # a comment that ends in a backslash \\
+                      [[ "$Z" == z ]]
+                      echo "it's (( fine ))"
                   - run: | # a comment on the block header
                       [[ "$W" == w ]]
                   - run: '[[ "$L" == l ]]'
-            """)
+                  - run: "[[ \\"$Q\\" == q ]]"
+                  - run: "[[ unclosed
+                  - run: >
+                      [[ "$F2" == f ]]
+            """).replace("\\t", "\t")
         found = [line for _, line in unguarded_tests(workflow)]
         self.assertEqual(found, ['[[ "$A" =~ ^[0-9]+$ ]]', 'true; [[ "$B" == x ]]',
                                  'y) [[ "$D" == y ]] ;;', 'if true; then [[ "$E" == e ]]; fi',
-                                 'true && [[ "$J" == j ]]', 'false || [[ "$M" == m ]]',
+                                 'true && [[ "$J" == j ]]', '[[ "$K" == k ]]',
+                                 'false || [[ "$M" == m ]]',
                                  '[[ "$N" == n ]] 2>/dev/null', '[[ "$O" == o ]]', '(( P > 0 ))',
-                                 '[[ "$R" == r ]] && echo r', '[[ "$W" == w ]]', '[[ "$L" == l ]]'])
+                                 '[[ "$R" == r ]] && echo r', '((i++))', '[[ "$X" == x ]]',
+                                 '[[ "$Y" == y ]]', '[[ "$Z" == z ]]', '[[ "$W" == w ]]',
+                                 '[[ "$L" == l ]]', '[[ "$Q" == q ]]',
+                                 'cannot lint: a quoted run: value that does not close on its line',
+                                 'cannot lint: a folded run: value holding a test; write it as `run: |`'])
 
     def test_a_yaml_workflow_is_linted_too(self) -> None:
         # Actions loads .github/workflows/*.yaml as well as *.yml; the lint's
