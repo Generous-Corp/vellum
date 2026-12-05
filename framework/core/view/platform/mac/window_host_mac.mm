@@ -126,6 +126,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
+    vellum::view::detail::install_view_accessibility_once();
     self = [super initWithFrame:frame];
     if (self) {
         vellum_mac_text_input_client_category_anchor();

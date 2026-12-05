@@ -806,6 +806,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(vellum-framework-macos-window-host-accessibility-test PRIVATE
         "-framework AppKit")
 
+    # The shared view accessibility methods are installed by the first view,
+    # not at image load; its own process, so no view exists before the check.
+    vellum_add_framework_test(macos-view-accessibility-install
+        SOURCES macos_view_accessibility_install_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_compile_options(vellum-framework-macos-view-accessibility-install-test PRIVATE -fobjc-arc)
+    target_link_libraries(vellum-framework-macos-view-accessibility-install-test PRIVATE
+        "-framework AppKit")
+
     vellum_add_framework_test(main-thread-timer
         SOURCES main_thread_timer_test.mm
         UNITS Vellum::MirrorFoundation)
