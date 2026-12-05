@@ -714,7 +714,12 @@ public:
         label->set_top(8);
         label->set_left(8);
         gpu_notice_ = label.get();
-        if (root_.add_child(std::move(label))) gpu_notice_ = nullptr;
+        // add_child() returns nullptr when it attached the child and hands the
+        // child back when it refused it. Keep gpu_notice_ only on attach, so
+        // the destructor removes the label; drop it when the child was refused
+        // (the returned unique_ptr then frees it).
+        const bool refused = root_.add_child(std::move(label)) != nullptr;
+        if (refused) gpu_notice_ = nullptr;
     }
     ~MacPluginViewHost() override {
         alive_->store(false, std::memory_order_release);
