@@ -104,6 +104,10 @@ class PackageConfig(unittest.TestCase):
         stray = generated_on.replace('"v57.2"', '"v57.2\\""')
         self.assertTrue(ct.package_config_errors(stray, "on", PIN))
 
+    def test_empty_quoted_value_is_preserved(self):
+        text = 'set(Vellum_PERFETTO_VERSION "")\n'
+        self.assertEqual(ct.package_config_value(text, "Vellum_PERFETTO_VERSION"), "")
+
     def test_quoted_empty_and_unquoted_values_parse_exactly(self):
         quoted = ('set(Vellum_TRACING ON)\n'
                   'set(Vellum_PERFETTO_VERSION "v57.2")\n'

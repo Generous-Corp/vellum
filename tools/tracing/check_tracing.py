@@ -165,6 +165,16 @@ def adapter_errors(ninja_text: str, build: Path) -> list[str]:
     return ["build.ninja has no compile of frame_trace_adapter.cpp"]
 
 
+def package_config_value(config_text: str, name: str) -> str | None:
+    # A value is either one quoted string, read without its quotes, or one
+    # unquoted word; a quote on only one side is not a line configure writes.
+    found = list(re.finditer(rf'^set\({name} (?:"([^"]*)"|([^\s")]+))\)$', config_text, re.MULTILINE))
+    if len(found) != 1:
+        return None
+    quoted, unquoted = found[0].groups()
+    return quoted if quoted is not None else unquoted
+
+
 def package_config_errors(config_text: str, expect: str, pin: dict[str, str] | None) -> list[str]:
     """The generated VellumConfig.cmake records the tracing state a consumer reads.
 
@@ -172,15 +182,9 @@ def package_config_errors(config_text: str, expect: str, pin: dict[str, str] | N
     Vellum_TRACING is OFF and the pins are empty, so no consumer links a
     Perfetto runtime the foundation does not carry.
     """
-    def value(name: str) -> str | None:
-        # A value is either one quoted string, read without its quotes, or one
-        # unquoted word; a quote on only one side is not a line configure writes.
-        found = re.findall(rf'^set\({name} (?:"([^"]*)"|([^\s")]+))\)$', config_text, re.MULTILINE)
-        return found[0][0] or found[0][1] if len(found) == 1 else None
-
-    tracing = value("Vellum_TRACING")
-    version = value("Vellum_PERFETTO_VERSION")
-    digest = value("Vellum_PERFETTO_SHA256")
+    tracing = package_config_value(config_text, "Vellum_TRACING")
+    version = package_config_value(config_text, "Vellum_PERFETTO_VERSION")
+    digest = package_config_value(config_text, "Vellum_PERFETTO_SHA256")
     if tracing is None or version is None or digest is None:
         return ["VellumConfig.cmake does not set Vellum_TRACING, Vellum_PERFETTO_VERSION and "
                 "Vellum_PERFETTO_SHA256 exactly once each"]
