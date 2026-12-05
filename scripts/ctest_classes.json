@@ -280,6 +280,8 @@
       "vellum.framework.native-trace",
       "vellum.framework.paragraph-cache-sizes",
       "vellum.framework.paragraph-cache-sizes-required-failure",
+      "vellum.framework.plugin-view-host-cpu-paint",
+      "vellum.framework.plugin-view-host-cpu-paint-required-failure",
       "vellum.framework.plugin-view-host-first-frame",
       "vellum.framework.plugin-view-host-first-frame-required-failure",
       "vellum.framework.plugin-view-host-first-mouse",

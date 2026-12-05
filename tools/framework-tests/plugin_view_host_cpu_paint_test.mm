@@ -1,0 +1,370 @@
+// A macOS plug-in editor that asks for no GPU paints on the CPU, and one whose
+// GPU cannot be initialized falls back to the same path instead of staying
+// blank.
+//
+// The CPU path draws the scene with Skia's raster backend into an image the
+// host's layer shows. These tests check that it makes no GPU surface, that its
+// frames carry the scene, that a failed GPU initialization lands on it (and
+// says so once, and in the view tree when the editor needs the GPU), and that
+// a CPU frame matches the GPU frame of the same scene within tolerance. No
+// window is ordered on screen; the one window used sits at (-30000, -30000).
+
+#include "framework_test.hpp"
+#include "gpu_required.hpp"
+
+#include <gpu_runtime/dawn_native_bootstrap.hpp>
+#include <vellum/canvas/canvas.hpp>
+#include <vellum/render/gpu_surface.hpp>
+#include <vellum/runtime/log.hpp>
+#include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/view.hpp>
+#include <vellum/view/widgets.hpp>
+
+#import <AppKit/AppKit.h>
+#import <ImageIO/ImageIO.h>
+#import <QuartzCore/QuartzCore.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace vellum::view;
+
+// Anti-aliased edges, a stroke, text and flat fills: what an editor draws.
+class SceneRoot : public View {
+  public:
+    explicit SceneRoot(uint32_t accent = 0xD24A5C) : accent_(accent) {}
+    int paints = 0;
+    void paint(vellum::canvas::Canvas& c) override {
+        ++paints;
+        c.set_fill_color(vellum::canvas::Color::hex(0xF4F2EC));
+        c.fill_rect(0, 0, 160, 100);
+        c.set_fill_color(vellum::canvas::Color::hex(accent_));
+        c.fill_circle(40, 50, 26);
+        c.set_fill_color(vellum::canvas::Color::hex(0x2E7D8C));
+        c.fill_rect(80, 20, 60, 24);
+        c.set_stroke_color(vellum::canvas::Color::hex(0x1A1A1A));
+        c.set_line_width(2);
+        c.stroke_circle(110, 70, 18);
+        c.set_fill_color(vellum::canvas::Color::hex(0x1A1A1A));
+        c.set_font("Helvetica", 12);
+        c.fill_text("Level", 76, 96);
+    }
+
+  private:
+    uint32_t accent_;
+};
+
+std::unique_ptr<PluginViewHost> make_host(View& root, bool use_gpu) {
+    PluginViewHost::Options options;
+    options.size = {160, 100};
+    options.use_gpu = use_gpu;
+    options.background_rgb = 0x05070A;
+    root.set_bounds({0, 0, 160, 100});
+    return PluginViewHost::create(root, options);
+}
+
+NSWindow* shown_window() {
+    NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 160, 100)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    window.releasedWhenClosed = NO;
+    window.animationBehavior = NSWindowAnimationBehaviorNone;
+    [window orderFrontRegardless];
+    return window;
+}
+
+struct Pixels {
+    std::vector<uint8_t> rgba;
+    size_t width = 0, height = 0;
+    bool empty() const { return rgba.empty(); }
+};
+
+Pixels pixels_of(CGImageRef image) {
+    Pixels p;
+    if (!image) return p;
+    p.width = CGImageGetWidth(image);
+    p.height = CGImageGetHeight(image);
+    p.rgba.assign(p.width * p.height * 4, 0);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(p.rgba.data(), p.width, p.height, 8, p.width * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return {};
+    CGContextDrawImage(ctx, CGRectMake(0, 0, p.width, p.height), image);
+    CGContextRelease(ctx);
+    return p;
+}
+
+Pixels decode_png(const std::vector<uint8_t>& png) {
+    if (png.empty()) return {};
+    CFDataRef data = CFDataCreate(nullptr, png.data(), static_cast<CFIndex>(png.size()));
+    CGImageSourceRef source = CGImageSourceCreateWithData(data, nullptr);
+    CFRelease(data);
+    if (!source) return {};
+    CGImageRef image = CGImageSourceCreateImageAtIndex(source, 0, nullptr);
+    CFRelease(source);
+    Pixels p = pixels_of(image);
+    if (image) CGImageRelease(image);
+    return p;
+}
+
+// More than one colour: the frame carries the scene, not a fill.
+bool has_content(const Pixels& p) {
+    if (p.empty()) return false;
+    for (size_t i = 4; i < p.rgba.size(); i += 4)
+        if (std::memcmp(&p.rgba[i], &p.rgba[0], 3) != 0) return true;
+    return false;
+}
+
+// The share of pixels whose largest channel difference exceeds 8, and the
+// largest difference anywhere.
+struct Diff {
+    double over_8 = 1.0;
+    int max = 255;
+};
+
+Diff diff(const Pixels& a, const Pixels& b) {
+    Diff d;
+    if (a.empty() || a.width != b.width || a.height != b.height) return d;
+    size_t over = 0;
+    d.max = 0;
+    for (size_t i = 0; i < a.rgba.size(); i += 4) {
+        int m = 0;
+        for (int c = 0; c < 3; ++c) m = std::max(m, std::abs(int(a.rgba[i + c]) - int(b.rgba[i + c])));
+        d.max = std::max(d.max, m);
+        if (m > 8) ++over;
+    }
+    d.over_8 = double(over) / double(a.width * a.height);
+    return d;
+}
+
+// The tolerance between a CPU frame and the GPU frame of the same scene.
+// Skia's raster backend and Graphite place the same shapes, colours and glyphs;
+// they differ in edge coverage (Graphite uses analytic coverage for circles and
+// rects, the raster backend scanline coverage), which moves edge pixels by up
+// to about a quarter of full scale and touches no interior pixel. Measured on
+// the Meru editor at 2x: 1.1% of pixels over 8, the largest difference 63 of
+// 255. A wrong colour in one shape moves every pixel of it by far more than 8.
+constexpr double kMaxShareOver8 = 0.04;
+
+bool matches_gpu(const Diff& d) { return d.over_8 <= kMaxShareOver8; }
+
+struct LogCapture {
+    std::shared_ptr<std::atomic<int>> fallbacks = std::make_shared<std::atomic<int>>(0);
+    vellum::runtime::LogSink previous;
+    LogCapture() {
+        auto count = fallbacks;
+        previous = vellum::runtime::set_log_sink(
+            [count](vellum::runtime::LogLevel, std::string_view, std::string_view message) {
+                if (message.find("falling_back=cpu-paint") != std::string_view::npos) ++*count;
+            });
+    }
+    ~LogCapture() { vellum::runtime::set_log_sink(std::move(previous)); }
+};
+
+void run_queued_frames() {
+    for (int i = 0; i < 5; ++i)
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+}
+
+Pixels layer_pixels(PluginViewHost& host) {
+    NSView* view = (__bridge NSView*)host.native_handle();
+    id contents = view.layer.contents;
+    if (!contents || CFGetTypeID((__bridge CFTypeRef)contents) != CGImageGetTypeID()) return {};
+    return pixels_of((__bridge CGImageRef)contents);
+}
+
+FRAMEWORK_TEST(an_editor_that_asks_for_no_gpu_makes_no_gpu_surface_and_paints_on_the_cpu) {
+    SceneRoot root;
+    auto host = make_host(root, false);
+    CHECK(host != nullptr);
+    if (!host) return;
+    CHECK(host->gpu_surface() == nullptr);
+    CHECK(!host->is_gpu_backed());
+    // Not even a Metal device: the layer never asked for one.
+    NSView* view = (__bridge NSView*)host->native_handle();
+    CHECK([view.layer isKindOfClass:[CAMetalLayer class]] &&
+          ((CAMetalLayer*)view.layer).device == nil);
+    NSWindow* window = shown_window();
+    host->attach_to_parent((__bridge void*)window.contentView);
+    // Painted inside attach: the image is on the layer before attach returns.
+    CHECK(root.paints > 0);
+    CHECK(host->presented_frame_count() > 0);
+    const Pixels frame = layer_pixels(*host);
+    CHECK(has_content(frame));
+    CHECK(frame.width == 160 * size_t(window.backingScaleFactor));
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+FRAMEWORK_TEST(a_cpu_editor_paints_again_only_when_asked) {
+    SceneRoot root;
+    auto host = make_host(root, false);
+    NSWindow* window = shown_window();
+    host->attach_to_parent((__bridge void*)window.contentView);
+    run_queued_frames();
+    const int settled = root.paints;
+    run_queued_frames();
+    CHECK(root.paints == settled);
+    host->repaint();
+    run_queued_frames();
+    CHECK(root.paints == settled + 1);
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+// The first host in this process whose GPU initialization fails: the warning
+// is said once for the process, not once per host or per frame.
+FRAMEWORK_TEST(a_failed_gpu_initialization_falls_back_to_the_cpu_and_says_so_once) {
+    LogCapture log;
+    for (int open = 0; open < 2; ++open) {
+        ::setenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS", "1", 1);
+        SceneRoot root;
+        auto host = make_host(root, true);
+        ::unsetenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS");
+        CHECK(host != nullptr);
+        if (!host) return;
+        CHECK(host->gpu_surface() == nullptr);
+        NSWindow* window = shown_window();
+        host->attach_to_parent((__bridge void*)window.contentView);
+        CHECK(has_content(layer_pixels(*host)));
+        for (int i = 0; i < 3; ++i) {
+            host->repaint();
+            run_queued_frames();
+        }
+        // A view that does not need the GPU gets no notice.
+        CHECK(root.child_count() == 0);
+        host->detach();
+        host.reset();
+        [window close];
+    }
+    CHECK(log.fallbacks->load() == 1);
+}
+
+// GPU initialization that fails after Dawn has configured the layer's
+// surface: the editor still opens on the CPU, with the scene on the layer.
+FRAMEWORK_TEST(a_gpu_initialization_that_fails_after_the_surface_falls_back_too) {
+    ::setenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS", "after-surface", 1);
+    SceneRoot root;
+    auto host = make_host(root, true);
+    ::unsetenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS");
+    CHECK(host != nullptr && host->gpu_surface() == nullptr);
+    if (!host) return;
+    NSWindow* window = shown_window();
+    host->attach_to_parent((__bridge void*)window.contentView);
+    CHECK(has_content(layer_pixels(*host)));
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+// A resize and a reopen each put a new frame on the layer at the new size.
+FRAMEWORK_TEST(a_cpu_editor_presents_after_a_resize_and_a_reopen) {
+    NSWindow* window = shown_window();
+    const size_t scale = size_t(window.backingScaleFactor);
+    {
+        SceneRoot root;
+        auto host = make_host(root, false);
+        host->attach_to_parent((__bridge void*)window.contentView);
+        const auto frames = host->presented_frame_count();
+        host->set_size(200, 120);
+        CHECK(host->presented_frame_count() > frames);
+        const Pixels resized = layer_pixels(*host);
+        CHECK(has_content(resized));
+        CHECK(resized.width == 200 * scale && resized.height == 120 * scale);
+        host->detach();
+    }
+    SceneRoot root;
+    auto reopened = make_host(root, false);
+    reopened->attach_to_parent((__bridge void*)window.contentView);
+    const Pixels frame = layer_pixels(*reopened);
+    CHECK(has_content(frame));
+    CHECK(frame.width == 160 * scale);
+    reopened->detach();
+    reopened.reset();
+    [window close];
+}
+
+// A root that needs the GPU but was given a CPU host by default, through
+// default Options or the Size overload, says so just the same.
+FRAMEWORK_TEST(a_root_that_needs_the_gpu_on_a_default_host_shows_the_notice) {
+    {
+        SceneRoot root;
+        root.set_requires_gpu_host(true);
+        auto host = make_host(root, false);
+        CHECK(root.child_count() == 1);
+    }
+    SceneRoot root;
+    root.set_requires_gpu_host(true);
+    auto host = PluginViewHost::create(root, PluginViewHost::Size{160, 100});
+    CHECK(host != nullptr && host->gpu_surface() == nullptr);
+    CHECK(root.child_count() == 1);
+    host.reset();
+    CHECK(root.child_count() == 0);
+}
+
+FRAMEWORK_TEST(an_editor_that_needs_the_gpu_shows_a_notice_in_its_view_tree_without_one) {
+    ::setenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS", "1", 1);
+    SceneRoot root;
+    root.set_requires_gpu_host(true);
+    auto host = make_host(root, true);
+    ::unsetenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS");
+    CHECK(root.child_count() == 1);
+    const Label* notice =
+        root.child_count() == 1 ? dynamic_cast<const Label*>(root.child_at(0)) : nullptr;
+    CHECK(notice != nullptr && notice->text().find("GPU unavailable") != std::string::npos);
+    host.reset();
+    // The host takes its notice with it.
+    CHECK(root.child_count() == 0);
+}
+
+FRAMEWORK_TEST(a_cpu_frame_matches_the_gpu_frame_of_the_same_scene) {
+    SceneRoot gpu_root, cpu_root, wrong_root(0x3355DD);
+    auto gpu = make_host(gpu_root, true);
+    if (!gpu || gpu->gpu_surface() == nullptr) {
+        std::printf("SKIP no GPU for the reference frame\n");
+        return;
+    }
+    auto cpu = make_host(cpu_root, false);
+    auto wrong = make_host(wrong_root, false);
+    const Pixels g = decode_png(gpu->capture_back_buffer_png());
+    const Pixels c = decode_png(cpu->capture_back_buffer_png());
+    const Pixels w = decode_png(wrong->capture_back_buffer_png());
+    CHECK(has_content(g) && has_content(c));
+    CHECK(g.width == c.width && g.height == c.height);
+    const Diff same = diff(g, c);
+    std::printf("cpu vs gpu: %.2f%% of pixels over 8, max %d\n", same.over_8 * 100, same.max);
+    CHECK(matches_gpu(same));
+    // Control: a shape in the wrong colour must fail the same tolerance.
+    const Diff off = diff(g, w);
+    std::printf("wrong colour vs gpu: %.2f%% of pixels over 8, max %d\n", off.over_8 * 100, off.max);
+    CHECK(!matches_gpu(off));
+}
+
+} // namespace
+
+int main() {
+    std::string bootstrap_error;
+    if (framework_test::gpu_forced_unavailable())
+        return framework_test::gpu_unavailable("forced by the required-GPU negative control");
+    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
+        return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        return framework_test::run_all();
+    }
+}
