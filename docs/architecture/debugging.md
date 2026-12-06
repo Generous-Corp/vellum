@@ -114,6 +114,14 @@ is installed. `vellum.framework.native-trace` runs this path on a real surface,
 reads the file back and checks both sets of slices; run it with
 `ctest --test-dir build-trace -R "tracing|native-trace"`.
 
+The foundation library carries the process's one Perfetto runtime and exports
+it, so another image (a Pulp plug-in's own objects, say) traces into the same
+session by linking the foundation rather than a Perfetto of its own. An
+installed SDK says whether it was built this way: its package config sets
+`Vellum_TRACING` to `ON` or `OFF`, and in a tracing build
+`Vellum_PERFETTO_VERSION` and `Vellum_PERFETTO_SHA256` name the Perfetto
+release, which such an image must compile against.
+
 ## Damage overlay
 
 ```sh

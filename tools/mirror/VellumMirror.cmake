@@ -365,11 +365,25 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         add_library("${_vellum_mirror_target}" STATIC
             ${VELLUM_MIRROR_TARGET_${_tkey}_SOURCES})
         vellum_runtime_source_checked("${_vellum_mirror_target}")
+        # Inline member functions get hidden visibility. The unit libraries'
+        # export lists name whole namespaces, so without this every inline
+        # function and template instantiation a unit emits is exported as a
+        # weak definition that dyld coalesces across all loaded images when
+        # the library loads: over 5,000 in the skia-dawn provider, about a
+        # third of its load time. A consumer that calls one compiles its own
+        # copy from the header. On this toolchain the hidden copy's
+        # function-local statics are per image too, so process-wide state a
+        # header used to keep in one (the log sink registry, the disabled
+        # hit-test depth and similar) is defined once, out of line, in the
+        # library that owns it. The framework test singleton-across-images
+        # sets that state from its own image and reads it back through code
+        # running in the unit libraries.
         set_target_properties("${_vellum_mirror_target}" PROPERTIES
             POSITION_INDEPENDENT_CODE ON
             CXX_STANDARD 20
             CXX_STANDARD_REQUIRED ON
-            OBJCXX_STANDARD 20)
+            OBJCXX_STANDARD 20
+            VISIBILITY_INLINES_HIDDEN ON)
         target_include_directories("${_vellum_mirror_target}" PRIVATE
             ${VELLUM_MIRROR_TARGET_${_tkey}_INCLUDE_DIRS})
         # Vellum's value model (<vellum/value/...>) is a Vellum-native header
@@ -384,6 +398,23 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         # installed choke headers is lifted (gpu_surface_guard.py). PRIVATE,
         # so it never reaches an installed consumer.
         target_compile_definitions("${_vellum_mirror_target}" PRIVATE VELLUM_MIRROR_BUILD=1)
+        # The frame trace bridge is Vellum-owned and therefore is not part of
+        # the Pulp closure's source list. Keep its emitters beside the GPU
+        # device archive so traced renderer objects resolve them from the one
+        # framework adapter, while the source remains a no-op when tracing is
+        # disabled.
+        if(_vellum_mirror_target STREQUAL "pulp-gpu-device" AND APPLE)
+            target_sources("${_vellum_mirror_target}" PRIVATE
+                "${PROJECT_SOURCE_DIR}/framework/core/render/src/frame_trace_adapter.cpp")
+            target_include_directories("${_vellum_mirror_target}" PRIVATE
+                "${PROJECT_SOURCE_DIR}/framework/core/render/include"
+                "${PROJECT_SOURCE_DIR}/framework/core/runtime/include")
+        endif()
+        # Logging reaches the runtime library's one registry
+        # (<vellum/runtime/log.hpp>); the unit libraries pass this on to every
+        # target that links them.
+        target_compile_definitions("${_vellum_mirror_target}" PRIVATE
+            VELLUM_RUNTIME_LOG_SHARED_STATE=1)
         if(APPLE)
             target_compile_definitions("${_vellum_mirror_target}" PRIVATE
                 PULP_VIEW_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX}
@@ -797,6 +828,13 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
     endif()
     target_compile_definitions("${_library}" INTERFACE
         ${VELLUM_MIRROR_UNIT_${_ukey}_DEFINITIONS})
+    # Only a unit whose archive closure contains the runtime implementation
+    # may expose the shared-state logging ABI to its consumers. Other unit
+    # headers retain the standalone header-only logging implementation.
+    if("pulp-runtime" IN_LIST _whole)
+        target_compile_definitions("${_library}" INTERFACE
+            VELLUM_RUNTIME_LOG_SHARED_STATE=1)
+    endif()
     target_compile_features("${_library}" INTERFACE cxx_std_20)
     target_include_directories("${_library}" INTERFACE
         "$<INSTALL_INTERFACE:${VELLUM_MIRROR_INSTALL_DIR}/include>")
@@ -806,9 +844,12 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
     list(APPEND _vellum_mirror_unit_libraries "${_library}")
 endforeach()
 
-# Raw-path consumers use the same filenames as the exported CMake targets.
+# Raw-path consumers use the same filenames as the exported CMake targets, and
+# compile with the same definitions the unit libraries carry as usage
+# requirements (the shared log registry, <vellum/runtime/log.hpp>).
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/runtime-images.json" CONTENT
 "{
+  \"compile_definitions\": [\"VELLUM_RUNTIME_LOG_SHARED_STATE=1\"],
   \"provider\": \"${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:vellum-skia-dawn-provider>\",
   \"canvas\": \"${VELLUM_MIRROR_INSTALL_DIR}/lib/$<TARGET_FILE_NAME:vellum-mirror-canvas>\",
   \"foundation\": \"${VELLUM_MIRROR_INSTALL_DIR}/lib/$<TARGET_FILE_NAME:vellum-mirror-foundation>\",
@@ -838,7 +879,8 @@ foreach(_vellum_mirror_executable IN LISTS VELLUM_MIRROR_EXECUTABLES)
         ${VELLUM_MIRROR_TARGET_${_tkey}_INCLUDE_DIRS}
         "$<TARGET_PROPERTY:vellum-value,INTERFACE_INCLUDE_DIRECTORIES>")
     target_compile_definitions("${_vellum_mirror_executable}" PRIVATE
-        ${VELLUM_MIRROR_TARGET_${_tkey}_DEFINITIONS} VELLUM_MIRROR_BUILD=1)
+        ${VELLUM_MIRROR_TARGET_${_tkey}_DEFINITIONS} VELLUM_MIRROR_BUILD=1
+        VELLUM_RUNTIME_LOG_SHARED_STATE=1)
     target_compile_options("${_vellum_mirror_executable}" PRIVATE ${_vellum_mirror_prefix_maps})
     if(VELLUM_MIRROR_TARGET_${_tkey}_OPTION_SOURCE_COUNT GREATER 0)
         math(EXPR _vellum_option_last "${VELLUM_MIRROR_TARGET_${_tkey}_OPTION_SOURCE_COUNT} - 1")

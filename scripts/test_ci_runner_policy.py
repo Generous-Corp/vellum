@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -23,6 +24,8 @@ EXPECTED_RUNNERS = {
     "android.yml": ("__hosted__", "ubuntu-24.04"),
     "authority-activation.yml": ("__hosted__", "ubuntu-latest"),
     "authority-release.yml": ("__hosted__", "ubuntu-latest"),
+    "flake-quarantine.yml": ("__hosted__", "ubuntu-latest"),
+    "flake-shadow-judge.yml": ("__hosted__", "ubuntu-latest"),
     "framework-trusted-verify.yml": ("__hosted__", "ubuntu-24.04"),
     "gpu-macos.yml": (
         "VELLUM_LOCAL_MACOS_RUNS_ON_JSON",
@@ -1002,6 +1005,7 @@ CCACHE_BUILD_STEPS = (
     "Build the cheap pull-request slice",
     "Build the release GPU slice",
     "Stress parallel text shaping with AddressSanitizer",
+    "Build and check the tracing-ON foundation and trace consumer",
 )
 CCACHE_GATE_STEP = "Size builds to this runner"
 CCACHE_LANGUAGES = ("C", "CXX", "OBJC", "OBJCXX")
@@ -1103,6 +1107,106 @@ def workflow_and_action_texts(root: Path = ROOT) -> dict[str, str]:
         for path in sorted(actions.rglob("action.y*ml")):
             files[str(path.relative_to(root))] = path.read_text(encoding="utf-8")
     return files
+
+
+TRACING_STEP = "Build and check the tracing-ON foundation and trace consumer"
+
+
+def tracing_step_run() -> str:
+    """The run script of the tracing-ON step of gpu-macos.yml, as written."""
+    text = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+    steps, _ = workflow_items(text)
+    for step in steps:
+        body = step_text(step)
+        if f"name: {TRACING_STEP}" in body:
+            return body
+    raise AssertionError(f"gpu-macos.yml has no step named {TRACING_STEP}")
+
+
+class TracingStepTests(unittest.TestCase):
+    def test_the_tracing_configure_generates_ninja_files(self) -> None:
+        # tools/tracing/check_tracing.py reads build.ninja; the runner's
+        # default generator is Makefiles, which leaves it nothing to read.
+        self.assertRegex(tracing_step_run(), r"cmake -S \. -B build-tracing -G Ninja")
+
+    def test_the_step_delegates_to_the_selector_and_checks_each_test_result(self) -> None:
+        run = tracing_step_run()
+        self.assertIn("tools/tracing/tracing_selector.sh", run)
+        self.assertIn("EVENT_BEFORE: ${{ github.event.before }}", run)
+        self.assertIn("--output-junit", run)
+        self.assertIn("check_tracing.py ctest", run)
+        self.assertIn("vellum-skia-dawn-provider", run)
+
+
+class TracingSelectorTests(unittest.TestCase):
+    """Runs the real selector script against throwaway git histories."""
+
+    SELECTOR = ROOT / "tools/tracing/tracing_selector.sh"
+
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.repo = Path(self.dir.name)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@example.invalid")
+        self.git("config", "user.name", "t")
+        self.git("config", "commit.gpgsign", "false")
+        self.commit({"README.md": "x"})
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, files: dict[str, str]) -> str:
+        for name, body in files.items():
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def select(self, event: str = "pull_request", before: str = "", sha: str | None = None) -> str:
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.repo), "GITHUB_EVENT_NAME": event,
+               "GITHUB_SHA": sha or self.git("rev-parse", "HEAD"), "EVENT_BEFORE": before}
+        result = subprocess.run(["bash", str(self.SELECTOR)], cwd=self.repo, env=env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def test_each_tracing_source_is_selected_and_unrelated_paths_are_not(self) -> None:
+        for path in ("framework/core/render/src/frame_trace_adapter.cpp",
+                     "framework/core/render/include/vellum/render/frame_trace.hpp",
+                     "tools/tracing/check_tracing.py",
+                     "provenance/framework/ports.json",
+                     "gpu-runtime/renderer-lock.json",
+                     ".github/workflows/gpu-macos.yml"):
+            with self.subTest(path=path):
+                self.commit({path: path})
+                self.assertEqual(self.select(), "true")
+        for path in ("docs/README.md", "framework/core/render/src/other_renderer.cpp"):
+            with self.subTest(path=path):
+                self.commit({path: path})
+                self.assertEqual(self.select(), "false")
+
+    def test_a_non_ascii_path_under_a_selected_directory_is_selected(self) -> None:
+        # Git quotes such names unless the list is NUL-delimited.
+        self.commit({"framework/core/runtime/src/t\u00e9l\u00e9m\u00e9trie.cpp": "x"})
+        self.assertEqual(self.select(), "true")
+
+    def test_a_push_is_scanned_over_its_whole_range(self) -> None:
+        before = self.git("rev-parse", "HEAD")
+        self.commit({"tools/tracing/check_tracing.py": "changed"})
+        self.commit({"docs/unrelated.md": "x"})
+        # The tip alone is unrelated; the push as a whole is not.
+        self.assertEqual(self.select(), "false")
+        self.assertEqual(self.select(event="push", before=before), "true")
+
+    def test_an_unusable_range_runs_the_check(self) -> None:
+        self.commit({"docs/unrelated.md": "x"})
+        for before in ("", "0" * 40, "1" * 40):
+            with self.subTest(before=before):
+                self.assertEqual(self.select(event="push", before=before), "true")
+        self.assertEqual(self.select(event="merge_group"), "true")
 
 
 class RunnerPolicyTests(unittest.TestCase):
@@ -2577,6 +2681,108 @@ def run_extracted_step(job: str, step: str, env: dict[str, str]) -> subprocess.C
                               text=True, capture_output=True, check=False)
 
 
+class NonInteractiveGitTests(unittest.TestCase):
+    """A git call that is refused credentials fails at once, and a hung build step
+    fails within its own timeout rather than the job's."""
+
+    BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml")
+    GIT_ENV = (
+        '  GIT_TERMINAL_PROMPT: "0"\n',
+        "  GIT_ASKPASS: /usr/bin/false\n",
+        "  SSH_ASKPASS: /usr/bin/false\n",
+        "  GCM_INTERACTIVE: never\n",
+        '  GIT_CONFIG_COUNT: "1"\n',
+        "  GIT_CONFIG_KEY_0: credential.helper\n",
+        '  GIT_CONFIG_VALUE_0: ""\n',
+    )
+    STEP_TIMEOUTS = {
+        "Build the cheap pull-request slice": 30,
+        "Build the release GPU slice": 45,
+        "Stress parallel text shaping with AddressSanitizer": 30,
+        "Install the pinned Emscripten SDK": 60,
+        "Build the source-matched browser payload": 20,
+        "Prove the installed SDK artifact is reproducible": 40,
+        "Prove and install the gpu-runtime package for mirror consumers": 20,
+        "Prove the RmlUi SDK archive is reproducible and consumable": 20,
+    }
+    RMLUI_STEP_TIMEOUTS = {
+        ("rmlui-metal", "Configure rmlui with Metal, recording dependency requests"): 10,
+        ("rmlui-metal", "Control - the Vellum renderer configure must request Vellum"): 10,
+        ("rmlui-metal", "Configure Vellum's default build, recording dependency requests"): 10,
+        ("rmlui-metal", "Control - Vellum with the RmlUi module must request RmlUi"): 10,
+        ("rmlui-cpu", "Configure"): 10,
+    }
+
+    @staticmethod
+    def workflow_git_env(name: str) -> dict[str, str]:
+        """The git variables a workflow's top-level `env:` block sets, as the runner passes them."""
+        text = (WORKFLOWS / name).read_text(encoding="utf-8")
+        block = text.split("\nenv:\n", 1)[1].split("\n\n", 1)[0]
+        env = {}
+        for match in re.finditer(r"(?m)^  (GIT_[A-Z0-9_]+|GCM_[A-Z_]+|SSH_ASKPASS): (.*)$", block):
+            value = match.group(2).strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            env[match.group(1)] = value
+        return env
+
+    def test_build_workflows_never_wait_for_a_git_credential(self) -> None:
+        for name in self.BUILD_WORKFLOWS:
+            text = (WORKFLOWS / name).read_text(encoding="utf-8")
+            env = text.split("\nenv:\n", 1)[1].split("\n\n", 1)[0] + "\n"
+            for line in self.GIT_ENV:
+                with self.subTest(workflow=name, line=line.strip()):
+                    self.assertIn(line, env)
+            # No job or step sets its own count, which would drop the helper reset.
+            self.assertEqual(text.count("GIT_CONFIG_COUNT"), 1, name)
+
+    def test_gpu_job_is_bounded_below_the_default(self) -> None:
+        text = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        job = text.split("\n  gpu-macos-arm64:\n", 1)[1].split("\n  sterile-consumer:\n", 1)[0]
+        self.assertRegex(job.split("\n    steps:\n", 1)[0], r"(?m)^    timeout-minutes: 150$")
+
+    def test_build_steps_fail_within_their_own_timeout(self) -> None:
+        steps = gpu_steps("gpu-macos-arm64")
+        for name, minutes in self.STEP_TIMEOUTS.items():
+            with self.subTest(name):
+                self.assertIn(f"\n        timeout-minutes: {minutes}\n", steps[name])
+        rmlui = (WORKFLOWS / "rmlui.yml").read_text(encoding="utf-8")
+        jobs = dict(zip(*[iter(re.split(r"(?m)^  ([a-z][a-z0-9-]*):\n", rmlui.split("\njobs:\n", 1)[1])[1:])] * 2))
+        for (job, name), minutes in self.RMLUI_STEP_TIMEOUTS.items():
+            with self.subTest(job=job, step=name):
+                rmlui_steps = {step.splitlines()[0]: step
+                               for step in re.split(r"(?m)^      - name: ", jobs[job])[1:]}
+                self.assertIn(f"\n        timeout-minutes: {minutes}\n", rmlui_steps[name])
+
+    def test_cleared_helpers_and_askpass_refuse_at_once(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "gitconfig"
+            config.write_text('[credential]\n\thelper = "!f(){ echo HELPER-RAN >&2; }; f"\n'
+                              '[credential "https://github.com"]\n\thelper = "!f(){ echo URL-RAN >&2; }; f"\n',
+                              encoding="utf-8")
+            # Only the throwaway config below is read: no system config, no real HOME.
+            base = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": directory,
+                    "XDG_CONFIG_HOME": directory, "GIT_CONFIG_GLOBAL": str(config),
+                    "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+
+            def fill(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(["git", "credential", "fill"], input="protocol=https\nhost=github.com\n\n",
+                                      env=env, cwd=directory, text=True, capture_output=True,
+                                      timeout=30, check=False)
+
+            # Control: the configured helpers run without the reset.
+            control = fill(base)
+            self.assertIn("HELPER-RAN", control.stderr)
+            self.assertIn("URL-RAN", control.stderr)
+            for name in self.BUILD_WORKFLOWS:
+                with self.subTest(workflow=name):
+                    # The env the workflow itself sets, read from its file.
+                    result = fill({**base, **self.workflow_git_env(name)})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("HELPER-RAN", result.stderr)
+                    self.assertNotIn("URL-RAN", result.stderr)
+
+
 class SterileProofVmWiringTests(unittest.TestCase):
     """The in-VM sterile journey's timeouts, failure isolation and pair record."""
 
@@ -2900,6 +3106,169 @@ class ReleaseShapeTests(unittest.TestCase):
         # Refused by the `cmp` against the trusted copy (it reports on stdout
         # or stderr), not by setup.
         self.assertIn(str(self.runner / "trusted/install_core.py"), result.stdout + result.stderr)
+
+
+class DestroyedMergeGroupStepTests(unittest.TestCase):
+    """The proof stops, failing, only when three answers in a row say its
+    merge group's ref is gone or names another commit, main does not contain
+    the commit, and VELLUM_DESTROYED_GROUP_STOP is `enforce`; until then it
+    says it would stop. Any other answer runs the proof."""
+
+    STEP = "Stop a proof whose merge group no longer exists"
+    SHA = "a" * 40
+    OTHER = "b" * 40
+    TOKEN = "token-that-must-not-reach-argv"
+    REF = "refs/heads/gh-readonly-queue/main/pr-983-" + "c" * 40
+    CURL = textwrap.dedent("""\
+        #!/bin/sh
+        out=""; prev=""; url=""
+        for arg in "$@"; do
+          [ "$prev" = "--output" ] && out="$arg"
+          prev="$arg"; url="$arg"
+        done
+        echo "curl $*" >> "$CALLS"
+        cat >> "$STDIN_SEEN"
+        case "$url" in
+          */compare/*) file="$COMPARE" ;;
+          *) file="$RESPONSES" ;;
+        esac
+        line="$(head -n 1 "$file")"
+        tail -n +2 "$file" > "$file.next"; mv "$file.next" "$file"
+        set -- $line
+        [ "$1" = fail ] && exit 7
+        case "${2:-}" in
+          "") : > "$out" ;;
+          garbage) echo "not json" > "$out" ;;
+          noobject) echo '{"message": "x"}' > "$out" ;;
+          ahead|behind|identical|diverged) printf '{"status":"%s"}' "$2" > "$out" ;;
+          *) printf '{"object":{"sha":"%s"}}' "$2" > "$out" ;;
+        esac
+        printf '%s' "$1"
+        """)
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for name, body in (("curl", self.CURL), ("sleep", "#!/bin/sh\necho sleep >> \"$CALLS\"\n")):
+            (self.bin / name).write_text(body, encoding="utf-8")
+            (self.bin / name).chmod(0o755)
+        self.temp = self.root / "runner-temp"
+        self.temp.mkdir()
+        self.script = self.root / "step.sh"
+        subprocess.run([sys.executable, "-I", str(ROOT / "scripts/extract_workflow_step.py"),
+                        "--workflow", str(WORKFLOWS / "gpu-macos.yml"), "--job", "gpu-macos-arm64",
+                        "--step", self.STEP, "--output", str(self.script)], check=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def stop(self, *responses: str, compare: tuple[str, ...] = ("200 ahead",), mode: str = "enforce",
+             ref: str | None = None) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        for name, lines in (("responses", responses), ("compare", compare)):
+            (self.root / name).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+        for name in ("calls", "stdin"):
+            (self.root / name).write_text("", encoding="utf-8")
+        # /bin/bash is the shell Actions runs a macOS step with (3.2 there).
+        bash = "/bin/bash" if Path("/bin/bash").exists() else "bash"
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "CALLS": str(self.root / "calls"),
+               "STDIN_SEEN": str(self.root / "stdin"), "RESPONSES": str(self.root / "responses"),
+               "COMPARE": str(self.root / "compare"), "RUNNER_TEMP": str(self.temp),
+               "GH_TOKEN": self.TOKEN, "QUEUE_REF": ref or self.REF, "GROUP_SHA": self.SHA,
+               "STOP_MODE": mode, "GITHUB_API_URL": "https://api.github.invalid",
+               "GITHUB_REPOSITORY": "Generous-Corp/vellum"}
+        done = subprocess.run([bash, "--noprofile", "--norc", "-e", "-o", "pipefail", str(self.script)],
+                              env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True,
+                              check=False, timeout=60)
+        self.assertEqual(list(self.temp.iterdir()), [], "the step leaves nothing in RUNNER_TEMP")
+        return done, (self.root / "calls").read_text(encoding="utf-8").splitlines()
+
+    def kinds(self, calls: list[str]) -> list[str]:
+        return ["compare" if "/compare/main..." in call else "ref" if call.startswith("curl") else call
+                for call in calls]
+
+    def test_a_live_group_runs_its_proof(self) -> None:
+        done, calls = self.stop(f"200 {self.SHA}")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("is live", done.stdout)
+        self.assertEqual(self.kinds(calls), ["ref"])
+        self.assertIn("/repos/Generous-Corp/vellum/git/ref/heads/gh-readonly-queue/main/pr-983-", calls[0])
+
+    def test_a_destroyed_group_stops_its_proof_with_a_failure(self) -> None:
+        for answers in (("404",) * 3, (f"200 {self.OTHER}",) * 3, ("404", f"200 {self.OTHER}", "404")):
+            for relation in ("200 ahead", "200 diverged"):
+                with self.subTest(answers=answers, relation=relation):
+                    done, calls = self.stop(*answers, compare=(relation,))
+                    self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                    self.assertIn(f"::error::merge group {self.SHA} no longer exists", done.stdout)
+                    self.assertEqual(self.kinds(calls), ["ref", "sleep", "ref", "sleep", "ref", "compare"])
+
+    def test_until_enforced_it_only_says_it_would_stop(self) -> None:
+        for mode in ("", "warn", "ENFORCE"):
+            with self.subTest(mode=mode):
+                done, _ = self.stop("404", "404", "404", mode=mode)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn("::warning::would stop: merge group " + self.SHA, done.stdout)
+                self.assertNotIn("::error::", done.stdout)
+
+    def test_fewer_than_three_answers_are_not_enough(self) -> None:
+        for answers in (("404", f"200 {self.SHA}"), (f"200 {self.OTHER}", "404", f"200 {self.SHA}")):
+            with self.subTest(answers=answers):
+                done, calls = self.stop(*answers)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertNotIn("compare", self.kinds(calls))
+
+    def test_a_rerun_after_the_group_landed_runs_the_proof(self) -> None:
+        for relation in ("200 behind", "200 identical"):
+            with self.subTest(relation=relation):
+                done, _ = self.stop("404", "404", "404", compare=(relation,))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn("is already in main; the proof runs", done.stdout)
+
+    def test_an_unclear_answer_runs_the_proof(self) -> None:
+        cases = [((answer,), ("200 ahead",)) for answer in ("500", "fail", "200 garbage", "200 noobject", "403", "429")]
+        cases += [(("404", "502"), ("200 ahead",))]
+        cases += [(("404",) * 3, (relation,)) for relation in ("500", "fail", "200 garbage", "200 noobject")]
+        for answers, compare in cases:
+            with self.subTest(answers=answers, compare=compare):
+                done, _ = self.stop(*answers, compare=compare)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn("the proof runs", done.stdout)
+
+    def test_a_ref_that_is_not_a_queue_ref_runs_the_proof_without_asking(self) -> None:
+        done, calls = self.stop(ref="refs/heads/main")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(calls, [])
+
+    def test_the_token_reaches_curl_on_stdin_only(self) -> None:
+        done, calls = self.stop("404", "404", "404")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertFalse(any(self.TOKEN in call for call in calls))
+        self.assertIn(f'header = "Authorization: Bearer {self.TOKEN}"',
+                      (self.root / "stdin").read_text(encoding="utf-8"))
+
+    def test_the_stop_reads_as_a_defect_not_infrastructure(self) -> None:
+        # gpu_proof_guard.py retries a run once when its failure looks like
+        # infrastructure; the stop must never look like that.
+        spec = importlib.util.spec_from_file_location("gpu_proof_guard", ROOT / "scripts/gpu_proof_guard.py")
+        assert spec and spec.loader
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        self.assertEqual(guard.DESTROYED_GROUP_STEP, self.STEP)
+        for answers in (("404",) * 3, (f"200 {self.OTHER}",) * 3):
+            done, _ = self.stop(*answers)
+            self.assertEqual(done.returncode, 1)
+            log = done.stdout + "##[error]Process completed with exit code 1.\n"
+            self.assertFalse(any(rule.search(log) for rule in guard.INFRA_SIGNATURES), log)
+
+    def test_it_is_the_first_step_and_a_stop_uploads_no_evidence(self) -> None:
+        steps = gpu_steps("gpu-macos-arm64")
+        self.assertEqual(next(iter(steps)), self.STEP)
+        self.assertIn("id: destroyed-group", steps[self.STEP])
+        self.assertIn("if: github.event_name == 'merge_group'", steps[self.STEP])
+        self.assertIn("STOP_MODE: ${{ vars.VELLUM_DESTROYED_GROUP_STOP }}", steps[self.STEP])
+        self.assertIn("&& steps.destroyed-group.outcome != 'failure'", steps["Upload retained GPU evidence"])
 
 
 # A `[[ ... ]]` or `(( ... ))` test that fails does not stop a script under
@@ -3256,7 +3625,7 @@ class BareBracketGuardTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertNotIn("REACHED", done.stdout)
                     self.assertIn("::error::", done.stdout)
-        self.assertEqual(count, 38)
+        self.assertEqual(count, 39)
 
     def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
         # Why the explicit form exists. Runs only where /bin/bash is older

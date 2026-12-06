@@ -56,6 +56,22 @@ set_tests_properties(vellum.framework.web-view-header-consumer PROPERTIES LABELS
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     web_view_header_consumer_test.cpp)
 
+# Logging stays usable, unchanged, for a consumer that only includes the
+# header and does not link the runtime library.
+add_executable(vellum-framework-runtime-log-header-consumer-test
+    runtime_log_header_consumer_test.cpp)
+target_include_directories(vellum-framework-runtime-log-header-consumer-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/framework/core/runtime/include"
+    "${PROJECT_SOURCE_DIR}/framework/core/platform/include")
+set_target_properties(vellum-framework-runtime-log-header-consumer-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.runtime-log-header-consumer
+    COMMAND vellum-framework-runtime-log-header-consumer-test)
+set_tests_properties(vellum.framework.runtime-log-header-consumer PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    runtime_log_header_consumer_test.cpp)
+
 # Exercise the non-macOS stub on every test host without linking the native
 # view library, whose detector would otherwise mask a missing stub symbol.
 add_executable(vellum-framework-web-view-backend-stub-test
@@ -439,10 +455,11 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     target_compile_definitions(vellum-framework-text-raster-policy-test PRIVATE
         VELLUM_TEST_FONT_PATH="${PROJECT_SOURCE_DIR}/framework/external/fonts/JetBrainsMono-Regular.ttf")
     vellum_framework_gpu_probe(text-raster-policy)
-    # The paragraph cache keeps a few sizes of one label across a live resize.
+    # The paragraph cache keeps a few sizes of one label across a live resize,
+    # drops a dragged value's readouts, and empties when the last editor closes.
     vellum_add_framework_test(paragraph-cache-sizes
         SOURCES paragraph_cache_sizes_test.cpp
-        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
     target_include_directories(vellum-framework-paragraph-cache-sizes-test PRIVATE
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     target_compile_definitions(vellum-framework-paragraph-cache-sizes-test PRIVATE
@@ -553,6 +570,19 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
         set_tests_properties(vellum.framework.plugin-view-host-reentrant-paint PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-reentrant-paint)
+        # A plug-in editor the host resizes live paints and presents once per
+        # resize step. The window is never ordered in.
+        vellum_add_framework_test(plugin-view-host-live-resize
+            SOURCES plugin_view_host_live_resize_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-live-resize-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-plugin-view-host-live-resize-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-live-resize-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-live-resize PROPERTIES
+            TIMEOUT 60)
+        vellum_framework_gpu_probe(plugin-view-host-live-resize)
         # A click leaves a plug-in editor's frame rate where it was: an idle
         # editor paints nothing after it, and one the embedding ticks keeps its
         # rate. The window is never ordered in.
@@ -607,6 +637,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
             "plugin_view_host_first_mouse_test.mm"
             "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
+            "plugin_view_host_live_resize_test.mm"
             "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
             "plugin_view_host_frame_driver_test.mm" "plugin_view_host_pointer_move_test.mm")
     endif()
@@ -616,6 +647,7 @@ else()
         "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
         "plugin_view_host_first_mouse_test.mm"
         "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
+        "plugin_view_host_live_resize_test.mm"
         "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
         "plugin_view_host_frame_driver_test.mm" "plugin_view_host_pointer_move_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
@@ -841,6 +873,12 @@ vellum_add_framework_test(design-codegen-web-grid
 vellum_add_framework_test(design-frame-host-param
     SOURCES design_frame_host_param_test.cpp
     UNITS Vellum::MirrorView_core Vellum::Value)
+
+# The test image and unit libraries must observe the same process-wide state
+# through the out-of-line accessors used when inline visibility is hidden.
+vellum_add_framework_test(singleton-across-images
+    SOURCES singleton_across_images_test.cpp
+    UNITS Vellum::MirrorView_core Vellum::MirrorState_core Vellum::Value)
 
 vellum_add_framework_test(host-param-surface-model
     SOURCES host_param_surface_model_test.cpp

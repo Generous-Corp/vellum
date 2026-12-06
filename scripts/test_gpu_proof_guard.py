@@ -147,11 +147,44 @@ class AlarmTests(unittest.TestCase):
         main = [queue_run(60, "failure")]
         self.assertTrue(self.evaluate(queue[:-1], main=main, jobs={60: gpu[50]})["gpu_only_escapes"])
 
+    STOPPED = {"name": "gpu-macos-arm64", "conclusion": "failure",
+               "steps": [{"name": guard.DESTROYED_GROUP_STEP, "conclusion": "failure"}]}
+
+    def test_a_proof_stopped_for_a_destroyed_group_is_counted_apart_from_ejections(self) -> None:
+        queue = [queue_run(n, "success") for n in range(1, 9)] + [queue_run(50, "failure"),
+                                                                 queue_run(51, "failure")]
+        report = self.evaluate(queue, jobs={50: [self.STOPPED], 51: [self.STOPPED]})
+        self.assertEqual((report["queue_runs"], report["ejected"], report["stopped"], report["alarms"]),
+                         (8, 0, 2, []))
+        # The control: the same runs failing at any other step are ejections.
+        other = {"name": "gpu-macos-arm64", "conclusion": "failure",
+                 "steps": [{"name": "Run the pr-fast tests", "conclusion": "failure"}]}
+        report = self.evaluate(queue, jobs={50: [other], 51: [other]})
+        self.assertEqual((report["ejected"], report["stopped"]), (2, 0))
+        self.assertTrue(report["alarms"])
+        # A run that also failed at another step, or in another job, is still an ejection.
+        both = {**self.STOPPED, "steps": [*self.STOPPED["steps"],
+                                          {"name": "Run the pr-fast tests", "conclusion": "failure"}]}
+        self.assertEqual(self.evaluate(queue, jobs={50: [self.STOPPED], 51: [both]})["ejected"], 1)
+        decide = {"name": "decide", "conclusion": "failure", "steps": []}
+        self.assertEqual(self.evaluate(queue, jobs={50: [self.STOPPED, decide], 51: [self.STOPPED]})["ejected"], 1)
+
+    def test_more_stops_than_the_limit_alarm(self) -> None:
+        queue = [queue_run(n, "success") for n in range(1, 20)]
+        limit = guard.STOPPED_LIMIT
+        stops = [queue_run(100 + n, "failure") for n in range(limit + 1)]
+        jobs = {run["id"]: [self.STOPPED] for run in stops}
+        self.assertEqual(self.evaluate(queue + stops[:limit], jobs=jobs)["alarms"], [])
+        report = self.evaluate(queue + stops, jobs=jobs)
+        self.assertEqual(report["stopped"], limit + 1)
+        self.assertTrue(any("stopped as destroyed merge groups" in line for line in report["alarms"]), report)
+
     @unittest.skipIf(yaml is None, "PyYAML is not installed")
     def test_the_gpu_only_steps_exist_in_the_workflow(self) -> None:
         workflow = yaml.safe_load((ROOT / ".github/workflows/gpu-macos.yml").read_text(encoding="utf-8"))
         names = {step["name"] for job in workflow["jobs"].values() for step in job["steps"]}
         self.assertEqual(sorted(guard.GPU_ONLY_STEPS - names), [])
+        self.assertIn(guard.DESTROYED_GROUP_STEP, names)
         self.assertTrue(guard.GPU_ONLY_JOBS <= set(workflow["jobs"]))
         # None of them is a step the cheap lane runs.
         cheap = {"Verify the exact release source contract", "Build the cheap pull-request slice",
