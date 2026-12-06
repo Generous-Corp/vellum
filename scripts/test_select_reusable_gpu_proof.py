@@ -24,6 +24,11 @@ SPEC = importlib.util.spec_from_file_location("select_reusable_gpu_proof", SCRIP
 assert SPEC and SPEC.loader
 selector = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(selector)
+REPORT_SCRIPT = Path(__file__).with_name("report_gpu_proof_reuse.py")
+REPORT_SPEC = importlib.util.spec_from_file_location("report_gpu_proof_reuse", REPORT_SCRIPT)
+assert REPORT_SPEC and REPORT_SPEC.loader
+reporter = importlib.util.module_from_spec(REPORT_SPEC)
+REPORT_SPEC.loader.exec_module(reporter)
 
 
 REPO = "Generous-Corp/vellum"
@@ -97,10 +102,11 @@ class FakeGitHub:
         assert match, path
         return self.archives[int(match.group(1))]
 
-    def select(self) -> int:
+    def select(self, on_reason=None) -> int:
         return selector.select(
             repository=REPO, tree=TREE, head_sha=HEAD,
             api=self.api, download=self.download, now=lambda: NOW,
+            on_reason=on_reason,
         )
 
 
@@ -113,10 +119,99 @@ class SelectorTests(unittest.TestCase):
     def test_reuses_a_successful_same_tree_pull_request_proof(self) -> None:
         self.assertEqual(FakeGitHub().select(), RUN_ID)
 
+    def test_telemetry_records_acceptance_and_each_declined_candidate(self) -> None:
+        accepted = []
+        self.assertEqual(FakeGitHub().select(accepted.append), RUN_ID)
+        self.assertEqual(accepted, [{"candidate": RUN_ID, "decision": "accept", "reason_code": "reused"}])
+        declined = FakeGitHub()
+        declined.archives[7] = receipt_zip(tree="d" * 40)
+        records = []
+        with self.assertRaises(selector.Decline):
+            declined.select(records.append)
+        self.assertEqual(records, [{
+            "candidate": RUN_ID,
+            "decision": "decline",
+            "reason_code": "receipt_mismatch",
+        }])
+
+    def test_observability_preserves_fixture_decisions(self) -> None:
+        fixtures = (FakeGitHub(), FakeGitHub())
+        fixtures[1].archives[7] = receipt_zip(tree="d" * 40)
+        for github in fixtures:
+            before = None
+            try:
+                before = github.select()
+            except selector.Decline as error:
+                before = (error.code, str(error))
+            after = None
+            try:
+                after = github.select(lambda record: None)
+            except selector.Decline as error:
+                after = (error.code, str(error))
+            self.assertEqual(after, before)
+
     def test_a_different_tree_is_never_reused(self) -> None:
         github = FakeGitHub()
         github.archives[7] = receipt_zip(tree="d" * 40)
         self.assert_declines(github, "receipt tree")
+
+    def test_decline_paths_have_stable_reason_codes(self) -> None:
+        cases = {
+            "fork": ({"head_repository": {"full_name": "someone/vellum"}}, "foreign_head_repository"),
+            "wrong event": ({"event": "merge_group"}, "wrong_event"),
+            "wrong workflow": ({"path": ".github/workflows/other.yml"}, "wrong_workflow"),
+            "wrong head": ({"head_sha": "e" * 40}, "wrong_head"),
+            "old": ({"run_started_at": "2026-11-04T05:59:59Z"}, "age_out_of_range"),
+            "bad job": ({"conclusion": "failure"}, "run_not_successful"),
+        }
+        for name, (change, code) in cases.items():
+            with self.subTest(case=name):
+                github = FakeGitHub()
+                github.runs[0].update(change)
+                records = []
+                with self.assertRaises(selector.Decline):
+                    github.select(records.append)
+                self.assertEqual(records[0]["reason_code"], code)
+
+
+    def test_a_receipt_archive_with_extra_files_is_refused(self) -> None:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as bundle:
+            bundle.writestr(selector.RECEIPT_FILE, "{}")
+            bundle.writestr("other.json", "{}")
+        github = FakeGitHub()
+        github.archives[7] = buffer.getvalue()
+        self.assert_declines(github, "receipt artifact holds")
+
+    def test_the_newest_matching_run_wins_and_older_failures_do_not_block(self) -> None:
+        github = FakeGitHub()
+        older = copy.deepcopy(github.runs[0])
+        older.update(id=RUN_ID - 5, conclusion="failure")
+        github.runs.insert(0, older)
+        self.assertEqual(github.select(), RUN_ID)
+
+    def test_exactly_the_bound_is_still_reused(self) -> None:
+        github = FakeGitHub()
+        github.runs[0]["run_started_at"] = "2026-11-04T06:00:00Z"
+        self.assertEqual(github.select(), RUN_ID)
+
+    def test_other_runs_on_the_head_cannot_page_the_real_one_out(self) -> None:
+        github = FakeGitHub()
+        real = github.runs[0]
+        forks = []
+        for index in range(150):
+            fork = copy.deepcopy(real)
+            fork.update(id=RUN_ID + 1 + index, head_repository={"full_name": "fork/vellum"})
+            forks.append(fork)
+        github.runs = forks + [real]
+        self.assertEqual(github.select(), RUN_ID)
+        self.assertTrue(any("page=2" in query for query in github.queries))
+
+    def test_no_runs_declines(self) -> None:
+        github = FakeGitHub()
+        github.runs = []
+        self.assert_declines(github, "no pull_request run")
+
 
     def test_fork_heads_failed_or_unfinished_runs_are_refused(self) -> None:
         cases = {
@@ -212,43 +307,36 @@ class SelectorTests(unittest.TestCase):
             block = workflow.split(f"      - name: {step}\n", 1)[1].split("\n      - name:", 1)[0]
             self.assertIn("steps.depth.outputs.cheap != 'true'", block, step)
 
-    def test_a_receipt_archive_with_extra_files_is_refused(self) -> None:
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w") as bundle:
-            bundle.writestr(selector.RECEIPT_FILE, "{}")
-            bundle.writestr("other.json", "{}")
-        github = FakeGitHub()
-        github.archives[7] = buffer.getvalue()
-        self.assert_declines(github, "receipt artifact holds")
 
-    def test_the_newest_matching_run_wins_and_older_failures_do_not_block(self) -> None:
-        github = FakeGitHub()
-        older = copy.deepcopy(github.runs[0])
-        older.update(id=RUN_ID - 5, conclusion="failure")
-        github.runs.insert(0, older)
-        self.assertEqual(github.select(), RUN_ID)
+class ReportTests(unittest.TestCase):
+    def test_report_tallies_recent_merge_group_artifacts(self) -> None:
+        payload = {
+            "schema": reporter.TELEMETRY_SCHEMA,
+            "event": "merge_group",
+            "repository": REPO,
+            "merge_group_sha": HEAD,
+            "records": [
+                {"candidate": RUN_ID, "decision": "decline", "reason_code": "receipt_missing"},
+                {"candidate": RUN_ID, "decision": "accept", "reason_code": "reused"},
+            ],
+        }
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr(reporter.TELEMETRY_FILE, json.dumps(payload))
+        queries = []
+        def api(path):
+            queries.append(path)
+            if "workflows/gpu-macos.yml/runs" in path:
+                return {"workflow_runs": [{"id": 99}]}
+            return {"artifacts": [{
+                "id": 12, "name": reporter.ARTIFACT_PREFIX + "decide", "expired": False,
+            }]}
+        result = reporter.report(repository=REPO, runs=1, api=api, download=lambda path: archive.getvalue())
+        self.assertEqual(result["reason_codes"], {"receipt_missing": 1, "reused": 1})
+        self.assertEqual(result["decisions"], {"accept": 1, "decline": 1})
+        self.assertEqual(result["artifacts_read"], 1)
+        self.assertTrue(any("event=merge_group" in query for query in queries))
 
-    def test_exactly_the_bound_is_still_reused(self) -> None:
-        github = FakeGitHub()
-        github.runs[0]["run_started_at"] = "2026-11-04T06:00:00Z"
-        self.assertEqual(github.select(), RUN_ID)
-
-    def test_other_runs_on_the_head_cannot_page_the_real_one_out(self) -> None:
-        github = FakeGitHub()
-        real = github.runs[0]
-        forks = []
-        for index in range(150):
-            fork = copy.deepcopy(real)
-            fork.update(id=RUN_ID + 1 + index, head_repository={"full_name": "fork/vellum"})
-            forks.append(fork)
-        github.runs = forks + [real]
-        self.assertEqual(github.select(), RUN_ID)
-        self.assertTrue(any("page=2" in query for query in github.queries))
-
-    def test_no_runs_declines(self) -> None:
-        github = FakeGitHub()
-        github.runs = []
-        self.assert_declines(github, "no pull_request run")
 
 
 class QueueCommitTests(unittest.TestCase):
@@ -362,6 +450,7 @@ UNGATED_GPU_STEPS = {"Fetch and verify the pinned Pulp view-audio archive"}
 # Runs only when a proof is reused: the external-state checks the reused run
 # performed against the world as it was then.
 RECHECK_STEP = "Re-check the external state a reused proof read"
+TELEMETRY_STEP = "Upload GPU proof reuse telemetry"
 AGREE_STEP = "Agree with the early decision"
 STERILE_GATE = (
     "needs.gpu-macos-arm64.outputs.unaffected != 'true' && "
@@ -412,6 +501,7 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
                      list(STERILE_VM_LEADING_STEPS))
     steps = steps[len(STERILE_VM_LEADING_STEPS):]
     names = [name for name, _ in steps]
+    names = [name for name in names if name != TELEMETRY_STEP]
     reuse = names.index("Reuse an identical-tree proof")
     test.assertEqual(
         dict(steps)[names[reuse]],
@@ -427,6 +517,13 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
             continue
         if name == RECHECK_STEP:
             test.assertEqual(condition, "steps.reuse.outputs.run_id != ''", name)
+            continue
+        if name == TELEMETRY_STEP:
+            test.assertEqual(
+                condition,
+                "always() && github.event_name == 'merge_group' && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true'",
+                name,
+            )
             continue
         if name == "Refuse to build off a Mac":
             # Fails a build that would run off a Mac; it proves nothing.

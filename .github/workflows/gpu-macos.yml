@@ -137,7 +137,8 @@ jobs:
             origin="merge-queue"
           else
             selector=(python3 -I scripts/select_reusable_gpu_proof.py
-              --repository "$GITHUB_REPOSITORY" --merge-group-sha "$GITHUB_SHA")
+              --repository "$GITHUB_REPOSITORY" --merge-group-sha "$GITHUB_SHA"
+              --telemetry-file "${RUNNER_TEMP:-.}/gpu-proof-reuse.json")
             origin="pull-request"
           fi
           if run_id="$("${selector[@]}")" && [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
@@ -477,7 +478,8 @@ jobs:
             origin="merge-queue"
           else
             selector=(python3 -I scripts/select_reusable_gpu_proof.py
-              --repository "$GITHUB_REPOSITORY" --merge-group-sha "$GITHUB_SHA")
+              --repository "$GITHUB_REPOSITORY" --merge-group-sha "$GITHUB_SHA"
+              --telemetry-file "${RUNNER_TEMP:-.}/gpu-proof-reuse.json")
             origin="pull-request"
           fi
           if run_id="$("${selector[@]}")" && [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
@@ -490,6 +492,14 @@ jobs:
           else
             echo "::notice::Running the full proof"
           fi
+
+      - name: Upload GPU proof reuse telemetry
+        if: always() && github.event_name == 'merge_group' && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-gpu-proof-reuse-${{ github.job }}
+          path: ${{ runner.temp }}/gpu-proof-reuse.json
+          if-no-files-found: ignore
 
       # The second check on decide: this job reaches both decisions itself,
       # and its own answer is the one that counts, as it always was. When
