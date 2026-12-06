@@ -42,6 +42,21 @@ env:
   # A merge group or main run, where a test added by a sibling PR may not be
   # listed yet, runs an unlisted test as gpu and warns instead of failing.
   VELLUM_UNLISTED_TEST_POLICY: ${{ github.event_name == 'pull_request' && 'fail' || 'gpu' }}
+  # No git call may wait for a person. A configure or install that clones or
+  # fetches over HTTPS (RmlUi's FetchContent, the mirror's pinned fetches,
+  # emsdk) and is refused by the server must fail at once, not sit on a
+  # credential prompt until the job times out. The checkout keeps no
+  # credentials, so no step needs a helper. Git asks its helpers before it
+  # looks at the terminal, and a keychain helper blocks on a locked keychain,
+  # so the empty value clears every helper the runner's own git config names
+  # and the askpass programs answer no at once.
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_ASKPASS: /usr/bin/false
+  SSH_ASKPASS: /usr/bin/false
+  GCM_INTERACTIVE: never
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.helper
+  GIT_CONFIG_VALUE_0: ""
 
 concurrency:
   # GitHub keeps only one pending run per concurrency group. Keep PRs keyed
@@ -170,6 +185,9 @@ jobs:
     # never queue ahead of a merge-queue entry. Unset, every event selects
     # exactly what it did before.
     runs-on: ${{ fromJSON((vars.VELLUM_GPU_PREDECIDE == 'on' && needs.decide.result == 'success' && (needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '') && (vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]')) || (github.event_name == 'merge_group' && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    # Bounds a hung job to 2.5 h instead of the 6 h default. The slowest green
+    # proof in the last 300 successful runs took 92 min.
+    timeout-minutes: 150
     # $GITHUB_ENV does not cross jobs; dependent jobs read the validated
     # release identity through these outputs.
     outputs:
@@ -529,9 +547,9 @@ jobs:
             --defer-mirror-identity \
             --output "$RUNNER_TEMP/provenance-report.json"
 
-      # The job owns its whole machine: a disposable fleet VM (6 cores,
-      # 10 GiB) or a hosted runner (3 cores, 7 GiB). Size every build to it
-      # rather than to a constant, allowing 1.5 GiB per compile job.
+      # The job owns its whole machine: a disposable fleet VM (3 to 6 cores and
+      # 8 to 10 GiB, by host) or a hosted runner (3 cores, 7 GiB). Size every
+      # build to it rather than to a constant, allowing 1.5 GiB per compile job.
       - name: Size builds to this runner
         if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         shell: bash
@@ -742,12 +760,18 @@ jobs:
           printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
             "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
 
+      # Each build or fetch step below has a timeout of about three times or
+      # more its slowest green run on any fleet host (3-core m1 VMs are the
+      # slowest), so a hung configure or fetch fails in minutes rather than
+      # holding the runner for hours.
+
       # The cheap pull-request lane: the same configure as the full proof
       # (the pinned Skia/Dawn archive, mirror and RmlUi included) without the
       # GPU adapter, so a compile or link error anywhere in the GPU backend
       # fails here, then every test the manifest labels pr-fast.
       - name: Build the cheap pull-request slice
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
+        timeout-minutes: 30
         run: |
           cmake -S . -B build-cheap \
             ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
@@ -837,6 +861,7 @@ jobs:
 
       - name: Build the release GPU slice
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 45
         run: |
           cmake -S . -B build-gpu \
             ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
@@ -869,6 +894,7 @@ jobs:
 
       - name: Stress parallel text shaping with AddressSanitizer
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 30
         shell: bash
         run: |
           set -euo pipefail
@@ -893,6 +919,7 @@ jobs:
 
       - name: Install the pinned Emscripten SDK
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 60
         shell: bash
         run: |
           set -euo pipefail
@@ -942,6 +969,7 @@ jobs:
 
       - name: Build the source-matched browser payload
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
@@ -969,6 +997,7 @@ jobs:
       - name: Prove the installed SDK artifact is reproducible
         id: sdk-reproducible
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 40
         shell: bash
         env:
           # A byte comparison must never compare a cached object with itself.
@@ -1179,6 +1208,7 @@ jobs:
 
       - name: Prove and install the gpu-runtime package for mirror consumers
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 20
         shell: bash
         env:
           # A byte comparison must never compare a cached object with itself.
@@ -1312,6 +1342,7 @@ jobs:
 
       - name: Prove the RmlUi SDK archive is reproducible and consumable
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 20
         shell: bash
         env:
           # A byte comparison must never compare a cached object with itself.
