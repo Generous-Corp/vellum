@@ -288,11 +288,43 @@ FRAMEWORK_TEST(a_design_spelled_in_another_case_is_still_read_beneath_itself) {
     CHECK(outside.bytes.empty());
 }
 
-#if defined(__linux__)
-// /proc/self/fd/N names an unlinked file with a " (deleted)" suffix, which
-// still looks like a path beneath the design. A file removed from the design
-// after it was opened is refused, and nothing is returned. Linux only: macOS
-// reports no path for an unlinked descriptor and refuses it already.
+// A file with two hard links, one in the design and one outside it, is read
+// through the design's name. A lookup of the other name while the read is in
+// flight must not change the verdict: on macOS it makes the kernel report that
+// other name as the open file's path, so a check that trusted the reported path
+// refused an asset that is in the design.
+FRAMEWORK_TEST(a_hard_linked_file_is_read_whichever_link_the_kernel_reports) {
+    for (const int beneath : {-1, 0}) {
+        TempDir tmp("hard-link-" + std::to_string(beneath));
+        g_beneath = beneath;
+        const auto design = tmp.path / "design";
+        write_bytes(tmp.path / "outside.png", "linked-bytes");
+        fs::create_directories(design);
+        std::error_code link_error;
+        fs::create_hard_link(tmp.path / "outside.png", design / "linked.png", link_error);
+        CHECK(!link_error);
+        const auto opened = open_design_directory(design);
+        int looked_up = 0;
+        seam_action() = [&](std::string_view stage) {
+            if (stage != "leaf-opened" && stage != "checked" && stage != "read") return;
+            std::error_code ec;
+            // Any lookup of the other link names it as the open file's path.
+            // The lookup must itself succeed, or the trigger was never pulled.
+            const auto other = fs::status(tmp.path / "outside.png", ec);
+            if (!ec && fs::is_regular_file(other)) ++looked_up;
+        };
+        const auto read = read_contained_asset(design / "linked.png", *opened);
+        seam_action() = nullptr;
+        CHECK(looked_up == 3);
+        CHECK(read.status == ContainedAssetStatus::ok);
+        CHECK(as_string(read.bytes) == "linked-bytes");
+        CHECK(read.link_count == 2);
+    }
+}
+
+// A file removed from the design while it is read has no name there any more,
+// so the lookup from the held directory after the read finds nothing: refused,
+// and nothing returned.
 FRAMEWORK_TEST(a_file_unlinked_from_the_design_during_the_read_is_refused) {
     TempDir tmp("unlinked");
     const auto design = tmp.path / "design";
@@ -311,7 +343,89 @@ FRAMEWORK_TEST(a_file_unlinked_from_the_design_during_the_read_is_refused) {
     CHECK(read.status == ContainedAssetStatus::outside);
     CHECK(read.bytes.empty());
 }
-#endif
+
+// A name that now reaches a different file is refused even though the lookup
+// itself succeeds: the file that was opened is no longer the one the design's
+// name reaches. Checked at the stage after the first check and before the read
+// finishes, in both lookup modes.
+FRAMEWORK_TEST(a_name_replaced_by_another_file_after_the_check_is_refused) {
+    for (const int beneath : {-1, 0}) {
+        TempDir tmp("replaced-" + std::to_string(beneath));
+        g_beneath = beneath;
+        const auto design = tmp.path / "design";
+        write_bytes(design / "a" / "art.png", "original-bytes");
+        bool replaced = false;
+        seam_action() = [&](std::string_view stage) {
+            if (stage != "checked" || replaced) return;
+            std::error_code ec;
+            fs::rename(design / "a", tmp.path / "away", ec);
+            if (ec) return;
+            write_bytes(design / "a" / "art.png", "fresh-bytes");
+            replaced = true;
+        };
+        const auto read = read_contained_asset(design / "a" / "art.png", design);
+        seam_action() = nullptr;
+        CHECK(replaced);
+        CHECK(read.status == ContainedAssetStatus::outside);
+        CHECK(read.bytes.empty());
+    }
+}
+
+// The check before the read refuses on its own: a subtree moved out right after
+// the file is opened never reaches the read.
+FRAMEWORK_TEST(a_subtree_moved_out_right_after_the_open_is_refused_before_the_read) {
+    for (const int beneath : {-1, 0}) {
+        TempDir tmp("before-read-" + std::to_string(beneath));
+        g_beneath = beneath;
+        const auto design = tmp.path / "design";
+        write_bytes(design / "a" / "art.png", "moved-bytes");
+        bool moved = false;
+        bool reached_read = false;
+        seam_action() = [&](std::string_view stage) {
+            if (stage == "read") reached_read = true;
+            if (stage != "leaf-opened" || moved) return;
+            std::error_code ec;
+            fs::rename(design / "a", tmp.path / "away", ec);
+            moved = !ec;
+        };
+        const auto read = read_contained_asset(design / "a" / "art.png", design);
+        seam_action() = nullptr;
+        CHECK(moved);
+        CHECK(!reached_read);
+        CHECK(read.status == ContainedAssetStatus::outside);
+        CHECK(read.bytes.empty());
+    }
+}
+
+
+// Walking one component at a time, a directory on the way is held by its
+// descriptor. Moved out of the design right after it is opened, it still leads
+// on, to a file outside; a hard link to that file placed at the same name in
+// the design would let the later lookups reach the same inode. The directory
+// the leaf was opened from must itself still lie beneath the design: refused,
+// and nothing returned.
+FRAMEWORK_TEST(a_directory_moved_out_mid_walk_is_refused_even_if_its_name_reaches_the_same_file) {
+    TempDir tmp("walk-moved");
+    g_beneath = 0;
+    const auto design = tmp.path / "design";
+    write_bytes(design / "a" / "art.png", "design-bytes");
+    bool moved = false;
+    seam_action() = [&](std::string_view stage) {
+        if (stage != "directory-opened" || moved) return;
+        std::error_code ec;
+        fs::rename(design / "a", tmp.path / "away", ec);
+        if (ec) return;
+        fs::create_directories(design / "a", ec);
+        fs::create_hard_link(tmp.path / "away" / "art.png", design / "a" / "art.png", ec);
+        moved = !ec;
+    };
+    const auto read = read_contained_asset(design / "a" / "art.png", design);
+    seam_action() = nullptr;
+    CHECK(moved);
+    CHECK(read.status == ContainedAssetStatus::outside);
+    CHECK(read.bytes.empty());
+}
+
 
 FRAMEWORK_TEST(a_path_with_a_nul_byte_names_nothing) {
     TempDir tmp("nul");

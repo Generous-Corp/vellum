@@ -2,7 +2,9 @@
 #include <vellum/view/input_events.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/overlay_dismissal.hpp>
+#include <vellum/view/modal.hpp>
 #include <vellum/view/plugin_key_routing.hpp>
+#include <vellum/view/ui_components.hpp>
 #include <vellum/view/script_event_dispatch.hpp>
 #include <vellum/view/accessibility.hpp>
 #include <vellum/view/text_accessibility.hpp>
@@ -20,11 +22,15 @@
 
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#include <set>
+#include <utility>
 #include <objc/runtime.h>
 #include <objc/message.h>
 #include <algorithm>
+#include <mutex>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -93,7 +99,8 @@ NSArray* editor_accessibility_children(VellumMirrorView* host) {
 }
 
 // CPU and Metal hosts share the same accessibility tree. The methods are added
-// to their common view class once when this image loads.
+// to their common view class once, when the first view is created, so loading
+// the image initializes no AppKit class.
 void add_method(Class cls, SEL selector, const char* return_type, id block) {
     char types[8];
     std::snprintf(types, sizeof types, "%s@:", return_type);
@@ -120,9 +127,6 @@ void install_view_accessibility() {
     });
 }
 
-__attribute__((constructor)) void install_view_accessibility_at_load() {
-    install_view_accessibility();
-}
 
 
 // ── Keyboard ownership ───────────────────────────────────────────────────────
@@ -149,9 +153,64 @@ bool editor_should_hold_keyboard(View* root) {
 
 constexpr char kPriorResponderKey = 0;
 
-// True while forward_key_to_host briefly hands first responder to the host's
-// view. That handoff is transient and must not release the focused field.
-bool g_forwarding_key_to_host = false;
+// The editor view that is briefly handing first responder to the host's view in
+// forward_key_to_host, or nil. That handoff is transient: that view's resign
+// must not release its focused field. Scoped to the one view and restored on
+// exit, so a nested handoff never clears an outer one's marker.
+NSView* g_key_handoff_view = nil;
+
+// The editor view whose key is being forwarded to the DAW right now, or nil.
+// While the DAW handles the key the editor must not take the keyboard back on
+// its own (a reentrant sync from a frame or a callback would); forward_key_to_host
+// decides what happens to the keyboard once the DAW returns.
+NSView* g_key_forwarding_view = nil;
+
+// (editor view, key code) pairs whose press went to the DAW and whose release
+// is still owed to it. The view is an identity only and is never dereferenced.
+// A release follows its press, wherever the focus is by then: a Musical Typing
+// key-down forwarded while a dialog held the keyboard must not meet an
+// editor-owned key-up because a field was focused before the key came up.
+std::set<std::pair<const void*, unsigned short>>& forwarded_presses() {
+    static std::set<std::pair<const void*, unsigned short>> codes;
+    return codes;
+}
+
+// The DAW has taken the keyboard from this editor view: every press it was
+// forwarded is the DAW's now, release included, and none may route a later
+// press of the same key past the editor.
+void forget_forwarded_presses(NSView* host) {
+    auto& presses = forwarded_presses();
+    const void* id = (__bridge const void*)host;
+    for (auto it = presses.begin(); it != presses.end();) {
+        if (it->first == id) it = presses.erase(it);
+        else ++it;
+    }
+}
+
+struct KeyHandoff {
+    explicit KeyHandoff(NSView* view) : prior(g_key_handoff_view) { g_key_handoff_view = view; }
+    ~KeyHandoff() { g_key_handoff_view = prior; }
+    NSView* prior;
+};
+
+// The host took the keyboard: end the input of a focused text field or
+// navigation view so it does not take the keyboard straight back. The focus
+// callback may close the editor, so the view is kept alive across it and the
+// editor is checked again before the view is touched.
+void end_editor_key_input(NSView* host) {
+    CFAutorelease(CFRetain((__bridge CFTypeRef)host));
+    objc_setAssociatedObject(host, &kPriorResponderKey, nil, OBJC_ASSOCIATION_RETAIN);
+    forget_forwarded_presses(host);
+    View* root = ((VellumMirrorView*)host).rootView;
+    if (root == nullptr) return;
+    View* focus = focused_under(root);
+    if (focus == nullptr || (!focus->accepts_text_input() && !focus->accepts_navigation_input()))
+        return;
+    focus->release_input_focus();
+    focus->on_focus_changed(false);
+    if (((VellumMirrorView*)host).rootView != root) return;  // the callback closed the editor
+    [host setNeedsDisplay:YES];
+}
 
 // The responder to restore is kept as an address only and never dereferenced:
 // it is looked up again in the window's live view tree before use.
@@ -184,6 +243,7 @@ void sync_key_focus(NSView* host, bool from_frame = false) {
     View* focus = focused_under(root);
     const bool focus_needs_keys =
         focus != nullptr && (focus->accepts_text_input() || focus->accepts_navigation_input());
+    if (g_key_forwarding_view == host) return;
     const bool wants = editor_should_hold_keyboard(root);
     if (from_frame && wants && !focus_needs_keys && win.firstResponder != host) return;
     if (wants && win.firstResponder != host) {
@@ -199,45 +259,223 @@ void sync_key_focus(NSView* host, bool from_frame = false) {
 
 // Hand a key this editor does not consume to the host. While the editor holds
 // first responder the host's view must briefly hold it to see the key.
-void forward_key_to_host(NSView* self, NSEvent* event, bool is_down) {
+// Returns true when the host moved the keyboard to one of its own controls: the
+// editor must then leave the keyboard there, even while an overlay is open.
+bool forward_key_to_host(NSView* self, NSEvent* event, bool is_down) {
     static NSTimeInterval forwarding_timestamp = -1.0;
     NSView* host_view = self.superview;
     NSWindow* win = self.window;
+    if (is_down) forwarded_presses().insert({(__bridge const void*)self, event.keyCode});
+    else forwarded_presses().erase({(__bridge const void*)self, event.keyCode});
     if (win != nil && win.firstResponder == self && host_view != nil &&
         event.timestamp != forwarding_timestamp) {
-        const NSTimeInterval previous = forwarding_timestamp;
+        // Restored on every exit, including a DAW callback that unwinds.
+        struct Scope {
+            NSTimeInterval& slot;
+            NSTimeInterval previous;
+            NSView*& forwarding;
+            NSView* previous_forwarding;
+            ~Scope() { slot = previous; forwarding = previous_forwarding; }
+        } scope{forwarding_timestamp, forwarding_timestamp, g_key_forwarding_view,
+                g_key_forwarding_view};
         forwarding_timestamp = event.timestamp;
-        g_forwarding_key_to_host = true;
-        [win makeFirstResponder:host_view];
-        g_forwarding_key_to_host = false;
+        g_key_forwarding_view = self;
+        {
+            const KeyHandoff handoff(self);
+            [win makeFirstResponder:host_view];
+        }
         if (is_down) [host_view keyDown:event]; else [host_view keyUp:event];
-        if (self.superview != nil && self.window != nil) [self.window makeFirstResponder:self];
-        forwarding_timestamp = previous;
-        return;
+        // Take the keyboard back only if the host left it where the handoff put
+        // it. A host that moved it to one of its own controls while handling the
+        // key has taken the keyboard, as a click on a host control does.
+        bool moved_away = false;
+        if (self.superview != nil && self.window != nil) {
+            if (self.window.firstResponder == host_view) {
+                [self.window makeFirstResponder:self];
+            } else if (self.window.firstResponder != self) {
+                end_editor_key_input(self);
+                moved_away = true;
+            }
+        }
+        return moved_away;
     }
     NSResponder* next = self.nextResponder;
-    if (next == nil) return;
+    if (next == nil) return false;
     if (is_down) [next keyDown:event]; else [next keyUp:event];
+    return false;
 }
 
 bool is_command_or_control(NSEvent* event) {
     return (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0;
 }
 
+// The topmost ModalOverlay on screen under `view`, or nullptr. Topmost = last
+// child wins, depth first, as it is painted; a hidden subtree is not on screen.
+ModalOverlay* topmost_modal_overlay(View* view) {
+    if (view == nullptr || !view->visible()) return nullptr;
+    for (std::size_t i = view->child_count(); i > 0; --i)
+        if (ModalOverlay* modal = topmost_modal_overlay(view->child_at(i - 1))) return modal;
+    return dynamic_cast<ModalOverlay*>(view);
+}
+
+// The modal dialog on screen under `root`, or nullptr. A dialog is what the
+// framework already treats as modal for pointer input: a ModalOverlay, or the
+// active claimed overlay whose accessible role is dialog (role="dialog" or
+// role="alertdialog" in a scripted UI). A claimed popover with any other role
+// is a menu for keyboard purposes.
+View* open_modal_dialog(View* root) {
+    if (root == nullptr) return nullptr;
+    if (ModalOverlay* modal = topmost_modal_overlay(root)) return modal;
+    auto* state = root->existing_interaction();
+    View* overlay = state != nullptr ? state->active_overlay : nullptr;
+    if (overlay == nullptr || overlay->access_role() != View::AccessRole::dialog) return nullptr;
+    View* top = overlay;
+    for (View* v = overlay; v != nullptr; v = v->parent()) {
+        if (!v->visible()) return nullptr;
+        top = v;
+    }
+    return top == root ? overlay : nullptr;
+}
+
+// The keys a modal dialog keeps: the user is working in it, so Tab and
+// Shift-Tab move between its controls, Space and Enter press the focused one,
+// Escape dismisses it and the arrows adjust or move. No chord is kept.
+bool is_modal_dialog_key(KeyCode key, std::uint16_t modifiers) {
+    constexpr std::uint16_t kChordModifiers = kModCtrl | kModAlt | kModMeta | kModCmd;
+    if ((modifiers & kChordModifiers) != 0) return false;
+    return key == KeyCode::tab || key == KeyCode::space || key == KeyCode::enter ||
+           key == KeyCode::escape || key == KeyCode::left || key == KeyCode::right ||
+           key == KeyCode::up || key == KeyCode::down;
+}
+
 // While the editor holds the keyboard, does it keep this key or hand it on?
 //
-// A focused text field keeps every key except a Command or Control chord,
-// because any printable character is its content. Anything else that holds the
-// keyboard (an open menu, list box or combo box, a scripted navigation claim,
-// a modal) keeps only the bounded navigation set: the arrows, Home, End, Enter
-// and Escape. Every other key goes to the DAW, so Musical Typing, its octave
-// and velocity keys, and Space for transport keep working while a menu is open.
-// The trade-off: a navigation-set key belongs to the open interaction even
-// when it does not act on that key.
+// - A focused text field keeps every key except a Command or Control chord,
+//   because any printable character is its content.
+// - An open menu, list box or combo popup, or a scripted navigation claim,
+//   keeps only the arrows, Home, End, Enter and Escape. It is a transient
+//   choice, so Musical Typing, its octave and velocity keys, Tab and Space for
+//   transport all go to the DAW while it is open. A navigation-set key belongs
+//   to the open interaction even when it does not act on that key.
+// - A modal dialog keeps Tab, Shift-Tab, Space, Enter, Escape and the arrows,
+//   so keyboard users can move through and operate its controls. Every other
+//   key, Musical Typing included, goes to the DAW. A menu opened inside the
+//   dialog takes the menu rule while it is open.
+// The modal dialog whose key rule applies now, or nullptr when a text field,
+// an open menu or a navigation claim has the keyboard instead.
+// The open dialog that governs the keyboard, or nullptr when an open menu or a
+// focused navigation view has it instead. A text field inside the dialog still
+// takes its own keys; only Tab is shared with the dialog (see handle_modal_key).
+bool is_inside(View* view, View* ancestor) {
+    for (View* v = view; v != nullptr; v = v->parent())
+        if (v == ancestor) return true;
+    return false;
+}
+
+View* dialog_holding_keys(View* root) {
+    View* dialog = open_modal_dialog(root);
+    if (dialog == nullptr) return nullptr;
+    // A menu or navigation view inside the dialog takes the menu rule while
+    // it is open. One behind the dialog is inert and never takes the keys.
+    View* focus = focused_under(root);
+    // active_popup_in answers for the whole tree, so check containment here.
+    if (is_inside(ComboBox::active_popup_in(*root), dialog) ||
+        (focus != nullptr && !focus->accepts_text_input() &&
+         focus->accepts_navigation_input() && is_inside(focus, dialog)))
+        return nullptr;
+    return dialog;
+}
+
+// A focused text field owns the keys only when no dialog is open, or when the
+// field is inside the dialog. A field left focused behind a dialog is inert,
+// like the rest of the content behind it.
+bool text_field_owns_keys(View* root) {
+    if (!text_input_focused(root)) return false;
+    View* dialog = open_modal_dialog(root);
+    return dialog == nullptr || is_inside(focused_under(root), dialog);
+}
+
+View* modal_owning_keys(View* root) {
+    if (root == nullptr || text_field_owns_keys(root)) return nullptr;
+    return dialog_holding_keys(root);
+}
+
 bool editor_keeps_key(View* root, NSEvent* event) {
-    if (text_input_focused(root)) return !is_command_or_control(event);
-    return is_plugin_navigation_key(mac_geometry::key_code_from_ns(event.keyCode),
-                                    mac_geometry::modifiers_from_ns_flags(event.modifierFlags));
+    if (text_field_owns_keys(root)) return !is_command_or_control(event);
+    const KeyCode key = mac_geometry::key_code_from_ns(event.keyCode);
+    const std::uint16_t mods = mac_geometry::modifiers_from_ns_flags(event.modifierFlags);
+    if (modal_owning_keys(root) != nullptr) return is_modal_dialog_key(key, mods);
+    return is_plugin_navigation_key(key, mods);
+}
+
+// A key the editor keeps while a dialog is open.
+//
+// - Tab and Shift-Tab: the focused control inside the dialog (a text field
+//   included) is offered the key first; if it declines, focus moves to the
+//   dialog's next or previous control and wraps inside the dialog. A control
+//   or text field focused behind the dialog is never offered the key: focus
+//   moves into the dialog instead.
+// - Any other dialog key while the focus is behind the dialog: the content
+//   behind a dialog is inert, so the key goes nowhere. Escape still reaches the
+//   dialog through the window view's own handling.
+//
+// Returns false when the window view's own key handling should run.
+bool handle_modal_key(VellumMirrorView* host, NSEvent* event) {
+    View* root = host.rootView;
+    View* dialog = dialog_holding_keys(root);
+    if (dialog == nullptr) return false;
+    KeyEvent key;
+    key.key = mac_geometry::key_code_from_ns(event.keyCode);
+    key.modifiers = mac_geometry::modifiers_from_ns_flags(event.modifierFlags);
+    key.is_down = true;
+    key.is_repeat = event.isARepeat;
+    const bool is_tab = key.key == KeyCode::tab && !is_command_or_control(event) &&
+                        (key.modifiers & kModAlt) == 0;
+    View* current = focused_under(root);
+    const bool in_dialog = is_inside(current, dialog);
+    if (!is_tab) {
+        if (in_dialog || key.key == KeyCode::escape) return false;
+        [host setNeedsDisplay:YES];
+        return true;
+    }
+    View* from = nullptr;
+    if (in_dialog) {
+        ViewCapture offered;
+        offered.set(current);
+        // The control's handler can run script or host code that tears the
+        // editor down. Keep the native view alive across the call, and use
+        // neither it nor the root afterwards unless the editor still owns that
+        // same root.
+        CFTypeRef keep = CFRetain((__bridge CFTypeRef)host);
+        struct Release { CFTypeRef ref; ~Release() { CFRelease(ref); } } release{keep};
+        const bool handled = deliver_key_event(*current, key);
+        if (host.rootView != root || host.window == nil) return true;
+        if (handled) {
+            [host setNeedsDisplay:YES];
+            return true;
+        }
+        // The control's handler may have moved the focus itself, or removed
+        // the control (another view may now live at its address). Compare by
+        // identity, not address: an explicit move stands, and a removed
+        // control is never touched again.
+        View* still = offered.live_in(*root);
+        View* after = focused_under(root);
+        if (after != nullptr && after != still) {
+            [host setNeedsDisplay:YES];
+            return true;
+        }
+        dialog = dialog_holding_keys(root);
+        if (dialog == nullptr) {
+            [host setNeedsDisplay:YES];
+            return true;
+        }
+        from = after != nullptr && is_inside(after, dialog) ? after : nullptr;
+    }
+    View* next = (key.modifiers & kModShift) != 0 ? View::focus_prev(*dialog, from)
+                                                  : View::focus_next(*dialog, from);
+    if (next != nullptr) transfer_input_focus(*root, next, FocusCause::keyboard);
+    [host setNeedsDisplay:YES];
+    return true;
 }
 
 void super_event(id self, SEL selector, NSEvent* event) {
@@ -277,18 +515,7 @@ void install_key_ownership(Class cls) {
     // The host moved the keyboard elsewhere: a text field left open would
     // otherwise take it straight back.
     add_typed_method(cls, @selector(resignFirstResponder), std::string(@encode(BOOL)) + "@:", ^BOOL(VellumMirrorView* host) {
-        if (g_forwarding_key_to_host)
-            return super_bool(host, @selector(resignFirstResponder));
-        objc_setAssociatedObject(host, &kPriorResponderKey, nil, OBJC_ASSOCIATION_RETAIN);
-        if (View* root = host.rootView) {
-            if (View* focus = focused_under(root)) {
-                if (focus->accepts_text_input() || focus->accepts_navigation_input()) {
-                    focus->release_input_focus();
-                    focus->on_focus_changed(false);
-                    [host setNeedsDisplay:YES];
-                }
-            }
-        }
+        if (g_key_handoff_view != host) end_editor_key_input(host);
         return super_bool(host, @selector(resignFirstResponder));
     });
     add_typed_method(cls, @selector(keyDown:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
@@ -297,30 +524,52 @@ void install_key_ownership(Class cls) {
             if (NSResponder* next = host.nextResponder) [next keyDown:event];
             return;
         }
-        if (editor_keeps_key(root, event))
-            super_event(host, @selector(keyDown:), event);
-        else
-            forward_key_to_host(host, event, true);
-        sync_key_focus(host);
+        bool host_took_keyboard = false;
+        // A press the DAW already owns keeps going to it through every repeat,
+        // until its release, whatever has focus now.
+        const bool owed = forwarded_presses().count({(__bridge const void*)host, event.keyCode}) != 0;
+        if (owed || !editor_keeps_key(root, event)) {
+            host_took_keyboard = forward_key_to_host(host, event, true);
+        } else {
+            if (!handle_modal_key(host, event))
+                super_event(host, @selector(keyDown:), event);
+        }
+        if (!host_took_keyboard) sync_key_focus(host);
     });
     add_typed_method(cls, @selector(keyUp:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
         View* root = host.rootView;
+        // A release goes where its press went, whatever has focus now. The
+        // record ends with the release, on every path.
+        const bool owed = forwarded_presses().erase({(__bridge const void*)host, event.keyCode}) != 0;
         if (!editor_should_hold_keyboard(root)) {
             if (NSResponder* next = host.nextResponder) [next keyUp:event];
             return;
         }
-        if (editor_keeps_key(root, event))
-            super_event(host, @selector(keyUp:), event);
+        bool host_took_keyboard = false;
+        if (owed || !editor_keeps_key(root, event))
+            host_took_keyboard = forward_key_to_host(host, event, false);
         else
-            forward_key_to_host(host, event, false);
-        sync_key_focus(host);
+            super_event(host, @selector(keyUp:), event);
+        if (!host_took_keyboard) sync_key_focus(host);
     });
     // AppKit offers a key to every view in the key window's hierarchy here
     // before keyDown:, first responder or not. Only a focused text field may
     // claim a plain key; a Command chord reaches the root's global hook.
     add_typed_method(cls, @selector(performKeyEquivalent:), std::string(@encode(BOOL)) + "@:@", ^BOOL(VellumMirrorView* host, NSEvent* event) {
         View* root = host.rootView;
-        if (root == nullptr || text_input_focused(root))
+        // A DAW can claim Space or Return here, before keyDown:, for its
+        // transport. While a dialog holds the editor's keyboard, its keys are
+        // the dialog's: take them now and route them as keyDown: would. This
+        // must run before the text-field fast path, because a field inside a
+        // dialog owns plain keys but the dialog still owns its key equivalents.
+        if (!is_command_or_control(event) && host.window.firstResponder == host &&
+            root != nullptr && dialog_holding_keys(root) != nullptr &&
+            is_modal_dialog_key(mac_geometry::key_code_from_ns(event.keyCode),
+                                mac_geometry::modifiers_from_ns_flags(event.modifierFlags))) {
+            [host keyDown:event];
+            return YES;
+        }
+        if (root == nullptr || text_field_owns_keys(root))
             return super_bool_event(host, @selector(performKeyEquivalent:), event);
         if ((event.modifierFlags & NSEventModifierFlagCommand) == 0) return NO;
         KeyEvent key;
@@ -383,7 +632,8 @@ class MacPluginViewHost final : public PluginViewHost {
 public:
     MacPluginViewHost(View& root, const Options& o)
         : root_(root), size_(o.size), background_rgb_(o.background_rgb),
-          shares_keyboard_(o.keyboard == Options::Keyboard::shared_with_host) {
+          shares_keyboard_(o.keyboard == Options::Keyboard::shared_with_host),
+          offscreen_(o.offscreen) {
         mark_gpu_surface_pending();
         view_ = [[host_class(shares_keyboard_) alloc]
             initWithFrame:NSMakeRect(0, 0, size_.width, size_.height)];
@@ -561,6 +811,26 @@ public:
         // field); a frame is where that is noticed.
         if (shares_keyboard_) sync_key_focus(view_, true);
         if (!root_presentation_allowed() || paint_held_) return false;
+        // This frame answers every repaint requested before it: a frame still
+        // queued is dropped rather than presented as a second one. An editor
+        // that lays out for a new size (asking for a repaint) and then calls
+        // set_size() paints that size once. A frame that does not reach
+        // output answers nothing: the queued frame is restored, so it still
+        // runs from the run loop.
+        const bool answered_queued = paint_queued_;
+        const bool answered_starts_chain = queued_paint_starts_chain_;
+        const std::uint64_t answered_generation = queued_paint_generation_;
+        if (paint_queued_) {
+            paint_queued_ = false;
+            queued_paint_starts_chain_ = false;
+        }
+        const auto restore_queued_paint = [&] {
+            if (answered_queued && !paint_queued_ &&
+                queued_paint_generation_ == answered_generation) {
+                paint_queued_ = true;
+                queued_paint_starts_chain_ = answered_starts_chain;
+            }
+        };
         // An ordinary present lands when the GPU finishes, asynchronously,
         // while this view's insertion or resize reaches the window server with
         // the next Core Animation commit. When the commit wins, the window
@@ -580,9 +850,16 @@ public:
         layout_scene();
         if (!alive->load(std::memory_order_acquire)) return false;
         queue_stationary_hover_settle();
-        if (!gpu_ready_ || !gpu_->begin_frame()) return false;
+        if (!gpu_ready_ || !gpu_->begin_frame()) {
+            restore_queued_paint();
+            return false;
+        }
         auto* c = skia_->begin_frame();
-        if (!c) { gpu_->end_frame(); return false; }
+        if (!c) {
+            gpu_->end_frame();
+            restore_queued_paint();
+            return false;
+        }
         // One span per painted editor frame. `frame` counts frames that
         // reached output, so an editor's first presented frame is frame 0;
         // `root_children` is what the root holds, and `width`/`height` are the
@@ -605,16 +882,23 @@ public:
         }
         const bool reached = render::frame_reached_output(outcome);
         if (reached) {
-            const bool first_present = presented_frame_count_++ == 0;
+            ++presented_frame_count_;
             // The end of an editor open, for a trace that compares editor
-            // stacks: the first frame this host presents. A plug-in editor
+            // stacks: the first frame this host presents where it can be
+            // seen, inside a parent view or into an offscreen host's surface.
+            // A host may size the editor before parenting it, and that frame
+            // is composited nowhere, so it does not count. A plug-in editor
             // marks the start with `editor_attach_begin` when it attaches.
-            if (first_present)
+            if (!first_present_marked_ && (offscreen_ || view_.superview != nil)) {
+                first_present_marked_ = true;
                 vellum_native_trace_instant("editor_first_present", "");
+            }
             // A frame painted before the view has a parent is composited
             // nowhere; the attach that parents it presents again.
             if (settling_depth_ == 0 && view_.superview != nil)
                 live_frame_presented_ = true;
+        } else {
+            restore_queued_paint();
         }
         clear_pending_dirty();
         return reached;
@@ -636,12 +920,13 @@ public:
         if (!in_hover_settle_frame_ || painting_) queued_paint_starts_chain_ = true;
         if (paint_queued_) return;
         paint_queued_ = true;
+        const std::uint64_t generation = ++queued_paint_generation_;
         const std::shared_ptr<std::atomic<bool>> alive = alive_;
         MacPluginViewHost* host = this;
         dispatch_block_t run = ^{
             // The host may be gone by the time the run loop gets here.
             if (!alive->load(std::memory_order_acquire)) return;
-            host->run_queued_paint(alive);
+            host->run_queued_paint(alive, generation);
         };
         if (!painting_) {
             run_on_main_loop(run);
@@ -660,11 +945,16 @@ public:
         if (fps <= 0) fps = 60;
         return std::chrono::nanoseconds(1'000'000'000LL / fps);
     }
-    // Runs from the main run loop. A frame for a detached view paints nothing.
+    // Runs from the main run loop. A frame for a detached view paints nothing,
+    // and neither does one a paint since it was queued already answered.
     // Paint callbacks may throw or destroy this host: a throw is logged rather
     // than let out of a block the run loop runs, and nothing of the host is
     // touched once its token says it is gone.
-    void run_queued_paint(const std::shared_ptr<std::atomic<bool>>& alive) {
+    void run_queued_paint(const std::shared_ptr<std::atomic<bool>>& alive,
+                          std::uint64_t generation) {
+        // A paint since this frame was queued answered it, or a later request
+        // queued a frame of its own.
+        if (!paint_queued_ || generation != queued_paint_generation_) return;
         paint_queued_ = false;
         const bool from_settle = !queued_paint_starts_chain_;
         queued_paint_starts_chain_ = false;
@@ -805,6 +1095,10 @@ private:
 
     View& root_; VellumMirrorMetalView* view_ = nil; Size size_{};
     uint32_t background_rgb_ = kEditorHostClearRgb; bool shares_keyboard_ = true;
+    // An offscreen host presents into its own surface, with no parent view.
+    bool offscreen_ = false;
+    // Whether `editor_first_present` has been marked (see paint()).
+    bool first_present_marked_ = false;
     bool gpu_ready_ = false;
     float fixed_aspect_ratio_ = 0.0f;
     float design_width_ = 0.0f;
@@ -817,6 +1111,7 @@ private:
     // One queued frame at a time (see queue_paint()); whether a request that
     // did not come from a hover settle joined it; and whether a paint runs.
     bool paint_queued_ = false;
+    std::uint64_t queued_paint_generation_ = 0;
     bool queued_paint_starts_chain_ = false;
     bool painting_ = false;
     std::chrono::steady_clock::time_point paint_started_{};
@@ -889,6 +1184,11 @@ Class host_class(bool shares_keyboard) {
     static Class owned = make_host_class("VellumOwnedKeyboardViewHost", false);
     return shares_keyboard ? shared : owned;
 }
+}
+
+void install_view_accessibility_once() {
+    static std::once_flag once;
+    std::call_once(once, install_view_accessibility);
 }
 
 std::unique_ptr<PluginViewHost> make_platform_plugin_view_host(View& root, const PluginViewHost::Options& o) {
