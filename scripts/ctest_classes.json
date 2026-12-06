@@ -597,6 +597,12 @@
     "vellum.framework.plugin-view-host-reentrant-paint-required-failure": [
       "tools/framework-tests/plugin_view_host_reentrant_paint_test.mm"
     ],
+    "vellum.framework.plugin-view-host-teardown": [
+      "tools/framework-tests/plugin_view_host_teardown_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-teardown-required-failure": [
+      "tools/framework-tests/plugin_view_host_teardown_test.mm"
+    ],
     "vellum.framework.runtime-effect-names-gpu": [
       "tools/framework-tests/runtime_effect_names_gpu_test.cpp"
     ],
