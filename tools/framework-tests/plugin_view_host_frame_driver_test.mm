@@ -19,15 +19,20 @@
 #include <vellum/view/view.hpp>
 
 #import <AppKit/AppKit.h>
+#include <malloc/malloc.h>
 #include <objc/runtime.h>
 #include <pthread/qos.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <memory>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -42,6 +47,59 @@
     return self.fakeScale > 0 ? self.fakeScale : [super backingScaleFactor];
 }
 @end
+
+// While armed, C++ deletes neither free nor reuse their storage: each block
+// is filled with 0x55 bytes and held until disarmed. A read of an object
+// deleted meanwhile then crashes, rather than finding stale data or another
+// object that reused the block. The replacements below take every image's
+// new and delete, the framework's included.
+namespace quarantine {
+constexpr std::size_t kCapacity = 1 << 16;
+std::atomic<bool> g_armed{false};
+std::atomic<std::size_t> g_count{0};
+void* g_blocks[kCapacity];
+
+void release(void* block) noexcept {
+    if (block == nullptr) return;
+    if (g_armed.load(std::memory_order_acquire)) {
+        const std::size_t slot = g_count.fetch_add(1, std::memory_order_acq_rel);
+        if (slot < kCapacity) {
+            std::memset(block, 0x55, malloc_size(block));
+            g_blocks[slot] = block;
+            return;
+        }
+    }
+    std::free(block);
+}
+
+bool holds(const void* block) {
+    const std::size_t count = std::min(g_count.load(std::memory_order_acquire), kCapacity);
+    for (std::size_t i = 0; i < count; ++i)
+        if (g_blocks[i] == block) return true;
+    return false;
+}
+
+void arm() {
+    g_count.store(0, std::memory_order_release);
+    g_armed.store(true, std::memory_order_release);
+}
+
+void disarm() {
+    g_armed.store(false, std::memory_order_release);
+    const std::size_t count = std::min(g_count.exchange(0, std::memory_order_acq_rel), kCapacity);
+    for (std::size_t i = 0; i < count; ++i) std::free(g_blocks[i]);
+}
+}  // namespace quarantine
+
+void* operator new(std::size_t size) {
+    if (void* block = std::malloc(size == 0 ? 1 : size)) return block;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* block) noexcept { quarantine::release(block); }
+void operator delete[](void* block) noexcept { quarantine::release(block); }
+void operator delete(void* block, std::size_t) noexcept { quarantine::release(block); }
+void operator delete[](void* block, std::size_t) noexcept { quarantine::release(block); }
 
 namespace {
 
@@ -135,10 +193,13 @@ struct Editor {
 
     std::size_t presents() const { return host->presented_frame_count(); }
 
+    // Safe after an open that failed part way, so its assertion is what
+    // reports the failure.
     void close() {
-        host->detach();
+        if (host) host->detach();
         host.reset();
         [window close];
+        window = nil;
     }
 };
 
@@ -623,6 +684,63 @@ FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_detach_is_safe) 
     destroy_host_from_held_drag(Leave::detach);
 }
 
+// A view whose clock-change hook closes the editor, as a plug-in that tears
+// its editor down when the editor loses or gains its clock.
+class ClosingOnClockChange : public Counter {
+public:
+    void on_frame_clock_changed() override {
+        if (!on_change) return;
+        const std::function<void()> close = std::move(on_change);
+        on_change = nullptr;
+        close();
+    }
+    std::function<void()> on_change;
+};
+
+// Removing the clock on detach, or installing it again on reattach, runs the
+// views' clock-change hooks. When a hook closes the editor, the host touches
+// nothing of itself afterwards. The closed host's storage is quarantined
+// until the call returns, so a read of it crashes.
+void close_editor_from_clock_hook(bool on_reattach) {
+    ClosingOnClockChange root;
+    Editor editor;
+    if (!editor.open(root)) return;
+    run_main_loop_for(0.1);
+    if (on_reattach) editor.host->detach();
+    bool closed = false;
+    bool quarantined = false;
+    root.on_change = [&] {
+        void* storage = editor.host.get();
+        quarantine::arm();
+        editor.host.reset();
+        closed = true;
+        quarantined = quarantine::holds(storage);
+    };
+    // The test holds the view no longer: only the host keeps it alive.
+    editor.view = nil;
+    if (on_reattach)
+        editor.host->attach_to_parent((__bridge void*)editor.window.contentView);
+    else
+        editor.host->detach();
+    quarantine::disarm();
+    std::printf("%s: closed by the clock-change hook %d, its storage quarantined %d\n",
+                on_reattach ? "reattached" : "detached", closed, quarantined);
+    CHECK(closed);
+    CHECK(quarantined);  // control: the host's own storage held the pattern
+    CHECK(editor.host == nullptr);
+    CHECK(root.frame_clock() == nullptr);
+    run_main_loop_for(0.1);
+    [editor.window close];
+}
+
+FRAMEWORK_TEST(a_clock_change_hook_may_close_the_editor_while_it_detaches) {
+    close_editor_from_clock_hook(false);
+}
+
+FRAMEWORK_TEST(a_clock_change_hook_may_close_the_editor_while_it_reattaches) {
+    close_editor_from_clock_hook(true);
+}
+
 FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_a_reparent_is_safe) {
     destroy_host_from_held_drag(Leave::reparent);
 }
@@ -750,33 +868,44 @@ FRAMEWORK_TEST(a_backing_scale_change_is_painted_by_the_next_refresh_at_the_new_
     e.close();
 }
 
-// The display every editor window is on while a case's resolver is installed.
+// Two fake displays with different refresh intervals, and the one every
+// editor window is on while a case's seam is installed.
+constexpr std::uint32_t kFirstDisplay = 0x7e57'0001;
+constexpr std::uint32_t kSecondDisplay = 0x7e57'0002;
 std::uint32_t g_display = 0;
-float g_display_dt = 0.0f;
 
-bool resolve_test_display(void*, std::uint32_t& display, float& nominal_dt) {
+bool resolve_test_display(void*, std::uint32_t& display) {
     display = g_display;
-    nominal_dt = g_display_dt;
     return true;
 }
 
-struct DisplayResolverScope {
-    DisplayResolverScope() {
-        vellum::view::detail::set_plugin_editor_display_resolver(&resolve_test_display);
+// Answers for the display the link was bound to, so an interval reaches the
+// editor only through a bind.
+bool test_display_interval(std::uint32_t display, float& nominal_dt) {
+    if (display == kFirstDisplay) nominal_dt = 1.0f / 60.0f;
+    else if (display == kSecondDisplay) nominal_dt = 1.0f / 120.0f;
+    else return false;
+    return true;
+}
+
+struct DisplaySeamScope {
+    DisplaySeamScope() {
+        vellum::view::detail::set_plugin_editor_display_seam(&resolve_test_display,
+                                                             &test_display_interval);
     }
-    ~DisplayResolverScope() {
-        vellum::view::detail::set_plugin_editor_display_resolver(nullptr);
+    ~DisplaySeamScope() {
+        vellum::view::detail::set_plugin_editor_display_seam(nullptr, nullptr);
     }
 };
 
-// Moving the editor's window to another screen rebinds its frame driver to
-// that screen's display and takes that display's refresh interval.
+// Moving the editor's window to another screen rebinds its frame driver's
+// display link to that screen's display and takes that display's refresh
+// interval. Both are read from the link's own binding.
 FRAMEWORK_TEST(a_screen_change_rebinds_the_frame_driver_to_the_new_display) {
-    const DisplayResolverScope resolver;
-    constexpr std::uint32_t kFirst = 0x7e57'0001;
-    constexpr std::uint32_t kSecond = 0x7e57'0002;
+    const DisplaySeamScope seam;
+    constexpr std::uint32_t kFirst = kFirstDisplay;
+    constexpr std::uint32_t kSecond = kSecondDisplay;
     g_display = kFirst;
-    g_display_dt = 1.0f / 60.0f;
     PresentingEditor e;
     if (!e.open()) { e.close(); return; }
     std::uint32_t display = 0;
@@ -786,7 +915,6 @@ FRAMEWORK_TEST(a_screen_change_rebinds_the_frame_driver_to_the_new_display) {
     CHECK(bound && display == kFirst && dt == 1.0f / 60.0f);
     // The window is now on another display, at 120 Hz.
     g_display = kSecond;
-    g_display_dt = 1.0f / 120.0f;
     std::uint32_t unmoved = 0;
     float unmoved_dt = 0.0f;
     vellum::view::detail::plugin_editor_frame_link_binding(*e.editor.host, unmoved, unmoved_dt);
@@ -851,6 +979,39 @@ FRAMEWORK_TEST(a_tick_queued_by_a_stopped_link_does_not_tick_the_new_one) {
     CHECK(dts.size() >= first + 3);
     CHECK(longest < kBusySeconds / 2);
     run_main_loop_for(0.1);
+    editor.close();
+}
+// A drag the refresh delivers may detach the editor. The rest of that
+// refresh belongs to the stopped link: it ticks no subscriber.
+FRAMEWORK_TEST(a_refresh_whose_drag_detaches_the_editor_ticks_nothing_after_it) {
+    DestroyOnDrag root;
+    root.set_bounds({0, 0, kWidth, kHeight});
+    Editor editor;
+    if (!editor.open(root)) { editor.close(); return; }
+    run_main_loop_for(0.2);
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    int ticks = 0;
+    subscribe_dirtying(*clock, root, ticks);
+    root.request_repaint();
+    // Only the link ticks the subscriber: two ticks mean it runs.
+    framework_test::run_main_loop_until([&] { return ticks >= 2; });
+    int ticks_at_detach = -1;
+    Editor* e = &editor;
+    root.on_drag = [e, &ticks, &ticks_at_detach] {
+        e->host->detach();
+        ticks_at_detach = ticks;
+    };
+    [editor.view mouseDown:editor.mouse_at(NSEventTypeLeftMouseDown, 20, 50)];
+    [editor.view mouseDragged:editor.mouse_at(NSEventTypeLeftMouseDragged, 21, 50)];
+    // The next refresh delivers the held drag, which detaches the editor.
+    framework_test::run_main_loop_until([&] { return ticks_at_detach >= 0; });
+    run_main_loop_for(0.2);
+    std::printf("detached by a refresh's drag: %d tick(s) after it\n",
+                ticks_at_detach >= 0 ? ticks - ticks_at_detach : -1);
+    CHECK(ticks_at_detach >= 0);
+    CHECK(ticks == ticks_at_detach);
     editor.close();
 }
 
