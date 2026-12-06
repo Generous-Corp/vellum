@@ -40,7 +40,9 @@ check     with manifests: fails when one names a symbol the list does not
           build and fails when one needs a symbol the built provider does not
           export, taking the provider's definitions from its link map (kept
           and dead-stripped), so a definition the list let the linker strip
-          still counts.
+          still counts. It also fails when the built provider exports more
+          than MAX_WEAK_EXPORTS weak definitions: dyld coalesces each one
+          across every loaded image when a plug-in loads.
 
 public    lists the out-of-line functions, constructors, destructors and data
           that the installed public headers declare in Vellum's namespaces, from
@@ -526,6 +528,20 @@ def image_exports(library: Path) -> set[str]:
     return found
 
 
+# How many weak definitions the provider may export. Each one makes dyld search
+# every loaded image to coalesce it when a plug-in loads: a namespace-wide list
+# exported about 2,000 and took a plug-in's load from about 3.7 ms to 9 ms,
+# while the consumer-derived list exports under 60.
+MAX_WEAK_EXPORTS = 150
+
+
+def weak_exports(library: Path) -> list[str]:
+    """The weak definitions a built image exports."""
+    return sorted(fields[1] for fields in (line.split() for line in
+                  run(["xcrun", "dyld_info", "-exports", str(library)]).splitlines())
+                  if len(fields) >= 3 and fields[0].startswith("0x") and "[weak-def]" in fields[2:])
+
+
 def read_symbols(path: Path) -> set[str]:
     return {line.strip() for line in path.read_text(encoding="utf-8").splitlines()
             if line.strip() and not line.startswith("#")}
@@ -843,6 +859,17 @@ def cmd_check(args: argparse.Namespace) -> int:
             status = 1
         else:
             print(f"provider_exports: {len(binaries)} in-tree consumer(s) covered", file=sys.stderr)
+        weak = weak_exports(args.provider)
+        if len(weak) > args.max_weak_exports:
+            print(f"provider_exports: the provider exports {len(weak)} weak definitions, more than "
+                  f"{args.max_weak_exports}; each costs dyld a search of every loaded image at load. "
+                  f"A namespace-wide export rule is the usual cause. For example:", file=sys.stderr)
+            for symbol in weak[:10]:
+                print(f"  {symbol}", file=sys.stderr)
+            status = 1
+        else:
+            print(f"provider_exports: {len(weak)} weak definition(s) exported "
+                  f"(ceiling {args.max_weak_exports})", file=sys.stderr)
     return status
 
 
@@ -864,6 +891,7 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--build-dir", type=Path)
     check.add_argument("--provider", type=Path)
     check.add_argument("--provider-map", type=Path)
+    check.add_argument("--max-weak-exports", type=int, default=MAX_WEAK_EXPORTS)
     public = sub.add_parser("public")
     public.add_argument("--prefix", type=Path, help="an installed Vellum SDK prefix (its headers)")
     public.add_argument("--install-build", type=Path,

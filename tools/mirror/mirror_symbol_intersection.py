@@ -21,6 +21,14 @@ process whatever its symbols' visibility. `--expect-objc-classes N` is the
 control that the reader sees them: on a pre-rename mirror build it must report
 all N declared classes.
 
+When the mirror's units are linked into one image with other code (the macOS
+provider), `--mirror-image IMAGE --mirror-map MAP` takes the mirror side from
+that image instead: the symbols it exports whose definition the link map
+attributes to a mirror archive (`--mirror-inputs`, a regex over the map's
+input-file lines). Exported is the measure there because an unexported copy is
+private to the image and cannot meet a native definition at run time; native
+code linked into the same image is not mirror code and is left out.
+
 Exit: 0 no intersection, 1 intersection found or the class control failed,
 3 a side is blind.
 """
@@ -72,6 +80,41 @@ def objc_classes(archive: str) -> set[str]:
     return names
 
 
+MAP_OBJECT = re.compile(r"^\[ *(\d+)\] (\S.*)$")
+MAP_RECORD = re.compile(r"^(0x[0-9A-F]+)\t0x[0-9A-F]+\t\[ *(\d+)\] (\S.*)$")
+
+
+def image_mirror_symbols(image: str, link_map: str, inputs: str) -> set[str]:
+    """The symbols `image` exports whose kept definition in `link_map` comes
+    from an input file matching `inputs`. The map must be the image's own."""
+    text = open(link_map, "rb").read().decode("utf-8", errors="replace")
+    lines = text.split("\n")
+    if not lines[0].startswith("# Path: ") or lines[0][8:].strip().rsplit("/", 1)[-1] != image.rsplit("/", 1)[-1]:
+        raise SystemExit(f"error: {link_map} is not the link map of {image}")
+    pattern = re.compile(inputs)
+    mirror_inputs: set[int] = set()
+    from_mirror: set[str] = set()
+    section = None
+    for line in lines:
+        if line in ("# Object files:", "# Sections:", "# Symbols:", "# Dead Stripped Symbols:"):
+            section = line
+            continue
+        if section == "# Object files:":
+            m = MAP_OBJECT.match(line)
+            if m and pattern.search(m.group(2)):
+                mirror_inputs.add(int(m.group(1)))
+        elif section == "# Symbols:":
+            m = MAP_RECORD.match(line)
+            if m and int(m.group(2)) in mirror_inputs:
+                from_mirror.add(m.group(3))
+    if not mirror_inputs:
+        raise SystemExit(f"error: no input of {link_map} matches {inputs!r}; the measurement is blind")
+    out = subprocess.run(["xcrun", "dyld_info", "-exports", image], capture_output=True, text=True,
+                         errors="replace").stdout
+    exported = {f[1] for f in (line.split() for line in out.splitlines()) if len(f) >= 2 and f[0].startswith("0x")}
+    return from_mirror & exported
+
+
 def demangle(names: set[str]) -> set[str]:
     if not names:
         return set()
@@ -86,7 +129,11 @@ def main() -> int:
     parser.add_argument("--new", required=True)
     parser.add_argument("--namespace", action="append", required=True,
                         help="a shared namespace to compare, spelled with --new (repeatable)")
-    parser.add_argument("--mirror", nargs="+", required=True)
+    parser.add_argument("--mirror", nargs="+", default=[])
+    parser.add_argument("--mirror-image", help="one image holding the mirror's units with other code")
+    parser.add_argument("--mirror-map", help="that image's link map (ld -map)")
+    parser.add_argument("--mirror-inputs", default=r"(^|/)libpulp-[^/]*\.a\(",
+                        help="regex over the map's input files that marks mirror code")
     parser.add_argument("--native", nargs="+", required=True)
     parser.add_argument("--plant", action="store_true", help="control: plant one mirror name into the native set")
     parser.add_argument("--old-class-prefix", help="Objective-C class prefix before the rename (e.g. Pulp)")
@@ -97,17 +144,23 @@ def main() -> int:
     parser.add_argument("--expect-objc-classes", type=int,
                         help="control: the mirror archives must define exactly this many Objective-C classes")
     args = parser.parse_args()
+    if bool(args.mirror_image) != bool(args.mirror_map) or not (args.mirror or args.mirror_image):
+        parser.error("give --mirror archives, or --mirror-image with --mirror-map")
 
     old = re.compile(rf"(?<![\w]){re.escape(args.old)}::")
     under = re.compile("|".join(rf"(?<![\w]){re.escape(ns)}::" for ns in args.namespace))
     mirror = {old.sub(f"{args.new}::", s) for a in args.mirror for s in demangle(defined_symbols(a))}
+    if args.mirror_image:
+        mirror |= {old.sub(f"{args.new}::", s) for s in demangle(
+            image_mirror_symbols(args.mirror_image, args.mirror_map, args.mirror_inputs))}
     native = {s for a in args.native for s in demangle(defined_symbols(a))}
     mirror = {s for s in mirror if under.search(s)}
     native = {s for s in native if under.search(s)}
     if args.plant and mirror:
         native.add(sorted(mirror)[0])
     shared = sorted(mirror & native)
-    mirror_classes = {c for a in args.mirror for c in objc_classes(a)}
+    mirror_classes = {c for a in args.mirror + ([args.mirror_image] if args.mirror_image else [])
+                      for c in objc_classes(a)}
     native_classes = {c for a in args.native for c in objc_classes(a)}
     if args.old_class_prefix and args.new_class_prefix:
         respelled = {args.new_class_prefix + c[len(args.old_class_prefix):] if c.startswith(args.old_class_prefix)
@@ -117,7 +170,8 @@ def main() -> int:
     shared_classes = sorted(respelled & native_classes)
     report = {"namespaces": args.namespace, "mirror_defined": len(mirror), "native_defined": len(native),
               "intersection": len(shared), "examples": shared[:20], "planted": args.plant,
-              "private_externs": {"mirror": sum(private_externs(a) for a in args.mirror),
+              "private_externs": {"mirror": sum(private_externs(a) for a in args.mirror
+                                                + ([args.mirror_image] if args.mirror_image else [])),
                                   "native": sum(private_externs(a) for a in args.native)},
               "objc_classes": {"mirror": sorted(mirror_classes), "native": sorted(native_classes),
                                "shared_after_rename": shared_classes}}

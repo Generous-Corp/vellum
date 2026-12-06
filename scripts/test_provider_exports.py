@@ -477,6 +477,7 @@ class ExportListTests(unittest.TestCase):
                 mock.patch.object(pe, "map_definitions", return_value=need), \
                 mock.patch.object(pe, "needed", return_value=need), \
                 mock.patch.object(pe, "image_exports", return_value=exported), \
+                mock.patch.object(pe, "weak_exports", return_value=[]), \
                 mock.patch.object(pe, "DEFAULT_MANIFESTS", default or Path(self.tmp.name) / "absent"):
             return pe.main(argv)
 
@@ -490,6 +491,38 @@ class ExportListTests(unittest.TestCase):
         argv = ["check", *manifests, "--exports", str(self.exports), "--build-dir", self.tmp.name,
                 "--provider", "/tmp/provider"]
         self.assertEqual(pe.main(argv), 2)  # no --provider-map
+
+    def weak_check(self, weak: int, *extra: str) -> int:
+        exports = "x [arm64]:\n    -exports:\n        offset      symbol\n" + "".join(
+            f"        0x{0x1000 + i:08X}  __ZN6vellum6inline{i}Ev [weak-def]\n" for i in range(weak)) + \
+            f"        0x00000F00  {VIEW}\n"
+        self.write()
+        argv = ["check", "--manifests", str(self.manifests), "--exports", str(self.exports),
+                "--build-dir", self.tmp.name, "--provider", "/tmp/provider",
+                "--provider-map", "/tmp/provider.map", *extra]
+        with mock.patch.object(pe, "consumers", return_value=[Path("/tmp/consumer")]), \
+                mock.patch.object(pe, "map_definitions", return_value={VIEW}), \
+                mock.patch.object(pe, "needed", return_value={VIEW}), \
+                mock.patch.object(pe, "run", return_value=exports):
+            return pe.main(argv)
+
+    def test_the_provider_may_export_only_so_many_weak_definitions(self) -> None:
+        self.assertEqual(self.weak_check(58), 0)
+        self.assertEqual(self.weak_check(pe.MAX_WEAK_EXPORTS), 0)
+        # A namespace-wide rule exported about 2,000.
+        self.assertEqual(self.weak_check(pe.MAX_WEAK_EXPORTS + 1), 1)
+        self.assertEqual(self.weak_check(2090), 1)
+        self.assertEqual(self.weak_check(2090, "--max-weak-exports", "3000"), 0)
+
+    def test_only_weak_definitions_count(self) -> None:
+        out = ("x [arm64]:\n    -exports:\n        offset      symbol\n"
+               "        0x00001000  __ZN6vellum1aEv [weak-def]\n"
+               "        0x00001008  __ZN6vellum1bEv\n"
+               "        0x00001010  __ZN6vellum1cEv [weak-def] [per-thread]\n"
+               "        0x00001018  __ZN6vellum1dEv [per-thread]\n"
+               "        [re-export] _wgpuCreateInstance (from libdawn)\n")
+        with mock.patch.object(pe, "run", return_value=out):
+            self.assertEqual(pe.weak_exports(Path("/tmp/p")), ["__ZN6vellum1aEv", "__ZN6vellum1cEv"])
 
     def test_a_hand_written_list_before_any_manifest_needs_none(self) -> None:
         self.exports.write_text("# Vellum.\n__ZN6vellum*\n", encoding="utf-8")
