@@ -57,6 +57,16 @@ void set_plugin_editor_display_seam(PluginEditorDisplayResolver resolver,
 /// stopped, and for any other host.
 bool plugin_editor_frame_link_binding(PluginViewHost& host, std::uint32_t& display,
                                       float& nominal_dt);
+/// Called when a counted editor host (one made by PluginViewHost::create) is
+/// destroyed; @p last is true for the last open one. View Core defines the
+/// counting and the hook slot; Pulp View Tooling installs the hook that
+/// releases the text caches, so View Core links without Tooling.
+using EditorCloseHook = void (*)(bool last);
+void set_editor_close_hook(EditorCloseHook hook) noexcept;
+/// Counts a new editor host as open.
+void editor_host_opened() noexcept;
+/// Counts an editor host as closed and runs the installed hook, if any.
+void editor_host_closed() noexcept;
 }  // namespace detail
 
 // Platform-specific handle types
@@ -123,6 +133,8 @@ public:
         nonblocking,
     };
 
+    // Options is a public aggregate: fields are only ever appended (see the
+    // end of the struct), never inserted or reordered.
     struct Options {
         Size size = {400, 300};
         /// Request GPU rendering. The macOS built-in host is always GPU-backed
@@ -185,6 +197,17 @@ public:
         /// that embeds this host sets `owned`. macOS honours it; other
         /// platform hosts deliver keys as before.
         Keyboard keyboard = Keyboard::shared_with_host;
+
+        /// The caller presents the open frame. attach_to_parent() parents the
+        /// view and paints nothing itself; the caller finishes opening the
+        /// editor (an `editor_opened()` that mounts its content) and then calls
+        /// present_first_frame(), so the first frame shows the opened editor
+        /// and the open takes one drawable instead of two. A frame stays queued
+        /// on the run loop in case present_first_frame() never comes. Other
+        /// platform hosts may treat this as unsupported and paint at attach.
+        bool caller_presents_first_frame = false;
+        // New fields go at the end of Options, after every existing one, so
+        // positional initializers and compiled callers keep their offsets.
     };
 
     // Create a plugin view host for the given view tree.
@@ -730,6 +753,11 @@ private:
     // Set by create() only after the host has been installed on the tree.
     // The View tree must outlive its host, as concrete hosts also retain it.
     View* root_view_ = nullptr;
+
+    // Counted among the open editor hosts by create(); its destructor calls
+    // the close hook that tooling installed (see detail::set_editor_close_hook
+    // below), so View Core itself never depends on Tooling or the text caches.
+    bool counted_editor_ = false;
 
     // ── Attached-view registry ──────────────────────────────────────────────
     //
