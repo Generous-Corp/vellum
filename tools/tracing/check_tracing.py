@@ -303,9 +303,11 @@ def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
         errors.append("the build has no generated VellumConfig.cmake to check")
 
     ninja = build / "build.ninja"
-    if not ninja.exists():
-        # The compile checks below read Ninja's edges; another generator leaves
-        # nothing to read, which must not look like a build with no compiles.
+    if expect == "on" and not ninja.exists():
+        # The tracing-on compile checks below read Ninja's edges; another
+        # generator leaves nothing to read, which must not look like a build
+        # with no compiles. A tracing-off build (the full GPU proof's
+        # build-gpu) may use any generator, as it did before this check.
         errors.append(f"{ninja} does not exist: configure the build with -G Ninja so the compile edges can be checked")
     text = ninja.read_text(encoding="utf-8", errors="replace") if ninja.exists() else ""
     sources = sorted(path.name for path in (build / "_deps").glob("vellum_perfetto*"))

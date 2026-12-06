@@ -306,6 +306,15 @@ class NinjaRequirement(unittest.TestCase):
         self.assertTrue(any("build.ninja does not exist" in e and "-G Ninja" in e for e in errors), errors)
         self.assertFalse(any("holds no compile" in e for e in errors), errors)
 
+    def test_a_tracing_off_build_without_build_ninja_is_not_refused(self):
+        with tempfile.TemporaryDirectory() as name:
+            build = Path(name)
+            (build / "CMakeCache.txt").write_text(f"{ct.OPTION}:BOOL=OFF\n", encoding="utf-8")
+            (build / "VellumConfig.cmake").write_text("", encoding="utf-8")
+            with mock.patch.object(ct, "package_config_errors", return_value=[]):
+                errors = ct.build_errors(build, build, "off")
+        self.assertFalse(any("build.ninja" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()
