@@ -29,7 +29,7 @@ from typing import Any, Callable
 
 WORKFLOW_PATH = ".github/workflows/gpu-macos.yml"
 QUEUE_REF = re.compile(r"^refs/heads/gh-readonly-queue/main/(pr-[1-9][0-9]*)-(?:[0-9a-f]{64}|[0-9a-f]{40})$")
-QUEUE_BRANCH = "^gh-readonly-queue/main/{entry}-[0-9a-f]{{40}}$"
+QUEUE_BRANCH = "^gh-readonly-queue/main/{entry}-(?:[0-9a-f]{{64}}|[0-9a-f]{{40}})$"
 # Every state of a run that has not finished.
 UNFINISHED = ("queued", "in_progress", "waiting", "pending", "requested")
 

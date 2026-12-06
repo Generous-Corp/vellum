@@ -2960,7 +2960,7 @@ class DestroyedMergeGroupStepTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def stop(self, *responses: str, compare: tuple[str, ...] = ("200 ahead",), mode: str = "enforce",
-             ref: str | None = None) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+             ref: str | None = None, sha: str | None = None) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         for name, lines in (("responses", responses), ("compare", compare)):
             (self.root / name).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
         for name in ("calls", "stdin"):
@@ -2970,7 +2970,7 @@ class DestroyedMergeGroupStepTests(unittest.TestCase):
         env = {"PATH": f"{self.bin}:/usr/bin:/bin", "CALLS": str(self.root / "calls"),
                "STDIN_SEEN": str(self.root / "stdin"), "RESPONSES": str(self.root / "responses"),
                "COMPARE": str(self.root / "compare"), "RUNNER_TEMP": str(self.temp),
-               "GH_TOKEN": self.TOKEN, "QUEUE_REF": ref or self.REF, "GROUP_SHA": self.SHA,
+               "GH_TOKEN": self.TOKEN, "QUEUE_REF": ref or self.REF, "GROUP_SHA": sha or self.SHA,
                "STOP_MODE": mode, "GITHUB_API_URL": "https://api.github.invalid",
                "GITHUB_REPOSITORY": "Generous-Corp/vellum"}
         done = subprocess.run([bash, "--noprofile", "--norc", "-e", "-o", "pipefail", str(self.script)],
@@ -3030,6 +3030,31 @@ class DestroyedMergeGroupStepTests(unittest.TestCase):
                 done, _ = self.stop(*answers, compare=compare)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertIn("the proof runs", done.stdout)
+
+    def test_a_sha256_group_is_judged_like_a_sha1_group(self) -> None:
+        group, other = "d" * 64, "e" * 64
+        ref = "refs/heads/gh-readonly-queue/main/pr-983-" + group
+        done, calls = self.stop(f"200 {group}", ref=ref, sha=group)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("is live", done.stdout)
+        self.assertEqual(self.kinds(calls), ["ref"])
+        # A destroyed group is recognised only if the 64-hex answer is read as a SHA.
+        done, calls = self.stop(*(f"200 {other}",) * 3, ref=ref, sha=group)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(f"::error::merge group {group} no longer exists", done.stdout)
+        self.assertEqual(self.kinds(calls), ["ref", "sleep", "ref", "sleep", "ref", "compare"])
+
+    def test_an_object_id_between_the_two_widths_is_not_a_group(self) -> None:
+        for length in (39, 41, 63, 65):
+            with self.subTest(length=length):
+                bad = "d" * length
+                done, calls = self.stop("404", "404", "404", sha=bad)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("GROUP_SHA has an unexpected form", done.stdout)
+                self.assertEqual(calls, [])
+                done, calls = self.stop(ref="refs/heads/gh-readonly-queue/main/pr-983-" + bad)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(calls, [])
 
     def test_a_ref_that_is_not_a_queue_ref_runs_the_proof_without_asking(self) -> None:
         done, calls = self.stop(ref="refs/heads/main")
