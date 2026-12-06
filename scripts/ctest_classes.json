@@ -548,6 +548,12 @@
     "vellum.framework.plugin-view-host-first-mouse-required-failure": [
       "tools/framework-tests/plugin_view_host_first_mouse_test.mm"
     ],
+    "vellum.framework.plugin-view-host-frame-driver": [
+      "tools/framework-tests/plugin_view_host_frame_driver_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-frame-driver-required-failure": [
+      "tools/framework-tests/plugin_view_host_frame_driver_test.mm"
+    ],
     "vellum.framework.plugin-view-host-idle-after-click": [
       "tools/framework-tests/plugin_view_host_idle_after_click_test.mm"
     ],
@@ -624,6 +630,9 @@
       "apps/gpu-adapter-probe/tests/adapter_probe_test.cpp"
     ],
     "vellum.gpu-native": [
+      "apps/gpu-native/main.mm"
+    ],
+    "vellum.gpu-native-watchdog": [
       "apps/gpu-native/main.mm"
     ],
     "vellum.gpu.alpha_and_luminance_masks": [
