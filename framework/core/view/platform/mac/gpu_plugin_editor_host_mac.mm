@@ -829,7 +829,9 @@ public:
                 queued_paint_generation_ == answered_generation) {
                 paint_queued_ = true;
                 queued_paint_starts_chain_ = answered_starts_chain;
-                queued_paint_missed_ = true;
+                // Only a host with a device can get a drawable later; one
+                // without never paints, so its frame is not run again.
+                queued_paint_missed_ = gpu_ready_;
             }
         };
         // An ordinary present lands when the GPU finishes, asynchronously,
