@@ -455,10 +455,11 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     target_compile_definitions(vellum-framework-text-raster-policy-test PRIVATE
         VELLUM_TEST_FONT_PATH="${PROJECT_SOURCE_DIR}/framework/external/fonts/JetBrainsMono-Regular.ttf")
     vellum_framework_gpu_probe(text-raster-policy)
-    # The paragraph cache keeps a few sizes of one label across a live resize.
+    # The paragraph cache keeps a few sizes of one label across a live resize,
+    # drops a dragged value's readouts, and empties when the last editor closes.
     vellum_add_framework_test(paragraph-cache-sizes
         SOURCES paragraph_cache_sizes_test.cpp
-        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
     target_include_directories(vellum-framework-paragraph-cache-sizes-test PRIVATE
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     target_compile_definitions(vellum-framework-paragraph-cache-sizes-test PRIVATE
@@ -556,7 +557,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             TIMEOUT 60)
         vellum_framework_gpu_probe(gpu-window-host-paint-request)
         # A plug-in editor that repaints from its own paint() is painted one
-        # queued frame per main-queue turn and never inside its own paint. The
+        # queued frame per display refresh and never inside its own paint. The
         # window is never ordered in.
         vellum_add_framework_test(plugin-view-host-reentrant-paint
             SOURCES plugin_view_host_reentrant_paint_test.mm
@@ -569,6 +570,19 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
         set_tests_properties(vellum.framework.plugin-view-host-reentrant-paint PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-reentrant-paint)
+        # A plug-in editor the host resizes live paints and presents once per
+        # resize step. The window is never ordered in.
+        vellum_add_framework_test(plugin-view-host-live-resize
+            SOURCES plugin_view_host_live_resize_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-live-resize-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-plugin-view-host-live-resize-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-live-resize-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-live-resize PROPERTIES
+            TIMEOUT 60)
+        vellum_framework_gpu_probe(plugin-view-host-live-resize)
         # A click leaves a plug-in editor's frame rate where it was: an idle
         # editor paints nothing after it, and one the embedding ticks keeps its
         # rate. The window is never ordered in.
@@ -589,7 +603,9 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
             "plugin_view_host_first_mouse_test.mm"
             "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
-            "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm")
+            "plugin_view_host_live_resize_test.mm"
+            "plugin_view_host_idle_after_click_test.mm"
+            "editor_trace_slices_test.mm")
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
@@ -597,7 +613,9 @@ else()
         "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
         "plugin_view_host_first_mouse_test.mm"
         "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
-        "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm")
+            "plugin_view_host_live_resize_test.mm"
+            "plugin_view_host_idle_after_click_test.mm"
+        "editor_trace_slices_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES

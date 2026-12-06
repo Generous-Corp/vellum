@@ -255,6 +255,7 @@
       "vellum.web.vector-canvas-builder"
     ],
     "gpu": [
+      "gpu-runtime.blob-cache",
       "gpu-runtime.device",
       "gpu-runtime.graphite-old-sdk-host",
       "vellum.app-host",
@@ -290,6 +291,8 @@
       "vellum.framework.plugin-view-host-first-mouse-required-failure",
       "vellum.framework.plugin-view-host-idle-after-click",
       "vellum.framework.plugin-view-host-idle-after-click-required-failure",
+      "vellum.framework.plugin-view-host-live-resize",
+      "vellum.framework.plugin-view-host-live-resize-required-failure",
       "vellum.framework.plugin-view-host-offscreen",
       "vellum.framework.plugin-view-host-offscreen-required-failure",
       "vellum.framework.plugin-view-host-reentrant-paint",
@@ -362,6 +365,7 @@
       "vellum.gpu.transformed_shadow_and_text",
       "vellum.gpu.vector-assets",
       "vellum.macos-accessibility",
+      "vellum.provider-dead-strip",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
       "vellum.rmlui.first-frame-transform",

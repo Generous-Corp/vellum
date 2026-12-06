@@ -309,8 +309,9 @@ FRAMEWORK_TEST(a_hard_linked_file_is_read_whichever_link_the_kernel_reports) {
             if (stage != "leaf-opened" && stage != "checked" && stage != "read") return;
             std::error_code ec;
             // Any lookup of the other link names it as the open file's path.
-            (void)fs::status(tmp.path / "outside.png", ec);
-            ++looked_up;
+            // The lookup must itself succeed, or the trigger was never pulled.
+            const auto other = fs::status(tmp.path / "outside.png", ec);
+            if (!ec && fs::is_regular_file(other)) ++looked_up;
         };
         const auto read = read_contained_asset(design / "linked.png", *opened);
         seam_action() = nullptr;
@@ -394,6 +395,35 @@ FRAMEWORK_TEST(a_subtree_moved_out_right_after_the_open_is_refused_before_the_re
         CHECK(read.status == ContainedAssetStatus::outside);
         CHECK(read.bytes.empty());
     }
+}
+
+
+// Walking one component at a time, a directory on the way is held by its
+// descriptor. Moved out of the design right after it is opened, it still leads
+// on, to a file outside; a hard link to that file placed at the same name in
+// the design would let the later lookups reach the same inode. The directory
+// the leaf was opened from must itself still lie beneath the design: refused,
+// and nothing returned.
+FRAMEWORK_TEST(a_directory_moved_out_mid_walk_is_refused_even_if_its_name_reaches_the_same_file) {
+    TempDir tmp("walk-moved");
+    g_beneath = 0;
+    const auto design = tmp.path / "design";
+    write_bytes(design / "a" / "art.png", "design-bytes");
+    bool moved = false;
+    seam_action() = [&](std::string_view stage) {
+        if (stage != "directory-opened" || moved) return;
+        std::error_code ec;
+        fs::rename(design / "a", tmp.path / "away", ec);
+        if (ec) return;
+        fs::create_directories(design / "a", ec);
+        fs::create_hard_link(tmp.path / "away" / "art.png", design / "a" / "art.png", ec);
+        moved = !ec;
+    };
+    const auto read = read_contained_asset(design / "a" / "art.png", design);
+    seam_action() = nullptr;
+    CHECK(moved);
+    CHECK(read.status == ContainedAssetStatus::outside);
+    CHECK(read.bytes.empty());
 }
 
 
