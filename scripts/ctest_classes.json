@@ -378,6 +378,7 @@
       "vellum.macos-accessibility",
       "vellum.provider-dead-strip",
       "vellum.provider-exports-in-tree",
+      "vellum.provider-public-api",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
       "vellum.rmlui.first-frame-transform",
@@ -824,6 +825,11 @@
       "graphics/tests/test_provider_dead_strip.py"
     ],
     "vellum.provider-exports-in-tree": [
+      "cmake/VellumSkiaDawn.cmake",
+      "cmake/skia_dawn_provider.exports",
+      "scripts/provider_exports.py"
+    ],
+    "vellum.provider-public-api": [
       "cmake/VellumSkiaDawn.cmake",
       "cmake/skia_dawn_provider.exports",
       "scripts/provider_exports.py"
