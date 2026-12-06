@@ -35,6 +35,14 @@ EXPECTED_RUNNERS = {
         "VELLUM_LINUX_RUNS_ON_JSON",
         '["ubuntu-latest"]',
     ),
+    "merge-ahead.yml": (
+        "VELLUM_LINUX_RUNS_ON_JSON",
+        '["ubuntu-latest"]',
+    ),
+    "merge-ahead-report.yml": (
+        "VELLUM_LINUX_RUNS_ON_JSON",
+        '["ubuntu-latest"]',
+    ),
     "observatory-overdue-issue.yml": ("__hosted__", "ubuntu-latest"),
     "product-quality.yml": (
         "VELLUM_LINUX_RUNS_ON_JSON",
@@ -1586,6 +1594,33 @@ class RunnerPolicyTests(unittest.TestCase):
             body = workflow_jobs(gpu).get(job)
             self.assertIsNotNone(body, f"gpu-macos.yml: {job} is missing")
         assert_gpu_local_runner_policy(gpu)
+
+    def test_merge_ahead_executor_is_read_only_and_credentialless(self) -> None:
+        executor = (WORKFLOWS / "merge-ahead.yml").read_text(encoding="utf-8")
+        self.assertIn("permissions:\n  contents: read\n", executor)
+        self.assertNotIn("statuses: write", executor)
+        self.assertNotIn("secrets.", executor)
+        self.assertNotIn("    env:\n      GH_TOKEN:", executor)
+        self.assertIn("persist-credentials: false", executor)
+        self.assertIn("python3 scripts/test_ctest_classes.py", executor)
+        self.assertIn("tools/provenance/observatory.py", executor)
+
+    def test_merge_ahead_reporter_never_checks_out_pr_code(self) -> None:
+        reporter = (WORKFLOWS / "merge-ahead-report.yml").read_text(encoding="utf-8")
+        self.assertIn("statuses: write", reporter)
+        self.assertNotIn("actions/checkout@", reporter)
+        self.assertNotIn("refs/pull/", reporter)
+        self.assertNotIn("github.event.pull_request", reporter)
+        self.assertIn("actions/download-artifact@", reporter)
+
+    def test_merge_ahead_workflows_use_the_linux_pr_runner_class(self) -> None:
+        expected = (
+            "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || "
+            "'[\"ubuntu-latest\"]') }}"
+        )
+        for name in ("merge-ahead.yml", "merge-ahead-report.yml"):
+            with self.subTest(workflow=name):
+                self.assertIn(expected, (WORKFLOWS / name).read_text(encoding="utf-8"))
 
     def test_gpu_jobs_select_the_merge_group_class_only_when_it_is_set(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
