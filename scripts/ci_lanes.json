@@ -76,6 +76,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_flake_replay.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/flake_policy.py",
         "isolated": true,
         "args": [
