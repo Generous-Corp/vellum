@@ -4,8 +4,9 @@
 // exits with a release queued finishes it first.
 //
 // Each release waits on a gate that opens when the queue's drain starts, so it
-// is outstanding at unload or exit whatever the scheduling. The host reads
-// host-owned counters the moment dlclose returns.
+// is outstanding at unload or exit whatever the scheduling. The host unloads
+// once the release is parked at the gate and reads host-owned counters the
+// moment dlclose returns.
 //
 //   device_release_unload_test unload <module>           drain on: finished at dlclose
 //   device_release_unload_test unload-no-drain <module>  drain off: outstanding at dlclose (control)
@@ -28,6 +29,8 @@ namespace {
 DeviceReleaseUnloadProbe g_probe;
 
 void wait_for_gate(DeviceReleaseUnloadProbe* probe) {
+    probe->parked.store(true);
+    probe->parked.notify_all();
     probe->gate.wait(false);
 }
 
@@ -45,6 +48,9 @@ int unload(const char* path, bool disable_drain) {
     }
     g_probe.wait_for_gate = wait_for_gate;
     hand_over(&g_probe, disable_drain ? 1 : 0);
+    // Wait until the release runs host code only, so unloading cannot pull
+    // module code out from under it before it reaches the gate.
+    g_probe.parked.wait(false);
     if (g_probe.released.load() != 0 || g_probe.captures_destroyed.load() != 0) {
         std::fprintf(stderr, "FAIL: the release finished before the module was unloaded\n");
         return 1;
