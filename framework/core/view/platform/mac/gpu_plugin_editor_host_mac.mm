@@ -771,6 +771,10 @@ public:
         return mac_geometry::clip_child_view_in_host(view_, child, has_clip, x, y, width, height);
     }
     bool is_gpu_backed() const override { return gpu_ready_; }
+    // Whether this host has a way to present frames: a GPU device. A frame
+    // that missed its output on such a host is run again (see
+    // run_queued_paint()); on one without, no later attempt can succeed.
+    bool can_present() const { return gpu_ready_; }
     render::GpuSurface* gpu_surface() const override { return gpu_.get(); }
     // The frame goes out with the Core Animation transaction, so the first
     // image composited for this view is that frame. Outside the open's
@@ -829,9 +833,9 @@ public:
                 queued_paint_generation_ == answered_generation) {
                 paint_queued_ = true;
                 queued_paint_starts_chain_ = answered_starts_chain;
-                // Only a host with a device can get a drawable later; one
-                // without never paints, so its frame is not run again.
-                queued_paint_missed_ = gpu_ready_;
+                // Only a host that can present gets a drawable later; one
+                // that cannot never paints, so its frame is not run again.
+                queued_paint_missed_ = can_present();
             }
         };
         // An ordinary present lands when the GPU finishes, asynchronously,

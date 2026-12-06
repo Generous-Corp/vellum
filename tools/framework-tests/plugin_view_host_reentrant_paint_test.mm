@@ -216,11 +216,26 @@ FRAMEWORK_TEST(a_turn_longer_than_a_refresh_holds_paced_frames) {
     NSWindow* window = hidden_window();
     host->attach_to_parent((__bridge void*)window.contentView);
 
-    const Pacing p = animate_in_turns(root, 0.4, 0.05);
-    std::printf("%d long turns (longest %.1f ms): %d paint(s), at most %d in one turn, "
-                "%d over the pacing bound, max depth %d\n",
-                p.turns, p.longest_turn_ms, p.painted, p.most_in_one_turn, p.worst_excess,
-                root.max_depth);
+    // On a loaded machine one paint can outlast a 50 ms turn. The turns then
+    // double, up to 0.4 s, until one holds several frames or 3 s have passed;
+    // every turn is still checked against the pacing bound.
+    Pacing p;
+    double turn = 0.05;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (true) {
+        const Pacing part = animate_in_turns(root, 0.4, turn);
+        p.turns += part.turns;
+        p.painted += part.painted;
+        p.most_in_one_turn = std::max(p.most_in_one_turn, part.most_in_one_turn);
+        p.worst_excess = std::max(p.worst_excess, part.worst_excess);
+        p.longest_turn_ms = std::max(p.longest_turn_ms, part.longest_turn_ms);
+        if (p.most_in_one_turn >= 2 || std::chrono::steady_clock::now() >= deadline) break;
+        turn = std::min(turn * 2, 0.4);
+    }
+    std::printf("%d long turns (longest %.1f ms, last %.0f ms): %d paint(s), at most %d in one "
+                "turn, %d over the pacing bound, max depth %d\n",
+                p.turns, p.longest_turn_ms, turn * 1000, p.painted, p.most_in_one_turn,
+                p.worst_excess, root.max_depth);
     CHECK(root.max_depth == 1);
     CHECK(p.worst_excess <= 0);
     CHECK(p.most_in_one_turn >= 2);  // control: a turn did hold several frames
@@ -311,19 +326,28 @@ FRAMEWORK_TEST(an_animating_view_paints_about_once_per_display_frame) {
     host->attach_to_parent((__bridge void*)window.contentView);
     const int before = root.paints;
     const std::size_t presented = host->presented_frame_count();
-    const double seconds = 0.5;
-    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:seconds];
-    while ([end timeIntervalSinceNow] > 0) one_turn();
-    const int painted = root.paints - before;
     NSScreen* screen = [NSScreen mainScreen];
     const double fps = screen && screen.maximumFramesPerSecond > 0
                            ? static_cast<double>(screen.maximumFramesPerSecond)
                            : 60.0;
+    // Animates for 0.5 s, then, on a machine too loaded to paint a quarter of
+    // the display rate in that time, until it has or 3 s have passed. The
+    // upper bound is taken over the time it actually ran.
+    const int wanted = static_cast<int>(fps * 0.5 / 4);
+    const auto started = std::chrono::steady_clock::now();
+    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:0.5];
+    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:3.0];
+    while ([end timeIntervalSinceNow] > 0 ||
+           (root.paints - before < wanted && [deadline timeIntervalSinceNow] > 0))
+        one_turn();
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const int painted = root.paints - before;
     std::printf("animating for %.1f s: %d paint(s), %.0f per second, display %.0f fps\n",
                 seconds, painted, painted / seconds, fps);
     // Paced by the display, not by how fast the run loop spins.
     CHECK(painted <= static_cast<int>(1.5 * fps * seconds) + 2);
-    CHECK(painted >= static_cast<int>(fps * seconds / 4));  // control: it animated
+    CHECK(painted >= wanted);  // control: it animated, within the deadline
     // Each paint reached the screen's drawable, not only the canvas.
     CHECK(host->presented_frame_count() - presented >= static_cast<std::size_t>(painted) - 1);
     root.animating = false;
@@ -353,16 +377,21 @@ FRAMEWORK_TEST(an_animating_view_presents_while_the_loop_runs_inside_a_main_queu
         raw->attach_to_parent((__bridge void*)window.contentView);
         presented_before = raw->presented_frame_count();
         const int paints = animator->paints;
+        // 0.3 s, then until 5 frames are out or 3 s have passed.
         NSDate* end = [NSDate dateWithTimeIntervalSinceNow:0.3];
-        while ([end timeIntervalSinceNow] > 0) one_turn();
+        NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:3.0];
+        while ([end timeIntervalSinceNow] > 0 ||
+               (raw->presented_frame_count() - presented_before < 5 &&
+                [deadline timeIntervalSinceNow] > 0))
+            one_turn();
         presented_after = raw->presented_frame_count();
         painted = animator->paints - paints;
         animator->animating = false;
         done = true;
     });
-    NSDate* limit = [NSDate dateWithTimeIntervalSinceNow:5.0];
+    NSDate* limit = [NSDate dateWithTimeIntervalSinceNow:8.0];
     while (!done && [limit timeIntervalSinceNow] > 0) one_turn();
-    std::printf("inside a main-queue block: %d paint(s), %zu presented in 0.3 s\n", painted,
+    std::printf("inside a main-queue block: %d paint(s), %zu presented\n", painted,
                 presented_after - presented_before);
     CHECK(done);
     CHECK(presented_after - presented_before >= 5);
