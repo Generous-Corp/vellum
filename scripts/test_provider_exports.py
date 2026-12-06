@@ -389,6 +389,55 @@ class LinkMapTests(unittest.TestCase):
         with self.assertRaisesRegex(pe.InspectionError, "omits 1 Vellum-owned"):
             self.complete((), (str(obj),), nm)
 
+    def test_strong_definitions_leave_out_weak_and_hidden_ones(self) -> None:
+        out = ("\nunit.o:\n"
+               f"0000000000001000 (__TEXT,__text) external {VIEW}\n"
+               f"0000000000001010 (__TEXT,__text) weak external {GUARD}\n"
+               f"0000000000001020 (__DATA,__data) weak private external {STATIC}\n"
+               "0000000000001030 (__TEXT,__text) external __ZN4skia4drawEv\n")
+        found = pe._nm_globals(out, None)
+        self.assertEqual(found.strong, {VIEW})
+        self.assertEqual(found.weak, {GUARD, STATIC})
+        self.assertEqual(found.hidden, {STATIC})
+
+    def test_annotated_definitions_are_read_by_name(self) -> None:
+        # nm prints a cold or no-dead-strip definition with a marker before its
+        # name; the name is what counts.
+        out = ("\nunit.o:\n"
+               f"0000000000001000 (__TEXT,__text) external [cold func] {VIEW}\n"
+               f"0000000000001010 (__TEXT,__text) external [no dead strip] {RUNTIME}\n")
+        found = pe._nm_globals(out, None)
+        self.assertEqual(found.strong, {VIEW, RUNTIME})
+
+    def test_link_list_leaves_out_a_skipped_archive_member(self) -> None:
+        archive = Path(self.tmp.name) / "libevents.a"
+        archive.write_bytes(b"")
+        rules = Path(self.tmp.name) / "rules"
+        rules.write_text("_vellum_*\n", encoding="utf-8")
+        out = Path(self.tmp.name) / "list"
+        nm = f"\nloop.cpp.o:\n{nm_m(VIEW)}\nservice_discovery.cpp.o:\n{nm_m(RUNTIME)}"
+        with mock.patch.object(pe, "run", return_value=nm):
+            self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out),
+                                      "--skip-member", "service_discovery.cpp.o", str(archive)]), 0)
+        lines = out.read_text(encoding="utf-8").splitlines()
+        self.assertIn(pe.literal_pattern(VIEW), lines)
+        self.assertNotIn(pe.literal_pattern(RUNTIME), lines)
+
+    def test_link_list_adds_the_strong_definitions_to_the_rules(self) -> None:
+        obj = Path(self.tmp.name) / "unit.o"
+        obj.write_bytes(b"")
+        rules = Path(self.tmp.name) / "rules"
+        rules.write_text("_vellum_*\n", encoding="utf-8")
+        out = Path(self.tmp.name) / "list"
+        with mock.patch.object(pe, "run", return_value=nm_m(VIEW, hidden=(STATIC,))):
+            self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out), str(obj)]), 0)
+        lines = out.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0], "_vellum_*")
+        self.assertIn(pe.literal_pattern(VIEW), lines)
+        self.assertNotIn(pe.literal_pattern(STATIC), lines)
+        missing = Path(self.tmp.name) / "gone.o"
+        self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out), str(missing)]), 2)
+
     def test_a_symbol_compiled_hidden_is_a_definition_marked_hidden(self) -> None:
         obj = Path(self.tmp.name) / "unit.o"
         obj.write_bytes(b"")
@@ -499,6 +548,8 @@ class ExportListTests(unittest.TestCase):
                 mock.patch.object(pe, "map_definitions", return_value=need), \
                 mock.patch.object(pe, "needed", return_value=need), \
                 mock.patch.object(pe, "image_exports", return_value=exported), \
+                mock.patch.object(pe, "weak_exports", return_value=[]), \
+                mock.patch.object(pe, "run", return_value=""), \
                 mock.patch.object(pe, "DEFAULT_MANIFESTS", default or Path(self.tmp.name) / "absent"):
             return pe.main(argv)
 
@@ -512,6 +563,62 @@ class ExportListTests(unittest.TestCase):
         argv = ["check", *manifests, "--exports", str(self.exports), "--build-dir", self.tmp.name,
                 "--provider", "/tmp/provider"]
         self.assertEqual(pe.main(argv), 2)  # no --provider-map
+
+    def weak_check(self, weak: int, *extra: str, nm_weak: int | None = None) -> int:
+        exports = "x [arm64]:\n    -exports:\n        offset      symbol\n" + "".join(
+            f"        0x{0x1000 + i:08X}  __ZN6vellum6inline{i}Ev [weak-def]\n" for i in range(weak)) + \
+            f"        0x00000F00  {VIEW}\n"
+        nm = "".join(f"{0x1000 + i:016x} (__TEXT,__text) weak external __ZN6vellum6inline{i}Ev\n"
+                     for i in range(weak if nm_weak is None else nm_weak))
+        self.write()
+        argv = ["check", "--manifests", str(self.manifests), "--exports", str(self.exports),
+                "--build-dir", self.tmp.name, "--provider", "/tmp/provider",
+                "--provider-map", "/tmp/provider.map", *extra]
+        with mock.patch.object(pe, "consumers", return_value=[Path("/tmp/consumer")]), \
+                mock.patch.object(pe, "map_definitions", return_value={VIEW}), \
+                mock.patch.object(pe, "needed", return_value={VIEW}), \
+                mock.patch.object(pe, "run", side_effect=lambda cmd: nm if cmd[0] == "nm" else exports):
+            return pe.main(argv)
+
+    def test_the_provider_may_export_only_so_many_weak_definitions(self) -> None:
+        self.assertEqual(self.weak_check(58), 0)
+        self.assertEqual(self.weak_check(pe.MAX_WEAK_EXPORTS), 0)
+        # A namespace-wide rule exported about 2,000.
+        self.assertEqual(self.weak_check(pe.MAX_WEAK_EXPORTS + 1), 1)
+        self.assertEqual(self.weak_check(2090), 1)
+        self.assertEqual(self.weak_check(2090, "--max-weak-exports", "3000"), 0)
+
+    def test_the_two_weak_readers_must_agree(self) -> None:
+        # A changed dyld_info listing would read as no weak exports and pass;
+        # nm's view of the same image must agree with it.
+        self.assertEqual(self.weak_check(3, nm_weak=3), 0)
+        self.assertEqual(self.weak_check(0, nm_weak=3), 2)
+        self.assertEqual(self.weak_check(3, nm_weak=0), 2)
+
+    def test_a_weak_thread_local_is_left_to_dyld_info(self) -> None:
+        # dyld_info lists a thread-local variable as [per-thread], not weak.
+        tlv = "0000000000003000 (__DATA,__thread_vars) weak external __ZN6vellum3tlvE\n"
+        out = ("x [arm64]:\n    -exports:\n        offset      symbol\n"
+               "        0x00003000  __ZN6vellum3tlvE [per-thread]\n"
+               f"        0x00000F00  {VIEW}\n")
+        self.write()
+        argv = ["check", "--manifests", str(self.manifests), "--exports", str(self.exports),
+                "--build-dir", self.tmp.name, "--provider", "/tmp/provider", "--provider-map", "/tmp/provider.map"]
+        with mock.patch.object(pe, "consumers", return_value=[Path("/tmp/consumer")]), \
+                mock.patch.object(pe, "map_definitions", return_value={VIEW}), \
+                mock.patch.object(pe, "needed", return_value={VIEW}), \
+                mock.patch.object(pe, "run", side_effect=lambda cmd: tlv if cmd[0] == "nm" else out):
+            self.assertEqual(pe.main(argv), 0)
+
+    def test_only_weak_definitions_count(self) -> None:
+        out = ("x [arm64]:\n    -exports:\n        offset      symbol\n"
+               "        0x00001000  __ZN6vellum1aEv [weak-def]\n"
+               "        0x00001008  __ZN6vellum1bEv\n"
+               "        0x00001010  __ZN6vellum1cEv [weak-def] [per-thread]\n"
+               "        0x00001018  __ZN6vellum1dEv [per-thread]\n"
+               "        [re-export] _wgpuCreateInstance (from libdawn)\n")
+        with mock.patch.object(pe, "run", return_value=out):
+            self.assertEqual(pe.weak_exports(Path("/tmp/p")), ["__ZN6vellum1aEv", "__ZN6vellum1cEv"])
 
     def test_a_hand_written_list_before_any_manifest_needs_none(self) -> None:
         self.exports.write_text("# Vellum.\n__ZN6vellum*\n", encoding="utf-8")
@@ -569,21 +676,30 @@ class LinkedControlTests(unittest.TestCase):
     """A real provider and consumer that share a Vellum inline static, linked
     with -dead_strip and a link map the way the provider is."""
 
-    def build(self, root: Path, exports: list[str], provider_flags: tuple[str, ...] = ()) -> list[str]:
-        (root / "provider.cpp").write_text(PROVIDER_SOURCE, encoding="utf-8")
-        (root / "consumer.cpp").write_text(CONSUMER_SOURCE, encoding="utf-8")
+    def build(self, root: Path, exports: list[str], provider_flags: tuple[str, ...] = (),
+              generate: bool = False, provider_source: str = PROVIDER_SOURCE,
+              consumer_source: str = CONSUMER_SOURCE) -> list[str]:
+        (root / "provider.cpp").write_text(provider_source, encoding="utf-8")
+        (root / "consumer.cpp").write_text(consumer_source, encoding="utf-8")
         list_file = root / "exports"
         list_file.write_text(pe.render(set(exports)), encoding="utf-8")
+        link_list = list_file
         provider = root / "libvellum-skia-dawn-provider-0123456789ab.dylib"
         link_map = root / "provider.map"
         # Compiled, then linked, as a build does: the map names the object,
         # and the check reads the object's definitions back.
         subprocess.run(["clang++", "-std=c++17", "-O1", *provider_flags, "-c", str(root / "provider.cpp"),
                         "-o", str(root / "provider.o")], check=True, capture_output=True)
+        if generate:
+            # As the provider's pre-link step does: the committed rules plus
+            # the strong definitions of the link's own inputs.
+            link_list = root / "link.exports"
+            self.assertEqual(pe.main(["link-list", "--rules", str(list_file), "--out", str(link_list),
+                                      str(root / "provider.o")]), 0)
         subprocess.run(["clang++", "-dynamiclib", str(root / "provider.o"),
                         "-o", str(provider), "-install_name",
                         "@rpath/libvellum-skia-dawn-provider-0123456789ab.dylib",
-                        "-Wl,-dead_strip", f"-Wl,-exported_symbols_list,{list_file}",
+                        "-Wl,-dead_strip", f"-Wl,-exported_symbols_list,{link_list}",
                         f"-Wl,-map,{link_map}"], check=True, capture_output=True)
         subprocess.run(["clang++", "-std=c++17", "-O1", str(root / "consumer.cpp"), "-o",
                         str(root / "consumer"), str(provider), f"-Wl,-rpath,{root}"],
@@ -594,9 +710,10 @@ class LinkedControlTests(unittest.TestCase):
         return ["check", "--manifests", str(manifests), "--exports", str(list_file),
                 "--build-dir", str(root), "--provider", str(provider), "--provider-map", str(link_map)]
 
-    def run_check(self, exports: list[str], provider_flags: tuple[str, ...] = ()) -> tuple[int, set[str]]:
+    def run_check(self, exports: list[str], provider_flags: tuple[str, ...] = (),
+                  generate: bool = False) -> tuple[int, set[str]]:
         with tempfile.TemporaryDirectory() as tmp:
-            argv = self.build(Path(tmp), exports, provider_flags)
+            argv = self.build(Path(tmp), exports, provider_flags, generate)
             provider = Path(argv[argv.index("--provider") + 1])
             return pe.main(argv), pe.image_exports(provider)
 
@@ -640,6 +757,37 @@ class LinkedControlTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn("compiles hidden", stderr.getvalue())
         self.assertIn(STATIC_SYMBOL, stderr.getvalue())
+
+    LATER_PROVIDER = PROVIDER_SOURCE.replace("int keep() { return 1; }",
+                                             "int keep() { return 1; }\nint later() { return 2; }")
+    LATER_CONSUMER = """\
+namespace vellum { int keep(); int later(); }
+int main() { return vellum::keep() + vellum::later(); }
+"""
+
+    def test_a_strong_function_a_consumer_starts_calling_exports_without_a_list_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = self.build(Path(tmp), [KEEP], generate=True, provider_source=self.LATER_PROVIDER,
+                              consumer_source=self.LATER_CONSUMER)
+            provider = Path(argv[argv.index("--provider") + 1])
+            self.assertIn("__ZN6vellum5laterEv", pe.image_exports(provider))
+            self.assertEqual(pe.main(argv), 0)
+
+    def test_without_the_generated_list_that_consumer_does_not_link(self) -> None:
+        # The control for the test above: the committed list alone does not
+        # name later(), so the consumer's link fails.
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.build(Path(tmp), [KEEP], generate=False, provider_source=self.LATER_PROVIDER,
+                           consumer_source=self.LATER_CONSUMER)
+
+    def test_a_weak_static_still_needs_its_list_entry_with_the_generated_list(self) -> None:
+        # The generated list exports strong definitions only: a
+        # default-visibility weak static the consumer coalesces still fails.
+        status, exported = self.run_check([KEEP], generate=True)
+        self.assertIn(BUMP, exported)
+        self.assertNotIn(STATIC_SYMBOL, exported)
+        self.assertEqual(status, 1)
 
     def test_a_shared_static_the_provider_keeps_private_fails(self) -> None:
         # bump() keeps the provider's copy alive but unexported: two copies.
@@ -733,12 +881,49 @@ class PublicApiTests(unittest.TestCase):
             self.assertEqual(len(failures), 1)
             self.assertEqual(pe.main(["public", "--prefix", str(prefix)]), 2)
 
+    def public_check(self, defined: "pe.Definitions", exported: set[str]) -> tuple[int, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = self.prefix(Path(tmp), {"fixture/api.hpp": FIXTURE_HEADER})
+            argv = ["public", "--prefix", str(prefix), "--provider", "/tmp/p", "--provider-map", "/tmp/m"]
+            stderr = io.StringIO()
+            with mock.patch.object(pe, "map_definitions", return_value=defined), \
+                    mock.patch.object(pe, "image_exports", return_value=exported), \
+                    contextlib.redirect_stderr(stderr):
+                return pe.main(argv), stderr.getvalue()
+
+    def test_a_public_symbol_another_image_exports_counts(self) -> None:
+        paint = "__ZN6vellum7fixture6Widget5paintEv"
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = self.prefix(Path(tmp), {"fixture/api.hpp": FIXTURE_HEADER})
+            base = ["public", "--prefix", str(prefix), "--provider", "/tmp/p", "--provider-map", "/tmp/m"]
+            exports = {"/tmp/p": set(), "/tmp/sd": {paint}}
+            with mock.patch.object(pe, "map_definitions", return_value=pe.Definitions({paint})), \
+                    mock.patch.object(pe, "image_exports", side_effect=lambda image: exports[str(image)]), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(pe.main(base), 1)
+                self.assertEqual(pe.main(base + ["--also-exported-by", "/tmp/sd"]), 0)
+
+    def test_a_public_symbol_the_provider_compiles_hidden_is_reported_not_failed(self) -> None:
+        paint = "__ZN6vellum7fixture6Widget5paintEv"
+        status, err = self.public_check(pe.Definitions({paint}, hidden={paint}), set())
+        self.assertEqual(status, 0, err)
+        self.assertIn("compiles hidden", err)
+        self.assertIn(paint, err)
+        # The same symbol at default visibility and not exported still fails.
+        status, err = self.public_check(pe.Definitions({paint}), set())
+        self.assertEqual(status, 1)
+        self.assertIn(paint, err)
+
     def test_type_metadata_is_exported_by_pattern(self) -> None:
         rules = [r for r in pe.render({"__ZN6vellum7fixture13free_functionEi"}).splitlines()
                  if r and not r.startswith("#")]
         for symbol in ("__ZTIN6vellum7fixture5ShapeE", "__ZTVN6vellum7fixture5ShapeE",
                        "__ZTSN11gpu_runtime10GpuSurfaceE"):
             self.assertTrue(any(__import__("fnmatch").fnmatchcase(symbol, r) for r in rules), symbol)
+class CommittedListTests(unittest.TestCase):
+    def test_the_committed_list_matches_the_committed_manifests(self) -> None:
+        self.assertEqual(pe.main(["write", "--check"]), 0)
+        self.assertEqual(pe.main(["check"]), 0)
 
 
 if __name__ == "__main__":

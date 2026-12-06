@@ -782,10 +782,11 @@ else()
         "native_trace_test.cpp")
 endif()
 
-# An image other than the foundation traces through the foundation's Perfetto
-# (VELLUM_ENABLE_TRACING). The test executable links the foundation and nothing
-# else that carries Perfetto, the way a plug-in's own objects do, so a dropped
-# export fails its link. check_tracing.py also requires that it defines no
+# An image other than the one holding the runtime unit traces through that
+# image's Perfetto (VELLUM_ENABLE_TRACING): the provider on macOS, the
+# foundation library elsewhere. The test executable links the foundation unit
+# and nothing else that carries Perfetto, the way a plug-in's own objects do, so
+# a dropped export fails its link. check_tracing.py also requires that it defines no
 # Perfetto runtime of its own.
 if(VELLUM_ENABLE_TRACING AND TARGET Vellum::MirrorFoundation)
     vellum_add_framework_test(trace-consumer

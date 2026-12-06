@@ -4,9 +4,8 @@
 # newest landed export receipt, fetches and digest-checks every pinned input
 # the closures name, produces the generated inputs, and writes the target plan
 # this file instantiates. The mirrored targets keep their closure names inside
-# the build graph; the package exposes them only as two shared libraries and
-# the `Vellum::MirrorFoundation` / `Vellum::MirrorCanvas` identities, installed
-# under the package's mirror/ subtree.
+# the build graph; the package exposes them only as `Vellum::Mirror<Unit>`
+# targets, installed under the package's mirror/ subtree.
 #
 # GPU and canvas resolve Skia/Dawn through the same installed provider. Mirror
 # libraries forward their public namespace, while the provider owns the
@@ -213,13 +212,6 @@ function(_vellum_mirror_add_dependency name)
     set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
     set(_binary "${CMAKE_BINARY_DIR}/_deps/vellum-mirror-build/${name}")
     add_subdirectory("${VELLUM_MIRROR_DEP_${_key}_DIR}" "${_binary}" EXCLUDE_FROM_ALL SYSTEM)
-    _vellum_mirror_targets_in(_dep_targets "${VELLUM_MIRROR_DEP_${_key}_DIR}")
-    foreach(_dep_target IN LISTS _dep_targets)
-        get_target_property(_dep_type "${_dep_target}" TYPE)
-        if(_dep_type STREQUAL "STATIC_LIBRARY")
-            set_property(GLOBAL APPEND PROPERTY VELLUM_MIRROR_DEP_ARCHIVES "${_dep_target}")
-        endif()
-    endforeach()
     foreach(_name IN LISTS _vellum_mirror_option_names)
         if(DEFINED _vellum_mirror_saved_${_name})
             set(${_name} "${_vellum_mirror_saved_${_name}}"
@@ -311,46 +303,18 @@ function(_vellum_mirror_declared_recipe_usage target)
     endforeach()
 endfunction()
 
-# Names the mirror images must not export. Third-party code is linked normally
-# (one image may need another's copy of nothing: each image carries its own),
-# and every symbol the recipe's third-party archives define is left unexported
-# at link time, so a mirror dylib exports the vellum:: namespace and the
-# documented C entry points and a Pulp build that defines the same names cannot
-# interpose or coalesce them. The list is generated from the archives
-# (tools/mirror/third_party_unexports.py), so a dependency bump needs no edit;
-# tools/mirror/third_party_unexports.txt adds names from the mirror's own
-# vendored objects, which are not archives of their own.
-#
-# Perfetto (vellum-perfetto, VELLUM_ENABLE_TRACING) is the one deliberate
-# exception: it is not a mirror dependency archive, so its names stay exported
-# from the foundation library. That is how the provider and any consumer image
-# (a plug-in's own trace macros) reach the process's one Perfetto runtime.
-# Adding it here would split tracing into one runtime per image; the framework
-# tests' trace-consumer test fails to link if it happens.
-get_property(_vellum_dep_archives GLOBAL PROPERTY VELLUM_MIRROR_DEP_ARCHIVES)
-list(REMOVE_DUPLICATES _vellum_dep_archives)
-set(_vellum_dep_archive_files)
-foreach(_archive IN LISTS _vellum_dep_archives)
-    list(APPEND _vellum_dep_archive_files "$<TARGET_FILE:${_archive}>")
-endforeach()
-set(VELLUM_MIRROR_UNEXPORTS "${CMAKE_CURRENT_BINARY_DIR}/vellum-mirror-third-party.unexports")
-add_custom_command(OUTPUT "${VELLUM_MIRROR_UNEXPORTS}"
-    COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/mirror/third_party_unexports.py"
-        --extra "${PROJECT_SOURCE_DIR}/tools/mirror/third_party_unexports.txt"
-        --out "${VELLUM_MIRROR_UNEXPORTS}" ${_vellum_dep_archive_files}
-    DEPENDS ${_vellum_dep_archives}
-        "${PROJECT_SOURCE_DIR}/tools/mirror/third_party_unexports.py"
-        "${PROJECT_SOURCE_DIR}/tools/mirror/third_party_unexports.txt"
-    COMMAND_EXPAND_LISTS
-    VERBATIM)
-add_custom_target(vellum-mirror-third-party-unexports DEPENDS "${VELLUM_MIRROR_UNEXPORTS}")
+# Third-party code stays private to the image that links it: on macOS the
+# provider's exported-symbols list names only Vellum's namespaces, its C entry
+# points and, in a tracing build, Perfetto (cmake/VellumSkiaDawn.cmake), so a
+# Pulp build that defines the same third-party names cannot interpose or
+# coalesce them.
 
 # VELLUM_ENABLE_TRACING: the switch the framework's trace header reads rides on
 # the same compile usage every mirrored target and framework test takes.
 if(VELLUM_ENABLE_TRACING)
     target_compile_definitions(vellum-tracing INTERFACE PULP_TRACING_ENABLED=1)
-    # Perfetto's objects reach the foundation library, which must not carry the
-    # build host's paths either.
+    # Perfetto's objects reach the provider, which must not carry the build
+    # host's paths either.
     target_compile_options(vellum-perfetto PRIVATE ${_vellum_mirror_prefix_maps})
 endif()
 
@@ -626,11 +590,39 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 endif()
 
 # ── Package libraries ──────────────────────────────────────────────────────
-# One shared library per unit, each holding every object of its mirrored
-# targets, so a consumer image has exactly one definition of each mirrored
-# symbol however many units it links.
+# Each mirrored symbol has exactly one definition in a consumer's process.
+#
+# On macOS every unit's objects live in the provider, the one Vellum image a
+# plug-in loads: each image costs dyld time, so a plug-in that loaded one
+# library per unit paid for nine. A unit's package target is an interface on
+# the provider, so a CMake consumer links and bundles the provider alone. Each
+# unit still installs a small library of its own name that re-exports the
+# provider, for consumers that link the files runtime-images.json lists.
+#
+# Elsewhere each unit is one shared library holding every object of its
+# mirrored targets, and Skia-consuming units forward to the provider.
 set(VELLUM_MIRROR_INSTALL_DIR "mirror")
 set(_vellum_mirror_unit_libraries)
+set(_vellum_mirror_unit_images)
+if(_vellum_mirror_darwin)
+    # The system frameworks the units' objects call, view-core's embedded
+    # WebView (WKWebView) included.
+    target_link_libraries(vellum-skia-dawn-provider PRIVATE
+        "-framework Accelerate"
+        "-framework AppKit"
+        "-framework CoreFoundation"
+        "-framework CoreGraphics"
+        "-framework CoreServices"
+        "-framework CoreText"
+        "-framework Foundation"
+        "-framework IOKit"
+        "-framework Security"
+        "-framework SystemConfiguration"
+        "-framework UniformTypeIdentifiers"
+        "-framework UserNotifications"
+        "-framework WebKit"
+        bsm)
+endif()
 foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
     _vellum_mirror_key(_ukey "${_vellum_mirror_unit}")
     set(_library "vellum-mirror-${_vellum_mirror_unit}")
@@ -638,16 +630,27 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
     string(SUBSTRING "${_export_suffix}" 0 1 _first)
     string(SUBSTRING "${_export_suffix}" 1 -1 _rest)
     string(TOUPPER "${_first}" _first)
-    add_library("${_library}" SHARED "${PROJECT_SOURCE_DIR}/tools/mirror/unit_anchor.cpp")
-    vellum_runtime_source_checked("${_library}")
+    if(_vellum_mirror_darwin)
+        # The package target, and the forwarding image raw-path consumers link.
+        set(_image "${_library}-image")
+        add_library("${_library}" INTERFACE)
+        add_library("${_image}" SHARED "${PROJECT_SOURCE_DIR}/tools/mirror/unit_anchor.cpp")
+        list(APPEND _vellum_mirror_unit_images "${_image}")
+    else()
+        set(_image "${_library}")
+        add_library("${_library}" SHARED "${PROJECT_SOURCE_DIR}/tools/mirror/unit_anchor.cpp")
+    endif()
+    vellum_runtime_source_checked("${_image}")
     add_library("Vellum::Mirror${_first}${_rest}" ALIAS "${_library}")
     set_target_properties("${_library}" PROPERTIES
         EXPORT_NAME "Mirror${_first}${_rest}"
+        VELLUM_MIRROR_IMAGE "${_image}")
+    set_target_properties("${_image}" PROPERTIES
         OUTPUT_NAME "vellum-mirror-${_vellum_mirror_unit}${VELLUM_RUNTIME_IDENTITY_SUFFIX}"
         BUILD_WITH_INSTALL_RPATH ON
         INSTALL_RPATH "${_vellum_mirror_install_rpath}")
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-        set_target_properties("${_library}" PROPERTIES
+        set_target_properties("${_image}" PROPERTIES
             MACOSX_RPATH ON
             OSX_ARCHITECTURES ${_vellum_mirror_macos_architectures}
             MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
@@ -697,7 +700,33 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
     set_target_properties("${_library}" PROPERTIES
         VELLUM_MIRROR_WHOLE_TARGETS "${_whole}"
         VELLUM_MIRROR_IS_SKIA "${_skia}")
-    if(_skia)
+    if(_vellum_mirror_darwin)
+        # Every unit's objects go into the provider; earlier units' objects are
+        # already there, so the provider links no unit library.
+        set(_provider_whole ${_whole})
+        list(FILTER _provider_whole EXCLUDE REGEX "^gpu-runtime-device$")
+        list(FILTER _third_party EXCLUDE REGEX "^gpu-runtime-device$")
+        target_link_libraries(vellum-skia-dawn-provider PRIVATE
+            "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_provider_whole}>" ${_third_party})
+        # VELLUM_ENABLE_TRACING: the runtime target holds the Perfetto
+        # track-event storage, so the provider carries the one Perfetto in the
+        # process.
+        if(VELLUM_ENABLE_TRACING AND "pulp-runtime" IN_LIST _whole)
+            target_link_libraries(vellum-skia-dawn-provider PRIVATE
+                "$<LINK_LIBRARY:WHOLE_ARCHIVE,vellum-perfetto>")
+        endif()
+        target_link_libraries("${_library}" INTERFACE Vellum::SkiaDawnProvider ${_unit_links})
+        # The forwarding image: a provider binding keeps the re-export, and it
+        # defines no mirrored symbol.
+        target_sources("${_image}" PRIVATE
+            "${PROJECT_SOURCE_DIR}/tools/mirror/canvas_provider_anchor.cpp")
+        target_include_directories("${_image}" PRIVATE
+            "${VELLUM_MIRROR_SOURCE_DIR}/core/canvas/include")
+        target_compile_features("${_image}" PRIVATE cxx_std_20)
+        target_link_libraries("${_image}" PRIVATE vellum-skia-dawn-provider)
+        target_link_options("${_image}" PRIVATE
+            "LINKER:-reexport_library,$<TARGET_FILE:vellum-skia-dawn-provider>")
+    elseif(_skia)
         # The provider group owns every Skia-consuming mirror object. Keeping
         # these objects beside the pinned archives prevents private Skia
         # symbols from crossing a dylib boundary.
@@ -731,22 +760,6 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
                 ${_provider_unit_links})
         endif()
         target_link_libraries(vellum-skia-dawn-provider PRIVATE ${_third_party})
-        if(_vellum_mirror_darwin)
-            target_link_libraries(vellum-skia-dawn-provider PRIVATE
-                "-framework Accelerate"
-                "-framework AppKit"
-                "-framework CoreServices"
-                "-framework Security"
-                "-framework SystemConfiguration"
-                "-framework UniformTypeIdentifiers"
-                "-framework UserNotifications"
-                bsm)
-            # view-core's embedded WebView (web_view.cpp, the ports ledger
-            # adds it on macOS) drives WKWebView.
-            if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
-                target_link_libraries(vellum-skia-dawn-provider PRIVATE "-framework WebKit")
-            endif()
-        endif()
         # Retain a concrete provider binding in this otherwise empty frontend.
         # Loading the frontend must also load its re-exported provider.
         target_sources("${_library}" PRIVATE
@@ -758,10 +771,6 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         # provider while retaining a standalone direct-link contract.
         target_link_libraries("${_library}" PUBLIC
             Vellum::SkiaDawnProvider ${_unit_links})
-        if(_vellum_mirror_darwin)
-            target_link_options("${_library}" PRIVATE
-                "LINKER:-reexport_library,$<TARGET_FILE:vellum-skia-dawn-provider>")
-        endif()
     else()
         target_link_libraries("${_library}" PRIVATE
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_whole}>"
@@ -773,29 +782,13 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
     # VELLUM_ENABLE_TRACING: the runtime target holds the Perfetto track-event
     # storage, so its unit's library carries the one Perfetto in the process.
     # Later units reach it through their link on this library.
-    if(VELLUM_ENABLE_TRACING AND "pulp-runtime" IN_LIST _whole)
+    if(NOT _vellum_mirror_darwin AND VELLUM_ENABLE_TRACING AND "pulp-runtime" IN_LIST _whole)
         target_link_libraries("${_library}" PRIVATE
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,vellum-perfetto>")
     endif()
     set_target_properties("${_library}" PROPERTIES
         VELLUM_MIRROR_CARRIED_ARCHIVES "${_third_party}")
     if(_vellum_mirror_darwin)
-        target_link_libraries("${_library}" PRIVATE
-            "-framework Accelerate"
-            "-framework AppKit"
-            "-framework CoreFoundation"
-            "-framework CoreGraphics"
-            "-framework CoreServices"
-            "-framework CoreText"
-            "-framework Foundation"
-            "-framework IOKit"
-            "-framework Security"
-            "-framework SystemConfiguration"
-            "-framework UniformTypeIdentifiers"
-            "-framework UserNotifications"
-            bsm)
-    endif()
-    if(_skia AND _vellum_mirror_darwin)
         # Export only the mirrored namespaces this unit defines.
         set(_exports "${CMAKE_CURRENT_BINARY_DIR}/vellum-mirror-${_vellum_mirror_unit}.exports")
         # The units' root namespace comes from the plan: pulp before the
@@ -811,20 +804,12 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
             file(APPEND "${_exports}"
                 "__ZN${_length}${VELLUM_MIRROR_BINARY_${_bkey}_NAMESPACE}*\n")
         endforeach()
-        target_link_options("${_library}" PRIVATE
+        target_link_options("${_image}" PRIVATE
             "LINKER:-exported_symbols_list,${_exports}")
-        set_property(TARGET "${_library}" APPEND PROPERTY LINK_DEPENDS "${_exports}")
-    elseif(NOT _skia AND _vellum_mirror_darwin)
-        # ld takes an export list or an unexport list, not both: the units
-        # that have no export list leave the third-party names out.
-        target_link_options("${_library}" PRIVATE
-            "LINKER:-unexported_symbols_list,${VELLUM_MIRROR_UNEXPORTS}")
-        set_property(TARGET "${_library}" APPEND PROPERTY LINK_DEPENDS
-            "${VELLUM_MIRROR_UNEXPORTS}")
-        add_dependencies("${_library}" vellum-mirror-third-party-unexports)
+        set_property(TARGET "${_image}" APPEND PROPERTY LINK_DEPENDS "${_exports}")
     endif()
     if(_vellum_mirror_darwin)
-        target_link_options("${_library}" PRIVATE "LINKER:-dead_strip_dylibs")
+        target_link_options("${_image}" PRIVATE "LINKER:-dead_strip_dylibs")
     endif()
     target_compile_definitions("${_library}" INTERFACE
         ${VELLUM_MIRROR_UNIT_${_ukey}_DEFINITIONS})
@@ -844,6 +829,34 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
     list(APPEND _vellum_mirror_unit_libraries "${_library}")
 endforeach()
 
+# Service discovery (ServiceBrowser, ServicePublisher and the Bonjour backend
+# they install) is its own library on macOS. The backend imports the DNSService API,
+# which can raise the Local Network prompt; kept out of the provider, a plug-in
+# that does not use discovery never loads that code. The library holds the two
+# objects from the events unit and binds everything else from the provider.
+if(_vellum_mirror_darwin AND TARGET pulp-events)
+    add_library(vellum-mirror-service-discovery SHARED
+        "$<FILTER:$<TARGET_OBJECTS:pulp-events>,INCLUDE,/(service_discovery|bonjour_backend)\\.cpp\\.o$>")
+    add_library(Vellum::MirrorServiceDiscovery ALIAS vellum-mirror-service-discovery)
+    vellum_runtime_source_checked(vellum-mirror-service-discovery)
+    set_target_properties(vellum-mirror-service-discovery PROPERTIES
+        EXPORT_NAME MirrorServiceDiscovery
+        LINKER_LANGUAGE CXX
+        OUTPUT_NAME "vellum-mirror-service-discovery${VELLUM_RUNTIME_IDENTITY_SUFFIX}"
+        BUILD_WITH_INSTALL_RPATH ON
+        INSTALL_RPATH "${_vellum_mirror_install_rpath}"
+        MACOSX_RPATH ON
+        OSX_ARCHITECTURES ${_vellum_mirror_macos_architectures}
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
+    target_link_libraries(vellum-mirror-service-discovery
+        PUBLIC vellum-mirror-foundation
+        PRIVATE vellum-skia-dawn-provider "-framework CoreFoundation")
+    target_link_options(vellum-mirror-service-discovery PRIVATE "LINKER:-dead_strip_dylibs")
+    install(TARGETS vellum-mirror-service-discovery
+        EXPORT VellumMirrorTargets
+        LIBRARY DESTINATION "${VELLUM_MIRROR_INSTALL_DIR}/lib")
+endif()
+
 # Raw-path consumers use the same filenames as the exported CMake targets, and
 # compile with the same definitions the unit libraries carry as usage
 # requirements (the shared log registry, <vellum/runtime/log.hpp>).
@@ -851,9 +864,9 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/runtime-images.json" CONTENT
 "{
   \"compile_definitions\": [\"VELLUM_RUNTIME_LOG_SHARED_STATE=1\"],
   \"provider\": \"${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:vellum-skia-dawn-provider>\",
-  \"canvas\": \"${VELLUM_MIRROR_INSTALL_DIR}/lib/$<TARGET_FILE_NAME:vellum-mirror-canvas>\",
-  \"foundation\": \"${VELLUM_MIRROR_INSTALL_DIR}/lib/$<TARGET_FILE_NAME:vellum-mirror-foundation>\",
-  \"state-core\": \"${VELLUM_MIRROR_INSTALL_DIR}/lib/$<TARGET_FILE_NAME:vellum-mirror-state-core>\"
+  \"canvas\": \"${VELLUM_MIRROR_INSTALL_DIR}/lib/$<TARGET_FILE_NAME:$<TARGET_PROPERTY:vellum-mirror-canvas,VELLUM_MIRROR_IMAGE>>\",
+  \"foundation\": \"${VELLUM_MIRROR_INSTALL_DIR}/lib/$<TARGET_FILE_NAME:$<TARGET_PROPERTY:vellum-mirror-foundation,VELLUM_MIRROR_IMAGE>>\",
+  \"state-core\": \"${VELLUM_MIRROR_INSTALL_DIR}/lib/$<TARGET_FILE_NAME:$<TARGET_PROPERTY:vellum-mirror-state-core,VELLUM_MIRROR_IMAGE>>\"
 }
 ")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/runtime-images.json" DESTINATION "share/vellum")
@@ -966,6 +979,10 @@ endforeach()
 install(TARGETS ${_vellum_mirror_unit_libraries}
     EXPORT VellumMirrorTargets
     LIBRARY DESTINATION "${VELLUM_MIRROR_INSTALL_DIR}/lib")
+if(_vellum_mirror_unit_images)
+    install(TARGETS ${_vellum_mirror_unit_images}
+        LIBRARY DESTINATION "${VELLUM_MIRROR_INSTALL_DIR}/lib")
+endif()
 install(EXPORT VellumMirrorTargets
     NAMESPACE Vellum::
     DESTINATION "${VELLUM_MIRROR_INSTALL_DIR}/lib/cmake/VellumMirror")

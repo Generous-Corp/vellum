@@ -40,7 +40,9 @@ check     with manifests: fails when one names a symbol the list does not
           build and fails when one needs a symbol the built provider does not
           export, taking the provider's definitions from its link map (kept
           and dead-stripped), so a definition the list let the linker strip
-          still counts.
+          still counts. It also fails when the built provider exports more
+          than MAX_WEAK_EXPORTS weak definitions: dyld coalesces each one
+          across every loaded image when a plug-in loads.
 
 public    lists the out-of-line functions, constructors, destructors and data
           that the installed public headers declare in Vellum's namespaces, from
@@ -422,36 +424,46 @@ class Definitions(set):
     export them, so each image that uses one keeps its own copy by the
     compiler's choice, not by the list's."""
 
-    def __init__(self, symbols=(), hidden=()) -> None:
+    def __init__(self, symbols=(), hidden=(), weak=()) -> None:
         super().__init__(symbols)
         self.hidden = set(hidden)
+        self.weak = set(weak)
+
+    @property
+    def strong(self) -> set[str]:
+        """Default-visibility, non-weak definitions: the provider's link
+        exports each of these whatever the committed list says (link-list)."""
+        return set(self) - self.hidden - self.weak
 
 
 # `nm -m` record of a defined global: "<addr> (<seg>,<sect>) [weak ][private ]external <name>".
-_NM_GLOBAL = re.compile(r"^[0-9a-f]+ \([^)]*\) (?:weak )?(private )?external (\S.*)$")
+# nm marks some definitions before the name ("[cold func]", "[no dead strip]").
+_NM_GLOBAL = re.compile(r"^[0-9a-f]+ \([^)]*\) (weak )?(private )?external (?:\[[^\]]*\] )*(\S.*)$")
 
 
-def _nm_globals(output: str, members: set[str] | None) -> tuple[set[str], set[str]]:
-    """(owned globals, owned private externs) from `nm -m -U` output. For an
-    archive, only the listed `members` count."""
-    defined: set[str] = set()
-    hidden: set[str] = set()
+def _nm_globals(output: str, members: set[str] | None, skip: frozenset[str] = frozenset()) -> Definitions:
+    """Owned globals from `nm -m -U` output, with the private externs in
+    `.hidden` and the weak ones in `.weak`. For an archive, only the listed
+    `members` count; with `members` None, every member not in `skip` does."""
+    found = Definitions()
     current = None
     previous_blank = True
     for line in output.split("\n"):
         if not line:
             previous_blank = True
             continue
-        if members is not None and previous_blank and line.endswith(":"):
+        if previous_blank and line.endswith(":"):
             current = line[:-1]
-        elif members is None or current in members:
+        elif (members is None and current not in skip) or (members is not None and current in members):
             match = _NM_GLOBAL.match(line)
-            if match and owned(match.group(2)):
-                defined.add(match.group(2))
+            if match and owned(match.group(3)):
+                found.add(match.group(3))
+                if match.group(2):
+                    found.hidden.add(match.group(3))
                 if match.group(1):
-                    hidden.add(match.group(2))
+                    found.weak.add(match.group(3))
         previous_blank = False
-    return defined, hidden
+    return found
 
 
 def input_definitions(link_map: Path, objects: dict[int, str]) -> Definitions:
@@ -481,9 +493,10 @@ def input_definitions(link_map: Path, objects: dict[int, str]) -> Definitions:
             plain.append(path)
     found = Definitions()
     for path, members in [*((p, None) for p in plain), *archives.items()]:
-        defined, hidden = _nm_globals(run(["nm", "-m", "-U", str(path)]), members)
-        found |= defined
-        found.hidden |= hidden
+        part = _nm_globals(run(["nm", "-m", "-U", str(path)]), members)
+        found |= part
+        found.hidden |= part.hidden
+        found.weak |= part.weak
     return found
 
 
@@ -529,7 +542,7 @@ def map_definitions(link_map: Path, provider: Path) -> set[str]:
     if omitted:
         raise InspectionError(f"{link_map}: omits {len(omitted)} Vellum-owned definition(s) its "
                               f"inputs define, e.g. {omitted[0]}")
-    return Definitions(set(kept) | dead, inputs.hidden)
+    return Definitions(set(kept) | dead, inputs.hidden, inputs.weak)
 
 
 def needed(binaries: list[Path], provider: Path, definitions: set[str] | None = None) -> set[str]:
@@ -571,6 +584,22 @@ def image_exports(library: Path) -> set[str]:
         if len(fields) >= 2 and (fields[0].startswith("0x") or fields[0] == "[re-export]"):
             found.add(fields[1])
     return found
+
+
+# How many weak definitions the provider may export. Each one makes dyld search
+# every loaded image to coalesce it when a plug-in loads: a namespace-wide list
+# exported about 2,000 and took a plug-in's load from about 3.7 ms to 9 ms,
+# while the consumer-derived list exports under 60.
+MAX_WEAK_EXPORTS = 150
+
+
+def weak_exports(library: Path) -> list[str]:
+    """The Vellum-owned weak definitions a built image exports. Perfetto's,
+    exported in a tracing build only, are its own."""
+    return sorted(fields[1] for fields in (line.split() for line in
+                  run(["xcrun", "dyld_info", "-exports", str(library)]).splitlines())
+                  if len(fields) >= 3 and fields[0].startswith("0x") and "[weak-def]" in fields[2:]
+                  and owned(fields[1]))
 
 
 def read_symbols(path: Path) -> set[str]:
@@ -640,7 +669,12 @@ def cmd_collect(args: argparse.Namespace) -> int:
     if not binaries:
         raise UsageError("no Mach-O file here links the provider")
     definitions = map_definitions(args.provider_map, args.provider) if args.provider_map else None
-    text = "".join(f"{s}\n" for s in sorted(needed(binaries, args.provider, definitions)))
+    need = needed(binaries, args.provider, definitions)
+    # The link exports every strong definition of its own inputs (link-list),
+    # so a manifest names only what that leaves out.
+    if definitions is not None:
+        need -= definitions.strong
+    text = "".join(f"{s}\n" for s in sorted(need))
     if args.out:
         args.out.write_text(text, encoding="utf-8")
     else:
@@ -806,17 +840,35 @@ def _public(args: argparse.Namespace, compiler: list[str]) -> int:
         print(f"provider_exports: {failure}", file=sys.stderr)
     if failures:
         raise InspectionError(f"{len(failures)} public header(s) could not be read")
-    if args.provider:
+    if args.provider and not args.out:
         if not args.provider_map:
             raise UsageError("--provider needs --provider-map")
         defined = map_definitions(args.provider_map, args.provider)
-        absent = sorted((symbols & defined) - image_exports(args.provider))
+        # A declaration the provider compiles hidden (an inline definition
+        # under -fvisibility-inlines-hidden) cannot be exported; each image
+        # that uses it keeps its own copy.
+        hidden = sorted((symbols & defined) & getattr(defined, "hidden", set()))
+        if hidden:
+            print(f"provider_exports: {len(hidden)} public symbol(s) the provider compiles hidden; "
+                  "each image keeps its own copy:", file=sys.stderr)
+            for symbol in hidden[:20]:
+                print(f"  {symbol}", file=sys.stderr)
+        exported = image_exports(args.provider)
+        for image in args.also_exported_by:
+            exported |= image_exports(image)
+        absent = sorted((symbols & defined) - set(hidden) - exported)
         if absent:
             report("the installed public headers declare", absent)
             return 1
         print(f"provider_exports: {len(symbols & defined)} public symbol(s) the provider defines "
               "are all exported", file=sys.stderr)
         return 0
+    if args.provider_map:
+        # The provider's link exports every strong definition of its inputs
+        # (link-list): the manifest keeps only what that leaves out.
+        if not args.provider:
+            raise UsageError("--provider-map needs --provider")
+        symbols -= map_definitions(args.provider_map, args.provider).strong
     text = HEADER_PUBLIC + "".join(f"{s}\n" for s in sorted(symbols))
     if args.out:
         args.out.write_text(text, encoding="utf-8")
@@ -829,9 +881,59 @@ def _public(args: argparse.Namespace, compiler: list[str]) -> int:
 HEADER_PUBLIC = """\
 # GENERATED by scripts/provider_exports.py public; do not edit by hand.
 # Out-of-line functions, constructors, destructors and data that Vellum's
-# installed public headers declare. The provider exports the ones it defines,
-# whether or not a known consumer calls them yet.
+# installed public headers declare, less the strong definitions the provider's
+# link exports on its own (link-list). The provider exports the ones it
+# defines, whether or not a known consumer calls them yet.
 """
+
+
+def input_strong(paths: list[Path], skip: frozenset[str] = frozenset()) -> set[str]:
+    """The Vellum-owned, default-visibility, non-weak definitions in object
+    files and archives (every archive member not named in `skip`)."""
+    strong: set[str] = set()
+    for path in paths:
+        if not path.is_file():
+            raise InspectionError(f"{path}: link input is missing")
+        strong |= _nm_globals(run(["nm", "-m", "-U", str(path)]), None, skip).strong
+    return strong
+
+
+def cmd_link_list(args: argparse.Namespace) -> int:
+    """The list the provider links with: the committed rules, then every strong
+    Vellum-owned definition its own inputs carry. A function or method a
+    consumer starts calling is exported without a list edit; weak definitions
+    stay as the committed list names them, because each one exported costs a
+    coalescing search at load. An archive member named with --skip-member is
+    left out: what it defines is not exported, so the link dead-strips it."""
+    try:
+        rules = args.rules.read_text(encoding="utf-8")
+    except OSError as error:
+        raise UsageError(f"{args.rules}: cannot be read: {error}") from error
+    strong = sorted(input_strong(args.inputs, frozenset(args.skip_member)))
+    text = rules.rstrip("\n") + "\n\n# Strong definitions of the provider's own inputs (link-list).\n" + \
+        "".join(literal_pattern(s) + "\n" for s in strong
+                if not any(c in s for c in "*?[]\\") and not any(c.isspace() for c in s))
+    if not args.out.is_file() or args.out.read_text(encoding="utf-8") != text:
+        args.out.write_text(text, encoding="utf-8")
+    print(f"provider_exports: {len(strong)} strong definition(s) exported from {len(args.inputs)} input(s)",
+          file=sys.stderr)
+    return 0
+
+
+def cmd_prune(args: argparse.Namespace) -> int:
+    """Drop from the committed manifests every symbol the provider's inputs
+    define strong: link-list exports those."""
+    strong = map_definitions(args.provider_map, args.provider).strong
+    if not args.manifests.is_dir():
+        raise UsageError(f"{args.manifests}: not a directory of consumer manifests")
+    for file in sorted(args.manifests.glob("*.symbols")):
+        lines = file.read_text(encoding="utf-8").splitlines(keepends=True)
+        kept = [line for line in lines if line.startswith("#") or line.strip() not in strong]
+        if len(kept) != len(lines):
+            file.write_text("".join(kept), encoding="utf-8")
+        print(f"provider_exports: {file.name}: {len(lines) - len(kept)} strong symbol(s) dropped, "
+              f"{len(kept)} line(s) kept", file=sys.stderr)
+    return 0
 
 
 def cmd_write(args: argparse.Namespace) -> int:
@@ -902,6 +1004,27 @@ def cmd_check(args: argparse.Namespace) -> int:
             status = 1
         else:
             print(f"provider_exports: {len(binaries)} in-tree consumer(s) covered", file=sys.stderr)
+        weak = weak_exports(args.provider)
+        # A second reader for the same count: nm's view of the image. A
+        # changed dyld_info listing would read as no weak exports and pass.
+        # dyld_info marks a thread-local variable [per-thread] and not
+        # [weak-def], so nm's thread-local entries stay out of the comparison.
+        nm_listing = "\n".join(line for line in run(["nm", "-m", "-gU", str(args.provider)]).split("\n")
+                               if "(__DATA,__thread_" not in line)
+        nm_weak = sorted(_nm_globals(nm_listing, None).weak)
+        if weak != nm_weak:
+            raise InspectionError(f"{args.provider}: dyld_info reads {len(weak)} weak export(s), "
+                                  f"nm reads {len(nm_weak)}; one listing was not understood")
+        if len(weak) > args.max_weak_exports:
+            print(f"provider_exports: the provider exports {len(weak)} weak definitions, more than "
+                  f"{args.max_weak_exports}; each costs dyld a search of every loaded image at load. "
+                  f"A namespace-wide export rule is the usual cause. For example:", file=sys.stderr)
+            for symbol in weak[:10]:
+                print(f"  {symbol}", file=sys.stderr)
+            status = 1
+        else:
+            print(f"provider_exports: {len(weak)} weak definition(s) exported "
+                  f"(ceiling {args.max_weak_exports})", file=sys.stderr)
     return status
 
 
@@ -923,6 +1046,7 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--build-dir", type=Path)
     check.add_argument("--provider", type=Path)
     check.add_argument("--provider-map", type=Path)
+    check.add_argument("--max-weak-exports", type=int, default=MAX_WEAK_EXPORTS)
     public = sub.add_parser("public")
     public.add_argument("--prefix", type=Path, help="an installed Vellum SDK prefix (its headers)")
     public.add_argument("--install-build", type=Path,
@@ -930,10 +1054,24 @@ def main(argv: list[str] | None = None) -> int:
     public.add_argument("--out", type=Path)
     public.add_argument("--provider", type=Path)
     public.add_argument("--provider-map", type=Path)
+    public.add_argument("--also-exported-by", action="append", default=[], type=Path,
+                        help="another installed image that exports part of the public API")
     public.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 4))
-    args = parser.parse_args(argv)
+    link_list = sub.add_parser("link-list")
+    link_list.add_argument("--rules", required=True, type=Path)
+    link_list.add_argument("--out", required=True, type=Path)
+    link_list.add_argument("--skip-member", action="append", default=[],
+                           help="an archive member (e.g. service_discovery.cpp.o) whose definitions stay unexported")
+    link_list.add_argument("inputs", nargs="*", type=Path)
+    prune = sub.add_parser("prune")
+    prune.add_argument("--provider", required=True, type=Path)
+    prune.add_argument("--provider-map", required=True, type=Path)
+    prune.add_argument("--manifests", type=Path, default=DEFAULT_MANIFESTS)
+    # A CMake generator expression that selects nothing passes an empty
+    # argument; it means no option, not an empty value.
+    args = parser.parse_args([a for a in (sys.argv[1:] if argv is None else argv) if a != ""])
     command = {"collect": cmd_collect, "write": cmd_write, "check": cmd_check,
-               "public": cmd_public}[args.command]
+               "public": cmd_public, "link-list": cmd_link_list, "prune": cmd_prune}[args.command]
     try:
         return command(args)
     except UsageError as error:

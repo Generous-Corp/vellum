@@ -441,6 +441,8 @@ if(VELLUM_BUILD_TESTS)
                     --install-build "${CMAKE_CURRENT_BINARY_DIR}"
                     --provider "$<TARGET_FILE:vellum-skia-dawn-provider>"
                     --provider-map "${VELLUM_PROVIDER_LINK_MAP}"
+                    # Service discovery's own library exports its part of the API.
+                    "$<$<TARGET_EXISTS:vellum-mirror-service-discovery>:--also-exported-by=$<TARGET_FILE:vellum-mirror-service-discovery>>"
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
             set_tests_properties(vellum.provider-public-api PROPERTIES TIMEOUT 900)
             # The provider is dead-stripped against its export list: unreachable
