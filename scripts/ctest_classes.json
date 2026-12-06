@@ -299,6 +299,8 @@
       "vellum.framework.plugin-view-host-offscreen-required-failure",
       "vellum.framework.plugin-view-host-reentrant-paint",
       "vellum.framework.plugin-view-host-reentrant-paint-required-failure",
+      "vellum.framework.plugin-view-host-teardown",
+      "vellum.framework.plugin-view-host-teardown-required-failure",
       "vellum.framework.runtime-effect-names-gpu",
       "vellum.framework.runtime-effect-names-gpu-required-failure",
       "vellum.framework.skia-surface-frames",
