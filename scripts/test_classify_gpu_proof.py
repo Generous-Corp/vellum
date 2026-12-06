@@ -598,6 +598,8 @@ class CheapLaneWorkflowTests(unittest.TestCase):
         # record the starting environment and the mode and prove nothing.
         "Record the starting environment for the in-VM sterile journey",
         "Choose where the sterile-consumer journey runs",
+        # Gated on merge_group alone, so it never runs in the cheap pull-request lane.
+        "Stop a proof whose merge group no longer exists",
     }
 
     def test_every_other_proof_step_skips_in_the_cheap_lane(self) -> None:
