@@ -591,6 +591,12 @@
     "vellum.framework.plugin-view-host-offscreen-required-failure": [
       "tools/framework-tests/plugin_view_host_offscreen_test.mm"
     ],
+    "vellum.framework.plugin-view-host-pointer-move": [
+      "tools/framework-tests/plugin_view_host_pointer_move_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-pointer-move-required-failure": [
+      "tools/framework-tests/plugin_view_host_pointer_move_test.mm"
+    ],
     "vellum.framework.plugin-view-host-reentrant-paint": [
       "tools/framework-tests/plugin_view_host_reentrant_paint_test.mm"
     ],
