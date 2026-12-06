@@ -11,7 +11,7 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SHA = re.compile(r"[0-9a-f]{40}\Z")
+SHA = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})\Z")
 ACTIVE_REQUIRED = {
     "README.md": (
         "Source authority for the selected mapped framework slices is active",

@@ -27,8 +27,8 @@ import sys
 from typing import Any, Callable
 
 WORKFLOW_PATH = ".github/workflows/gpu-macos.yml"
-QUEUE_BRANCH = re.compile(r"^gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}$")
-SHA = re.compile(r"^[0-9a-f]{40}$")
+QUEUE_BRANCH = re.compile(r"^gh-readonly-queue/main/pr-[1-9][0-9]*-(?:[0-9a-f]{64}|[0-9a-f]{40})$")
+SHA = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 # Every state of a run that has not finished.
 UNFINISHED = ("queued", "in_progress", "waiting", "pending", "requested")
 

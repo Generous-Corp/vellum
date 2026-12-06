@@ -110,7 +110,7 @@ jobs:
               path = Path(entry)
               receipt = json.loads(path.read_text(encoding="utf-8"))
               ref = receipt.get("pulp_sha")
-              if not isinstance(ref, str) or re.fullmatch(r"[0-9a-f]{40}", ref) is None:
+              if not isinstance(ref, str) or re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", ref) is None:
                   raise SystemExit(f"invalid committed mirror receipt Pulp SHA: {path}")
               refs.append(ref)
           if not refs:
@@ -257,7 +257,7 @@ jobs:
               path = Path(entry)
               receipt = json.loads(path.read_text(encoding="utf-8"))
               ref = receipt.get("pulp_sha")
-              if not isinstance(ref, str) or re.fullmatch(r"[0-9a-f]{40}", ref) is None:
+              if not isinstance(ref, str) or re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", ref) is None:
                   raise SystemExit(f"invalid committed mirror receipt Pulp SHA: {path}")
               refs.append(ref)
           if not refs:
@@ -283,7 +283,7 @@ jobs:
           import re
           pin = json.load(open("tools/provenance/mirror_edge_patterns.pin.json"))
           commit = pin["pulp_commit"]
-          if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+          if re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", commit) is None:
               raise SystemExit("mirror edge table pin is not a full commit SHA")
           print(commit)
           PY
@@ -467,7 +467,7 @@ jobs:
               values["delivery-sha"] = data.get("delivery_commit", "")
               values["promotion-path"] = promotion.as_posix()
           for name, value in values.items():
-              if name.endswith("sha") and value and re.fullmatch(r"[0-9a-f]{40}", value) is None:
+              if name.endswith("sha") and value and re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", value) is None:
                   raise SystemExit(f"{name} is not a full SHA")
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               for name, value in values.items():
@@ -533,7 +533,7 @@ jobs:
           else:
               cursor = json.loads(Path("provenance/pulp-observatory/cursor.json").read_text(encoding="utf-8"))
               ref = cursor["pulp"]["last_scanned_commit"]
-          if re.fullmatch(r"[0-9a-f]{40}", ref) is None:
+          if re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", ref) is None:
               raise SystemExit("committed Pulp evidence is not a full commit SHA")
           print(ref)
           PY
@@ -916,7 +916,7 @@ jobs:
           authority_start = record.get("authority_start_commit")
           if (
               not isinstance(authority_start, str)
-              or re.fullmatch(r"[0-9a-f]{40}", authority_start) is None
+              or re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", authority_start) is None
           ):
               raise SystemExit(
                   "pending record authority-start commit is not a full SHA"
@@ -1071,7 +1071,7 @@ jobs:
           if record.get("authority_record_ref") != os.environ["EXPECTED_AUTHORITY_REF"]:
               raise SystemExit("pending record does not name the checked-out authority ref")
           authority_start = record.get("authority_start_commit")
-          if not isinstance(authority_start, str) or re.fullmatch(r"[0-9a-f]{40}", authority_start) is None:
+          if not isinstance(authority_start, str) or re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", authority_start) is None:
               raise SystemExit("pending record authority-start commit is not a full SHA")
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               output.write(f"authority-start={authority_start}\n")
@@ -1094,7 +1094,7 @@ jobs:
               )
           )
           commit = cursor["pulp"]["last_scanned_commit"]
-          if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+          if re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", commit) is None:
               raise SystemExit("observatory Pulp cursor is not a full commit SHA")
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               output.write(f"pulp-sha={commit}\n")
@@ -1120,7 +1120,7 @@ jobs:
             observatory_vellum_target="$AUTHORITY_START_SHA"
           fi
           observatory_git_base="$VELLUM_GIT_BASE"
-          if [[ ! "$observatory_git_base" =~ ^[0-9a-f]{40}$ ]] ||
+          if [[ ! "$observatory_git_base" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] ||
              [[ "$observatory_git_base" == 0000000000000000000000000000000000000000 ]] ||
              ! git cat-file -e "$observatory_git_base^{commit}" 2>/dev/null; then
             observatory_git_base="$(git rev-parse HEAD^)"

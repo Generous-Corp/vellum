@@ -217,11 +217,11 @@ jobs:
           STOP_MODE: ${{ vars.VELLUM_DESTROYED_GROUP_STOP }}
         run: |
           set -euo pipefail
-          if [[ ! "$QUEUE_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}$ ]]; then
+          if [[ ! "$QUEUE_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-[1-9][0-9]*-([0-9a-f]{64}|[0-9a-f]{40})$ ]]; then
             echo "::notice::$QUEUE_REF is not a merge-queue ref; the proof runs"
             exit 0
           fi
-          [[ "$GROUP_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::GROUP_SHA has an unexpected form"; exit 1; }
+          [[ "$GROUP_SHA" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::GROUP_SHA has an unexpected form"; exit 1; }
           answer="$(mktemp "$RUNNER_TEMP/queue-ref.XXXXXX")"
           # The token reaches curl on stdin, never in its argument list.
           ask() {
@@ -248,7 +248,7 @@ jobs:
               runs "merge group $GROUP_SHA is live; the proof runs"
             elif [ "$code" = 404 ]; then
               state="is gone (HTTP 404)"
-            elif [ "$code" = 200 ] && [[ "$points" =~ ^[0-9a-f]{40}$ ]]; then
+            elif [ "$code" = 200 ] && [[ "$points" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]; then
               state="names $points"
             else
               runs "::warning::$QUEUE_REF could not be read (HTTP $code); the proof runs"

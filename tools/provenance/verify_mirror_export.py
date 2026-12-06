@@ -79,13 +79,13 @@ GENERATED_NORMALIZED_PATH = re.compile(r"^@build/core/runtime/generated/(?:[^/]+
 EXTERNAL_LINK_KEYS = {"dependency", "source", "pin", "asset_sha256"}
 EXTERNAL_CACHE_PATH = re.compile(r"^@[A-Za-z0-9_.-]+/")
 EXTERNAL_REPOSITORY = re.compile(r"^https://(?:github\.com|gitlab\.com|codeberg\.org|skia\.googlesource\.com|dawn\.googlesource\.com)/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*(?:\.git)?/?$")
-EMBEDDED_PIN = re.compile(r"(?:^|[-_/])([0-9a-f]{40})(?=$|[-_/])", re.IGNORECASE)
+EMBEDDED_PIN = re.compile(r"(?:^|[-_/])((?:[0-9a-f]{64}|[0-9a-f]{40}))(?=$|[-_/])", re.IGNORECASE)
 POLICY_KEYS = {
     "schema", "allowed_external_targets", "forbidden_target_pattern",
     "forbidden_path_prefixes", "forbidden_definition_pattern", "approved_unmirrored_edges",
     "scoped_external_targets",
 }
-SHA40 = re.compile(r"[0-9a-f]{40}\Z")
+SHA40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 PATCH_SET_KEYS = {"pulp_path", "pulp_blob", "key"}
 UTC = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")

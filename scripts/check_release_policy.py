@@ -172,7 +172,7 @@ SECRET_ISOLATED = (SIGNING_WORKFLOW, VERSION_WORKFLOW)
 # a file named after one (`immutable-releases.json`) is not a read.
 ADMIN_ENDPOINT = re.compile(r"repos/[^\s\"']*?/(?:branches/main/protection|rules/branches/|rulesets|immutable-releases)")
 STEP_TOKEN = re.compile(r"\$\{\{\s*steps\.(?P<id>[A-Za-z0-9_-]+)\.outputs\.token\s*\}\}")
-APP_TOKEN_ACTION = re.compile(r"actions/create-github-app-token@[0-9a-f]{40}")
+APP_TOKEN_ACTION = re.compile(r"actions/create-github-app-token@(?:[0-9a-f]{64}|[0-9a-f]{40})")
 PYTHON_CALL = re.compile(r"\bpython3?\b(?P<flags>(?:\s+-[A-Za-z]+)*)")
 RENDERER_VERIFIER_CALL = re.compile(
     r"\bpython3?\b(?P<flags>(?:\s+-[A-Za-z]+)*)\s+(?:\S*/)?verify_renderer_dependency\.py")
@@ -690,7 +690,7 @@ CREDENTIAL_EXPRESSION = re.compile(
     r"(?i)secrets|token|tojson|\[|\*|\bgithub\b(?!\s*\.\s*[a-z_][a-z0-9_]*)")
 # Actions a credential-holding job may use: pinned to a full commit, never a
 # local path or a container image, which could run unreviewed code in the job.
-PINNED_ACTION = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
+PINNED_ACTION = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@(?:[0-9a-f]{64}|[0-9a-f]{40})")
 # Job keys that would run the reviewed steps somewhere else.
 UNSUPPORTED_CREDENTIAL_JOB_KEYS = frozenset({"container", "services"})
 ACTIONS_TOKEN = "${{ github.token }}"

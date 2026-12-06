@@ -45,7 +45,7 @@ EXIT_PROJECT = 3
 EXIT_UNAVAILABLE = 4
 EXIT_BACKEND = 5
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
-COMMIT_RE = re.compile(r"[0-9a-f]{40}")
+COMMIT_RE = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})")
 PUBLIC_TEMPLATES = ("blank", "imported-app", "cpp-component")
 TEMPLATE_LAYERS = {
     "basic": ("basic",),  # Compatibility alias retained for existing projects.

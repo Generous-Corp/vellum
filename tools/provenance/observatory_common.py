@@ -22,7 +22,7 @@ EVENTS_PATH = OBSERVATORY / "events"
 REPORT_JSON_PATH = OBSERVATORY / "reports/current.json"
 REPORT_MD_PATH = OBSERVATORY / "reports/current.md"
 BUDGETS_PATH = Path("product/budgets.yaml")
-SHA_RE = re.compile(r"[0-9a-f]{40}")
+SHA_RE = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})")
 EVENT_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{2,160}")
 CLASSES = {
     "security",

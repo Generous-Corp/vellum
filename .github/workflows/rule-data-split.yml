@@ -38,7 +38,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::BASE_SHA or HEAD_SHA have an unexpected form"; exit 1; }
+          [[ "$BASE_SHA" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ && "$HEAD_SHA" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::BASE_SHA or HEAD_SHA have an unexpected form"; exit 1; }
           git cat-file -e "$BASE_SHA^{commit}"
           git cat-file -e "$HEAD_SHA^{commit}"
           check="$RUNNER_TEMP/rule_data_split_check.py"

@@ -67,7 +67,7 @@ SAFE_ROOTS = {
     "web",
 }
 SHA256 = re.compile(r"[0-9a-f]{64}")
-COMMIT = re.compile(r"[0-9a-f]{40}")
+COMMIT = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})")
 SAFE_ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,63}")
 SAFE_INSTALL_ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,255}")
 MANAGED_LAUNCHER_MARKER = "# managed-by: vellum-install-core-v1"

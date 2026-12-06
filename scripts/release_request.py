@@ -47,7 +47,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import version_at_land as val  # noqa: E402
 VERSION = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
-SHA = re.compile(r"^[0-9a-f]{40}$")
+SHA = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 
 
 REPOSITORY = "Generous-Corp/vellum"
