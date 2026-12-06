@@ -82,6 +82,9 @@ SHADOW_JUDGE_PATH = ".github/workflows/flake-shadow-judge.yml"
 JOB_NAME = "gpu-macos-arm64"
 FULL_SUITE_STEP = "Run native, capture, and sterile-consumer tests"
 CHEAP_STEP = "Run the pr-fast tests"
+# The workflow prints this line once, after the run-first ctest and before the
+# rest of the suite. Only the ctest runs after it are the full suite.
+FULL_SUITE_MARKER = "vellum-flake: the full suite begins"
 QUEUE_BRANCH = "main"
 MIN_OTHER_PRS = 2
 WINDOW_HOURS = 24
@@ -652,13 +655,22 @@ class Api:
                 text = archive.read(entries[0]).decode("utf-8")
         except (OSError, ValueError, KeyError, zipfile.BadZipFile):
             return None
-        runs = parse_ctest(strip_timestamps(text))
+        lines = strip_timestamps(text).splitlines()
+        marks = [i for i, line in enumerate(lines) if line.strip() == FULL_SUITE_MARKER]
+        if len(marks) != 1:
+            # No marker: the step ended in (or before) the run-first ctest, so
+            # it never reached the full suite and proves nothing about it.
+            return None
+        # Keep the workspace line(s) from before the marker, drop the run-first run.
+        header = [line for line in lines[:marks[0]] if WORKDIR.match(line)]
+        suite = "\n".join(header + lines[marks[0] + 1:]) + "\n"
+        runs = parse_ctest(suite)
         if not runs or any(consistency(run) is not None for run in runs):
             return None
         failed = any(run.failures() for run in runs)
         if failed != (conclusion == "failure"):
             return None
-        return text
+        return suite
 
     def job_log(self, job_id: Any) -> str | None:
         if self.logs_read >= MAX_LOGS:

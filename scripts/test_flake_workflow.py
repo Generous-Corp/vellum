@@ -23,6 +23,7 @@ JOB = "gpu-macos-arm64"
 TESTS = "Run native, capture, and sterile-consumer tests"
 PREPARE = "Prepare flake observation input"
 SELF_TEST = "Capture the native GPU self-test"
+MARKER = "vellum-flake: the full suite begins"
 KEEP = "Keep the failed suite for the shadow flake judge"
 SHADOW_WORKFLOW = ROOT / ".github/workflows/flake-shadow-judge.yml"
 GATE = "steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''"
@@ -172,6 +173,16 @@ class TestsStepTests(unittest.TestCase):
         result, status = self.run_tests(STUB_FIRST="8")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(status, "")
+        # The judge's marker is printed only once the run-first ctest has passed.
+        self.assertNotIn(MARKER, result.stdout)
+
+    def test_the_full_suite_marker_follows_the_run_first_and_precedes_the_rest(self) -> None:
+        for setting in ("off", "split"):
+            with self.subTest(setting):
+                result, _ = self.run_tests(CTEST_PARALLEL_SETTING=setting, STUB_SERIAL="8", STUB_OTHER="8")
+                self.assertEqual(result.stdout.count(MARKER), 1)
+                after = "***Failed" if setting == "off" else "::group::ctest gpu tests"
+                self.assertLess(result.stdout.index(MARKER), result.stdout.index(after))
 
     def test_the_split_suite_records_both_halves(self) -> None:
         result, status = self.run_tests(CTEST_PARALLEL_SETTING="split", STUB_OTHER="8")

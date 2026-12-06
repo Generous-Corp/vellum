@@ -1266,6 +1266,8 @@ jobs:
             ctest --test-dir build-gpu -R "$first" --no-tests=error --output-on-failure || exit 1
             excl=(-E "$first")
           fi
+          # The flake judge reads only the ctest runs after this line as the full suite.
+          echo "vellum-flake: the full suite begins"
           serial=true
           if [ "$CTEST_PARALLEL_SETTING" = split ] || [ "$CTEST_PARALLEL_SETTING" = on ]; then
             count() { ctest --test-dir build-gpu -N ${excl[@]+"${excl[@]}"} "$@" | sed -n 's/^Total Tests: //p'; }

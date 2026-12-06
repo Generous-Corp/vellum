@@ -576,6 +576,8 @@ class SuiteLogTests(unittest.TestCase):
             "0% tests passed, 1 tests failed out of 1\nThe following tests FAILED:\n"
             "  1 - vellum.framework.x (Failed)\n")
 
+    MARK = fx.FULL_SUITE_MARKER + "\n"
+
     def read(self, suite: str | None, conclusion: str = "success", **overrides: Any) -> str | None:
         import zipfile
         buf = io.BytesIO()
@@ -597,19 +599,32 @@ class SuiteLogTests(unittest.TestCase):
         return result
 
     def test_exact_success_and_failure_step_logs_are_read(self) -> None:
-        self.assertEqual(self.read(self.PASS), self.PASS)
-        self.assertEqual(self.read(self.FAIL, "failure"), self.FAIL)
+        self.assertEqual(self.read(self.MARK + self.PASS), self.PASS)
+        self.assertEqual(self.read(self.MARK + self.FAIL, "failure"), self.FAIL)
+
+    def test_a_run_first_failure_cannot_stand_for_the_full_suite(self) -> None:
+        # The run-first ctest failed and the step exited before the marker.
+        self.assertIsNone(self.read(self.FAIL, "failure"))
+        # Two markers (a test printing the line) are not one suite boundary.
+        self.assertIsNone(self.read(self.MARK + self.FAIL + self.MARK, "failure"))
+        # A run-first failure never reaches the suite's own failure list.
+        first = self.FAIL.replace("vellum.framework.x", "vellum.first.y")
+        log = self.read(first + self.MARK + self.FAIL, "failure")
+        self.assertEqual(log, self.FAIL)
+        self.assertNotIn("vellum.first.y", log or "")
+        # A run-first failure plus a passing remainder is not a failed suite.
+        self.assertIsNone(self.read(first + self.MARK + self.PASS, "failure"))
 
     def test_other_steps_and_inconsistent_suite_logs_are_rejected(self) -> None:
         for suite in (None, "no tests ran", self.PASS.replace("out of 1", "out of 2"),
                       self.PASS.split("100%")[0], self.FAIL):
             with self.subTest(suite=suite):
-                self.assertIsNone(self.read(suite))
-        self.assertIsNone(self.read(self.PASS, "failure"))
-        self.assertIsNone(self.read(self.PASS, run_attempt=None))
-        self.assertIsNone(self.read(self.PASS, steps=[]))
+                self.assertIsNone(self.read(None if suite is None else self.MARK + suite))
+        self.assertIsNone(self.read(self.MARK + self.PASS, "failure"))
+        self.assertIsNone(self.read(self.MARK + self.PASS, run_attempt=None))
+        self.assertIsNone(self.read(self.MARK + self.PASS, steps=[]))
         step = {"name": fx.FULL_SUITE_STEP, "conclusion": "success", "number": 8}
-        self.assertIsNone(self.read(self.PASS, steps=[step, step]))
+        self.assertIsNone(self.read(self.MARK + self.PASS, steps=[step, step]))
 
 
 class VerdictRecordTests(unittest.TestCase):
