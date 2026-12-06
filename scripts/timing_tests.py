@@ -23,8 +23,9 @@ select  prints the changed sources' tests that are on the timing list, one per
         expression that matches only it.
 check   fails (exit 1) on a changed source whose test is in the gpu class, or
         in no class, that reads a clock but is not on the timing list and does
-        not carry a `timing-stress-exempt: <reason>` comment. A test that
-        reads a clock only for a deadline or a unique name says so there.
+        not carry a `timing-stress-exempt: <reason>` comment whose reason is
+        at least three words. A test that reads a clock only for a deadline or
+        a unique name says so there.
 
 Exit 2 means the invocation or a manifest is malformed.
 """
@@ -45,7 +46,8 @@ CLOCK = re.compile(
     r"\b(?:steady_clock|high_resolution_clock|system_clock|mach_absolute_time|"
     r"CACurrentMediaTime|CFAbsoluteTimeGetCurrent|clock_gettime|timeIntervalSinceNow|"
     r"dateWithTimeIntervalSinceNow|maximumFramesPerSecond)\b")
-EXEMPT = re.compile(r"timing-stress-exempt:[ \t]*\S")
+# The reason must say something: at least three words on the marker's line.
+EXEMPT = re.compile(r"timing-stress-exempt:[ \t]*\S+(?:[ \t]+\S+){2}")
 
 
 class ManifestError(ValueError):
@@ -116,7 +118,8 @@ def violations(paths: list[str], head: dict, base: dict, root: Path) -> list[str
         if CLOCK.search(text) and not EXEMPT.search(text):
             found.append(f"{path} ({name}) reads a clock: add it to `timing` in "
                          "scripts/ctest_classes.json, or say why its result does not "
-                         "depend on time with a `timing-stress-exempt: <reason>` comment")
+                         "depend on time with a `timing-stress-exempt: <reason>` comment "
+                         "(a reason of at least three words)")
     return found
 
 

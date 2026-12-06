@@ -161,9 +161,14 @@ class TimingTestsTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_an_exempt_marker_needs_a_reason(self) -> None:
-        result = self.run_cli("check", [CLOCKED], manifest([]),
-                              files={CLOCKED: "// timing-stress-exempt:\n" + CLOCK_SOURCE})
-        self.assertEqual(result.returncode, 1, result.stderr)
+        for marker in ("// timing-stress-exempt:\n", "// timing-stress-exempt: x\n",
+                       "// timing-stress-exempt: a deadline\n"):
+            with self.subTest(marker=marker):
+                shutil.rmtree(self.dir / "tools", ignore_errors=True)
+                result = self.run_cli("check", [CLOCKED], manifest([]),
+                                      files={CLOCKED: marker + CLOCK_SOURCE})
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("at least three words", result.stderr)
 
     def test_the_base_timing_list_still_counts(self) -> None:
         # The pull request drops its own test from the list; the base keeps it.

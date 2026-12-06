@@ -263,8 +263,8 @@ and still fail often on a loaded gate VM. The manifest lists those tests under
 beside one busy loop per core (`scripts/stress_test.py`), and a single failure
 fails the proof. The base's list counts too, so a pull request cannot take its
 own test off it. A changed gpu-class framework test that reads a clock must be
-on the list or carry a `timing-stress-exempt: <reason>` comment saying why the
-clock cannot change its result; `scripts/timing_tests.py check` fails the proof
+on the list or carry a `timing-stress-exempt: <reason>` comment saying, in at least three
+words, why the clock cannot change its result; `scripts/timing_tests.py check` fails the proof
 otherwise. To stress a test by hand:
 
 ```sh
