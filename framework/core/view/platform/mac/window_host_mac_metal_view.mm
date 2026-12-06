@@ -59,18 +59,24 @@ Class metal_layer_class() {
 @implementation VellumMirrorMetalView
 
 - (instancetype)initWithFrame:(NSRect)frame {
+    return [self initWithFrame:frame createsDevice:YES];
+}
+
+- (instancetype)initWithFrame:(NSRect)frame createsDevice:(BOOL)createsDevice {
     self = [super initWithFrame:frame];
     if (self) {
         self.hostOwnsRootLayout = YES;
         self.wantsLayer = YES;
 
         CAMetalLayer* layer = [metal_layer_class() layer];
-        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-        layer.device = device;
+        if (createsDevice) {
+            id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+            layer.device = device;
 #if !__has_feature(objc_arc)
-        // MTLCreateSystemDefaultDevice returns a +1 reference; the layer holds its own.
-        [device release];
+            // MTLCreateSystemDefaultDevice returns a +1 reference; the layer holds its own.
+            [device release];
 #endif
+        }
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
         layer.framebufferOnly = NO;
         CGFloat scale =
