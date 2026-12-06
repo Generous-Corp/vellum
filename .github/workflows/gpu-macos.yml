@@ -156,6 +156,14 @@ jobs:
   gpu-macos-arm64:
     name: gpu-macos-arm64
     needs: decide
+    # The workflow's read scopes, plus the issue and pull-request reads the
+    # flake judgement needs (scripts/flake_exoneration.py).
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
+      issues: read
+      pull-requests: read
     # Only first-party PRs may use the private local fleet. Fork PRs are
     # intentionally skipped while the local selector is enabled.
     # !cancelled(): a failed or skipped decide must never skip this required
@@ -1211,7 +1219,19 @@ jobs:
             --output "$RUNNER_TEMP/gpu-runtime-verification.json"
           (cd "$RUNNER_TEMP" && shasum -a 256 "$archive" > vellum-gpu-runtime.sha256)
 
+      # Flake evidence is observation-only. The suite always controls the gate;
+      # the separate main workflow judges a failed merge-group run afterwards.
+      - name: Prepare flake observation input
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'merge_group'
+        run: |
+          set -uo pipefail
+          dir="$RUNNER_TEMP/flake"
+          mkdir -p "$dir"
+          base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" || base=""
+          printf '{"main_sha": "%s", "workspace": "%s"}\n' "$base" "${GITHUB_WORKSPACE:-}" > "$dir/meta.json"
+
       - name: Run native, capture, and sterile-consumer tests
+        id: tests
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         env:
           # Pull requests and queue runs split unless the variable says
@@ -1220,6 +1240,13 @@ jobs:
         run: |
           set -uo pipefail
           export VELLUM_MIRROR_LIVE_GPU=1
+          # Each ctest exit and output is kept for the flake judgement; the
+          # status file ends with `complete` only when the whole suite ran.
+          # The isolated suite log needs its own workspace for source paths.
+          printf "Working directory is '%s'\n" "$PWD"
+          flake_out="$RUNNER_TEMP/flake/ctest"
+          mkdir -p "$flake_out"
+          : > "$flake_out/status"
           # The levels `split` and `on` run two ctest processes at once: the
           # gpu-labelled tests (one at a time, as before) beside the pr-fast
           # and slow ones (also one at a time). The labels are the classes of
@@ -1282,6 +1309,8 @@ jobs:
               if [ -n "$first" ]; then excl=(-E "$first|$covered"); else excl=(-E "$covered"); fi
             fi
           fi
+          # The flake judge reads only the ctest runs after this line as the full suite.
+          echo "vellum-flake: the full suite begins"
           serial=true
           if [ "$CTEST_PARALLEL_SETTING" = split ] || [ "$CTEST_PARALLEL_SETTING" = on ]; then
             count() { ctest --test-dir build-gpu -N ${excl[@]+"${excl[@]}"} "$@" | sed -n 's/^Total Tests: //p'; }
@@ -1300,7 +1329,15 @@ jobs:
             fi
           fi
           if [ "$serial" = true ]; then
-            ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} --output-on-failure
+            status=0
+            capture="$RUNNER_TEMP/ctest-serial.capture"
+            ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} --output-on-failure >"$capture" 2>&1 || status=$?
+            cat "$capture" || echo "::warning::unable to print the serial ctest capture"
+            cp "$capture" "$flake_out/serial.out" || echo "::warning::unable to preserve the serial ctest capture"
+            printf 'serial %s\ncomplete\n' "$status" >> "$flake_out/status"
+            if [ "$status" -ne 0 ]; then
+              exit "$status"
+            fi
           else
             # Each process keeps its own log: both would otherwise write
             # build-gpu/Testing/Temporary/LastTest.log. ctest has no option to
@@ -1310,10 +1347,10 @@ jobs:
             # processes can overwrite each other's copies without changing a
             # result. The trial run checks the logs for ctest errors.
             ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} -L "$gpu_label" --no-tests=error --output-on-failure \
-              --output-log "$RUNNER_TEMP/ctest-gpu.log" > "$RUNNER_TEMP/ctest-gpu.out" 2>&1 &
+              --output-log "$RUNNER_TEMP/ctest-gpu.log" > "$RUNNER_TEMP/ctest-gpu.capture" 2>&1 &
             gpu_pid=$!
             ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
-              --output-log "$RUNNER_TEMP/ctest-other.log" > "$RUNNER_TEMP/ctest-other.out" 2>&1 &
+              --output-log "$RUNNER_TEMP/ctest-other.log" > "$RUNNER_TEMP/ctest-other.capture" 2>&1 &
             other_pid=$!
             gpu_status=0
             other_status=0
@@ -1321,14 +1358,39 @@ jobs:
             wait "$other_pid" || other_status=$?
             for part in gpu other; do
               echo "::group::ctest $part tests"
-              cat "$RUNNER_TEMP/ctest-$part.out"
+              cat "$RUNNER_TEMP/ctest-$part.capture" || echo "::warning::unable to print the $part ctest capture"
+              cp "$RUNNER_TEMP/ctest-$part.capture" "$RUNNER_TEMP/ctest-$part.out" ||
+                echo "::warning::unable to preserve the $part ctest capture"
               echo "::endgroup::"
             done
+            printf 'gpu %s\nother %s\ncomplete\n' "$gpu_status" "$other_status" >> "$flake_out/status"
             if [ "$gpu_status" -ne 0 ] || [ "$other_status" -ne 0 ]; then
               echo "::error::ctest exited $gpu_status (gpu tests) and $other_status (pr-fast and slow tests)"
               exit 1
             fi
           fi
+
+      - name: Keep the failed suite for the shadow flake judge
+        # Hands failed-suite output to flake-shadow-judge.yml after the gate.
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && failure() && steps.tests.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-flake-input
+          path: |
+            ${{ runner.temp }}/flake/meta.json
+            ${{ runner.temp }}/flake/ctest/
+            ${{ runner.temp }}/ctest-gpu.out
+            ${{ runner.temp }}/ctest-other.out
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # Runs only after the tests step passed.
+      - name: Capture the native GPU self-test
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        run: |
+          set -euo pipefail
+          export VELLUM_MIRROR_LIVE_GPU=1
           ./build-gpu/apps/gpu-native/vellum-gpu-native.app/Contents/MacOS/vellum-gpu-native \
             --self-test --capture "$RUNNER_TEMP/vellum-gpu-proof.png" \
             | tee "$RUNNER_TEMP/vellum-gpu-proof.txt"
