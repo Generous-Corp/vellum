@@ -435,5 +435,514 @@
     "vellum.design-emitter-conformance",
     "vellum.mirror-install-consumer"
   ],
-  "note": "slow also covers tests that need an input only the GPU lane provides: vellum.mirror-install-consumer and vellum.design-emitter-conformance need VELLUM_VIEW_AUDIO_ARCHIVE, fetched from a Pulp release by tools/mirror/fetch_view_audio_archive.py; vellum.framework.threejs-modules needs V8, which only the GPU lane configures. cheap-lane-extra names the slow tests the pull-request cheap lane also runs (its configure passes the view-audio archive); run-first names the tests the full proof runs before the rest of ctest. The cheap lane reads cheap-lane-extra from the base branch, so a pull request cannot drop one."
+  "gpu-only-coverage": {
+    "gpu-runtime.blob-cache": [
+      "gpu-runtime/tests/dawn_blob_cache_test.cpp"
+    ],
+    "gpu-runtime.device": [
+      "gpu-runtime/tests/device_test.cpp"
+    ],
+    "gpu-runtime.graphite-old-sdk-host": [
+      "gpu-runtime/tools/check_graphite_host.py"
+    ],
+    "gpu-runtime.install-consumer": [
+      "gpu-runtime/tests/install_consumer_test.cmake"
+    ],
+    "vellum.app-host": [
+      "apps/app-host/component_registry.cpp",
+      "apps/app-host/macos_accessibility.mm",
+      "apps/app-host/main.mm",
+      "apps/app-host/options.cpp",
+      "apps/app-host/text_semantics.mm"
+    ],
+    "vellum.app-host-agent-workflow": [
+      "apps/app-host/test_agent_workflow.py"
+    ],
+    "vellum.app-host-canvas-asset": [
+      "apps/app-host/test_html_import_geometry.py"
+    ],
+    "vellum.app-host-design-anchor-dump": [
+      "apps/app-host/test_design_anchor_dump.py"
+    ],
+    "vellum.app-host-html-import-geometry": [
+      "apps/app-host/test_html_import_geometry.py"
+    ],
+    "vellum.app-host-manual-clock-capture": [
+      "apps/app-host/test_manual_clock_capture.py"
+    ],
+    "vellum.app-host-phase3-scenario": [
+      "apps/app-host/test_phase3_scenario.py"
+    ],
+    "vellum.app-host-state-persistence": [
+      "apps/app-host/test_state_persistence.py"
+    ],
+    "vellum.app-host-text-ime-accessibility": [
+      "apps/app-host/test_text_semantics.py"
+    ],
+    "vellum.app-host-visual-fixtures": [
+      "apps/app-host/test_visual_fixtures.py"
+    ],
+    "vellum.framework.canvas-path-raster": [
+      "tools/framework-tests/canvas_path_raster_test.cpp"
+    ],
+    "vellum.framework.canvas-path-raster-required-failure": [
+      "tools/framework-tests/canvas_path_raster_test.cpp"
+    ],
+    "vellum.framework.editor-trace-slices": [
+      "tools/framework-tests/editor_trace_slices_test.mm"
+    ],
+    "vellum.framework.editor-trace-slices-required-failure": [
+      "tools/framework-tests/editor_trace_slices_test.mm"
+    ],
+    "vellum.framework.gpu-surface-device": [
+      "tools/framework-tests/gpu_surface_device_test.cpp"
+    ],
+    "vellum.framework.gpu-surface-device-required-failure": [
+      "cmake/CheckRequiredGpuFailure.cmake"
+    ],
+    "vellum.framework.gpu-surface-swapchain-macos": [
+      "tools/framework-tests/gpu_surface_swapchain_macos_test.mm"
+    ],
+    "vellum.framework.gpu-surface-swapchain-macos-required-failure": [
+      "tools/framework-tests/gpu_surface_swapchain_macos_test.mm"
+    ],
+    "vellum.framework.gpu-window-host-paint-request": [
+      "tools/framework-tests/gpu_window_host_paint_request_test.mm"
+    ],
+    "vellum.framework.gpu-window-host-paint-request-required-failure": [
+      "tools/framework-tests/gpu_window_host_paint_request_test.mm"
+    ],
+    "vellum.framework.gpu-window-host-stationary-hover": [
+      "tools/framework-tests/gpu_window_host_stationary_hover_test.mm"
+    ],
+    "vellum.framework.gpu-window-host-stationary-hover-required-failure": [
+      "tools/framework-tests/gpu_window_host_stationary_hover_test.mm"
+    ],
+    "vellum.framework.headless-surface-gpu": [
+      "tools/framework-tests/headless_surface_gpu_test.cpp"
+    ],
+    "vellum.framework.headless-surface-gpu-required-failure": [
+      "cmake/CheckRequiredGpuFailure.cmake"
+    ],
+    "vellum.framework.native-trace": [
+      "tools/framework-tests/native_trace_test.cpp"
+    ],
+    "vellum.framework.paragraph-cache-sizes": [
+      "tools/framework-tests/paragraph_cache_sizes_test.cpp"
+    ],
+    "vellum.framework.paragraph-cache-sizes-required-failure": [
+      "tools/framework-tests/paragraph_cache_sizes_test.cpp"
+    ],
+    "vellum.framework.plugin-view-host-first-frame": [
+      "tools/framework-tests/plugin_view_host_first_frame_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-first-frame-required-failure": [
+      "tools/framework-tests/plugin_view_host_first_frame_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-first-mouse": [
+      "tools/framework-tests/plugin_view_host_first_mouse_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-first-mouse-required-failure": [
+      "tools/framework-tests/plugin_view_host_first_mouse_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-idle-after-click": [
+      "tools/framework-tests/plugin_view_host_idle_after_click_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-idle-after-click-required-failure": [
+      "tools/framework-tests/plugin_view_host_idle_after_click_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-live-resize": [
+      "tools/framework-tests/plugin_view_host_live_resize_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-live-resize-required-failure": [
+      "tools/framework-tests/plugin_view_host_live_resize_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-offscreen": [
+      "tools/framework-tests/plugin_view_host_offscreen_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-offscreen-required-failure": [
+      "tools/framework-tests/plugin_view_host_offscreen_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-reentrant-paint": [
+      "tools/framework-tests/plugin_view_host_reentrant_paint_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-reentrant-paint-required-failure": [
+      "tools/framework-tests/plugin_view_host_reentrant_paint_test.mm"
+    ],
+    "vellum.framework.runtime-effect-names-gpu": [
+      "tools/framework-tests/runtime_effect_names_gpu_test.cpp"
+    ],
+    "vellum.framework.runtime-effect-names-gpu-required-failure": [
+      "tools/framework-tests/runtime_effect_names_gpu_test.cpp"
+    ],
+    "vellum.framework.skia-surface-frames": [
+      "tools/framework-tests/skia_surface_frames_test.cpp"
+    ],
+    "vellum.framework.skia-surface-frames-required-failure": [
+      "tools/framework-tests/skia_surface_frames_test.cpp"
+    ],
+    "vellum.framework.text-raster-policy": [
+      "tools/framework-tests/text_raster_policy_test.cpp"
+    ],
+    "vellum.framework.text-raster-policy-required-failure": [
+      "tools/framework-tests/text_raster_policy_test.cpp"
+    ],
+    "vellum.framework.threejs-modules": [
+      "tools/framework-tests/threejs_modules_test.cpp"
+    ],
+    "vellum.framework.threejs-render": [
+      "tools/framework-tests/threejs_render_test.cpp"
+    ],
+    "vellum.framework.threejs-scene": [
+      "tools/framework-tests/threejs_scene_test.cpp"
+    ],
+    "vellum.framework.v8-engine": [
+      "tools/framework-tests/v8_engine_test.cpp"
+    ],
+    "vellum.framework.webgpu-error-scopes": [
+      "tools/framework-tests/webgpu_error_scopes_test.cpp"
+    ],
+    "vellum.framework.webgpu-multi-draw": [
+      "tools/framework-tests/webgpu_multi_draw_test.cpp"
+    ],
+    "vellum.framework.wgsl-validate-accepts-valid": [
+      "tools/framework-tests/wgsl_validate_test.cpp"
+    ],
+    "vellum.framework.wgsl-validate-creates-stamp-dir": [
+      "cmake/CheckWgslStampDir.cmake"
+    ],
+    "vellum.framework.wgsl-validate-rejects-invalid": [
+      "cmake/CheckWgslRejects.cmake"
+    ],
+    "vellum.gpu-adapter-probe": [
+      "apps/gpu-adapter-probe/test_gpu_adapter_probe.py"
+    ],
+    "vellum.gpu-adapter-probe-rules": [
+      "apps/gpu-adapter-probe/tests/adapter_probe_test.cpp"
+    ],
+    "vellum.gpu-native": [
+      "apps/gpu-native/main.mm"
+    ],
+    "vellum.gpu.alpha_and_luminance_masks": [
+      "graphics/tests/gpu_grouping_test.cpp"
+    ],
+    "vellum.gpu.animation": [
+      "graphics/tests/animation_gpu_test.cpp"
+    ],
+    "vellum.gpu.attributed_text_runs_materialization": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.blend_layer_cache_matches_direct": [
+      "graphics/tests/gpu_blend_test.cpp"
+    ],
+    "vellum.gpu.blend_stays_inside_an_isolated_parent": [
+      "graphics/tests/gpu_blend_test.cpp"
+    ],
+    "vellum.gpu.blend_version_refusal": [
+      "graphics/tests/gpu_blend_test.cpp"
+    ],
+    "vellum.gpu.blend_with_opacity": [
+      "graphics/tests/gpu_blend_test.cpp"
+    ],
+    "vellum.gpu.clearing_blend_scope_is_the_enclosing_group": [
+      "graphics/tests/gpu_blend_test.cpp"
+    ],
+    "vellum.gpu.clipped_text_overflow": [
+      "graphics/tests/gpu_grouping_test.cpp"
+    ],
+    "vellum.gpu.design-ir-compositing": [
+      "authoring/tests/design_gpu_tree.mjs",
+      "authoring/tests/run_design_gpu.py"
+    ],
+    "vellum.gpu.device-recovery": [
+      "graphics/tests/device_recovery_gpu_test.cpp"
+    ],
+    "vellum.gpu.effects": [
+      "graphics/tests/effect_gpu_test.cpp"
+    ],
+    "vellum.gpu.faded_command_layers": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.frame-debug": [
+      "graphics/tests/frame_debug_test.mm"
+    ],
+    "vellum.gpu.frame-driver": [
+      "graphics/tests/frame_driver_gpu_test.cpp"
+    ],
+    "vellum.gpu.group_opacity_layers": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.grouping_version_refusal": [
+      "graphics/tests/gpu_grouping_test.cpp"
+    ],
+    "vellum.gpu.image-node": [
+      "graphics/tests/image_gpu_test.cpp"
+    ],
+    "vellum.gpu.isolated_overlap_matches_flat": [
+      "graphics/tests/gpu_grouping_test.cpp"
+    ],
+    "vellum.gpu.layer-cache": [
+      "graphics/tests/layer_cache_gpu_test.cpp"
+    ],
+    "vellum.gpu.masked_blend_refusal": [
+      "graphics/tests/gpu_blend_test.cpp"
+    ],
+    "vellum.gpu.nested_faded_shadow_layers": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.nested_rounded_and_path_clips": [
+      "graphics/tests/gpu_grouping_test.cpp"
+    ],
+    "vellum.gpu.node_transform_rotation_scale": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.outset_shadow_spread_diagonal": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.packaged_text_fallback_weights": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.partial-present": [
+      "graphics/tests/partial_present_test.cpp",
+      "graphics/tests/rectangle_batch_gpu_test.cpp"
+    ],
+    "vellum.gpu.partial-present-native": [
+      "graphics/tests/partial_present_bench.mm"
+    ],
+    "vellum.gpu.path_arc_gradient_and_refusal": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.path_damage_bounds_contain_paint": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.path_fill_rule_and_stroke": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.per_corner_radii": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.plots": [
+      "graphics/tests/plot_gpu_test.cpp"
+    ],
+    "vellum.gpu.portable-sha256": [
+      "graphics/tests/portable_sha256_test.cpp"
+    ],
+    "vellum.gpu.radii_overflow_scaling": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.rectangle-batches": [
+      "graphics/tests/partial_present_test.cpp",
+      "graphics/tests/rectangle_batch_gpu_test.cpp"
+    ],
+    "vellum.gpu.render-cache": [
+      "graphics/tests/render_cache_gpu_test.cpp"
+    ],
+    "vellum.gpu.repeating_linear_gradient_non_square": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.scene_version_refusal": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.source_out_clears_beyond_its_source": [
+      "graphics/tests/gpu_blend_test.cpp"
+    ],
+    "vellum.gpu.subtree_clip_keeps_own_shadow": [
+      "graphics/tests/gpu_grouping_test.cpp"
+    ],
+    "vellum.gpu.test-environment": [
+      "graphics/tests/gpu_test_environment_test.cpp"
+    ],
+    "vellum.gpu.text-layout": [
+      "graphics/tests/text_layout_gpu_test.cpp"
+    ],
+    "vellum.gpu.text-shaping-concurrency": [
+      "graphics/tests/text_shaping_concurrency_test.cpp"
+    ],
+    "vellum.gpu.textured_triangle_mesh": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.tier1_mode_captures": [
+      "graphics/tests/gpu_blend_test.cpp"
+    ],
+    "vellum.gpu.tier2_mode_captures": [
+      "graphics/tests/gpu_blend_test.cpp"
+    ],
+    "vellum.gpu.token-theme": [
+      "authoring/tests/token_theme_gpu_test.cpp"
+    ],
+    "vellum.gpu.transformed_clip": [
+      "graphics/tests/gpu_grouping_test.cpp"
+    ],
+    "vellum.gpu.transformed_shadow_and_text": [
+      "graphics/tests/gpu_style_test.cpp"
+    ],
+    "vellum.gpu.vector-assets": [
+      "graphics/tests/vector_asset_gpu_test.cpp"
+    ],
+    "vellum.install-consumer-nested-libdir": [
+      "cmake/RunNestedInstallConsumer.cmake"
+    ],
+    "vellum.macos-accessibility": [
+      "apps/app-host/macos_accessibility.mm",
+      "apps/app-host/tests/macos_accessibility_test.mm"
+    ],
+    "vellum.provenance-unit": [
+      "tools/provenance/test_verify_extraction.py"
+    ],
+    "vellum.provider-dead-strip": [
+      "graphics/tests/test_provider_dead_strip.py"
+    ],
+    "vellum.rmlui.cpu-bench": [
+      "rmlui/tests/cpu_bench.cpp"
+    ],
+    "vellum.rmlui.cpu-bench-2x": [
+      "rmlui/tests/cpu_bench.cpp"
+    ],
+    "vellum.rmlui.cpu-blend-control": [
+      "rmlui/tests/metal/cpu_vs_metal_test.mm"
+    ],
+    "vellum.rmlui.cpu-vs-metal": [
+      "rmlui/tests/metal/cpu_vs_metal_test.mm"
+    ],
+    "vellum.rmlui.first-frame-transform": [
+      "rmlui/tests/first_frame_transform_test.cpp"
+    ],
+    "vellum.rmlui.install-consumer-native": [
+      "rmlui/tests/RunInstallConsumer.cmake"
+    ],
+    "vellum.rmlui.install-consumer-native-package": [
+      "rmlui/tests/RunNativePackageConsumer.cmake"
+    ],
+    "vellum.rmlui.metal-blend-control": [
+      "rmlui/tests/metal/metal_visual_test.mm"
+    ],
+    "vellum.rmlui.metal-effects": [
+      "rmlui/tests/metal/metal_effects_test.cpp"
+    ],
+    "vellum.rmlui.metal-filters": [
+      "rmlui/tests/metal/metal_filters_test.mm"
+    ],
+    "vellum.rmlui.metal-image-decode": [
+      "rmlui/tests/metal/metal_image_decode_test.mm"
+    ],
+    "vellum.rmlui.metal-ios-cocoa-negative": [
+      "tools/mirror/consumer/ios-auv3/metal_ios_negative_test.cmake"
+    ],
+    "vellum.rmlui.metal-ios-compile": [
+      "rmlui/tests/metal/**",
+      "tools/mirror/consumer/ios-auv3/**"
+    ],
+    "vellum.rmlui.metal-ios-runtime": [
+      "rmlui/tests/metal/**",
+      "tools/mirror/consumer/ios-auv3/**"
+    ],
+    "vellum.rmlui.metal-ios-runtime-control": [
+      "rmlui/tests/metal/**",
+      "tools/mirror/consumer/ios-auv3/**"
+    ],
+    "vellum.rmlui.metal-layers": [
+      "rmlui/tests/metal/metal_layers_test.mm"
+    ],
+    "vellum.rmlui.metal-reference": [
+      "rmlui/tests/metal/soft_reference.mm"
+    ],
+    "vellum.rmlui.metal-trim": [
+      "rmlui/tests/metal/metal_trim_test.mm"
+    ],
+    "vellum.rmlui.metal-visual": [
+      "rmlui/tests/metal/metal_visual_test.mm"
+    ],
+    "vellum.rmlui.native": [
+      "rmlui/tests/native_test.cpp"
+    ],
+    "vellum.rmlui.native-api-version": [
+      "rmlui/tests/native_api_version_test.cpp"
+    ],
+    "vellum.rmlui.native-text-input": [
+      "rmlui/tests/native_text_input_test.cpp"
+    ],
+    "vellum.rmlui.native-text-width": [
+      "rmlui/tests/native_text_width_test.mm"
+    ],
+    "vellum.rmlui.native-warm": [
+      "rmlui/tests/native_warm_test.cpp"
+    ],
+    "vellum.rmlui.vellum-renderer": [
+      "rmlui/tests/vellum_renderer_test.cpp"
+    ],
+    "vellum.scene-capture-harness": [
+      "graphics/tests/scene_capture_harness_test.cpp"
+    ],
+    "vellum.scene-capture-harness.compare": [
+      "graphics/tests/scene_capture_harness_test.cpp"
+    ],
+    "vellum.scene-capture-harness.record": [
+      "graphics/tests/scene_capture_harness_test.cpp"
+    ],
+    "vellum.smoke-native": [
+      "apps/smoke-native/main.mm"
+    ],
+    "vellum.swift-host-proof": [
+      "packages/vellum-swift/scripts/run_sterile_proof.py"
+    ],
+    "vellum.swift-host-proof-native": [
+      "packages/vellum-swift/scripts/run_sterile_proof.py"
+    ],
+    "vellum.swift-host-proof-prefix": [
+      "packages/vellum-swift/InstallSdkPrefix.cmake"
+    ],
+    "vellum.threejs-native-demo-cube-capture": [
+      "tools/mirror/consumer/threejs-demo/**"
+    ],
+    "vellum.threejs-native-demo-gltf-box-capture": [
+      "tools/mirror/consumer/threejs-demo/**"
+    ],
+    "vellum.threejs-native-demo-gltf-box-capture-negative": [
+      "tools/mirror/consumer/threejs-demo/texture_capture_negative_test.cmake"
+    ],
+    "vellum.web.browser-smoke": [
+      "web/tests/run_browser_smoke.py"
+    ],
+    "vellum.web.editor-session": [
+      "web/tests/run_editor_session_browser.py"
+    ],
+    "vellum.web.editor-session-negative-control": [
+      "web/tests/run_editor_session_browser.py"
+    ],
+    "vellum.web.phase3-exact-browser": [
+      "web/tests/run_text_semantics_browser.py"
+    ],
+    "vellum.web.superconvolver-view": [
+      "web/tests/run_superconvolver_view_browser.py"
+    ],
+    "vellum.web.superconvolver-view-missing-chip-control": [
+      "web/tests/run_superconvolver_view_browser.py"
+    ],
+    "vellum.web.superconvolver-view-missing-field-control": [
+      "web/tests/run_superconvolver_view_browser.py"
+    ],
+    "vellum.web.superconvolver-view-missing-label-control": [
+      "web/tests/run_superconvolver_view_browser.py"
+    ],
+    "vellum.web.superconvolver-view-move-control": [
+      "web/tests/run_superconvolver_view_browser.py"
+    ],
+    "vellum.web.superconvolver-view-placeholder-control": [
+      "web/tests/run_superconvolver_view_browser.py"
+    ],
+    "vellum.web.superconvolver-view-solid-background-control": [
+      "web/tests/run_superconvolver_view_browser.py"
+    ],
+    "vellum.web.superconvolver-view-swap-control": [
+      "web/tests/run_superconvolver_view_browser.py"
+    ],
+    "vellum.web.text-ime-accessibility": [
+      "web/tests/run_text_semantics_browser.py"
+    ],
+    "vellum.web.vector-canvas-oracle": [
+      "web/shell/**",
+      "web/tests/run_vector_canvas_oracle.py"
+    ]
+  },
+  "note": "slow also covers tests that need an input only the GPU lane provides: vellum.mirror-install-consumer and vellum.design-emitter-conformance need VELLUM_VIEW_AUDIO_ARCHIVE, fetched from a Pulp release by tools/mirror/fetch_view_audio_archive.py; vellum.framework.threejs-modules needs V8, which only the GPU lane configures. cheap-lane-extra names the slow tests the pull-request cheap lane also runs (its configure passes the view-audio archive); run-first names the tests the full proof runs before the rest of ctest. The cheap lane reads cheap-lane-extra from the base branch, so a pull request cannot drop one. gpu-only-coverage names, for every gpu or slow test the cheap lane does not run, the repository paths whose change only that test can catch; scripts/classify_gpu_proof.py runs the early full proof for a pull request that changes one, and scripts/test_ctest_classes.py requires an entry for every such test."
 }
