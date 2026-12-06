@@ -40,7 +40,8 @@ bool note_lite_host_gpu_request();
 std::size_t lite_host_gpu_request_count() noexcept;
 
 // Test seam, not for consumers: the framework tests use these functions to
-// move a macOS GPU plug-in editor between displays without a second screen.
+// move a macOS GPU plug-in editor between displays without a second screen,
+// and to count what its display-link frame driver did.
 //
 /// Which display a window (an NSWindow*) is on: true with `display` filled in,
 /// or false to use the window's screen.
@@ -57,6 +58,12 @@ void set_plugin_editor_display_seam(PluginEditorDisplayResolver resolver,
 /// stopped, and for any other host.
 bool plugin_editor_frame_link_binding(PluginViewHost& host, std::uint32_t& display,
                                       float& nominal_dt);
+/// Display-link refreshes the host has seen, across every link it has run.
+/// Zero for any other host.
+std::uint64_t plugin_editor_frame_link_refreshes(PluginViewHost& host);
+/// Frame ticks a stopped display link queued that the host dropped instead of
+/// running, because a later link had started. Zero for any other host.
+std::uint64_t plugin_editor_stale_ticks_dropped(PluginViewHost& host);
 
 /// Called when a counted editor host (one made by PluginViewHost::create) is
 /// destroyed; @p last is true for the last open one. View Core defines the

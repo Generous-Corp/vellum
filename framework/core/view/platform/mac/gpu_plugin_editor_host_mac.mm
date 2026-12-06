@@ -1148,6 +1148,10 @@ public:
             nominal = frame_link_.nominal_dt();
         if (nominal > 0.0f) frame_pump_.set_nominal_dt(nominal);
     }
+    std::uint64_t frame_link_refreshes() const {
+        return frame_link_refreshes_.load(std::memory_order_acquire);
+    }
+    std::uint64_t stale_ticks_dropped() const { return stale_ticks_dropped_; }
     bool frame_link_binding(std::uint32_t& display, float& nominal_dt) const {
         if (!frame_link_.is_open()) return false;
         display = frame_link_.display();
@@ -1200,6 +1204,7 @@ public:
         if (!alive->load(std::memory_order_acquire)) return kCVReturnSuccess;
         const std::uint64_t generation =
             host->frame_link_generation_.load(std::memory_order_acquire);
+        host->frame_link_refreshes_.fetch_add(1, std::memory_order_acq_rel);
         const bool dispatch = should_dispatch_host_frame(
             host->frame_pump_, host->needs_repaint_.load(std::memory_order_relaxed),
             host->continuous_frames_.load(std::memory_order_relaxed),
@@ -1220,8 +1225,12 @@ public:
         }
         const double frame_time = mac_frame_timing::display_link_seconds(output_time);
         run_on_main_loop(^{
-            if (alive->load(std::memory_order_acquire) && host->is_current_frame_link(generation))
-                host->run_frame_tick(alive, generation, frame_time);
+            if (!alive->load(std::memory_order_acquire)) return;
+            if (!host->is_current_frame_link(generation)) {
+                ++host->stale_ticks_dropped_;
+                return;
+            }
+            host->run_frame_tick(alive, generation, frame_time);
         });
         return kCVReturnSuccess;
     }
@@ -1452,6 +1461,10 @@ private:
     std::atomic<bool> frame_link_stop_queued_{false};
     // Bumped each time a link starts; see frame_link_callback().
     std::atomic<std::uint64_t> frame_link_generation_{0};
+    // Counted for the framework tests: every refresh the link thread sees, and
+    // every queued tick dropped because its link had been replaced.
+    std::atomic<std::uint64_t> frame_link_refreshes_{0};
+    std::uint64_t stale_ticks_dropped_ = 0;
     CGDirectDisplayID bound_display_ = 0;
     id screen_observer_ = nil;
     bool frame_link_unavailable_ = false;
@@ -1533,6 +1546,16 @@ void set_plugin_editor_display_seam(PluginEditorDisplayResolver resolver,
                                     PluginEditorDisplayInterval interval) {
     g_display_resolver = resolver;
     g_display_interval = interval;
+}
+
+std::uint64_t plugin_editor_frame_link_refreshes(PluginViewHost& host) {
+    auto* mac = dynamic_cast<MacPluginViewHost*>(&host);
+    return mac != nullptr ? mac->frame_link_refreshes() : 0;
+}
+
+std::uint64_t plugin_editor_stale_ticks_dropped(PluginViewHost& host) {
+    auto* mac = dynamic_cast<MacPluginViewHost*>(&host);
+    return mac != nullptr ? mac->stale_ticks_dropped() : 0;
 }
 
 bool plugin_editor_frame_link_binding(PluginViewHost& host, std::uint32_t& display,

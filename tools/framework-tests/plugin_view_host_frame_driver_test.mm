@@ -901,13 +901,16 @@ FRAMEWORK_TEST(a_screen_change_rebinds_the_frame_driver_to_the_new_display) {
 }
 
 // A tick an old display link queued and the run loop had not yet run when the
-// editor was reparented belongs to that link and is dropped. Were it run, it
-// would take the new link's first tick, a resume, and the tick after it would
-// measure from the old link's timestamp, across the whole busy stretch.
+// editor was reparented belongs to that link: the host drops it rather than
+// running it against the new link. The main thread is held until the running
+// link has refreshed twice, so its first refresh in that stretch has queued a
+// tick that cannot run before the reparent. The intervals subscribers saw
+// after the reparent are printed for diagnosis only; the check is the count
+// of dropped ticks.
 FRAMEWORK_TEST(a_tick_queued_by_a_stopped_link_does_not_tick_the_new_one) {
     Counter root;
     Editor editor;
-    if (!editor.open(root)) return;
+    if (!editor.open(root)) { editor.close(); return; }
     run_main_loop_for(0.2);
     FrameClock* clock = root.frame_clock();
     CHECK(clock != nullptr);
@@ -925,25 +928,31 @@ FRAMEWORK_TEST(a_tick_queued_by_a_stopped_link_does_not_tick_the_new_one) {
     NSView* other = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kWidth, kHeight)];
     [editor.window.contentView addSubview:other];
 
-    // The main thread is busy for several refreshes, short of the pump's
-    // wake threshold: the running link queues a tick that waits for the run
-    // loop, and the editor is reparented before it runs.
-    constexpr double kBusySeconds = 0.15;
-    std::this_thread::sleep_for(std::chrono::duration<double>(kBusySeconds));
+    using vellum::view::detail::plugin_editor_frame_link_refreshes;
+    using vellum::view::detail::plugin_editor_stale_ticks_dropped;
+    const std::uint64_t refreshed = plugin_editor_frame_link_refreshes(*editor.host);
+    const framework_test::Stopwatch held;
+    while (plugin_editor_frame_link_refreshes(*editor.host) < refreshed + 2 &&
+           held.seconds() < framework_test::kEventDeadlineSeconds)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const bool queued = plugin_editor_frame_link_refreshes(*editor.host) >= refreshed + 2;
+    const std::uint64_t dropped_before = plugin_editor_stale_ticks_dropped(*editor.host);
     const std::size_t first = dts.size();
     editor.host->attach_to_parent((__bridge void*)other);
     framework_test::run_main_loop_until([&] { return dts.size() >= first + 3; });
     clock->unsubscribe(id);
-    float longest = 0.0f;
-    for (std::size_t i = first; i < dts.size() && i < first + 3; ++i)
-        longest = std::max(longest, dts[i]);
-    std::printf("after reparenting: %zu tick(s), longest of the first three %.3f s\n",
-                dts.size() - first, longest);
-    CHECK(dts.size() >= first + 3);
-    CHECK(longest < kBusySeconds / 2);
+    const std::uint64_t dropped = plugin_editor_stale_ticks_dropped(*editor.host) - dropped_before;
+    std::printf("after reparenting: %llu stale tick(s) dropped, %zu tick(s), dt",
+                static_cast<unsigned long long>(dropped), dts.size() - first);
+    for (std::size_t i = first; i < dts.size() && i < first + 3; ++i) std::printf(" %.3f", dts[i]);
+    std::printf(" s\n");
+    CHECK(queued);  // the link refreshed while the main thread was held
+    CHECK(dropped >= 1);
+    CHECK(dts.size() >= first + 3);  // the new link ticks
     run_main_loop_for(0.1);
     editor.close();
 }
+
 // A drag the refresh delivers may detach the editor. The rest of that
 // refresh belongs to the stopped link: it ticks no subscriber.
 FRAMEWORK_TEST(a_refresh_whose_drag_detaches_the_editor_ticks_nothing_after_it) {
