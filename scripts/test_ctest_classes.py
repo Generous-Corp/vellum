@@ -84,6 +84,115 @@ def coverage_problems(document: dict, tracked: list[str]) -> list[str]:
     return problems
 
 
+SOURCE_SUFFIXES = (".cpp", ".cc", ".mm", ".m", ".c", ".py", ".cmake", ".sh", ".js", ".mjs")
+TEST_OWNED = re.compile(r"(^|/)(tests?|framework-tests)/|(^|/)(test_[^/]*|[^/]*_test\\.[a-z]+)$")
+LOCAL_INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
+
+
+def cmake_commands(text: str) -> list[tuple[str, list[str]]]:
+    """(command, arguments) for each top-level call in a CMake file, comments
+    removed. Quoted arguments lose their quotes; parentheses nest."""
+    text = re.sub(r"(?m)^\s*#.*$", "", text)
+    calls = []
+    for match in re.finditer(r"(?m)^\s*([A-Za-z_]+)\s*\(", text):
+        depth, index = 1, match.end()
+        while index < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[index], 0)
+            index += 1
+        body = text[match.end():index - 1]
+        calls.append((match.group(1).lower(), [a.strip('"') for a in re.findall(r'"[^"]*"|[^\s"]+', body)]))
+    return calls
+
+
+def own_sources(root: Path, tracked: set[str]) -> dict[str, set[str]]:
+    """Each literally registered test's own source files, repository-relative:
+    the sources of the executable its registration runs (add_executable,
+    target_sources, or the SOURCES of vellum_add_framework_test), a script it
+    runs, and the quoted local headers those sources include, keeping only
+    files that live in a test directory or are named as a test. A
+    `<name>-required-failure` twin that a CMake loop registers takes the
+    sources of `<name>`. A test whose sources a variable names yields none."""
+    found: dict[str, set[str]] = {}
+
+    def resolve(directory: str, token: str) -> str | None:
+        token = re.sub(r"^\$\{(?:CMAKE_CURRENT_SOURCE_DIR|PROJECT_SOURCE_DIR)\}/?", "", token)
+        if "$" in token or not token.endswith(SOURCE_SUFFIXES):
+            return None
+        for candidate in (f"{directory}/{token}" if directory else token, token):
+            candidate = os.path.normpath(candidate).replace(os.sep, "/")
+            if candidate in tracked:
+                return candidate
+        return None
+
+    def with_headers(paths: set[str]) -> set[str]:
+        for path in sorted(paths):
+            if path.endswith((".cpp", ".cc", ".mm", ".m", ".c")):
+                text = (root / path).read_text(encoding="utf-8", errors="replace")
+                for include in LOCAL_INCLUDE.findall(text):
+                    header = os.path.normpath(f"{os.path.dirname(path)}/{include}").replace(os.sep, "/")
+                    if header in tracked:
+                        paths.add(header)
+        return paths
+
+    for relative in sorted(p for p in tracked if p.endswith(("CMakeLists.txt", ".cmake"))):
+        if STANDALONE.search(relative):
+            continue
+        directory = os.path.dirname(relative)
+        commands = cmake_commands((root / relative).read_text(encoding="utf-8", errors="replace"))
+        targets: dict[str, set[str]] = {}
+        for command, args in commands:
+            if command in ("add_executable", "target_sources") and args:
+                targets.setdefault(args[0], set()).update(
+                    r for r in (resolve(directory, a) for a in args[1:]) if r)
+        for command, args in commands:
+            if command == "vellum_add_framework_test" and args and "SOURCES" in args:
+                sources = args[args.index("SOURCES") + 1:]
+                stop = next((i for i, a in enumerate(sources) if a in ("UNITS", "ARGS")), len(sources))
+                paths = {r for r in (resolve(directory, a) for a in sources[:stop]) if r}
+                found.setdefault(f"vellum.framework.{args[0]}", set()).update(paths)
+            elif command == "add_test" and "NAME" in args and "COMMAND" in args:
+                name = args[args.index("NAME") + 1]
+                run = args[args.index("COMMAND") + 1:]
+                paths: set[str] = set()
+                for token in run[:6]:
+                    paths |= targets.get(token, set())
+                    resolved = resolve(directory, token)
+                    if resolved:
+                        paths.add(resolved)
+                if paths and "$" not in name:
+                    found.setdefault(name, set()).update(paths)
+    for name in list(found):
+        owned = {p for p in with_headers(set(found[name])) if TEST_OWNED.search(p)}
+        if owned:
+            found[name] = owned
+        else:
+            del found[name]
+    return found
+
+
+def own_source_problems(document: dict, tracked: list[str], root: Path = ROOT) -> list[str]:
+    """A gpu-lane-only test whose own source files its gpu-only-coverage entry
+    does not cover: editing the test would not trigger the early proof, so its
+    first run anywhere would be the merge group."""
+    spec = importlib.util.spec_from_file_location("classify_gpu_proof", ROOT / "scripts" / "classify_gpu_proof.py")
+    classifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(classifier)
+    classes = document["classes"]
+    gpu_only = (set(classes["gpu"]) | set(classes["slow"])) - set(document.get("cheap-lane-extra", []))
+    coverage = document.get("gpu-only-coverage", {})
+    sources = own_sources(root, set(tracked))
+    problems = []
+    for test in sorted(gpu_only & set(coverage)):
+        own = sources.get(test)
+        if own is None and test.endswith("-required-failure"):
+            own = sources.get(test[: -len("-required-failure")])
+        rules = [classifier.glob_rule(glob) for glob in coverage[test] if isinstance(glob, str)]
+        missing = sorted(path for path in own or () if not any(rule.fullmatch(path) for rule in rules))
+        if missing:
+            problems.append(f"{test}: gpu-only-coverage does not cover its own source {missing}")
+    return problems
+
+
 def classes_by_test(classes: dict[str, list[str]]) -> dict[str, list[str]]:
     owners: dict[str, list[str]] = {}
     for name, names in classes.items():
@@ -170,6 +279,36 @@ class CtestClassesTest(unittest.TestCase):
         tracked = tracked_files()
         self.assertGreater(len(tracked), 100, "git ls-files saw the repository")
         self.assertEqual(coverage_problems(document, tracked), [])
+
+    @HAS_MANIFEST
+    def test_every_gpu_lane_only_test_covers_its_own_sources(self) -> None:
+        # Editing a gpu-lane-only test must trigger the early PR-head proof;
+        # otherwise its first run anywhere is the merge group.
+        document = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        tracked = tracked_files()
+        sources = own_sources(ROOT, set(tracked))
+        self.assertIn("tools/framework-tests/plugin_view_host_first_mouse_test.mm",
+                      sources["vellum.framework.plugin-view-host-first-mouse"])
+        self.assertEqual(own_source_problems(document, tracked), [])
+
+    @HAS_MANIFEST
+    def test_an_entry_missing_its_own_source_fails_the_own_source_rule(self) -> None:
+        document = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        tracked = tracked_files()
+        victim = "vellum.framework.plugin-view-host-first-mouse"
+        source = "tools/framework-tests/plugin_view_host_first_mouse_test.mm"
+        coverage = document["gpu-only-coverage"]
+        self.assertIn(source, coverage[victim])
+        dropped = {**document, "gpu-only-coverage": {
+            **coverage, victim: [g for g in coverage[victim] if g != source] or ["CMakeLists.txt"]}}
+        problems = own_source_problems(dropped, tracked)
+        self.assertEqual([p for p in problems if p.startswith(victim + ":")],
+                         [f"{victim}: gpu-only-coverage does not cover its own source ['{source}']"])
+        # The twin that shares the executable is held to the same source.
+        twin = {**document, "gpu-only-coverage": {
+            **coverage, victim + "-required-failure": ["CMakeLists.txt"]}}
+        self.assertTrue(any(p.startswith(victim + "-required-failure:")
+                            for p in own_source_problems(twin, tracked)))
 
     @HAS_MANIFEST
     def test_a_test_leaving_the_cheap_lane_needs_a_coverage_entry(self) -> None:

@@ -483,111 +483,180 @@
       "apps/app-host/test_visual_fixtures.py"
     ],
     "vellum.framework.canvas-path-raster": [
-      "tools/framework-tests/canvas_path_raster_test.cpp"
+      "tools/framework-tests/canvas_path_raster_test.cpp",
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp"
     ],
     "vellum.framework.canvas-path-raster-required-failure": [
-      "tools/framework-tests/canvas_path_raster_test.cpp"
+      "tools/framework-tests/canvas_path_raster_test.cpp",
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp"
     ],
     "vellum.framework.editor-trace-slices": [
-      "tools/framework-tests/editor_trace_slices_test.mm"
+      "tools/framework-tests/editor_trace_slices_test.mm",
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp"
     ],
     "vellum.framework.editor-trace-slices-required-failure": [
-      "tools/framework-tests/editor_trace_slices_test.mm"
+      "tools/framework-tests/editor_trace_slices_test.mm",
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp"
     ],
     "vellum.framework.gpu-surface-device": [
+      "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_surface_device_test.cpp"
     ],
     "vellum.framework.gpu-surface-device-required-failure": [
-      "cmake/CheckRequiredGpuFailure.cmake"
+      "cmake/CheckRequiredGpuFailure.cmake",
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_surface_device_test.cpp"
     ],
     "vellum.framework.gpu-surface-swapchain-macos": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/gpu_surface_swapchain_macos_test.mm"
     ],
     "vellum.framework.gpu-surface-swapchain-macos-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/gpu_surface_swapchain_macos_test.mm"
     ],
     "vellum.framework.gpu-window-host-paint-request": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/gpu_window_host_paint_request_test.mm"
     ],
     "vellum.framework.gpu-window-host-paint-request-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/gpu_window_host_paint_request_test.mm"
     ],
     "vellum.framework.gpu-window-host-stationary-hover": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/gpu_window_host_stationary_hover_test.mm"
     ],
     "vellum.framework.gpu-window-host-stationary-hover-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/gpu_window_host_stationary_hover_test.mm"
     ],
     "vellum.framework.headless-surface-gpu": [
+      "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/headless_surface_gpu_test.cpp"
     ],
     "vellum.framework.headless-surface-gpu-required-failure": [
-      "cmake/CheckRequiredGpuFailure.cmake"
+      "cmake/CheckRequiredGpuFailure.cmake",
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/headless_surface_gpu_test.cpp"
     ],
     "vellum.framework.native-trace": [
-      "tools/framework-tests/native_trace_test.cpp"
+      "tools/framework-tests/native_trace_test.cpp",
+      "tools/framework-tests/trace_shape.hpp"
     ],
     "vellum.framework.paragraph-cache-sizes": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/paragraph_cache_sizes_test.cpp"
     ],
     "vellum.framework.paragraph-cache-sizes-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/paragraph_cache_sizes_test.cpp"
     ],
     "vellum.framework.plugin-view-host-first-frame": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_first_frame_test.mm"
     ],
     "vellum.framework.plugin-view-host-first-frame-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_first_frame_test.mm"
     ],
     "vellum.framework.plugin-view-host-first-mouse": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_first_mouse_test.mm"
     ],
     "vellum.framework.plugin-view-host-first-mouse-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_first_mouse_test.mm"
     ],
     "vellum.framework.plugin-view-host-idle-after-click": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_idle_after_click_test.mm"
     ],
     "vellum.framework.plugin-view-host-idle-after-click-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_idle_after_click_test.mm"
     ],
     "vellum.framework.plugin-view-host-live-resize": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_live_resize_test.mm"
     ],
     "vellum.framework.plugin-view-host-live-resize-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_live_resize_test.mm"
     ],
     "vellum.framework.plugin-view-host-offscreen": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_offscreen_test.mm"
     ],
     "vellum.framework.plugin-view-host-offscreen-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_offscreen_test.mm"
     ],
     "vellum.framework.plugin-view-host-reentrant-paint": [
+      "tools/framework-tests/frame_timing_environment.hpp",
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_reentrant_paint_test.mm"
     ],
     "vellum.framework.plugin-view-host-reentrant-paint-required-failure": [
+      "tools/framework-tests/frame_timing_environment.hpp",
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_reentrant_paint_test.mm"
     ],
     "vellum.framework.runtime-effect-names-gpu": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/runtime_effect_names_gpu_test.cpp"
     ],
     "vellum.framework.runtime-effect-names-gpu-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/runtime_effect_names_gpu_test.cpp"
     ],
     "vellum.framework.skia-surface-frames": [
-      "tools/framework-tests/skia_surface_frames_test.cpp"
+      "tools/framework-tests/skia_surface_frames_test.cpp",
+      "tools/framework-tests/skia_surface_test_support.hpp"
     ],
     "vellum.framework.skia-surface-frames-required-failure": [
-      "tools/framework-tests/skia_surface_frames_test.cpp"
+      "tools/framework-tests/skia_surface_frames_test.cpp",
+      "tools/framework-tests/skia_surface_test_support.hpp"
     ],
     "vellum.framework.text-raster-policy": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/text_raster_policy_test.cpp"
     ],
     "vellum.framework.text-raster-policy-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/text_raster_policy_test.cpp"
     ],
     "vellum.framework.threejs-modules": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/threejs_harness.hpp",
       "tools/framework-tests/threejs_modules_test.cpp"
     ],
     "vellum.framework.threejs-render": [
@@ -597,12 +666,15 @@
       "tools/framework-tests/threejs_scene_test.cpp"
     ],
     "vellum.framework.v8-engine": [
+      "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/v8_engine_test.cpp"
     ],
     "vellum.framework.webgpu-error-scopes": [
+      "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/webgpu_error_scopes_test.cpp"
     ],
     "vellum.framework.webgpu-multi-draw": [
+      "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/webgpu_multi_draw_test.cpp"
     ],
     "vellum.framework.wgsl-validate-accepts-valid": [
@@ -627,7 +699,8 @@
       "graphics/tests/gpu_grouping_test.cpp"
     ],
     "vellum.gpu.animation": [
-      "graphics/tests/animation_gpu_test.cpp"
+      "graphics/tests/animation_gpu_test.cpp",
+      "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.gpu.attributed_text_runs_materialization": [
       "graphics/tests/gpu_style_test.cpp"
@@ -655,19 +728,24 @@
       "authoring/tests/run_design_gpu.py"
     ],
     "vellum.gpu.device-recovery": [
-      "graphics/tests/device_recovery_gpu_test.cpp"
+      "graphics/tests/device_recovery_gpu_test.cpp",
+      "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.gpu.effects": [
-      "graphics/tests/effect_gpu_test.cpp"
+      "graphics/tests/effect_gpu_test.cpp",
+      "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.gpu.faded_command_layers": [
       "graphics/tests/gpu_style_test.cpp"
     ],
     "vellum.gpu.frame-debug": [
-      "graphics/tests/frame_debug_test.mm"
+      "graphics/tests/frame_debug_test.mm",
+      "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.gpu.frame-driver": [
-      "graphics/tests/frame_driver_gpu_test.cpp"
+      "graphics/tests/frame_driver_gpu_test.cpp",
+      "graphics/tests/support/gpu_test_environment.hpp",
+      "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.gpu.group_opacity_layers": [
       "graphics/tests/gpu_style_test.cpp"
@@ -676,13 +754,16 @@
       "graphics/tests/gpu_grouping_test.cpp"
     ],
     "vellum.gpu.image-node": [
-      "graphics/tests/image_gpu_test.cpp"
+      "graphics/tests/image_gpu_test.cpp",
+      "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.gpu.isolated_overlap_matches_flat": [
       "graphics/tests/gpu_grouping_test.cpp"
     ],
     "vellum.gpu.layer-cache": [
-      "graphics/tests/layer_cache_gpu_test.cpp"
+      "graphics/tests/layer_cache_gpu_test.cpp",
+      "graphics/tests/support/gpu_test_environment.hpp",
+      "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.gpu.masked_blend_refusal": [
       "graphics/tests/gpu_blend_test.cpp"
@@ -704,10 +785,14 @@
     ],
     "vellum.gpu.partial-present": [
       "graphics/tests/partial_present_test.cpp",
-      "graphics/tests/rectangle_batch_gpu_test.cpp"
+      "graphics/tests/rectangle_batch_gpu_test.cpp",
+      "graphics/tests/support/gpu_test_environment.hpp",
+      "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.gpu.partial-present-native": [
-      "graphics/tests/partial_present_bench.mm"
+      "graphics/tests/partial_present_bench.mm",
+      "graphics/tests/support/gpu_test_environment.hpp",
+      "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.gpu.path_arc_gradient_and_refusal": [
       "graphics/tests/gpu_style_test.cpp"
@@ -722,7 +807,9 @@
       "graphics/tests/gpu_style_test.cpp"
     ],
     "vellum.gpu.plots": [
-      "graphics/tests/plot_gpu_test.cpp"
+      "graphics/tests/plot_gpu_test.cpp",
+      "graphics/tests/support/gpu_test_environment.hpp",
+      "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.gpu.portable-sha256": [
       "graphics/tests/portable_sha256_test.cpp"
@@ -732,10 +819,13 @@
     ],
     "vellum.gpu.rectangle-batches": [
       "graphics/tests/partial_present_test.cpp",
-      "graphics/tests/rectangle_batch_gpu_test.cpp"
+      "graphics/tests/rectangle_batch_gpu_test.cpp",
+      "graphics/tests/support/gpu_test_environment.hpp",
+      "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.gpu.render-cache": [
-      "graphics/tests/render_cache_gpu_test.cpp"
+      "graphics/tests/render_cache_gpu_test.cpp",
+      "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.gpu.repeating_linear_gradient_non_square": [
       "graphics/tests/gpu_style_test.cpp"
@@ -750,9 +840,12 @@
       "graphics/tests/gpu_grouping_test.cpp"
     ],
     "vellum.gpu.test-environment": [
-      "graphics/tests/gpu_test_environment_test.cpp"
+      "graphics/tests/gpu_test_environment_test.cpp",
+      "graphics/tests/support/gpu_test_environment.hpp"
     ],
     "vellum.gpu.text-layout": [
+      "graphics/tests/support/gpu_test_environment.hpp",
+      "graphics/tests/support/scene_capture_harness.hpp",
       "graphics/tests/text_layout_gpu_test.cpp"
     ],
     "vellum.gpu.text-shaping-concurrency": [
@@ -768,6 +861,7 @@
       "graphics/tests/gpu_blend_test.cpp"
     ],
     "vellum.gpu.token-theme": [
+      "authoring/tests/token_slot_tree.hpp",
       "authoring/tests/token_theme_gpu_test.cpp"
     ],
     "vellum.gpu.transformed_clip": [
@@ -777,6 +871,7 @@
       "graphics/tests/gpu_style_test.cpp"
     ],
     "vellum.gpu.vector-assets": [
+      "graphics/tests/support/scene_capture_harness.hpp",
       "graphics/tests/vector_asset_gpu_test.cpp"
     ],
     "vellum.install-consumer-nested-libdir": [
@@ -871,13 +966,16 @@
       "rmlui/tests/vellum_renderer_test.cpp"
     ],
     "vellum.scene-capture-harness": [
-      "graphics/tests/scene_capture_harness_test.cpp"
+      "graphics/tests/scene_capture_harness_test.cpp",
+      "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.scene-capture-harness.compare": [
-      "graphics/tests/scene_capture_harness_test.cpp"
+      "graphics/tests/scene_capture_harness_test.cpp",
+      "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.scene-capture-harness.record": [
-      "graphics/tests/scene_capture_harness_test.cpp"
+      "graphics/tests/scene_capture_harness_test.cpp",
+      "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.smoke-native": [
       "apps/smoke-native/main.mm"
