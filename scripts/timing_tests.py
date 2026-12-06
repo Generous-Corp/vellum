@@ -21,10 +21,10 @@ select  prints the changed sources' tests that are on the timing list, one per
         line; with --regex one ctest -R expression for all of them (empty when
         none); with --regex-each one line per test: its name, a tab, and an
         expression that matches only it.
-check   fails (exit 1) on a changed source whose test is in the gpu class, or
-        in no class, that reads a clock but is not on the timing list and does
-        not carry a `timing-stress-exempt: <reason>` comment whose reason is
-        at least three words. A test that reads a clock only for a deadline or
+check   fails (exit 1) on a changed source whose test is in the gpu class of
+        the head or base manifest, or in no class, that reads a clock but is
+        not on the timing list and does not carry a `timing-stress-exempt:
+        <reason>` comment whose reason is at least three words. A test that reads a clock only for a deadline or
         a unique name says so there.
 
 Exit 2 means the invocation or a manifest is malformed.
@@ -106,7 +106,9 @@ def violations(paths: list[str], head: dict, base: dict, root: Path) -> list[str
     timing = timing_list(head, base)
     classes = head.get("classes", {})
     listed = {name for names in classes.values() if isinstance(names, list) for name in names}
-    gpu = set(classes.get("gpu", []))
+    # A test the base classes as gpu stays checked, so a pull request cannot
+    # move its own clock-reading test into a cheap class to skip the check.
+    gpu = set(classes.get("gpu", [])) | set(base.get("classes", {}).get("gpu", []))
     found = []
     for name, path in changed_tests(paths):
         if name in timing or (name in listed and name not in gpu):

@@ -31,6 +31,7 @@ STRESS_STEP = "Stress the changed timing tests"
 TIMED = "tools/framework-tests/frame_pace_test.mm"
 TIMED_NAME = "vellum.framework.frame-pace"
 CLOCKED = "tools/framework-tests/clocked_test.mm"
+CLOCKED_NAME = "vellum.framework.clocked"
 CHEAP = "tools/framework-tests/cheap_clock_test.cpp"
 OTHER = "tools/framework-tests/idle_rate_test.mm"
 OTHER_NAME = "vellum.framework.idle-rate"
@@ -169,6 +170,15 @@ class TimingTestsTest(unittest.TestCase):
                                       files={CLOCKED: marker + CLOCK_SOURCE})
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("at least three words", result.stderr)
+
+    def test_moving_a_gpu_test_to_a_cheap_class_does_not_skip_the_check(self) -> None:
+        # The head moves the clock-reading test out of gpu; the base still has it there.
+        head = json.loads(manifest([], gpu=[]))
+        head["classes"]["pr-fast"].append(CLOCKED_NAME)
+        result = self.run_cli("check", [CLOCKED], json.dumps(head), manifest([]),
+                              {CLOCKED: CLOCK_SOURCE})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(CLOCKED_NAME, result.stderr)
 
     def test_the_base_timing_list_still_counts(self) -> None:
         # The pull request drops its own test from the list; the base keeps it.
