@@ -415,8 +415,11 @@ FRAMEWORK_TEST(a_second_repaint_source_adds_no_frames_while_a_subscriber_animate
     const int start_invalidations = g_invalidations;
     const int* fires = &timer_fires;  // the timer has its copy of `timer_fires` already
     const framework_test::Stopwatch watch;
+    // A run-loop timer fires far slower than its period on a loaded host;
+    // the deadline only ends a host that stopped, so it is long.
     framework_test::run_main_loop_until(
-        [&] { return ticks - start_ticks >= wanted && *fires - start_fires >= wanted; });
+        [&] { return ticks - start_ticks >= wanted && *fires - start_fires >= wanted; },
+        6 * framework_test::kEventDeadlineSeconds);
     const double seconds = watch.seconds();
     const auto presents = editor.presents() - start;
     const int ticked = ticks - start_ticks;
