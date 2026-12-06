@@ -2633,6 +2633,11 @@ class NonInteractiveGitTests(unittest.TestCase):
             # No job or step sets its own count, which would drop the helper reset.
             self.assertEqual(text.count("GIT_CONFIG_COUNT"), 1, name)
 
+    def test_gpu_job_is_bounded_below_the_default(self) -> None:
+        text = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        job = text.split("\n  gpu-macos-arm64:\n", 1)[1].split("\n  sterile-consumer:\n", 1)[0]
+        self.assertRegex(job.split("\n    steps:\n", 1)[0], r"(?m)^    timeout-minutes: 150$")
+
     def test_build_steps_fail_within_their_own_timeout(self) -> None:
         steps = gpu_steps("gpu-macos-arm64")
         for name, minutes in self.STEP_TIMEOUTS.items():
