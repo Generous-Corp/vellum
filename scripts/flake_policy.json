@@ -1,0 +1,8 @@
+{
+  "schema": "vellum.flake-policy.v1",
+  "note": "Shadow observations only. Enforcement is unavailable until an isolated trusted suite-evidence producer and verifier exist. Five days and eight confirmations alone cannot authorize enforcement; flake_policy.py check and verify refuse it. See decisions/0018.",
+  "mode": "shadow",
+  "shadow_since": null,
+  "confirmed": [],
+  "false_excusals": []
+}
