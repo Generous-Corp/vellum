@@ -539,6 +539,17 @@
     "vellum.framework.paragraph-cache-sizes-required-failure": [
       "tools/framework-tests/paragraph_cache_sizes_test.cpp"
     ],
+    "vellum.framework.plugin-view-host-cpu-paint": [
+      "tools/framework-tests/plugin_view_host_cpu_paint_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-cpu-paint-reference-required-failure": [
+      "cmake/CheckRequiredGpuFailure.cmake",
+      "tools/framework-tests/plugin_view_host_cpu_paint_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-cpu-paint-required-failure": [
+      "cmake/CheckRequiredGpuFailure.cmake",
+      "tools/framework-tests/plugin_view_host_cpu_paint_test.mm"
+    ],
     "vellum.framework.plugin-view-host-first-frame": [
       "tools/framework-tests/plugin_view_host_first_frame_test.mm"
     ],
