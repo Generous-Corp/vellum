@@ -290,5 +290,22 @@ class ConsumerGate(unittest.TestCase):
         self.consumer.assert_not_called()
 
 
+class NinjaRequirement(unittest.TestCase):
+    """The compile checks read build.ninja, so a build without one fails by name."""
+
+    def test_a_build_without_build_ninja_names_the_generator(self):
+        with tempfile.TemporaryDirectory() as name:
+            build = Path(name)
+            (build / "CMakeCache.txt").write_text(
+                f"{ct.OPTION}:BOOL=ON\nVELLUM_PERFETTO_VERSION:STRING=v1\n"
+                f"VELLUM_PERFETTO_SHA256:STRING={'0' * 64}\nVELLUM_BUILD_TESTS:BOOL=OFF\n",
+                encoding="utf-8")
+            pin = {"version": "v1", "sha256": "0" * 64}
+            with mock.patch.object(ct, "pins", return_value=pin):
+                errors = ct.build_errors(build, build, "on")
+        self.assertTrue(any("build.ninja does not exist" in e and "-G Ninja" in e for e in errors), errors)
+        self.assertFalse(any("holds no compile" in e for e in errors), errors)
+
+
 if __name__ == "__main__":
     unittest.main()

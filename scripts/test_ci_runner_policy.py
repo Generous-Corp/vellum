@@ -1107,6 +1107,44 @@ def workflow_and_action_texts(root: Path = ROOT) -> dict[str, str]:
     return files
 
 
+TRACING_STEP = "Build and check the tracing-ON foundation and trace consumer"
+
+
+def tracing_step_run() -> str:
+    """The run script of the tracing-ON step of gpu-macos.yml, as written."""
+    text = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+    steps, _ = workflow_items(text)
+    for step in steps:
+        body = step_text(step)
+        if f"name: {TRACING_STEP}" in body:
+            return body
+    raise AssertionError(f"gpu-macos.yml has no step named {TRACING_STEP}")
+
+
+class TracingStepTests(unittest.TestCase):
+    def test_the_tracing_configure_generates_ninja_files(self) -> None:
+        # tools/tracing/check_tracing.py reads build.ninja; the runner's
+        # default generator is Makefiles, which leaves it nothing to read.
+        self.assertRegex(tracing_step_run(), r"cmake -S \. -B build-tracing -G Ninja")
+
+    def test_the_path_selector_runs_for_each_tracing_source(self) -> None:
+        match = re.search(r"pattern='([^']+)'", tracing_step_run())
+        self.assertIsNotNone(match, "the step has no pattern selector")
+        pattern = match.group(1)
+
+        def selected(path: str) -> bool:
+            return subprocess.run(["grep", "-Eq", pattern], input=path + "\n", text=True).returncode == 0
+
+        for path in ("framework/core/render/src/frame_trace_adapter.cpp",
+                     "framework/core/render/include/vellum/render/frame_trace.hpp",
+                     "tools/tracing/check_tracing.py",
+                     ".github/workflows/gpu-macos.yml"):
+            self.assertTrue(selected(path), path)
+        # Negative control on the same selector: unrelated paths stay out.
+        for path in ("docs/README.md", "framework/core/render/src/other_renderer.cpp"):
+            self.assertFalse(selected(path), path)
+
+
 class RunnerPolicyTests(unittest.TestCase):
     def test_only_trusted_default_branch_code_can_publish_sdk_releases(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")

@@ -303,6 +303,10 @@ def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
         errors.append("the build has no generated VellumConfig.cmake to check")
 
     ninja = build / "build.ninja"
+    if not ninja.exists():
+        # The compile checks below read Ninja's edges; another generator leaves
+        # nothing to read, which must not look like a build with no compiles.
+        errors.append(f"{ninja} does not exist: configure the build with -G Ninja so the compile edges can be checked")
     text = ninja.read_text(encoding="utf-8", errors="replace") if ninja.exists() else ""
     sources = sorted(path.name for path in (build / "_deps").glob("vellum_perfetto*"))
     libraries = sorted({p for pattern in LIBRARY_GLOBS for p in build.glob(pattern)
@@ -342,13 +346,14 @@ def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
         if not (build / "_deps/vellum_perfetto-src/perfetto.cc").exists():
             errors.append("a tracing-on build has no fetched perfetto.cc")
         compiles = framework_compiles(text)
-        if not compiles:
+        if ninja.exists() and not compiles:
             errors.append("build.ninja holds no compile of a framework source to check")
         missing = sorted(source for source, defines in compiles if "-DPULP_TRACING_ENABLED=1" not in defines)
         if missing:
             errors.append(f"{len(missing)} of {len(compiles)} framework compiles lack "
                           f"PULP_TRACING_ENABLED=1, for example {missing[0]}")
-        errors += adapter_errors(text, build)
+        if ninja.exists():
+            errors += adapter_errors(text, build)
         if not libraries:
             errors.append("no built mirror library was found to check; build the unit libraries first")
         elif len(runtimes) != 1:

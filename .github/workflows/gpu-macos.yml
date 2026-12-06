@@ -906,13 +906,23 @@ jobs:
         run: |
           set -euo pipefail
           git diff --name-only --no-renames "$GITHUB_SHA^1" "$GITHUB_SHA" > "$RUNNER_TEMP/tracing-paths"
-          pattern='^(framework/core/runtime/|cmake/VellumTracing\.cmake$|tools/tracing/|tools/mirror/|mirror/|provenance/mirror/|provenance/third-party-lock\.json$|tools/framework-tests/(CMakeLists\.txt|trace_consumer_test\.cpp|trace_shape\.hpp|native_trace_test\.cpp)$|CMakeLists\.txt$|\.github/workflows/gpu-macos\.yml$)'
+          pattern='^(framework/core/runtime/|cmake/VellumTracing\.cmake$|tools/tracing/|tools/mirror/|mirror/|provenance/mirror/|provenance/third-party-lock\.json$|tools/framework-tests/(CMakeLists\.txt|trace_consumer_test\.cpp|trace_shape\.hpp|native_trace_test\.cpp)$|framework/core/render/src/frame_trace_adapter\.cpp$|framework/core/render/include/|CMakeLists\.txt$|\.github/workflows/gpu-macos\.yml$)'
           if ! grep -Eq "$pattern" "$RUNNER_TEMP/tracing-paths"; then
             echo "No tracing, mirror or runtime path changed; the tracing-ON check does not apply."
             exit 0
           fi
           started=$SECONDS
-          cmake -S . -B build-tracing \
+          # tools/tracing/check_tracing.py reads build.ninja, so this configure
+          # must generate Ninja files; a directory left by another generator
+          # cannot be reconfigured in place.
+          if ! command -v ninja >/dev/null; then
+            echo "::error::ninja is required for the tracing-ON check and was not found"
+            exit 1
+          fi
+          if [ -f build-tracing/CMakeCache.txt ] && ! grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja$' build-tracing/CMakeCache.txt; then
+            cmake -E remove_directory build-tracing
+          fi
+          cmake -S . -B build-tracing -G Ninja \
             ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
             ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
             ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJC_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
