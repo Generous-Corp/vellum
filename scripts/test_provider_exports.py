@@ -19,6 +19,23 @@ GUARD = "__ZGVZN6vellum7runtime8registryEvE8instance"
 STATIC = "__ZZN6vellum7runtime8registryEvE8instance"
 RUNTIME = "__ZN11gpu_runtime9bootstrapEv"
 
+
+def macho(filetype: int = 0x6) -> bytes:
+    """A thin arm64 Mach-O header of the given file type (a dylib by default)."""
+    return b"\xcf\xfa\xed\xfe" + bytes(8) + filetype.to_bytes(4, "little") + bytes(48)
+
+
+def link_map_text(provider: str, kept: dict[str, int], dead: tuple[str, ...] = ()) -> str:
+    """A linker map in the shape ld -map writes."""
+    lines = [f"# Path: {provider}", "# Arch: arm64", "# Object files:", "[  0] linker synthesized",
+             "# Sections:", "# Address\tSize    \tSegment\tSection",
+             "0x00001000\t0x00000100\t__TEXT\t__text", "# Symbols:", "# Address\tSize    \tFile  Name"]
+    lines += [f"0x{address:08X}\t0x00000008\t[  1] {name}" for name, address in kept.items()]
+    if dead:
+        lines += ["# Dead Stripped Symbols:", "#        \tSize    \tFile  Name"]
+        lines += [f"<<dead>>\t0x00000008\t[  1] {name}" for name in dead]
+    return "\n".join(lines) + "\n"
+
 FIXUPS = f"""\
 /tmp/consumer [arm64]:
     -fixups:
@@ -106,15 +123,31 @@ class ConsumerTests(unittest.TestCase):
             for name in ("libvellum-skia-dawn-provider-0123456789ab.dylib",
                          "duplicate-libvellum-skia-dawn-provider-0123456789ab.dylib"):
                 path = Path(tmp) / name
-                path.write_bytes(b"\xcf\xfa\xed\xfe" + bytes(60))
+                path.write_bytes(macho())
                 with mock.patch.object(pe.subprocess, "run") as run:
                     self.assertFalse(pe.links_provider(path))
                     run.assert_not_called()
 
+    def test_only_images_dyld_loads_are_inspected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, data in (("object.obj", macho(0x1)), ("Consumer", macho(0xA)),
+                               ("Main.class", b"\xca\xfe\xba\xbe\x00\x00\x00\x41" + bytes(32))):
+                path = Path(tmp) / name
+                path.write_bytes(data)
+                with mock.patch.object(pe.subprocess, "run") as run:
+                    self.assertFalse(pe.links_provider(path), name)
+                    run.assert_not_called()
+            # A universal file is judged by its first slice.
+            fat = b"\xca\xfe\xba\xbe" + (1).to_bytes(4, "big") + bytes(8) + (64).to_bytes(4, "big") \
+                + bytes(44) + macho(0x8)
+            path = Path(tmp) / "Plugin"
+            path.write_bytes(fat)
+            self.assertEqual(pe.macho_filetype(path), 0x8)
+
     def test_sdk_libraries_are_consumers_without_linking_the_provider(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "libvellum-mirror-foundation-0123456789ab.dylib"
-            path.write_bytes(b"\xcf\xfa\xed\xfe" + bytes(60))
+            path.write_bytes(macho())
             self.assertTrue(pe.links_provider(path))
 
 
@@ -127,6 +160,20 @@ class InspectionTests(unittest.TestCase):
         bound, coalesced = self.binds(FIXUPS)
         self.assertEqual(bound, {VIEW})
         self.assertIn(STATIC, coalesced)
+
+    def test_a_bind_with_an_addend_reads(self) -> None:
+        line = f"        __DATA_CONST    __const    0x00001030    bind  " \
+               f"libvellum-skia-dawn-provider-0123456789ab/{RUNTIME} + 0x10\n"
+        self.assertEqual(self.binds(FIXUPS + line)[0], {VIEW, RUNTIME})
+        weak = line.replace("+ 0x10", "[weak-import]")
+        self.assertEqual(self.binds(FIXUPS + weak)[0], {VIEW, RUNTIME})
+        both = line.replace("+ 0x10", "+ 0x10 [weak-import]")
+        self.assertEqual(self.binds(FIXUPS + both)[0], {VIEW, RUNTIME})
+        for bad in ("+ 0x10 extra", "[weak-import] + 0x10", "+", "[lazy]"):
+            with self.assertRaises(pe.InspectionError, msg=bad):
+                self.binds(FIXUPS + line.replace("+ 0x10", bad))
+        with self.assertRaises(pe.InspectionError):
+            self.binds(FIXUPS + "        __DATA_CONST    __const    0x00001038    rebase  0x2000 + 0x8\n")
 
     def test_an_unrecognised_line_is_an_error_not_no_binds(self) -> None:
         with self.assertRaises(pe.InspectionError):
@@ -142,13 +189,39 @@ class InspectionTests(unittest.TestCase):
         with self.assertRaises(pe.InspectionError):
             self.binds(FIXUPS + FIXUPS.replace("[arm64]", "[x86_64]"))
 
+    def test_a_table_without_its_column_header_is_an_error(self) -> None:
+        with self.assertRaises(pe.InspectionError):
+            self.binds("/tmp/consumer [arm64]:\n    -fixups:\n")
+        records = FIXUPS.replace(
+            "        segment         section          address             type   target\n", "")
+        with self.assertRaises(pe.InspectionError):
+            self.binds(records)
+
+    def test_an_image_without_fixups_reads_as_empty(self) -> None:
+        empty = "/tmp/consumer [arm64]:\n    -fixups:\n" \
+                "        segment         section          address             type   target\n"
+        self.assertEqual(self.binds(empty), (set(), set()))
+
+    def test_a_malformed_bind_target_is_an_error(self) -> None:
+        for target in ("libvellum-skia-dawn-provider-0123456789ab", "/" + VIEW,
+                       "libvellum-skia-dawn-provider-0123456789ab/"):
+            line = f"        __DATA_CONST    __got    0x00001030    bind  {target}\n"
+            with self.assertRaises(pe.InspectionError, msg=target):
+                self.binds(FIXUPS + line)
+        with self.assertRaises(pe.InspectionError):
+            self.binds(FIXUPS + "        __DATA_CONST    __got    0x00001030    bind  a/b extra\n")
+        with self.assertRaises(pe.InspectionError):
+            self.binds(FIXUPS + "        __DATA_CONST    __got    0x00001030    bind  a/b + 16\n")
+
     def test_a_failing_inspection_beside_a_healthy_consumer_fails_the_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             exports = Path(tmp) / "list"
             exports.write_text(pe.render({VIEW}), encoding="utf-8")
             link_map = Path(tmp) / "map"
-            link_map.write_text("# Symbols:\n0x1\t0x8\t[  1] " + VIEW + "\n# Dead Stripped Symbols:\n",
-                                encoding="utf-8")
+            link_map.write_text(link_map_text("/tmp/p", {VIEW: 0x1000}), encoding="utf-8")
+            manifests = Path(tmp) / "consumers"
+            manifests.mkdir()
+            (manifests / "a.symbols").write_text(f"{VIEW}\n", encoding="utf-8")
             healthy, broken = Path(tmp) / "a", Path(tmp) / "b"
 
             def fake_run(cmd: list[str]) -> str:
@@ -157,7 +230,7 @@ class InspectionTests(unittest.TestCase):
                 if str(broken) in cmd:
                     raise pe.InspectionError("dyld_info failed")
                 return FIXUPS
-            argv = ["check", "--manifests", str(Path(tmp) / "none"), "--exports", str(exports),
+            argv = ["check", "--manifests", str(manifests), "--exports", str(exports),
                     "--build-dir", tmp, "--provider", "/tmp/p", "--provider-map", str(link_map)]
             with mock.patch.object(pe, "consumers", return_value=[healthy, broken]), \
                     mock.patch.object(pe, "run", side_effect=fake_run):
@@ -169,7 +242,7 @@ class InspectionTests(unittest.TestCase):
     def test_an_unreadable_file_is_an_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "consumer"
-            path.write_bytes(b"\xcf\xfa\xed\xfe" + bytes(60))
+            path.write_bytes(macho())
             with mock.patch.object(Path, "open", side_effect=PermissionError("denied")):
                 with self.assertRaises(pe.InspectionError):
                     pe.links_provider(path)
@@ -177,11 +250,98 @@ class InspectionTests(unittest.TestCase):
     def test_a_failing_otool_is_an_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "consumer"
-            path.write_bytes(b"\xcf\xfa\xed\xfe" + bytes(60))
+            path.write_bytes(macho())
             failed = subprocess.CompletedProcess(["otool"], 1, "", "boom")
             with mock.patch.object(pe.subprocess, "run", return_value=failed):
                 with self.assertRaises(pe.InspectionError):
                     pe.links_provider(path)
+
+    def otool(self, output: str) -> bool:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "consumer"
+            path.write_bytes(macho())
+            with mock.patch.object(pe, "run", return_value=output):
+                return pe.links_provider(path)
+
+    def test_otool_listings_are_read_per_library(self) -> None:
+        system = "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n"
+        provider = ("\t@rpath/libvellum-skia-dawn-provider-0123456789ab.dylib "
+                    "(compatibility version 0.0.0, current version 0.0.0, weak)\n")
+        self.assertTrue(self.otool("consumer:\n" + provider + system))
+        self.assertFalse(self.otool("consumer:\n" + system))
+        self.assertTrue(self.otool("c (architecture arm64):\n" + system + provider))
+        # The prefix in the inspected file's own path is not a dependency.
+        self.assertFalse(self.otool("/b/libvellum-skia-dawn-provider-x/consumer:\n" + system))
+
+    def test_a_blank_or_unrecognised_otool_listing_is_an_error(self) -> None:
+        system = "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n"
+        for output in ("", "\n", "consumer:\n", "consumer:\nlibvellum-skia-dawn-provider\n",
+                       system, "consumer:\n\t/usr/lib/libSystem.B.dylib\n",
+                       "consumer:\n" + system + "garbage\n",
+                       "consumer:\n\t@rpath/libvellum-skia-dawn-provider-0123456789ab.dylib\n" + system):
+            with self.assertRaises(pe.InspectionError, msg=repr(output)):
+                self.otool(output)
+
+    def test_an_unreadable_consumer_beside_a_healthy_one_fails_the_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("a", "b"):
+                (Path(tmp) / name).write_bytes(macho())
+            healthy = "a:\n\t@rpath/libvellum-skia-dawn-provider-0123456789ab.dylib " \
+                      "(compatibility version 0.0.0, current version 0.0.0)\n"
+            with mock.patch.object(pe, "run", side_effect=[healthy, ""]):
+                with self.assertRaises(pe.InspectionError):
+                    pe.consumers([Path(tmp)])
+
+
+class LinkMapTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.map = Path(self.tmp.name) / "provider.map"
+        self.provider = Path("/b/libvellum-skia-dawn-provider-0123456789ab.dylib")
+        self.exports = f"x [arm64]:\n    -exports:\n        offset      symbol\n" \
+                       f"        0x00002000  {VIEW}\n        0x00002008  {RUNTIME} [weak-def]\n"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def definitions(self, text: str) -> set[str]:
+        self.map.write_text(text, encoding="utf-8")
+        with mock.patch.object(pe, "run", return_value=self.exports):
+            return pe.map_definitions(self.map, self.provider)
+
+    def test_the_providers_own_map_gives_kept_and_dead_definitions(self) -> None:
+        text = link_map_text(self.provider.name, {VIEW: 0x2000, RUNTIME: 0x2008, GUARD: 0x2010},
+                             dead=(STATIC,))
+        self.assertEqual(self.definitions(text), {VIEW, RUNTIME, GUARD, STATIC})
+
+    def test_a_map_of_another_image_is_an_error(self) -> None:
+        text = link_map_text("libvellum-skia-dawn-provider-ffffffffffff.dylib",
+                             {VIEW: 0x2000, RUNTIME: 0x2008})
+        with self.assertRaises(pe.InspectionError):
+            self.definitions(text)
+
+    def test_a_stale_or_partial_map_is_an_error(self) -> None:
+        # Another link of the same name: an export at another address.
+        with self.assertRaises(pe.InspectionError):
+            self.definitions(link_map_text(self.provider.name, {VIEW: 0x2000, RUNTIME: 0x3000}))
+        # A partial map: an exported symbol has no kept record.
+        with self.assertRaises(pe.InspectionError):
+            self.definitions(link_map_text(self.provider.name, {VIEW: 0x2000}))
+        # Cut off mid-record.
+        whole = link_map_text(self.provider.name, {VIEW: 0x2000, RUNTIME: 0x2008}, dead=(STATIC,))
+        with self.assertRaises(pe.InspectionError):
+            self.definitions(whole[:-5])
+
+    def test_a_malformed_symbol_record_is_an_error(self) -> None:
+        whole = link_map_text(self.provider.name, {VIEW: 0x2000, RUNTIME: 0x2008}, dead=(STATIC,))
+        for bad in ("garbage", "0x1\t[  1] name", f"<<dead>>\t0x00000008\t[  1] {GUARD}"):
+            text = whole.replace("# Dead Stripped Symbols:", bad + "\n# Dead Stripped Symbols:")
+            with self.assertRaises(pe.InspectionError, msg=bad):
+                self.definitions(text)
+        with self.assertRaises(pe.InspectionError):
+            self.definitions(whole + "0x00002000\t0x00000008\t[  1] " + GUARD + "\n")
+        with self.assertRaises(pe.InspectionError):
+            self.definitions("# Symbols:\n0x1\t0x8\t[  1] x\n")
 
 
 class LiteralPatternTests(unittest.TestCase):
@@ -249,25 +409,47 @@ class ExportListTests(unittest.TestCase):
             handle.write(pe.literal_pattern(RUNTIME) + "\n")
         self.assertEqual(self.check(), 1)
 
-    def test_a_build_check_reads_the_built_exports_and_needs_no_manifests(self) -> None:
-        self.write()
-        absent_dir = Path(self.tmp.name) / "no-manifests"
-        link_map = Path(self.tmp.name) / "map"
-        link_map.write_text("# Symbols:\n0x1\t0x8\t[  1] x\n# Dead Stripped Symbols:\n", encoding="utf-8")
-        argv = ["check", "--manifests", str(absent_dir), "--exports", str(self.exports),
+    def build_check(self, argv_manifests: list[str], need: set[str], exported: set[str],
+                    default: Path | None = None) -> int:
+        argv = ["check", *argv_manifests, "--exports", str(self.exports),
                 "--build-dir", self.tmp.name, "--provider", "/tmp/provider",
-                "--provider-map", str(link_map)]
+                "--provider-map", "/tmp/provider.map"]
         with mock.patch.object(pe, "consumers", return_value=[Path("/tmp/consumer")]), \
-                mock.patch.object(pe, "needed", return_value={VIEW}), \
-                mock.patch.object(pe, "image_exports", return_value={VIEW}):
-            self.assertEqual(pe.main(argv), 0)
+                mock.patch.object(pe, "map_definitions", return_value=need), \
+                mock.patch.object(pe, "needed", return_value=need), \
+                mock.patch.object(pe, "image_exports", return_value=exported), \
+                mock.patch.object(pe, "DEFAULT_MANIFESTS", default or Path(self.tmp.name) / "absent"):
+            return pe.main(argv)
+
+    def test_a_build_check_reads_the_built_exports(self) -> None:
+        self.write()
+        manifests = ["--manifests", str(self.manifests)]
+        self.assertEqual(self.build_check(manifests, {VIEW}, {VIEW}), 0)
         # The source list names RUNTIME, but the built provider does not export
         # it: the built image decides.
-        with mock.patch.object(pe, "consumers", return_value=[Path("/tmp/consumer")]), \
-                mock.patch.object(pe, "needed", return_value={VIEW, RUNTIME}), \
-                mock.patch.object(pe, "image_exports", return_value={VIEW}):
-            self.assertEqual(pe.main(argv), 1)
-        self.assertEqual(pe.main(argv[:-2]), 2)  # no --provider-map
+        self.assertEqual(self.build_check(manifests, {VIEW, RUNTIME}, {VIEW}), 1)
+        argv = ["check", *manifests, "--exports", str(self.exports), "--build-dir", self.tmp.name,
+                "--provider", "/tmp/provider"]
+        self.assertEqual(pe.main(argv), 2)  # no --provider-map
+
+    def test_a_hand_written_list_before_any_manifest_needs_none(self) -> None:
+        self.exports.write_text("# Vellum.\n__ZN6vellum*\n", encoding="utf-8")
+        self.assertEqual(self.build_check([], {VIEW}, {VIEW}), 0)
+        self.assertEqual(self.build_check([], {VIEW, RUNTIME}, {VIEW}), 1)
+
+    def test_a_generated_list_requires_its_manifests(self) -> None:
+        self.write()
+        # The default manifest directory deleted, or replaced by a file.
+        self.assertEqual(self.build_check([], {VIEW}, {VIEW}), 2)
+        stand_in = Path(self.tmp.name) / "file"
+        stand_in.write_text(f"{VIEW}\n", encoding="utf-8")
+        self.assertEqual(self.build_check([], {VIEW}, {VIEW}, default=stand_in), 2)
+        self.assertEqual(self.build_check([], {VIEW}, {VIEW}, default=self.manifests), 0)
+
+    def test_an_explicit_manifest_path_is_required(self) -> None:
+        self.exports.write_text("# Vellum.\n__ZN6vellum*\n", encoding="utf-8")
+        absent = ["--manifests", str(Path(self.tmp.name) / "absent")]
+        self.assertEqual(self.build_check(absent, {VIEW}, {VIEW}), 2)
 
     def test_no_manifests_is_a_usage_error_not_a_pass(self) -> None:
         empty = Path(self.tmp.name) / "empty"
@@ -321,7 +503,10 @@ class LinkedControlTests(unittest.TestCase):
         subprocess.run(["clang++", "-std=c++17", "-O1", str(root / "consumer.cpp"), "-o",
                         str(root / "consumer"), str(provider), f"-Wl,-rpath,{root}"],
                        check=True, capture_output=True)
-        return ["check", "--manifests", str(root / "no-manifests"), "--exports", str(list_file),
+        manifests = root / "consumers"
+        manifests.mkdir()
+        (manifests / "fixture.symbols").write_text("".join(f"{e}\n" for e in exports), encoding="utf-8")
+        return ["check", "--manifests", str(manifests), "--exports", str(list_file),
                 "--build-dir", str(root), "--provider", str(provider), "--provider-map", str(link_map)]
 
     def run_check(self, exports: list[str]) -> tuple[int, set[str]]:

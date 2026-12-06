@@ -218,8 +218,9 @@ if(APPLE)
     # nothing a client can reach is lost.
     # The link map records every symbol the provider's inputs define, kept or
     # dead-stripped; scripts/provider_exports.py reads it to judge what the
-    # export list leaves out.
-    set(VELLUM_PROVIDER_LINK_MAP "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider.map")
+    # export list leaves out. One map per configuration, so configurations
+    # sharing a build directory do not overwrite each other's.
+    set(VELLUM_PROVIDER_LINK_MAP "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider$<$<BOOL:$<CONFIG>>:-$<CONFIG>>.map")
     target_link_options(vellum-skia-dawn-provider PRIVATE
         "LINKER:-exported_symbols_list,${_vellum_provider_exports}"
         "LINKER:-dead_strip"
