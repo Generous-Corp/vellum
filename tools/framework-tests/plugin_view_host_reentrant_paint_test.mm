@@ -112,6 +112,10 @@ std::chrono::nanoseconds shortest_refresh_interval() {
 // of them. The bound uses 90% of the shortest refresh so the host's own
 // rounding and the gap between its clock reads and these cannot trip it. A
 // host that queues the next frame without waiting paints many times a turn.
+// With `min_paints`, it keeps going past `seconds` until that many frames
+// have painted or `deadline_seconds` have passed: a loaded machine paints
+// fewer frames in a fixed window, but an animation that stopped paints none
+// before the deadline.
 struct Pacing {
     int turns = 0;
     int painted = 0;
@@ -120,13 +124,16 @@ struct Pacing {
     double longest_turn_ms = 0;
 };
 
-Pacing animate_in_turns(Animator& root, double seconds, double turn_seconds) {
+Pacing animate_in_turns(Animator& root, double seconds, double turn_seconds,
+                        int min_paints = 0, double deadline_seconds = 3.0) {
     using clock = std::chrono::steady_clock;
     const auto refresh = shortest_refresh_interval() * 9 / 10;
     Pacing p;
     const int before = root.paints;
-    const auto end = clock::now() + std::chrono::duration<double>(seconds);
-    while (clock::now() < end) {
+    const auto started = clock::now();
+    const auto end = started + std::chrono::duration<double>(seconds);
+    const auto deadline = started + std::chrono::duration<double>(deadline_seconds);
+    while (clock::now() < end || (root.paints - before < min_paints && clock::now() < deadline)) {
         const int start = root.paints;
         const auto began = clock::now();
         one_turn(turn_seconds);
@@ -170,7 +177,7 @@ FRAMEWORK_TEST(a_view_that_repaints_from_paint_attaches_without_recursing) {
     // Frames stay a refresh apart, never painted back to back, and the
     // animation keeps advancing.
     const std::size_t first = root.painted_at.size() - 1;  // the attach paint
-    const Pacing p = animate_in_turns(root, 0.3, 0.01);
+    const Pacing p = animate_in_turns(root, 0.3, 0.01, 5);
     const double refresh_ms =
         std::chrono::duration<double, std::milli>(shortest_refresh_interval()).count();
     const double shortest = shortest_gap_ms(root, first);
@@ -189,7 +196,7 @@ FRAMEWORK_TEST(a_view_that_repaints_from_paint_attaches_without_recursing) {
     // millisecond.
     if (framework_test::frame_timing_bound_applies("paints at least half a refresh apart"))
         CHECK(shortest >= 0.5 * refresh_ms);
-    CHECK(p.painted >= 5);  // control: the animation advanced
+    CHECK(p.painted >= 5);  // control: the animation advanced, within the deadline
 
     root.animating = false;
     for (int i = 0; i < 5; ++i) one_turn();
@@ -237,14 +244,14 @@ FRAMEWORK_TEST(a_paint_slower_than_a_refresh_keeps_frames_paced) {
     host->attach_to_parent((__bridge void*)window.contentView);
     root.paint_ms = 25;
 
-    const Pacing p = animate_in_turns(root, 0.4, 0.01);
+    const Pacing p = animate_in_turns(root, 0.4, 0.01, 5);
     std::printf("%d turns with slow paints (longest %.1f ms): %d paint(s), at most %d in one "
                 "turn, %d over the pacing bound, max depth %d\n",
                 p.turns, p.longest_turn_ms, p.painted, p.most_in_one_turn, p.worst_excess,
                 root.max_depth);
     CHECK(root.max_depth == 1);
     CHECK(p.worst_excess <= 0);
-    CHECK(p.painted >= 5);  // control: the animation advanced
+    CHECK(p.painted >= 5);  // control: the animation advanced, within the deadline
 
     root.animating = false;
     root.paint_ms = 0;
