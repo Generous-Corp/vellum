@@ -8,7 +8,6 @@
 #include "detail/device_release.hpp"
 
 #include <atomic>
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -21,7 +20,6 @@ namespace {
 using gpu_runtime::detail::device_release_stats;
 using gpu_runtime::detail::release_device_in_background;
 using gpu_runtime::detail::wait_for_device_releases;
-using Clock = std::chrono::steady_clock;
 
 int failures = 0;
 
@@ -45,28 +43,27 @@ void slow_releases_do_not_block_the_caller() {
 #if defined(__APPLE__)
     const auto before = device_release_stats();
     const auto caller = std::this_thread::get_id();
-    std::atomic<bool> off_caller{true};
-    // Each release waits (bounded) until the caller has returned from every
-    // handoff. Released inline, the first one would see the flag unset.
+    // Each queued release waits until the caller has returned from every
+    // handoff, so the handoffs cannot have waited for them. A release run on
+    // the calling thread records that and returns at once instead of waiting.
     std::atomic<bool> handoffs_returned{false};
-    std::atomic<bool> ran_before_handoffs_returned{false};
+    std::atomic<int> ran_on_caller{0};
     std::mutex order_lock;
     std::vector<int> order;
     for (int i = 0; i < 4; ++i) {
         release_device_in_background([&, i] {
-            if (std::this_thread::get_id() == caller) off_caller = false;
-            const auto deadline = Clock::now() + std::chrono::seconds(5);
-            while (!handoffs_returned.load() && Clock::now() < deadline)
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            if (!handoffs_returned.load()) ran_before_handoffs_returned = true;
+            if (std::this_thread::get_id() == caller) {
+                ++ran_on_caller;
+            } else {
+                wait_gate(handoffs_returned);
+            }
             const std::lock_guard<std::mutex> lock(order_lock);
             order.push_back(i);
         });
     }
-    handoffs_returned = true;
+    open_gate(handoffs_returned);
     wait_for_device_releases();
-    check(!ran_before_handoffs_returned.load(), "a handoff waited for its release to run");
-    check(off_caller.load(), "a release ran on the thread that handed it over");
+    check(ran_on_caller.load() == 0, "a release ran on the thread that handed it over");
     check(order == std::vector<int>({0, 1, 2, 3}), "releases did not run one at a time, in order");
     const auto after = device_release_stats();
     check(after.handed_over - before.handed_over == 4, "the queue did not count four handoffs");
