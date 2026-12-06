@@ -62,6 +62,56 @@ class SymbolInspection(unittest.TestCase):
             errors = ct.adapter_errors(ninja, Path(self.dir.name))
         self.assertTrue(any("failed" in e for e in errors), errors)
 
+    def test_relative_framework_source_paths_are_detected(self):
+        ninja = (
+            "\nbuild CMakeFiles/pulp-gpu-device.dir/framework/core/render/src/"
+            "frame_trace_adapter.cpp.o: CXX_COMPILER__pulp-gpu-device_unscanned_ "
+            "framework/core/render/src/frame_trace_adapter.cpp\n"
+            "  INCLUDES = -I/framework/core/render/include\n\n"
+        )
+        self.assertEqual(
+            ct.framework_compiles(ninja),
+            [("framework/core/render/src/frame_trace_adapter.cpp", "")],
+        )
+
+    def test_wrapped_framework_source_inputs_are_detected(self):
+        ninja = (
+            "\nbuild CMakeFiles/pulp-gpu-device.dir/framework/core/render/src/"
+            "frame_trace_adapter.cpp.o: CXX_COMPILER__pulp-gpu-device_unscanned_ $\n"
+            "  /build/framework/core/render/src/frame_trace_adapter.cpp\n"
+            "  DEFINES = -DPULP_TRACING_ENABLED=1\n\n"
+        )
+        self.assertEqual(
+            ct.framework_compiles(ninja),
+            [("/build/framework/core/render/src/frame_trace_adapter.cpp", "-DPULP_TRACING_ENABLED=1")],
+        )
+
+    def test_compiler_edges_accept_ninja_continuation_marker_after_source(self):
+        ninja = (
+            "ninja_required_version = 1.11\n\n"
+            "# compile statements\n"
+            "build CMakeFiles/pulp-gpu-device.dir/frame_trace_adapter.cpp.o: "
+            "CXX_COMPILER__pulp-gpu-device_unscanned_ $\n"
+            "  /build/framework/core/render/src/frame_trace_adapter.cpp$\n"
+            "  DEFINES = -DPULP_TRACING_ENABLED=1\n\n"
+            "build all: phony CMakeFiles/pulp-gpu-device.dir/frame_trace_adapter.cpp.o\n"
+        )
+        self.assertEqual(
+            ct.framework_compiles(ninja),
+            [("/build/framework/core/render/src/frame_trace_adapter.cpp", "-DPULP_TRACING_ENABLED=1")],
+        )
+
+    def test_object_path_recovers_a_generated_framework_source_input(self):
+        ninja = (
+            "\nbuild CMakeFiles/pulp-gpu-device.dir/framework/core/render/src/"
+            "frame_trace_adapter.cpp.o: CXX_COMPILER__pulp-gpu-device_unscanned_ $\n"
+            "  DEFINES = -DPULP_TRACING_ENABLED=1\n\n"
+        )
+        self.assertEqual(
+            ct.framework_compiles(ninja),
+            [("framework/core/render/src/frame_trace_adapter.cpp", "-DPULP_TRACING_ENABLED=1")],
+        )
+
 
 PIN = {"version": "v57.2", "sha256": "c" * 64}
 
@@ -238,6 +288,104 @@ class ConsumerGate(unittest.TestCase):
         errors = self.errors_with_tests("VELLUM_BUILD_TESTS-NOTFOUND", image=True)
         self.assertNotIn("CONSUMER", errors)
         self.consumer.assert_not_called()
+
+
+class NinjaRequirement(unittest.TestCase):
+    """The compile checks read build.ninja, so a build without one fails by name."""
+
+    def test_a_build_without_build_ninja_names_the_generator(self):
+        with tempfile.TemporaryDirectory() as name:
+            build = Path(name)
+            (build / "CMakeCache.txt").write_text(
+                f"{ct.OPTION}:BOOL=ON\nVELLUM_PERFETTO_VERSION:STRING=v1\n"
+                f"VELLUM_PERFETTO_SHA256:STRING={'0' * 64}\nVELLUM_BUILD_TESTS:BOOL=OFF\n",
+                encoding="utf-8")
+            pin = {"version": "v1", "sha256": "0" * 64}
+            with mock.patch.object(ct, "pins", return_value=pin):
+                errors = ct.build_errors(build, build, "on")
+        self.assertTrue(any("build.ninja does not exist" in e and "-G Ninja" in e for e in errors), errors)
+        self.assertFalse(any("holds no compile" in e for e in errors), errors)
+
+    def test_a_tracing_off_build_without_build_ninja_is_not_refused(self):
+        with tempfile.TemporaryDirectory() as name:
+            build = Path(name)
+            (build / "CMakeCache.txt").write_text(f"{ct.OPTION}:BOOL=OFF\n", encoding="utf-8")
+            (build / "VellumConfig.cmake").write_text("", encoding="utf-8")
+            with mock.patch.object(ct, "package_config_errors", return_value=[]):
+                errors = ct.build_errors(build, build, "off")
+        self.assertFalse(any("build.ninja" in e for e in errors), errors)
+
+
+class ReviewFindings(unittest.TestCase):
+    """Negative controls for the tracing-ON gate's completeness."""
+
+    def test_every_adapter_instance_is_inspected(self):
+        clean = ("build a/frame_trace_adapter.cpp.o: CXX_COMPILER__x_ /src/frame_trace_adapter.cpp\n"
+                 "  INCLUDES = -I/a\n\n")
+        bad = ("build b/frame_trace_adapter.cpp.o: CXX_COMPILER__x_ /src/frame_trace_adapter.cpp\n"
+               "  INCLUDES = -I/x/graphics/include\n\n")
+        with tempfile.TemporaryDirectory() as name, fake_nm(""):
+            for d in ("a", "b"):
+                (Path(name) / d).mkdir()
+                (Path(name) / d / "frame_trace_adapter.cpp.o").write_bytes(b"")
+            self.assertEqual(ct.adapter_errors(clean, Path(name)), [])
+            errors = ct.adapter_errors(clean + bad, Path(name))
+        self.assertTrue(any("renderer's include directory" in e for e in errors), errors)
+
+    def _on_build(self, defines: str, provider: bool):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        build = Path(tmp.name)
+        (build / "CMakeCache.txt").write_text(
+            f"{ct.OPTION}:BOOL=ON\nVELLUM_PERFETTO_VERSION:STRING=v1\n"
+            f"VELLUM_PERFETTO_SHA256:STRING={'0' * 64}\nVELLUM_BUILD_TESTS:BOOL=OFF\n", encoding="utf-8")
+        (build / "VellumConfig.cmake").write_text("", encoding="utf-8")
+        (build / "build.ninja").write_text(
+            "build o/framework/core/x.cpp.o: CXX_COMPILER__x_ /src/framework/core/x.cpp\n"
+            f"  DEFINES = {defines}\n\n", encoding="utf-8")
+        (build / "_deps/vellum_perfetto-src").mkdir(parents=True)
+        (build / "_deps/vellum_perfetto-src/perfetto.cc").write_text("", encoding="utf-8")
+        (build / "libvellum-mirror-a.dylib").write_bytes(b"")
+        if provider:
+            (build / "libvellum-skia-dawn-provider.dylib").write_bytes(b"")
+        return build
+
+    def _errors(self, build):
+        pin = {"version": "v1", "sha256": "0" * 64}
+        with mock.patch.object(ct, "pins", return_value=pin), \
+                mock.patch.object(ct, "package_config_errors", return_value=[]), \
+                mock.patch.object(ct, "adapter_errors", return_value=[]), \
+                mock.patch.object(ct, "defined_symbols") as defined:
+            defined.side_effect = lambda lib: (["__ZN8perfetto8internal12TracingMuxerImplE"]
+                                               if lib.name.startswith("libvellum-mirror") else [])
+            return ct.build_errors(build, build, "on")
+
+    def test_a_define_with_the_same_prefix_does_not_satisfy_the_contract(self):
+        errors = self._errors(self._on_build("-DPULP_TRACING_ENABLED=10", provider=True))
+        self.assertTrue(any("lack PULP_TRACING_ENABLED=1" in e for e in errors), errors)
+        errors = self._errors(self._on_build("-DA=1 -DPULP_TRACING_ENABLED=1", provider=True))
+        self.assertFalse(any("lack PULP_TRACING_ENABLED=1" in e for e in errors), errors)
+
+    def test_a_tracing_on_build_without_the_provider_library_fails(self):
+        errors = self._errors(self._on_build("-DPULP_TRACING_ENABLED=1", provider=False))
+        self.assertTrue(any("Skia/Dawn provider" in e for e in errors), errors)
+        errors = self._errors(self._on_build("-DPULP_TRACING_ENABLED=1", provider=True))
+        self.assertFalse(any("Skia/Dawn provider" in e for e in errors), errors)
+
+    def test_ctest_results_require_one_passing_result_per_test(self):
+        def report(*cases):
+            return "<testsuite>" + "".join(cases) + "</testsuite>"
+        ok = lambda n: f'<testcase name="{n}" status="run"/>'
+        names = ["a", "b", "c"]
+        self.assertEqual(ct.ctest_junit_errors(report(ok("a"), ok("b"), ok("c")), names), [])
+        skipped = '<testcase name="b" status="notrun"><skipped message="x"/></testcase>'
+        errors = ct.ctest_junit_errors(report(ok("a"), skipped, ok("c")), names)
+        self.assertTrue(any(e.startswith("b did not pass") for e in errors), errors)
+        failed = '<testcase name="c" status="run"><failure message="x"/></testcase>'
+        self.assertTrue(ct.ctest_junit_errors(report(ok("a"), ok("b"), failed), names))
+        self.assertTrue(ct.ctest_junit_errors(report(ok("a"), ok("b")), names))
+        self.assertTrue(ct.ctest_junit_errors(report(ok("a"), ok("a"), ok("b"), ok("c")), names))
+        self.assertTrue(ct.ctest_junit_errors("not xml", names))
 
 
 if __name__ == "__main__":

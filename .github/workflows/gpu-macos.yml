@@ -891,6 +891,67 @@ jobs:
           VELLUM_TEXT_STRESS_ROUNDS=20 \
             ./build-gpu-asan/vellum-text-shaping-concurrency-test
 
+      # Tracing-ON (VELLUM_ENABLE_TRACING) is development-only, so no other step
+      # builds it. A plug-in's own objects trace through the Perfetto runtime
+      # the foundation library exports; this narrow configure builds the
+      # foundation and the trace-consumer test (which links nothing else that
+      # carries Perfetto, so a dropped export fails its link) and runs the
+      # consumer, tracing-build-state (one runtime, the consumer defines none,
+      # the package config's tracing record) and the checker's unit tests. It
+      # runs when a tracing, mirror or runtime path changed, and fails closed:
+      # all three tests must run and pass.
+      - name: Build and check the tracing-ON foundation and trace consumer
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        shell: bash
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$(tools/tracing/tracing_selector.sh)" != true ]; then
+            echo "No tracing, mirror or runtime path changed; the tracing-ON check does not apply."
+            exit 0
+          fi
+          started=$SECONDS
+          # tools/tracing/check_tracing.py reads build.ninja, so this configure
+          # must generate Ninja files; a directory left by another generator
+          # cannot be reconfigured in place.
+          if ! command -v ninja >/dev/null; then
+            echo "::error::ninja is required for the tracing-ON check and was not found"
+            exit 1
+          fi
+          if [ -f build-tracing/CMakeCache.txt ] && ! grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja$' build-tracing/CMakeCache.txt; then
+            cmake -E remove_directory build-tracing
+          fi
+          cmake -S . -B build-tracing -G Ninja \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJC_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJCXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DVELLUM_BUILD_TESTS=ON \
+            -DVELLUM_REQUIRE_GPU=ON \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
+            -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR" \
+            -DVELLUM_ENABLE_TRACING=ON
+          cmake --build build-tracing --parallel "$VELLUM_BUILD_JOBS" \
+            --target vellum-framework-trace-consumer-test pulp-gpu-device vellum-skia-dawn-provider
+          if [ -n "${VELLUM_CCACHE_LAUNCHER:-}" ]; then "$VELLUM_CCACHE_LAUNCHER" --show-stats || true; fi
+          tests='^(vellum\.framework\.trace-consumer|vellum\.tracing-build-state|vellum\.tracing-check-unit)$'
+          have="$(ctest --test-dir build-tracing -N -R "$tests" | sed -n 's/^Total Tests: //p')"
+          if [ "$have" != 3 ]; then
+            echo "::error::the tracing-ON build registers $have of the 3 tracing tests"
+            exit 1
+          fi
+          report="$RUNNER_TEMP/tracing-ctest.xml"
+          rm -f "$report"
+          ctest --test-dir build-tracing -R "$tests" --no-tests=error --output-on-failure --output-junit "$report"
+          # A skipped or disabled test leaves ctest's exit status at success:
+          # require exactly one passing result for each named test.
+          python3 -I tools/tracing/check_tracing.py ctest "$report" \
+            vellum.framework.trace-consumer vellum.tracing-build-state vellum.tracing-check-unit
+          echo "tracing-ON check took $((SECONDS - started)) s"
+
       - name: Install the pinned Emscripten SDK
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         shell: bash
