@@ -325,14 +325,19 @@ _MAP_RECORD = re.compile(r"^(0x[0-9A-F]+|<<dead>>)\t0x[0-9A-F]+\t\[ *\d+\] (\S.*
 def read_link_map(link_map: Path) -> tuple[str, dict[str, set[int]], set[str]]:
     """(output path, kept symbols with their addresses, dead-stripped symbols)
     from the map ld writes with -map. Every record in the symbol sections must
-    parse; a malformed or truncated map is an InspectionError."""
+    parse; a malformed or truncated map is an InspectionError.
+
+    Records end at a newline and nowhere else. A string literal's symbol name
+    can hold a carriage return, form feed, vertical tab, group separator or
+    U+2028, all of which universal-newline reading or str.splitlines() would
+    treat as line breaks."""
     try:
-        text = link_map.read_text(encoding="utf-8", errors="replace")
+        text = link_map.read_bytes().decode("utf-8", errors="replace")
     except OSError as error:
         raise UsageError(f"{link_map}: cannot be read: {error}") from error
     if not text.endswith("\n"):
         raise InspectionError(f"{link_map}: truncated (no final newline)")
-    lines = text.splitlines()
+    lines = text[:-1].split("\n")
     if not lines or not lines[0].startswith("# Path: "):
         raise InspectionError(f"{link_map}: not a linker map (no # Path: line)")
     output = lines[0][len("# Path: "):].strip()
