@@ -1297,7 +1297,10 @@ jobs:
               sed -n 's/^ *Test *#[0-9]*: //p' "$out.raw" | sort -u > "$out" || return 1
               local total
               total="$(sed -n 's/^Total Tests: //p' "$out.raw")"
-              [[ "$total" =~ ^[0-9]+$ ]] && [ "$(wc -l < "$out" | tr -d ' ')" -eq "$total" ]
+              if [[ "$total" =~ ^[0-9]+$ ]] && [ "$(wc -l < "$out" | tr -d ' ')" -eq "$total" ]; then
+                return 0
+              fi
+              return 1
             }
             list_names "$part/all" || listed=false
             list_names "$part/gpu" -L "$gpu_label" || listed=false
