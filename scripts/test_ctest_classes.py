@@ -574,6 +574,10 @@ class PartitionListingTest(unittest.TestCase):
             '    fail) "$real" "$@" >/dev/null; exit 1 ;;\n'
             '    drop) "$real" "$@" | grep -v "t\\.d$"; exit "${PIPESTATUS[0]}" ;;\n'
             '    swap) "$real" "$@" | sed "s/: t\\.d$/: t.a/"; exit "${PIPESTATUS[0]}" ;;\n'
+            # gap: drops a name and its count, so only the union check sees it.
+            '    gap) "$real" "$@" | grep -v "t\\.d$" | sed "s/^Total Tests: 2$/Total Tests: 1/"; exit "${PIPESTATUS[0]}" ;;\n'
+            # total: a wrong total over the right names, so only the count check sees it.
+            '    total) "$real" "$@" | sed "s/^Total Tests: 2$/Total Tests: 3/"; exit "${PIPESTATUS[0]}" ;;\n'
             '  esac\n'
             'fi\n'
             'exec "$real" "$@"\n')
@@ -595,7 +599,7 @@ class PartitionListingTest(unittest.TestCase):
         self.assertIn("ctest gpu tests", out)
 
     def test_a_failed_partial_or_inconsistent_listing_runs_serially(self) -> None:
-        for mode in ("fail", "drop", "swap"):
+        for mode in ("fail", "drop", "swap", "gap", "total"):
             with self.subTest(mode=mode):
                 out = self.run_step(mode)
                 self.assertIn("running them serially", out)

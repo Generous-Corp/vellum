@@ -242,7 +242,7 @@ label selections are exactly a partition of the tests by name; otherwise the
 whole pass is serial. Pushes, tags and the nightly run are serial by default.
 The level is chosen in this order: a workflow dispatch's `ctest_parallel`
 input, then the repository variable `VELLUM_CTEST_PARALLEL` (`off`, `split`
-or `on`, for every event), then that default. `sterile-consumer` prints a notice on a hosted runner. The
+or `on`, for every other event), then that default. `sterile-consumer` prints a notice on a hosted runner. The
 merge group runs the full GPU proof and `sterile-consumer` exactly as before,
 on the merged tree, so `main` keeps its guarantee. The cheap lane writes no
 `vellum-gpu-proof-tree` receipt, so the merge group never reuses a cheap run in
