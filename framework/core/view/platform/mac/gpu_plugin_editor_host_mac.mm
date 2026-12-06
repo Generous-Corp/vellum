@@ -1115,6 +1115,9 @@ public:
         if (view == nil || view.window == nil) {
             paint_queued_ = false;
             queued_paint_starts_chain_ = false;
+            // A dropped frame ends any run of missed frames, so the first miss
+            // after the view rejoins a window waits one refresh, not a backoff.
+            missed_frames_ = 0;
             if (view != nil) mark_waiting_for_window(view);
             return;
         }
