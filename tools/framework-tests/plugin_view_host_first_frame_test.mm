@@ -8,7 +8,8 @@
 // backing colour for a vsync. The host presents the first frame after attach,
 // and a resize before any ordinary frame, with the transaction instead. These
 // tests watch the layer's presentsWithTransaction flag around each present.
-// No window is ordered in.
+// Windows that stand for a shown host window are ordered in at (-30000, -30000),
+// off every screen; the others are never ordered in.
 
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
@@ -99,13 +100,27 @@ std::unique_ptr<PluginViewHost> make_host(View& root) {
     return PluginViewHost::create(root, options);
 }
 
-NSWindow* hidden_window() {
-    // Never ordered in: nothing reaches the screen.
+NSWindow* window_not_shown() {
+    // Never ordered in.
     NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 120, 80)
                                                    styleMask:NSWindowStyleMaskBorderless
                                                      backing:NSBackingStoreBuffered
                                                        defer:NO];
     window.releasedWhenClosed = NO;
+    return window;
+}
+
+// A window on screen, as a VST3 or CLAP host's is when it attaches the editor,
+// ordered in at (-30000, -30000), off every screen.
+NSWindow* shown_window() {
+    NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 120, 80)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    window.releasedWhenClosed = NO;
+    window.animationBehavior = NSWindowAnimationBehaviorNone;
+    [window orderFrontRegardless];
+    CHECK(window.visible);
     return window;
 }
 
@@ -126,7 +141,7 @@ FRAMEWORK_TEST(attach_presents_the_first_frame_with_the_transaction) {
     auto host = make_host(root);
     if (!has_gpu(host.get()))
         return;
-    NSWindow* window = hidden_window();
+    NSWindow* window = shown_window();
     NSView* view = (__bridge NSView*)host->native_handle();
     FlagWatch watch(view);
     const auto frames = host->presented_frame_count();
@@ -155,12 +170,41 @@ FRAMEWORK_TEST(attach_presents_the_first_frame_with_the_transaction) {
     [window close];
 }
 
+// An AU host puts the editor in its window before it shows the window. A
+// present made with the transaction into a window not yet shown can be lost,
+// so the window would appear blank or show an older frame; the open frames go
+// out as ordinary presents there, and with the transaction once it is shown.
+FRAMEWORK_TEST(a_window_not_yet_shown_gets_ordinary_open_frames) {
+    CountingRoot root;
+    auto host = make_host(root);
+    if (!has_gpu(host.get()))
+        return;
+    NSWindow* window = window_not_shown();
+    NSView* view = (__bridge NSView*)host->native_handle();
+    FlagWatch watch(view);
+    const auto frames = host->presented_frame_count();
+    host->attach_to_parent((__bridge void*)window.contentView);
+    host->set_size(100, 60);
+    CHECK(host->presented_frame_count() >= frames + 2);
+    CHECK(std::none_of(watch.values.begin(), watch.values.end(), [](bool v) { return v; }));
+
+    // The same editor attached into a window on screen: with the transaction.
+    host->detach();
+    NSWindow* shown = shown_window();
+    const auto mark = watch.values.size();
+    host->attach_to_parent((__bridge void*)shown.contentView);
+    CHECK(watch.presented_with_transaction_since(mark));
+    host->detach();
+    [shown close];
+    [window close];
+}
+
 FRAMEWORK_TEST(a_resize_before_any_ordinary_frame_is_presented_with_the_transaction) {
     CountingRoot root;
     auto host = make_host(root);
     if (!has_gpu(host.get()))
         return;
-    NSWindow* window = hidden_window();
+    NSWindow* window = shown_window();
     NSView* view = (__bridge NSView*)host->native_handle();
     FlagWatch watch(view);
     host->attach_to_parent((__bridge void*)window.contentView);
@@ -194,7 +238,7 @@ FRAMEWORK_TEST(open_frames_do_not_depend_on_a_synchronous_display) {
     auto host = make_host(root);
     if (!has_gpu(host.get()))
         return;
-    NSWindow* window = hidden_window();
+    NSWindow* window = shown_window();
     NSView* view = (__bridge NSView*)host->native_handle();
     [view setValue:nil forKey:@"repaintBlock"];
     FlagWatch watch(view);
@@ -218,7 +262,7 @@ FRAMEWORK_TEST(a_resize_after_the_open_settles_is_ordinary_without_a_repaint) {
     auto host = make_host(root);
     if (!has_gpu(host.get()))
         return;
-    NSWindow* window = hidden_window();
+    NSWindow* window = shown_window();
     NSView* view = (__bridge NSView*)host->native_handle();
     FlagWatch watch(view);
     host->attach_to_parent((__bridge void*)window.contentView);
@@ -237,7 +281,7 @@ FRAMEWORK_TEST(present_first_frame_is_transactional_until_an_ordinary_frame) {
     auto host = make_host(root);
     if (!has_gpu(host.get()))
         return;
-    NSWindow* window = hidden_window();
+    NSWindow* window = shown_window();
     NSView* view = (__bridge NSView*)host->native_handle();
     FlagWatch watch(view);
     host->attach_to_parent((__bridge void*)window.contentView);
@@ -257,7 +301,7 @@ FRAMEWORK_TEST(present_first_frame_is_transactional_until_an_ordinary_frame) {
     // A new parent composites the layer from scratch: its first frame goes
     // out with the transaction again.
     host->detach();
-    NSWindow* second = hidden_window();
+    NSWindow* second = shown_window();
     mark = watch.values.size();
     host->attach_to_parent((__bridge void*)second.contentView);
     CHECK(watch.presented_with_transaction_since(mark));
@@ -550,7 +594,7 @@ FRAMEWORK_TEST(an_in_window_attach_composites_the_frame_not_the_backing_colour) 
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
@@ -558,6 +602,9 @@ int main() {
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     @autoreleasepool {
         [NSApplication sharedApplication];
-        return framework_test::run_all();
+        // Windows are ordered in off screen; the test takes no Dock icon or
+        // activation.
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        return framework_test::run_all(argc, argv);
     }
 }
