@@ -168,12 +168,15 @@ bool matches_gpu(const Diff& d) { return d.over_8 <= kMaxShareOver8; }
 
 struct LogCapture {
     std::shared_ptr<std::atomic<int>> fallbacks = std::make_shared<std::atomic<int>>(0);
+    std::shared_ptr<std::atomic<int>> after_surface = std::make_shared<std::atomic<int>>(0);
     vellum::runtime::LogSink previous;
     LogCapture() {
         auto count = fallbacks;
+        auto faults = after_surface;
         previous = vellum::runtime::set_log_sink(
-            [count](vellum::runtime::LogLevel, std::string_view, std::string_view message) {
+            [count, faults](vellum::runtime::LogLevel, std::string_view, std::string_view message) {
                 if (message.find("falling_back=cpu-paint") != std::string_view::npos) ++*count;
+                if (message.find("test fault reached=after-surface") != std::string_view::npos) ++*faults;
             });
     }
     ~LogCapture() { vellum::runtime::set_log_sink(std::move(previous)); }
@@ -236,9 +239,19 @@ FRAMEWORK_TEST(a_cpu_editor_paints_again_only_when_asked) {
 // The bytes of a trace recorded around `run`, or nullopt when tracing is
 // compiled out (the marks are then no-ops and no session starts).
 template <typename Run> std::optional<std::string> trace_bytes_around(Run&& run) {
-    const auto path = std::filesystem::temp_directory_path() /
-                      ("vellum-cpu-first-present-" + std::to_string(std::rand()) + ".pftrace");
-    std::filesystem::remove(path);
+    std::string pattern = (std::filesystem::temp_directory_path() /
+                           "vellum-cpu-first-present-XXXXXX").string();
+    char* directory = ::mkdtemp(pattern.data());
+    CHECK(directory != nullptr);
+    if (!directory) return std::nullopt;
+    const auto path = std::filesystem::path(directory) / "trace.pftrace";
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() {
+            std::filesystem::remove(path);
+            std::filesystem::remove(path.parent_path());
+        }
+    } cleanup{path};
     const bool started = vellum::runtime::Tracing::start({}, path.string(), 4096u);
     run();
     const auto stopped = vellum::runtime::Tracing::stop();
@@ -304,14 +317,77 @@ FRAMEWORK_TEST(a_queued_repaint_survives_a_cpu_paint_that_does_not_reach_output)
     CHECK(host->presented_frame_count() == before + 1);
 
     before = host->presented_frame_count();
-    host->repaint();
+    host->mark_dirty_region({2, 3, 10, 11});
+    CHECK(host->has_pending_dirty_bounds());
     ::setenv("VELLUM_TEST_CPU_FRAME_FAILS", "1", 1);
     const bool reached = host->present_first_frame();
     ::unsetenv("VELLUM_TEST_CPU_FRAME_FAILS");
     CHECK(!reached);
+    CHECK(host->has_pending_dirty_bounds());
+    const auto damage = host->pending_dirty_bounds();
+    CHECK(damage.x == 2 && damage.y == 3 && damage.width == 10 && damage.height == 11);
     run_queued_frames();
     CHECK(host->presented_frame_count() == before + 1);
+    CHECK(!host->has_pending_dirty_bounds());
     host->detach();
+    host.reset();
+    [window close];
+}
+
+class DestroyingRoot : public SceneRoot {
+  public:
+    std::function<void()> on_layout;
+    std::function<void()> on_paint;
+    void layout_children() override {
+        if (on_layout) { auto callback = std::move(on_layout); callback(); }
+        SceneRoot::layout_children();
+    }
+    void paint(vellum::canvas::Canvas& canvas) override {
+        if (on_paint) { auto callback = std::move(on_paint); callback(); }
+        SceneRoot::paint(canvas);
+    }
+};
+
+FRAMEWORK_TEST(cpu_paint_and_capture_stop_when_a_callback_destroys_the_host) {
+    for (bool capture : {false, true}) {
+        for (bool layout : {false, true}) {
+            for (bool viewport : {false, true}) {
+                DestroyingRoot root;
+                auto host = make_host(root, false);
+                if (viewport) host->set_design_viewport(160, 100);
+                NSView* view = (__bridge NSView*)host->native_handle();
+                bool destroyed = false;
+                auto destroy = [&] { host.reset(); destroyed = true; };
+                if (layout) root.on_layout = destroy;
+                else root.on_paint = destroy;
+                root.invalidate_layout();
+                if (capture) CHECK(host->capture_back_buffer_png().empty());
+                else CHECK(!host->present_first_frame());
+                CHECK(destroyed && !host);
+                CHECK(view.layer.contents == nil);
+                run_queued_frames();
+            }
+        }
+    }
+}
+
+FRAMEWORK_TEST(cpu_offscreen_attach_and_repaint_never_publish_to_the_layer) {
+    SceneRoot root;
+    PluginViewHost::Options options;
+    options.size = {160, 100};
+    options.use_gpu = false;
+    options.offscreen = true;
+    auto host = PluginViewHost::create(root, options);
+    NSView* view = (__bridge NSView*)host->native_handle();
+    NSWindow* window = shown_window();
+    host->attach_to_parent((__bridge void*)window.contentView);
+    CHECK(root.paints > 0);
+    CHECK(view.layer.contents == nil);
+    host->repaint();
+    run_queued_frames();
+    CHECK(view.layer.contents == nil);
+    CHECK(has_content(decode_png(host->capture_back_buffer_png())));
+    CHECK(view.layer.contents == nil);
     host.reset();
     [window close];
 }
@@ -347,10 +423,12 @@ FRAMEWORK_TEST(a_failed_gpu_initialization_falls_back_to_the_cpu_and_says_so_onc
 // GPU initialization that fails after Dawn has configured the layer's
 // surface: the editor still opens on the CPU, with the scene on the layer.
 FRAMEWORK_TEST(a_gpu_initialization_that_fails_after_the_surface_falls_back_too) {
+    LogCapture log;
     ::setenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS", "after-surface", 1);
     SceneRoot root;
     auto host = make_host(root, true);
     ::unsetenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS");
+    CHECK(log.after_surface->load() == 1);
     CHECK(host != nullptr && host->gpu_surface() == nullptr);
     if (!host) return;
     NSWindow* window = shown_window();
@@ -423,9 +501,15 @@ FRAMEWORK_TEST(an_editor_that_needs_the_gpu_shows_a_notice_in_its_view_tree_with
 
 FRAMEWORK_TEST(a_cpu_frame_matches_the_gpu_frame_of_the_same_scene) {
     SceneRoot gpu_root, cpu_root, wrong_root(0x3355DD);
+    const bool force_reference_failure =
+        std::getenv("VELLUM_TEST_CPU_REFERENCE_GPU_FAILS") != nullptr;
+    if (force_reference_failure) ::setenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS", "1", 1);
     auto gpu = make_host(gpu_root, true);
+    if (force_reference_failure) ::unsetenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS");
     if (!gpu || gpu->gpu_surface() == nullptr) {
-        std::printf("SKIP no GPU for the reference frame\n");
+        const int result = framework_test::gpu_unavailable("no GPU for the reference frame");
+        if (result == 77) framework_test::skip_case("no GPU for the reference frame");
+        else CHECK(false);
         return;
     }
     auto cpu = make_host(cpu_root, false);
@@ -439,6 +523,8 @@ FRAMEWORK_TEST(a_cpu_frame_matches_the_gpu_frame_of_the_same_scene) {
     std::printf("cpu vs gpu: %.2f%% of pixels over 8, max %d\n", same.over_8 * 100, same.max);
     CHECK(matches_gpu(same));
     // Control: a shape in the wrong colour must fail the same tolerance.
+    CHECK(has_content(w));
+    CHECK(g.width == w.width && g.height == w.height);
     const Diff off = diff(g, w);
     std::printf("wrong colour vs gpu: %.2f%% of pixels over 8, max %d\n", off.over_8 * 100, off.max);
     CHECK(!matches_gpu(off));

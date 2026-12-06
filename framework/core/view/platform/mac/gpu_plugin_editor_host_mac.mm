@@ -669,8 +669,12 @@ public:
             // no surface to present to.
             c.native_surface_handle =
                 o.offscreen ? nullptr : (__bridge void*)view_.metalLayer;
-            if (gpu_->initialize(c) &&
-                gpu_init_failure_for_testing() != GpuInitFailure::after_surface) {
+            const bool initialized = gpu_->initialize(c);
+            const bool fail_after_surface =
+                initialized && gpu_init_failure_for_testing() == GpuInitFailure::after_surface;
+            if (fail_after_surface)
+                runtime::log_info("[plugin-gpu-host] test fault reached=after-surface");
+            if (initialized && !fail_after_surface) {
                 render::SkiaSurface::Config sc;
                 sc.width = size_.width; sc.height = size_.height;
                 sc.scale_factor = static_cast<float>(scale);
@@ -835,7 +839,9 @@ public:
     std::size_t presented_frame_count() const override { return presented_frame_count_; }
     std::vector<uint8_t> capture_back_buffer_png() override {
         if (cpu_paint_) {
+            const auto alive = alive_;
             layout_scene();
+            if (!alive->load(std::memory_order_acquire)) return {};
             render::HeadlessSurface::Rgba rgba;
             if (!rasterize_scene(kRGBA_8888_SkColorType, rgba.pixels, rgba.width, rgba.height))
                 return {};
@@ -917,6 +923,7 @@ public:
                                         "width", static_cast<int64_t>(size_.width),
                                         "height", static_cast<int64_t>(size_.height));
             const bool reached = present_cpu_frame();
+            if (!alive->load(std::memory_order_acquire)) return false;
             if (reached) {
                 ++presented_frame_count_;
                 // As on the GPU path: the open ends at the first frame that
@@ -932,7 +939,7 @@ public:
                 // the GPU path: the queued frame still runs.
                 restore_queued_paint();
             }
-            clear_pending_dirty();
+            if (reached) clear_pending_dirty();
             return reached;
         }
         if (!gpu_ready_ || !gpu_->begin_frame()) {
@@ -1157,6 +1164,7 @@ private:
     // scale, into `pixels` (tightly packed rows of `color_type`).
     bool rasterize_scene(SkColorType color_type, std::vector<uint8_t>& pixels,
                          uint32_t& width, uint32_t& height) {
+        const auto alive = alive_;
         const CGFloat scale = view_.metalLayer.contentsScale > 0 ? view_.metalLayer.contentsScale : 1.0;
         const auto w = static_cast<int>(std::lround(size_.width * scale));
         const auto h = static_cast<int>(std::lround(size_.height * scale));
@@ -1173,6 +1181,7 @@ private:
             canvas::SkiaCanvas c(sk);
             paint_scene(c);
         }
+        if (!alive->load(std::memory_order_acquire)) return false;
         width = static_cast<uint32_t>(w);
         height = static_cast<uint32_t>(h);
         return true;
@@ -1188,6 +1197,8 @@ private:
         auto pixels = std::make_unique<std::vector<uint8_t>>();
         uint32_t w = 0, h = 0;
         if (!rasterize_scene(kBGRA_8888_SkColorType, *pixels, w, h)) return false;
+        // Offscreen output is available through capture, never the native layer.
+        if (offscreen_) return true;
         const size_t row_bytes = static_cast<size_t>(w) * 4;
         auto* owned = pixels.release();
         CGDataProviderRef provider = CGDataProviderCreateWithData(
@@ -1206,6 +1217,7 @@ private:
         return true;
     }
     void paint_scene(canvas::Canvas& canvas) {
+        const auto alive = alive_;
         canvas.set_fill_color(canvas::Color::hex(background_rgb_));
         canvas.fill_rect(0, 0, size_.width, size_.height);
 
@@ -1216,12 +1228,14 @@ private:
             // The editor owns the root's bounds here; anything its document
             // added since the last frame still has to be laid out.
             root_.layout_children_if_needed();
+            if (!alive->load(std::memory_order_acquire)) return;
             root_.paint_all(canvas);
             return;
         }
 
         root_.set_bounds({0, 0, design_width_, design_height_});
         root_.layout_children_if_needed();
+        if (!alive->load(std::memory_order_acquire)) return;
         const int saved = canvas.save_count();
         canvas.save();
         canvas.translate(tx, ty);
@@ -1278,11 +1292,16 @@ private:
     bool in_hover_settle_frame_ = false;
     // See paint(): which frames are presented with the transaction.
     struct Settling {
-        explicit Settling(MacPluginViewHost& host) : host_(host) { ++host_.settling_depth_; }
-        ~Settling() { --host_.settling_depth_; }
+        explicit Settling(MacPluginViewHost& host) : host_(host), alive_(host.alive_) {
+            ++host_.settling_depth_;
+        }
+        ~Settling() {
+            if (alive_->load(std::memory_order_acquire)) --host_.settling_depth_;
+        }
         Settling(const Settling&) = delete;
         Settling& operator=(const Settling&) = delete;
         MacPluginViewHost& host_;
+        std::shared_ptr<std::atomic<bool>> alive_;
     };
     // Drops the paints AppKit requests while the host moves or resizes the
     // view; the host paints once afterwards.

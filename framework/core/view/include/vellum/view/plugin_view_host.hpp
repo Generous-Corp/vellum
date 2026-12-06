@@ -37,6 +37,17 @@ struct GpuSurfaceLeaseState {
 bool note_lite_host_gpu_request();
 /// Requests noted by note_lite_host_gpu_request() in this process.
 std::size_t lite_host_gpu_request_count() noexcept;
+
+/// Called when a counted editor host (one made by PluginViewHost::create) is
+/// destroyed; @p last is true for the last open one. View Core defines the
+/// counting and the hook slot; Pulp View Tooling installs the hook that
+/// releases the text caches, so View Core links without Tooling.
+using EditorCloseHook = void (*)(bool last);
+void set_editor_close_hook(EditorCloseHook hook) noexcept;
+/// Counts a new editor host as open.
+void editor_host_opened() noexcept;
+/// Counts an editor host as closed and runs the installed hook, if any.
+void editor_host_closed() noexcept;
 }  // namespace detail
 
 // Platform-specific handle types
@@ -713,6 +724,11 @@ private:
     // Set by create() only after the host has been installed on the tree.
     // The View tree must outlive its host, as concrete hosts also retain it.
     View* root_view_ = nullptr;
+
+    // Counted among the open editor hosts by create(); its destructor calls
+    // the close hook that tooling installed (see detail::set_editor_close_hook
+    // below), so View Core itself never depends on Tooling or the text caches.
+    bool counted_editor_ = false;
 
     // ── Attached-view registry ──────────────────────────────────────────────
     //

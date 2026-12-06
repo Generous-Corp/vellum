@@ -439,10 +439,11 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     target_compile_definitions(vellum-framework-text-raster-policy-test PRIVATE
         VELLUM_TEST_FONT_PATH="${PROJECT_SOURCE_DIR}/framework/external/fonts/JetBrainsMono-Regular.ttf")
     vellum_framework_gpu_probe(text-raster-policy)
-    # The paragraph cache keeps a few sizes of one label across a live resize.
+    # The paragraph cache keeps a few sizes of one label across a live resize,
+    # drops a dragged value's readouts, and empties when the last editor closes.
     vellum_add_framework_test(paragraph-cache-sizes
         SOURCES paragraph_cache_sizes_test.cpp
-        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
     target_include_directories(vellum-framework-paragraph-cache-sizes-test PRIVATE
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     target_compile_definitions(vellum-framework-paragraph-cache-sizes-test PRIVATE
@@ -489,6 +490,16 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "-framework AppKit" "-framework QuartzCore" "-framework ImageIO")
         set_tests_properties(vellum.framework.plugin-view-host-cpu-paint PROPERTIES TIMEOUT 120)
         vellum_framework_gpu_probe(plugin-view-host-cpu-paint)
+        if(VELLUM_REQUIRE_GPU)
+            add_test(NAME vellum.framework.plugin-view-host-cpu-paint-reference-required-failure
+                COMMAND "${CMAKE_COMMAND}"
+                    -DTEST_EXECUTABLE=$<TARGET_FILE:vellum-framework-plugin-view-host-cpu-paint-test>
+                    -DTEST_ENVIRONMENT=VELLUM_TEST_CPU_REFERENCE_GPU_FAILS=1
+                    "-DEXPECTED_OUTPUT=FAIL no GPU for the reference frame"
+                    -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+            set_tests_properties(vellum.framework.plugin-view-host-cpu-paint-reference-required-failure
+                PROPERTIES LABELS framework TIMEOUT 120)
+        endif()
         # A plug-in editor's host view takes the first press in a non-key
         # window. The window is never ordered in.
         vellum_add_framework_test(plugin-view-host-first-mouse
