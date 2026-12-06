@@ -903,25 +903,11 @@ jobs:
       - name: Build and check the tracing-ON foundation and trace consumer
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         shell: bash
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          # A queue entry is diffed against main's tip, like the classifier: its
-          # first parent can already hold earlier queued entries. When no base
-          # can be established, run the check rather than skip it.
-          base="$GITHUB_SHA^1"
-          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
-              [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
-              git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
-          fi
-          if [ -n "$base" ] && git diff --name-only --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/tracing-paths"; then
-            :
-          else
-            echo "No comparison base could be established; the tracing-ON check runs."
-            echo "CMakeLists.txt" > "$RUNNER_TEMP/tracing-paths"
-          fi
-          pattern='^(framework/core/runtime/|cmake/VellumTracing\.cmake$|tools/tracing/|tools/mirror/|mirror/|provenance/mirror/|provenance/framework/|provenance/third-party-lock\.json$|tools/framework-tests/(CMakeLists\.txt|trace_consumer_test\.cpp|trace_shape\.hpp|native_trace_test\.cpp)$|framework/core/render/src/frame_trace_adapter\.cpp$|framework/core/render/include/|CMakeLists\.txt$|\.github/workflows/gpu-macos\.yml$)'
-          if ! grep -Eq "$pattern" "$RUNNER_TEMP/tracing-paths"; then
+          if [ "$(tools/tracing/tracing_selector.sh)" != true ]; then
             echo "No tracing, mirror or runtime path changed; the tracing-ON check does not apply."
             exit 0
           fi
@@ -949,7 +935,7 @@ jobs:
             -DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR" \
             -DVELLUM_ENABLE_TRACING=ON
           cmake --build build-tracing --parallel "$VELLUM_BUILD_JOBS" \
-            --target vellum-framework-trace-consumer-test pulp-gpu-device
+            --target vellum-framework-trace-consumer-test pulp-gpu-device vellum-skia-dawn-provider
           if [ -n "${VELLUM_CCACHE_LAUNCHER:-}" ]; then "$VELLUM_CCACHE_LAUNCHER" --show-stats || true; fi
           tests='^(vellum\.framework\.trace-consumer|vellum\.tracing-build-state|vellum\.tracing-check-unit)$'
           have="$(ctest --test-dir build-tracing -N -R "$tests" | sed -n 's/^Total Tests: //p')"
@@ -957,7 +943,13 @@ jobs:
             echo "::error::the tracing-ON build registers $have of the 3 tracing tests"
             exit 1
           fi
-          ctest --test-dir build-tracing -R "$tests" --no-tests=error --output-on-failure
+          report="$RUNNER_TEMP/tracing-ctest.xml"
+          rm -f "$report"
+          ctest --test-dir build-tracing -R "$tests" --no-tests=error --output-on-failure --output-junit "$report"
+          # A skipped or disabled test leaves ctest's exit status at success:
+          # require exactly one passing result for each named test.
+          python3 -I tools/tracing/check_tracing.py ctest "$report" \
+            vellum.framework.trace-consumer vellum.tracing-build-state vellum.tracing-check-unit
           echo "tracing-ON check took $((SECONDS - started)) s"
 
       - name: Install the pinned Emscripten SDK

@@ -1127,29 +1127,84 @@ class TracingStepTests(unittest.TestCase):
         # default generator is Makefiles, which leaves it nothing to read.
         self.assertRegex(tracing_step_run(), r"cmake -S \. -B build-tracing -G Ninja")
 
-    def test_the_selector_diffs_a_merge_group_against_main_and_fails_open(self) -> None:
+    def test_the_step_delegates_to_the_selector_and_checks_each_test_result(self) -> None:
         run = tracing_step_run()
-        self.assertIn("refs/remotes/origin/main", run)
-        self.assertNotIn('git diff --name-only --no-renames "$GITHUB_SHA^1"', run)
-        self.assertIn("the tracing-ON check runs", run)
+        self.assertIn("tools/tracing/tracing_selector.sh", run)
+        self.assertIn("EVENT_BEFORE: ${{ github.event.before }}", run)
+        self.assertIn("--output-junit", run)
+        self.assertIn("check_tracing.py ctest", run)
+        self.assertIn("vellum-skia-dawn-provider", run)
 
-    def test_the_path_selector_runs_for_each_tracing_source(self) -> None:
-        match = re.search(r"pattern='([^']+)'", tracing_step_run())
-        self.assertIsNotNone(match, "the step has no pattern selector")
-        pattern = match.group(1)
 
-        def selected(path: str) -> bool:
-            return subprocess.run(["grep", "-Eq", pattern], input=path + "\n", text=True).returncode == 0
+class TracingSelectorTests(unittest.TestCase):
+    """Runs the real selector script against throwaway git histories."""
 
+    SELECTOR = ROOT / "tools/tracing/tracing_selector.sh"
+
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.repo = Path(self.dir.name)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@example.invalid")
+        self.git("config", "user.name", "t")
+        self.git("config", "commit.gpgsign", "false")
+        self.commit({"README.md": "x"})
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, files: dict[str, str]) -> str:
+        for name, body in files.items():
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def select(self, event: str = "pull_request", before: str = "", sha: str | None = None) -> str:
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.repo), "GITHUB_EVENT_NAME": event,
+               "GITHUB_SHA": sha or self.git("rev-parse", "HEAD"), "EVENT_BEFORE": before}
+        result = subprocess.run(["bash", str(self.SELECTOR)], cwd=self.repo, env=env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def test_each_tracing_source_is_selected_and_unrelated_paths_are_not(self) -> None:
         for path in ("framework/core/render/src/frame_trace_adapter.cpp",
                      "framework/core/render/include/vellum/render/frame_trace.hpp",
                      "tools/tracing/check_tracing.py",
                      "provenance/framework/ports.json",
+                     "gpu-runtime/renderer-lock.json",
                      ".github/workflows/gpu-macos.yml"):
-            self.assertTrue(selected(path), path)
-        # Negative control on the same selector: unrelated paths stay out.
+            with self.subTest(path=path):
+                self.commit({path: path})
+                self.assertEqual(self.select(), "true")
         for path in ("docs/README.md", "framework/core/render/src/other_renderer.cpp"):
-            self.assertFalse(selected(path), path)
+            with self.subTest(path=path):
+                self.commit({path: path})
+                self.assertEqual(self.select(), "false")
+
+    def test_a_non_ascii_path_under_a_selected_directory_is_selected(self) -> None:
+        # Git quotes such names unless the list is NUL-delimited.
+        self.commit({"framework/core/runtime/src/t\u00e9l\u00e9m\u00e9trie.cpp": "x"})
+        self.assertEqual(self.select(), "true")
+
+    def test_a_push_is_scanned_over_its_whole_range(self) -> None:
+        before = self.git("rev-parse", "HEAD")
+        self.commit({"tools/tracing/check_tracing.py": "changed"})
+        self.commit({"docs/unrelated.md": "x"})
+        # The tip alone is unrelated; the push as a whole is not.
+        self.assertEqual(self.select(), "false")
+        self.assertEqual(self.select(event="push", before=before), "true")
+
+    def test_an_unusable_range_runs_the_check(self) -> None:
+        self.commit({"docs/unrelated.md": "x"})
+        for before in ("", "0" * 40, "1" * 40):
+            with self.subTest(before=before):
+                self.assertEqual(self.select(event="push", before=before), "true")
+        self.assertEqual(self.select(event="merge_group"), "true")
 
 
 class RunnerPolicyTests(unittest.TestCase):
