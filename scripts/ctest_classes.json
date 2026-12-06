@@ -285,10 +285,15 @@
       "vellum.framework.native-trace",
       "vellum.framework.paragraph-cache-sizes",
       "vellum.framework.paragraph-cache-sizes-required-failure",
+      "vellum.framework.plugin-view-host-cpu-paint",
+      "vellum.framework.plugin-view-host-cpu-paint-reference-required-failure",
+      "vellum.framework.plugin-view-host-cpu-paint-required-failure",
       "vellum.framework.plugin-view-host-first-frame",
       "vellum.framework.plugin-view-host-first-frame-required-failure",
       "vellum.framework.plugin-view-host-first-mouse",
       "vellum.framework.plugin-view-host-first-mouse-required-failure",
+      "vellum.framework.plugin-view-host-frame-driver",
+      "vellum.framework.plugin-view-host-frame-driver-required-failure",
       "vellum.framework.plugin-view-host-idle-after-click",
       "vellum.framework.plugin-view-host-idle-after-click-required-failure",
       "vellum.framework.plugin-view-host-live-resize",
@@ -313,6 +318,7 @@
       "vellum.gpu-adapter-probe",
       "vellum.gpu-adapter-probe-rules",
       "vellum.gpu-native",
+      "vellum.gpu-native-watchdog",
       "vellum.gpu.alpha_and_luminance_masks",
       "vellum.gpu.animation",
       "vellum.gpu.attributed_text_runs_materialization",
@@ -533,6 +539,17 @@
     "vellum.framework.paragraph-cache-sizes-required-failure": [
       "tools/framework-tests/paragraph_cache_sizes_test.cpp"
     ],
+    "vellum.framework.plugin-view-host-cpu-paint": [
+      "tools/framework-tests/plugin_view_host_cpu_paint_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-cpu-paint-reference-required-failure": [
+      "cmake/CheckRequiredGpuFailure.cmake",
+      "tools/framework-tests/plugin_view_host_cpu_paint_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-cpu-paint-required-failure": [
+      "cmake/CheckRequiredGpuFailure.cmake",
+      "tools/framework-tests/plugin_view_host_cpu_paint_test.mm"
+    ],
     "vellum.framework.plugin-view-host-first-frame": [
       "tools/framework-tests/plugin_view_host_first_frame_test.mm"
     ],
@@ -544,6 +561,15 @@
     ],
     "vellum.framework.plugin-view-host-first-mouse-required-failure": [
       "tools/framework-tests/plugin_view_host_first_mouse_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-frame-driver": [
+      "tools/framework-tests/frame_timing_environment.hpp",
+      "tools/framework-tests/plugin_view_host_frame_driver_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-frame-driver-required-failure": [
+      "cmake/CheckRequiredGpuFailure.cmake",
+      "tools/framework-tests/frame_timing_environment.hpp",
+      "tools/framework-tests/plugin_view_host_frame_driver_test.mm"
     ],
     "vellum.framework.plugin-view-host-idle-after-click": [
       "tools/framework-tests/plugin_view_host_idle_after_click_test.mm"
@@ -622,6 +648,11 @@
     ],
     "vellum.gpu-native": [
       "apps/gpu-native/main.mm"
+    ],
+    "vellum.gpu-native-watchdog": [
+      "apps/gpu-native/CMakeLists.txt",
+      "apps/gpu-native/main.mm",
+      "cmake/CheckExitAndOutput.cmake"
     ],
     "vellum.gpu.alpha_and_luminance_masks": [
       "graphics/tests/gpu_grouping_test.cpp"
