@@ -30,9 +30,14 @@ FAKE_CTEST = textwrap.dedent("""\
     import time
     time.sleep(float(os.environ.get("FAKE_SLOW", "0")))
     if str(run) in os.environ.get("FAKE_HANG", "").split(","):
-        # Hang in a grandchild, as ctest's test binary would.
+        # Hang in a grandchild, as ctest's test binary would. It holds none of
+        # the run's pipes, so the tool returns as soon as it has killed the
+        # run, and it would outlive any wait for it: only killing the run's
+        # whole process group ends it.
         import subprocess
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
         Path(os.environ["FAKE_STATE"] + ".pid").write_text(str(child.pid))
         child.wait()
     if str(run) in os.environ.get("FAKE_FAIL", "").split(","):
@@ -104,9 +109,10 @@ class StressTestTest(unittest.TestCase):
         self.assertIn("2 passed, 1 failed of 3 runs", result.stdout)
         self.assertIn("timed out after 15 s", result.stdout)
         self.assertIn("timed out after 15 s", (self.dir / "logs" / "run-0002.log").read_text())
-        # The hung grandchild was killed too; allow a moment for it to be reaped.
+        # The hung grandchild was killed with its run, not left running: it is
+        # gone as soon as the tool returns, given a moment to be reaped.
         hung = int((self.dir / "state.pid").read_text())
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
             try:
                 os.kill(hung, 0)
