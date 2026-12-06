@@ -97,3 +97,10 @@ const InstallHooks install_hooks;
 extern "C" const void* vellum_gpu_runtime_hooks_anchor() {
     return &vellum::render::detail::install_hooks;
 }
+
+// Installed-consumer contract probe: this function is defined in the provider
+// image, so a caller can prove that provider logging reaches its sink rather
+// than merely comparing an accessor resolved from a dependency.
+extern "C" void vellum_gpu_runtime_log_delivery_probe() {
+    vellum::runtime::log_info("mirror-provider-log-delivery-probe");
+}
