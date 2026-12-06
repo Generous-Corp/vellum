@@ -449,6 +449,11 @@
     "gpu-runtime.device": [
       "gpu-runtime/tests/device_test.cpp"
     ],
+    "gpu-runtime.device-release": [
+      "gpu-runtime/src/detail/device_release.hpp",
+      "gpu-runtime/src/device_release.cpp",
+      "gpu-runtime/tests/device_release_test.cpp"
+    ],
     "gpu-runtime.graphite-old-sdk-host": [
       "gpu-runtime/tools/check_graphite_host.py"
     ],
