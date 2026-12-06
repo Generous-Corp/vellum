@@ -1530,6 +1530,14 @@ Class make_host_class(const char* name, bool shares_keyboard) {
     // window forward. The window host's own view keeps AppKit's default.
     add_typed_method(x, @selector(acceptsFirstMouse:), std::string(@encode(BOOL)) + "@:@",
                      ^BOOL(id, NSEvent*) { return YES; });
+    // The host schedules every frame itself and the view draws nothing through
+    // AppKit, so a repaint request only goes to the host: marking the view for
+    // AppKit's display pass would be work on every pointer move that draws
+    // nothing.
+    add_typed_method(x, @selector(setNeedsDisplay:), std::string("v@:") + @encode(BOOL),
+                     ^(VellumMirrorMetalView* view, BOOL needs) {
+                         if (needs && view.repaintBlock) view.repaintBlock();
+                     });
     if (shares_keyboard) install_key_ownership(x);
     objc_registerClassPair(x);
     return x;
