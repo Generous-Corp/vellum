@@ -28,15 +28,15 @@ if(VELLUM_BUILD_TESTS)
     set_tests_properties(vellum.gpu-native PROPERTIES
         ENVIRONMENT "MTL_DEBUG_LAYER=0"
         TIMEOUT 300)
-    # The watchdog itself: with one step made to hang and a 2 s deadline,
-    # the self-test exits 124 and names that step. The hung step is the first
-    # named one: only the Metal layer is made before it, so a loaded host
-    # cannot make an earlier step's GPU work outlast the deadline.
+    # The watchdog itself: with one step made to hang, the self-test exits 124
+    # and names that step. A stalled step starts the deadline when it is
+    # reached, so the 1 ms deadline cannot expire in an earlier step however
+    # slowly a loaded host runs them. The hung step is the first named one.
     add_test(NAME vellum.gpu-native-watchdog
         COMMAND "${CMAKE_COMMAND}"
             -DTEST_EXECUTABLE=$<TARGET_FILE:vellum-gpu-native>
             -DTEST_ARGUMENT=--self-test
-            "-DTEST_ENVIRONMENT=MTL_DEBUG_LAYER=0|VELLUM_GPU_NATIVE_SELF_TEST_DEADLINE_MS=2000|VELLUM_GPU_NATIVE_SELF_TEST_STALL=registering the Dawn bootstrap"
+            "-DTEST_ENVIRONMENT=MTL_DEBUG_LAYER=0|VELLUM_GPU_NATIVE_SELF_TEST_DEADLINE_MS=1|VELLUM_GPU_NATIVE_SELF_TEST_STALL=registering the Dawn bootstrap"
             -DEXPECTED_EXIT=124
             "-DEXPECTED_OUTPUT=stuck in: registering the Dawn bootstrap"
             -P "${PROJECT_SOURCE_DIR}/cmake/CheckExitAndOutput.cmake")

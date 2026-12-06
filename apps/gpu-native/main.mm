@@ -126,8 +126,16 @@ bool validate_surface(
 // Two environment variables exist for the watchdog's own test:
 // VELLUM_GPU_NATIVE_SELF_TEST_DEADLINE_MS shortens the deadline, and
 // VELLUM_GPU_NATIVE_SELF_TEST_STALL names a step that then never returns.
+// With a step stalled, the deadline starts when that step is reached, so how
+// long the steps before it take on a loaded host cannot change which step the
+// watchdog names.
 constexpr auto kSelfTestDeadline = std::chrono::milliseconds(120'000);
 std::atomic<const char*> g_self_test_step{"starting"};
+std::atomic<bool> g_stalled_step_reached{false};
+
+bool self_test_stall_requested() {
+    return std::getenv("VELLUM_GPU_NATIVE_SELF_TEST_STALL") != nullptr;
+}
 
 std::chrono::milliseconds self_test_deadline() {
     const char* value = std::getenv("VELLUM_GPU_NATIVE_SELF_TEST_DEADLINE_MS");
@@ -140,13 +148,17 @@ void self_test_step(const char* step) {
     g_self_test_step.store(step, std::memory_order_release);
     const char* stall = std::getenv("VELLUM_GPU_NATIVE_SELF_TEST_STALL");
     if (stall != nullptr && std::string_view(stall) == step) {
+        g_stalled_step_reached.store(true, std::memory_order_release);
         for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
     }
 }
 
 void start_self_test_watchdog() {
     const auto deadline = self_test_deadline();
-    std::thread([deadline] {
+    const bool wait_for_stall = self_test_stall_requested();
+    std::thread([deadline, wait_for_stall] {
+        while (wait_for_stall && !g_stalled_step_reached.load(std::memory_order_acquire))
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         std::this_thread::sleep_for(deadline);
         std::fprintf(stderr,
                      "vellum-gpu-native: self-test did not finish within %lld ms; "
