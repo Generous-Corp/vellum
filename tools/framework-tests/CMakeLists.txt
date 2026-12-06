@@ -439,10 +439,11 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     target_compile_definitions(vellum-framework-text-raster-policy-test PRIVATE
         VELLUM_TEST_FONT_PATH="${PROJECT_SOURCE_DIR}/framework/external/fonts/JetBrainsMono-Regular.ttf")
     vellum_framework_gpu_probe(text-raster-policy)
-    # The paragraph cache keeps a few sizes of one label across a live resize.
+    # The paragraph cache keeps a few sizes of one label across a live resize,
+    # drops a dragged value's readouts, and empties when the last editor closes.
     vellum_add_framework_test(paragraph-cache-sizes
         SOURCES paragraph_cache_sizes_test.cpp
-        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
     target_include_directories(vellum-framework-paragraph-cache-sizes-test PRIVATE
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     target_compile_definitions(vellum-framework-paragraph-cache-sizes-test PRIVATE
