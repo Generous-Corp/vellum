@@ -72,6 +72,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_EXPORTS = ROOT / "cmake" / "skia_dawn_provider.exports"
@@ -339,13 +340,22 @@ def consumers(paths: list[Path]) -> list[Path]:
     return found
 
 
-_MAP_RECORD = re.compile(r"^(0x[0-9A-F]+|<<dead>>)\t0x[0-9A-F]+\t\[ *\d+\] (\S.*)$")
+_MAP_RECORD = re.compile(r"^(0x[0-9A-F]+|<<dead>>)\t0x[0-9A-F]+\t\[ *(\d+)\] (\S.*)$")
+_MAP_OBJECT = re.compile(r"^\[ *(\d+)\] (\S.*)$")
+_ARCHIVE_MEMBER = re.compile(r"^(.+\.a)\((.+)\)$")
 
 
-def read_link_map(link_map: Path) -> tuple[str, dict[str, set[int]], set[str]]:
-    """(output path, kept symbols with their addresses, dead-stripped symbols)
-    from the map ld writes with -map. Every record in the symbol sections must
-    parse; a malformed or truncated map is an InspectionError.
+class LinkMap(NamedTuple):
+    output: str                   # the image the map was written for
+    kept: dict[str, set[int]]     # kept symbols and their addresses
+    dead: set[str]                # dead-stripped symbols
+    objects: dict[int, str]       # the link's input files, by index
+
+
+def read_link_map(link_map: Path) -> LinkMap:
+    """The map ld writes with -map. Every input-file line and every record in
+    the symbol sections must parse, and each record must name a listed input;
+    a malformed or truncated map is an InspectionError.
 
     Records end at a newline and nowhere else. A string literal's symbol name
     can hold a carriage return, form feed, vertical tab, group separator or
@@ -365,8 +375,21 @@ def read_link_map(link_map: Path) -> tuple[str, dict[str, set[int]], set[str]]:
         raise InspectionError(f"{link_map}: not an arm64-only link map")
     kept: dict[str, set[int]] = {}
     dead: set[str] = set()
+    objects: dict[int, str] = {}
     section = None
     for line in lines:
+        if line == "# Object files:":
+            section = "objects"
+            continue
+        if line == "# Sections:":
+            section = "sections"
+            continue
+        if section == "objects":
+            match = _MAP_OBJECT.match(line)
+            if not match or int(match.group(1)) in objects:
+                raise InspectionError(f"{link_map}: malformed input-file line: {line[:200]}")
+            objects[int(match.group(1))] = match.group(2)
+            continue
         # ld writes a dead-stripped section only when it stripped something.
         if line == "# Symbols:":
             section = "kept"
@@ -376,18 +399,63 @@ def read_link_map(link_map: Path) -> tuple[str, dict[str, set[int]], set[str]]:
                 raise InspectionError(f"{link_map}: dead-stripped section before the symbols")
             section = "dead"
             continue
-        if section is None or not line or line.startswith("#"):
+        if section not in ("kept", "dead") or not line or line.startswith("#"):
             continue
         match = _MAP_RECORD.match(line)
-        if not match or (match.group(1) == "<<dead>>") != (section == "dead"):
+        if not match or (match.group(1) == "<<dead>>") != (section == "dead") \
+                or int(match.group(2)) not in objects:
             raise InspectionError(f"{link_map}: malformed symbol record: {line[:200]}")
         if section == "kept":
-            kept.setdefault(match.group(2), set()).add(int(match.group(1), 16))
+            kept.setdefault(match.group(3), set()).add(int(match.group(1), 16))
         else:
-            dead.add(match.group(2))
+            dead.add(match.group(3))
     if not kept:
         raise InspectionError(f"{link_map}: no kept symbols read")
-    return output, kept, dead
+    if not objects:
+        raise InspectionError(f"{link_map}: lists no input files")
+    return LinkMap(output, kept, dead, objects)
+
+
+def input_definitions(link_map: Path, objects: dict[int, str]) -> set[str]:
+    """The Vellum-owned global symbols the link's input files define, read from
+    the files themselves with nm: the object files, and of each archive the
+    members the map lists as loaded. System stubs (.tbd), dylibs and the
+    linker's own synthesized input define nothing the image can drop. A
+    relative path is relative to the directory the map was written in. An
+    input that is missing or unreadable is an InspectionError."""
+    archives: dict[Path, set[str]] = {}
+    plain: list[Path] = []
+    for entry in objects.values():
+        if entry == "linker synthesized":
+            continue
+        member = _ARCHIVE_MEMBER.match(entry)
+        name = member.group(1) if member else entry
+        if name.endswith((".tbd", ".dylib", ".so")) or ".framework/" in name:
+            continue
+        path = Path(name) if Path(name).is_absolute() else link_map.parent / name
+        if not path.is_file():
+            raise InspectionError(f"{link_map}: input {name} is missing; the map cannot be "
+                                  "checked against its inputs")
+        if member:
+            archives.setdefault(path, set()).add(member.group(2))
+        else:
+            plain.append(path)
+    found: set[str] = set()
+    for path in plain:
+        found |= {s for s in run(["nm", "-g", "-U", "-j", str(path)]).split("\n") if s and owned(s)}
+    for path, members in archives.items():
+        current = None
+        previous_blank = True
+        for line in run(["nm", "-g", "-U", "-j", str(path)]).split("\n"):
+            if not line:
+                previous_blank = True
+                continue
+            if previous_blank and line.endswith(":"):
+                current = line[:-1]
+            elif current in members and owned(line):
+                found.add(line)
+            previous_blank = False
+    return found
 
 
 def export_offsets(library: Path) -> dict[str, int]:
@@ -411,8 +479,13 @@ def map_definitions(link_map: Path, provider: Path) -> set[str]:
     The map must be the one written for `provider`: it names the provider's
     file, and every symbol the image exports is a kept record at the address
     the image exports it from. A map from another link (a stale build, another
-    identity, a partial write) fails that and is an InspectionError."""
-    output, kept, dead = read_link_map(link_map)
+    identity, a partial write) fails that and is an InspectionError.
+
+    The map must also be complete: every Vellum-owned global symbol the link's
+    input files define (read from those files, input_definitions) is a kept
+    or a dead-stripped record. A map that kept every export but lost a
+    dead-stripped record would hide a weak definition a consumer coalesces."""
+    output, kept, dead, objects = read_link_map(link_map)
     if Path(output).name != provider.name:
         raise InspectionError(f"{link_map}: map of {Path(output).name}, not of {provider.name}")
     exports = export_offsets(provider)
@@ -422,6 +495,10 @@ def map_definitions(link_map: Path, provider: Path) -> set[str]:
     if stray:
         raise InspectionError(f"{link_map}: does not match {provider.name}: {len(stray)} export(s) "
                               f"absent or at another address, e.g. {stray[0]}")
+    omitted = sorted(input_definitions(link_map, objects) - set(kept) - dead)
+    if omitted:
+        raise InspectionError(f"{link_map}: omits {len(omitted)} Vellum-owned definition(s) its "
+                              f"inputs define, e.g. {omitted[0]}")
     return set(kept) | dead
 
 
