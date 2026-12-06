@@ -437,6 +437,9 @@ public:
     /// re-parented. A view that self-subscribes to the clock (e.g. a Meter with
     /// a live source) overrides this to (re)evaluate its subscription. Default
     /// no-op. Fired by `set_frame_clock()` across the whole subtree.
+    /// The clock can also become null (a detach, or an embedding host that
+    /// installs none): drop the subscription then, and advance from the
+    /// embedding's idle tick instead.
     virtual void on_frame_clock_changed() {}
 
     // ── Input events (rich, with modifiers and pointer ID) ──────────────
@@ -578,7 +581,9 @@ public:
     /// missing the clock it was built before.
     void set_frame_clock(FrameClock* clock);
 
-    /// Get the frame clock (walks up parent chain to find it).
+    /// Get the frame clock (walks up parent chain to find it). Null when no
+    /// ancestor has one; an embedding host may install none, so a view that
+    /// animates must not depend on a clock existing.
     FrameClock* frame_clock() const;
 
     // ── Live host→view value sources ────────────────────────────────────────
@@ -783,10 +788,8 @@ public:
         static bool active() { return depth() > 0; }
 
     private:
-        static int& depth() {
-            static thread_local int d = 0;
-            return d;
-        }
+        // Out of line (view.cpp): one counter per thread for every image.
+        static int& depth();
     };
 
     /// True when `hit_test` must skip this view because it is disabled.
@@ -983,7 +986,7 @@ public:
     void clear_layout_dirty() { layout_dirty_ = false; }
 
     /// Request that this view's host invalidate and schedule a repaint.
-    /// Calls `repaint()` on the attached `WindowHost` or `PluginViewHost`.
+    /// Delegates invalidation to the attached `WindowHost` or `PluginViewHost`.
     /// Hosts are propagated to children on `add_child`, so any attached
     /// descendant sees its own host pointer; if the view tree has not
     /// been attached to a host yet, this is a no-op.
@@ -993,6 +996,10 @@ public:
     /// bridge's repaint callback is auto-wired to call this so JS-driven
     /// `requestAnimationFrame` callbacks reach the host's invalidator.
     /// See `WidgetBridge::set_repaint_callback` for the override path.
+    ///
+    /// The request marks the attached host dirty and returns; when the frame
+    /// is drawn, and how requests coalesce, is the host's policy. Avoid requesting
+    /// a repaint from `paint()` unless something is animating.
     void request_repaint();
 
     /// Ask the host for a frame without marking any damage: the frame's own

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -18,6 +19,14 @@ except ImportError:  # Direct script execution.
     from git_test_environment import disable_auto_maintenance
 
 disable_auto_maintenance()
+
+
+# Fixture repositories must not read the developer's git configuration. A
+# global tag.gpgsign, for one, turns every bare `git tag` into an annotated tag
+# that needs a message; CI runners have no global configuration at all. Every
+# git this process starts, in a fixture or in the code under test, inherits this.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 
 
 SCRIPT = Path(__file__).with_name("receiver.py")

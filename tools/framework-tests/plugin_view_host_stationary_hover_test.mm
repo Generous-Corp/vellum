@@ -15,6 +15,7 @@
 // true, so a flag check cannot quietly end a frame that is still using the
 // freed host.
 
+#include "frame_timing_environment.hpp"
 #include "framework_test.hpp"
 
 #include <vellum/view/gesture.hpp>
@@ -28,6 +29,7 @@
 
 #include <malloc/malloc.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -633,6 +635,38 @@ FRAMEWORK_TEST(a_layout_callback_that_destroys_the_host_ends_the_queued_settle) 
 // puts the pointer on its neighbour, which un-hovers it, which widens it
 // again. Settles must stop after a bounded chain instead of repainting on
 // every pass of the run loop, and real pointer input settles again.
+// A root that counts how often the pointer is hit-tested against it. One
+// frame and its hover settle do it a few times (3 on macOS 27).
+class CountingRoot : public View {
+public:
+    View* hit_test(vellum::view::Point local_point) override {
+        ++hit_tests;
+        return View::hit_test(local_point);
+    }
+    int hit_tests = 0;
+};
+
+// A host without a GPU device never gets a drawable, so a frame it could not
+// paint is not run again: one request hit-tests a few times, however long the
+// run loop then runs. A host that ran it again each refresh, backing off,
+// hit-tests 3 more times per retry.
+FRAMEWORK_TEST(a_host_without_a_device_does_not_run_a_frame_again) {
+    CountingRoot root;
+    root.set_bounds({0, 0, 200, 100});
+    Editor editor;
+    if (!editor.open(root)) return;
+    CHECK(!editor.host->is_gpu_backed());  // control: no device in this test
+    [editor.view mouseMoved:moved_at(editor.view, 50, 50)];
+    run_main_loop_for(0.1);
+    const int before = root.hit_tests;
+    editor.paint_only();
+    run_main_loop_for(1.0);
+    const int settles = root.hit_tests - before;
+    std::printf("no device: one frame hit-tested the pointer %d time(s) in 1 s\n", settles);
+    CHECK(settles >= 1);  // control: the frame's settle ran
+    CHECK(settles <= 5);
+}
+
 FRAMEWORK_TEST(hover_dependent_layout_settles_a_bounded_number_of_times) {
     View root;
     root.flex().direction = FlexDirection::row;
@@ -661,7 +695,10 @@ FRAMEWORK_TEST(hover_dependent_layout_settles_a_bounded_number_of_times) {
     editor.host->set_design_viewport(200, 100);
     const auto transitions = [&] { return a->enters + b->enters; };
 
+    // Each wait gives the chain until the deadline to start, then time to
+    // run on past its bound if it does not stop.
     [editor.view mouseMoved:moved_at(editor.view, 90, 50)];
+    framework_test::run_main_loop_until([&] { return transitions() >= 2; });
     run_main_loop_for(0.2);
     const int settled = transitions();
     CHECK(settled >= 2);  // it did oscillate
@@ -669,6 +706,7 @@ FRAMEWORK_TEST(hover_dependent_layout_settles_a_bounded_number_of_times) {
 
     [editor.view mouseMoved:moved_at(editor.view, 90, 50)];
     const int after_move = transitions();
+    framework_test::run_main_loop_until([&] { return transitions() > after_move; });
     run_main_loop_for(0.2);
     CHECK(transitions() > after_move);       // input settles again
     CHECK(transitions() <= after_move + 3);  // and stops again

@@ -18,6 +18,31 @@ OWNED_BY_VENDOR = re.compile(
     r"^__Z(?:N[KRVO]*|T[IVS]N|TTN)(?:4tint|4dawn6native|5skgpu|4SkSL|4absl)"
 )
 IMPORT = re.compile(r"^\s*0x[0-9a-fA-F]+\s+(\S+)\s+\(from (.+)\)$", re.MULTILINE)
+# Imports through which a UI library could raise a macOS privacy prompt
+# (Microphone, Camera, Input Monitoring, Local Network, Screen Recording,
+# Accessibility, Automation). Any CoreAudio HAL query, even device
+# enumeration, makes coreaudiod run a Microphone check on the process. The provider is a shared library, so an unused subsystem keeps
+# its imports; keeping them out of the image keeps the prompt path out too.
+PRIVACY_IMPORT = re.compile(
+    r"^_(?:OBJC_CLASS_\$_)?(?:AVCapture|SCShareableContent|SCStream|NSAppleScript)"
+    r"|^_(?:AudioObject|AudioDevice|AudioHardware|AudioQueueNew"
+    r"|IOHIDManager|IOHIDDevice|IOHIDRequestAccess|DNSService|CGWindowListCreateImage|CGEventPost"
+    r"|CGEventTapCreate|CGRequestScreenCaptureAccess|CGRequestListenEventAccess"
+    r"|CGRequestPostEventAccess|AXUIElement|AXIsProcessTrustedWithOptions"
+    r"|AEDeterminePermissionToAutomateTarget|AESend)"
+)
+# Negative control: dyld_info rows for camera, audio, screen capture, event
+# access, Accessibility, HID access and Automation exercise parser and matcher.
+PLANTED_PRIVACY_ROWS = """\
+          0x9001  _OBJC_CLASS_$_AVCaptureDevice (from AVFoundation)
+          0x9002  _AudioObjectGetPropertyData (from CoreAudio)
+          0x9003  _CGRequestScreenCaptureAccess (from CoreGraphics)
+          0x9004  _CGRequestListenEventAccess (from CoreGraphics)
+          0x9005  _CGRequestPostEventAccess (from CoreGraphics)
+          0x9006  _AXIsProcessTrustedWithOptions (from ApplicationServices)
+          0x9007  _IOHIDRequestAccess (from IOKit)
+          0x9008  _AESendMessage (from ApplicationServices)
+"""
 PLANTED = {
     "__ZN4tint7plantedEv",
     "__ZN4dawn6native7plantedEv",
@@ -36,6 +61,8 @@ def main() -> int:
     parser.add_argument("provider", type=Path)
     parser.add_argument("export_list", type=Path)
     parser.add_argument("--plant", action="store_true")
+    parser.add_argument("--plant-privacy", action="store_true",
+                        help="append prompt-raising import rows to dyld_info's output (negative control)")
     args = parser.parse_args()
 
     patterns = [line.strip() for line in args.export_list.read_text().splitlines()
@@ -54,15 +81,20 @@ def main() -> int:
     unexpected = sorted(name for name in exports if not allowed(name))
     # dyld_info reads both chained fixups and classic bind opcodes. The
     # provider's private definitions require local relocations.
-    imports = IMPORT.findall(run("dyld_info", "-imports", args.provider))
+    import_table = run("dyld_info", "-imports", args.provider)
+    if args.plant_privacy:
+        import_table += PLANTED_PRIVACY_ROWS
+    imports = IMPORT.findall(import_table)
     if not imports:
         raise RuntimeError("provider import census could not see any dynamic binds")
     defined = set(run("nm", "-jU", args.provider).splitlines())
     private_binds = sorted(f"{name} (from {owner})" for name, owner in imports
                            if not allowed(name) and
                            (name in defined or PRIVATE_NAMES.search(name)))
-    if unexpected or private_binds:
-        for label, names in (("exports", unexpected), ("binds", private_binds)):
+    privacy = sorted({name for name, _owner in imports if PRIVACY_IMPORT.search(name)})
+    if unexpected or private_binds or privacy:
+        for label, names in (("exports", unexpected), ("binds", private_binds),
+                             ("privacy-prompt imports", privacy)):
             if names:
                 print(f"provider has {len(names)} unexpected {label}: {', '.join(names[:8])}",
                       file=sys.stderr)

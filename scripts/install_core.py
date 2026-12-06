@@ -598,6 +598,12 @@ NATIVE_HOST_FILES = (
     "lib/libvellum-gpu.dylib",
 )
 NATIVE_HOST_IMAGES = ("provider", "foundation", "state-core")
+RUNTIME_LOG_SHARED_STATE = "VELLUM_RUNTIME_LOG_SHARED_STATE=1"
+# The definitions a runtime image manifest may give raw-path consumers. The
+# installed-consumer gate hands them to CMake, which would evaluate a generator
+# expression or a list separator inside one, so the set is closed and literal;
+# tools/mirror/RuntimeImagesDefinitions.cmake keeps the same set.
+RUNTIME_COMPILE_DEFINITIONS = frozenset({RUNTIME_LOG_SHARED_STATE})
 
 
 def runtime_images(manifest: bytes | None) -> dict[str, str]:
@@ -613,13 +619,28 @@ def runtime_images(manifest: bytes | None) -> dict[str, str]:
         images = json.loads(manifest)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise InstallError("malformed SDK runtime image manifest") from error
-    if not isinstance(images, dict) or images.keys() != stems.keys() or any(
-        not isinstance(images[name], str)
-        or not re.fullmatch(rf"{re.escape(stem)}(?:-[0-9a-f]+)?\.dylib", images[name])
-        for name, stem in stems.items()
+    allowed_keys = set(stems) | {"compile_definitions"}
+    if (
+        not isinstance(images, dict)
+        or set(images) - allowed_keys
+        or any(name not in images for name in stems)
+        or not isinstance(images.get("compile_definitions", []), list)
+        or any(not isinstance(definition, str) or definition not in RUNTIME_COMPILE_DEFINITIONS
+               for definition in images.get("compile_definitions", []))
+        or len(set(images.get("compile_definitions", []))) != len(images.get("compile_definitions", []))
+        # A manifest that lists definitions must carry the shared log state
+        # the provider was built with; the installed-consumer gate needs it.
+        # A manifest from before the field existed omits it entirely.
+        or ("compile_definitions" in images
+            and RUNTIME_LOG_SHARED_STATE not in images["compile_definitions"])
+        or any(
+            not isinstance(images[name], str)
+            or not re.fullmatch(rf"{re.escape(stem)}(?:-[0-9a-f]+)?\.dylib", images[name])
+            for name, stem in stems.items()
+        )
     ):
         raise InstallError("invalid SDK runtime image paths")
-    return images
+    return {name: images[name] for name in stems}
 
 
 def derived_capabilities(

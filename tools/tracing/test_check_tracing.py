@@ -62,6 +62,331 @@ class SymbolInspection(unittest.TestCase):
             errors = ct.adapter_errors(ninja, Path(self.dir.name))
         self.assertTrue(any("failed" in e for e in errors), errors)
 
+    def test_relative_framework_source_paths_are_detected(self):
+        ninja = (
+            "\nbuild CMakeFiles/pulp-gpu-device.dir/framework/core/render/src/"
+            "frame_trace_adapter.cpp.o: CXX_COMPILER__pulp-gpu-device_unscanned_ "
+            "framework/core/render/src/frame_trace_adapter.cpp\n"
+            "  INCLUDES = -I/framework/core/render/include\n\n"
+        )
+        self.assertEqual(
+            ct.framework_compiles(ninja),
+            [("framework/core/render/src/frame_trace_adapter.cpp", "")],
+        )
+
+    def test_wrapped_framework_source_inputs_are_detected(self):
+        ninja = (
+            "\nbuild CMakeFiles/pulp-gpu-device.dir/framework/core/render/src/"
+            "frame_trace_adapter.cpp.o: CXX_COMPILER__pulp-gpu-device_unscanned_ $\n"
+            "  /build/framework/core/render/src/frame_trace_adapter.cpp\n"
+            "  DEFINES = -DPULP_TRACING_ENABLED=1\n\n"
+        )
+        self.assertEqual(
+            ct.framework_compiles(ninja),
+            [("/build/framework/core/render/src/frame_trace_adapter.cpp", "-DPULP_TRACING_ENABLED=1")],
+        )
+
+    def test_compiler_edges_accept_ninja_continuation_marker_after_source(self):
+        ninja = (
+            "ninja_required_version = 1.11\n\n"
+            "# compile statements\n"
+            "build CMakeFiles/pulp-gpu-device.dir/frame_trace_adapter.cpp.o: "
+            "CXX_COMPILER__pulp-gpu-device_unscanned_ $\n"
+            "  /build/framework/core/render/src/frame_trace_adapter.cpp$\n"
+            "  DEFINES = -DPULP_TRACING_ENABLED=1\n\n"
+            "build all: phony CMakeFiles/pulp-gpu-device.dir/frame_trace_adapter.cpp.o\n"
+        )
+        self.assertEqual(
+            ct.framework_compiles(ninja),
+            [("/build/framework/core/render/src/frame_trace_adapter.cpp", "-DPULP_TRACING_ENABLED=1")],
+        )
+
+    def test_object_path_recovers_a_generated_framework_source_input(self):
+        ninja = (
+            "\nbuild CMakeFiles/pulp-gpu-device.dir/framework/core/render/src/"
+            "frame_trace_adapter.cpp.o: CXX_COMPILER__pulp-gpu-device_unscanned_ $\n"
+            "  DEFINES = -DPULP_TRACING_ENABLED=1\n\n"
+        )
+        self.assertEqual(
+            ct.framework_compiles(ninja),
+            [("framework/core/render/src/frame_trace_adapter.cpp", "-DPULP_TRACING_ENABLED=1")],
+        )
+
+
+PIN = {"version": "v57.2", "sha256": "c" * 64}
+
+
+class PackageConfig(unittest.TestCase):
+    def config(self, tracing, version="", digest=""):
+        return (f"set(Vellum_TRACING {tracing})\n"
+                f'set(Vellum_PERFETTO_VERSION "{version}")\n'
+                f'set(Vellum_PERFETTO_SHA256 "{digest}")\n')
+
+    def test_on_and_off_builds_record_their_state(self):
+        self.assertEqual(ct.package_config_errors(self.config("ON", "v57.2", "c" * 64), "on", PIN), [])
+        self.assertEqual(ct.package_config_errors(self.config("OFF"), "off", None), [])
+
+    def test_a_mismatched_state_or_pin_fails(self):
+        cases = [(self.config("OFF"), "on", PIN),
+                 (self.config("ON", "v57.1", "c" * 64), "on", PIN),
+                 (self.config("ON", "v57.2", "d" * 64), "on", PIN),
+                 (self.config("ON", "v57.2", "c" * 64), "off", None),
+                 (self.config("OFF", "v57.2", "c" * 64), "off", None)]
+        for text, expect, pin in cases:
+            with self.subTest(text=text, expect=expect):
+                self.assertTrue(ct.package_config_errors(text, expect, pin))
+
+    def test_the_lines_configure_writes_parse_without_their_quotes(self):
+        # Verbatim from a generated VellumConfig.cmake: a quoted value is read
+        # without its closing quote, and an empty quoted value as empty.
+        generated_on = (
+            "# compiles against the same release. OFF, with empty pins, otherwise.\n"
+            "set(Vellum_TRACING ON)\n"
+            'set(Vellum_PERFETTO_VERSION "v57.2")\n'
+            'set(Vellum_PERFETTO_SHA256 "' + "c" * 64 + '")\n'
+            "\ncheck_required_components(Vellum)\n")
+        generated_off = ("set(Vellum_TRACING OFF)\n"
+                         'set(Vellum_PERFETTO_VERSION "")\n'
+                         'set(Vellum_PERFETTO_SHA256 "")\n')
+        self.assertEqual(ct.package_config_errors(generated_on, "on", PIN), [])
+        self.assertEqual(ct.package_config_errors(generated_off, "off", None), [])
+        # Control: a value that really carries a stray quote is a mismatch.
+        stray = generated_on.replace('"v57.2"', '"v57.2\\""')
+        self.assertTrue(ct.package_config_errors(stray, "on", PIN))
+
+    def test_empty_quoted_value_is_preserved(self):
+        text = 'set(Vellum_PERFETTO_VERSION "")\n'
+        self.assertEqual(ct.package_config_value(text, "Vellum_PERFETTO_VERSION"), "")
+
+    def test_quoted_empty_and_unquoted_values_parse_exactly(self):
+        quoted = ('set(Vellum_TRACING ON)\n'
+                  'set(Vellum_PERFETTO_VERSION "v57.2")\n'
+                  'set(Vellum_PERFETTO_SHA256 "' + "c" * 64 + '")\n')
+        self.assertEqual(ct.package_config_errors(quoted, "on", PIN), [])
+        empty = 'set(Vellum_TRACING OFF)\nset(Vellum_PERFETTO_VERSION "")\nset(Vellum_PERFETTO_SHA256 "")\n'
+        self.assertEqual(ct.package_config_errors(empty, "off", None), [])
+        unquoted = ("set(Vellum_TRACING ON)\nset(Vellum_PERFETTO_VERSION v57.2)\n"
+                    "set(Vellum_PERFETTO_SHA256 " + "c" * 64 + ")\n")
+        self.assertEqual(ct.package_config_errors(unquoted, "on", PIN), [])
+
+    def test_a_quote_on_one_side_only_fails(self):
+        for broken in ('"v57.2', 'v57.2"'):
+            with self.subTest(value=broken):
+                text = self.config("ON", "v57.2", "c" * 64).replace('"v57.2"', broken)
+                self.assertTrue(ct.package_config_errors(text, "on", PIN), text)
+
+    def test_a_missing_or_repeated_setting_fails(self):
+        self.assertTrue(ct.package_config_errors("set(Vellum_TRACING ON)\n", "on", PIN))
+        doubled = self.config("OFF") + "set(Vellum_TRACING ON)\n"
+        self.assertTrue(ct.package_config_errors(doubled, "off", None))
+
+
+REGISTRY = "__ZN8perfetto20perfetto_track_event8internal17kCategoryRegistryE"
+MUXER = "__ZN8perfetto8internal12TracingMuxer9instance_E"
+STATE = "__ZN8perfetto20perfetto_track_event8internal24g_category_state_storageE"
+ATTACH = "__ZN6vellum7runtime7Tracing6attachEv"
+
+
+def nm_by_flag(defined: str, undefined: str):
+    """nm -U lists `defined`, nm -u lists `undefined`."""
+    def run(argv, **_):
+        return subprocess.CompletedProcess(argv, 0, defined if argv[1] == "-U" else undefined, "")
+    return mock.patch.object(ct.subprocess, "run", side_effect=run)
+
+
+class ConsumerImage(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.image = Path(self.dir.name) / "vellum-framework-trace-consumer-test"
+        self.image.write_bytes(b"")
+        self.uses = f"{REGISTRY}\n{MUXER}\n{ATTACH}\n"
+
+    def test_an_image_that_resolves_everything_from_the_foundation_passes(self):
+        # The consumer's own instantiations name the registry as a template
+        # argument; they are not the registry.
+        local_template = (
+            "0000000000001000 t __ZN8perfetto10DataSourceINS_8internal20TrackEventDataSourceE9tls_stateE\n"
+            "0000000000001100 t __ZN8perfetto8internal10TrackEventIXadL_ZNS_20perfetto_track_event"
+            "8internal17kCategoryRegistryEEEE20TraceForCategoryBodyIJmEEEvjRKT_\n")
+        with nm_by_flag(local_template, self.uses):
+            self.assertEqual(ct.consumer_errors(self.image), [])
+
+    def test_an_image_carrying_its_own_runtime_fails(self):
+        # Linked with a second Perfetto, the image defines the muxer and the
+        # registry (hidden or not) instead of referencing them.
+        impl = "__ZN8perfetto8internal16TracingMuxerImpl11InitializeEv"
+        for symbol in (MUXER, REGISTRY, STATE, impl):
+            with self.subTest(symbol=symbol), nm_by_flag(f"0000000000002000 t {symbol}", self.uses):
+                errors = ct.consumer_errors(self.image)
+                self.assertTrue(any("defines Perfetto runtime state" in e for e in errors), errors)
+
+    def test_an_image_that_no_longer_references_the_registry_fails(self):
+        with nm_by_flag("", f"{ATTACH}\n"):
+            errors = ct.consumer_errors(self.image)
+        self.assertTrue(any("category registry" in e for e in errors), errors)
+
+    def test_an_image_that_no_longer_calls_the_session_api_fails(self):
+        with nm_by_flag("", f"{REGISTRY}\n"):
+            errors = ct.consumer_errors(self.image)
+        self.assertTrue(any("session API" in e for e in errors), errors)
+
+    def test_failed_nm_is_an_error(self):
+        with fake_nm("", returncode=1):
+            self.assertTrue(ct.consumer_errors(self.image))
+
+
+class CMakeTruth(unittest.TestCase):
+    def test_true_and_false_spellings(self):
+        for value in ("ON", "on", "TRUE", "Yes", "Y", "1", "2"):
+            self.assertTrue(ct.cmake_true(value), value)
+        for value in ("OFF", "FALSE", "NO", "N", "0", "", "IGNORE", "NOTFOUND"):
+            self.assertFalse(ct.cmake_true(value), value)
+
+    def test_variable_reads_follow_cmake(self):
+        # The build reads these options as if(<variable>): any value that is
+        # not a false constant is true, and NOTFOUND matches case-sensitively.
+        for value in ("custom", "0.0", "00", "-1", "notfound", "x-notfound", " OFF"):
+            self.assertTrue(ct.cmake_true(value), repr(value))
+        for value in ("-NOTFOUND", "VELLUM_BUILD_TESTS-NOTFOUND", "off", "ignore", "no", "OFF "):
+            self.assertFalse(ct.cmake_true(value), repr(value))
+
+
+class ConsumerGate(unittest.TestCase):
+    """A tracing-on build runs the consumer-image check whenever tests are on."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.build = Path(self.dir.name)
+        pin = {"version": "v1", "sha256": "0" * 64}
+        for patcher in (mock.patch.object(ct, "pins", return_value=pin),
+                        mock.patch.object(ct, "consumer_errors", return_value=["CONSUMER"])):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.consumer = ct.consumer_errors
+
+    def errors_with_tests(self, value: str, image: bool) -> list[str]:
+        (self.build / "CMakeCache.txt").write_text(
+            f"{ct.OPTION}:BOOL=ON\nVELLUM_PERFETTO_VERSION:STRING=v1\n"
+            f"VELLUM_PERFETTO_SHA256:STRING={'0' * 64}\nVELLUM_BUILD_TESTS:BOOL={value}\n",
+            encoding="utf-8")
+        if image:
+            (self.build / ct.CONSUMER_IMAGE).parent.mkdir(parents=True, exist_ok=True)
+            (self.build / ct.CONSUMER_IMAGE).write_bytes(b"")
+        return ct.build_errors(self.build, self.build, "on")
+
+    def test_a_custom_tests_value_still_checks_the_consumer_image(self):
+        self.assertIn("CONSUMER", self.errors_with_tests("custom", image=True))
+        self.consumer.assert_called_once()
+
+    def test_a_custom_tests_value_without_the_image_fails(self):
+        errors = self.errors_with_tests("custom", image=False)
+        self.assertTrue(any(str(ct.CONSUMER_IMAGE) in e for e in errors), errors)
+
+    def test_a_notfound_tests_value_skips_the_consumer_image(self):
+        errors = self.errors_with_tests("VELLUM_BUILD_TESTS-NOTFOUND", image=True)
+        self.assertNotIn("CONSUMER", errors)
+        self.consumer.assert_not_called()
+
+
+class NinjaRequirement(unittest.TestCase):
+    """The compile checks read build.ninja, so a build without one fails by name."""
+
+    def test_a_build_without_build_ninja_names_the_generator(self):
+        with tempfile.TemporaryDirectory() as name:
+            build = Path(name)
+            (build / "CMakeCache.txt").write_text(
+                f"{ct.OPTION}:BOOL=ON\nVELLUM_PERFETTO_VERSION:STRING=v1\n"
+                f"VELLUM_PERFETTO_SHA256:STRING={'0' * 64}\nVELLUM_BUILD_TESTS:BOOL=OFF\n",
+                encoding="utf-8")
+            pin = {"version": "v1", "sha256": "0" * 64}
+            with mock.patch.object(ct, "pins", return_value=pin):
+                errors = ct.build_errors(build, build, "on")
+        self.assertTrue(any("build.ninja does not exist" in e and "-G Ninja" in e for e in errors), errors)
+        self.assertFalse(any("holds no compile" in e for e in errors), errors)
+
+    def test_a_tracing_off_build_without_build_ninja_is_not_refused(self):
+        with tempfile.TemporaryDirectory() as name:
+            build = Path(name)
+            (build / "CMakeCache.txt").write_text(f"{ct.OPTION}:BOOL=OFF\n", encoding="utf-8")
+            (build / "VellumConfig.cmake").write_text("", encoding="utf-8")
+            with mock.patch.object(ct, "package_config_errors", return_value=[]):
+                errors = ct.build_errors(build, build, "off")
+        self.assertFalse(any("build.ninja" in e for e in errors), errors)
+
+
+class ReviewFindings(unittest.TestCase):
+    """Negative controls for the tracing-ON gate's completeness."""
+
+    def test_every_adapter_instance_is_inspected(self):
+        clean = ("build a/frame_trace_adapter.cpp.o: CXX_COMPILER__x_ /src/frame_trace_adapter.cpp\n"
+                 "  INCLUDES = -I/a\n\n")
+        bad = ("build b/frame_trace_adapter.cpp.o: CXX_COMPILER__x_ /src/frame_trace_adapter.cpp\n"
+               "  INCLUDES = -I/x/graphics/include\n\n")
+        with tempfile.TemporaryDirectory() as name, fake_nm(""):
+            for d in ("a", "b"):
+                (Path(name) / d).mkdir()
+                (Path(name) / d / "frame_trace_adapter.cpp.o").write_bytes(b"")
+            self.assertEqual(ct.adapter_errors(clean, Path(name)), [])
+            errors = ct.adapter_errors(clean + bad, Path(name))
+        self.assertTrue(any("renderer's include directory" in e for e in errors), errors)
+
+    def _on_build(self, defines: str, provider: bool):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        build = Path(tmp.name)
+        (build / "CMakeCache.txt").write_text(
+            f"{ct.OPTION}:BOOL=ON\nVELLUM_PERFETTO_VERSION:STRING=v1\n"
+            f"VELLUM_PERFETTO_SHA256:STRING={'0' * 64}\nVELLUM_BUILD_TESTS:BOOL=OFF\n", encoding="utf-8")
+        (build / "VellumConfig.cmake").write_text("", encoding="utf-8")
+        (build / "build.ninja").write_text(
+            "build o/framework/core/x.cpp.o: CXX_COMPILER__x_ /src/framework/core/x.cpp\n"
+            f"  DEFINES = {defines}\n\n", encoding="utf-8")
+        (build / "_deps/vellum_perfetto-src").mkdir(parents=True)
+        (build / "_deps/vellum_perfetto-src/perfetto.cc").write_text("", encoding="utf-8")
+        (build / "libvellum-mirror-a.dylib").write_bytes(b"")
+        if provider:
+            (build / "libvellum-skia-dawn-provider.dylib").write_bytes(b"")
+        return build
+
+    def _errors(self, build):
+        pin = {"version": "v1", "sha256": "0" * 64}
+        with mock.patch.object(ct, "pins", return_value=pin), \
+                mock.patch.object(ct, "package_config_errors", return_value=[]), \
+                mock.patch.object(ct, "adapter_errors", return_value=[]), \
+                mock.patch.object(ct, "defined_symbols") as defined:
+            defined.side_effect = lambda lib: (["__ZN8perfetto8internal12TracingMuxerImplE"]
+                                               if lib.name.startswith("libvellum-mirror") else [])
+            return ct.build_errors(build, build, "on")
+
+    def test_a_define_with_the_same_prefix_does_not_satisfy_the_contract(self):
+        errors = self._errors(self._on_build("-DPULP_TRACING_ENABLED=10", provider=True))
+        self.assertTrue(any("lack PULP_TRACING_ENABLED=1" in e for e in errors), errors)
+        errors = self._errors(self._on_build("-DA=1 -DPULP_TRACING_ENABLED=1", provider=True))
+        self.assertFalse(any("lack PULP_TRACING_ENABLED=1" in e for e in errors), errors)
+
+    def test_a_tracing_on_build_without_the_provider_library_fails(self):
+        errors = self._errors(self._on_build("-DPULP_TRACING_ENABLED=1", provider=False))
+        self.assertTrue(any("Skia/Dawn provider" in e for e in errors), errors)
+        errors = self._errors(self._on_build("-DPULP_TRACING_ENABLED=1", provider=True))
+        self.assertFalse(any("Skia/Dawn provider" in e for e in errors), errors)
+
+    def test_ctest_results_require_one_passing_result_per_test(self):
+        def report(*cases):
+            return "<testsuite>" + "".join(cases) + "</testsuite>"
+        ok = lambda n: f'<testcase name="{n}" status="run"/>'
+        names = ["a", "b", "c"]
+        self.assertEqual(ct.ctest_junit_errors(report(ok("a"), ok("b"), ok("c")), names), [])
+        skipped = '<testcase name="b" status="notrun"><skipped message="x"/></testcase>'
+        errors = ct.ctest_junit_errors(report(ok("a"), skipped, ok("c")), names)
+        self.assertTrue(any(e.startswith("b did not pass") for e in errors), errors)
+        failed = '<testcase name="c" status="run"><failure message="x"/></testcase>'
+        self.assertTrue(ct.ctest_junit_errors(report(ok("a"), ok("b"), failed), names))
+        self.assertTrue(ct.ctest_junit_errors(report(ok("a"), ok("b")), names))
+        self.assertTrue(ct.ctest_junit_errors(report(ok("a"), ok("a"), ok("b"), ok("c")), names))
+        self.assertTrue(ct.ctest_junit_errors("not xml", names))
+
 
 if __name__ == "__main__":
     unittest.main()
