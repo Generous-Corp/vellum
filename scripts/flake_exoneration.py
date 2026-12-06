@@ -159,6 +159,7 @@ class CtestRun:
     results: list[TestResult] = field(default_factory=list)
     summary: tuple[int, int] | None = None  # failed, total
     failed_list: dict[str, str] = field(default_factory=dict)
+    duplicate_failed_list: set[str] = field(default_factory=set)
 
     def failures(self) -> list[TestResult]:
         return [r for r in self.results if r.status not in (PASSED, SKIPPED)]
@@ -180,6 +181,8 @@ def parse_ctest(text: str) -> list[CtestRun]:
         if in_failed_list:
             item = FAILED_ITEM.match(line)
             if item:
+                if item.group("name") in runs[-1].failed_list:
+                    runs[-1].duplicate_failed_list.add(item.group("name"))
                 runs[-1].failed_list[item.group("name")] = item.group("status").strip()
                 continue
             if ERRORS_LINE.match(line):
@@ -222,8 +225,12 @@ def consistency(run: CtestRun) -> str | None:
     failures = {r.name: r.status for r in run.failures()}
     if failed != len(failures):
         return f"ctest summary counts {failed} failures but printed {len(failures)}"
+    if run.duplicate_failed_list:
+        return "ctest printed a failed test more than once"
     if failures and set(run.failed_list) != set(failures):
         return "ctest's failed-test list disagrees with the results it printed"
+    if any(run.failed_list.get(result.name) != result.status for result in run.failures()):
+        return "ctest's failed-test statuses disagree with the results it printed"
     return None
 
 
@@ -469,22 +476,17 @@ def read_status(text: str | None) -> tuple[dict[str, int] | None, str]:
     if text is None:
         return None, "the test step recorded no status"
     statuses: dict[str, int] = {}
-    complete = False
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        if line == "complete":
-            complete = True
-            continue
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines or lines[-1] != "complete" or lines.count("complete") != 1:
+        return None, "the test step did not end with exactly one complete marker"
+    statuses: dict[str, int] = {}
+    for line in lines[:-1]:
         parts = line.split()
         if len(parts) != 2 or parts[0] in statuses or not parts[1].isdigit():
             return None, f"malformed status line {line!r}"
         statuses[parts[0]] = int(parts[1])
-    if not complete:
-        return None, "the test step stopped before the suite completed"
-    if not statuses:
-        return None, "the test step recorded no ctest exit"
+    if set(statuses) not in ({"serial"}, {"gpu", "other"}):
+        return None, "the test step recorded neither one serial nor both split ctest exits"
     return statuses, ""
 
 
@@ -780,36 +782,60 @@ def carries_any(api: Api, head: str, group_heads: Iterable[str]) -> bool | None:
     return False
 
 
-def pr_change_files(api: Api, pr: int, head: str) -> tuple[ChangedFile, ...] | None:
-    """Every file a corroborating pull request changes, or None when unreadable.
+def pr_change_files(api: Api, pr: int, head: str, base: str) -> tuple[ChangedFile, ...] | None:
+    """Every file the tested head changed against its recorded PR base.
 
-    The pull request's own file list, plus the files its tested head changes
-    against main while that head is not yet in main (a merged head compares
-    empty, so it adds nothing and the file list alone stands).
+    The current pull request file list is mutable after a run. Scope therefore
+    comes only from a compare anchored at the base recorded by that run.
     """
-    listed = api.json(f"repos/{api.repo}/pulls/{pr}/files?per_page=100")
-    files = changed_files(listed)
-    if files is None or len(files) >= 100:
+    if not (SHA.match(head) and SHA.match(base)):
         return None
-    payload = api.json(f"repos/{api.repo}/compare/{QUEUE_BRANCH}...{head}")
+    payload = api.json(f"repos/{api.repo}/compare/{base}...{head}")
     status = (payload or {}).get("status")
     if status in ("ahead", "diverged"):
         extra = scope_from_compare_files(payload)
         if extra is None:
             return None
-        files = files + extra
+        return extra
     elif status not in ("behind", "identical"):
         return None
-    return files
+    return ()
 
 
 def scope_from_compare_files(payload: Any) -> tuple[ChangedFile, ...] | None:
     if not isinstance(payload, dict):
         return None
+    commits = payload.get("commits")
+    try:
+        total = int(payload.get("total_commits"))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(commits, list) or total != len(commits):
+        return None
     files = changed_files(payload.get("files"))
     if files is None or len(files) >= COMPARE_FILE_CAP:
         return None
     return files
+
+
+def run_pull_request(api: Api, run: dict, head: str) -> tuple[int, str] | None:
+    """The PR number and immutable base SHA recorded for a tested head run."""
+    pulls = run.get("pull_requests")
+    if (not isinstance(pulls, list) or len(pulls) != 1
+            or not isinstance(pulls[0], dict)
+            or not isinstance((pulls[0].get("base") or {}).get("sha"), str)):
+        pulls = api.json(f"repos/{api.repo}/commits/{head}/pulls")
+    if not isinstance(pulls, list) or len(pulls) != 1:
+        return None
+    pr = pulls[0]
+    if not isinstance(pr, dict) or ((pr.get("base") or {}).get("ref")) != QUEUE_BRANCH:
+        return None
+    number = pr.get("number")
+    base = (pr.get("base") or {}).get("sha")
+    if (not isinstance(number, int) or isinstance(number, bool)
+            or not isinstance(base, str) or not SHA.match(base)):
+        return None
+    return number, base
 
 
 def collect_candidates(api: Api, wanted: set[Signature], scope: Scope, now: dt.datetime,
@@ -836,10 +862,12 @@ def collect_candidates(api: Api, wanted: set[Signature], scope: Scope, now: dt.d
                 continue
             if finished is None or finished > now or not trusted_run(run, api.repo, "pull_request"):
                 continue
-            pr = single_main_pr(run.get("pull_requests"))
-            if pr is None and not run.get("pull_requests"):
-                pr = single_main_pr(api.json(f"repos/{api.repo}/commits/{run.get('head_sha')}/pulls"))
-            if pr is None or pr in scope.prs:
+            head = str(run.get("head_sha") or "")
+            pulled = run_pull_request(api, run, head)
+            if pulled is None:
+                continue
+            pr, base = pulled
+            if pr in scope.prs:
                 continue
             job = proof_job(api, run.get("id"))
             if (job is None or step_conclusion(job, FULL_SUITE_STEP) != "failure"
@@ -851,9 +879,8 @@ def collect_candidates(api: Api, wanted: set[Signature], scope: Scope, now: dt.d
             sigs = read_job_log(log).signatures & wanted
             if not sigs:
                 continue
-            head = str(run.get("head_sha") or "")
             cand = Candidate(str(run.get("id")), pr, head, finished, sigs,
-                             carries_any(api, head, scope.heads), pr_change_files(api, pr, head))
+                             carries_any(api, head, scope.heads), pr_change_files(api, pr, head, base))
             out.append(cand)
             for s in sigs:
                 if corroborating_prs(s, [cand], scope.prs, now, hours, scope.files):

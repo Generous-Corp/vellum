@@ -217,7 +217,10 @@ class SweepTests(unittest.TestCase):
                          (SIG, dt.timedelta(days=14)))
 
     def test_shadow_sweep_writes_nothing(self) -> None:
-        api = RecordApi({"1": self.zip(record("1", self.NOW - dt.timedelta(hours=1)))})
+        # Three distinct groups make the plan actionable; read-only shadow mode
+        # must still issue no GitHub writes.
+        api = RecordApi({str(i): self.zip(record(str(i), self.NOW - dt.timedelta(hours=i)))
+                         for i in range(1, 4)})
         a = argparse.Namespace(repo=tfx.REPO, dry_run=False, policy=str(flake_policy.DEFAULT_PATH))
         writes: list[Any] = []
         with contextlib.redirect_stdout(io.StringIO()):

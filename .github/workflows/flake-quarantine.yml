@@ -5,26 +5,18 @@
 # assigned, the gate reports that exact failure as advisory for at most 14
 # days, after which this sweep removes the `flake-quarantine` label.
 #
-# It runs main's code with GITHUB_TOKEN, which can write issues and nothing
-# else here. While scripts/flake_policy.json reads `shadow` (the default) the
-# sweep only reports what it would do and writes nothing.
+# It runs main's code with a read-only GITHUB_TOKEN. The sweep is observation
+# only until a separately authenticated evidence producer exists.
 name: Flake quarantine
 
 on:
   schedule:
     - cron: '17 * * * *'
-  workflow_dispatch:
-    inputs:
-      dry_run:
-        description: Report what would change without writing issues
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   actions: read
   contents: read
-  issues: write
+  issues: read
 
 concurrency:
   group: vellum-flake-quarantine
@@ -45,11 +37,6 @@ jobs:
       - name: Sweep verdicts and quarantines
         env:
           GH_TOKEN: ${{ github.token }}
-          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
         run: |
           set -euo pipefail
-          args=(sweep --repo "$GITHUB_REPOSITORY")
-          if [ "$DRY_RUN" = true ]; then
-            args+=(--dry-run)
-          fi
-          python3 -I scripts/flake_quarantine.py "${args[@]}"
+          python3 -I scripts/flake_quarantine.py sweep --repo "$GITHUB_REPOSITORY" --dry-run

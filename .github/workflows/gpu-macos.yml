@@ -1217,62 +1217,20 @@ jobs:
             --output "$RUNNER_TEMP/gpu-runtime-verification.json"
           (cd "$RUNNER_TEMP" && shasum -a 256 "$archive" > vellum-gpu-runtime.sha256)
 
-      # A failed test in a merge group is judged by scripts/flake_exoneration.py
-      # (decisions/0018). The judge, its policy (scripts/flake_policy.json) and
-      # the quarantine reader come from main's tip below this entry, never from
-      # the entry's own tree. This step reads the mode before the tests run.
-      # In `shadow` (the default) nothing in this job waits on the judge: a
-      # failed suite only uploads its output, and flake-shadow-judge.yml judges
-      # it after this run has finished. In `enforce` the judge step below runs
-      # here and reads the scripts again after the tests. Without a readable
-      # base, or before the base carries them, nothing is judged and every
-      # failure stands.
-      - name: Read the flake policy from the base
-        id: flake
+      # Flake evidence is observation-only. The suite always controls the gate;
+      # the separate main workflow judges a failed merge-group run afterwards.
+      - name: Prepare flake observation input
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'merge_group'
-        # Never fails the proof: without its outputs the failure stands.
-        continue-on-error: true
-        timeout-minutes: 5
         run: |
           set -uo pipefail
           dir="$RUNNER_TEMP/flake"
-          mkdir -p "$dir/base"
+          mkdir -p "$dir"
           base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" || base=""
-          if [ -z "$base" ] || [ "$base" = "$(git rev-parse "$GITHUB_SHA^{commit}")" ] ||
-             ! git merge-base --is-ancestor "$base" "$GITHUB_SHA"; then
-            echo "::notice::main's tip is not below this queue entry; a failed test is not judged"
-            exit 0
-          fi
-          for name in flake_exoneration.py flake_policy.py flake_quarantine.py flake_policy.json; do
-            if ! git show "$base:scripts/$name" > "$dir/base/$name" 2>/dev/null; then
-              echo "::notice::The base has no scripts/$name; a failed test is not judged"
-              exit 0
-            fi
-          done
-          mode=shadow
-          if python3 -I "$dir/base/flake_policy.py" check --policy "$dir/base/flake_policy.json" |
-             grep -qx 'flake policy: enforce'; then
-            mode=enforce
-          fi
-          # The shadow judge (flake-shadow-judge.yml) reads these from the
-          # uploaded input; the in-job judge reads the step outputs.
           printf '{"main_sha": "%s", "workspace": "%s"}\n' "$base" "${GITHUB_WORKSPACE:-}" > "$dir/meta.json"
-          # The judge step restores this PATH: the tests can change later steps' PATH.
-          {
-            echo "main_sha=$base"
-            echo "mode=$mode"
-            echo "path=$PATH"
-            echo "ready=true"
-          } >> "$GITHUB_OUTPUT"
-          echo "::notice::Flake judgement mode: $mode"
 
-      # With the flake policy in `enforce`, a failure here goes to the judge
-      # step below, which fails the job unless every failed test is a known
-      # flake. In `shadow` (the default) a failure ends the job as before.
       - name: Run native, capture, and sterile-consumer tests
         id: tests
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
-        continue-on-error: ${{ steps.flake.outputs.mode == 'enforce' }}
         env:
           CTEST_PARALLEL_SETTING: ${{ (github.event_name == 'workflow_dispatch' && inputs.ctest_parallel) || vars.VELLUM_CTEST_PARALLEL || 'off' }}
         run: |
@@ -1327,8 +1285,10 @@ jobs:
           fi
           if [ "$serial" = true ]; then
             status=0
-            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} --output-on-failure 2>&1 |
-              tee "$flake_out/serial.out" || status=$?
+            capture="$RUNNER_TEMP/ctest-serial.capture"
+            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} --output-on-failure >"$capture" 2>&1 || status=$?
+            cat "$capture" || echo "::warning::unable to print the serial ctest capture"
+            cp "$capture" "$flake_out/serial.out" || echo "::warning::unable to preserve the serial ctest capture"
             printf 'serial %s\ncomplete\n' "$status" >> "$flake_out/status"
             if [ "$status" -ne 0 ]; then
               exit "$status"
@@ -1342,10 +1302,10 @@ jobs:
             # processes can overwrite each other's copies without changing a
             # result. The trial run checks the logs for ctest errors.
             ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} -L "$gpu_label" --no-tests=error --output-on-failure \
-              --output-log "$RUNNER_TEMP/ctest-gpu.log" > "$RUNNER_TEMP/ctest-gpu.out" 2>&1 &
+              --output-log "$RUNNER_TEMP/ctest-gpu.log" > "$RUNNER_TEMP/ctest-gpu.capture" 2>&1 &
             gpu_pid=$!
             ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
-              --output-log "$RUNNER_TEMP/ctest-other.log" > "$RUNNER_TEMP/ctest-other.out" 2>&1 &
+              --output-log "$RUNNER_TEMP/ctest-other.log" > "$RUNNER_TEMP/ctest-other.capture" 2>&1 &
             other_pid=$!
             gpu_status=0
             other_status=0
@@ -1353,7 +1313,9 @@ jobs:
             wait "$other_pid" || other_status=$?
             for part in gpu other; do
               echo "::group::ctest $part tests"
-              cat "$RUNNER_TEMP/ctest-$part.out"
+              cat "$RUNNER_TEMP/ctest-$part.capture" || echo "::warning::unable to print the $part ctest capture"
+              cp "$RUNNER_TEMP/ctest-$part.capture" "$RUNNER_TEMP/ctest-$part.out" ||
+                echo "::warning::unable to preserve the $part ctest capture"
               echo "::endgroup::"
             done
             printf 'gpu %s\nother %s\ncomplete\n' "$gpu_status" "$other_status" >> "$flake_out/status"
@@ -1363,64 +1325,9 @@ jobs:
             fi
           fi
 
-      - name: Judge a failed test run against known flakes
-        # Runs only in `enforce`, after a failed tests step, and fails the job
-        # unless every failed test is a known flake.
-        id: judge
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && !cancelled() && steps.tests.outcome == 'failure' && steps.flake.outputs.mode == 'enforce'
-        timeout-minutes: 10
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FLAKE_READY: ${{ steps.flake.outputs.ready }}
-          FLAKE_MODE: ${{ steps.flake.outputs.mode }}
-          FLAKE_MAIN_SHA: ${{ steps.flake.outputs.main_sha }}
-          FLAKE_PATH: ${{ steps.flake.outputs.path }}
-        run: |
-          set -uo pipefail
-          # Any doubt leaves the failure standing: this step exits 0 only for
-          # an excused verdict with verified graduation evidence.
-          dir="$RUNNER_TEMP/flake"
-          if [ "${FLAKE_READY:-}" != true ] || [ "${FLAKE_MODE:-}" != enforce ] || [ ! -f "$dir/ctest/status" ]; then
-            echo "::notice::This failure is not judged; it stands"
-            exit 1
-          fi
-          export PATH="$FLAKE_PATH"
-          judge="$(mktemp -d "$RUNNER_TEMP/flake-judge.XXXXXX")"
-          for name in flake_exoneration.py flake_policy.py flake_quarantine.py flake_policy.json; do
-            if ! git show "$FLAKE_MAIN_SHA:scripts/$name" > "$judge/$name" 2>/dev/null; then
-              echo "::notice::The base has no scripts/$name; this failure stands"
-              exit 1
-            fi
-          done
-          floor="$(git log --diff-filter=A --format=%cI "$FLAKE_MAIN_SHA" -- scripts/flake_policy.json | tail -n 1)"
-          if ! python3 -I "$judge/flake_policy.py" verify --repo "$GITHUB_REPOSITORY" \
-               --policy "$judge/flake_policy.json" --shadow-floor "$floor"; then
-            echo "::error::The flake policy's graduation evidence does not verify; this failure stands"
-            exit 1
-          fi
-          python3 -I "$judge/flake_quarantine.py" active --repo "$GITHUB_REPOSITORY" \
-            --policy "$judge/flake_policy.json" --out "$judge/quarantines.json" ||
-            echo '{}' > "$judge/quarantines.json"
-          outputs=()
-          while read -r part _; do
-            case "$part" in
-              serial) outputs+=(--output "serial=$dir/ctest/serial.out") ;;
-              gpu|other) outputs+=(--output "$part=$RUNNER_TEMP/ctest-$part.out") ;;
-            esac
-          done < "$dir/ctest/status"
-          if ! python3 -I "$judge/flake_exoneration.py" judge --repo "$GITHUB_REPOSITORY" \
-               --event "$GITHUB_EVENT_NAME" --merge-sha "$GITHUB_SHA" --main-sha "$FLAKE_MAIN_SHA" \
-               --workspace "$GITHUB_WORKSPACE" --status-file "$dir/ctest/status" \
-               ${outputs[@]+"${outputs[@]}"} --quarantines "$judge/quarantines.json" \
-               --policy "$judge/flake_policy.json" --record-out "$dir/record/flake-verdict.json"; then
-            exit 1
-          fi
-          echo "::warning::Every failed test is a known flake; the proof continues"
-
       - name: Keep the failed suite for the shadow flake judge
-        # Only in `shadow`: hands the suite's output to flake-shadow-judge.yml,
-        # which judges it once this run is over. Never fails the proof.
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && failure() && steps.tests.outcome == 'failure' && steps.flake.outputs.mode == 'shadow'
+        # Hands failed-suite output to flake-shadow-judge.yml after the gate.
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && failure() && steps.tests.outcome == 'failure'
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -1433,8 +1340,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      # Runs only after the tests step passed, or after the judge excused
-      # every failed test in `enforce` mode.
+      # Runs only after the tests step passed.
       - name: Capture the native GPU self-test
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         run: |

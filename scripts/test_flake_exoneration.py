@@ -107,7 +107,8 @@ class FakeApi(fx.Api):
         if m:
             for v in self.pr_runs.values():
                 if v["head_sha"] == m.group(1):
-                    return v["commit_pulls"]
+                    return [dict(p, base={"ref": "main", "sha": "2212eae2660821a59aee1b2f747591c6dcc68ca5"})
+                            for p in v["commit_pulls"]]
             return None
         m = re.fullmatch(r"pulls/(\d+)/files", route)
         if m:
@@ -120,8 +121,10 @@ class FakeApi(fx.Api):
                     return v["compare"]
             for v in self.pr_runs.values():
                 if v["head_sha"] == head:
-                    if base == "main":
-                        return {"status": v["head_compare_status"], "files": v["head_files"]}
+                    if base in ("main", "2212eae2660821a59aee1b2f747591c6dcc68ca5",
+                                "c1858e3775f408a8e91a28a517f448831ad59a9c"):
+                        return {"status": v["head_compare_status"], "files": v["head_files"],
+                                "commits": [], "total_commits": 0}
                     status = v["carries"].get(base)
                     return None if status is None else {"status": status}
         return None
@@ -200,6 +203,16 @@ class ParserTests(unittest.TestCase):
         text = log("47416266583", "suite")
         self.assertIn("The following tests FAILED:\nErrors while running CTest\n", text)
         self.assertIsNone(fx.consistency(fx.parse_ctest(text)[0]))
+
+    def test_failed_list_statuses_must_match_the_result(self) -> None:
+        text = log("47309585773", "suite").replace("(Failed) framework gpu", "(Timeout) framework gpu")
+        self.assertIn("failed-test statuses disagree", fx.consistency(fx.parse_ctest(text)[0]))
+
+    def test_duplicate_failed_list_entries_are_rejected(self) -> None:
+        text = log("47309585773", "suite")
+        marker = "\t300 - vellum.framework.plugin-view-host-reentrant-paint (Failed) framework gpu\n"
+        self.assertIn(marker, text)
+        self.assertIn("printed a failed test more than once", fx.consistency(fx.parse_ctest(text.replace(marker, marker * 2))[0]))
 
 
 class RealHistoryTests(unittest.TestCase):
@@ -327,27 +340,18 @@ class ControlTests(unittest.TestCase):
             with self.subTest(passed=passed):
                 self.assertFalse(fx.verdict(fx.Evidence(main_passed={TEST: passed}, **base))["excused"])
 
-    def test_corroboration_from_copies_of_a_group_entry(self) -> None:
-        # #990 and #997 rebuilt as copies of the group's #986: each carries the
-        # group's own change to the plug-in editor host.
-        g = group("47309585773")
-        copied = [f for f in g["compare"]["files"] if f["filename"].endswith("gpu_plugin_editor_host_mac.mm")]
-        copied = [dict(copied[0], changed_lines="+    host.acceptsFirstMouse = YES;  // first press reaches the editor")]
-        groups = {"47309585773": json.loads(json.dumps(g))}
-        groups["47309585773"]["compare"]["files"] = [
-            f if not f["filename"].endswith("gpu_plugin_editor_host_mac.mm") else copied[0]
-            for f in g["compare"]["files"]]
+    def test_corroboration_uses_the_tested_head_scope_not_mutable_pr_files(self) -> None:
+        # A later PR update can erase the current file list, but the historical
+        # run's head compare remains the scope used by the judge.
         saved = dict(EVIDENCE["pr_files"])
         try:
-            for pr in ("990", "997"):
-                EVIDENCE["pr_files"][pr] = saved[pr] + copied
-            result = judge("47309585773", api=FakeApi(groups=groups))
+            EVIDENCE["pr_files"]["990"] = []
+            EVIDENCE["pr_files"]["997"] = []
+            result = judge("47309585773")
         finally:
             EVIDENCE["pr_files"].clear()
             EVIDENCE["pr_files"].update(saved)
-        self.assert_not_excused(result)
-        # Control: the same group with the real, unrelated #990 and #997 is excused.
-        self.assertTrue(judge("47309585773", api=FakeApi(groups=groups))["excused"])
+        self.assertTrue(result["excused"], result)
 
     def test_what_counts_as_a_shared_change(self) -> None:
         f = fx.ChangedFile
@@ -437,7 +441,8 @@ class ControlTests(unittest.TestCase):
     def test_a_status_file_that_is_missing_incomplete_or_odd(self) -> None:
         for status in ("", "serial 8\n", "serial 1\ncomplete\n", "serial 0\ncomplete\n",
                        "serial 8\nserial 8\ncomplete\n", "serial eight\ncomplete\n",
-                       "serial 8\nother 8\ncomplete\n"):
+                       "serial 8\nother 8\ncomplete\n", "gpu 8\ncomplete\n",
+                       "gpu 8\nother 8\ncomplete\ncomplete\n", "gpu 8\nother 8\n"):
             with self.subTest(status=status):
                 self.assert_not_excused(judge("47309585773", status=status))
 
