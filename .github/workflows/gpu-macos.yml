@@ -1275,57 +1275,43 @@ jobs:
             ctest --test-dir build-gpu -j1 -R "$first" --no-tests=error --output-on-failure || exit 1
             excl=(-E "$first")
           fi
-          # On a pull request or queue run the Mac leaves out the tests the
-          # manifest lists under linux-covered: a required Linux check runs the
-          # same script on the same commit (scripts/ci_lanes.json holds the
-          # claim, scripts/test_ci_lanes.py proves it). Only a name the base
-          # maps to the same script is left out, so a change cannot exempt a
-          # test of its own. The base is the one the SDK step judges against.
-          # The names left out and the base that chose them go into the
-          # proof-tree receipt, so a queue run reuses this proof only when it
-          # would have left out the same tests.
-          : > "$RUNNER_TEMP/ctest-left-out"
-          : > "$RUNNER_TEMP/ctest-left-out-base"
-          event="${GITHUB_EVENT_NAME:-}"
-          if [ "$event" = pull_request ] || [ "$event" = merge_group ]; then
-            base="$(git rev-parse -q --verify "$GITHUB_SHA^1^{commit}")" || base=""
-            if [ "$event" = merge_group ]; then
-              base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
-                [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
-                git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
-            fi
-            base_classes="$RUNNER_TEMP/covered-base-ctest-classes.json"
-            if [ -z "$base" ] || ! git show "$base:scripts/ctest_classes.json" > "$base_classes" 2>/dev/null; then
-              : > "$base_classes"
-            fi
-            covered="$(python3 -I scripts/ctest_selection.py linux-covered scripts/ctest_classes.json \
-              --base "$base_classes" --lanes scripts/ci_lanes.json --event "$event" --regex)" || exit 1
-            if [ -n "$covered" ]; then
-              python3 -I scripts/ctest_selection.py linux-covered scripts/ctest_classes.json \
-                --base "$base_classes" --lanes scripts/ci_lanes.json --event "$event" \
-                > "$RUNNER_TEMP/ctest-left-out" || exit 1
-              printf '%s\n' "$base" > "$RUNNER_TEMP/ctest-left-out-base"
-              echo "::notice::Left to the required Linux check on this $event: $(paste -sd ' ' - < "$RUNNER_TEMP/ctest-left-out")"
-              if [ -n "$first" ]; then excl=(-E "$first|$covered"); else excl=(-E "$covered"); fi
-            fi
-          fi
           # The flake judge reads only the ctest runs after this line as the full suite.
           echo "vellum-flake: the full suite begins"
           serial=true
           if [ "$CTEST_PARALLEL_SETTING" = split ] || [ "$CTEST_PARALLEL_SETTING" = on ]; then
-            count() { ctest --test-dir build-gpu -N ${excl[@]+"${excl[@]}"} "$@" | sed -n 's/^Total Tests: //p'; }
-            all="$(count || true)"; gpu="$(count -L "$gpu_label" || true)"
-            other="$(count -L "$other_label" || true)"
-            # The overlap is counted by test name, so the check does not depend
-            # on how CTest combines repeated -L options.
-            names() { ctest --test-dir build-gpu -N ${excl[@]+"${excl[@]}"} "$@" | sed -n 's/^ *Test *#[0-9]*: //p' | sort -u; }
-            both="$(comm -12 <(names -L "$gpu_label") <(names -L "$other_label") | wc -l | tr -d ' ' || true)"
-            if [[ "$all" =~ ^[0-9]+$ && "$gpu" =~ ^[0-9]+$ && "$other" =~ ^[0-9]+$ && "$both" =~ ^[0-9]+$ ]] &&
-               [ "$all" -gt 0 ] && [ "$gpu" -gt 0 ] && [ "$other" -gt 0 ] &&
-               [ "$both" -eq 0 ] && [ $(( gpu + other )) -eq "$all" ]; then
+            # The split runs only when the two label selections are exactly a
+            # partition of the tests, compared by name: neither empty, no name
+            # in both, and together equal to the full selection. Each listing
+            # must succeed and print as many names as its own total, so a
+            # failed or partial listing runs the serial pass instead. Names
+            # are compared rather than counts, so a gap and an overlap cannot
+            # cancel out, and the check does not depend on how CTest combines
+            # repeated -L options.
+            part="$RUNNER_TEMP/ctest-partition"
+            mkdir -p "$part"
+            listed=true
+            list_names() {
+              local out="$1"; shift
+              ctest --test-dir build-gpu -N ${excl[@]+"${excl[@]}"} "$@" > "$out.raw" || return 1
+              sed -n 's/^ *Test *#[0-9]*: //p' "$out.raw" | sort -u > "$out" || return 1
+              local total
+              total="$(sed -n 's/^Total Tests: //p' "$out.raw")"
+              [[ "$total" =~ ^[0-9]+$ ]] && [ "$(wc -l < "$out" | tr -d ' ')" -eq "$total" ]
+            }
+            list_names "$part/all" || listed=false
+            list_names "$part/gpu" -L "$gpu_label" || listed=false
+            list_names "$part/other" -L "$other_label" || listed=false
+            both=""
+            if [ "$listed" = true ]; then
+              both="$(comm -12 "$part/gpu" "$part/other")" || listed=false
+            fi
+            if [ "$listed" = true ] &&
+               [ -s "$part/all" ] && [ -s "$part/gpu" ] && [ -s "$part/other" ] &&
+               [ -z "$both" ] &&
+               sort -u "$part/gpu" "$part/other" | cmp -s - "$part/all"; then
               serial=false
             else
-              echo "::warning::ctest labels do not partition the tests (all=$all gpu=$gpu other=$other both=$both); running them serially"
+              echo "::warning::ctest labels do not partition the tests (listed=$listed all=$(wc -l < "$part/all" 2>/dev/null) gpu=$(wc -l < "$part/gpu" 2>/dev/null) other=$(wc -l < "$part/other" 2>/dev/null)); running them serially"
             fi
           fi
           if [ "$serial" = true ]; then
@@ -1642,13 +1628,6 @@ jobs:
               "commit": os.environ["GITHUB_SHA"],
               "tree": tree,
           }
-          # The ctest step leaves the base's linux-covered tests out, so the
-          # same tree can mean a different test set under another base.
-          temp = os.environ["RUNNER_TEMP"]
-          with open(os.path.join(temp, "ctest-left-out"), encoding="utf-8") as handle:
-              receipt["left_out"] = [line for line in handle.read().splitlines() if line]
-          with open(os.path.join(temp, "ctest-left-out-base"), encoding="utf-8") as handle:
-              receipt["left_out_base"] = handle.read().strip() or None
           with open(sys.argv[1], "w", encoding="utf-8") as handle:
               json.dump(receipt, handle, indent=2, sort_keys=True)
               handle.write("\n")
