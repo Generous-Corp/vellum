@@ -798,6 +798,11 @@
       "cmake/skia_dawn_provider.exports",
       "scripts/provider_exports.py"
     ],
+    "vellum.provider-public-api": [
+      "cmake/VellumSkiaDawn.cmake",
+      "cmake/skia_dawn_provider.exports",
+      "scripts/provider_exports.py"
+    ],
     "vellum.rmlui.cpu-bench": [
       "rmlui/tests/cpu_bench.cpp"
     ],
