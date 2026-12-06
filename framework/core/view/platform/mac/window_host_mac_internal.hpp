@@ -341,8 +341,14 @@ public:
     /// Point the link at `display`, so frames are paced by the vsync of the
     /// screen the host is actually on. No-op while closed.
     void bind_to_display(CGDirectDisplayID display) {
-        if (link_) CVDisplayLinkSetCurrentCGDisplay(link_, display);
+        if (!link_) return;
+        display_ = display;
+        CVDisplayLinkSetCurrentCGDisplay(link_, display);
     }
+
+    /// The display last requested with bind_to_display(), or 0 while closed or
+    /// before the first request.
+    CGDirectDisplayID display() const { return link_ ? display_ : 0; }
 
     /// Start ticking. No-op while closed.
     void resume() {
@@ -361,10 +367,12 @@ public:
         CVDisplayLinkStop(link_);
         CVDisplayLinkRelease(link_);
         link_ = nullptr;
+        display_ = 0;
     }
 
 private:
     CVDisplayLinkRef link_ = nullptr;
+    CGDirectDisplayID display_ = 0;
 };
 
 /// Should the CPU plugin-view host drive a per-vsync render link?
