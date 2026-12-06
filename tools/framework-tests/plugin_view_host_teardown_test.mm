@@ -5,6 +5,11 @@
 // the view, its CAMetalLayer and the layer's drawables alive after the editor
 // closes, so every reopen adds one more.
 //
+// The layer checks run offscreen. Once a layer has presented a drawable, Core
+// Animation can hold it from an implicit transaction on a dispatch worker
+// thread until that thread exits, which no host code controls; an offscreen
+// editor paints through the same host and the same teardown without one, so
+// a layer alive after close there is ours.
 // A layer that has presented drawables has one more way to outlive its
 // editor: Metal touches the layer on a dispatch worker around each
 // presentation, which opens a Core Animation transaction there that holds the
