@@ -17,6 +17,7 @@
 
 #include "frame_timing_environment.hpp"
 #include "framework_test.hpp"
+#include "test_layout.hpp"
 
 #include <vellum/view/gesture.hpp>
 #include <vellum/view/native_view_host.hpp>
@@ -194,11 +195,11 @@ FRAMEWORK_TEST(a_frame_moves_hover_to_the_row_scrolled_under_a_still_pointer) {
     root.set_bounds({0, 0, 200, 100});
     auto list = std::make_unique<ScrollView>();
     ScrollView* scroll = list.get();
-    scroll->set_bounds({0, 0, 200, 100});
+    framework_test::place(*scroll, {0, 0, 200, 100});
     std::vector<Cell*> rows;
     for (int i = 0; i < 10; ++i) {
         auto row = std::make_unique<Cell>();
-        row->set_bounds({0, static_cast<float>(i * 20), 200, 20});
+        framework_test::place(*row, {0, static_cast<float>(i * 20), 200, 20});
         rows.push_back(row.get());
         scroll->add_child(std::move(row));
     }
@@ -294,9 +295,9 @@ FRAMEWORK_TEST(an_exit_callback_that_repaints_leaves_only_the_view_under_the_poi
         *slot = cell.get();
         root.add_child(std::move(cell));
     }
-    under->set_bounds({0, 0, 100, 100});
-    over->set_bounds({0, 0, 100, 100});
-    right->set_bounds({100, 0, 100, 100});
+    framework_test::place(*under, {0, 0, 100, 100});
+    framework_test::place(*over, {0, 0, 100, 100});
+    framework_test::place(*right, {100, 0, 100, 100});
 
     Editor editor;
     if (!editor.open(root)) return;
@@ -381,7 +382,7 @@ FRAMEWORK_TEST(a_press_that_hits_nothing_holds_hover_until_release) {
     root.set_bounds({0, 0, 200, 100});
     auto owned = std::make_unique<Cell>();
     Cell* cell = owned.get();
-    cell->set_bounds({100, 0, 100, 100});
+    framework_test::place(*cell, {100, 0, 100, 100});
     root.add_child(std::move(owned));
 
     Editor editor;
@@ -390,7 +391,7 @@ FRAMEWORK_TEST(a_press_that_hits_nothing_holds_hover_until_release) {
     CHECK(!cell->is_hovered());
 
     [editor.view mouseDown:mouse_at(NSEventTypeLeftMouseDown, editor.view, 50, 50)];
-    cell->set_bounds({0, 0, 100, 100});
+    framework_test::place(*cell, {0, 0, 100, 100});
     editor.frame();
     CHECK(!cell->is_hovered());
 
@@ -421,8 +422,8 @@ FRAMEWORK_TEST(a_press_a_recognizer_claims_holds_hover_until_release) {
         *slot = cell.get();
         root.add_child(std::move(cell));
     }
-    a->set_bounds({0, 0, 100, 100});
-    b->set_bounds({100, 0, 100, 100});
+    framework_test::place(*a, {0, 0, 100, 100});
+    framework_test::place(*b, {100, 0, 100, 100});
     root.add_gesture_recognizer(std::make_unique<ClaimOnPress>());
     int presses = 0;
     a->on_pointer_event = [&](const MouseEvent& e) {
@@ -436,8 +437,8 @@ FRAMEWORK_TEST(a_press_a_recognizer_claims_holds_hover_until_release) {
 
     [editor.view mouseDown:mouse_at(NSEventTypeLeftMouseDown, editor.view, 50, 50)];
     CHECK(presses == 0);  // the recognizer took the press
-    a->set_bounds({100, 0, 100, 100});
-    b->set_bounds({0, 0, 100, 100});
+    framework_test::place(*a, {100, 0, 100, 100});
+    framework_test::place(*b, {0, 0, 100, 100});
     editor.frame();
     CHECK(!b->is_hovered());
 
@@ -772,8 +773,8 @@ struct NativeScene {
             *slot = cell.get();
             root.add_child(std::move(cell));
         }
-        a->set_bounds({0, 0, 100, 100});
-        b->set_bounds({100, 0, 100, 100});
+        framework_test::place(*a, {0, 0, 100, 100});
+        framework_test::place(*b, {100, 0, 100, 100});
         child = [[NSView alloc] initWithFrame:NSZeroRect];
         auto owned = std::make_unique<NativeViewHost>();
         pane = owned.get();
@@ -786,7 +787,7 @@ struct NativeScene {
     }
 
     void move_pane(vellum::view::Rect bounds) {
-        pane->set_bounds(bounds);
+        framework_test::place(*pane, bounds);
         pane->update_native_layout();
     }
 
@@ -801,8 +802,8 @@ FRAMEWORK_TEST(a_native_child_that_moves_onto_a_still_pointer_stops_the_settle) 
     [scene.editor.view mouseMoved:moved_at(scene.editor.view, 50, 50)];
     CHECK(scene.a->is_hovered());
 
-    scene.a->set_bounds({100, 0, 100, 100});
-    scene.b->set_bounds({0, 0, 100, 100});
+    framework_test::place(*scene.a, {100, 0, 100, 100});
+    framework_test::place(*scene.b, {0, 0, 100, 100});
     scene.move_pane({0, 0, 100, 100});
     const int pane_was = scene.pane->is_hovered() ? 1 : 0;
     scene.editor.frame();
@@ -822,7 +823,7 @@ FRAMEWORK_TEST(a_native_child_that_moves_off_a_still_pointer_lets_the_settle_run
     [scene.editor.view mouseMoved:moved_at(scene.editor.view, 50, 50)];
 
     scene.move_pane({200, 0, 100, 100});
-    scene.b->set_bounds({0, 0, 100, 100});
+    framework_test::place(*scene.b, {0, 0, 100, 100});
     scene.editor.frame();
     CHECK(scene.b->is_hovered());
 }
