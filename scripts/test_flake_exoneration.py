@@ -45,6 +45,11 @@ REENTRANT = fx.Signature(TEST, "tools/framework-tests/plugin_view_host_reentrant
 WOULD_EXCUSE = {"47309585773": [990, 997], "47318600741": [990, 997], "47416266583": [990, 997],
                 "47427265715": [997, 1014]}
 NOT_EXCUSED = {"47294219960": "2 failed CHECK lines"}
+# The PR base the fake API reports for every pull request's tested head.
+RECORDED_BASE = "2212eae2660821a59aee1b2f747591c6dcc68ca5"
+# What each pull request's tested head changed against that base. A copy, so a
+# test can change the pull request's current file list without changing it.
+TESTED_HEAD_FILES = json.loads(json.dumps(EVIDENCE["pr_files"]))
 
 
 def log(run: str, kind: str) -> str:
@@ -107,7 +112,7 @@ class FakeApi(fx.Api):
         if m:
             for v in self.pr_runs.values():
                 if v["head_sha"] == m.group(1):
-                    return [dict(p, base={"ref": "main", "sha": "2212eae2660821a59aee1b2f747591c6dcc68ca5"})
+                    return [dict(p, base={"ref": "main", "sha": RECORDED_BASE})
                             for p in v["commit_pulls"]]
             return None
         m = re.fullmatch(r"pulls/(\d+)/files", route)
@@ -121,8 +126,14 @@ class FakeApi(fx.Api):
                     return v["compare"]
             for v in self.pr_runs.values():
                 if v["head_sha"] == head:
-                    if base in ("main", "2212eae2660821a59aee1b2f747591c6dcc68ca5",
-                                "c1858e3775f408a8e91a28a517f448831ad59a9c"):
+                    if base == RECORDED_BASE:
+                        # The tested head against the base its run recorded. A head
+                        # that main has since absorbed still compares ahead of that
+                        # base, with the pull request's own files.
+                        if v["head_compare_status"] == "behind":
+                            pr = str(v["commit_pulls"][0]["number"])
+                            return {"status": "ahead", "files": TESTED_HEAD_FILES[pr],
+                                    "commits": [], "total_commits": 0}
                         return {"status": v["head_compare_status"], "files": v["head_files"],
                                 "commits": [], "total_commits": 0}
                     status = v["carries"].get(base)
@@ -352,6 +363,43 @@ class ControlTests(unittest.TestCase):
             EVIDENCE["pr_files"].clear()
             EVIDENCE["pr_files"].update(saved)
         self.assertTrue(result["excused"], result)
+
+    def test_corroboration_from_copies_of_a_group_entry(self) -> None:
+        # #990 and #997 rebuilt as copies of the group's #986: each tested head
+        # carries the group's own change to the plug-in editor host.
+        g = group("47309585773")
+        copied = [f for f in g["compare"]["files"] if f["filename"].endswith("gpu_plugin_editor_host_mac.mm")]
+        copied = [dict(copied[0], changed_lines="+    host.acceptsFirstMouse = YES;  // first press reaches the editor")]
+        groups = {"47309585773": json.loads(json.dumps(g))}
+        groups["47309585773"]["compare"]["files"] = [
+            f if not f["filename"].endswith("gpu_plugin_editor_host_mac.mm") else copied[0]
+            for f in g["compare"]["files"]]
+        saved_files = json.loads(json.dumps(TESTED_HEAD_FILES))
+        saved_runs = json.loads(json.dumps(EVIDENCE["pr_runs"]))
+        try:
+            TESTED_HEAD_FILES["990"] = TESTED_HEAD_FILES["990"] + copied
+            for v in EVIDENCE["pr_runs"].values():
+                if v["commit_pulls"][0]["number"] == 997:
+                    v["head_files"] = v["head_files"] + copied
+            result = judge("47309585773", api=FakeApi(groups=groups))
+        finally:
+            TESTED_HEAD_FILES.clear()
+            TESTED_HEAD_FILES.update(saved_files)
+            EVIDENCE["pr_runs"].clear()
+            EVIDENCE["pr_runs"].update(saved_runs)
+        self.assert_not_excused(result)
+        # Control: the same group with the real, unrelated #990 and #997 is excused.
+        self.assertTrue(judge("47309585773", api=FakeApi(groups=groups))["excused"])
+
+    def test_a_tested_head_already_in_its_recorded_base_has_no_readable_scope(self) -> None:
+        api = FakeApi()
+        head = next(v["head_sha"] for v in EVIDENCE["pr_runs"].values() if v["head_compare_status"] == "behind")
+        api.overrides[f"repos/{REPO}/compare/{RECORDED_BASE}...{head}"] = {
+            "status": "behind", "files": [], "commits": [], "total_commits": 0}
+        self.assertIsNone(fx.pr_change_files(api, 990, head, RECORDED_BASE))
+        api.overrides[f"repos/{REPO}/compare/{RECORDED_BASE}...{head}"] = {
+            "status": "identical", "files": [], "commits": [], "total_commits": 0}
+        self.assertEqual(fx.pr_change_files(api, 990, head, RECORDED_BASE), ())
 
     def test_what_counts_as_a_shared_change(self) -> None:
         f = fx.ChangedFile

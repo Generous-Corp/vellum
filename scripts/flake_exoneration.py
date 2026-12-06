@@ -793,13 +793,12 @@ def pr_change_files(api: Api, pr: int, head: str, base: str) -> tuple[ChangedFil
     payload = api.json(f"repos/{api.repo}/compare/{base}...{head}")
     status = (payload or {}).get("status")
     if status in ("ahead", "diverged"):
-        extra = scope_from_compare_files(payload)
-        if extra is None:
-            return None
-        return extra
-    elif status not in ("behind", "identical"):
-        return None
-    return ()
+        return scope_from_compare_files(payload)
+    if status == "identical":
+        return ()
+    # "behind": the recorded base already contains the tested head, so its own
+    # change cannot be read from this compare. Anything else is unreadable.
+    return None
 
 
 def scope_from_compare_files(payload: Any) -> tuple[ChangedFile, ...] | None:
