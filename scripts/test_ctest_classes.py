@@ -181,8 +181,17 @@ class CtestClassesTest(unittest.TestCase):
         self.assertNotIn("vellum.mirror-install-consumer", document["gpu-only-coverage"])
         moved = {**document, "cheap-lane-extra": [name for name in document["cheap-lane-extra"]
                                                   if name != "vellum.mirror-install-consumer"]}
-        problems = coverage_problems(moved, tracked_files())
-        self.assertEqual(problems, ["gpu-lane-only tests without an entry: ['vellum.mirror-install-consumer']"])
+        tracked = tracked_files()
+        # Judged against the unmodified manifest, so another test's missing
+        # entry cannot mask or fake this one.
+        before = coverage_problems(document, tracked)
+        after = coverage_problems(moved, tracked)
+        missing = re.compile(r"gpu-lane-only tests without an entry: (\[.*\])$")
+        def missing_tests(problems: list[str]) -> set[str]:
+            return {name for problem in problems if (m := missing.match(problem))
+                    for name in json.loads(m.group(1).replace("'", '"'))}
+        self.assertEqual(missing_tests(after) - missing_tests(before), {"vellum.mirror-install-consumer"})
+        self.assertEqual([p for p in after if not missing.match(p)], [p for p in before if not missing.match(p)])
 
     @HAS_MANIFEST
     def test_every_registered_test_has_one_class(self) -> None:

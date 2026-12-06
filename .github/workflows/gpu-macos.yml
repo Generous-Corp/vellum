@@ -42,6 +42,21 @@ env:
   # A merge group or main run, where a test added by a sibling PR may not be
   # listed yet, runs an unlisted test as gpu and warns instead of failing.
   VELLUM_UNLISTED_TEST_POLICY: ${{ github.event_name == 'pull_request' && 'fail' || 'gpu' }}
+  # No git call may wait for a person. A configure or install that clones or
+  # fetches over HTTPS (RmlUi's FetchContent, the mirror's pinned fetches,
+  # emsdk) and is refused by the server must fail at once, not sit on a
+  # credential prompt until the job times out. The checkout keeps no
+  # credentials, so no step needs a helper. Git asks its helpers before it
+  # looks at the terminal, and a keychain helper blocks on a locked keychain,
+  # so the empty value clears every helper the runner's own git config names
+  # and the askpass programs answer no at once.
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_ASKPASS: /usr/bin/false
+  SSH_ASKPASS: /usr/bin/false
+  GCM_INTERACTIVE: never
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.helper
+  GIT_CONFIG_VALUE_0: ""
 
 concurrency:
   # GitHub keeps only one pending run per concurrency group. Keep PRs keyed
@@ -178,6 +193,9 @@ jobs:
     # never queue ahead of a merge-queue entry. Unset, every event selects
     # exactly what it did before.
     runs-on: ${{ fromJSON((vars.VELLUM_GPU_PREDECIDE == 'on' && needs.decide.result == 'success' && (needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '') && (vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]')) || (github.event_name == 'merge_group' && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    # Bounds a hung job to 2.5 h instead of the 6 h default. The slowest green
+    # proof in the last 300 successful runs took 92 min.
+    timeout-minutes: 150
     # $GITHUB_ENV does not cross jobs; dependent jobs read the validated
     # release identity through these outputs.
     outputs:
@@ -537,9 +555,9 @@ jobs:
             --defer-mirror-identity \
             --output "$RUNNER_TEMP/provenance-report.json"
 
-      # The job owns its whole machine: a disposable fleet VM (6 cores,
-      # 10 GiB) or a hosted runner (3 cores, 7 GiB). Size every build to it
-      # rather than to a constant, allowing 1.5 GiB per compile job.
+      # The job owns its whole machine: a disposable fleet VM (3 to 6 cores and
+      # 8 to 10 GiB, by host) or a hosted runner (3 cores, 7 GiB). Size every
+      # build to it rather than to a constant, allowing 1.5 GiB per compile job.
       - name: Size builds to this runner
         if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         shell: bash
@@ -750,12 +768,18 @@ jobs:
           printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
             "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
 
+      # Each build or fetch step below has a timeout of about three times or
+      # more its slowest green run on any fleet host (3-core m1 VMs are the
+      # slowest), so a hung configure or fetch fails in minutes rather than
+      # holding the runner for hours.
+
       # The cheap pull-request lane: the same configure as the full proof
       # (the pinned Skia/Dawn archive, mirror and RmlUi included) without the
       # GPU adapter, so a compile or link error anywhere in the GPU backend
       # fails here, then every test the manifest labels pr-fast.
       - name: Build the cheap pull-request slice
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
+        timeout-minutes: 30
         run: |
           cmake -S . -B build-cheap \
             ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
@@ -845,6 +869,7 @@ jobs:
 
       - name: Build the release GPU slice
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 45
         run: |
           cmake -S . -B build-gpu \
             ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
@@ -877,6 +902,7 @@ jobs:
 
       - name: Stress parallel text shaping with AddressSanitizer
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 30
         shell: bash
         run: |
           set -euo pipefail
@@ -899,8 +925,70 @@ jobs:
           VELLUM_TEXT_STRESS_ROUNDS=20 \
             ./build-gpu-asan/vellum-text-shaping-concurrency-test
 
+      # Tracing-ON (VELLUM_ENABLE_TRACING) is development-only, so no other step
+      # builds it. A plug-in's own objects trace through the Perfetto runtime
+      # the foundation library exports; this narrow configure builds the
+      # foundation and the trace-consumer test (which links nothing else that
+      # carries Perfetto, so a dropped export fails its link) and runs the
+      # consumer, tracing-build-state (one runtime, the consumer defines none,
+      # the package config's tracing record) and the checker's unit tests. It
+      # runs when a tracing, mirror or runtime path changed, and fails closed:
+      # all three tests must run and pass.
+      - name: Build and check the tracing-ON foundation and trace consumer
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        shell: bash
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$(tools/tracing/tracing_selector.sh)" != true ]; then
+            echo "No tracing, mirror or runtime path changed; the tracing-ON check does not apply."
+            exit 0
+          fi
+          started=$SECONDS
+          # tools/tracing/check_tracing.py reads build.ninja, so this configure
+          # must generate Ninja files; a directory left by another generator
+          # cannot be reconfigured in place.
+          if ! command -v ninja >/dev/null; then
+            echo "::error::ninja is required for the tracing-ON check and was not found"
+            exit 1
+          fi
+          if [ -f build-tracing/CMakeCache.txt ] && ! grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja$' build-tracing/CMakeCache.txt; then
+            cmake -E remove_directory build-tracing
+          fi
+          cmake -S . -B build-tracing -G Ninja \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJC_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJCXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DVELLUM_BUILD_TESTS=ON \
+            -DVELLUM_REQUIRE_GPU=ON \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
+            -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR" \
+            -DVELLUM_ENABLE_TRACING=ON
+          cmake --build build-tracing --parallel "$VELLUM_BUILD_JOBS" \
+            --target vellum-framework-trace-consumer-test pulp-gpu-device vellum-skia-dawn-provider
+          if [ -n "${VELLUM_CCACHE_LAUNCHER:-}" ]; then "$VELLUM_CCACHE_LAUNCHER" --show-stats || true; fi
+          tests='^(vellum\.framework\.trace-consumer|vellum\.tracing-build-state|vellum\.tracing-check-unit)$'
+          have="$(ctest --test-dir build-tracing -N -R "$tests" | sed -n 's/^Total Tests: //p')"
+          if [ "$have" != 3 ]; then
+            echo "::error::the tracing-ON build registers $have of the 3 tracing tests"
+            exit 1
+          fi
+          report="$RUNNER_TEMP/tracing-ctest.xml"
+          rm -f "$report"
+          ctest --test-dir build-tracing -R "$tests" --no-tests=error --output-on-failure --output-junit "$report"
+          # A skipped or disabled test leaves ctest's exit status at success:
+          # require exactly one passing result for each named test.
+          python3 -I tools/tracing/check_tracing.py ctest "$report" \
+            vellum.framework.trace-consumer vellum.tracing-build-state vellum.tracing-check-unit
+          echo "tracing-ON check took $((SECONDS - started)) s"
+
       - name: Install the pinned Emscripten SDK
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 60
         shell: bash
         run: |
           set -euo pipefail
@@ -950,6 +1038,7 @@ jobs:
 
       - name: Build the source-matched browser payload
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
@@ -977,6 +1066,7 @@ jobs:
       - name: Prove the installed SDK artifact is reproducible
         id: sdk-reproducible
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 40
         shell: bash
         env:
           # A byte comparison must never compare a cached object with itself.
@@ -1187,6 +1277,7 @@ jobs:
 
       - name: Prove and install the gpu-runtime package for mirror consumers
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 20
         shell: bash
         env:
           # A byte comparison must never compare a cached object with itself.
@@ -1374,6 +1465,7 @@ jobs:
 
       - name: Prove the RmlUi SDK archive is reproducible and consumable
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 20
         shell: bash
         env:
           # A byte comparison must never compare a cached object with itself.
