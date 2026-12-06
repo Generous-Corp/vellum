@@ -5,8 +5,14 @@
 # that name, so a provider built from a version without it still links. To add
 # a consumer or a symbol, collect its manifest:
 #   scripts/provider_exports.py collect --provider <its provider dylib> \
+#       --provider-map <that provider's link map> \
 #       --out cmake/provider-consumers/<name>.symbols <its build dir or binaries>
-# then run `scripts/provider_exports.py write`.
+# then run `scripts/provider_exports.py write`. A provider linked with this
+# list has dead-stripped the weak definitions the list leaves out, so its
+# image alone cannot show what a consumer coalesces: pass the link map ld wrote
+# for it (vellum-skia-dawn-provider-<config>.map in its build directory).
+# Collecting from the image alone is valid only for a provider linked with
+# the namespace-wide rules.
 
 # Public C entry points.
 _vellum_*
