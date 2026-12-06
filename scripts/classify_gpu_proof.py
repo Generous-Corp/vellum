@@ -8,8 +8,9 @@ Prints `required` or `not-required` and exits 0; exit 2 means it was invoked
 wrongly, and a caller treats anything but `not-required` as `required`.
 
 With --early-proof it instead prints `early` or `cheap` for a pull request:
-`early` when any changed path can only be proved on a GPU (GPU_RELEVANT) or
-the list is empty or malformed, and `cheap` otherwise. A base without this flag exits 2, which the workflow reads as
+`early` when any changed path can only be proved on a GPU (GPU_RELEVANT), is
+the source of a framework test the base classes as gpu or does not class yet,
+or the list is empty or malformed, and `cheap` otherwise. A base without this flag exits 2, which the workflow reads as
 `early`. The merge group runs the full proof whatever this says.
 
 The proof is required unless every changed path is observatory evidence that
@@ -99,6 +100,31 @@ def has_pr_fast_tests(classes_text: str | None) -> bool:
         return False
 
 
+# A framework test's source names its ctest: tools/framework-tests/foo_bar_test.mm
+# is vellum.framework.foo-bar. Only the GPU proof runs a test of the gpu class,
+# so a pull request that changes one would otherwise first run it in the merge
+# group, where a failure blocks every entry of the batch.
+FRAMEWORK_TEST_SOURCE = re.compile(r"tools/framework-tests/([a-z0-9_]+)_test\.(?:mm|cpp)")
+
+
+def framework_test_needs_gpu(path: str, classes_text: str | None) -> bool:
+    """Whether `path` is a framework test source whose ctest the base lists in
+    the gpu class, or lists in no class at all (a new test: its class is not
+    known from the base, so it is treated as needing the GPU)."""
+    match = FRAMEWORK_TEST_SOURCE.fullmatch(path)
+    if not match:
+        return False
+    name = "vellum.framework." + match.group(1).replace("_", "-")
+    try:
+        classes = json.loads(classes_text or "")["classes"]
+        listed = {cls: set(names) for cls, names in classes.items() if isinstance(names, list)}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return True
+    if name in listed.get("gpu", set()):
+        return True
+    return not any(name in names for names in listed.values())
+
+
 def early_proof(paths: list[str], classes_text: str | None) -> tuple[bool, str]:
     """Return (early, reason): whether a pull request should run the full GPU
     proof now instead of the cheap lane, leaving it to the merge group.
@@ -116,6 +142,8 @@ def early_proof(paths: list[str], classes_text: str | None) -> tuple[bool, str]:
             return True, f"unexpected path {path!r}"
         if any(rule.fullmatch(path) for rule in ALWAYS_EARLY + GPU_RELEVANT):
             return True, f"{path} can only be proved on a GPU"
+        if framework_test_needs_gpu(path, classes_text):
+            return True, f"{path} is a gpu-class framework test only the GPU proof runs"
     return False, f"none of the {len(paths)} changed paths needs a GPU adapter"
 
 

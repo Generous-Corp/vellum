@@ -256,6 +256,27 @@ and unreported CPU fallback) and with a real second Dawn inserted into the
 process. Without `VELLUM_PARITY_SECOND_DAWN_DYLIB` that last control applies to
 no case, and calibration reports NOT CALIBRATED.
 
+## Reading an editor performance comparison
+
+When the two sides are a product's Pulp-UI build and its Vellum build, the
+numbers mislead in a few repeatable ways. Before trusting a row:
+
+- Run the same side against itself first. That A/A spread is the noise floor;
+  a difference inside it is no difference.
+- Treat fewer idle frames on the Vellum side as a possibly frozen animation (an
+  analyser or meter with no frame clock) until a run with live audio shows the
+  animated part moving at the other side's rate.
+- Confirm that the bundle you built is the one the host loaded. A DAW or the
+  AU registry can load an installed release instead; check the loaded image
+  path on every run that swaps a binary.
+- Compare a trace slice only when both sides emit it. A slice one stack does
+  not emit reads as a free win.
+- Prefer counts (presents, layouts, repaint requests per action) to wall time,
+  which tracks host load.
+
+The rules an editor follows to pass are in
+[Plug-in editor performance](../../docs/plugin-editor-performance.md).
+
 ## Pulp product validation (not Vellum gates)
 
 The artifact and platform lanes below, with their `pulp-artifact-*` and

@@ -91,6 +91,27 @@ class EarlyProofTests(unittest.TestCase):
                 early, reason = classifier.early_proof(paths, CLASSES)
                 self.assertTrue(early, reason)
 
+    def test_a_changed_gpu_class_framework_test_runs_the_early_proof(self) -> None:
+        classes = json.dumps({"schema": "vellum.ctest-classes.v1", "classes": {
+            "pr-fast": ["vellum.a", "vellum.framework.cheap-thing"],
+            "gpu": ["vellum.framework.plugin-view-host-reentrant-paint"],
+            "slow": ["vellum.framework.slow-thing"]}})
+        for path, expected in (
+            ("tools/framework-tests/plugin_view_host_reentrant_paint_test.mm", True),
+            # A new test the base does not class yet.
+            ("tools/framework-tests/brand_new_test.cpp", True),
+            ("tools/framework-tests/cheap_thing_test.cpp", False),
+            ("tools/framework-tests/slow_thing_test.mm", False),
+            # Not a test source: helpers and the registration file stay cheap.
+            ("tools/framework-tests/framework_test.hpp", False),
+            ("tools/framework-tests/CMakeLists.txt", False),
+            # Product code the test exercises is outside this rule.
+            ("framework/core/view/platform/mac/gpu_plugin_editor_host_mac.mm", False),
+        ):
+            with self.subTest(path=path):
+                early, reason = classifier.early_proof([path], classes)
+                self.assertEqual(early, expected, reason)
+
     def test_cli_prints_one_word_and_an_old_base_exits_two(self) -> None:
         classes = Path(tempfile.mkdtemp()) / "classes.json"
         classes.write_text(CLASSES)
@@ -577,6 +598,8 @@ class CheapLaneWorkflowTests(unittest.TestCase):
         # record the starting environment and the mode and prove nothing.
         "Record the starting environment for the in-VM sterile journey",
         "Choose where the sterile-consumer journey runs",
+        # Gated on merge_group alone, so it never runs in the cheap pull-request lane.
+        "Stop a proof whose merge group no longer exists",
     }
 
     def test_every_other_proof_step_skips_in_the_cheap_lane(self) -> None:
