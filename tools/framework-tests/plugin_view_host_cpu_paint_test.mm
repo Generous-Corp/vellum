@@ -356,6 +356,9 @@ FRAMEWORK_TEST(cpu_paint_and_capture_stop_when_a_callback_destroys_the_host) {
                 auto host = make_host(root, false);
                 if (viewport) host->set_design_viewport(160, 100);
                 NSView* view = (__bridge NSView*)host->native_handle();
+                // Establish an empty layer independently of AppKit's initial backing.
+                view.layer.contents = nil;
+                CHECK(view.layer.contents == nil);
                 bool destroyed = false;
                 auto destroy = [&] { host.reset(); destroyed = true; };
                 if (layout) root.on_layout = destroy;
@@ -532,7 +535,7 @@ FRAMEWORK_TEST(a_cpu_frame_matches_the_gpu_frame_of_the_same_scene) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
@@ -540,6 +543,6 @@ int main() {
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     @autoreleasepool {
         [NSApplication sharedApplication];
-        return framework_test::run_all();
+        return framework_test::run_all(argc, argv);
     }
 }

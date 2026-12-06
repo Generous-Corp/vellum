@@ -650,6 +650,9 @@ public:
         view_ = [[host_class(shares_keyboard_) alloc]
             initWithFrame:NSMakeRect(0, 0, size_.width, size_.height)
             createsDevice:wants_gpu ? YES : NO];
+        // CAMetalLayer can start with backing contents even without a device.
+        // A capture-only host never publishes native contents.
+        if (offscreen_) view_.metalLayer.contents = nil;
         view_.rootView = &root_;
         view_.backgroundRGB = background_rgb_;
         view_.hostOwnsRootLayout = YES;
