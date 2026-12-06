@@ -608,6 +608,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_provider_exports.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_build_sdk_artifact.py",
         "isolated": true
       },
