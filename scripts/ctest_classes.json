@@ -549,9 +549,12 @@
       "tools/framework-tests/plugin_view_host_first_mouse_test.mm"
     ],
     "vellum.framework.plugin-view-host-frame-driver": [
+      "tools/framework-tests/frame_timing_environment.hpp",
       "tools/framework-tests/plugin_view_host_frame_driver_test.mm"
     ],
     "vellum.framework.plugin-view-host-frame-driver-required-failure": [
+      "cmake/CheckRequiredGpuFailure.cmake",
+      "tools/framework-tests/frame_timing_environment.hpp",
       "tools/framework-tests/plugin_view_host_frame_driver_test.mm"
     ],
     "vellum.framework.plugin-view-host-idle-after-click": [
@@ -633,7 +636,9 @@
       "apps/gpu-native/main.mm"
     ],
     "vellum.gpu-native-watchdog": [
-      "apps/gpu-native/main.mm"
+      "apps/gpu-native/CMakeLists.txt",
+      "apps/gpu-native/main.mm",
+      "cmake/CheckExitAndOutput.cmake"
     ],
     "vellum.gpu.alpha_and_luminance_masks": [
       "graphics/tests/gpu_grouping_test.cpp"
