@@ -332,6 +332,18 @@ class LinkMapTests(unittest.TestCase):
         with self.assertRaises(pe.InspectionError):
             self.definitions(whole[:-5])
 
+    def test_a_string_literal_name_with_line_separator_characters_is_one_record(self) -> None:
+        # ld names a string literal by its contents, so a record can hold any
+        # character but a newline.
+        literal = "literal string: a\rb\x0bc\x0cd\x1de\u2028f"
+        text = link_map_text(self.provider.name, {VIEW: 0x2000, RUNTIME: 0x2008, literal: 0x2100},
+                             dead=("literal string: \x0c\x0c",))
+        self.map.write_bytes(text.encode("utf-8"))
+        with mock.patch.object(pe, "run", return_value=self.exports):
+            found = pe.map_definitions(self.map, self.provider)
+        self.assertIn(literal, found)
+        self.assertIn("literal string: \x0c\x0c", found)
+
     def test_a_malformed_symbol_record_is_an_error(self) -> None:
         whole = link_map_text(self.provider.name, {VIEW: 0x2000, RUNTIME: 0x2008}, dead=(STATIC,))
         for bad in ("garbage", "0x1\t[  1] name", f"<<dead>>\t0x00000008\t[  1] {GUARD}"):
