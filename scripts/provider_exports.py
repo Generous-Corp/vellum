@@ -67,6 +67,7 @@ import argparse
 import fnmatch
 import json
 import os
+import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -100,8 +101,14 @@ HEADER = """\
 # that name, so a provider built from a version without it still links. To add
 # a consumer or a symbol, collect its manifest:
 #   scripts/provider_exports.py collect --provider <its provider dylib> \\
+#       --provider-map <that provider's link map> \\
 #       --out cmake/provider-consumers/<name>.symbols <its build dir or binaries>
-# then run `scripts/provider_exports.py write`.
+# then run `scripts/provider_exports.py write`. A provider linked with this
+# list has dead-stripped the weak definitions the list leaves out, so its
+# image alone cannot show what a consumer coalesces: pass the link map ld wrote
+# for it (vellum-skia-dawn-provider-<config>.map in its build directory).
+# Collecting from the image alone is valid only for a provider linked with
+# the namespace-wide rules.
 """
 
 
@@ -193,6 +200,18 @@ def defined_symbols(provider: Path) -> set[str]:
 FIXUP_TYPES = ("bind", "rebase")
 
 
+def _bind_suffix_ok(kind: str, suffix: list[str]) -> bool:
+    """What may follow a fixup's target: for a bind, an addend ("+ 0x10")
+    and then a weak-import marker, each optional; for a rebase, nothing."""
+    if kind != "bind":
+        return not suffix
+    if suffix[:1] == ["+"]:
+        if len(suffix) < 2 or not suffix[1].startswith("0x"):
+            return False
+        suffix = suffix[2:]
+    return suffix in ([], ["[weak-import]"])
+
+
 def provider_binds(binary: Path) -> tuple[set[str], set[str]]:
     """(bound from the provider, weak-coalesced) symbols of one Mach-O file.
 
@@ -203,6 +222,7 @@ def provider_binds(binary: Path) -> tuple[set[str], set[str]]:
     coalesced: set[str] = set()
     headers = 0
     table = False
+    columns = False
     for line in run(["xcrun", "dyld_info", "-fixups", str(binary)]).splitlines():
         fields = line.split()
         if not fields:
@@ -213,34 +233,64 @@ def provider_binds(binary: Path) -> tuple[set[str], set[str]]:
                 raise InspectionError(f"{binary}: not an arm64-only image ({line.strip()})")
             continue
         if fields == ["-fixups:"]:
+            if headers != 1 or table:
+                raise InspectionError(f"{binary}: fixup table outside one arm64 image")
             table = True
             continue
-        if fields[:5] == ["segment", "section", "address", "type", "target"]:
+        if fields == ["segment", "section", "address", "type", "target"]:
+            if not table or columns:
+                raise InspectionError(f"{binary}: misplaced fixup column header")
+            columns = True
             continue
-        if len(fields) >= 5 and fields[2].startswith("0x") and fields[3] in FIXUP_TYPES:
+        if columns and len(fields) >= 5 and fields[2].startswith("0x") \
+                and fields[3] in FIXUP_TYPES and _bind_suffix_ok(fields[3], fields[5:]):
             if fields[3] == "bind":
-                library, _, symbol = fields[4].partition("/")
+                library, separator, symbol = fields[4].partition("/")
+                if not separator or not library or not symbol:
+                    raise InspectionError(f"{binary}: malformed bind target: {line.strip()[:200]}")
                 if library.startswith(PROVIDER_PREFIX):
                     bound.add(symbol)
                 elif library == "<weak-def-coalesce>":
                     coalesced.add(symbol)
             continue
         raise InspectionError(f"{binary}: unrecognised fixup line: {line.strip()[:200]}")
-    if headers != 1 or not table:
+    # A table with its column header and no records is an image without
+    # fixups; one without the header is output this parser does not know.
+    if headers != 1 or not table or not columns:
         raise InspectionError(f"{binary}: expected one arm64 fixup table, found {headers} image(s)")
     return bound, coalesced
+
+
+# Mach-O file types dyld loads: an executable, a dylib, a bundle. Objects,
+# dSYM companions and the like cannot bind anything at load time.
+LOADABLE_FILETYPES = (0x2, 0x6, 0x8)
+
+
+def macho_filetype(path: Path) -> int | None:
+    """The Mach-O file type of a thin 64-bit file, or of the first slice of a
+    universal one; None for anything else."""
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(32)
+            if header[:4] == b"\xca\xfe\xba\xbe" and len(header) >= 24:
+                # A universal file: the first slice's header is at its offset.
+                # Java class files share the magic and give an implausible count.
+                if not 0 < int.from_bytes(header[4:8], "big") <= 16:
+                    return None
+                handle.seek(int.from_bytes(header[16:20], "big"))
+                header = handle.read(32)
+    except OSError as error:
+        raise InspectionError(f"{path}: cannot be read: {error}") from error
+    if header[:4] != b"\xcf\xfa\xed\xfe" or len(header) < 16:
+        return None
+    return int.from_bytes(header[12:16], "little")
 
 
 def links_provider(path: Path) -> bool:
     if path.is_symlink() or not path.is_file() or \
             path.suffix in {".o", ".a", ".py", ".json", ".txt", ".cmake", ".sh"}:
         return False
-    try:
-        with path.open("rb") as handle:
-            magic = handle.read(4)
-    except OSError as error:
-        raise InspectionError(f"{path}: cannot be read: {error}") from error
-    if magic not in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
+    if macho_filetype(path) not in LOADABLE_FILETYPES:
         return False
     # The provider, or a copy of it (a test fixture can rename one), is not
     # its own consumer: it coalesces its own weak definitions.
@@ -250,8 +300,33 @@ def links_provider(path: Path) -> bool:
     # that coalesce with the provider's even where they do not link it.
     if path.name.startswith("libvellum-") and path.suffix == ".dylib":
         return True
-    libraries = run(["otool", "-L", str(path)])
-    return PROVIDER_PREFIX in libraries
+    return any(Path(library).name.startswith(PROVIDER_PREFIX)
+               for library in linked_libraries(path))
+
+
+_OTOOL_LIBRARY = re.compile(r"^\t(\S.*?) \(compatibility version [^)]*\)$")
+
+
+def linked_libraries(path: Path) -> list[str]:
+    """The install names a Mach-O file loads, from `otool -L`. Output that is
+    not one or more slice headers each followed by its library lines, or that
+    names no library at all, is an InspectionError: a blank or unrecognised
+    listing is not proof the file does not link the provider."""
+    libraries: list[str] = []
+    slice_open = False
+    for line in run(["otool", "-L", str(path)]).splitlines():
+        if not line.strip():
+            continue
+        match = _OTOOL_LIBRARY.match(line)
+        if match and slice_open:
+            libraries.append(match.group(1))
+        elif not line.startswith("\t") and line.endswith(":"):
+            slice_open = True
+        else:
+            raise InspectionError(f"{path}: unrecognised otool -L line: {line.strip()[:200]}")
+    if not libraries:
+        raise InspectionError(f"{path}: otool -L listed no libraries")
+    return libraries
 
 
 def consumers(paths: list[Path]) -> list[Path]:
@@ -264,32 +339,85 @@ def consumers(paths: list[Path]) -> list[Path]:
     return found
 
 
-def map_definitions(link_map: Path) -> set[str]:
-    """Every symbol the provider's link defined, kept or dead-stripped, from
-    the linker map ld writes with -map. Coalescing is decided by what the
-    provider's inputs define, not by what survived the export list under test:
-    a weak definition the list leaves out can be stripped from the provider
-    while a consumer still carries its own copy."""
+_MAP_RECORD = re.compile(r"^(0x[0-9A-F]+|<<dead>>)\t0x[0-9A-F]+\t\[ *\d+\] (\S.*)$")
+
+
+def read_link_map(link_map: Path) -> tuple[str, dict[str, set[int]], set[str]]:
+    """(output path, kept symbols with their addresses, dead-stripped symbols)
+    from the map ld writes with -map. Every record in the symbol sections must
+    parse; a malformed or truncated map is an InspectionError."""
     try:
         text = link_map.read_text(encoding="utf-8", errors="replace")
     except OSError as error:
         raise UsageError(f"{link_map}: cannot be read: {error}") from error
-    # ld writes a dead-stripped section only when it stripped something.
-    if "# Symbols:" not in text:
-        raise InspectionError(f"{link_map}: not a linker map (no symbol section)")
-    found: set[str] = set()
-    for line in text.splitlines():
-        if line.startswith("#") or "\t" not in line:
+    if not text.endswith("\n"):
+        raise InspectionError(f"{link_map}: truncated (no final newline)")
+    lines = text.splitlines()
+    if not lines or not lines[0].startswith("# Path: "):
+        raise InspectionError(f"{link_map}: not a linker map (no # Path: line)")
+    output = lines[0][len("# Path: "):].strip()
+    if "# Arch: arm64" not in lines[1:3]:
+        raise InspectionError(f"{link_map}: not an arm64-only link map")
+    kept: dict[str, set[int]] = {}
+    dead: set[str] = set()
+    section = None
+    for line in lines:
+        # ld writes a dead-stripped section only when it stripped something.
+        if line == "# Symbols:":
+            section = "kept"
             continue
-        # address <tab> size <tab> [ file] name
-        tail = line.split("]", 1)
-        if len(tail) == 2:
-            name = tail[1].strip()
-            if name:
-                found.add(name)
-    if not found:
-        raise InspectionError(f"{link_map}: no symbols read")
+        if line == "# Dead Stripped Symbols:":
+            if section != "kept":
+                raise InspectionError(f"{link_map}: dead-stripped section before the symbols")
+            section = "dead"
+            continue
+        if section is None or not line or line.startswith("#"):
+            continue
+        match = _MAP_RECORD.match(line)
+        if not match or (match.group(1) == "<<dead>>") != (section == "dead"):
+            raise InspectionError(f"{link_map}: malformed symbol record: {line[:200]}")
+        if section == "kept":
+            kept.setdefault(match.group(2), set()).add(int(match.group(1), 16))
+        else:
+            dead.add(match.group(2))
+    if not kept:
+        raise InspectionError(f"{link_map}: no kept symbols read")
+    return output, kept, dead
+
+
+def export_offsets(library: Path) -> dict[str, int]:
+    """The symbols a built image defines and exports, with their offsets.
+    Re-exports are left out: another image defines them."""
+    found: dict[str, int] = {}
+    for line in run(["xcrun", "dyld_info", "-exports", str(library)]).splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[0].startswith("0x"):
+            found[fields[1]] = int(fields[0], 16)
     return found
+
+
+def map_definitions(link_map: Path, provider: Path) -> set[str]:
+    """Every symbol the provider's link defined, kept or dead-stripped, from
+    the linker map ld writes with -map. Coalescing is decided by what the
+    provider's inputs define, not by what survived the export list under test:
+    a weak definition the list leaves out can be stripped from the provider
+    while a consumer still carries its own copy.
+
+    The map must be the one written for `provider`: it names the provider's
+    file, and every symbol the image exports is a kept record at the address
+    the image exports it from. A map from another link (a stale build, another
+    identity, a partial write) fails that and is an InspectionError."""
+    output, kept, dead = read_link_map(link_map)
+    if Path(output).name != provider.name:
+        raise InspectionError(f"{link_map}: map of {Path(output).name}, not of {provider.name}")
+    exports = export_offsets(provider)
+    if not exports:
+        raise InspectionError(f"{provider}: exports nothing")
+    stray = sorted(s for s, offset in exports.items() if offset not in kept.get(s, ()))
+    if stray:
+        raise InspectionError(f"{link_map}: does not match {provider.name}: {len(stray)} export(s) "
+                              f"absent or at another address, e.g. {stray[0]}")
+    return set(kept) | dead
 
 
 def needed(binaries: list[Path], provider: Path, definitions: set[str] | None = None) -> set[str]:
@@ -382,7 +510,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
     binaries = consumers(args.paths)
     if not binaries:
         raise UsageError("no Mach-O file here links the provider")
-    definitions = map_definitions(args.provider_map) if args.provider_map else None
+    definitions = map_definitions(args.provider_map, args.provider) if args.provider_map else None
     text = "".join(f"{s}\n" for s in sorted(needed(binaries, args.provider, definitions)))
     if args.out:
         args.out.write_text(text, encoding="utf-8")
@@ -547,7 +675,7 @@ def _public(args: argparse.Namespace, compiler: list[str]) -> int:
     if args.provider:
         if not args.provider_map:
             raise UsageError("--provider needs --provider-map")
-        defined = map_definitions(args.provider_map)
+        defined = map_definitions(args.provider_map, args.provider)
         absent = sorted((symbols & defined) - image_exports(args.provider))
         if absent:
             report("the installed public headers declare", absent)
@@ -597,11 +725,17 @@ def cmd_check(args: argparse.Namespace) -> int:
     status = 0
     # Committed manifests: every symbol they name is exported, and the export
     # list is exactly what they generate, so a list that kept extra exports
-    # after a consumer stopped needing them is stale too. A build-tree check
-    # stands alone before any manifest is committed; without one, a missing or
-    # empty manifest directory is a usage error.
-    if args.manifests.is_dir() or not args.build_dir:
-        union = manifest_union(args.manifests)
+    # after a consumer stopped needing them is stale too. The build scan
+    # cannot see consumers outside the build, so the manifests are required
+    # whenever the list is generated from them or a manifest path is given.
+    # Only a build check of a hand-written list, before any manifest exists,
+    # stands alone.
+    explicit = args.manifests is not None
+    manifests = args.manifests if explicit else DEFAULT_MANIFESTS
+    generated = export_rules(args.exports) is not None and \
+        args.exports.read_text(encoding="utf-8").startswith(HEADER.splitlines()[0])
+    if explicit or generated or not args.build_dir:
+        union = manifest_union(manifests)
         absent = missing(union, args.exports)
         if absent:
             report("the consumer manifests need", absent)
@@ -618,7 +752,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             raise UsageError(f"no consumer of the provider in {args.build_dir}")
         # Checked against what the built provider actually exports, with the
         # provider's definitions taken from its link map, before dead-stripping.
-        need = needed(binaries, args.provider, map_definitions(args.provider_map))
+        need = needed(binaries, args.provider, map_definitions(args.provider_map, args.provider))
         absent = sorted(need - image_exports(args.provider))
         if absent:
             report(f"the {len(binaries)} in-tree consumer(s) need", absent)
@@ -643,7 +777,7 @@ def main(argv: list[str] | None = None) -> int:
     write.add_argument("--out", type=Path, default=DEFAULT_EXPORTS)
     write.add_argument("--check", action="store_true")
     check = sub.add_parser("check")
-    check.add_argument("--manifests", type=Path, default=DEFAULT_MANIFESTS)
+    check.add_argument("--manifests", type=Path)
     check.add_argument("--exports", type=Path, default=DEFAULT_EXPORTS)
     check.add_argument("--build-dir", type=Path)
     check.add_argument("--provider", type=Path)
