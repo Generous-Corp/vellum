@@ -111,13 +111,10 @@ class ScopedDeferredDocumentLoad {
     }
 
   private:
-    // Inline: hosts open every embedded editor inside a guard, including
-    // AutoUi editors, and an out-of-line guard would link the script runtime
-    // into each of those plug-ins.
-    static bool& flag() noexcept {
-        static thread_local bool active = false;
-        return active;
-    }
+    // Defined in the view library (view.cpp), not with the script runtime:
+    // hosts open every embedded editor inside a guard, including AutoUi
+    // editors, and those plug-ins must not link the script runtime for it.
+    static bool& flag() noexcept;
     bool previous_ = false;
 };
 

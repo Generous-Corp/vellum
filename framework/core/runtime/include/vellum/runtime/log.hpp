@@ -4,8 +4,9 @@
 //
 // `log_info(...)` and friends write to the platform log (os_log, the debugger
 // output window, stderr) and then hand the message to the registered sink, if
-// any. Header-only: nothing here needs a runtime translation unit, so modules
-// that include it without linking pulp-runtime keep working.
+// any. The sink registry and the per-thread reentry flag are defined once, in
+// the runtime library, so every image that links it shares one registry; the
+// rest is inline.
 //
 // Logging is NOT real-time safe. Formatting allocates, the platform writers and
 // sinks take locks and perform I/O, and a sink is arbitrary user code. Never
@@ -16,9 +17,20 @@
 // Sinks: `set_log_sink` installs one process-wide callback that receives
 // (level, category, message) for every record. It is the hook for file logs
 // (`FileLogSink`), test capture (`CaptureLogSink`) and diagnostics surfaces; see
-// <vellum/runtime/log_sink.hpp>. The registry is per loaded binary image: a
-// plugin and its host each have their own, which keeps one plugin's sink from
-// receiving another's records.
+// <vellum/runtime/log_sink.hpp>. The registry belongs to the loaded runtime
+// image, so every caller that shares that image shares one sink. Images that
+// load their own copy of the runtime library (a plug-in bundle beside its host,
+// for example) each have their own registry and do not see each other's
+// records.
+//
+// Two builds of this header exist side by side. The Vellum libraries, and
+// every target that links one, compile with VELLUM_RUNTIME_LOG_SHARED_STATE
+// (a usage requirement of the libraries): logging reaches the registry
+// defined once, out of line, in the runtime library. Without it, as for a
+// consumer that only includes this header and links no runtime, the registry
+// is an inline local of the image and nothing needs linking. Each build lives
+// in its own inline namespace, so the two never share a definition, even
+// inside one image.
 
 #include <vellum/platform/detect.hpp>
 #include <vellum/runtime/exceptions.hpp>
@@ -52,7 +64,19 @@ using LogSink =
 /// Category used by `log_info` and the other level helpers.
 inline constexpr std::string_view kDefaultLogCategory = "pulp";
 
-namespace detail {
+// Opens the inline namespace that names this translation unit's logging build
+// (see the header comment). Everything whose body reaches the registry lives
+// inside it.
+#if defined(VELLUM_RUNTIME_LOG_SHARED_STATE)
+#define VELLUM_RUNTIME_LOG_STATE_BEGIN inline namespace log_shared_state {
+#else
+#define VELLUM_RUNTIME_LOG_STATE_BEGIN inline namespace log_local_state {
+#endif
+#define VELLUM_RUNTIME_LOG_STATE_END }
+
+VELLUM_RUNTIME_LOG_STATE_BEGIN
+
+namespace log_detail {
 
 struct LogSinkRegistry {
     std::mutex mutex;
@@ -60,7 +84,14 @@ struct LogSinkRegistry {
     std::atomic<bool> active{false}; // relaxed fast path: skip the lock when no sink is set
 };
 
-// Intentionally leaked so logging during static destruction stays valid.
+#if defined(VELLUM_RUNTIME_LOG_SHARED_STATE)
+// Defined out of line (log_sink.cpp): a function-local static in an inline
+// function would be one object per image once the libraries compile inline
+// functions hidden. The registry is intentionally leaked so logging during
+// static destruction stays valid.
+LogSinkRegistry& log_sink_registry();
+bool& in_log_sink_dispatch();
+#else
 inline LogSinkRegistry& log_sink_registry() {
     static LogSinkRegistry* registry = new LogSinkRegistry;
     return *registry;
@@ -70,6 +101,7 @@ inline bool& in_log_sink_dispatch() {
     static thread_local bool flag = false;
     return flag;
 }
+#endif
 
 inline void dispatch_log_sink(LogLevel level, std::string_view category, std::string_view message) {
     auto& registry = log_sink_registry();
@@ -138,14 +170,14 @@ inline void log_impl(LogLevel level, std::string_view message) {
     log_impl(level, kDefaultLogCategory, message);
 }
 
-} // namespace detail
+} // namespace log_detail
 
 /// Install `sink` as the process-wide log sink and return the previous one
 /// (empty if none). Passing an empty function removes the sink. The swap is
 /// thread-safe: a record being delivered to the old sink finishes there, and
 /// the old sink may still run briefly on other threads after this returns.
 inline LogSink set_log_sink(LogSink sink) {
-    auto& registry = detail::log_sink_registry();
+    auto& registry = log_detail::log_sink_registry();
     std::shared_ptr<const LogSink> incoming;
     if (sink)
         incoming = std::make_shared<const LogSink>(std::move(sink));
@@ -165,13 +197,13 @@ template <typename... Args>
 void log_with_category(std::string_view category, LogLevel level, std::format_string<Args...> fmt,
                        Args&&... args) {
     auto msg = std::format(fmt, std::forward<Args>(args)...);
-    detail::log_impl(level, category, msg);
+    log_detail::log_impl(level, category, msg);
 }
 
 template<typename... Args>
 void log(LogLevel level, std::format_string<Args...> fmt, Args&&... args) {
     auto msg = std::format(fmt, std::forward<Args>(args)...);
-    detail::log_impl(level, msg);
+    log_detail::log_impl(level, msg);
 }
 
 template<typename... Args>
@@ -195,5 +227,7 @@ template<typename... Args>
 void log_error(std::format_string<Args...> fmt, Args&&... args) {
     log(LogLevel::Error, fmt, std::forward<Args>(args)...);
 }
+
+VELLUM_RUNTIME_LOG_STATE_END
 
 } // namespace vellum::runtime

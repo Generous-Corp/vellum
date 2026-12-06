@@ -56,6 +56,22 @@ set_tests_properties(vellum.framework.web-view-header-consumer PROPERTIES LABELS
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     web_view_header_consumer_test.cpp)
 
+# Logging stays usable, unchanged, for a consumer that only includes the
+# header and does not link the runtime library.
+add_executable(vellum-framework-runtime-log-header-consumer-test
+    runtime_log_header_consumer_test.cpp)
+target_include_directories(vellum-framework-runtime-log-header-consumer-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/framework/core/runtime/include"
+    "${PROJECT_SOURCE_DIR}/framework/core/platform/include")
+set_target_properties(vellum-framework-runtime-log-header-consumer-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.runtime-log-header-consumer
+    COMMAND vellum-framework-runtime-log-header-consumer-test)
+set_tests_properties(vellum.framework.runtime-log-header-consumer PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    runtime_log_header_consumer_test.cpp)
+
 # Exercise the non-macOS stub on every test host without linking the native
 # view library, whose detector would otherwise mask a missing stub symbol.
 add_executable(vellum-framework-web-view-backend-stub-test
@@ -843,6 +859,12 @@ vellum_add_framework_test(design-codegen-web-grid
 vellum_add_framework_test(design-frame-host-param
     SOURCES design_frame_host_param_test.cpp
     UNITS Vellum::MirrorView_core Vellum::Value)
+
+# The test image and unit libraries must observe the same process-wide state
+# through the out-of-line accessors used when inline visibility is hidden.
+vellum_add_framework_test(singleton-across-images
+    SOURCES singleton_across_images_test.cpp
+    UNITS Vellum::MirrorView_core Vellum::MirrorState_core Vellum::Value)
 
 vellum_add_framework_test(host-param-surface-model
     SOURCES host_param_surface_model_test.cpp
