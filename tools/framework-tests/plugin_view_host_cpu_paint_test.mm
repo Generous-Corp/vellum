@@ -18,6 +18,7 @@
 #include <vellum/runtime/log.hpp>
 #include <vellum/runtime/trace.hpp>
 #include <vellum/runtime/trace_session.hpp>
+#include <vellum/view/frame_clock.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
 #include <vellum/view/widgets.hpp>
@@ -231,6 +232,44 @@ FRAMEWORK_TEST(a_cpu_editor_paints_again_only_when_asked) {
     host->repaint();
     run_queued_frames();
     CHECK(root.paints == settled + 1);
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+// A CPU editor keeps the display link running for a FrameClock subscriber, as
+// the GPU path does: a subscriber that dirties the view each tick keeps ticking
+// and presenting after the first paint.
+FRAMEWORK_TEST(a_cpu_editor_keeps_ticking_a_frame_clock_subscriber) {
+    SceneRoot root;
+    auto host = make_host(root, false);
+    NSWindow* window = shown_window();
+    host->attach_to_parent((__bridge void*)window.contentView);
+    run_queued_frames();
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) {
+        host->detach();
+        host.reset();
+        [window close];
+        return;
+    }
+    int ticks = 0;
+    View* target = &root;
+    const int id = clock->subscribe([&ticks, target](float) {
+        ++ticks;
+        target->request_repaint();
+        return true;
+    });
+    root.request_repaint();
+    const auto start = host->presented_frame_count();
+    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:1.0];
+    while (ticks < 15 && [end timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    clock->unsubscribe(id);
+    CHECK(ticks >= 15);
+    CHECK(host->presented_frame_count() - start >= 15);
     host->detach();
     host.reset();
     [window close];

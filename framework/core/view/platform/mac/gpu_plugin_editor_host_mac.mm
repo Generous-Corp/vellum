@@ -1009,6 +1009,9 @@ public:
                 restore_queued_paint();
             }
             if (reached) clear_pending_dirty();
+            // As on the GPU path: keep the display link running for FrameClock
+            // subscribers and continuous animation, or start it.
+            update_frame_link();
             return reached;
         }
         if (surfaces_stale_) resize_surfaces();
