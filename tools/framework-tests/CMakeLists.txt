@@ -653,7 +653,6 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "plugin_view_host_live_resize_test.mm"
             "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
             "plugin_view_host_frame_driver_test.mm" "plugin_view_host_teardown_test.mm" "plugin_view_host_pointer_move_test.mm")
-            "plugin_view_host_frame_driver_test.mm" "plugin_view_host_pointer_move_test.mm")
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
