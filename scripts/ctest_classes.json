@@ -6,6 +6,12 @@
       "gpu-runtime.device-api-closure",
       "gpu-runtime.device-api-closure-unit",
       "gpu-runtime.device-api-consumer",
+      "gpu-runtime.device-release-exit",
+      "gpu-runtime.device-release-exit-no-drain",
+      "gpu-runtime.device-release-queue",
+      "gpu-runtime.device-release-shutdown-overlap",
+      "gpu-runtime.device-release-unload",
+      "gpu-runtime.device-release-unload-no-drain",
       "gpu-runtime.graphite-host-checker-unit",
       "gpu-runtime.graphite-host-platform",
       "gpu-runtime.renderer-lock-reader",
@@ -257,6 +263,7 @@
     "gpu": [
       "gpu-runtime.blob-cache",
       "gpu-runtime.device",
+      "gpu-runtime.device-release",
       "gpu-runtime.graphite-old-sdk-host",
       "vellum.app-host",
       "vellum.app-host-agent-workflow",
@@ -441,6 +448,11 @@
     ],
     "gpu-runtime.device": [
       "gpu-runtime/tests/device_test.cpp"
+    ],
+    "gpu-runtime.device-release": [
+      "gpu-runtime/src/detail/device_release.hpp",
+      "gpu-runtime/src/device_release.cpp",
+      "gpu-runtime/tests/device_release_test.cpp"
     ],
     "gpu-runtime.graphite-old-sdk-host": [
       "gpu-runtime/tools/check_graphite_host.py"
