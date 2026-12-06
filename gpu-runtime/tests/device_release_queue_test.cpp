@@ -77,15 +77,20 @@ void a_burst_of_releases_keeps_a_bounded_backlog() {
     const auto before = device_release_stats();
     const auto caller = std::this_thread::get_id();
     // The first release holds the worker until every handoff has been made,
-    // so the queue is full when the overflow handoff arrives.
+    // so the queue is full when the overflow handoff arrives. A release run on
+    // the calling thread never waits, so a broken queue fails rather than
+    // hangs.
     std::atomic<bool> worker_may_continue{false};
     std::atomic<int> ran{0};
     std::atomic<int> ran_on_caller{0};
     const int handoffs = static_cast<int>(gpu_runtime::detail::kMaxPendingDeviceReleases) + 1;
     for (int i = 0; i < handoffs; ++i) {
         release_device_in_background([&, i] {
-            if (i == 0) wait_gate(worker_may_continue);
-            if (std::this_thread::get_id() == caller) ++ran_on_caller;
+            if (std::this_thread::get_id() == caller) {
+                ++ran_on_caller;
+            } else if (i == 0) {
+                wait_gate(worker_may_continue);
+            }
             ++ran;
         });
     }
