@@ -43,7 +43,6 @@ file(READ "${_prefix}/share/vellum/runtime-images.json" _runtime_images)
 string(JSON _provider_relative GET "${_runtime_images}" provider)
 string(JSON _canvas_relative GET "${_runtime_images}" canvas)
 string(JSON _foundation_relative GET "${_runtime_images}" foundation)
-string(JSON _state_core_relative GET "${_runtime_images}" state-core)
 # The definitions a raw-path consumer compiles with, as the manifest lists them;
 # the reader refuses anything but an array of strings.
 include("${CMAKE_CURRENT_LIST_DIR}/RuntimeImagesDefinitions.cmake")
@@ -59,7 +58,6 @@ string(REPLACE ";" "|" _raw_definitions_arg "${_raw_definitions}")
 set(_provider "${_prefix}/${_provider_relative}")
 set(_canvas "${_prefix}/${_canvas_relative}")
 set(_foundation "${_prefix}/${_foundation_relative}")
-set(_state_core "${_prefix}/${_state_core_relative}")
 get_filename_component(_provider_name "${_provider}" NAME)
 get_filename_component(_canvas_name "${_canvas}" NAME)
 file(GLOB_RECURSE _package_files "${_prefix}/*.cmake")
@@ -468,9 +466,6 @@ set_target_properties(vellum-mirror-direct PROPERTIES
 add_library(vellum-mirror-foundation SHARED IMPORTED)
 set_target_properties(vellum-mirror-foundation PROPERTIES
     IMPORTED_LOCATION "${VELLUM_MIRROR_FOUNDATION}")
-add_library(vellum-mirror-state-core SHARED IMPORTED)
-set_target_properties(vellum-mirror-state-core PROPERTIES
-    IMPORTED_LOCATION "${VELLUM_MIRROR_STATE_CORE}")
 add_library(vellum-local-provider-control SHARED local_provider_log_probe.cpp)
 target_include_directories(vellum-local-provider-control PRIVATE
     "${VELLUM_MIRROR_PREFIX}/mirror/include")
@@ -479,14 +474,14 @@ set_target_properties(vellum-local-provider-control PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_executable(vellum-mirror-direct-consumer direct_main.cpp)
 target_link_libraries(vellum-mirror-direct-consumer PRIVATE
-    vellum-mirror-direct vellum-mirror-foundation vellum-mirror-state-core)
-# Retain the canvas, foundation and state-core dylibs as the explicit link inputs.
+    vellum-mirror-direct vellum-mirror-foundation)
+# Retain the canvas and foundation dylibs as the explicit link inputs: the
+# provider's log record and the shared log accessor come through them.
 target_link_directories(vellum-mirror-direct-consumer PRIVATE
     "${VELLUM_MIRROR_PREFIX}/${VELLUM_INSTALL_LIBDIR}")
 target_link_options(vellum-mirror-direct-consumer PRIVATE
     "LINKER:-needed_library,${VELLUM_MIRROR_CANVAS}"
-    "LINKER:-needed_library,${VELLUM_MIRROR_FOUNDATION}"
-    "LINKER:-needed_library,${VELLUM_MIRROR_STATE_CORE}")
+    "LINKER:-needed_library,${VELLUM_MIRROR_FOUNDATION}")
 add_dependencies(vellum-mirror-direct-consumer vellum-local-provider-control)
 set_target_properties(vellum-mirror-direct-consumer PROPERTIES
     BUILD_RPATH "${VELLUM_MIRROR_PREFIX}/mirror/lib;${VELLUM_MIRROR_PREFIX}/${VELLUM_INSTALL_LIBDIR}")
@@ -502,7 +497,6 @@ _run("direct consumer configure" "${CMAKE_COMMAND}"
     "-DVELLUM_INSTALL_LIBDIR=${VELLUM_INSTALL_LIBDIR}"
     "-DVELLUM_MIRROR_CANVAS=${_canvas}"
     "-DVELLUM_MIRROR_FOUNDATION=${_foundation}"
-    "-DVELLUM_MIRROR_STATE_CORE=${_state_core}"
     "-DVELLUM_RAW_DEFINITIONS=${_raw_definitions_arg}")
 _run("direct consumer build" "${CMAKE_COMMAND}" --build "${_work}/direct-build")
 _run("direct consumer run" "${_work}/direct-build/vellum-mirror-direct-consumer"

@@ -24,10 +24,34 @@ def read(manifest: object) -> subprocess.CompletedProcess[str]:
 
 
 class RuntimeImagesDefinitionsTests(unittest.TestCase):
-    def test_an_array_of_strings_is_read_in_order(self) -> None:
-        result = read({"compile_definitions": [SHARED, "OTHER=2"], "provider": "lib/p.dylib"})
+    def test_the_supported_definition_is_read(self) -> None:
+        result = read({"compile_definitions": [SHARED], "provider": "lib/p.dylib"})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr.strip(), f"{SHARED};OTHER=2")
+        self.assertEqual(result.stderr.strip(), SHARED)
+
+    def test_a_definition_cmake_would_interpret_is_refused(self) -> None:
+        # Each would reach INTERFACE_COMPILE_DEFINITIONS, where CMake evaluates
+        # generator expressions, expands variables and splits lists.
+        for entry in ("$<$<CONFIG:Debug>:VELLUM_RUNTIME_LOG_SHARED_STATE=1>",
+                      "$<TARGET_PROPERTY:foo,COMPILE_DEFINITIONS>",
+                      "${CMAKE_COMMAND}", f"{SHARED}\\;EXTRA=1"):
+            with self.subTest(entry=entry):
+                result = read({"compile_definitions": [SHARED, entry]})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("not a supported definition", result.stderr)
+
+    def test_a_malformed_or_unsupported_definition_is_refused(self) -> None:
+        for entry in ("OTHER=2", "VELLUM_RUNTIME_LOG_SHARED_STATE=0", "VELLUM_RUNTIME_LOG_SHARED_STATE",
+                      " VELLUM_RUNTIME_LOG_SHARED_STATE=1", "-DVELLUM_RUNTIME_LOG_SHARED_STATE=1", "=1"):
+            with self.subTest(entry=entry):
+                result = read({"compile_definitions": [entry]})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("not a supported definition", result.stderr)
+
+    def test_a_repeated_definition_is_refused(self) -> None:
+        result = read({"compile_definitions": [SHARED, SHARED]})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("repeats", result.stderr)
 
     def test_an_empty_array_is_no_definitions(self) -> None:
         result = read({"compile_definitions": []})
@@ -48,7 +72,7 @@ class RuntimeImagesDefinitionsTests(unittest.TestCase):
     def test_an_entry_that_would_split_into_two_definitions_is_refused(self) -> None:
         result = read({"compile_definitions": [f"{SHARED};EXTRA=1"]})
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("not a single definition", result.stderr)
+        self.assertIn("not a supported definition", result.stderr)
 
     def test_a_missing_member_is_refused(self) -> None:
         result = read({"provider": "lib/p.dylib"})

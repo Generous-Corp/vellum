@@ -1,7 +1,11 @@
 # Reads the compile definitions a raw-path consumer applies from the installed
 # runtime-images.json. The member must be a JSON array of strings; anything else
 # (an object, a number, an array holding a non-string) is a malformed manifest
-# and fails here rather than being read as a list by index.
+# and fails here rather than being read as a list by index. Each string must be
+# one of the definitions Vellum supports, spelled exactly: the consumer gate
+# puts them in INTERFACE_COMPILE_DEFINITIONS, where CMake would evaluate a
+# generator expression or split a list. scripts/install_core.py keeps the same
+# set (RUNTIME_COMPILE_DEFINITIONS).
 #
 # vellum_runtime_images_definitions(<json-text> <out-var>)
 function(vellum_runtime_images_definitions json out_var)
@@ -23,9 +27,14 @@ function(vellum_runtime_images_definitions json out_var)
                     "runtime-images.json compile_definitions[${index}] is ${entry_type}, not a string")
             endif()
             string(JSON entry GET "${json}" compile_definitions ${index})
-            if(entry STREQUAL "" OR entry MATCHES "[;|]")
+            if(NOT entry STREQUAL "VELLUM_RUNTIME_LOG_SHARED_STATE=1")
                 message(FATAL_ERROR
-                    "runtime-images.json compile_definitions[${index}] is not a single definition: '${entry}'")
+                    "runtime-images.json compile_definitions[${index}] is not a supported definition: '${entry}'")
+            endif()
+            list(FIND definitions "${entry}" repeated)
+            if(NOT repeated EQUAL -1)
+                message(FATAL_ERROR
+                    "runtime-images.json compile_definitions[${index}] repeats '${entry}'")
             endif()
             list(APPEND definitions "${entry}")
         endforeach()

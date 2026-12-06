@@ -75,7 +75,14 @@ class SdkArtifactTests(unittest.TestCase):
         }
         # A manifest from before compile_definitions existed is still read.
         self.assertEqual(module["runtime_images"](json.dumps(images).encode()), images)
-        for definitions in ([], ["UNRELATED=1"], ["VELLUM_RUNTIME_LOG_SHARED_STATE=0"]):
+        for definitions in ([], ["UNRELATED=1"], ["VELLUM_RUNTIME_LOG_SHARED_STATE=0"],
+                            # Anything beside the shared definition must be a
+                            # supported literal too: CMake would evaluate these.
+                            ["VELLUM_RUNTIME_LOG_SHARED_STATE=1", "$<$<CONFIG:Debug>:EXTRA=1>"],
+                            ["VELLUM_RUNTIME_LOG_SHARED_STATE=1", "${CMAKE_COMMAND}"],
+                            ["VELLUM_RUNTIME_LOG_SHARED_STATE=1", "OTHER=2"],
+                            ["VELLUM_RUNTIME_LOG_SHARED_STATE=1", "VELLUM_RUNTIME_LOG_SHARED_STATE=1"],
+                            [" VELLUM_RUNTIME_LOG_SHARED_STATE=1"]):
             with self.subTest(definitions=definitions):
                 manifest = {**images, "compile_definitions": definitions}
                 with self.assertRaisesRegex(module["InstallError"], "invalid SDK runtime image paths"):

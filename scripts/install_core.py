@@ -599,6 +599,11 @@ NATIVE_HOST_FILES = (
 )
 NATIVE_HOST_IMAGES = ("provider", "foundation", "state-core")
 RUNTIME_LOG_SHARED_STATE = "VELLUM_RUNTIME_LOG_SHARED_STATE=1"
+# The definitions a runtime image manifest may give raw-path consumers. The
+# installed-consumer gate hands them to CMake, which would evaluate a generator
+# expression or a list separator inside one, so the set is closed and literal;
+# tools/mirror/RuntimeImagesDefinitions.cmake keeps the same set.
+RUNTIME_COMPILE_DEFINITIONS = frozenset({RUNTIME_LOG_SHARED_STATE})
 
 
 def runtime_images(manifest: bytes | None) -> dict[str, str]:
@@ -620,12 +625,9 @@ def runtime_images(manifest: bytes | None) -> dict[str, str]:
         or set(images) - allowed_keys
         or any(name not in images for name in stems)
         or not isinstance(images.get("compile_definitions", []), list)
-        or any(not isinstance(definition, str)
+        or any(not isinstance(definition, str) or definition not in RUNTIME_COMPILE_DEFINITIONS
                for definition in images.get("compile_definitions", []))
-        or any(
-            definition == "" or any(separator in definition for separator in ";|")
-            for definition in images.get("compile_definitions", [])
-        )
+        or len(set(images.get("compile_definitions", []))) != len(images.get("compile_definitions", []))
         # A manifest that lists definitions must carry the shared log state
         # the provider was built with; the installed-consumer gate needs it.
         # A manifest from before the field existed omits it entirely.
