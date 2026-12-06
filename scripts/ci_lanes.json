@@ -60,6 +60,29 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_flake_policy.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_flake_exoneration.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_flake_quarantine.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_flake_workflow.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/flake_policy.py",
+        "isolated": true,
+        "args": [
+          "check"
+        ]
+      },
+      {
         "script": "scripts/test_ci_lanes.py",
         "isolated": true
       },
