@@ -19,6 +19,8 @@
 #include <vellum/runtime/scoped_no_alloc.hpp>
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/view/capability_fallback.hpp>
+#include <vellum/view/scripted_ui.hpp>
+#include <vellum/view/scripted_ui_prewarm.hpp>
 #include <memory>
 #include <algorithm>
 #include <atomic>
@@ -308,8 +310,38 @@ bool View::focus_within() const {
             return true;
     return false;
 }
-// warn_capability_fallback_once lives in <vellum/view/capability_fallback.hpp>
-// (the one shared warn-once vocabulary, also used by ImageView).
+// Process-wide state that headers reach through a function. Each is defined
+// here, once, rather than as a function-local static in an inline function:
+// the libraries compile inline functions hidden, which would give every image
+// its own copy (tools/mirror/VellumMirror.cmake).
+
+void warn_capability_fallback_once(canvas::CanvasCapability cap, const char* msg) {
+    // One bit per capability ordinal; a 65th capability is a build error here
+    // rather than a shift past the width that aliases another bit.
+    static_assert(
+        static_cast<std::uint32_t>(canvas::CanvasCapability::count) <= 64,
+        "warn-once dedup uses a 64-bit bitmask keyed by capability ordinal; "
+        "widen `warned` past uint64_t if CanvasCapability exceeds 64 members.");
+    static std::atomic<std::uint64_t> warned{0};
+    const std::uint64_t bit = std::uint64_t{1} << static_cast<std::uint32_t>(cap);
+    if ((warned.fetch_or(bit, std::memory_order_relaxed) & bit) != 0) return;
+    vellum::runtime::log_warn("{}", msg);
+}
+
+int& View::DisabledHitTestScope::depth() {
+    static thread_local int d = 0;
+    return d;
+}
+
+bool& ScopedDeferredDocumentLoad::flag() noexcept {
+    static thread_local bool active = false;
+    return active;
+}
+
+std::atomic<ScriptedUiPrewarmRunner>& scripted_ui_prewarm_runner() noexcept {
+    static std::atomic<ScriptedUiPrewarmRunner> runner{nullptr};
+    return runner;
+}
 
 bool tracing_badge_should_paint() {
     return vellum::runtime::kTracingEnabled
