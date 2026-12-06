@@ -629,6 +629,9 @@ struct Shape {
     virtual ~Shape();
     virtual void draw() = 0;
 };
+struct Base {
+    virtual ~Base() = 0;
+};
 int free_function(int);
 inline int inline_function() { return 1; }
 template <class T> T templated(T value);
@@ -659,7 +662,10 @@ class PublicApiTests(unittest.TestCase):
                        "__ZN6vellum7fixture6WidgetD1Ev", "__ZN6vellum7fixture6WidgetD2Ev",
                        "__ZN6vellum7fixture6Widget5paintEv", "__ZN6vellum7fixture6Widget5countE",
                        "__ZN6vellum7fixture13free_functionEi", "__ZN6vellum7fixture12global_valueE",
-                       "__ZN6vellum7fixture6detail6helperEv", "__ZN6vellum7fixture5ShapeD0Ev"):
+                       "__ZN6vellum7fixture6detail6helperEv", "__ZN6vellum7fixture5ShapeD0Ev",
+                       # A pure virtual destructor is defined out of line and
+                       # called by every derived destructor.
+                       "__ZN6vellum7fixture4BaseD1Ev", "__ZN6vellum7fixture4BaseD2Ev"):
             self.assertIn(symbol, found)
 
     def test_inline_defaulted_pure_template_and_constexpr_are_not(self) -> None:
@@ -674,6 +680,16 @@ class PublicApiTests(unittest.TestCase):
             "render/unsupported.hpp": "#include <vellum/mirror/gpu_surface_unsupported.hpp>\n",
             "fixture/api.hpp": FIXTURE_HEADER})
         self.assertIn("__ZN6vellum7fixture13free_functionEi", found)
+
+    def test_a_prefix_inside_a_mirror_directory_still_reads_its_headers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = self.prefix(Path(tmp) / "mirror" / "sdk", {"fixture/api.hpp": FIXTURE_HEADER})
+            (prefix / "include" / "vellum").mkdir(parents=True)
+            (prefix / "include" / "vellum" / "own.hpp").write_text(
+                "#pragma once\nnamespace vellum { int own_function(int); }\n", encoding="utf-8")
+            found, failures = pe.public_symbols(prefix, 2, ["xcrun", "clang++"])
+            self.assertEqual(failures, [])
+            self.assertIn("__ZN6vellum12own_functionEi", found)
 
     def test_a_header_that_does_not_compile_is_an_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -631,8 +631,12 @@ def public_headers(prefix: Path) -> list[Path]:
 
 def _out_of_line(decl: dict) -> bool:
     """A declaration whose definition is not in the header: no body, not
-    inline, defaulted, deleted, pure or compiler-made."""
-    if decl.get("inline") or decl.get("isImplicit") or decl.get("pure"):
+    inline, defaulted, deleted, pure or compiler-made. A pure virtual
+    destructor still has a definition every derived destructor calls, so it
+    counts."""
+    if decl.get("inline") or decl.get("isImplicit"):
+        return False
+    if decl.get("pure") and decl.get("kind") != "CXXDestructorDecl":
         return False
     if decl.get("explicitlyDeleted") or decl.get("explicitlyDefaulted"):
         return False
@@ -691,7 +695,8 @@ def _json_values(text: str):
 def header_symbols(header: Path, prefix: Path, compiler: list[str]) -> set[str]:
     """Out-of-line public symbols one header declares, from clang's AST."""
     found: set[str] = set()
-    root = prefix / "mirror" / "include" if "mirror" in header.parts else prefix / "include"
+    mirror = prefix / "mirror" / "include"
+    root = mirror if header.is_relative_to(mirror) else prefix / "include"
     include = f"#include <{header.relative_to(root).as_posix()}>\n"
     for scope in ("vellum::", "gpu_runtime::"):
         cmd = [*compiler, "-std=c++20", "-x", "objective-c++", "-fsyntax-only",
