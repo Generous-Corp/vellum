@@ -1045,6 +1045,9 @@ public:
         layout_scene();
         if (!alive->load(std::memory_order_acquire)) return false;
         queue_stationary_hover_settle();
+        // Both paths answer a pending resize: the GPU surfaces are resized, and
+        // the CPU path clears the flag so presented_current() can hold.
+        if (surfaces_stale_) resize_surfaces();
         if (cpu_paint_) {
             VELLUM_TRACE_SPAN_ARGS("render", "plugin_editor_frame",
                                         "frame", static_cast<int64_t>(presented_frame_count_),
@@ -1063,6 +1066,12 @@ public:
                 }
                 if (settling_depth_ == 0 && view_.superview != nil)
                     live_frame_presented_ = true;
+                // As on the GPU path: record what reached output, so a
+                // set_size() or backing change for the size and scale already
+                // shown (an AU container joining its window) paints nothing.
+                presented_size_ = size_;
+                presented_scale_ = view_.metalLayer.contentsScale;
+                missed_frames_ = 0;
             } else {
                 // A frame that does not reach output answers nothing, as on
                 // the GPU path: the queued frame still runs.
@@ -1074,7 +1083,6 @@ public:
             update_frame_link();
             return reached;
         }
-        if (surfaces_stale_) resize_surfaces();
         decltype(skia_->begin_frame()) c = nullptr;
         {
             VELLUM_TRACE_SPAN("render", "drawable_acquire");
@@ -1695,7 +1703,12 @@ private:
         CGColorSpaceRelease(cs);
         CGDataProviderRelease(provider);
         if (!image) return false;
+        // Without implicit actions: a layer that is not AppKit's own backing
+        // layer would otherwise cross-fade each CPU frame in.
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
         view_.metalLayer.contents = (__bridge id)image;
+        [CATransaction commit];
         CGImageRelease(image);
         return true;
     }
