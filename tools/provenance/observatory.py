@@ -1044,6 +1044,7 @@ def verify(
     time_budgets: str = "enforce",
     pending_event_scope: str = "all",
     allow_no_git_base: bool = False,
+    queue_group: bool = False,
 ) -> dict[str, object]:
     """Verify the ledger; with `check_now`, judge the health budgets at that time.
 
@@ -1150,7 +1151,7 @@ def verify(
         # Only the receiver commits the report. A change judged under the
         # coverage policy leaves it as its base had it, and the comparison
         # leaves out every event added after the commit that last wrote it.
-        receiver = refuse_report_edit(root, git_base)
+        receiver = refuse_report_edit(root, git_base, queue_group=queue_group)
         report_writer = last_report_writer(root, "HEAD" if receiver or git_base is None else git_base)
         since = new_event_ids(root, report_writer, events) if report_writer else set()
         if since:
@@ -1455,7 +1456,7 @@ def report_explained_by_input_change(
     )
 
 
-def refuse_report_edit(root: Path, git_base: str | None) -> bool:
+def refuse_report_edit(root: Path, git_base: str | None, *, queue_group: bool = False) -> bool:
     """A change may not commit the report unless it is the receiver's reconciliation.
 
     Returns True for the receiver's reconciliation, False when the change
@@ -1465,24 +1466,41 @@ def refuse_report_edit(root: Path, git_base: str | None) -> bool:
     every path it changes is observatory evidence, and it moves the cursor.
     Two pull requests that each rewrote the report would conflict on every
     merge of main, although their events never overlap.
+
+    In a merge-queue run (`queue_group`) HEAD merges this entry onto the entries
+    ahead of it, so the net diff against main also holds their files. The entry
+    is judged on what it adds itself (the diff from the first parent). A report
+    written by an entry ahead is accepted only when every commit that wrote it is
+    itself the receiver's evidence-only shape, so the rule does not rest on the
+    queue ejecting a bad entry ahead. Outside the queue the whole diff is judged.
     """
     if git_base is None:
         return False
-    def paths_between(left: str, right: str) -> list[str]:
-        return [p for p in git(root, "diff", "--name-only", "--no-renames", left, right).splitlines() if p]
 
-    changed = paths_between(git_base, "HEAD")
+    def paths(*args: str) -> list[str]:
+        return [p for p in git(root, "diff-tree" if len(args) == 1 else "diff", *(
+            ("--no-commit-id", "--name-only", "-r", "--no-renames", args[0]) if len(args) == 1
+            else ("--name-only", "--no-renames", *args))).splitlines() if p]
+
+    def receiver_shaped(changed: list[str]) -> bool:
+        return CURSOR_PATH.as_posix() in changed and all(is_evidence_path(p) for p in changed)
+
+    changed = paths(git_base, "HEAD")
     if not any(path in REPORT_PATHS for path in changed):
         return False
-    # A merge-queue group is a merge of this entry onto the entries ahead of
-    # it, so its net diff against main also holds their files. Each entry was
-    # judged in its own group; this one is judged on what it adds itself, the
-    # diff from the first parent. Anywhere else the change is the whole diff.
-    parents = git(root, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
-    own = paths_between(parents[0], "HEAD") if len(parents) == 2 else changed
-    if not any(path in REPORT_PATHS for path in own):
-        return True  # an entry ahead of this one wrote the report
-    if CURSOR_PATH.as_posix() in own and all(is_evidence_path(path) for path in own):
+    own = changed
+    if queue_group:
+        parents = git(root, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
+        if len(parents) != 2:
+            raise ObservatoryError("a merge-queue run must judge a merge of the entry onto its group")
+        own = paths(parents[0], "HEAD")
+        if not any(path in REPORT_PATHS for path in own):
+            ahead = [c for c in git(root, "rev-list", "--no-merges", f"{git_base}..{parents[0]}",
+                                    "--", *REPORT_PATHS).splitlines() if c]
+            if ahead and all(receiver_shaped(paths(c)) for c in ahead):
+                return True
+            own = changed
+    if receiver_shaped(own):
         return True
     raise ObservatoryError(
         "a change may not commit provenance/pulp-observatory/reports/current.{json,md}: "
@@ -1861,6 +1879,15 @@ def main(argv: list[str] | None = None) -> int:
         help="UTC time at which to judge overdue events (default: the current time)",
     )
     verify_parser.add_argument(
+        "--queue-group",
+        action="store_true",
+        help=(
+            "HEAD is a merge-queue group: a merge of this entry onto the entries "
+            "ahead of it. Judge the report rule on the entry's own diff (merge-queue "
+            "runs only)"
+        ),
+    )
+    verify_parser.add_argument(
         "--time-budgets",
         choices=sorted(TIME_BUDGET_MODES),
         default="enforce",
@@ -1949,6 +1976,7 @@ def main(argv: list[str] | None = None) -> int:
                 time_budgets=args.time_budgets,
                 pending_event_scope=args.pending_event_scope,
                 allow_no_git_base=args.no_git_base,
+                queue_group=args.queue_group,
             )
         else:
             if args.events_only and not args.write:
