@@ -91,6 +91,100 @@ class EarlyProofTests(unittest.TestCase):
                 early, reason = classifier.early_proof(paths, CLASSES)
                 self.assertTrue(early, reason)
 
+    def test_a_changed_gpu_class_framework_test_runs_the_early_proof(self) -> None:
+        classes = json.dumps({"schema": "vellum.ctest-classes.v1", "classes": {
+            "pr-fast": ["vellum.a", "vellum.framework.cheap-thing"],
+            "gpu": ["vellum.framework.plugin-view-host-reentrant-paint"],
+            "slow": ["vellum.framework.slow-thing"]}})
+        for path, expected in (
+            ("tools/framework-tests/plugin_view_host_reentrant_paint_test.mm", True),
+            # A new test the base does not class yet.
+            ("tools/framework-tests/brand_new_test.cpp", True),
+            ("tools/framework-tests/cheap_thing_test.cpp", False),
+            ("tools/framework-tests/slow_thing_test.mm", False),
+            # Not a test source: helpers and the registration file stay cheap.
+            ("tools/framework-tests/framework_test.hpp", False),
+            ("tools/framework-tests/CMakeLists.txt", False),
+            # Product code the test exercises is outside this rule.
+            ("framework/core/view/platform/mac/gpu_plugin_editor_host_mac.mm", False),
+        ):
+            with self.subTest(path=path):
+                early, reason = classifier.early_proof([path], classes)
+                self.assertEqual(early, expected, reason)
+
+    def test_a_path_only_a_gpu_lane_test_covers_runs_the_early_proof(self) -> None:
+        coverage = {"vellum.rmlui.metal-effects": ["rmlui/tests/metal/metal_effects_test.cpp"],
+                    "vellum.threejs-native-demo-cube-capture": ["tools/mirror/consumer/threejs-demo/**"]}
+        manifest = {"schema": "vellum.ctest-classes.v1",
+                    "classes": {"pr-fast": ["vellum.a"], "gpu": sorted(coverage), "slow": []},
+                    "gpu-only-coverage": coverage}
+        paths = ["rmlui/tests/metal/metal_effects_test.cpp", "tools/mirror/consumer/threejs-demo/capture_test.cmake"]
+        for path in paths:
+            with self.subTest(path=path):
+                early, reason = classifier.early_proof(["docs/a.md", path], json.dumps(manifest))
+                self.assertTrue(early, reason)
+                self.assertIn("covered only by", reason)
+        # The control: the same paths with no map entry for them stay cheap.
+        without = {**manifest, "gpu-only-coverage": {}}
+        for path in paths:
+            with self.subTest(control=path):
+                early, reason = classifier.early_proof([path], json.dumps(without))
+                self.assertFalse(early, reason)
+
+    def test_the_repository_manifest_sends_gpu_lane_only_inputs_early(self) -> None:
+        manifest = (ROOT / "scripts/ctest_classes.json").read_text(encoding="utf-8")
+        for path, expected in (
+            ("rmlui/tests/metal/metal_effects_test.cpp", True),
+            ("tools/mirror/consumer/threejs-demo/capture_test.cmake", True),
+            ("cmake/CheckWgslRejects.cmake", True),
+            # The plug-in view host consumer program: the cheap lane runs
+            # vellum.mirror-install-consumer (cheap-lane-extra), so it stays cheap.
+            ("tools/mirror/consumer/plugin_view_host_main.mm", False),
+            ("docs/ci/local-first-actions.md", False),
+        ):
+            with self.subTest(path=path):
+                early, reason = classifier.early_proof([path], manifest)
+                self.assertEqual(early, expected, reason)
+
+    def test_an_ordinary_framework_change_stays_cheap(self) -> None:
+        # The map keeps the cheap lane's value: framework product code, which
+        # pr-fast tests also cover, is early only where a declared glob says
+        # a gpu-lane-only test alone covers it.
+        manifest = (ROOT / "scripts/ctest_classes.json").read_text(encoding="utf-8")
+        rules = classifier.gpu_only_coverage(manifest)
+        self.assertTrue(rules)
+        tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "framework/"], capture_output=True,
+                                 text=True, check=True).stdout.splitlines()
+        self.assertGreater(len(tracked), 100, "git ls-files saw framework/")
+        declared = {path for path in tracked if any(rule.fullmatch(path) for _, rule in rules)}
+        for path in ("framework/core/view/src/view.cpp",
+                     "framework/core/view/platform/mac/gpu_plugin_editor_host_mac.mm",
+                     "framework/core/view/platform/mac/window_host_mac.mm"):
+            with self.subTest(path=path):
+                self.assertIn(path, tracked)
+                self.assertNotIn(path, declared)
+                early, reason = classifier.early_proof([path], manifest)
+                self.assertFalse(early, reason)
+        # Only a few framework files are any gpu-lane-only test's own input.
+        self.assertLess(len(declared), 20, sorted(declared))
+
+    def test_globs_match_within_their_directories(self) -> None:
+        rule = classifier.glob_rule("tools/x/*.cmake")
+        self.assertTrue(rule.fullmatch("tools/x/a.cmake"))
+        self.assertFalse(rule.fullmatch("tools/x/sub/a.cmake"))
+        self.assertTrue(classifier.glob_rule("tools/x/**").fullmatch("tools/x/sub/a.cmake"))
+        self.assertFalse(classifier.glob_rule("tools/x/a?c").fullmatch("tools/x/a/c"))
+        self.assertFalse(classifier.glob_rule("a.b").fullmatch("aXb"))
+
+    def test_a_malformed_coverage_map_runs_the_early_proof(self) -> None:
+        base = {"schema": "vellum.ctest-classes.v1", "classes": {"pr-fast": ["vellum.a"]}}
+        for coverage in ([], {"t": "x/**"}, {"t": [1]}, {"t": [""]}, {"t": ["/abs"]}, {"t": ["a/../b"]}):
+            with self.subTest(coverage=coverage):
+                early, reason = classifier.early_proof(["docs/a.md"], json.dumps({**base, "gpu-only-coverage": coverage}))
+                self.assertTrue(early, reason)
+        early, reason = classifier.early_proof(["docs/a.md"], json.dumps(base))
+        self.assertFalse(early, reason)
+
     def test_cli_prints_one_word_and_an_old_base_exits_two(self) -> None:
         classes = Path(tempfile.mkdtemp()) / "classes.json"
         classes.write_text(CLASSES)
