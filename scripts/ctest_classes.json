@@ -549,6 +549,12 @@
     "vellum.framework.plugin-view-host-idle-after-click-required-failure": [
       "tools/framework-tests/plugin_view_host_idle_after_click_test.mm"
     ],
+    "vellum.framework.plugin-view-host-live-resize": [
+      "tools/framework-tests/plugin_view_host_live_resize_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-live-resize-required-failure": [
+      "tools/framework-tests/plugin_view_host_live_resize_test.mm"
+    ],
     "vellum.framework.plugin-view-host-offscreen": [
       "tools/framework-tests/plugin_view_host_offscreen_test.mm"
     ],
