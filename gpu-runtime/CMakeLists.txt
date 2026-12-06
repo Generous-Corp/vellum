@@ -275,16 +275,30 @@ if(GPU_RUNTIME_BUILD_TESTS)
             target_compile_definitions(gpu-runtime-device-release-test PRIVATE
                 GPU_RUNTIME_HOST_OWNS_DAWN_PROCS=1)
         endif()
-        # The queue cases need no GPU; the surface cases skip (77) without
-        # one, and fail instead where the build requires a GPU.
-        add_test(NAME gpu-runtime.device-release-queue COMMAND gpu-runtime-device-release-test queue)
-        set_tests_properties(gpu-runtime.device-release-queue PROPERTIES TIMEOUT 60)
-        add_test(NAME gpu-runtime.device-release COMMAND gpu-runtime-device-release-test surfaces)
+        # The surface cases skip (77) without a GPU, and fail instead where the
+        # build requires one.
+        add_test(NAME gpu-runtime.device-release COMMAND gpu-runtime-device-release-test)
         set_tests_properties(gpu-runtime.device-release PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
         if(VELLUM_REQUIRE_GPU)
             target_compile_definitions(gpu-runtime-device-release-test PRIVATE
                 GPU_RUNTIME_REQUIRE_GPU_DEVICE=1)
         endif()
+        # The queue cases need no GPU. They compile the queue with its test
+        # hooks, which the runtime itself is built without.
+        add_executable(gpu-runtime-device-release-queue-test
+            tests/device_release_queue_test.cpp src/device_release.cpp)
+        target_include_directories(gpu-runtime-device-release-queue-test PRIVATE src)
+        target_compile_features(gpu-runtime-device-release-queue-test PRIVATE cxx_std_20)
+        target_compile_definitions(gpu-runtime-device-release-queue-test PRIVATE
+            GPU_RUNTIME_DEVICE_RELEASE_TEST_HOOKS=1)
+        add_test(NAME gpu-runtime.device-release-queue
+            COMMAND gpu-runtime-device-release-queue-test queue)
+        set_tests_properties(gpu-runtime.device-release-queue PROPERTIES TIMEOUT 60)
+        add_test(NAME gpu-runtime.device-release-shutdown-overlap
+            COMMAND gpu-runtime-device-release-queue-test overlap)
+        set_tests_properties(gpu-runtime.device-release-shutdown-overlap PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS handoff racing shutdown"
+            FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 60)
         if(APPLE)
             # A plug-in links gpu-runtime statically and can be unloaded right
             # after its editor closes: the module carries its own copy of the
@@ -294,10 +308,14 @@ if(GPU_RUNTIME_BUILD_TESTS)
                 tests/device_release_module.cpp src/device_release.cpp)
             target_include_directories(gpu-runtime-device-release-module PRIVATE src)
             target_compile_features(gpu-runtime-device-release-module PRIVATE cxx_std_20)
+            target_compile_definitions(gpu-runtime-device-release-module PRIVATE
+                GPU_RUNTIME_DEVICE_RELEASE_TEST_HOOKS=1)
             add_executable(gpu-runtime-device-release-unload-test
                 tests/device_release_unload_test.cpp src/device_release.cpp)
             target_include_directories(gpu-runtime-device-release-unload-test PRIVATE src)
             target_compile_features(gpu-runtime-device-release-unload-test PRIVATE cxx_std_20)
+            target_compile_definitions(gpu-runtime-device-release-unload-test PRIVATE
+                GPU_RUNTIME_DEVICE_RELEASE_TEST_HOOKS=1)
             add_test(NAME gpu-runtime.device-release-unload
                 COMMAND gpu-runtime-device-release-unload-test unload
                     $<TARGET_FILE:gpu-runtime-device-release-module>)

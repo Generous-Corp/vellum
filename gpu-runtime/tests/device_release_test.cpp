@@ -1,7 +1,7 @@
 // A GpuSurface hands its Dawn device to the device-release queue when it is
 // destroyed, so the thread that destroys it does not wait for the device's
-// worker threads to be joined. Releases run one at a time, in order, all of
-// them finish, and the backlog stays bounded.
+// worker threads to be joined. Every device is released and the backlog stays
+// bounded. The queue's own cases are in device_release_queue_test.cpp.
 
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <gpu_runtime/gpu_surface.hpp>
@@ -10,20 +10,13 @@
 #include "webgpu/webgpu_cpp.h"
 
 #include <atomic>
-#include <chrono>
-#include <cstring>
 #include <cstdio>
-#include <mutex>
 #include <string>
-#include <thread>
-#include <vector>
 
 namespace {
 
 using gpu_runtime::detail::device_release_stats;
-using gpu_runtime::detail::release_device_in_background;
 using gpu_runtime::detail::wait_for_device_releases;
-using Clock = std::chrono::steady_clock;
 
 int failures = 0;
 
@@ -32,64 +25,6 @@ void check(bool condition, const char* what) {
         std::fprintf(stderr, "FAIL: %s\n", what);
         ++failures;
     }
-}
-
-void slow_releases_do_not_block_the_caller() {
-#if defined(__APPLE__)
-    const auto before = device_release_stats();
-    const auto caller = std::this_thread::get_id();
-    std::atomic<bool> off_caller{true};
-    // Each release waits (bounded) until the caller has returned from every
-    // handoff. Released inline, the first one would see the flag unset.
-    std::atomic<bool> handoffs_returned{false};
-    std::atomic<bool> ran_before_handoffs_returned{false};
-    std::mutex order_lock;
-    std::vector<int> order;
-    for (int i = 0; i < 4; ++i) {
-        release_device_in_background([&, i] {
-            if (std::this_thread::get_id() == caller) off_caller = false;
-            const auto deadline = Clock::now() + std::chrono::seconds(5);
-            while (!handoffs_returned.load() && Clock::now() < deadline)
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            if (!handoffs_returned.load()) ran_before_handoffs_returned = true;
-            const std::lock_guard<std::mutex> lock(order_lock);
-            order.push_back(i);
-        });
-    }
-    handoffs_returned = true;
-    wait_for_device_releases();
-    check(!ran_before_handoffs_returned.load(), "a handoff waited for its release to run");
-    check(off_caller.load(), "a release ran on the thread that handed it over");
-    check(order == std::vector<int>({0, 1, 2, 3}), "releases did not run one at a time, in order");
-    const auto after = device_release_stats();
-    check(after.handed_over - before.handed_over == 4, "the queue did not count four handoffs");
-    check(after.completed - before.completed == 4, "not every release completed");
-#endif
-}
-
-void a_burst_of_releases_keeps_a_bounded_backlog() {
-#if defined(__APPLE__)
-    wait_for_device_releases();
-    const auto before = device_release_stats();
-    std::atomic<int> ran{0};
-    for (int i = 0; i < 12; ++i) {
-        release_device_in_background([&] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(30));
-            ++ran;
-        });
-    }
-    wait_for_device_releases();
-    const auto after = device_release_stats();
-    check(ran.load() == 12, "a release in the burst did not run");
-    check(after.peak_pending <= gpu_runtime::detail::kMaxPendingDeviceReleases,
-          "more releases waited on the queue than its bound");
-    // The first four fill the queue at once; the fifth arrives while the first
-    // is still sleeping, so at least that one runs on the calling thread.
-    check(after.inline_released - before.inline_released >= 1,
-          "a handoff past the bound did not run on the calling thread");
-    check(after.completed - before.completed == after.handed_over - before.handed_over,
-          "a queued release did not complete");
-#endif
 }
 
 bool gpu_device_available() {
@@ -186,14 +121,7 @@ constexpr int kNoGpu = 1;
 constexpr int kNoGpu = 77;
 #endif
 
-int main(int argc, char** argv) {
-    const bool surfaces = argc >= 2 && std::strcmp(argv[1], "surfaces") == 0;
-    if (!surfaces) {
-        slow_releases_do_not_block_the_caller();
-        a_burst_of_releases_keeps_a_bounded_backlog();
-        if (failures == 0) std::printf("PASS device release queue\n");
-        return failures == 0 ? 0 : 1;
-    }
+int main() {
     std::string error;
     if (!gpu_runtime::register_native_dawn_bootstrap("org.vellum.device-release-test", &error)) {
         std::printf("%s Dawn bootstrap unavailable: %s\n", kNoGpu == 77 ? "SKIP" : "FAIL", error.c_str());
