@@ -1470,9 +1470,10 @@ def refuse_report_edit(root: Path, git_base: str | None, *, queue_group: bool = 
     In a merge-queue run (`queue_group`) HEAD merges this entry onto the entries
     ahead of it, so the net diff against main also holds their files. The entry
     is judged on what it adds itself (the diff from the first parent). A report
-    written by an entry ahead is accepted only when every commit that wrote it is
-    itself the receiver's evidence-only shape, so the rule does not rest on the
-    queue ejecting a bad entry ahead. Outside the queue the whole diff is judged.
+    written by an entry ahead is accepted only when every entry that wrote it is
+    itself the receiver's evidence-only shape, judged per entry (its whole diff from
+    its own first parent), so the rule does not rest on the queue ejecting a bad
+    entry ahead. Outside the queue the whole diff is judged.
     """
     if git_base is None:
         return False
@@ -1495,9 +1496,12 @@ def refuse_report_edit(root: Path, git_base: str | None, *, queue_group: bool = 
             raise ObservatoryError("a merge-queue run must judge a merge of the entry onto its group")
         own = paths(parents[0], "HEAD")
         if not any(path in REPORT_PATHS for path in own):
-            ahead = [c for c in git(root, "rev-list", "--no-merges", f"{git_base}..{parents[0]}",
-                                    "--", *REPORT_PATHS).splitlines() if c]
-            if ahead and all(receiver_shaped(paths(c)) for c in ahead):
+            # Judge each entry ahead as a whole (its group merge, or its commit
+            # when it lands as one), not commit by commit: a split commit or a
+            # merge that hides an edit is refused here as it is in its own run.
+            ahead = git(root, "rev-list", "--first-parent", f"{git_base}..{parents[0]}").splitlines()
+            writers = [g for g in ahead if any(p in REPORT_PATHS for p in paths(f"{g}^", g))]
+            if writers and all(receiver_shaped(paths(f"{g}^", g)) for g in writers):
                 return True
             own = changed
     if receiver_shaped(own):

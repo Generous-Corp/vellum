@@ -3424,6 +3424,25 @@ class ReportReceiverOnlyTests(unittest.TestCase):
                                vellum_tail_policy="coverage", time_budgets="report", queue_group=True,
                                check_now=datetime(2026, 10, 11, 1, 0, tzinfo=timezone.utc))
 
+    def test_an_entry_ahead_that_splits_evidence_from_code_is_refused_behind_it(self) -> None:
+        # Entry A lands as one merge holding an evidence-only commit and a code
+        # commit. Judged per commit it looks like the receiver; judged as an
+        # entry it holds code, so B behind it must refuse the report.
+        target, now_text = self.queue_group({}, "split-a")
+        observatory.reconcile(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum,
+                              pulp_target=self.pulp_head, vellum_target=target, now_text=now_text, write=True)
+        commit_all(self.root, "evidence-only commit")
+        write(self.root / "entry_a_code.txt", "code in the same entry\n")
+        commit_all(self.root, "code commit")
+        run(self.root, "git", "checkout", "-q", "-b", "split-b", self.base)
+        write(self.root / "entry_b.txt", "entry B is unrelated\n")
+        commit_all(self.root, "entry B")
+        run(self.root, "git", "checkout", "-q", "--detach", self.base)
+        subprocess.run(["git", "merge", "-q", "--no-ff", "--no-edit", "split-a-entry"], cwd=self.root, check=True)
+        subprocess.run(["git", "merge", "-q", "--no-ff", "--no-edit", "split-b"], cwd=self.root, check=True)
+        with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
+            self.verify_group(target, now_text)
+
     def test_a_net_zero_report_edit_on_the_branch_does_not_become_the_anchor(self) -> None:
         # The branch edits the report in a commit dated in the future, next to a
         # resolution, then restores the report. Its net diff leaves the report
