@@ -1234,8 +1234,9 @@ jobs:
         id: tests
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         env:
-          # Pull requests and queue runs split unless the variable says
-          # otherwise; setting it to `off` makes every run serial again.
+          # A dispatch's own input wins; then the repository variable, for
+          # every other event; unset, pull requests and queue runs split and
+          # everything else is serial.
           CTEST_PARALLEL_SETTING: ${{ (github.event_name == 'workflow_dispatch' && inputs.ctest_parallel) || vars.VELLUM_CTEST_PARALLEL || ((github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'split') || 'off' }}
         run: |
           set -uo pipefail
