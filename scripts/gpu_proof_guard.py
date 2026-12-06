@@ -75,6 +75,13 @@ GPU_ONLY_STEPS = frozenset({
 GPU_ONLY_JOBS = frozenset({"sterile-consumer"})
 # The required proof jobs; the only jobs whose failure the retry judges.
 PROOF_JOBS = frozenset({"gpu-macos-arm64", "sterile-consumer"})
+# The step that stops the proof of a merge group the queue has destroyed. A
+# queue run that failed there and nowhere else was not an entry the queue
+# could land, so it is neither a decided run nor an ejection. It is counted on
+# its own: more stops in a day than STOPPED_LIMIT suggests the step is
+# stopping live groups, and alarms.
+DESTROYED_GROUP_STEP = "Stop a proof whose merge group no longer exists"
+STOPPED_LIMIT = 3
 
 Api = Callable[[str], Any]
 Post = Callable[[str, dict[str, Any] | None], Any]
@@ -150,6 +157,16 @@ def gpu_only_failures(jobs: list[dict[str, Any]]) -> list[str]:
     return found
 
 
+def stopped_destroyed_group(jobs: list[dict[str, Any]]) -> bool:
+    """Whether a run failed only because its merge group no longer existed."""
+    failed = [job for job in jobs if job.get("conclusion") == "failure"]
+    return bool(failed) and all(
+        job.get("name") == "gpu-macos-arm64"
+        and [step.get("name") for step in job.get("steps") or [] if step.get("conclusion") == "failure"]
+        == [DESTROYED_GROUP_STEP]
+        for job in failed)
+
+
 def completed_runs(api: Api, repository: str, event: str, since: datetime) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     for page in range(1, 11):
@@ -166,11 +183,21 @@ def completed_runs(api: Api, repository: str, event: str, since: datetime) -> li
 def evaluate(queue_runs: list[dict[str, Any]], main_runs: list[dict[str, Any]],
              jobs_of: Callable[[int], list[dict[str, Any]]]) -> dict[str, Any]:
     """The three alarms over completed queue runs and completed pushes to main."""
-    decided = [run for run in queue_runs if run.get("conclusion") in ("success", "failure")]
+    cache: dict[int, list[dict[str, Any]]] = {}
+
+    def jobs(run: dict[str, Any]) -> list[dict[str, Any]]:
+        if run["id"] not in cache:
+            cache[run["id"]] = jobs_of(run["id"])
+        return cache[run["id"]]
+
+    stopped = [run for run in queue_runs
+               if run.get("conclusion") == "failure" and stopped_destroyed_group(jobs(run))]
+    decided = [run for run in queue_runs if run.get("conclusion") == "success"
+               or (run.get("conclusion") == "failure" and run not in stopped)]
     ejected = [run for run in decided if run["conclusion"] == "failure"]
     escapes: list[str] = []
     for run in [*ejected, *(r for r in main_runs if r.get("conclusion") == "failure")]:
-        found = gpu_only_failures(jobs_of(run["id"]))
+        found = gpu_only_failures(jobs(run))
         if found:
             escapes.append(f"run {run['id']}: {found[0]}")
     alarms = []
@@ -180,8 +207,11 @@ def evaluate(queue_runs: list[dict[str, Any]], main_runs: list[dict[str, Any]],
         alarms.append("a GPU-only failure reached the queue or main: " + "; ".join(escapes))
     if len(decided) >= 5 and len(ejected) * 10 > len(decided):
         alarms.append(f"{len(ejected)} of {len(decided)} queue runs failed (limit 1 in 10)")
-    return {"queue_runs": len(decided), "ejected": len(ejected), "gpu_only_escapes": escapes,
-            "alarms": alarms}
+    if len(stopped) > STOPPED_LIMIT:
+        alarms.append(f"{len(stopped)} queue proofs stopped as destroyed merge groups "
+                      f"(limit {STOPPED_LIMIT}); the stop may be reading live groups as destroyed")
+    return {"queue_runs": len(decided), "ejected": len(ejected), "stopped": len(stopped),
+            "gpu_only_escapes": escapes, "alarms": alarms}
 
 
 def alarms(*, repository: str, hours: int, api: Api, now: datetime | None = None) -> dict[str, Any]:
