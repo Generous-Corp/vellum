@@ -918,10 +918,19 @@ public:
                                         "height", static_cast<int64_t>(size_.height));
             const bool reached = present_cpu_frame();
             if (reached) {
-                if (presented_frame_count_++ == 0)
+                ++presented_frame_count_;
+                // As on the GPU path: the open ends at the first frame that
+                // can be seen, inside a parent view or an offscreen host.
+                if (!first_present_marked_ && (offscreen_ || view_.superview != nil)) {
+                    first_present_marked_ = true;
                     vellum_native_trace_instant("editor_first_present", "");
+                }
                 if (settling_depth_ == 0 && view_.superview != nil)
                     live_frame_presented_ = true;
+            } else {
+                // A frame that does not reach output answers nothing, as on
+                // the GPU path: the queued frame still runs.
+                restore_queued_paint();
             }
             clear_pending_dirty();
             return reached;
@@ -1173,6 +1182,9 @@ private:
     // view's insertion and its first contents reach the window server
     // together without any wait.
     bool present_cpu_frame() {
+        // VELLUM_TEST_CPU_FRAME_FAILS=1 makes a CPU frame miss output, for tests.
+        if (const char* v = std::getenv("VELLUM_TEST_CPU_FRAME_FAILS"); v && v[0] == '1')
+            return false;
         auto pixels = std::make_unique<std::vector<uint8_t>>();
         uint32_t w = 0, h = 0;
         if (!rasterize_scene(kBGRA_8888_SkColorType, *pixels, w, h)) return false;

@@ -16,6 +16,8 @@
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/runtime/log.hpp>
+#include <vellum/runtime/trace.hpp>
+#include <vellum/runtime/trace_session.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
 #include <vellum/view/widgets.hpp>
@@ -31,6 +33,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <optional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -222,6 +228,89 @@ FRAMEWORK_TEST(a_cpu_editor_paints_again_only_when_asked) {
     host->repaint();
     run_queued_frames();
     CHECK(root.paints == settled + 1);
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+// The bytes of a trace recorded around `run`, or nullopt when tracing is
+// compiled out (the marks are then no-ops and no session starts).
+template <typename Run> std::optional<std::string> trace_bytes_around(Run&& run) {
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("vellum-cpu-first-present-" + std::to_string(std::rand()) + ".pftrace");
+    std::filesystem::remove(path);
+    const bool started = vellum::runtime::Tracing::start({}, path.string(), 4096u);
+    run();
+    const auto stopped = vellum::runtime::Tracing::stop();
+    if (!vellum::runtime::kTracingEnabled) {
+        CHECK(!started);
+        return std::nullopt;
+    }
+    CHECK(started && stopped.ok);
+    std::ifstream in(stopped.path, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::filesystem::remove(path);
+    return bytes;
+}
+
+// As on the GPU path: a CPU editor's open ends at its first frame that can be
+// seen, marked once. A frame presented before the view has a parent is
+// composited nowhere and does not mark it.
+FRAMEWORK_TEST(a_cpu_editor_marks_editor_first_present_once_in_its_parent) {
+    SceneRoot root;
+    auto host = make_host(root, false);
+    const auto unparented = trace_bytes_around([&] { host->present_first_frame(); });
+    // Control: that frame presented, so an absent mark is not an absent frame.
+    CHECK(host->presented_frame_count() >= 1);
+    if (!unparented) {
+        std::printf("SKIP editor_first_present: tracing compiled out\n");
+        return;
+    }
+    CHECK(unparented->find("editor_first_present") == std::string::npos);
+    NSWindow* window = shown_window();
+    const auto attached = trace_bytes_around(
+        [&] { host->attach_to_parent((__bridge void*)window.contentView); });
+    CHECK(attached && attached->find("editor_first_present") != std::string::npos);
+    const auto before = host->presented_frame_count();
+    const auto later = trace_bytes_around([&] { CHECK(host->present_first_frame()); });
+    CHECK(host->presented_frame_count() == before + 1); // control: a frame was presented
+    CHECK(later && later->find("editor_first_present") == std::string::npos);
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+// A repaint request queues a frame; a paint the host makes itself before that
+// frame runs answers it. When that paint does not reach output, the queued
+// frame still runs and presents, as it does on the GPU path.
+FRAMEWORK_TEST(a_queued_repaint_survives_a_cpu_paint_that_does_not_reach_output) {
+    SceneRoot root;
+    auto host = make_host(root, false);
+    NSWindow* window = shown_window();
+    host->attach_to_parent((__bridge void*)window.contentView);
+    run_queued_frames();
+
+    // Control: a request on its own presents one queued frame.
+    std::size_t before = host->presented_frame_count();
+    host->repaint();
+    run_queued_frames();
+    CHECK(host->presented_frame_count() == before + 1);
+
+    // Control: a paint that reaches output answers the queued frame.
+    before = host->presented_frame_count();
+    host->repaint();
+    CHECK(host->present_first_frame());
+    run_queued_frames();
+    CHECK(host->presented_frame_count() == before + 1);
+
+    before = host->presented_frame_count();
+    host->repaint();
+    ::setenv("VELLUM_TEST_CPU_FRAME_FAILS", "1", 1);
+    const bool reached = host->present_first_frame();
+    ::unsetenv("VELLUM_TEST_CPU_FRAME_FAILS");
+    CHECK(!reached);
+    run_queued_frames();
+    CHECK(host->presented_frame_count() == before + 1);
     host->detach();
     host.reset();
     [window close];
