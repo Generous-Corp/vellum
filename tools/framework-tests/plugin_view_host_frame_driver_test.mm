@@ -566,8 +566,10 @@ FRAMEWORK_TEST(a_deferred_editor_ticks_its_subscribers_and_presents_nothing_unti
 }
 
 // Held drag motion is delivered when the driver stops, and the editor it
-// reaches may destroy the host. Neither detach nor a reparent may touch the
-// host afterwards.
+// reaches may destroy the host. Neither detach nor a reparent, direct or
+// through try_attach_to_parent(), may touch the host afterwards. The closed
+// host's storage is quarantined until the call returns, so a read of it
+// crashes.
 class DestroyOnDrag : public Counter {
 public:
     void on_mouse_event(const MouseEvent& e) override {
@@ -580,7 +582,7 @@ public:
     std::function<void()> on_drag;
 };
 
-enum class Leave { detach, reparent };
+enum class Leave { detach, reparent, try_reparent };
 
 void destroy_host_from_held_drag(Leave leave) {
     DestroyOnDrag root;
@@ -600,12 +602,24 @@ void destroy_host_from_held_drag(Leave leave) {
     for (int i = 0; i < 3; ++i)
         [editor.view mouseDragged:editor.mouse_at(NSEventTypeLeftMouseDragged, 21 + i, 50)];
     Editor* e = &editor;
-    root.on_drag = [e] { e->host.reset(); };
+    bool quarantined = false;
+    root.on_drag = [e, &quarantined] {
+        void* storage = e->host.get();
+        quarantine::arm();
+        e->host.reset();
+        quarantined = quarantine::holds(storage);
+    };
     ControlledWindow* other = Editor::make_window();
+    bool attached = false;
     if (leave == Leave::detach)
         editor.host->detach();
-    else
+    else if (leave == Leave::reparent)
         editor.host->attach_to_parent((__bridge void*)other.contentView);
+    else
+        attached = editor.host->try_attach_to_parent((__bridge void*)other.contentView);
+    quarantine::disarm();
+    CHECK(quarantined);  // control: the host was closed and its storage held
+    CHECK(!attached);    // a closed host is not attached
     CHECK(editor.host == nullptr);
     CHECK(root.frame_clock() == nullptr);
     // Frames the destroyed host had queued must find nothing to run.
@@ -635,7 +649,10 @@ public:
 // views' clock-change hooks. When a hook closes the editor, the host touches
 // nothing of itself afterwards. The closed host's storage is quarantined
 // until the call returns, so a read of it crashes.
-void close_editor_from_clock_hook(bool on_reattach) {
+enum class Rejoin { detach, reattach, try_reattach };
+
+void close_editor_from_clock_hook(Rejoin rejoin) {
+    const bool on_reattach = rejoin != Rejoin::detach;
     ClosingOnClockChange root;
     Editor editor;
     if (!editor.open(root)) return;
@@ -652,11 +669,15 @@ void close_editor_from_clock_hook(bool on_reattach) {
     };
     // The test holds the view no longer: only the host keeps it alive.
     editor.view = nil;
-    if (on_reattach)
+    bool attached = false;
+    if (rejoin == Rejoin::reattach)
         editor.host->attach_to_parent((__bridge void*)editor.window.contentView);
+    else if (rejoin == Rejoin::try_reattach)
+        attached = editor.host->try_attach_to_parent((__bridge void*)editor.window.contentView);
     else
         editor.host->detach();
     quarantine::disarm();
+    CHECK(!attached);  // a closed host is not attached
     std::printf("%s: closed by the clock-change hook %d, its storage quarantined %d\n",
                 on_reattach ? "reattached" : "detached", closed, quarantined);
     CHECK(closed);
@@ -668,15 +689,23 @@ void close_editor_from_clock_hook(bool on_reattach) {
 }
 
 FRAMEWORK_TEST(a_clock_change_hook_may_close_the_editor_while_it_detaches) {
-    close_editor_from_clock_hook(false);
+    close_editor_from_clock_hook(Rejoin::detach);
 }
 
 FRAMEWORK_TEST(a_clock_change_hook_may_close_the_editor_while_it_reattaches) {
-    close_editor_from_clock_hook(true);
+    close_editor_from_clock_hook(Rejoin::reattach);
+}
+
+FRAMEWORK_TEST(a_clock_change_hook_may_close_the_editor_while_try_attach_reattaches) {
+    close_editor_from_clock_hook(Rejoin::try_reattach);
 }
 
 FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_a_reparent_is_safe) {
     destroy_host_from_held_drag(Leave::reparent);
+}
+
+FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_try_attach_is_safe) {
+    destroy_host_from_held_drag(Leave::try_reparent);
 }
 
 // Records the GPU surface size each frame is painted at.

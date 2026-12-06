@@ -725,6 +725,14 @@ public:
         }
         repaint();
     }
+    // Attaching can destroy this host (a clock-change hook, or held drag
+    // motion delivered when the link stops), so the base class's
+    // attach-then-ask would ask a freed host.
+    bool try_attach_to_parent(NativeViewHandle parent) override {
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        attach_to_parent(parent);
+        return alive->load(std::memory_order_acquire) && is_attached();
+    }
     bool is_attached() const noexcept override { return view_ && view_.superview != nil; }
     void detach() override {
         // Held drag motion is delivered by the stop; the editor may destroy
