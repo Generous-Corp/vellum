@@ -916,7 +916,7 @@ jobs:
 
       - name: Install the pinned Emscripten SDK
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
-        timeout-minutes: 40
+        timeout-minutes: 60
         shell: bash
         run: |
           set -euo pipefail
