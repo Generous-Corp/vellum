@@ -1468,10 +1468,21 @@ def refuse_report_edit(root: Path, git_base: str | None) -> bool:
     """
     if git_base is None:
         return False
-    changed = [path for path in git(root, "diff", "--name-only", "--no-renames", git_base, "HEAD").splitlines() if path]
+    def paths_between(left: str, right: str) -> list[str]:
+        return [p for p in git(root, "diff", "--name-only", "--no-renames", left, right).splitlines() if p]
+
+    changed = paths_between(git_base, "HEAD")
     if not any(path in REPORT_PATHS for path in changed):
         return False
-    if CURSOR_PATH.as_posix() in changed and all(is_evidence_path(path) for path in changed):
+    # A merge-queue group is a merge of this entry onto the entries ahead of
+    # it, so its net diff against main also holds their files. Each entry was
+    # judged in its own group; this one is judged on what it adds itself, the
+    # diff from the first parent. Anywhere else the change is the whole diff.
+    parents = git(root, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
+    own = paths_between(parents[0], "HEAD") if len(parents) == 2 else changed
+    if not any(path in REPORT_PATHS for path in own):
+        return True  # an entry ahead of this one wrote the report
+    if CURSOR_PATH.as_posix() in own and all(is_evidence_path(path) for path in own):
         return True
     raise ObservatoryError(
         "a change may not commit provenance/pulp-observatory/reports/current.{json,md}: "

@@ -3331,6 +3331,63 @@ class ReportReceiverOnlyTests(unittest.TestCase):
                                    pulp_target=self.pulp_head, vellum_target=third, vellum_tail_policy=policy,
                                    check_now=now + timedelta(minutes=1), time_budgets="report")
 
+    def queue_group(self, entry_files: dict, name: str) -> tuple[str, str]:
+        """A merge group: an unrelated entry ahead, then this entry merged onto it."""
+        run(self.root, "git", "checkout", "-q", "-b", f"{name}-entry", self.base)
+        for rel, text in entry_files.items():
+            write(self.root / rel, text)
+        write(self.vellum / f"graphics/{name}.cpp", "int x = 1;\n")
+        target = commit_all(self.vellum, f"{name}: main lands another mapped change")
+        now = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=2)
+        return target, now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def merged_group(self, name: str) -> None:
+        run(self.root, "git", "checkout", "-q", "--detach", self.base)
+        write(self.root / "unrelated_entry.txt", "an entry ahead in the queue\n")
+        commit_all(self.root, "an unrelated entry ahead")
+        merged = subprocess.run(["git", "merge", "-q", "--no-ff", "--no-edit", f"{name}-entry"], cwd=self.root,
+                                capture_output=True, text=True)
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+
+    def verify_group(self, target: str, now_text: str) -> None:
+        now = datetime.strptime(now_text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        observatory.verify(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum, git_base=self.base,
+                           pulp_target=self.pulp_head, vellum_target=target, vellum_tail_policy="coverage",
+                           check_now=now + timedelta(minutes=1), time_budgets="report")
+
+    def test_a_queue_group_with_an_unrelated_entry_ahead_still_accepts_the_reconciliation(self) -> None:
+        target, now_text = self.queue_group({}, "receiver")
+        observatory.reconcile(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum,
+                              pulp_target=self.pulp_head, vellum_target=target, now_text=now_text, write=True)
+        commit_all(self.root, "chore(provenance): coalesce Pulp observatory evidence")
+        self.merged_group("receiver")
+        self.verify_group(target, now_text)
+
+    def test_a_pull_request_pairing_an_evidence_commit_with_a_code_commit_is_refused(self) -> None:
+        # Control for the relaxation: the receiver-shaped commit is accepted
+        # alone (above), but another branch cannot smuggle a report edit in
+        # beside code, in a queue group or as a plain pull request.
+        target, now_text = self.queue_group({}, "abuse")
+        observatory.reconcile(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum,
+                              pulp_target=self.pulp_head, vellum_target=target, now_text=now_text, write=True)
+        commit_all(self.root, "evidence-only commit")
+        write(self.root / "code_change.txt", "a separate code commit on the same branch\n")
+        commit_all(self.root, "a code commit")
+        with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
+            self.verify_group(target, now_text)  # plain pull request shape: HEAD is the branch tip
+        self.merged_group("abuse")
+        with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
+            self.verify_group(target, now_text)  # queue group shape
+
+    def test_an_unrelated_entry_that_rewrites_the_report_is_still_refused(self) -> None:
+        run(self.root, "git", "checkout", "-q", "-b", "group-bad", self.base)
+        path = self.root / observatory.REPORT_JSON_PATH
+        write_json(path, {**json.loads(path.read_text()), "pending": 0})
+        write(self.root / "unrelated_entry.txt", "mixed into the same commit\n")
+        commit_all(self.root, "regenerate the report and change something else")
+        with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
+            self.verify(self.base)
+
     def test_a_net_zero_report_edit_on_the_branch_does_not_become_the_anchor(self) -> None:
         # The branch edits the report in a commit dated in the future, next to a
         # resolution, then restores the report. Its net diff leaves the report
