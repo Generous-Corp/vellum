@@ -56,6 +56,22 @@ set_tests_properties(vellum.framework.web-view-header-consumer PROPERTIES LABELS
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     web_view_header_consumer_test.cpp)
 
+# Logging stays usable, unchanged, for a consumer that only includes the
+# header and does not link the runtime library.
+add_executable(vellum-framework-runtime-log-header-consumer-test
+    runtime_log_header_consumer_test.cpp)
+target_include_directories(vellum-framework-runtime-log-header-consumer-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/framework/core/runtime/include"
+    "${PROJECT_SOURCE_DIR}/framework/core/platform/include")
+set_target_properties(vellum-framework-runtime-log-header-consumer-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.runtime-log-header-consumer
+    COMMAND vellum-framework-runtime-log-header-consumer-test)
+set_tests_properties(vellum.framework.runtime-log-header-consumer PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    runtime_log_header_consumer_test.cpp)
+
 # Exercise the non-macOS stub on every test host without linking the native
 # view library, whose detector would otherwise mask a missing stub symbol.
 add_executable(vellum-framework-web-view-backend-stub-test
@@ -571,7 +587,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
         target_compile_options(vellum-framework-plugin-view-host-reentrant-paint-test PRIVATE -fobjc-arc)
         target_link_libraries(vellum-framework-plugin-view-host-reentrant-paint-test PRIVATE
-            "-framework AppKit")
+            "-framework AppKit" "-framework CoreVideo")
         set_tests_properties(vellum.framework.plugin-view-host-reentrant-paint PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-reentrant-paint)
@@ -598,10 +614,30 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
         target_compile_options(vellum-framework-plugin-view-host-idle-after-click-test PRIVATE -fobjc-arc)
         target_link_libraries(vellum-framework-plugin-view-host-idle-after-click-test PRIVATE
-            "-framework AppKit")
+            "-framework AppKit" "-framework CoreVideo")
         set_tests_properties(vellum.framework.plugin-view-host-idle-after-click PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-idle-after-click)
+        # A plug-in editor with a FrameClock subscriber is driven by a display
+        # link: subscribers tick once per refresh, a second repaint source adds
+        # no frames, and a static editor presents nothing. The window is never
+        # ordered in.
+        vellum_add_framework_test(plugin-view-host-frame-driver
+            SOURCES plugin_view_host_frame_driver_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-frame-driver-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-plugin-view-host-frame-driver-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-frame-driver-test PRIVATE
+            "-framework AppKit" "-framework CoreVideo")
+        # A host whose link stopped waits out each case's deadline before it
+        # fails; the timeout leaves room for that so the failures are reported.
+        # Freed memory is scribbled, so a host read after a callback closed it
+        # crashes instead of reading what it held.
+        set_tests_properties(vellum.framework.plugin-view-host-frame-driver PROPERTIES
+            TIMEOUT 120
+            ENVIRONMENT "MallocScribble=1")
+        vellum_framework_gpu_probe(plugin-view-host-frame-driver)
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
             "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
@@ -610,8 +646,8 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "plugin_view_host_first_mouse_test.mm"
             "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
             "plugin_view_host_live_resize_test.mm"
-            "plugin_view_host_idle_after_click_test.mm"
-            "editor_trace_slices_test.mm")
+            "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
+            "plugin_view_host_frame_driver_test.mm")
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
@@ -620,9 +656,9 @@ else()
             "plugin_view_host_cpu_paint_test.mm"
         "plugin_view_host_first_mouse_test.mm"
         "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
-            "plugin_view_host_live_resize_test.mm"
-            "plugin_view_host_idle_after_click_test.mm"
-        "editor_trace_slices_test.mm")
+        "plugin_view_host_live_resize_test.mm"
+        "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
+        "plugin_view_host_frame_driver_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
@@ -846,6 +882,12 @@ vellum_add_framework_test(design-codegen-web-grid
 vellum_add_framework_test(design-frame-host-param
     SOURCES design_frame_host_param_test.cpp
     UNITS Vellum::MirrorView_core Vellum::Value)
+
+# The test image and unit libraries must observe the same process-wide state
+# through the out-of-line accessors used when inline visibility is hidden.
+vellum_add_framework_test(singleton-across-images
+    SOURCES singleton_across_images_test.cpp
+    UNITS Vellum::MirrorView_core Vellum::MirrorState_core Vellum::Value)
 
 vellum_add_framework_test(host-param-surface-model
     SOURCES host_param_surface_model_test.cpp

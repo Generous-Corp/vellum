@@ -15,6 +15,7 @@
 // true, so a flag check cannot quietly end a frame that is still using the
 // freed host.
 
+#include "frame_timing_environment.hpp"
 #include "framework_test.hpp"
 #include "test_layout.hpp"
 
@@ -662,7 +663,10 @@ FRAMEWORK_TEST(hover_dependent_layout_settles_a_bounded_number_of_times) {
     editor.host->set_design_viewport(200, 100);
     const auto transitions = [&] { return a->enters + b->enters; };
 
+    // Each wait gives the chain until the deadline to start, then time to
+    // run on past its bound if it does not stop.
     [editor.view mouseMoved:moved_at(editor.view, 90, 50)];
+    framework_test::run_main_loop_until([&] { return transitions() >= 2; });
     run_main_loop_for(0.2);
     const int settled = transitions();
     CHECK(settled >= 2);  // it did oscillate
@@ -670,6 +674,7 @@ FRAMEWORK_TEST(hover_dependent_layout_settles_a_bounded_number_of_times) {
 
     [editor.view mouseMoved:moved_at(editor.view, 90, 50)];
     const int after_move = transitions();
+    framework_test::run_main_loop_until([&] { return transitions() > after_move; });
     run_main_loop_for(0.2);
     CHECK(transitions() > after_move);       // input settles again
     CHECK(transitions() <= after_move + 3);  // and stops again

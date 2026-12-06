@@ -101,7 +101,7 @@ sdk/lib/libvellum-*.a
 sdk/bin/vellum-app-host             # pinned-Skia mode
 sdk/lib/libvellum-authoring.dylib   # pinned-Skia mode
 sdk/lib/libvellum-gpu.dylib         # pinned-Skia mode
-sdk/share/vellum/runtime-images.json # installed paths for the provider and required mirror units
+sdk/share/vellum/runtime-images.json # installed paths and compile_definitions for raw-path consumers
 sdk/lib/libvellum-skia-dawn-provider-<identity>.dylib # pinned-Skia provider closure
 sdk/mirror/lib/libvellum-mirror-foundation-<identity>.dylib # provider runtime dependency
 sdk/mirror/lib/libvellum-mirror-canvas-<identity>.dylib # mirrored canvas runtime
@@ -119,6 +119,13 @@ node/LICENSE                        # complete Node distribution license
 node/provenance.json                # exact version/source/hash tuple
 vellum_native_backend.py            # pinned-Skia mode
 ```
+
+Raw-path consumers must apply every `compile_definitions` entry from
+`runtime-images.json` and link the listed foundation image alongside the
+canvas image when resolving the shared runtime logging accessor. The installed
+mirror consumer uses both inputs so logging state remains process-wide. The
+only entry an SDK writes is `VELLUM_RUNTIME_LOG_SHARED_STATE=1`; an installer
+or consumer refuses a manifest with any other entry, or the same one twice.
 
 `metadata.json` uses `vellum.sdk-artifact.v1`, records framework and CLI
 compatibility, inventories every payload file by SHA-256, and states capability
