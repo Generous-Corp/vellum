@@ -688,6 +688,10 @@ class PublicApiTests(unittest.TestCase):
         for symbol in ("__ZTIN6vellum7fixture5ShapeE", "__ZTVN6vellum7fixture5ShapeE",
                        "__ZTSN11gpu_runtime10GpuSurfaceE"):
             self.assertTrue(any(__import__("fnmatch").fnmatchcase(symbol, r) for r in rules), symbol)
+class CommittedListTests(unittest.TestCase):
+    def test_the_committed_list_matches_the_committed_manifests(self) -> None:
+        self.assertEqual(pe.main(["write", "--check"]), 0)
+        self.assertEqual(pe.main(["check"]), 0)
 
 
 if __name__ == "__main__":
