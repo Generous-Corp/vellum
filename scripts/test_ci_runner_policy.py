@@ -2578,6 +2578,75 @@ def run_extracted_step(job: str, step: str, env: dict[str, str]) -> subprocess.C
                               text=True, capture_output=True, check=False)
 
 
+class NonInteractiveGitTests(unittest.TestCase):
+    """A git call that is refused credentials fails at once, and a hung build step
+    fails within its own timeout rather than the job's."""
+
+    BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml")
+    GIT_ENV = (
+        '  GIT_TERMINAL_PROMPT: "0"\n',
+        "  GIT_ASKPASS: /usr/bin/false\n",
+        "  SSH_ASKPASS: /usr/bin/false\n",
+        "  GCM_INTERACTIVE: never\n",
+        '  GIT_CONFIG_COUNT: "1"\n',
+        "  GIT_CONFIG_KEY_0: credential.helper\n",
+        '  GIT_CONFIG_VALUE_0: ""\n',
+    )
+    STEP_TIMEOUTS = {
+        "Build the cheap pull-request slice": 30,
+        "Build the release GPU slice": 45,
+        "Stress parallel text shaping with AddressSanitizer": 30,
+        "Install the pinned Emscripten SDK": 40,
+        "Build the source-matched browser payload": 20,
+        "Prove the installed SDK artifact is reproducible": 40,
+        "Prove and install the gpu-runtime package for mirror consumers": 20,
+        "Prove the RmlUi SDK archive is reproducible and consumable": 20,
+    }
+
+    def test_build_workflows_never_wait_for_a_git_credential(self) -> None:
+        for name in self.BUILD_WORKFLOWS:
+            text = (WORKFLOWS / name).read_text(encoding="utf-8")
+            env = text.split("\nenv:\n", 1)[1].split("\n\n", 1)[0] + "\n"
+            for line in self.GIT_ENV:
+                with self.subTest(workflow=name, line=line.strip()):
+                    self.assertIn(line, env)
+            # No job or step sets its own count, which would drop the helper reset.
+            self.assertEqual(text.count("GIT_CONFIG_COUNT"), 1, name)
+
+    def test_build_steps_fail_within_their_own_timeout(self) -> None:
+        steps = gpu_steps("gpu-macos-arm64")
+        for name, minutes in self.STEP_TIMEOUTS.items():
+            with self.subTest(name):
+                self.assertIn(f"\n        timeout-minutes: {minutes}\n", steps[name])
+
+    def test_cleared_helpers_and_askpass_refuse_at_once(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "gitconfig"
+            config.write_text('[credential]\n\thelper = "!f(){ echo HELPER-RAN >&2; }; f"\n'
+                              '[credential "https://github.com"]\n\thelper = "!f(){ echo URL-RAN >&2; }; f"\n',
+                              encoding="utf-8")
+            base = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": directory,
+                    "GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_TERMINAL_PROMPT": "0"}
+            fixed = {**base, "GIT_ASKPASS": "/usr/bin/false", "SSH_ASKPASS": "/usr/bin/false",
+                     "GCM_INTERACTIVE": "never", "GIT_CONFIG_COUNT": "1",
+                     "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": ""}
+
+            def fill(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(["git", "credential", "fill"], input="protocol=https\nhost=github.com\n\n",
+                                      env=env, cwd=directory, text=True, capture_output=True,
+                                      timeout=30, check=False)
+
+            # Control: the configured helpers run without the reset.
+            control = fill(base)
+            self.assertIn("HELPER-RAN", control.stderr)
+            self.assertIn("URL-RAN", control.stderr)
+            result = fill(fixed)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("HELPER-RAN", result.stderr)
+            self.assertNotIn("URL-RAN", result.stderr)
+
+
 class SterileProofVmWiringTests(unittest.TestCase):
     """The in-VM sterile journey's timeouts, failure isolation and pair record."""
 
