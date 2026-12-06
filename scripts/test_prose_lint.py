@@ -13,6 +13,14 @@ import tempfile
 import unittest
 
 
+# Fixture repositories must not read the developer's git configuration. A
+# global tag.gpgsign, for one, turns every bare `git tag` into an annotated tag
+# that needs a message; CI runners have no global configuration at all. Every
+# git this process starts, in a fixture or in the code under test, inherits this.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+
+
 PATH = Path(__file__).with_name("prose_lint.py")
 SPEC = importlib.util.spec_from_file_location("prose_lint", PATH)
 assert SPEC and SPEC.loader
