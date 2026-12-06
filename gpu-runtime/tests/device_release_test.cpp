@@ -127,9 +127,12 @@ void a_surface_closed_with_work_in_flight_releases_after_it() {
     const auto status = work_done->status.load();
     check(status == wgpu::QueueWorkDoneStatus::Success || status == wgpu::QueueWorkDoneStatus::CallbackCancelled,
           "the submitted work ended in an error rather than completing or being cancelled");
+    const char* ending = !work_done->reported.load(std::memory_order_acquire) ? "never reported"
+                         : status == wgpu::QueueWorkDoneStatus::Success          ? "completed"
+                         : status == wgpu::QueueWorkDoneStatus::CallbackCancelled ? "cancelled"
+                                                                                  : "in an error";
     std::printf("in-flight close: work %s at close, ended %s\n",
-                outstanding_at_close ? "outstanding" : "already done",
-                status == wgpu::QueueWorkDoneStatus::Success ? "completed" : "cancelled");
+                outstanding_at_close ? "outstanding" : "already done", ending);
 }
 
 }  // namespace
