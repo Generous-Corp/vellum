@@ -1005,6 +1005,7 @@ CCACHE_BUILD_STEPS = (
     "Build the cheap pull-request slice",
     "Build the release GPU slice",
     "Stress parallel text shaping with AddressSanitizer",
+    "Build and check the tracing-ON foundation and trace consumer",
 )
 CCACHE_GATE_STEP = "Size builds to this runner"
 CCACHE_LANGUAGES = ("C", "CXX", "OBJC", "OBJCXX")
@@ -1106,6 +1107,106 @@ def workflow_and_action_texts(root: Path = ROOT) -> dict[str, str]:
         for path in sorted(actions.rglob("action.y*ml")):
             files[str(path.relative_to(root))] = path.read_text(encoding="utf-8")
     return files
+
+
+TRACING_STEP = "Build and check the tracing-ON foundation and trace consumer"
+
+
+def tracing_step_run() -> str:
+    """The run script of the tracing-ON step of gpu-macos.yml, as written."""
+    text = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+    steps, _ = workflow_items(text)
+    for step in steps:
+        body = step_text(step)
+        if f"name: {TRACING_STEP}" in body:
+            return body
+    raise AssertionError(f"gpu-macos.yml has no step named {TRACING_STEP}")
+
+
+class TracingStepTests(unittest.TestCase):
+    def test_the_tracing_configure_generates_ninja_files(self) -> None:
+        # tools/tracing/check_tracing.py reads build.ninja; the runner's
+        # default generator is Makefiles, which leaves it nothing to read.
+        self.assertRegex(tracing_step_run(), r"cmake -S \. -B build-tracing -G Ninja")
+
+    def test_the_step_delegates_to_the_selector_and_checks_each_test_result(self) -> None:
+        run = tracing_step_run()
+        self.assertIn("tools/tracing/tracing_selector.sh", run)
+        self.assertIn("EVENT_BEFORE: ${{ github.event.before }}", run)
+        self.assertIn("--output-junit", run)
+        self.assertIn("check_tracing.py ctest", run)
+        self.assertIn("vellum-skia-dawn-provider", run)
+
+
+class TracingSelectorTests(unittest.TestCase):
+    """Runs the real selector script against throwaway git histories."""
+
+    SELECTOR = ROOT / "tools/tracing/tracing_selector.sh"
+
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.repo = Path(self.dir.name)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@example.invalid")
+        self.git("config", "user.name", "t")
+        self.git("config", "commit.gpgsign", "false")
+        self.commit({"README.md": "x"})
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, files: dict[str, str]) -> str:
+        for name, body in files.items():
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def select(self, event: str = "pull_request", before: str = "", sha: str | None = None) -> str:
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.repo), "GITHUB_EVENT_NAME": event,
+               "GITHUB_SHA": sha or self.git("rev-parse", "HEAD"), "EVENT_BEFORE": before}
+        result = subprocess.run(["bash", str(self.SELECTOR)], cwd=self.repo, env=env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def test_each_tracing_source_is_selected_and_unrelated_paths_are_not(self) -> None:
+        for path in ("framework/core/render/src/frame_trace_adapter.cpp",
+                     "framework/core/render/include/vellum/render/frame_trace.hpp",
+                     "tools/tracing/check_tracing.py",
+                     "provenance/framework/ports.json",
+                     "gpu-runtime/renderer-lock.json",
+                     ".github/workflows/gpu-macos.yml"):
+            with self.subTest(path=path):
+                self.commit({path: path})
+                self.assertEqual(self.select(), "true")
+        for path in ("docs/README.md", "framework/core/render/src/other_renderer.cpp"):
+            with self.subTest(path=path):
+                self.commit({path: path})
+                self.assertEqual(self.select(), "false")
+
+    def test_a_non_ascii_path_under_a_selected_directory_is_selected(self) -> None:
+        # Git quotes such names unless the list is NUL-delimited.
+        self.commit({"framework/core/runtime/src/t\u00e9l\u00e9m\u00e9trie.cpp": "x"})
+        self.assertEqual(self.select(), "true")
+
+    def test_a_push_is_scanned_over_its_whole_range(self) -> None:
+        before = self.git("rev-parse", "HEAD")
+        self.commit({"tools/tracing/check_tracing.py": "changed"})
+        self.commit({"docs/unrelated.md": "x"})
+        # The tip alone is unrelated; the push as a whole is not.
+        self.assertEqual(self.select(), "false")
+        self.assertEqual(self.select(event="push", before=before), "true")
+
+    def test_an_unusable_range_runs_the_check(self) -> None:
+        self.commit({"docs/unrelated.md": "x"})
+        for before in ("", "0" * 40, "1" * 40):
+            with self.subTest(before=before):
+                self.assertEqual(self.select(event="push", before=before), "true")
+        self.assertEqual(self.select(event="merge_group"), "true")
 
 
 class RunnerPolicyTests(unittest.TestCase):
@@ -2578,6 +2679,108 @@ def run_extracted_step(job: str, step: str, env: dict[str, str]) -> subprocess.C
         return subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", str(script)],
                               env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **env},
                               text=True, capture_output=True, check=False)
+
+
+class NonInteractiveGitTests(unittest.TestCase):
+    """A git call that is refused credentials fails at once, and a hung build step
+    fails within its own timeout rather than the job's."""
+
+    BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml")
+    GIT_ENV = (
+        '  GIT_TERMINAL_PROMPT: "0"\n',
+        "  GIT_ASKPASS: /usr/bin/false\n",
+        "  SSH_ASKPASS: /usr/bin/false\n",
+        "  GCM_INTERACTIVE: never\n",
+        '  GIT_CONFIG_COUNT: "1"\n',
+        "  GIT_CONFIG_KEY_0: credential.helper\n",
+        '  GIT_CONFIG_VALUE_0: ""\n',
+    )
+    STEP_TIMEOUTS = {
+        "Build the cheap pull-request slice": 30,
+        "Build the release GPU slice": 45,
+        "Stress parallel text shaping with AddressSanitizer": 30,
+        "Install the pinned Emscripten SDK": 60,
+        "Build the source-matched browser payload": 20,
+        "Prove the installed SDK artifact is reproducible": 40,
+        "Prove and install the gpu-runtime package for mirror consumers": 20,
+        "Prove the RmlUi SDK archive is reproducible and consumable": 20,
+    }
+    RMLUI_STEP_TIMEOUTS = {
+        ("rmlui-metal", "Configure rmlui with Metal, recording dependency requests"): 10,
+        ("rmlui-metal", "Control - the Vellum renderer configure must request Vellum"): 10,
+        ("rmlui-metal", "Configure Vellum's default build, recording dependency requests"): 10,
+        ("rmlui-metal", "Control - Vellum with the RmlUi module must request RmlUi"): 10,
+        ("rmlui-cpu", "Configure"): 10,
+    }
+
+    @staticmethod
+    def workflow_git_env(name: str) -> dict[str, str]:
+        """The git variables a workflow's top-level `env:` block sets, as the runner passes them."""
+        text = (WORKFLOWS / name).read_text(encoding="utf-8")
+        block = text.split("\nenv:\n", 1)[1].split("\n\n", 1)[0]
+        env = {}
+        for match in re.finditer(r"(?m)^  (GIT_[A-Z0-9_]+|GCM_[A-Z_]+|SSH_ASKPASS): (.*)$", block):
+            value = match.group(2).strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            env[match.group(1)] = value
+        return env
+
+    def test_build_workflows_never_wait_for_a_git_credential(self) -> None:
+        for name in self.BUILD_WORKFLOWS:
+            text = (WORKFLOWS / name).read_text(encoding="utf-8")
+            env = text.split("\nenv:\n", 1)[1].split("\n\n", 1)[0] + "\n"
+            for line in self.GIT_ENV:
+                with self.subTest(workflow=name, line=line.strip()):
+                    self.assertIn(line, env)
+            # No job or step sets its own count, which would drop the helper reset.
+            self.assertEqual(text.count("GIT_CONFIG_COUNT"), 1, name)
+
+    def test_gpu_job_is_bounded_below_the_default(self) -> None:
+        text = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        job = text.split("\n  gpu-macos-arm64:\n", 1)[1].split("\n  sterile-consumer:\n", 1)[0]
+        self.assertRegex(job.split("\n    steps:\n", 1)[0], r"(?m)^    timeout-minutes: 150$")
+
+    def test_build_steps_fail_within_their_own_timeout(self) -> None:
+        steps = gpu_steps("gpu-macos-arm64")
+        for name, minutes in self.STEP_TIMEOUTS.items():
+            with self.subTest(name):
+                self.assertIn(f"\n        timeout-minutes: {minutes}\n", steps[name])
+        rmlui = (WORKFLOWS / "rmlui.yml").read_text(encoding="utf-8")
+        jobs = dict(zip(*[iter(re.split(r"(?m)^  ([a-z][a-z0-9-]*):\n", rmlui.split("\njobs:\n", 1)[1])[1:])] * 2))
+        for (job, name), minutes in self.RMLUI_STEP_TIMEOUTS.items():
+            with self.subTest(job=job, step=name):
+                rmlui_steps = {step.splitlines()[0]: step
+                               for step in re.split(r"(?m)^      - name: ", jobs[job])[1:]}
+                self.assertIn(f"\n        timeout-minutes: {minutes}\n", rmlui_steps[name])
+
+    def test_cleared_helpers_and_askpass_refuse_at_once(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "gitconfig"
+            config.write_text('[credential]\n\thelper = "!f(){ echo HELPER-RAN >&2; }; f"\n'
+                              '[credential "https://github.com"]\n\thelper = "!f(){ echo URL-RAN >&2; }; f"\n',
+                              encoding="utf-8")
+            # Only the throwaway config below is read: no system config, no real HOME.
+            base = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": directory,
+                    "XDG_CONFIG_HOME": directory, "GIT_CONFIG_GLOBAL": str(config),
+                    "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+
+            def fill(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(["git", "credential", "fill"], input="protocol=https\nhost=github.com\n\n",
+                                      env=env, cwd=directory, text=True, capture_output=True,
+                                      timeout=30, check=False)
+
+            # Control: the configured helpers run without the reset.
+            control = fill(base)
+            self.assertIn("HELPER-RAN", control.stderr)
+            self.assertIn("URL-RAN", control.stderr)
+            for name in self.BUILD_WORKFLOWS:
+                with self.subTest(workflow=name):
+                    # The env the workflow itself sets, read from its file.
+                    result = fill({**base, **self.workflow_git_env(name)})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("HELPER-RAN", result.stderr)
+                    self.assertNotIn("URL-RAN", result.stderr)
 
 
 class SterileProofVmWiringTests(unittest.TestCase):

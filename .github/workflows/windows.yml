@@ -57,6 +57,21 @@ env:
   # A merge group or main run, where a test added by a sibling PR may not be
   # listed yet, runs an unlisted test as gpu and warns instead of failing.
   VELLUM_UNLISTED_TEST_POLICY: ${{ github.event_name == 'pull_request' && 'fail' || 'gpu' }}
+  # No git call may wait for a person. A configure or install that clones or
+  # fetches over HTTPS (RmlUi's FetchContent, the mirror's pinned fetches,
+  # emsdk) and is refused by the server must fail at once, not sit on a
+  # credential prompt until the job times out. The checkout keeps no
+  # credentials, so no step needs a helper. Git asks its helpers before it
+  # looks at the terminal, and a keychain helper blocks on a locked keychain,
+  # so the empty value clears every helper the runner's own git config names
+  # and the askpass programs answer no at once.
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_ASKPASS: /usr/bin/false
+  SSH_ASKPASS: /usr/bin/false
+  GCM_INTERACTIVE: never
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.helper
+  GIT_CONFIG_VALUE_0: ""
 
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('vellum-windows-pr-{0}', github.ref) || format('vellum-windows-run-{0}', github.run_id) }}

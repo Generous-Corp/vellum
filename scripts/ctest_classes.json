@@ -6,6 +6,12 @@
       "gpu-runtime.device-api-closure",
       "gpu-runtime.device-api-closure-unit",
       "gpu-runtime.device-api-consumer",
+      "gpu-runtime.device-release-exit",
+      "gpu-runtime.device-release-exit-no-drain",
+      "gpu-runtime.device-release-queue",
+      "gpu-runtime.device-release-shutdown-overlap",
+      "gpu-runtime.device-release-unload",
+      "gpu-runtime.device-release-unload-no-drain",
       "gpu-runtime.graphite-host-checker-unit",
       "gpu-runtime.graphite-host-platform",
       "gpu-runtime.renderer-lock-reader",
@@ -163,6 +169,7 @@
       "vellum.plot",
       "vellum.pointer-router",
       "vellum.provenance-retirement",
+      "vellum.provider-exports",
       "vellum.render-cache",
       "vellum.rendered-tree-materializer",
       "vellum.renderer-lock-drift",
@@ -257,6 +264,7 @@
     "gpu": [
       "gpu-runtime.blob-cache",
       "gpu-runtime.device",
+      "gpu-runtime.device-release",
       "gpu-runtime.graphite-old-sdk-host",
       "vellum.app-host",
       "vellum.app-host-agent-workflow",
@@ -372,6 +380,7 @@
       "vellum.gpu.vector-assets",
       "vellum.macos-accessibility",
       "vellum.provider-dead-strip",
+      "vellum.provider-exports-in-tree",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
       "vellum.rmlui.first-frame-transform",
@@ -447,6 +456,11 @@
     ],
     "gpu-runtime.device": [
       "gpu-runtime/tests/device_test.cpp"
+    ],
+    "gpu-runtime.device-release": [
+      "gpu-runtime/src/detail/device_release.hpp",
+      "gpu-runtime/src/device_release.cpp",
+      "gpu-runtime/tests/device_release_test.cpp"
     ],
     "gpu-runtime.graphite-old-sdk-host": [
       "gpu-runtime/tools/check_graphite_host.py"
@@ -822,6 +836,11 @@
     ],
     "vellum.provider-dead-strip": [
       "graphics/tests/test_provider_dead_strip.py"
+    ],
+    "vellum.provider-exports-in-tree": [
+      "cmake/VellumSkiaDawn.cmake",
+      "cmake/skia_dawn_provider.exports",
+      "scripts/provider_exports.py"
     ],
     "vellum.rmlui.cpu-bench": [
       "rmlui/tests/cpu_bench.cpp"

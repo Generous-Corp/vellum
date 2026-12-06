@@ -877,6 +877,10 @@ public:
         return mac_geometry::clip_child_view_in_host(view_, child, has_clip, x, y, width, height);
     }
     bool is_gpu_backed() const override { return gpu_ready_; }
+    // Whether this host has a way to present frames: a GPU device. A frame
+    // that missed its output on such a host is run again (see
+    // run_queued_paint()); on one without, no later attempt can succeed.
+    bool can_present() const { return gpu_ready_; }
     render::GpuSurface* gpu_surface() const override { return gpu_.get(); }
     // The frame goes out with the Core Animation transaction, so the first
     // image composited for this view is that frame. Outside the open's
@@ -954,6 +958,9 @@ public:
                 queued_paint_generation_ == answered_generation) {
                 paint_queued_ = true;
                 queued_paint_starts_chain_ = answered_starts_chain;
+                // Only a host that can present gets a drawable later; one
+                // that cannot never paints, so its frame is not run again.
+                queued_paint_missed_ = can_present();
             }
         };
         // An ordinary present lands when the GPU finishes, asynchronously,
@@ -1056,6 +1063,7 @@ public:
             // nowhere; the attach that parents it presents again.
             if (settling_depth_ == 0 && view_.superview != nil)
                 live_frame_presented_ = true;
+            missed_frames_ = 0;
         } else {
             restore_queued_paint();
         }
@@ -1114,6 +1122,12 @@ public:
     }
     // Runs from the main run loop. A frame for a detached view paints nothing,
     // and neither does one a paint since it was queued already answered.
+    // The frame stays queued while it paints: paint() answers it, and restores
+    // it when the frame does not reach output (no drawable came back, or the
+    // present was dropped). A restored frame runs again a refresh later, so an
+    // editor that animates by asking for the next frame from paint() is not
+    // stopped by one missed drawable: its paint() never ran, so it never asked.
+    // Repeated misses back off to at most 2^kMaxMissedFrameShift refreshes.
     // Paint callbacks may throw or destroy this host: a throw is logged rather
     // than let out of a block the run loop runs, and nothing of the host is
     // touched once its token says it is gone.
@@ -1122,15 +1136,18 @@ public:
         // A paint since this frame was queued answered it, or a later request
         // queued a frame of its own.
         if (!paint_queued_ || generation != queued_paint_generation_) return;
-        paint_queued_ = false;
         const bool from_settle = !queued_paint_starts_chain_;
-        queued_paint_starts_chain_ = false;
 #if __has_feature(objc_arc)
         VellumMirrorMetalView* view = view_;
 #else
         VellumMirrorMetalView* view = [[view_ retain] autorelease];
 #endif
-        if (view == nil || view.superview == nil) return;
+        if (view == nil || view.superview == nil) {
+            paint_queued_ = false;
+            queued_paint_starts_chain_ = false;
+            return;
+        }
+        queued_paint_missed_ = false;
         in_hover_settle_frame_ = from_settle;
         try {
             paint();
@@ -1141,7 +1158,31 @@ public:
             if (!alive->load(std::memory_order_acquire)) return;
             runtime::log_warn("plug-in editor frame failed: unknown exception");
         }
-        if (alive->load(std::memory_order_acquire)) in_hover_settle_frame_ = false;
+        if (!alive->load(std::memory_order_acquire)) return;
+        in_hover_settle_frame_ = false;
+        if (!paint_queued_ || generation != queued_paint_generation_) return;
+        if (!queued_paint_missed_) {
+            // paint() returned before answering the frame (paints are held,
+            // or presentation is deferred): drop it, as whatever releases
+            // them paints once.
+            paint_queued_ = false;
+            queued_paint_starts_chain_ = false;
+            return;
+        }
+        retry_missed_frame(alive, generation);
+    }
+    // Runs a restored frame again after one refresh, doubling the wait for
+    // each further miss up to 2^kMaxMissedFrameShift refreshes.
+    void retry_missed_frame(const std::shared_ptr<std::atomic<bool>>& alive,
+                            std::uint64_t generation) {
+        missed_frames_ = std::min(missed_frames_ + 1, kMaxMissedFrameShift + 1);
+        const auto wait = refresh_interval() * (1 << (missed_frames_ - 1));
+        MacPluginViewHost* host = this;
+        const std::shared_ptr<std::atomic<bool>> token = alive;
+        run_on_main_loop_after(^{
+            if (!token->load(std::memory_order_acquire)) return;
+            host->run_queued_paint(token, generation);
+        }, std::chrono::duration_cast<std::chrono::duration<double>>(wait).count());
     }
     // ── Display-link frame driver ───────────────────────────────────────────
     //
@@ -1605,6 +1646,12 @@ private:
     // did not come from a hover settle joined it; and whether a paint runs.
     bool paint_queued_ = false;
     std::uint64_t queued_paint_generation_ = 0;
+    // Set when paint() restored the queued frame because it did not reach
+    // output; consecutive frames that missed, for the retry's backoff.
+    bool queued_paint_missed_ = false;
+    int missed_frames_ = 0;
+    // The retry waits at most 2^kMaxMissedFrameShift refreshes.
+    static constexpr int kMaxMissedFrameShift = 4;
     bool queued_paint_starts_chain_ = false;
     bool painting_ = false;
     std::chrono::steady_clock::time_point paint_started_{};
