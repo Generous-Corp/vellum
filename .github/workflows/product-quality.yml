@@ -38,7 +38,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          # Pull-request checks start from the event tree, then merge the main
+          # tip that is current when the job starts. Merge-group checks keep
+          # their native queue tree and are intentionally unchanged.
           persist-credentials: false
+
+      - name: Merge current main into the pull request head
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags origin main
+          git merge --no-commit --no-ff origin/main
 
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020

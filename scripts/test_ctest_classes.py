@@ -249,6 +249,39 @@ class CtestClassesTest(unittest.TestCase):
         self.assertEqual(wrong, {})
 
 
+class PullRequestHeadCoverageTest(unittest.TestCase):
+    """The cheap product check runs after the PR head is merged with main."""
+
+    def test_pr_head_step_merges_current_main_and_preserves_queue_checkout(self) -> None:
+        workflow = PRODUCT_WORKFLOW.read_text(encoding="utf-8")
+        checkout = workflow.split("      - name: Check out full preserved history\n", 1)[1].split(
+            "\n      - name: ", 1
+        )[0]
+        self.assertIn("fetch-depth: 0", checkout)
+        self.assertNotIn("ref:", checkout)
+        step = workflow.split(PR_HEAD_STEP, 1)[1].split("\n      - name: ", 1)[0]
+        self.assertIn("if: github.event_name == 'pull_request'", step)
+        self.assertIn("git fetch --no-tags origin main", step)
+        self.assertIn("git merge --no-commit --no-ff origin/main", step)
+
+    def test_fixture_pr_head_requires_coverage_and_revert_restores_failure(self) -> None:
+        document = {
+            "schema": "vellum.ctest-classes.v1",
+            "classes": {"pr-fast": [], "gpu": ["vellum.fixture.gpu"], "slow": []},
+            "cheap-lane-extra": [],
+            "gpu-only-coverage": {},
+        }
+        tracked = ["fixture/gpu_test.cpp"]
+        missing = ["gpu-lane-only tests without an entry: ['vellum.fixture.gpu']"]
+        self.assertEqual(coverage_problems(document, tracked), missing)
+
+        document["gpu-only-coverage"]["vellum.fixture.gpu"] = ["fixture/gpu_test.cpp"]
+        self.assertEqual(coverage_problems(document, tracked), [])
+
+        del document["gpu-only-coverage"]["vellum.fixture.gpu"]
+        self.assertEqual(coverage_problems(document, tracked), missing)
+
+
 CMAKE = shutil.which("cmake")
 MODULE = ROOT / "cmake" / "VellumTestClasses.cmake"
 
@@ -346,6 +379,8 @@ class ClassifierConfigureTest(unittest.TestCase):
 WORKFLOW = ROOT / ".github/workflows/gpu-macos.yml"
 FULL_STEP = "      - name: Run native, capture, and sterile-consumer tests\n"
 CHEAP_STEP = "      - name: Run the pr-fast tests\n"
+PRODUCT_WORKFLOW = ROOT / ".github/workflows/product-quality.yml"
+PR_HEAD_STEP = "      - name: Merge current main into the pull request head\n"
 
 
 def workflow_step(name: str) -> str:
