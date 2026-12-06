@@ -141,8 +141,10 @@ FRAMEWORK_TEST(the_first_presented_frame_marks_editor_first_present_once) {
 }
 
 // A host may size the editor before it parents it (CLAP and AU set the size
-// first). The frame that resize paints is composited nowhere, so it is not the
-// editor's first present; the first frame painted inside a parent is.
+// first). That resize only lays out: it presents nothing and marks nothing. A
+// frame presented before the view has a parent (present_first_frame() on an
+// unparented host) is composited nowhere, so it is not the editor's first
+// present either; the first frame painted inside a parent is.
 FRAMEWORK_TEST(a_resize_before_the_editor_is_parented_does_not_mark_first_present) {
     View root;
     auto host = make_host(root, false);
@@ -152,16 +154,25 @@ FRAMEWORK_TEST(a_resize_before_the_editor_is_parented_does_not_mark_first_presen
         return;
     }
     const auto resized = trace_bytes_around([&] { host->set_size(300, 150); });
-    // Control: the resize did present, so the mark below is not absent
-    // merely because nothing reached output.
-    CHECK(host->presented_frame_count() >= 1);
-    if (!resized)
+    CHECK(host->presented_frame_count() == 0);
+    const auto unparented = trace_bytes_around([&] { CHECK(host->present_first_frame()); });
+    // Control: a frame did reach output before the parent, so the mark below
+    // is not absent merely because nothing was presented.
+    CHECK(host->presented_frame_count() == 1);
+    if (!resized || !unparented)
         return; // compiled out: nothing to read
     CHECK(resized->find("editor_first_present") == std::string::npos);
+    CHECK(unparented->find("editor_first_present") == std::string::npos);
 
-    NSView* parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 150)];
+    // A window that is never ordered in: the view is in a window, so its
+    // attach frame is painted, and nothing reaches the screen.
+    NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 300, 150)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    window.releasedWhenClosed = NO;
     const auto attached = trace_bytes_around([&] {
-        CHECK(host->try_attach_to_parent((__bridge void*)parent));
+        CHECK(host->try_attach_to_parent((__bridge void*)window.contentView));
     });
     CHECK(attached.has_value());
     if (!attached)
@@ -180,6 +191,7 @@ FRAMEWORK_TEST(a_resize_before_the_editor_is_parented_does_not_mark_first_presen
     CHECK(host->presented_frame_count() > frames); // control: a frame was presented
     CHECK(later && count(*later) == 0);
     host->detach();
+    [window close];
 }
 
 } // namespace
