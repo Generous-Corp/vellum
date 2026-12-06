@@ -78,22 +78,32 @@ void a_burst_of_releases_keeps_a_bounded_backlog() {
 #if defined(__APPLE__)
     wait_for_device_releases();
     const auto before = device_release_stats();
+    const auto caller = std::this_thread::get_id();
+    // The first release holds the worker until every handoff has been made,
+    // so the queue is full when the overflow handoff arrives.
+    std::atomic<bool> worker_may_continue{false};
     std::atomic<int> ran{0};
-    for (int i = 0; i < 12; ++i) {
-        release_device_in_background([&] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    std::atomic<int> ran_on_caller{0};
+    const int handoffs = static_cast<int>(gpu_runtime::detail::kMaxPendingDeviceReleases) + 1;
+    for (int i = 0; i < handoffs; ++i) {
+        release_device_in_background([&, i] {
+            if (i == 0) wait_gate(worker_may_continue);
+            if (std::this_thread::get_id() == caller) ++ran_on_caller;
             ++ran;
         });
     }
+    const auto at_overflow = device_release_stats();
+    open_gate(worker_may_continue);
     wait_for_device_releases();
     const auto after = device_release_stats();
-    check(ran.load() == 12, "a release in the burst did not run");
+    check(at_overflow.handed_over - before.handed_over == gpu_runtime::detail::kMaxPendingDeviceReleases,
+          "the queue did not take exactly its bound of releases");
+    check(at_overflow.inline_released - before.inline_released == 1,
+          "the handoff past the bound did not run on the calling thread");
+    check(ran_on_caller.load() == 1, "the overflow release did not run on the calling thread");
+    check(ran.load() == handoffs, "a release in the burst did not run");
     check(after.peak_pending <= gpu_runtime::detail::kMaxPendingDeviceReleases,
           "more releases waited on the queue than its bound");
-    // The first four fill the queue at once; the fifth arrives while the first
-    // is still sleeping, so at least that one runs on the calling thread.
-    check(after.inline_released - before.inline_released >= 1,
-          "a handoff past the bound did not run on the calling thread");
     check(after.completed - before.completed == after.handed_over - before.handed_over,
           "a queued release did not complete");
 #endif

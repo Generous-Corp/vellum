@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <memory>
 #include <string>
 
 namespace {
@@ -94,9 +95,21 @@ void a_surface_closed_with_work_in_flight_releases_after_it() {
         wgpu::CommandBuffer commands = encoder.Finish();
         queue.Submit(1, &commands);
     }
-    std::atomic<bool> work_done_reported{false};
+    // The callback owns what it reports to, so it is safe whenever, and on
+    // whichever thread, the release delivers it.
+    struct WorkDone final {
+        std::atomic<bool> reported{false};
+        std::atomic<int> calls{0};
+        std::atomic<wgpu::QueueWorkDoneStatus> status{wgpu::QueueWorkDoneStatus::Error};
+    };
+    auto work_done = std::make_shared<WorkDone>();
     queue.OnSubmittedWorkDone(wgpu::CallbackMode::AllowSpontaneous,
-                              [&](wgpu::QueueWorkDoneStatus, wgpu::StringView) { work_done_reported = true; });
+                              [work_done](wgpu::QueueWorkDoneStatus status, wgpu::StringView) {
+                                  work_done->status.store(status);
+                                  work_done->calls.fetch_add(1);
+                                  work_done->reported.store(true, std::memory_order_release);
+                              });
+    const bool outstanding_at_close = !work_done->reported.load(std::memory_order_acquire);
     const auto before = device_release_stats();
     // Close at once: only the surface's own references to the device go here.
     view = nullptr;
@@ -108,7 +121,15 @@ void a_surface_closed_with_work_in_flight_releases_after_it() {
     const auto after = device_release_stats();
     const auto released = (after.completed - before.completed) + (after.inline_released - before.inline_released);
     check(released == 1, "a surface closed with work in flight did not release its device");
-    check(work_done_reported.load(), "the submitted work was neither completed nor cancelled by the release");
+    check(work_done->reported.load(std::memory_order_acquire),
+          "the submitted work was neither completed nor cancelled by the release");
+    check(work_done->calls.load() == 1, "the work-done callback did not run exactly once");
+    const auto status = work_done->status.load();
+    check(status == wgpu::QueueWorkDoneStatus::Success || status == wgpu::QueueWorkDoneStatus::CallbackCancelled,
+          "the submitted work ended in an error rather than completing or being cancelled");
+    std::printf("in-flight close: work %s at close, ended %s\n",
+                outstanding_at_close ? "outstanding" : "already done",
+                status == wgpu::QueueWorkDoneStatus::Success ? "completed" : "cancelled");
 }
 
 }  // namespace
