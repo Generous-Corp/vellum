@@ -3443,6 +3443,32 @@ class ReportReceiverOnlyTests(unittest.TestCase):
         with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
             self.verify_group(target, now_text)
 
+    def test_an_entry_ahead_hiding_a_report_edit_in_a_merge_is_refused_behind_it(self) -> None:
+        # Entry A is an evidence-only commit plus a merge that adds code and
+        # edits the report markdown. Walking commits with --no-merges would
+        # hide that merge; judging the entry whole refuses it.
+        target, now_text = self.queue_group({}, "evil-a")
+        observatory.reconcile(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum,
+                              pulp_target=self.pulp_head, vellum_target=target, now_text=now_text, write=True)
+        commit_all(self.root, "evidence-only commit")
+        run(self.root, "git", "checkout", "-q", "-b", "evil-side", self.base)
+        write(self.root / "side_code.txt", "code brought in by the merge\n")
+        commit_all(self.root, "side code")
+        run(self.root, "git", "checkout", "-q", "evil-a-entry")
+        subprocess.run(["git", "merge", "-q", "--no-ff", "--no-commit", "evil-side"], cwd=self.root, check=True)
+        md = self.root / observatory.REPORT_MD_PATH
+        md.write_text(md.read_text() + "\nedited inside the merge\n")
+        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "merge that edits the report"], cwd=self.root, check=True)
+        run(self.root, "git", "checkout", "-q", "-b", "evil-b", self.base)
+        write(self.root / "entry_b.txt", "entry B is unrelated\n")
+        commit_all(self.root, "entry B")
+        run(self.root, "git", "checkout", "-q", "--detach", self.base)
+        subprocess.run(["git", "merge", "-q", "--no-ff", "--no-edit", "evil-a-entry"], cwd=self.root, check=True)
+        subprocess.run(["git", "merge", "-q", "--no-ff", "--no-edit", "evil-b"], cwd=self.root, check=True)
+        with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
+            self.verify_group(target, now_text)
+
     def test_a_net_zero_report_edit_on_the_branch_does_not_become_the_anchor(self) -> None:
         # The branch edits the report in a commit dated in the future, next to a
         # resolution, then restores the report. Its net diff leaves the report
