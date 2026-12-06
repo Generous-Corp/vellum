@@ -320,25 +320,27 @@ if(GPU_RUNTIME_BUILD_TESTS)
                 COMMAND gpu-runtime-device-release-unload-test unload
                     $<TARGET_FILE:gpu-runtime-device-release-module>)
             set_tests_properties(gpu-runtime.device-release-unload PROPERTIES
-                PASS_REGULAR_EXPRESSION "module release finished.*PASS survived unload|PASS survived unload"
+                PASS_REGULAR_EXPRESSION "PASS release and its captures finished before dlclose returned"
                 FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 60)
-            # Control: without the drain the same unload crashes, so the test
-            # above can tell the drain apart from luck.
+            # Control: without the drain, dlclose returns with the release
+            # still outstanding, which the test above would report.
             add_test(NAME gpu-runtime.device-release-unload-no-drain
-                COMMAND sh -c "\"$0\" unload-no-drain \"$1\"; rc=$?; if [ $rc -ge 128 ]; then echo control crashed with status $rc; exit 0; fi; echo control did not crash: status $rc; exit 1"
-                    $<TARGET_FILE:gpu-runtime-device-release-unload-test>
+                COMMAND gpu-runtime-device-release-unload-test unload-no-drain
                     $<TARGET_FILE:gpu-runtime-device-release-module>)
             set_tests_properties(gpu-runtime.device-release-unload-no-drain PROPERTIES
-                PASS_REGULAR_EXPRESSION "control crashed" TIMEOUT 60)
+                PASS_REGULAR_EXPRESSION "CONTROL dlclose returned with the release outstanding"
+                FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 60)
             add_test(NAME gpu-runtime.device-release-exit
                 COMMAND gpu-runtime-device-release-unload-test exit)
             set_tests_properties(gpu-runtime.device-release-exit PROPERTIES
-                PASS_REGULAR_EXPRESSION "released before exit" TIMEOUT 60)
+                PASS_REGULAR_EXPRESSION "released before exit[\r\n]+captures destroyed before exit"
+                TIMEOUT 60)
             # Control: without the drain the process exits before the release.
             add_test(NAME gpu-runtime.device-release-exit-no-drain
                 COMMAND gpu-runtime-device-release-unload-test exit-no-drain)
             set_tests_properties(gpu-runtime.device-release-exit-no-drain PROPERTIES
-                FAIL_REGULAR_EXPRESSION "released before exit" TIMEOUT 60)
+                PASS_REGULAR_EXPRESSION "returning with the release queued"
+                FAIL_REGULAR_EXPRESSION "released before exit|captures destroyed" TIMEOUT 60)
         endif()
     endif()
     if(GPU_RUNTIME_BUILD_GRAPHITE_HOST_TESTS)
