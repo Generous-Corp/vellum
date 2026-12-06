@@ -620,10 +620,20 @@ def reusable_checkout(destination: Path, pin: str, patched: set[str]) -> bool:
     return changed <= patched
 
 
+# One git command of a dependency fetch. A shallow fetch of one pinned commit
+# takes seconds; a server that stops answering must fail the plan, not hold it.
+GIT_FETCH_TIMEOUT_SECONDS = 900
+
+
 def fetch_git(name: str, source: str, pin: str, destination: Path, *, submodules: bool,
               patched: set[str] = frozenset()) -> None:
     def git(*args: str, cwd: Path) -> None:
-        completed = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
+        try:
+            completed = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False,
+                                       timeout=GIT_FETCH_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise PlanError(f"fetching {name} timed out after {GIT_FETCH_TIMEOUT_SECONDS}s: "
+                            f"git {' '.join(args)}") from None
         if completed.returncode:
             raise PlanError(f"fetching {name} failed: git {' '.join(args)}\n{completed.stderr.strip()}")
     if reusable_checkout(destination, pin, patched):
