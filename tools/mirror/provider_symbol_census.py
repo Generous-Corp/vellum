@@ -26,13 +26,13 @@ IMPORT = re.compile(r"^\s*0x[0-9a-fA-F]+\s+(\S+)\s+\(from (.+)\)$", re.MULTILINE
 PRIVACY_IMPORT = re.compile(
     r"^_(?:OBJC_CLASS_\$_)?(?:AVCapture|SCShareableContent|SCStream|NSAppleScript)"
     r"|^_(?:AudioObject|AudioDevice|AudioHardware|AudioQueueNew"
-    r"|IOHIDManager|IOHIDDevice|DNSService|CGWindowListCreateImage|CGEventPost"
+    r"|IOHIDManager|IOHIDDevice|IOHIDRequestAccess|DNSService|CGWindowListCreateImage|CGEventPost"
     r"|CGEventTapCreate|CGRequestScreenCaptureAccess|CGRequestListenEventAccess"
     r"|CGRequestPostEventAccess|AXUIElement|AXIsProcessTrustedWithOptions"
-    r"|AEDeterminePermissionToAutomateTarget)"
+    r"|AEDeterminePermissionToAutomateTarget|AESend)"
 )
-# Negative control: rows in dyld_info's own format, one per prompt class, so the
-# control exercises the parser and the matcher together.
+# Negative control: dyld_info rows for camera, audio, screen capture, event
+# access, Accessibility, HID access and Automation exercise parser and matcher.
 PLANTED_PRIVACY_ROWS = """\
           0x9001  _OBJC_CLASS_$_AVCaptureDevice (from AVFoundation)
           0x9002  _AudioObjectGetPropertyData (from CoreAudio)
@@ -40,6 +40,8 @@ PLANTED_PRIVACY_ROWS = """\
           0x9004  _CGRequestListenEventAccess (from CoreGraphics)
           0x9005  _CGRequestPostEventAccess (from CoreGraphics)
           0x9006  _AXIsProcessTrustedWithOptions (from ApplicationServices)
+          0x9007  _IOHIDRequestAccess (from IOKit)
+          0x9008  _AESendMessage (from ApplicationServices)
 """
 PLANTED = {
     "__ZN4tint7plantedEv",

@@ -224,7 +224,7 @@ message(STATUS "provider export census negative control: ok")
 execute_process(COMMAND ${_provider_census} --plant-privacy
     RESULT_VARIABLE _plant_result OUTPUT_VARIABLE _plant_stdout ERROR_VARIABLE _plant_stderr)
 if(NOT _plant_result EQUAL 1
-        OR NOT _plant_stderr MATCHES "provider has 6 unexpected privacy-prompt imports: _AXIsProcessTrustedWithOptions, _AudioObjectGetPropertyData, _CGRequestListenEventAccess, _CGRequestPostEventAccess, _CGRequestScreenCaptureAccess, _OBJC_CLASS_\\$_AVCaptureDevice")
+        OR NOT _plant_stderr MATCHES "provider has 8 unexpected privacy-prompt imports: _AESendMessage, _AXIsProcessTrustedWithOptions, _AudioObjectGetPropertyData, _CGRequestListenEventAccess, _CGRequestPostEventAccess, _CGRequestScreenCaptureAccess, _IOHIDRequestAccess, _OBJC_CLASS_\\$_AVCaptureDevice")
     message(FATAL_ERROR "provider census did not catch the planted privacy imports:\n${_plant_stdout}\n${_plant_stderr}")
 endif()
 message(STATUS "provider privacy-import census negative control: ok")
