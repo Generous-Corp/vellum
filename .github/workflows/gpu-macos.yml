@@ -905,8 +905,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git diff --name-only --no-renames "$GITHUB_SHA^1" "$GITHUB_SHA" > "$RUNNER_TEMP/tracing-paths"
-          pattern='^(framework/core/runtime/|cmake/VellumTracing\.cmake$|tools/tracing/|tools/mirror/|mirror/|provenance/mirror/|provenance/third-party-lock\.json$|tools/framework-tests/(CMakeLists\.txt|trace_consumer_test\.cpp|trace_shape\.hpp|native_trace_test\.cpp)$|framework/core/render/src/frame_trace_adapter\.cpp$|framework/core/render/include/|CMakeLists\.txt$|\.github/workflows/gpu-macos\.yml$)'
+          # A queue entry is diffed against main's tip, like the classifier: its
+          # first parent can already hold earlier queued entries. When no base
+          # can be established, run the check rather than skip it.
+          base="$GITHUB_SHA^1"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+          fi
+          if [ -n "$base" ] && git diff --name-only --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/tracing-paths"; then
+            :
+          else
+            echo "No comparison base could be established; the tracing-ON check runs."
+            echo "CMakeLists.txt" > "$RUNNER_TEMP/tracing-paths"
+          fi
+          pattern='^(framework/core/runtime/|cmake/VellumTracing\.cmake$|tools/tracing/|tools/mirror/|mirror/|provenance/mirror/|provenance/framework/|provenance/third-party-lock\.json$|tools/framework-tests/(CMakeLists\.txt|trace_consumer_test\.cpp|trace_shape\.hpp|native_trace_test\.cpp)$|framework/core/render/src/frame_trace_adapter\.cpp$|framework/core/render/include/|CMakeLists\.txt$|\.github/workflows/gpu-macos\.yml$)'
           if ! grep -Eq "$pattern" "$RUNNER_TEMP/tracing-paths"; then
             echo "No tracing, mirror or runtime path changed; the tracing-ON check does not apply."
             exit 0

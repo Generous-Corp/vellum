@@ -1127,6 +1127,12 @@ class TracingStepTests(unittest.TestCase):
         # default generator is Makefiles, which leaves it nothing to read.
         self.assertRegex(tracing_step_run(), r"cmake -S \. -B build-tracing -G Ninja")
 
+    def test_the_selector_diffs_a_merge_group_against_main_and_fails_open(self) -> None:
+        run = tracing_step_run()
+        self.assertIn("refs/remotes/origin/main", run)
+        self.assertNotIn('git diff --name-only --no-renames "$GITHUB_SHA^1"', run)
+        self.assertIn("the tracing-ON check runs", run)
+
     def test_the_path_selector_runs_for_each_tracing_source(self) -> None:
         match = re.search(r"pattern='([^']+)'", tracing_step_run())
         self.assertIsNotNone(match, "the step has no pattern selector")
@@ -1138,6 +1144,7 @@ class TracingStepTests(unittest.TestCase):
         for path in ("framework/core/render/src/frame_trace_adapter.cpp",
                      "framework/core/render/include/vellum/render/frame_trace.hpp",
                      "tools/tracing/check_tracing.py",
+                     "provenance/framework/ports.json",
                      ".github/workflows/gpu-macos.yml"):
             self.assertTrue(selected(path), path)
         # Negative control on the same selector: unrelated paths stay out.
