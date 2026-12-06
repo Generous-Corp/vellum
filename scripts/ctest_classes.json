@@ -169,6 +169,7 @@
       "vellum.plot",
       "vellum.pointer-router",
       "vellum.provenance-retirement",
+      "vellum.provider-exports",
       "vellum.render-cache",
       "vellum.rendered-tree-materializer",
       "vellum.renderer-lock-drift",
@@ -376,6 +377,7 @@
       "vellum.gpu.vector-assets",
       "vellum.macos-accessibility",
       "vellum.provider-dead-strip",
+      "vellum.provider-exports-in-tree",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
       "vellum.rmlui.first-frame-transform",
@@ -820,6 +822,11 @@
     ],
     "vellum.provider-dead-strip": [
       "graphics/tests/test_provider_dead_strip.py"
+    ],
+    "vellum.provider-exports-in-tree": [
+      "cmake/VellumSkiaDawn.cmake",
+      "cmake/skia_dawn_provider.exports",
+      "scripts/provider_exports.py"
     ],
     "vellum.rmlui.cpu-bench": [
       "rmlui/tests/cpu_bench.cpp"
