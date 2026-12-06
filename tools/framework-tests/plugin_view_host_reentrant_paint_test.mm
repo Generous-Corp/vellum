@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -247,6 +248,47 @@ FRAMEWORK_TEST(a_paint_slower_than_a_refresh_keeps_frames_paced) {
 
     root.animating = false;
     root.paint_ms = 0;
+    for (int i = 0; i < 5; ++i) one_turn();
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+// A frame that gets no drawable never reaches the view's paint(), so a view
+// that animates by asking for its next frame from paint() never asks. The
+// host keeps that frame queued and runs it again a refresh later, so the
+// animation picks up once drawables come back, without anything else asking
+// the host to paint. Resizing the surface to zero is a miss on every acquire.
+FRAMEWORK_TEST(an_animation_survives_frames_that_get_no_drawable) {
+    Animator root;
+    root.animating = true;
+    auto host = make_host(root);
+    if (!has_gpu(host.get())) return;
+    NSWindow* window = hidden_window();
+    host->attach_to_parent((__bridge void*)window.contentView);
+    for (int i = 0; i < 10; ++i) one_turn();
+    CHECK(root.paints > 2);  // control: it animates before the misses
+
+    vellum::render::GpuSurface* gpu = host->gpu_surface();
+    const std::uint32_t width = gpu->width();
+    const std::uint32_t height = gpu->height();
+    gpu->resize(0, 0);
+    // Wait for the request in flight to reach a paint that gets no drawable.
+    const int before_misses = root.paints;
+    for (int i = 0; i < 10; ++i) one_turn();
+    const int missed = root.paints;
+    CHECK(missed <= before_misses + 1);  // control: the misses stopped painting
+
+    // Drawables come back; nothing asks the host for a frame.
+    gpu->resize(width, height);
+    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:1.0];
+    while ([end timeIntervalSinceNow] > 0 && root.paints < missed + 3) one_turn();
+    std::printf("no drawable: %d paint(s) before, %d during, %d after\n", before_misses,
+                missed - before_misses, root.paints - missed);
+    CHECK(root.paints >= missed + 3);
+    CHECK(root.max_depth == 1);
+
+    root.animating = false;
     for (int i = 0; i < 5; ++i) one_turn();
     host->detach();
     host.reset();
