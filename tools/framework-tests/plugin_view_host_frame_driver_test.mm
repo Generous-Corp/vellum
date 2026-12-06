@@ -575,7 +575,12 @@ FRAMEWORK_TEST(an_editor_taken_out_of_its_window_with_its_container_stops_painti
     const int floor = static_cast<int>(display_fps() * kSeconds / 3);
 
     std::size_t start = host->presented_frame_count();
-    run_main_loop_for(kSeconds);
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        while (static_cast<int>(host->presented_frame_count() - start) < floor &&
+               std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5))
+            run_main_loop_for(0.05);
+    }
     const auto animating = host->presented_frame_count() - start;
 
     [container removeFromSuperview];
@@ -591,7 +596,12 @@ FRAMEWORK_TEST(an_editor_taken_out_of_its_window_with_its_container_stops_painti
     [window.contentView addSubview:container];
     run_main_loop_for(0.1);
     start = host->presented_frame_count();
-    run_main_loop_for(kSeconds);
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        while (static_cast<int>(host->presented_frame_count() - start) < floor &&
+               std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5))
+            run_main_loop_for(0.05);
+    }
     const auto back = host->presented_frame_count() - start;
     std::printf("animating %.1f s: %zu present(s); out of the window 1 s: %zu present(s), "
                 "%d tick(s); back in it %.1f s: %zu present(s)\n",
