@@ -396,10 +396,49 @@ def read_link_map(link_map: Path) -> LinkMap:
     return LinkMap(output, kept, dead, objects)
 
 
-def input_definitions(link_map: Path, objects: dict[int, str]) -> set[str]:
+class Definitions(set):
+    """Vellum-owned symbols a link defines. `hidden` holds those compiled with
+    hidden visibility (private externs in the inputs): no export list can
+    export them, so each image that uses one keeps its own copy by the
+    compiler's choice, not by the list's."""
+
+    def __init__(self, symbols=(), hidden=()) -> None:
+        super().__init__(symbols)
+        self.hidden = set(hidden)
+
+
+# `nm -m` record of a defined global: "<addr> (<seg>,<sect>) [weak ][private ]external <name>".
+_NM_GLOBAL = re.compile(r"^[0-9a-f]+ \([^)]*\) (?:weak )?(private )?external (\S.*)$")
+
+
+def _nm_globals(output: str, members: set[str] | None) -> tuple[set[str], set[str]]:
+    """(owned globals, owned private externs) from `nm -m -U` output. For an
+    archive, only the listed `members` count."""
+    defined: set[str] = set()
+    hidden: set[str] = set()
+    current = None
+    previous_blank = True
+    for line in output.split("\n"):
+        if not line:
+            previous_blank = True
+            continue
+        if members is not None and previous_blank and line.endswith(":"):
+            current = line[:-1]
+        elif members is None or current in members:
+            match = _NM_GLOBAL.match(line)
+            if match and owned(match.group(2)):
+                defined.add(match.group(2))
+                if match.group(1):
+                    hidden.add(match.group(2))
+        previous_blank = False
+    return defined, hidden
+
+
+def input_definitions(link_map: Path, objects: dict[int, str]) -> Definitions:
     """The Vellum-owned global symbols the link's input files define, read from
     the files themselves with nm: the object files, and of each archive the
-    members the map lists as loaded. System stubs (.tbd), dylibs and the
+    members the map lists as loaded. Those compiled hidden are also in
+    `.hidden`. System stubs (.tbd), dylibs and the
     linker's own synthesized input define nothing the image can drop. A
     relative path is relative to the directory the map was written in. An
     input that is missing or unreadable is an InspectionError."""
@@ -420,21 +459,11 @@ def input_definitions(link_map: Path, objects: dict[int, str]) -> set[str]:
             archives.setdefault(path, set()).add(member.group(2))
         else:
             plain.append(path)
-    found: set[str] = set()
-    for path in plain:
-        found |= {s for s in run(["nm", "-g", "-U", "-j", str(path)]).split("\n") if s and owned(s)}
-    for path, members in archives.items():
-        current = None
-        previous_blank = True
-        for line in run(["nm", "-g", "-U", "-j", str(path)]).split("\n"):
-            if not line:
-                previous_blank = True
-                continue
-            if previous_blank and line.endswith(":"):
-                current = line[:-1]
-            elif current in members and owned(line):
-                found.add(line)
-            previous_blank = False
+    found = Definitions()
+    for path, members in [*((p, None) for p in plain), *archives.items()]:
+        defined, hidden = _nm_globals(run(["nm", "-m", "-U", str(path)]), members)
+        found |= defined
+        found.hidden |= hidden
     return found
 
 
@@ -475,25 +504,43 @@ def map_definitions(link_map: Path, provider: Path) -> set[str]:
     if stray:
         raise InspectionError(f"{link_map}: does not match {provider.name}: {len(stray)} export(s) "
                               f"absent or at another address, e.g. {stray[0]}")
-    omitted = sorted(input_definitions(link_map, objects) - set(kept) - dead)
+    inputs = input_definitions(link_map, objects)
+    omitted = sorted(inputs - set(kept) - dead)
     if omitted:
         raise InspectionError(f"{link_map}: omits {len(omitted)} Vellum-owned definition(s) its "
                               f"inputs define, e.g. {omitted[0]}")
-    return set(kept) | dead
+    return Definitions(set(kept) | dead, inputs.hidden)
 
 
 def needed(binaries: list[Path], provider: Path, definitions: set[str] | None = None) -> set[str]:
     """What `binaries` need from the provider: every symbol they bind from it,
     and every Vellum-owned weak symbol they coalesce that the provider also
     defines. `definitions` is that definition set; without it, the symbols the
-    provider image itself defines (right for an untrimmed provider only)."""
+    provider image itself defines (right for an untrimmed provider only).
+
+    A symbol the provider compiles hidden (`Definitions.hidden`) is not
+    needed: no list can export it, and the consumer's own copy is what the
+    compiler chose (see hidden_coalesced())."""
     defined = definitions if definitions is not None else defined_symbols(provider)
+    hidden = getattr(defined, "hidden", set())
     symbols: set[str] = set()
     for binary in binaries:
         bound, coalesced = provider_binds(binary)
         symbols |= bound
-        symbols |= {s for s in coalesced if owned(s) and s in defined}
+        symbols |= {s for s in coalesced if owned(s) and s in defined and s not in hidden}
     return symbols
+
+
+def hidden_coalesced(binaries: list[Path], definitions: Definitions) -> set[str]:
+    """The Vellum-owned weak symbols `binaries` coalesce that the provider
+    compiles hidden: each image keeps its own copy. Reported, not failed: it
+    follows from how the symbol was compiled, which an export list cannot
+    change."""
+    found: set[str] = set()
+    for binary in binaries:
+        _, coalesced = provider_binds(binary)
+        found |= {s for s in coalesced if owned(s) and s in definitions.hidden}
+    return found
 
 
 def image_exports(library: Path) -> set[str]:
@@ -631,7 +678,14 @@ def cmd_check(args: argparse.Namespace) -> int:
             raise UsageError(f"no consumer of the provider in {args.build_dir}")
         # Checked against what the built provider actually exports, with the
         # provider's definitions taken from its link map, before dead-stripping.
-        need = needed(binaries, args.provider, map_definitions(args.provider_map, args.provider))
+        definitions = map_definitions(args.provider_map, args.provider)
+        need = needed(binaries, args.provider, definitions)
+        private = sorted(hidden_coalesced(binaries, definitions)) if getattr(definitions, "hidden", None) else []
+        if private:
+            print(f"provider_exports: {len(private)} coalesced symbol(s) the provider compiles hidden; "
+                  "each image keeps its own copy:", file=sys.stderr)
+            for symbol in private[:20]:
+                print(f"  {symbol}", file=sys.stderr)
         absent = sorted(need - image_exports(args.provider))
         if absent:
             report(f"the {len(binaries)} in-tree consumer(s) need", absent)

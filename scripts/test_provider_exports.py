@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import shutil
 import subprocess
 import sys
@@ -23,6 +25,12 @@ RUNTIME = "__ZN11gpu_runtime9bootstrapEv"
 def macho(filetype: int = 0x6) -> bytes:
     """A thin arm64 Mach-O header of the given file type (a dylib by default)."""
     return b"\xcf\xfa\xed\xfe" + bytes(8) + filetype.to_bytes(4, "little") + bytes(48)
+
+
+def nm_m(*names: str, hidden: tuple[str, ...] = ()) -> str:
+    """`nm -m -U` lines for defined globals; `hidden` ones as private externs."""
+    return "".join(f"0000000000001000 (__TEXT,__text) {'weak private ' if n in hidden else ''}external {n}\n"
+                   for n in (*names, *hidden))
 
 
 def link_map_text(provider: str, kept: dict[str, int], dead: tuple[str, ...] = (),
@@ -116,6 +124,12 @@ class NeededTests(unittest.TestCase):
     def test_a_coalesced_symbol_the_provider_does_not_define_is_not_needed(self) -> None:
         # Exporting a symbol the provider lacks would fail its link.
         self.assertEqual(self.needed({VIEW, STATIC}), {VIEW, STATIC})
+
+    def test_a_coalesced_symbol_the_provider_compiles_hidden_is_not_needed(self) -> None:
+        defined = pe.Definitions({VIEW, STATIC, GUARD}, hidden={STATIC})
+        with mock.patch.object(pe, "run", return_value=FIXUPS):
+            self.assertEqual(pe.needed([Path("/tmp/c")], Path("/tmp/p"), defined), {VIEW, GUARD})
+            self.assertEqual(pe.hidden_coalesced([Path("/tmp/c")], defined), {STATIC})
 
     def test_coalesced_runtime_symbols_are_left_to_the_cpp_runtime(self) -> None:
         self.assertNotIn("__Znwm", self.needed({VIEW, STATIC, GUARD, "__Znwm"}))
@@ -368,16 +382,24 @@ class LinkMapTests(unittest.TestCase):
     def test_a_map_must_record_every_owned_definition_its_inputs_carry(self) -> None:
         obj = Path(self.tmp.name) / "unit.o"
         obj.write_bytes(b"")
-        nm = {str(obj): f"{VIEW}\n{STATIC}\n_free_function\n__ZN4pulp1xEv\n"}
+        nm = {str(obj): nm_m(VIEW, STATIC, "_free_function", "__ZN4pulp1xEv")
+              + "0000000000000000 (__TEXT,__text) non-external ltmp0\n"}
         self.assertIn(STATIC, self.complete((STATIC,), (str(obj),), nm))
         # The map kept every export but lost the dead-stripped STATIC record.
         with self.assertRaisesRegex(pe.InspectionError, "omits 1 Vellum-owned"):
             self.complete((), (str(obj),), nm)
 
+    def test_a_symbol_compiled_hidden_is_a_definition_marked_hidden(self) -> None:
+        obj = Path(self.tmp.name) / "unit.o"
+        obj.write_bytes(b"")
+        found = self.complete((STATIC, GUARD), (str(obj),), {str(obj): nm_m(VIEW, hidden=(STATIC, GUARD))})
+        self.assertIn(STATIC, found)
+        self.assertEqual(found.hidden, {STATIC, GUARD})
+
     def test_only_the_archive_members_the_link_loaded_count(self) -> None:
         archive = Path(self.tmp.name) / "libunit.a"
         archive.write_bytes(b"")
-        nm = {str(archive): f"\nloaded.o:\n{STATIC}\n\nunloaded.o:\n{GUARD}\n"}
+        nm = {str(archive): f"\nloaded.o:\n{nm_m(STATIC)}\nunloaded.o:\n{nm_m(GUARD)}"}
         member = f"{archive}(loaded.o)"
         self.assertIn(STATIC, self.complete((STATIC,), (member,), nm))
         with self.assertRaises(pe.InspectionError):
@@ -386,7 +408,7 @@ class LinkMapTests(unittest.TestCase):
     def test_a_relative_input_is_read_beside_the_map_and_a_missing_one_is_an_error(self) -> None:
         (Path(self.tmp.name) / "CMakeFiles").mkdir()
         (Path(self.tmp.name) / "CMakeFiles" / "unit.o").write_bytes(b"")
-        nm = {str(self.map.parent / "CMakeFiles/unit.o"): f"{STATIC}\n"}
+        nm = {str(self.map.parent / "CMakeFiles/unit.o"): nm_m(STATIC)}
         self.assertIn(STATIC, self.complete((STATIC,), ("CMakeFiles/unit.o",), nm))
         with self.assertRaisesRegex(pe.InspectionError, "missing"):
             self.complete((STATIC,), ("CMakeFiles/gone.o",), nm)
@@ -547,7 +569,7 @@ class LinkedControlTests(unittest.TestCase):
     """A real provider and consumer that share a Vellum inline static, linked
     with -dead_strip and a link map the way the provider is."""
 
-    def build(self, root: Path, exports: list[str]) -> list[str]:
+    def build(self, root: Path, exports: list[str], provider_flags: tuple[str, ...] = ()) -> list[str]:
         (root / "provider.cpp").write_text(PROVIDER_SOURCE, encoding="utf-8")
         (root / "consumer.cpp").write_text(CONSUMER_SOURCE, encoding="utf-8")
         list_file = root / "exports"
@@ -556,7 +578,7 @@ class LinkedControlTests(unittest.TestCase):
         link_map = root / "provider.map"
         # Compiled, then linked, as a build does: the map names the object,
         # and the check reads the object's definitions back.
-        subprocess.run(["clang++", "-std=c++17", "-O1", "-c", str(root / "provider.cpp"),
+        subprocess.run(["clang++", "-std=c++17", "-O1", *provider_flags, "-c", str(root / "provider.cpp"),
                         "-o", str(root / "provider.o")], check=True, capture_output=True)
         subprocess.run(["clang++", "-dynamiclib", str(root / "provider.o"),
                         "-o", str(provider), "-install_name",
@@ -572,9 +594,9 @@ class LinkedControlTests(unittest.TestCase):
         return ["check", "--manifests", str(manifests), "--exports", str(list_file),
                 "--build-dir", str(root), "--provider", str(provider), "--provider-map", str(link_map)]
 
-    def run_check(self, exports: list[str]) -> tuple[int, set[str]]:
+    def run_check(self, exports: list[str], provider_flags: tuple[str, ...] = ()) -> tuple[int, set[str]]:
         with tempfile.TemporaryDirectory() as tmp:
-            argv = self.build(Path(tmp), exports)
+            argv = self.build(Path(tmp), exports, provider_flags)
             provider = Path(argv[argv.index("--provider") + 1])
             return pe.main(argv), pe.image_exports(provider)
 
@@ -605,6 +627,19 @@ class LinkedControlTests(unittest.TestCase):
             self.assertEqual(pe.main(argv), 1)
             link_map.write_bytes(b"\n".join(kept))
             self.assertEqual(pe.main(argv), 2)
+
+    def test_a_static_the_provider_compiles_hidden_is_reported_not_failed(self) -> None:
+        # With inline functions compiled hidden the provider's copy of the
+        # static is a private extern: no list can export it, and the consumer
+        # keeping its own copy is the compiler's choice. Default visibility
+        # with the same list still fails (the next test).
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            status, exported = self.run_check([KEEP, BUMP], ("-fvisibility-inlines-hidden",))
+        self.assertNotIn(STATIC_SYMBOL, exported)
+        self.assertEqual(status, 0)
+        self.assertIn("compiles hidden", stderr.getvalue())
+        self.assertIn(STATIC_SYMBOL, stderr.getvalue())
 
     def test_a_shared_static_the_provider_keeps_private_fails(self) -> None:
         # bump() keeps the provider's copy alive but unexported: two copies.
