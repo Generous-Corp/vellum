@@ -157,6 +157,8 @@ bool editor_should_hold_keyboard(View* root) {
 }
 
 constexpr char kPriorResponderKey = 0;
+// Set on a host's view while a frame waits for the view to be in a window.
+constexpr char kPaintWaitsForWindowKey = 0;
 
 // The editor view that is briefly handing first responder to the host's view in
 // forward_key_to_host, or nil. That handoff is transient: that view's resign
@@ -1017,8 +1019,11 @@ public:
         if (fps <= 0) fps = 60;
         return std::chrono::nanoseconds(1'000'000'000LL / fps);
     }
-    // Runs from the main run loop. A frame for a detached view paints nothing,
-    // and neither does one a paint since it was queued already answered.
+    // Runs from the main run loop. A frame for a view outside any window paints
+    // nothing: it would be composited nowhere. An AU host closes an editor by
+    // taking the editor's container out of its window, so the view keeps its
+    // superview. The frame is painted once the view is in a window again. A
+    // frame a paint since it was queued already answered paints nothing either.
     // Paint callbacks may throw or destroy this host: a throw is logged rather
     // than let out of a block the run loop runs, and nothing of the host is
     // touched once its token says it is gone.
@@ -1035,7 +1040,11 @@ public:
 #else
         VellumMirrorMetalView* view = [[view_ retain] autorelease];
 #endif
-        if (view == nil || view.superview == nil) return;
+        if (view == nil) return;
+        if (view.window == nil) {
+            mark_waiting_for_window(view);
+            return;
+        }
         in_hover_settle_frame_ = from_settle;
         try {
             paint();
@@ -1256,7 +1265,14 @@ public:
 #else
         VellumMirrorMetalView* view = [[view_ retain] autorelease];
 #endif
-        if (view == nil || view.superview == nil) {
+        // Out of every window (a detach, or an AU container taken out of the
+        // host's window): the link stops, and the editor paints again once
+        // the view is back in a window.
+        if (view == nil || view.window == nil) {
+            if (view != nil &&
+                (needs_repaint_.load(std::memory_order_relaxed) ||
+                 continuous_frames_.load(std::memory_order_relaxed)))
+                mark_waiting_for_window(view);
             stop_frame_link();
             return;
         }
@@ -1324,6 +1340,9 @@ public:
             skia_->resize(size_.width, size_.height, static_cast<float>(scale));
     }
 private:
+    void mark_waiting_for_window(NSView* view) {
+        objc_setAssociatedObject(view, &kPaintWaitsForWindowKey, @YES, OBJC_ASSOCIATION_RETAIN);
+    }
     bool has_design_viewport() const {
         return design_width_ > 0.0f && design_height_ > 0.0f;
     }
@@ -1525,6 +1544,17 @@ Class make_host_class(const char* name, bool shares_keyboard) {
     if (Class old = objc_getClass(n)) return old;
     Class x = objc_allocateClassPair([VellumMirrorMetalView class], n, 0);
     add_method(x, @selector(accessibilityLabel), @encode(id), ^NSString*(id) { return @"Plugin UI"; });
+    // A frame dropped while the view had no window is requested again when
+    // it is back in one.
+    add_typed_method(x, @selector(viewDidMoveToWindow), "v@:", ^(VellumMirrorMetalView* host) {
+        objc_super sup{host, [VellumMirrorMetalView class]};
+        reinterpret_cast<void (*)(objc_super*, SEL)>(objc_msgSendSuper)(
+            &sup, @selector(viewDidMoveToWindow));
+        if (host.window == nil || objc_getAssociatedObject(host, &kPaintWaitsForWindowKey) == nil)
+            return;
+        objc_setAssociatedObject(host, &kPaintWaitsForWindowKey, nil, OBJC_ASSOCIATION_RETAIN);
+        if (host.repaintBlock) host.repaintBlock();
+    });
     // An editor is an instrument surface: a press on a control while its
     // window is not key acts on the control instead of only bringing the
     // window forward. The window host's own view keeps AppKit's default.
