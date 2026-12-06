@@ -597,6 +597,68 @@ FRAMEWORK_TEST(baked_native_materializer_reads_a_faithful_svg_asset_from_local_p
     fs::remove(file);
 }
 
+namespace {
+// A faithful SVG frame whose SVG is the file `local_path` names.
+DesignIR faithful_svg_ir(const std::string& local_path) {
+    DesignIR ir;
+    ir.root.type = "frame";
+    ir.root.render_mode = NodeRenderMode::faithful_svg;
+    ir.root.svg_asset_id = "svg-file";
+    IRAssetRef asset;
+    asset.asset_id = "svg-file";
+    asset.original_uri = "figma://file/node";
+    asset.local_path = local_path;
+    asset.mime = "image/svg+xml";
+    ir.asset_manifest.assets.push_back(asset);
+    return ir;
+}
+
+// Restores the working directory when it goes out of scope.
+struct WorkingDirectory {
+    explicit WorkingDirectory(const fs::path& to) : saved(fs::current_path()) {
+        fs::current_path(to);
+    }
+    ~WorkingDirectory() { fs::current_path(saved); }
+    fs::path saved;
+};
+}  // namespace
+
+FRAMEWORK_TEST(baked_cpp_reads_a_faithful_svg_relative_to_the_document_directory) {
+    // Code generation embeds the SVG a faithful frame names, read relative to
+    // the document's directory, wherever the process happens to run. A path
+    // that leaves the directory is refused even when the working directory
+    // would make it readable.
+    const auto root = make_unique_temp_dir("vellum-codegen-asset-base");
+    const auto document = root / "design";
+    fs::create_directories(document);
+    const std::string inside_svg =
+        R"(<svg width="20" height="20" xmlns="http://www.w3.org/2000/svg"><rect width="7" height="7"/></svg>)";
+    const std::string outside_svg =
+        R"(<svg width="20" height="20" xmlns="http://www.w3.org/2000/svg"><rect width="9" height="9"/></svg>)";
+    { std::ofstream(document / "inside.svg", std::ios::binary) << inside_svg; }
+    { std::ofstream(root / "outside.svg", std::ios::binary) << outside_svg; }
+
+    CppExportOptions options;
+    options.asset_base_directory = document;
+    {
+        // The working directory is elsewhere: only the document directory
+        // finds the file.
+        WorkingDirectory cwd(root);
+        const auto ir = faithful_svg_ir("inside.svg");
+        CHECK(generate_pulp_cpp(ir, ir.asset_manifest, options).source.find(
+                  vellum::runtime::base64_encode(inside_svg)) != std::string::npos);
+    }
+    {
+        // From inside the document directory `../outside.svg` names a real
+        // file; it leaves the document, so it is not read.
+        WorkingDirectory cwd(document);
+        const auto ir = faithful_svg_ir("../outside.svg");
+        CHECK(generate_pulp_cpp(ir, ir.asset_manifest, options).source.find(
+                  vellum::runtime::base64_encode(outside_svg)) == std::string::npos);
+    }
+    fs::remove_all(root);
+}
+
 FRAMEWORK_TEST(baked_native_materializer_falls_back_when_a_faithful_svg_asset_is_unresolved) {
     // A faithful_svg node whose SVG asset is missing must NOT blank out: it
     // emits a diagnostic and falls back to normal materialization (a plain View

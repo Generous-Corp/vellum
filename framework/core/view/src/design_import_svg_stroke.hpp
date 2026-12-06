@@ -46,7 +46,7 @@ inline SvgStrokeStyleAttributes svg_stroke_style_attributes(const IRNode& node) 
     }
     if (const auto limit = attr(node, "svg_stroke_miterlimit")) {
         char* end = nullptr;
-        const float value = std::strtof(limit->c_str(), &end);
+        const float value = c_strtof(limit->c_str(), &end);
         if (end == limit->c_str() + limit->size() && std::isfinite(value) && value >= 1.0f)
             out.miter_limit = value;
     }
@@ -55,7 +55,7 @@ inline SvgStrokeStyleAttributes svg_stroke_style_attributes(const IRNode& node) 
 
 /// The JS lane's form of the same style: one `setSvgStrokeStyle` call, emitted
 /// only when the node carries any of the three.
-inline void emit_svg_stroke_style_js(std::ostream& out, const std::string& indent,
+inline void emit_svg_stroke_style_js(CodeStream& out, const std::string& indent,
                                      const std::string& id, const IRNode& node) {
     const auto style = svg_stroke_style_attributes(node);
     if (!style.cap && !style.join && !style.miter_limit)
@@ -70,7 +70,7 @@ inline void emit_svg_stroke_style_js(std::ostream& out, const std::string& inden
                                                                : "miter";
     out << indent << "setSvgStrokeStyle('" << id << "', '" << cap << "', '" << join << "'";
     if (style.miter_limit)
-        out << ", " << *style.miter_limit;
+        out << ", " << emit_js_number(*style.miter_limit);
     out << ");\n";
 }
 

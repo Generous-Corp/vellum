@@ -36,44 +36,12 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <sstream>
 #include <unordered_map>
 
 namespace vellum::view {
 
-/// Escape a string for emission inside a JavaScript single-quoted literal
-/// The codegen backends emit calls like
-/// `createLabel('<id>', '<text>', '<parent>')` where the middle arg is
-/// arbitrary user text. A multi-line `<style>` block imported from a
-/// Claude Design HTML file would otherwise emit raw newlines into the JS
-/// source — JavaScript treats that as an unterminated string. Mirror the
-/// standard JS string-escape rules so any user text round-trips safely.
-std::string js_single_quote_escape(const std::string& s) {
-    std::string out;
-    out.reserve(s.size() + 4);
-    for (unsigned char c : s) {
-        switch (c) {
-            case '\\': out += "\\\\"; break;
-            case '\'': out += "\\'";  break;
-            case '\n': out += "\\n";  break;
-            case '\r': out += "\\r";  break;
-            case '\t': out += "\\t";  break;
-            case '\b': out += "\\b";  break;
-            case '\f': out += "\\f";  break;
-            case '\0': out += "\\x00"; break;
-            default:
-                if (c < 0x20) {
-                    char buf[8];
-                    std::snprintf(buf, sizeof(buf), "\\x%02x", c);
-                    out += buf;
-                } else {
-                    out += static_cast<char>(c);
-                }
-                break;
-        }
-    }
-    return out;
-}
 
 // ── Code generator ──────────────────────────────────────────────────────
 
@@ -95,17 +63,18 @@ static std::string sanitize_var(const std::string& name) {
     return result;
 }
 
+// A CSS pixel length: whole numbers without decimals, and 0px for a value
+// that is not finite.
 static std::string format_px(float v) {
-    if (v == std::floor(v))
-        return std::to_string(static_cast<int>(v)) + "px";
-    std::ostringstream ss;
-    ss << v << "px";
-    return ss.str();
+    if (std::isfinite(v) && v == std::floor(v) && std::fabs(v) < 1.0e9f)
+        return std::to_string(static_cast<long long>(v)) + "px";
+    return emit_js_number(v) + "px";
 }
 
 // IR attributes are strings and may originate in a hand-authored .pulp.json.
 // Numeric bridge arguments must be parsed before emission; copying raw text
-// here would turn an attribute into executable JavaScript.
+// here would turn an attribute into executable JavaScript. Text that is not
+// entirely one finite number yields `fallback`.
 static double finite_numeric_attribute(const IRNode& node,
                                        const char* key,
                                        double fallback) {
@@ -113,11 +82,27 @@ static double finite_numeric_attribute(const IRNode& node,
     if (it == node.attributes.end()) return fallback;
     try {
         std::size_t consumed = 0;
-        const double value = std::stod(it->second, &consumed);
-        if (consumed == it->second.size() && std::isfinite(value)) return value;
+        const double value = c_stod(it->second, &consumed);
+        // Callers narrow to float, so a value float cannot hold is refused too.
+        if (consumed == it->second.size() && std::isfinite(value) &&
+            std::fabs(value) <= std::numeric_limits<float>::max())
+            return value;
     } catch (const std::exception&) {
     }
     return fallback;
+}
+
+// A captured layout size (`_layoutWidth` / `_layoutHeight`, whole pixels), or
+// nullopt when the node has none, its text is not one finite number, or it
+// comes to less than one whole pixel, so the caller falls back to the style or
+// computed size.
+static std::optional<int> captured_layout_size(const IRNode& node, const char* key) {
+    const double value =
+        finite_numeric_attribute(node, key, std::numeric_limits<double>::quiet_NaN());
+    if (std::isnan(value)) return std::nullopt;
+    const int pixels = static_cast<int>(std::clamp(value, 0.0, 1.0e6));
+    if (pixels < 1) return std::nullopt;
+    return pixels;
 }
 
 // The generated call that hands a fader its captured art, or "" when neither
@@ -159,15 +144,15 @@ static std::string fader_captured_art_call(const IRNode& node, const std::string
                                  "fader_indicator_natural_h");
     if (body.path.empty() && indicator.path.empty())
         return {};
-    std::ostringstream ss;
-    ss << "setFaderCapturedArt(" << target << ", '" << js_single_quote_escape(body.path) << "', "
-       << body.w << ", " << body.h << ", '" << js_single_quote_escape(indicator.path) << "', "
+    CodeStream ss;
+    ss << "setFaderCapturedArt(" << target << ", " << emit_js_string(body.path) << ", "
+       << body.w << ", " << body.h << ", " << emit_js_string(indicator.path) << ", "
        << indicator.w << ", " << indicator.h << ", "
-       << std::clamp(finite_numeric_attribute(node, "fader_indicator_cross", 0.5), 0.0, 1.0)
-       << ", " << finite_numeric_attribute(node, "fader_body_origin_x", 0.0) << ", "
-       << finite_numeric_attribute(node, "fader_body_origin_y", 0.0) << ", "
-       << finite_numeric_attribute(node, "fader_control_natural_w", 0.0) << ", "
-       << finite_numeric_attribute(node, "fader_control_natural_h", 0.0) << ", "
+       << emit_js_number(std::clamp(finite_numeric_attribute(node, "fader_indicator_cross", 0.5), 0.0, 1.0))
+       << ", " << emit_js_number(finite_numeric_attribute(node, "fader_body_origin_x", 0.0)) << ", "
+       << emit_js_number(finite_numeric_attribute(node, "fader_body_origin_y", 0.0)) << ", "
+       << emit_js_number(finite_numeric_attribute(node, "fader_control_natural_w", 0.0)) << ", "
+       << emit_js_number(finite_numeric_attribute(node, "fader_control_natural_h", 0.0)) << ", "
        << (attr_bool(node, "fader_body_includes_static_track") ? "true" : "false") << ");";
     return ss.str();
 }
@@ -214,7 +199,7 @@ static IndicatorColorSelection select_indicator_color(
 // colour is the isolated per-control thumb colour, else the design accent,
 // the same precedence the native materializer applies. Its size comes from
 // the shared captured-cap helper, or zeros for the widget's authored default.
-static void emit_fader_cap_skin(std::ostringstream& ss, const std::string& ind,
+static void emit_fader_cap_skin(CodeStream& ss, const std::string& ind,
                                 const std::string& id_expr, const IRNode& node) {
     std::string thumb;
     if (const auto it = node.attributes.find("fader_ind_color");
@@ -224,10 +209,10 @@ static void emit_fader_cap_skin(std::ostringstream& ss, const std::string& ind,
              accent != node.attributes.end() && css_color_syntax_supported(accent->second))
         thumb = accent->second;
     const auto cap = captured_fader_cap_size(node);
-    ss << ind << "setFaderSkin(" << id_expr << ", '', '', '"
-       << js_single_quote_escape(thumb) << "', '', "
-       << (cap ? cap->width : 0.0f) << ", " << (cap ? cap->height : 0.0f) << ", "
-       << finite_numeric_attribute(node, "fader_thumb_corner_radius", 0.0)
+    ss << ind << "setFaderSkin(" << id_expr << ", '', '', "
+       << emit_js_string(thumb) << ", '', "
+       << emit_js_number(cap ? cap->width : 0.0f) << ", " << emit_js_number(cap ? cap->height : 0.0f) << ", "
+       << emit_js_number(finite_numeric_attribute(node, "fader_thumb_corner_radius", 0.0))
        << ", true);\n";
 }
 
@@ -306,7 +291,7 @@ static const char* align_to_css(LayoutAlign a) {
 // a DOM-looking text element as one native Label, so nested span elements would
 // become child Labels and participate in flex layout instead of one inline text
 // flow. The shared bridge verb preserves inline shaping and wrapping.
-static void emit_web_text_runs(std::ostringstream& ss, const std::string& ind,
+static void emit_web_text_runs(CodeStream& ss, const std::string& ind,
                                const std::string& var, const IRNode& node) {
     ss << ind << "setTextRuns(" << var << "._id, [";
     for (std::size_t i = 0; i < node.text_runs.size(); ++i) {
@@ -314,12 +299,12 @@ static void emit_web_text_runs(std::ostringstream& ss, const std::string& ind,
         if (i) ss << ", ";
         ss << "{ start: " << r.start << ", end: " << r.end;
         if (r.font_weight) ss << ", fontWeight: " << *r.font_weight;
-        if (r.font_size) ss << ", fontSize: " << *r.font_size;
-        if (r.font_family) ss << ", fontFamily: '" << js_single_quote_escape(*r.font_family) << "'";
-        if (r.font_style) ss << ", fontStyle: '" << js_single_quote_escape(*r.font_style) << "'";
-        if (r.color) ss << ", color: '" << js_single_quote_escape(*r.color) << "'";
-        if (r.letter_spacing) ss << ", letterSpacing: " << *r.letter_spacing;
-        if (r.text_decoration) ss << ", textDecoration: '" << js_single_quote_escape(*r.text_decoration) << "'";
+        if (r.font_size) ss << ", fontSize: " << emit_js_number(*r.font_size);
+        if (r.font_family) ss << ", fontFamily: " << emit_js_string(*r.font_family) << "";
+        if (r.font_style) ss << ", fontStyle: " << emit_js_string(*r.font_style) << "";
+        if (r.color) ss << ", color: " << emit_js_string(*r.color) << "";
+        if (r.letter_spacing) ss << ", letterSpacing: " << emit_js_number(*r.letter_spacing);
+        if (r.text_decoration) ss << ", textDecoration: " << emit_js_string(*r.text_decoration) << "";
         ss << " }";
     }
     ss << "]);\n";
@@ -369,35 +354,35 @@ static std::vector<std::string> selector_segments(const IRNode& node) {
 // `toggle` with 1/0. Listening for the wrong one registers a handler that never
 // fires, which is indistinguishable from a working control until someone drags
 // it.
-static void emit_js_param_binding(std::ostringstream& ss, const std::string& ind,
+static void emit_js_param_binding(CodeStream& ss, const std::string& ind,
                                   const std::string& id_expr, const IRNode& node) {
     const auto binding = node.attributes.find("binding");
     if (binding == node.attributes.end() || binding->second.empty()) return;
-    const std::string escaped = js_single_quote_escape(binding->second);
+    const std::string param = emit_js_string(binding->second);
 
     switch (node.audio_widget) {
         case AudioWidgetType::meter:
-            ss << ind << "bindMeter(" << id_expr << ", '" << escaped << "');\n";
+            ss << ind << "bindMeter(" << id_expr << ", " << param << ");\n";
             return;
         case AudioWidgetType::knob:
         case AudioWidgetType::fader:
-            ss << ind << "bindWidgetToParam(" << id_expr << ", '" << escaped << "');\n";
-            ss << ind << "on(" << id_expr << ", 'change', function (v) { setParam('"
-               << escaped << "', v); });\n";
+            ss << ind << "bindWidgetToParam(" << id_expr << ", " << param << ");\n";
+            ss << ind << "on(" << id_expr << ", 'change', function (v) { setParam("
+               << param << ", v); });\n";
             return;
         case AudioWidgetType::toggle:
-            ss << ind << "bindWidgetToParam(" << id_expr << ", '" << escaped << "');\n";
-            ss << ind << "on(" << id_expr << ", 'toggle', function (v) { setParam('"
-               << escaped << "', v ? 1 : 0); });\n";
+            ss << ind << "bindWidgetToParam(" << id_expr << ", " << param << ");\n";
+            ss << ind << "on(" << id_expr << ", 'toggle', function (v) { setParam("
+               << param << ", v ? 1 : 0); });\n";
             return;
         case AudioWidgetType::stepper:
             // A stepper reports the PLAIN number it shows, so the write back
             // normalizes it against the range the panel declared. Emitting the
             // raw value would write 7 into a 0..1 parameter and pin it.
-            ss << ind << "bindWidgetToParam(" << id_expr << ", '" << escaped << "');\n";
-            ss << ind << "on(" << id_expr << ", 'change', function (v) { setParam('"
-               << escaped << "', (v - (" << node.audio_min << ")) / ("
-               << (node.audio_max - node.audio_min) << ")); });\n";
+            ss << ind << "bindWidgetToParam(" << id_expr << ", " << param << ");\n";
+            ss << ind << "on(" << id_expr << ", 'change', function (v) { setParam("
+               << param << ", (v - (" << emit_js_number(node.audio_min) << ")) / ("
+               << emit_js_number(node.audio_max - node.audio_min) << ")); });\n";
             return;
         case AudioWidgetType::selector: {
             // A selector reports `select` with the segment INDEX, so the write
@@ -406,9 +391,9 @@ static void emit_js_param_binding(std::ostringstream& ss, const std::string& ind
             // so the numbers a panel writes and the ones a native host reads
             // come from one function rather than two spellings of a formula.
             const auto count = static_cast<int>(selector_segments(node).size());
-            ss << ind << "bindWidgetToParam(" << id_expr << ", '" << escaped << "');\n";
-            ss << ind << "on(" << id_expr << ", 'select', function (i) { setParam('"
-               << escaped << "', [";
+            ss << ind << "bindWidgetToParam(" << id_expr << ", " << param << ");\n";
+            ss << ind << "on(" << id_expr << ", 'select', function (i) { setParam("
+               << param << ", [";
             for (int i = 0; i < count; ++i) {
                 // %.9g, not the stream's default 6 digits: the emitted literal
                 // has to READ BACK as the same float the shared mapping
@@ -416,10 +401,9 @@ static void emit_js_param_binding(std::ostringstream& ss, const std::string& ind
                 // not have written for the same segment. It still selects the
                 // right segment either way, which is exactly why the drift
                 // would never be noticed.
-                char literal[32] = {};
-                std::snprintf(literal, sizeof(literal), "%.9g",
-                              static_cast<double>(selector_segment_value(i, count)));
-                ss << (i ? "," : "") << literal;
+                ss << (i ? "," : "")
+                   << format_number(selector_segment_value(i, count),
+                                    std::chars_format::general, 9);
             }
             ss << "][i] || 0); });\n";
             return;
@@ -434,7 +418,7 @@ static void emit_js_param_binding(std::ostringstream& ss, const std::string& ind
     }
 }
 
-static void generate_node(std::ostringstream& ss, const IRNode& node,
+static void generate_node(CodeStream& ss, const IRNode& node,
                            const CodeGenOptions& opts, int depth,
                            int& var_counter, const std::string& parent_var) {
     std::string var = sanitize_var(node.name.empty() ? node.type : node.name);
@@ -449,7 +433,7 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
     // strips them automatically.
     if (opts.include_comments && node.stable_anchor_id &&
         !node.stable_anchor_id->empty()) {
-        ss << ind << "// @pulp-anchor " << *node.stable_anchor_id << "\n";
+        ss << ind << "// @pulp-anchor " << emit_comment(*node.stable_anchor_id) << "\n";
     }
 
     // Audio widgets get special treatment
@@ -463,10 +447,7 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
                 // rest of it became executable bridge JavaScript, which is how
                 // an injected `setTheme('light')` survived a lowering that
                 // otherwise escapes everything.
-                std::string safe = node.audio_label;
-                for (char& c : safe)
-                    if (c == '\n' || c == '\r') c = ' ';
-                ss << ind << "// " << safe << " "
+                ss << ind << "// " << emit_comment(node.audio_label) << " "
                    << audio_widget_type_name(node.audio_widget) << "\n";
             }
 
@@ -513,8 +494,8 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
             // background/border/shadow run here would paint an opaque widget
             // over the art this exists to reveal.
             if (node.style.position)
-                ss << ind << var << ".style.position = '"
-                   << js_single_quote_escape(*node.style.position) << "';\n";
+                ss << ind << var << ".style.position = "
+                   << emit_js_string(*node.style.position) << ";\n";
             const auto emit_edge = [&](const char* name,
                                        const std::optional<float>& value) {
                 if (value)
@@ -546,24 +527,24 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
             if (browser_control_overlay)
                 ss << ind << "setLabel(" << var << "._id, ' ');\n";
             else if (!node.audio_label.empty())
-                ss << ind << "setLabel(" << var << "._id, '"
-                   << js_single_quote_escape(node.audio_label) << "');\n";
-            ss << ind << "setMin(" << var << "._id, " << node.audio_min << ");\n";
-            ss << ind << "setMax(" << var << "._id, " << node.audio_max << ");\n";
+                ss << ind << "setLabel(" << var << "._id, "
+                   << emit_js_string(node.audio_label) << ");\n";
+            ss << ind << "setMin(" << var << "._id, " << emit_js_number(node.audio_min) << ");\n";
+            ss << ind << "setMax(" << var << "._id, " << emit_js_number(node.audio_max) << ");\n";
             if (const auto labels = selector_segments(node); !labels.empty()) {
                 ss << ind << (is_collapsed_selector(node) ? "setItems(" : "setSegments(")
                    << var << "._id, [";
                 for (std::size_t i = 0; i < labels.size(); ++i)
-                    ss << (i ? ", " : "") << "'" << js_single_quote_escape(labels[i]) << "'";
+                    ss << (i ? ", " : "") << "" << emit_js_string(labels[i]) << "";
                 ss << "]);\n";
             }
             if (node.audio_widget == AudioWidgetType::stepper) {
                 const auto step = imported_stepper_step(node);
-                ss << ind << "setStep(" << var << "._id, " << step << ");\n";
+                ss << ind << "setStep(" << var << "._id, " << emit_js_number(step) << ");\n";
                 ss << ind << "setValue(" << var << "._id, "
-                   << stepper_plain_value(normalized_audio_default(node),
-                                          node.audio_min,
-                                          node.audio_max, step)
+                   << emit_js_number(stepper_plain_value(normalized_audio_default(node),
+                                                         node.audio_min,
+                                                         node.audio_max, step))
                    << ");\n";
             } else if (is_collapsed_selector(node)) {
                 ss << ind << "setSelected(" << var << "._id, "
@@ -574,7 +555,7 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
             } else {
                 const auto initial = node.audio_widget == AudioWidgetType::selector
                     ? normalized_audio_default(node) : node.audio_default;
-                ss << ind << "setValue(" << var << "._id, " << initial << ");\n";
+                ss << ind << "setValue(" << var << "._id, " << emit_js_number(initial) << ");\n";
             }
 
             if (node.audio_widget == AudioWidgetType::fader) {
@@ -597,19 +578,17 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
             if (node.audio_widget == AudioWidgetType::fader) {
                 const auto color = [&](const char* key) {
                     const auto it = node.attributes.find(key);
-                    return it != node.attributes.end()
-                        ? js_single_quote_escape(it->second) : std::string();
+                    return it != node.attributes.end() ? it->second : std::string();
                 };
                 const auto indicator = select_indicator_color(
                     node, "fader_ind_color");
                 if (!(browser_control_overlay && fader_cap_over_static_capture(node)) &&
                     (!color("design_track").empty() ||
                      !color("design_accent").empty() || !indicator.color.empty())) {
-                    ss << ind << "setFaderSkin(" << var << "._id, '"
-                       << color("design_track") << "', '"
-                       << color("design_accent") << "', '"
-                       << js_single_quote_escape(indicator.color)
-                       << "', '', 0, 0, 0, "
+                    ss << ind << "setFaderSkin(" << var << "._id, "
+                       << emit_js_string(color("design_track")) << ", "
+                       << emit_js_string(color("design_accent")) << ", "
+                       << emit_js_string(indicator.color) << ", '', 0, 0, 0, "
                        << (indicator.authored ? "true" : "false") << ");\n";
                 }
             }
@@ -624,17 +603,15 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
                     const auto indicator = select_indicator_color(
                         node, "knob_ind_color");
                     ss << ind << "setKnobCapturedIndicator(" << var << "._id, "
-                       << finite_numeric_attribute(node, "knob_ind_r_in", 0.0)
-                       << ", " << r_out << ", "
-                       << finite_numeric_attribute(node, "knob_ind_w", 0.0)
-                       << ", '" << js_single_quote_escape(indicator.color)
-                       << "', "
-                       << finite_numeric_attribute(node, "knob_ind_phase_rad", 0.0)
+                       << emit_js_number(finite_numeric_attribute(node, "knob_ind_r_in", 0.0))
+                       << ", " << emit_js_number(r_out) << ", "
+                       << emit_js_number(finite_numeric_attribute(node, "knob_ind_w", 0.0))
+                       << ", " << emit_js_string(indicator.color) << ", "
+                       << emit_js_number(finite_numeric_attribute(node, "knob_ind_phase_rad", 0.0))
                        << ", " << (indicator.authored ? "true" : "false")
-                       << ", '" << js_single_quote_escape(
-                              select_indicator_color(node, "knob_ind_outline_color").color)
-                       << "', "
-                       << finite_numeric_attribute(node, "knob_ind_outline_w", 0.0)
+                       << ", " << emit_js_string(
+                              select_indicator_color(node, "knob_ind_outline_color").color) << ", "
+                       << emit_js_number(finite_numeric_attribute(node, "knob_ind_outline_w", 0.0))
                        << ");\n";
                 }
             }
@@ -657,8 +634,8 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
             // hosts.
             if (const auto accent = node.attributes.find("design_accent");
                 accent != node.attributes.end() && !accent->second.empty()) {
-                ss << ind << "setAccentColor(" << var << "._id, '"
-                   << js_single_quote_escape(accent->second) << "');\n";
+                ss << ind << "setAccentColor(" << var << "._id, "
+                   << emit_js_string(accent->second) << ");\n";
             }
             const bool fader_cap_only = browser_control_overlay &&
                 node.audio_widget == AudioWidgetType::fader &&
@@ -677,8 +654,8 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
             // inspector and any tweaks layer key off stable_anchor_id, so an
             // audio widget must not be the one node kind that silently drops it.
             if (node.stable_anchor_id && !node.stable_anchor_id->empty())
-                ss << ind << "setAnchor(" << var << "._id, '"
-                   << js_single_quote_escape(*node.stable_anchor_id) << "');\n";
+                ss << ind << "setAnchor(" << var << "._id, "
+                   << emit_js_string(*node.stable_anchor_id) << ");\n";
             ss << "\n";
             return;
         }
@@ -693,7 +670,7 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
     if (node.type == "label")   tag = "span";
 
     if (opts.include_comments && !node.name.empty() && depth > 0)
-        ss << ind << "// " << node.name << "\n";
+        ss << ind << "// " << emit_comment(node.name) << "\n";
 
     ss << ind << "const " << var << " = document.createElement('" << tag << "');\n";
 
@@ -749,21 +726,21 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
     auto emit_str = [&](const char* prop, const std::optional<std::string>& val) {
         // Escape raw CSS values. clip-path and mask can carry url("...") with
         // quotes, and must not break out of the JS string literal.
-        // js_single_quote_escape is a no-op for the common quote-free
+        // emit_js_string changes nothing for the common quote-free
         // keyword/color values, so this is regression-safe.
-        if (val) ss << ind << var << ".style." << prop << " = '"
-                    << js_single_quote_escape(*val) << "';\n";
+        if (val) ss << ind << var << ".style." << prop << " = "
+                    << emit_js_string(*val) << ";\n";
     };
     auto emit_px = [&](const char* prop, const std::optional<float>& val) {
         if (val) ss << ind << var << ".style." << prop << " = '" << format_px(*val) << "';\n";
     };
     auto emit_float = [&](const char* prop, const std::optional<float>& val) {
-        if (val) ss << ind << var << ".style." << prop << " = '" << *val << "';\n";
+        if (val) ss << ind << var << ".style." << prop << " = '" << emit_js_number(*val) << "';\n";
     };
 
     emit_str("backgroundColor", s.background_color);
     if (s.background_gradient)
-        ss << ind << var << ".style.background = '" << js_single_quote_escape(*s.background_gradient) << "';\n";
+        ss << ind << var << ".style.background = " << emit_js_string(*s.background_gradient) << ";\n";
     // AFTER the shorthand, never before: `background` resets `background-size`,
     // so emitting the size first silently throws it away.
     //
@@ -787,8 +764,8 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
         // Escaped like every other design-supplied string that lands in a JS
         // literal: box_shadow_to_css passes the authored shadow text through, so
         // a quote in it would close this literal and leave the rest executable.
-        ss << ind << var << ".style.boxShadow = '"
-           << js_single_quote_escape(box_shadow_to_css(s.box_shadow)) << "';\n";
+        ss << ind << var << ".style.boxShadow = "
+           << emit_js_string(box_shadow_to_css(s.box_shadow)) << ";\n";
     emit_str("filter", s.filter);
     // backdrop-filter rides the same web-compat style path as filter: the
     // style-decl bridge (web-compat-style-decl-paint.js) parses the blur(Npx)
@@ -846,7 +823,7 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
     if (node.type == "text") {
         if (s.vertical_align) {
             if (*s.vertical_align == "middle" || *s.vertical_align == "bottom")
-                ss << ind << var << ".style.verticalAlign = '" << *s.vertical_align << "';\n";
+                ss << ind << var << ".style.verticalAlign = " << emit_js_string(*s.vertical_align) << ";\n";
         } else if (s.height && s.font_size && *s.height > *s.font_size * 1.15f) {
             ss << ind << var << ".style.verticalAlign = 'middle';\n";
         }
@@ -865,12 +842,12 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
     // Text content is always owned by the parent Label. Mixed runs are
     // installed after appendChild materializes that Label in the bridge.
     if (!node.text_content.empty())
-        ss << ind << var << ".textContent = '" << js_single_quote_escape(node.text_content) << "';\n";
+        ss << ind << var << ".textContent = " << emit_js_string(node.text_content) << ";\n";
     if (node.type == "image") {
         if (auto image = node.attributes.find("asset_path");
             image != node.attributes.end() && !image->second.empty()) {
-            ss << ind << var << ".src = '"
-               << js_single_quote_escape(image->second) << "';\n";
+            ss << ind << var << ".src = "
+               << emit_js_string(image->second) << ";\n";
         }
     }
 
@@ -890,7 +867,7 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
     // Bind the anchor to the live widget so the inspector
     // can key tweaks against it. Emitted unconditionally (NOT gated on
     // include_comments) — the inspector needs the anchor to function
-    // even in minified bundles. js_single_quote_escape() is defensive;
+    // even in minified bundles. emit_js_string() is defensive;
     // anchors are typically [a-z0-9:/-] but adapters can supply
     // anything.
     //
@@ -902,8 +879,8 @@ static void generate_node(std::ostringstream& ss, const IRNode& node,
     // no-ops. Pass `<var>._id` so the bridge finds the right widget even
     // when user code also called setId() on the element.
     if (node.stable_anchor_id && !node.stable_anchor_id->empty()) {
-        ss << ind << "setAnchor(" << var << "._id, '"
-           << js_single_quote_escape(*node.stable_anchor_id) << "');\n";
+        ss << ind << "setAnchor(" << var << "._id, "
+           << emit_js_string(*node.stable_anchor_id) << ");\n";
     }
 
     ss << "\n";
@@ -1001,7 +978,7 @@ static float compute_node_height(const IRNode& node) {
 // id, the indent for this depth, and the parent in both raw and emitted-JS
 // ('quoted' or '') form.
 struct NativeEmit {
-    std::ostringstream& ss;
+    CodeStream& ss;
     const IRNode& node;
     // The shared recognition resolver's classification for `node`, threaded in
     // parallel with the IR tree (same walk order, so resolved.children[i]
@@ -1022,13 +999,13 @@ struct NativeEmit {
 // — the wrapper, not the impl, so every child gets its anchor bound too. The
 // ResolvedNativeNode is threaded alongside the IRNode so the recursion keeps the
 // two trees aligned.
-static void generate_native_node(std::ostringstream& ss, const IRNode& node,
+static void generate_native_node(CodeStream& ss, const IRNode& node,
                                  const ResolvedNativeNode& resolved,
                                  const CodeGenOptions& opts, int depth,
                                  int& var_counter, const std::string& parent_id,
                                  std::optional<LayoutDirection> parent_direction,
                                  std::unordered_map<const IRNode*, std::string>* id_map = nullptr);
-static void generate_native_node_impl(std::ostringstream& ss, const IRNode& node,
+static void generate_native_node_impl(CodeStream& ss, const IRNode& node,
                                       const ResolvedNativeNode& resolved,
                                       const CodeGenOptions& opts, int depth,
                                       int& var_counter, const std::string& parent_id,
@@ -1053,7 +1030,7 @@ static void emit_js_layout_constraints(const NativeEmit& e, const std::string& t
     // default of 1 without a word. An importer replaying an already-solved
     // layout needs shrink:0 to keep the sizes it emitted.
     if (L.flex_shrink)
-        ss << ind << "setFlex('" << target_id << "', 'flex_shrink', " << *L.flex_shrink << ");\n";
+        ss << ind << "setFlex('" << target_id << "', 'flex_shrink', " << emit_js_number(*L.flex_shrink) << ");\n";
     // Imported browser/design captures carry already-solved heights. In a
     // column parent Yoga's default flex-shrink:1 compresses those authored
     // boxes to the host viewport (for example, a tall panel rendered into a
@@ -1070,18 +1047,18 @@ static void emit_js_layout_constraints(const NativeEmit& e, const std::string& t
     // grow_done/stretch_done record what has already been said.
     bool grow_done = false, stretch_done = false;
     if (L.flex_grow && *L.flex_grow > 0.0f) {
-        ss << ind << "setFlex('" << target_id << "', 'flex_grow', " << *L.flex_grow << ");\n";
+        ss << ind << "setFlex('" << target_id << "', 'flex_grow', " << emit_js_number(*L.flex_grow) << ");\n";
         grow_done = true;
     }
     if (L.align_self && !L.align_self->empty()) {
         // Pass the producer's CSS spelling through; the bridge accepts
         // flex-start/flex-end/center/stretch/baseline/auto.
-        ss << ind << "setFlex('" << target_id << "', 'align_self', '"
-           << js_single_quote_escape(*L.align_self) << "');\n";
+        ss << ind << "setFlex('" << target_id << "', 'align_self', "
+           << emit_js_string(*L.align_self) << ");\n";
         stretch_done = true;
     }
     if (L.aspect_ratio && *L.aspect_ratio > 0.0f)
-        ss << ind << "setFlex('" << target_id << "', 'aspect_ratio', " << *L.aspect_ratio << ");\n";
+        ss << ind << "setFlex('" << target_id << "', 'aspect_ratio', " << emit_js_number(*L.aspect_ratio) << ");\n";
     // Explicit per-child margins. The fig lane reconciles a flowing vector's
     // stroke-inflated ink box back to Figma's node layout box with (usually
     // negative) margins; dropping them here let the inflated ink ride the flex
@@ -1089,13 +1066,13 @@ static void emit_js_layout_constraints(const NativeEmit& e, const std::string& t
     // fallbacks below: a flowing auto-layout child never carries constraints,
     // and a constrained child never carries these margins.
     if (L.margin_top)
-        ss << ind << "setFlex('" << target_id << "', 'margin_top', " << *L.margin_top << ");\n";
+        ss << ind << "setFlex('" << target_id << "', 'margin_top', " << emit_js_number(*L.margin_top) << ");\n";
     if (L.margin_right)
-        ss << ind << "setFlex('" << target_id << "', 'margin_right', " << *L.margin_right << ");\n";
+        ss << ind << "setFlex('" << target_id << "', 'margin_right', " << emit_js_number(*L.margin_right) << ");\n";
     if (L.margin_bottom)
-        ss << ind << "setFlex('" << target_id << "', 'margin_bottom', " << *L.margin_bottom << ");\n";
+        ss << ind << "setFlex('" << target_id << "', 'margin_bottom', " << emit_js_number(*L.margin_bottom) << ");\n";
     if (L.margin_left)
-        ss << ind << "setFlex('" << target_id << "', 'margin_left', " << *L.margin_left << ");\n";
+        ss << ind << "setFlex('" << target_id << "', 'margin_left', " << emit_js_number(*L.margin_left) << ");\n";
     auto grow = [&] {
         if (grow_done) return;
         ss << ind << "setFlex('" << target_id << "', 'flex_grow', 1);\n";
@@ -1135,14 +1112,14 @@ static void emit_js_layout_constraints(const NativeEmit& e, const std::string& t
     if (fill_width_cross && apply_cross_fill) {
         if (node.style.min_width)
             ss << ind << "setFlex('" << target_id << "', 'min_width', "
-               << *node.style.min_width << ");\n";
+               << emit_js_number(*node.style.min_width) << ");\n";
         else
             ss << ind << "setFlex('" << target_id << "', 'min_width', '100%');\n";
     }
     if (fill_height_cross && apply_cross_fill) {
         if (node.style.min_height)
             ss << ind << "setFlex('" << target_id << "', 'min_height', "
-               << *node.style.min_height << ");\n";
+               << emit_js_number(*node.style.min_height) << ");\n";
         else
             ss << ind << "setFlex('" << target_id << "', 'min_height', '100%');\n";
     }
@@ -1210,10 +1187,10 @@ static void emit_js_absolute_position(const NativeEmit& e, const std::string& ta
     const auto& s = node.style;
     if (!s.position || *s.position != "absolute") return;
     ss << ind << "setPosition('" << target_id << "', 'absolute');\n";
-    if (s.left)   ss << ind << "setLeft('"   << target_id << "', " << *s.left   << ");\n";
-    if (s.top)    ss << ind << "setTop('"    << target_id << "', " << *s.top    << ");\n";
-    if (s.right)  ss << ind << "setRight('"  << target_id << "', " << *s.right  << ");\n";
-    if (s.bottom) ss << ind << "setBottom('" << target_id << "', " << *s.bottom << ");\n";
+    if (s.left)   ss << ind << "setLeft('"   << target_id << "', " << emit_js_number(*s.left) << ");\n";
+    if (s.top)    ss << ind << "setTop('"    << target_id << "', " << emit_js_number(*s.top) << ");\n";
+    if (s.right)  ss << ind << "setRight('"  << target_id << "', " << emit_js_number(*s.right) << ");\n";
+    if (s.bottom) ss << ind << "setBottom('" << target_id << "', " << emit_js_number(*s.bottom) << ");\n";
 }
 
 // Emit a node's per-View visual overrides that the native engine applies
@@ -1235,20 +1212,20 @@ static void emit_js_visual_overrides(const NativeEmit& e, const std::string& tar
     const auto& ind = e.ind;
     const auto& st = node.style;
     if (st.mix_blend_mode && !st.mix_blend_mode->empty())
-        ss << ind << "setMixBlendMode('" << target_id << "', '"
-           << js_single_quote_escape(*st.mix_blend_mode) << "');\n";
+        ss << ind << "setMixBlendMode('" << target_id << "', "
+           << emit_js_string(*st.mix_blend_mode) << ");\n";
     if (st.clip_path && !st.clip_path->empty())
-        ss << ind << "setClipPath('" << target_id << "', '"
-           << js_single_quote_escape(*st.clip_path) << "');\n";
+        ss << ind << "setClipPath('" << target_id << "', "
+           << emit_js_string(*st.clip_path) << ");\n";
     if (st.mask && !st.mask->empty())
-        ss << ind << "setMask('" << target_id << "', '"
-           << js_single_quote_escape(*st.mask) << "');\n";
+        ss << ind << "setMask('" << target_id << "', "
+           << emit_js_string(*st.mask) << ");\n";
     if (st.mask_image && !st.mask_image->empty())
-        ss << ind << "setMaskImage('" << target_id << "', '"
-           << js_single_quote_escape(*st.mask_image) << "');\n";
+        ss << ind << "setMaskImage('" << target_id << "', "
+           << emit_js_string(*st.mask_image) << ");\n";
     if (st.mask_size && !st.mask_size->empty())
-        ss << ind << "setMaskSize('" << target_id << "', '"
-           << js_single_quote_escape(*st.mask_size) << "');\n";
+        ss << ind << "setMaskSize('" << target_id << "', "
+           << emit_js_string(*st.mask_size) << ");\n";
     // A rotation baked into the CSS transform lowers to setRotation. The .fig
     // decoder emits `rotate(<deg>deg)` for a layer whose affine transform
     // carried a rotation — a knob's value needle is a thin rect rotated to the
@@ -1265,7 +1242,7 @@ static void emit_js_visual_overrides(const NativeEmit& e, const std::string& tar
     if (st.transform) {
         if (const auto deg = css_transform_rotation(*st.transform);
             deg && *deg != 0.0f)
-            ss << ind << "setRotation('" << target_id << "', " << *deg << ");\n";
+            ss << ind << "setRotation('" << target_id << "', " << emit_js_number(*deg) << ");\n";
     }
     // A shadow is a visual override like any other here, and it belongs on
     // EVERY kind of node — not just frames. Before this lived here, a shadow
@@ -1284,8 +1261,9 @@ static void emit_js_visual_overrides(const NativeEmit& e, const std::string& tar
         const auto& sh = st.box_shadow[i];
         const std::string color = sh.color.empty() ? "#00000050" : sh.color;
         ss << ind << (i == 0 ? "setBoxShadow('" : "addBoxShadow('") << target_id << "', "
-           << sh.offset_x << ", " << sh.offset_y << ", " << sh.blur << ", " << sh.spread
-           << ", '" << js_single_quote_escape(color) << "'"
+           << emit_js_number(sh.offset_x) << ", " << emit_js_number(sh.offset_y) << ", "
+           << emit_js_number(sh.blur) << ", " << emit_js_number(sh.spread)
+           << ", " << emit_js_string(color) << ""
            << (sh.inset ? ", true" : "") << ");\n";
     }
     // A CSS filter chain (a Figma layer blur lowers to `blur(Npx)`) is a
@@ -1296,14 +1274,14 @@ static void emit_js_visual_overrides(const NativeEmit& e, const std::string& tar
     // so the blur radius is parsed out of the CSS string here, mirroring what
     // the web-compat style bridge does for `.style.backdropFilter`.
     if (st.filter && !st.filter->empty())
-        ss << ind << "setFilter('" << target_id << "', '"
-           << js_single_quote_escape(*st.filter) << "');\n";
+        ss << ind << "setFilter('" << target_id << "', "
+           << emit_js_string(*st.filter) << ");\n";
     if (st.backdrop_filter && !st.backdrop_filter->empty()) {
         const auto bp = st.backdrop_filter->find("blur(");
         if (bp != std::string::npos) {
-            const float px = std::strtof(st.backdrop_filter->c_str() + bp + 5, nullptr);
+            const float px = c_strtof(st.backdrop_filter->c_str() + bp + 5, nullptr);
             if (px > 0.0f)
-                ss << ind << "setBackdropFilter('" << target_id << "', " << px << ");\n";
+                ss << ind << "setBackdropFilter('" << target_id << "', " << emit_js_number(px) << ");\n";
         }
     }
     // Opacity, same story as the shadow just above. It was emitted from the
@@ -1312,7 +1290,7 @@ static void emit_js_visual_overrides(const NativeEmit& e, const std::string& tar
     // ghosted placeholder label came out as solid as the live text beside
     // it. Every kind of node can be faded; only two kinds were honoring it.
     if (st.opacity)
-        ss << ind << "setOpacity('" << target_id << "', " << *st.opacity << ");\n";
+        ss << ind << "setOpacity('" << target_id << "', " << emit_js_number(*st.opacity) << ");\n";
 
     // Overflow is a View compositing property too: a decoder emits `clip` for
     // a Figma container whose "Clip content" is on, and a component master
@@ -1321,8 +1299,8 @@ static void emit_js_visual_overrides(const NativeEmit& e, const std::string& tar
     // instance. Only a non-default value is emitted; the bridge's setOverflow
     // maps clip/hidden to View::Overflow::hidden.
     if (st.overflow && !st.overflow->empty() && *st.overflow != "visible")
-        ss << ind << "setOverflow('" << target_id << "', '"
-           << js_single_quote_escape(*st.overflow) << "');\n";
+        ss << ind << "setOverflow('" << target_id << "', "
+           << emit_js_string(*st.overflow) << ");\n";
 
     // Per-corner radii. The bridge takes setCornerRadius(id, "TopLeft", r)
     // (widget_bridge/border_box_api.cpp) and IRStyle carries all four, but
@@ -1336,7 +1314,7 @@ static void emit_js_visual_overrides(const NativeEmit& e, const std::string& tar
     if (!st.border_radius) {
         auto corner = [&](const char* name, const std::optional<float>& r) {
             if (r) ss << ind << "setCornerRadius('" << target_id << "', '"
-                      << name << "', " << *r << ");\n";
+                      << name << "', " << emit_js_number(*r) << ");\n";
         };
         corner("TopLeft", st.border_top_left_radius);
         corner("TopRight", st.border_top_right_radius);
@@ -1420,7 +1398,7 @@ static void emit_js_audio_widget(const NativeEmit& e) {
     }
 
     if (opts.include_comments && !label_text.empty())
-        ss << ind << "// " << label_text << "\n";
+        ss << ind << "// " << emit_comment(label_text) << "\n";
 
     // Helper: emit setWidgetStyle if preview mode
     auto emit_style = [&](const std::string& wid) {
@@ -1432,15 +1410,11 @@ static void emit_js_audio_widget(const NativeEmit& e) {
     // number prints with no decimals (880, 0, -60), a fractional value with
     // one decimal (-6.0). Generalizable — no per-instance hardcoding.
     auto fmt_audio_value = [](float v) -> std::string {
-        std::ostringstream os;
+        if (!std::isfinite(v)) return "0";  // NaN and the infinities print as no number
+        if (std::fabs(v) >= 1.0e15f) return format_number(v, std::chars_format::general, 6);
         if (std::fabs(v - std::round(v)) < 0.05f)
-            os << static_cast<long long>(std::llround(v));
-        else {
-            os.setf(std::ios::fixed);
-            os.precision(1);
-            os << v;
-        }
-        return os.str();
+            return std::to_string(std::llround(v));
+        return format_number(v, std::chars_format::fixed, 1);
     };
 
     // The figma-plugin export carries each widget's value / range / unit /
@@ -1466,10 +1440,9 @@ static void emit_js_audio_widget(const NativeEmit& e) {
         // we never double-print the value.
         if (value_text.empty()) {
             std::string vid = id + "_val";
-            ss << ind << "createLabel('" << vid << "', '"
-               << js_single_quote_escape(fmt_audio_value(node.audio_default))
-               << "', '" << container_id << "');\n";
-            ss << ind << "setFlex('" << vid << "', 'height', " << kMinLabelHeight << ");\n";
+            ss << ind << "createLabel('" << vid << "', "
+               << emit_js_string(fmt_audio_value(node.audio_default)) << ", '" << container_id << "');\n";
+            ss << ind << "setFlex('" << vid << "', 'height', " << emit_js_number(kMinLabelHeight) << ");\n";
             ss << ind << "setFontSize('" << vid << "', 10);\n";
             ss << ind << "setTextColor('" << vid << "', '#9399b2');\n";
             ss << ind << "setTextAlign('" << vid << "', 'center');\n";
@@ -1479,9 +1452,9 @@ static void emit_js_audio_widget(const NativeEmit& e) {
         auto emit_sub = [&](const std::string& text) {
             if (text.empty()) return;
             std::string sid = id + "_sub" + std::to_string(sub_i++);
-            ss << ind << "createLabel('" << sid << "', '"
-               << js_single_quote_escape(text) << "', '" << container_id << "');\n";
-            ss << ind << "setFlex('" << sid << "', 'height', " << kMinSmallLabelHeight << ");\n";
+            ss << ind << "createLabel('" << sid << "', "
+               << emit_js_string(text) << ", '" << container_id << "');\n";
+            ss << ind << "setFlex('" << sid << "', 'height', " << emit_js_number(kMinSmallLabelHeight) << ");\n";
             ss << ind << "setFontSize('" << sid << "', 9);\n";
             ss << ind << "setTextColor('" << sid << "', '#6c7086');\n";
             ss << ind << "setTextAlign('" << sid << "', 'center');\n";
@@ -1541,20 +1514,18 @@ static void emit_js_audio_widget(const NativeEmit& e) {
         // stretched or allowed to overlap neighboring widgets.
         float shape_w = node.style.width.value_or(kMinKnobSize);
         float shape_h = node.style.height.value_or(kMinKnobSize);
-        if (node.attributes.count("shape_width"))
-            shape_w = std::stof(node.attributes.at("shape_width"));
-        if (node.attributes.count("shape_height"))
-            shape_h = std::stof(node.attributes.at("shape_height"));
+        shape_w = static_cast<float>(finite_numeric_attribute(node, "shape_width", shape_w));
+        shape_h = static_cast<float>(finite_numeric_attribute(node, "shape_height", shape_h));
         float frame_w = shape_w;
         float col_h = shape_h + 20 + (value_text.empty() ? 0 : 16) + value_stack_h;
         if (needs_label_wrapper) {
-            ss << ind << "setFlex('" << col_id << "', 'height', " << col_h << ");\n";
-            ss << ind << "setFlex('" << col_id << "', 'min_width', " << frame_w << ");\n";
+            ss << ind << "setFlex('" << col_id << "', 'height', " << emit_js_number(col_h) << ");\n";
+            ss << ind << "setFlex('" << col_id << "', 'min_width', " << emit_js_number(frame_w) << ");\n";
         }
         fid_w = shape_w; fid_h = shape_h;  // emitted widget dims (fidelity)
         ss << ind << "createKnob('" << id << "', '" << col_id << "');\n";
-        ss << ind << "setFlex('" << id << "', 'width', " << shape_w << ");\n";
-        ss << ind << "setFlex('" << id << "', 'height', " << shape_h << ");\n";
+        ss << ind << "setFlex('" << id << "', 'width', " << emit_js_number(shape_w) << ");\n";
+        ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(shape_h) << ");\n";
         // Clear built-in label — use separate Yoga-positioned labels for exact placement
         ss << ind << "setLabel('" << id << "', ' ');\n";
         // Normalize the captured value to 0..1 — Knob::set_value clamps to
@@ -1588,7 +1559,7 @@ static void emit_js_audio_widget(const NativeEmit& e) {
                 knob_norm = std::clamp((node.audio_default - lo) / (hi - lo), 0.0f, 1.0f);
             }
         }
-        ss << ind << "setValue('" << id << "', " << knob_norm << ");\n";
+        ss << ind << "setValue('" << id << "', " << emit_js_number(knob_norm) << ");\n";
         // Attach a designer-supplied sprite-strip skin when the figma-plugin
         // CLI lane (or anyone else) pre-resolved an asset_path onto this knob
         // node. Frame count defaults to 1 (static body); a multi-frame strip
@@ -1676,8 +1647,8 @@ static void emit_js_audio_widget(const NativeEmit& e) {
                 try { frames = std::max(1, std::stoi(fc_it->second)); } catch (...) {}
             }
             ss << ind << "if (typeof setKnobSpriteStrip === 'function') {\n";
-            ss << ind << "  setKnobSpriteStrip('" << id << "', '"
-               << js_single_quote_escape(skin_it->second) << "', "
+            ss << ind << "  setKnobSpriteStrip('" << id << "', "
+               << emit_js_string(skin_it->second) << ", "
                << frames << ", 'vertical');\n";
             ss << ind << "}\n";
             // Core-fit: when the importer recovered the body art's opaque
@@ -1689,14 +1660,14 @@ static void emit_js_audio_widget(const NativeEmit& e) {
                 auto kattr_f = [&](const char* k) -> float {
                     auto a = node.attributes.find(k);
                     return a != node.attributes.end()
-                               ? std::strtof(a->second.c_str(), nullptr) : 0.0f;
+                               ? c_strtof(a->second.c_str(), nullptr) : 0.0f;
                 };
                 const float cw = kattr_f("art_core_w");
                 const float ch = kattr_f("art_core_h");
                 if (cw > 0.0f && ch > 0.0f) {
                     ss << ind << "setKnobSpriteCore('" << id << "', "
-                       << kattr_f("art_core_x") << ", " << kattr_f("art_core_y")
-                       << ", " << cw << ", " << ch << ");\n";
+                       << emit_js_number(kattr_f("art_core_x")) << ", " << emit_js_number(kattr_f("art_core_y"))
+                       << ", " << emit_js_number(cw) << ", " << emit_js_number(ch) << ");\n";
                 }
             }
         }
@@ -1711,36 +1682,35 @@ static void emit_js_audio_widget(const NativeEmit& e) {
             const auto indicator = select_indicator_color(
                 node, "knob_ind_color");
             ss << ind << "setKnobCapturedIndicator('" << id << "', "
-               << finite_numeric_attribute(node, "knob_ind_r_in", 0.0)
-               << ", " << knob_r_out << ", "
-               << finite_numeric_attribute(node, "knob_ind_w", 0.0)
-               << ", '" << js_single_quote_escape(indicator.color)
-               << "', "
-               << finite_numeric_attribute(node, "knob_ind_phase_rad", 0.0)
+               << emit_js_number(finite_numeric_attribute(node, "knob_ind_r_in", 0.0))
+               << ", " << emit_js_number(knob_r_out) << ", "
+               << emit_js_number(finite_numeric_attribute(node, "knob_ind_w", 0.0))
+               << ", " << emit_js_string(indicator.color) << ", "
+               << emit_js_number(finite_numeric_attribute(node, "knob_ind_phase_rad", 0.0))
                << ", " << (indicator.authored ? "true" : "false")
-               << ", '" << js_single_quote_escape(
-                      select_indicator_color(node, "knob_ind_outline_color").color)
-               << "', "
-               << finite_numeric_attribute(node, "knob_ind_outline_w", 0.0)
+               << ", " << emit_js_string(
+                      select_indicator_color(node, "knob_ind_outline_color").color) << ", "
+               << emit_js_number(finite_numeric_attribute(node, "knob_ind_outline_w", 0.0))
                << ");\n";
         }
         emit_style(id);
         // Per-knob stroke color from child ellipse (used by minimal paint path)
         if (!stroke_color.empty())
-            ss << ind << "setBorder('" << id << "', '" << stroke_color << "', 2.5, " << (shape_w * 0.5f) << ");\n";
+            ss << ind << "setBorder('" << id << "', " << emit_js_string(stroke_color) << ", 2.5, "
+               << emit_js_number(shape_w * 0.5f) << ");\n";
         // Labels below knob — center-aligned, Yoga-positioned
         if (!label_text.empty()) {
             std::string lbl_id = id + "_lbl";
-            ss << ind << "createLabel('" << lbl_id << "', '" << js_single_quote_escape(label_text) << "', '" << col_id << "');\n";
-            ss << ind << "setFlex('" << lbl_id << "', 'height', " << kMinLabelHeight << ");\n";
+            ss << ind << "createLabel('" << lbl_id << "', " << emit_js_string(label_text) << ", '" << col_id << "');\n";
+            ss << ind << "setFlex('" << lbl_id << "', 'height', " << emit_js_number(kMinLabelHeight) << ");\n";
             ss << ind << "setFontSize('" << lbl_id << "', 11);\n";
             ss << ind << "setTextColor('" << lbl_id << "', '#a6adc8');\n";
             ss << ind << "setTextAlign('" << lbl_id << "', 'center');\n";
         }
         if (!value_text.empty()) {
             std::string val_id = id + "_val";
-            ss << ind << "createLabel('" << val_id << "', '" << js_single_quote_escape(value_text) << "', '" << col_id << "');\n";
-            ss << ind << "setFlex('" << val_id << "', 'height', " << kMinSmallLabelHeight << ");\n";
+            ss << ind << "createLabel('" << val_id << "', " << emit_js_string(value_text) << ", '" << col_id << "');\n";
+            ss << ind << "setFlex('" << val_id << "', 'height', " << emit_js_number(kMinSmallLabelHeight) << ");\n";
             ss << ind << "setFontSize('" << val_id << "', 10);\n";
             ss << ind << "setTextColor('" << val_id << "', '#6c7086');\n";
             ss << ind << "setTextAlign('" << val_id << "', 'center');\n";
@@ -1755,23 +1725,21 @@ static void emit_js_audio_widget(const NativeEmit& e) {
         float frame_w = node.style.width.value_or(kMinFaderWidth);
         float shape_w = frame_w;
         float shape_h = node.style.height.value_or(kMinFaderHeight);
-        if (node.attributes.count("shape_width"))
-            shape_w = std::stof(node.attributes.at("shape_width"));
-        if (node.attributes.count("shape_height"))
-            shape_h = std::stof(node.attributes.at("shape_height"));
+        shape_w = static_cast<float>(finite_numeric_attribute(node, "shape_width", shape_w));
+        shape_h = static_cast<float>(finite_numeric_attribute(node, "shape_height", shape_h));
         // Use frame width for column, but ensure widget is at least usable
         float widget_w = std::max(shape_w, 6.0f);
         float col_h = shape_h + 20 + value_stack_h;
         if (needs_label_wrapper) {
-            ss << ind << "setFlex('" << col_id << "', 'height', " << col_h << ");\n";
-            ss << ind << "setFlex('" << col_id << "', 'min_width', " << frame_w << ");\n";
+            ss << ind << "setFlex('" << col_id << "', 'height', " << emit_js_number(col_h) << ");\n";
+            ss << ind << "setFlex('" << col_id << "', 'min_width', " << emit_js_number(frame_w) << ");\n";
         }
         fid_w = widget_w; fid_h = shape_h;  // emitted widget dims (fidelity)
         const char* orientation = shape_w >= shape_h ? "horizontal" : "vertical";
         ss << ind << "createFader('" << id << "', '" << orientation
            << "', '" << col_id << "');\n";
-        ss << ind << "setFlex('" << id << "', 'width', " << widget_w << ");\n";
-        ss << ind << "setFlex('" << id << "', 'height', " << shape_h << ");\n";
+        ss << ind << "setFlex('" << id << "', 'width', " << emit_js_number(widget_w) << ");\n";
+        ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(shape_h) << ");\n";
         // Fader label overlaps track when rendered inside bounds — use separate label
         ss << ind << "setLabel('" << id << "', ' ');\n";  // Clear built-in label
         // Normalize the captured value (audio_default, in [audio_min,
@@ -1787,10 +1755,10 @@ static void emit_js_audio_widget(const NativeEmit& e) {
         // an audio fader's value→position map is non-linear, so the
         // linear seed above lands the thumb wrong; the captured position
         // reproduces where the design drew it.
-        if (auto pit = node.attributes.find("skin_thumb_position");
-            pit != node.attributes.end() && !pit->second.empty())
-            fader_norm = std::clamp(std::stof(pit->second), 0.0f, 1.0f);
-        ss << ind << "setValue('" << id << "', " << fader_norm << ");\n";
+        fader_norm = std::clamp(
+            static_cast<float>(finite_numeric_attribute(node, "skin_thumb_position", fader_norm)),
+            0.0f, 1.0f);
+        ss << ind << "setValue('" << id << "', " << emit_js_number(fader_norm) << ");\n";
         if (const auto call = fader_captured_art_call(node, "'" + id + "'"); !call.empty()) {
             ss << ind << "if (typeof setFaderCapturedArt === 'function') {\n";
             ss << ind << "  " << call << "\n";
@@ -1808,11 +1776,10 @@ static void emit_js_audio_widget(const NativeEmit& e) {
             const std::string fill = attr("design_accent");
             const std::string thumb = attr("design_indicator");
             if (!fader_cap_only && (!track.empty() || !fill.empty() || !thumb.empty())) {
-                ss << ind << "setFaderSkin('" << id << "', '"
-                   << js_single_quote_escape(track) << "', '"
-                   << js_single_quote_escape(fill) << "', '"
-                   << js_single_quote_escape(thumb)
-                   << "', '', 0, 0, 0, false);\n";
+                ss << ind << "setFaderSkin('" << id << "', "
+                   << emit_js_string(track) << ", "
+                   << emit_js_string(fill) << ", "
+                   << emit_js_string(thumb) << ", '', 0, 0, 0, false);\n";
             }
         }
         // Value-driven skin derived from the captured asset. The importer
@@ -1830,23 +1797,23 @@ static void emit_js_audio_widget(const NativeEmit& e) {
             std::string thc = attr("skin_thumb_color");
             std::string tbc = attr("skin_thumb_border_color");
             if (!tc.empty() || !fc.empty() || !thc.empty() || !tbc.empty()) {
-                ss << ind << "setFaderSkin('" << id << "', '"
-                   << tc << "', '" << fc << "', '" << thc << "', '" << tbc
-                   << "', 0, 0, 0, true);\n";
+                ss << ind << "setFaderSkin('" << id << "', "
+                   << emit_js_string(tc) << ", " << emit_js_string(fc) << ", " << emit_js_string(thc) << ", " << emit_js_string(tbc) << ", 0, 0, 0, true);\n";
             }
             // Derived thin track width (logical px). Drives the fader's
             // track/fill thickness so it draws the narrow captured line
             // instead of a fraction of the wide widget box.
-            if (node.attributes.count("skin_track_width")) {
-                ss << ind << "setFaderTrackWidth('" << id << "', "
-                   << node.attributes.at("skin_track_width") << ");\n";
+            if (const auto width = node.attributes.find("skin_track_width");
+                width != node.attributes.end()) {
+                if (const auto number = emit_js_number(width->second))
+                    ss << ind << "setFaderTrackWidth('" << id << "', " << *number << ");\n";
             }
             // Derived empty-track outline color. Strokes the track rect
             // so the empty channel above the thumb shows the captured edge
             // instead of a flat dark slab.
             std::string tbo = attr("skin_track_border_color");
             if (!tbo.empty()) {
-                ss << ind << "setFaderTrackBorder('" << id << "', '" << tbo << "');\n";
+                ss << ind << "setFaderTrackBorder('" << id << "', " << emit_js_string(tbo) << ");\n";
             }
         }
         // The isolated thumb is genuine per-control authored evidence. Apply
@@ -1854,15 +1821,14 @@ static void emit_js_audio_widget(const NativeEmit& e) {
         // independently of captured-art path survival.
         if (const auto thumb = node.attributes.find("fader_ind_color");
             !fader_cap_only && thumb != node.attributes.end() && !thumb->second.empty()) {
-            ss << ind << "setFaderSkin('" << id << "', '', '', '"
-               << js_single_quote_escape(thumb->second)
-               << "', '', 0, 0, 0, true);\n";
+            ss << ind << "setFaderSkin('" << id << "', '', '', "
+               << emit_js_string(thumb->second) << ", '', 0, 0, 0, true);\n";
         }
         emit_style(id);
         if (!label_text.empty()) {
             std::string lbl_id = id + "_lbl";
-            ss << ind << "createLabel('" << lbl_id << "', '" << js_single_quote_escape(label_text) << "', '" << col_id << "');\n";
-            ss << ind << "setFlex('" << lbl_id << "', 'height', " << kMinLabelHeight << ");\n";
+            ss << ind << "createLabel('" << lbl_id << "', " << emit_js_string(label_text) << ", '" << col_id << "');\n";
+            ss << ind << "setFlex('" << lbl_id << "', 'height', " << emit_js_number(kMinLabelHeight) << ");\n";
             ss << ind << "setFontSize('" << lbl_id << "', 11);\n";
             ss << ind << "setTextColor('" << lbl_id << "', '#a6adc8');\n";
             ss << ind << "setTextAlign('" << lbl_id << "', 'center');\n";
@@ -1874,18 +1840,16 @@ static void emit_js_audio_widget(const NativeEmit& e) {
         float shape_w = frame_w;
         // Honor the node's design height so a tall meter stays tall.
         float shape_h = node.style.height.value_or(kMinMeterHeight);
-        if (node.attributes.count("shape_width"))
-            shape_w = std::stof(node.attributes.at("shape_width"));
-        if (node.attributes.count("shape_height"))
-            shape_h = std::stof(node.attributes.at("shape_height"));
+        shape_w = static_cast<float>(finite_numeric_attribute(node, "shape_width", shape_w));
+        shape_h = static_cast<float>(finite_numeric_attribute(node, "shape_height", shape_h));
         float widget_w = std::max(shape_w, 8.0f);
         float col_h = shape_h + 20 + value_stack_h;
-        ss << ind << "setFlex('" << col_id << "', 'height', " << col_h << ");\n";
-        ss << ind << "setFlex('" << col_id << "', 'min_width', " << frame_w << ");\n";
+        ss << ind << "setFlex('" << col_id << "', 'height', " << emit_js_number(col_h) << ");\n";
+        ss << ind << "setFlex('" << col_id << "', 'min_width', " << emit_js_number(frame_w) << ");\n";
         fid_w = widget_w; fid_h = shape_h;  // emitted widget dims (fidelity)
         ss << ind << "createMeter('" << id << "', 'vertical', '" << col_id << "');\n";
-        ss << ind << "setFlex('" << id << "', 'width', " << widget_w << ");\n";
-        ss << ind << "setFlex('" << id << "', 'height', " << shape_h << ");\n";
+        ss << ind << "setFlex('" << id << "', 'width', " << emit_js_number(widget_w) << ");\n";
+        ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(shape_h) << ");\n";
         // Initial level: normalize the captured value (audio_default, in
         // [audio_min, audio_max]) to 0..1 so the imported meter shows the
         // captured fill. setMeterLevel clamps to [0,1]; a raw dB value
@@ -1897,10 +1861,10 @@ static void emit_js_audio_widget(const NativeEmit& e) {
         }
         // Prefer the captured fill level when recovered; it matches where
         // the design filled the meter rather than a linear dB map.
-        if (auto lit = node.attributes.find("skin_fill_level");
-            lit != node.attributes.end() && !lit->second.empty())
-            meter_norm = std::clamp(std::stof(lit->second), 0.0f, 1.0f);
-        ss << ind << "setMeterLevel('" << id << "', " << meter_norm << ", " << meter_norm << ");\n";
+        meter_norm = std::clamp(
+            static_cast<float>(finite_numeric_attribute(node, "skin_fill_level", meter_norm)),
+            0.0f, 1.0f);
+        ss << ind << "setMeterLevel('" << id << "', " << emit_js_number(meter_norm) << ", " << emit_js_number(meter_norm) << ");\n";
         // Value-driven gradient skin sampled from the captured meter PNG.
         // setMeterColors hands the meter the recovered gradient stops
         // (low→high); the meter redraws them CLIPPED to the level so the
@@ -1912,23 +1876,24 @@ static void emit_js_audio_widget(const NativeEmit& e) {
                 if (auto bg_it = node.attributes.find("skin_meter_background");
                     bg_it != node.attributes.end())
                     bg = bg_it->second;
-                ss << ind << "setMeterColors('" << id << "', '" << bg << "', '"
-                   << grad_it->second << "');\n";
+                ss << ind << "setMeterColors('" << id << "', " << emit_js_string(bg) << ", "
+                   << emit_js_string(grad_it->second) << ");\n";
             }
             // Colored-bar/housing width ratio. Insets the gradient bar so
             // it reads as a recessed fill in the wider dark housing,
             // matching the captured meter's structure.
-            if (node.attributes.count("skin_meter_bar_ratio")) {
-                ss << ind << "setMeterBarRatio('" << id << "', "
-                   << node.attributes.at("skin_meter_bar_ratio") << ");\n";
+            if (const auto ratio = node.attributes.find("skin_meter_bar_ratio");
+                ratio != node.attributes.end()) {
+                if (const auto number = emit_js_number(ratio->second))
+                    ss << ind << "setMeterBarRatio('" << id << "', " << *number << ");\n";
             }
         }
         emit_style(id);
         // Meter has no setLabel — always add a separate label
         if (!label_text.empty()) {
             std::string lbl_id = id + "_lbl";
-            ss << ind << "createLabel('" << lbl_id << "', '" << js_single_quote_escape(label_text) << "', '" << col_id << "');\n";
-            ss << ind << "setFlex('" << lbl_id << "', 'height', " << kMinLabelHeight << ");\n";
+            ss << ind << "createLabel('" << lbl_id << "', " << emit_js_string(label_text) << ", '" << col_id << "');\n";
+            ss << ind << "setFlex('" << lbl_id << "', 'height', " << emit_js_number(kMinLabelHeight) << ");\n";
             ss << ind << "setFontSize('" << lbl_id << "', 11);\n";
             ss << ind << "setTextColor('" << lbl_id << "', '#a6adc8');\n";
             ss << ind << "setTextAlign('" << lbl_id << "', 'center');\n";
@@ -1937,33 +1902,33 @@ static void emit_js_audio_widget(const NativeEmit& e) {
     }
     else if (wtype == AudioWidgetType::xy_pad) {
         float sz = std::max(node.style.width.value_or(100.0f), 80.0f);
-        ss << ind << "setFlex('" << col_id << "', 'height', " << (sz + 20) << ");\n";
+        ss << ind << "setFlex('" << col_id << "', 'height', " << emit_js_number(sz + 20) << ");\n";
         fid_w = sz; fid_h = sz;  // emitted widget dims (fidelity)
         ss << ind << "createXYPad('" << id << "', '" << col_id << "');\n";
-        ss << ind << "setFlex('" << id << "', 'width', " << sz << ");\n";
-        ss << ind << "setFlex('" << id << "', 'height', " << sz << ");\n";
+        ss << ind << "setFlex('" << id << "', 'width', " << emit_js_number(sz) << ");\n";
+        ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(sz) << ");\n";
     }
     else if (wtype == AudioWidgetType::stepper) {
         const float w = std::max(node.style.width.value_or(72.0f), 64.0f);
         const float h = std::max(node.style.height.value_or(28.0f), 24.0f);
-        ss << ind << "setFlex('" << col_id << "', 'height', " << (h + 20) << ");\n";
+        ss << ind << "setFlex('" << col_id << "', 'height', " << emit_js_number(h + 20) << ");\n";
         fid_w = w; fid_h = h;  // emitted widget dims (fidelity)
         ss << ind << "createStepper('" << id << "', '" << col_id << "');\n";
-        ss << ind << "setFlex('" << id << "', 'width', " << w << ");\n";
-        ss << ind << "setFlex('" << id << "', 'height', " << h << ");\n";
-        ss << ind << "setMin('" << id << "', " << node.audio_min << ");\n";
-        ss << ind << "setMax('" << id << "', " << node.audio_max << ");\n";
+        ss << ind << "setFlex('" << id << "', 'width', " << emit_js_number(w) << ");\n";
+        ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(h) << ");\n";
+        ss << ind << "setMin('" << id << "', " << emit_js_number(node.audio_min) << ");\n";
+        ss << ind << "setMax('" << id << "', " << emit_js_number(node.audio_max) << ");\n";
         const auto step = imported_stepper_step(node);
-        ss << ind << "setStep('" << id << "', " << step << ");\n";
+        ss << ind << "setStep('" << id << "', " << emit_js_number(step) << ");\n";
         ss << ind << "setValue('" << id << "', "
-           << stepper_plain_value(normalized_audio_default(node), node.audio_min,
-                                  node.audio_max, step)
+           << emit_js_number(stepper_plain_value(normalized_audio_default(node), node.audio_min,
+                                                 node.audio_max, step))
            << ");\n";
         if (!label_text.empty()) {
             const std::string lbl_id = id + "_lbl";
-            ss << ind << "createLabel('" << lbl_id << "', '"
-               << js_single_quote_escape(label_text) << "', '" << col_id << "');\n";
-            ss << ind << "setFlex('" << lbl_id << "', 'height', " << kMinLabelHeight << ");\n";
+            ss << ind << "createLabel('" << lbl_id << "', "
+               << emit_js_string(label_text) << ", '" << col_id << "');\n";
+            ss << ind << "setFlex('" << lbl_id << "', 'height', " << emit_js_number(kMinLabelHeight) << ");\n";
             ss << ind << "setFontSize('" << lbl_id << "', 11);\n";
             ss << ind << "setTextColor('" << lbl_id << "', '#a6adc8');\n";
             ss << ind << "setTextAlign('" << lbl_id << "', 'center');\n";
@@ -1973,17 +1938,17 @@ static void emit_js_audio_widget(const NativeEmit& e) {
         const auto labels = selector_segments(node);
         const float w = std::max(node.style.width.value_or(160.0f), 80.0f);
         const float h = std::max(node.style.height.value_or(28.0f), 20.0f);
-        ss << ind << "setFlex('" << col_id << "', 'height', " << (h + 20) << ");\n";
+        ss << ind << "setFlex('" << col_id << "', 'height', " << emit_js_number(h + 20) << ");\n";
         fid_w = w; fid_h = h;  // emitted widget dims (fidelity)
         ss << ind << (is_collapsed_selector(node) ? "createCombo('" : "createSegmented('")
            << id << "', '" << col_id << "');\n";
-        ss << ind << "setFlex('" << id << "', 'width', " << w << ");\n";
-        ss << ind << "setFlex('" << id << "', 'height', " << h << ");\n";
+        ss << ind << "setFlex('" << id << "', 'width', " << emit_js_number(w) << ");\n";
+        ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(h) << ");\n";
         if (!labels.empty()) {
             ss << ind << (is_collapsed_selector(node) ? "setItems('" : "setSegments('")
                << id << "', [";
             for (std::size_t i = 0; i < labels.size(); ++i)
-                ss << (i ? ", " : "") << "'" << js_single_quote_escape(labels[i]) << "'";
+                ss << (i ? ", " : "") << "" << emit_js_string(labels[i]) << "";
             ss << "]);\n";
         }
         if (is_collapsed_selector(node)) {
@@ -1993,13 +1958,13 @@ static void emit_js_audio_widget(const NativeEmit& e) {
                << ");\n";
         } else {
             ss << ind << "setValue('" << id << "', "
-               << normalized_audio_default(node) << ");\n";
+               << emit_js_number(normalized_audio_default(node)) << ");\n";
         }
         if (!label_text.empty()) {
             const std::string lbl_id = id + "_lbl";
-            ss << ind << "createLabel('" << lbl_id << "', '"
-               << js_single_quote_escape(label_text) << "', '" << col_id << "');\n";
-            ss << ind << "setFlex('" << lbl_id << "', 'height', " << kMinLabelHeight << ");\n";
+            ss << ind << "createLabel('" << lbl_id << "', "
+               << emit_js_string(label_text) << ", '" << col_id << "');\n";
+            ss << ind << "setFlex('" << lbl_id << "', 'height', " << emit_js_number(kMinLabelHeight) << ");\n";
             ss << ind << "setFontSize('" << lbl_id << "', 11);\n";
             ss << ind << "setTextColor('" << lbl_id << "', '#a6adc8');\n";
             ss << ind << "setTextAlign('" << lbl_id << "', 'center');\n";
@@ -2011,18 +1976,18 @@ static void emit_js_audio_widget(const NativeEmit& e) {
         // the panel loads with a labelled gap where the control should be.
         const float w = std::max(node.style.width.value_or(48.0f), 36.0f);
         const float h = std::max(node.style.height.value_or(24.0f), 20.0f);
-        ss << ind << "setFlex('" << col_id << "', 'height', " << (h + 20) << ");\n";
+        ss << ind << "setFlex('" << col_id << "', 'height', " << emit_js_number(h + 20) << ");\n";
         fid_w = w; fid_h = h;  // emitted widget dims (fidelity)
         ss << ind << "createToggle('" << id << "', '" << col_id << "');\n";
-        ss << ind << "setFlex('" << id << "', 'width', " << w << ");\n";
-        ss << ind << "setFlex('" << id << "', 'height', " << h << ");\n";
+        ss << ind << "setFlex('" << id << "', 'width', " << emit_js_number(w) << ");\n";
+        ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(h) << ");\n";
         ss << ind << "setValue('" << id << "', "
            << (toggle_on_from_normalized(node.audio_default) ? 1 : 0) << ");\n";
         if (!label_text.empty()) {
             const std::string lbl_id = id + "_lbl";
-            ss << ind << "createLabel('" << lbl_id << "', '"
-               << js_single_quote_escape(label_text) << "', '" << col_id << "');\n";
-            ss << ind << "setFlex('" << lbl_id << "', 'height', " << kMinLabelHeight << ");\n";
+            ss << ind << "createLabel('" << lbl_id << "', "
+               << emit_js_string(label_text) << ", '" << col_id << "');\n";
+            ss << ind << "setFlex('" << lbl_id << "', 'height', " << emit_js_number(kMinLabelHeight) << ");\n";
             ss << ind << "setFontSize('" << lbl_id << "', 11);\n";
             ss << ind << "setTextColor('" << lbl_id << "', '#a6adc8');\n";
             ss << ind << "setTextAlign('" << lbl_id << "', 'center');\n";
@@ -2031,12 +1996,12 @@ static void emit_js_audio_widget(const NativeEmit& e) {
     else if (wtype == AudioWidgetType::waveform || wtype == AudioWidgetType::spectrum) {
         float w = node.style.width.value_or(200.0f);
         float h = node.style.height.value_or(80.0f);
-        ss << ind << "setFlex('" << col_id << "', 'height', " << (h + 20) << ");\n";
+        ss << ind << "setFlex('" << col_id << "', 'height', " << emit_js_number(h + 20) << ");\n";
         auto fn = (wtype == AudioWidgetType::waveform) ? "createWaveform" : "createSpectrum";
         fid_w = w; fid_h = h;  // emitted widget dims (fidelity)
         ss << ind << fn << "('" << id << "', '" << col_id << "');\n";
-        ss << ind << "setFlex('" << id << "', 'width', " << w << ");\n";
-        ss << ind << "setFlex('" << id << "', 'height', " << h << ");\n";
+        ss << ind << "setFlex('" << id << "', 'width', " << emit_js_number(w) << ");\n";
+        ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(h) << ");\n";
     }
 
     // Every sub-branch above has created `id`, so this is the one place that
@@ -2089,12 +2054,12 @@ static bool emit_js_svg_path_node(const NativeEmit& e) {
     if (!is_path_kind || pd == e.node.attributes.end() || pd->second.empty())
         return false;
     if (opts.include_comments && !node.name.empty() && depth > 0)
-        ss << ind << "// " << node.name << "\n";
+        ss << ind << "// " << emit_comment(node.name) << "\n";
     ss << ind << "createSvgPath('" << id << "', " << pid << ");\n";
     emit_js_absolute_position(e, id);
     emit_js_visual_overrides(e, id);
-    ss << ind << "setSvgPath('" << id << "', '"
-       << js_single_quote_escape(pd->second) << "');\n";
+    ss << ind << "setSvgPath('" << id << "', "
+       << emit_js_string(pd->second) << ");\n";
     // viewBox is "minX minY width height" — the widget scales the path
     // into its box from the (width, height) pair.
     if (auto vb = node.attributes.find("svg_viewbox");
@@ -2103,21 +2068,21 @@ static bool emit_js_svg_path_node(const NativeEmit& e) {
         char* end = nullptr;
         float vals[4]; int got = 0;
         while (got < 4) {
-            float v = std::strtof(p, &end);
+            float v = c_strtof(p, &end);
             if (end == p) break;
             vals[got++] = v; p = end;
         }
         if (got == 4 && vals[2] > 0.0f && vals[3] > 0.0f)
             ss << ind << "setSvgViewBox('" << id << "', "
-               << vals[2] << ", " << vals[3] << ");\n";
+               << emit_js_number(vals[2]) << ", " << emit_js_number(vals[3]) << ");\n";
     }
     // Emitted only for `none`; `xMidYMid meet` is the widget default.
     if (auto aspect = node.attributes.find("svg_preserve_aspect_ratio");
         aspect != node.attributes.end() && aspect->second == "none")
         ss << ind << "setSvgStretchToBounds('" << id << "', true);\n";
     if (auto f = node.attributes.find("svg_fill"); f != node.attributes.end())
-        ss << ind << "setSvgFill('" << id << "', '"
-           << js_single_quote_escape(f->second) << "');\n";
+        ss << ind << "setSvgFill('" << id << "', "
+           << emit_js_string(f->second) << ");\n";
     // The winding rule decides which regions of a multi-subpath path are
     // holes — a subtracted icon baked as same-direction contours fills SOLID
     // without it. Emitted only for evenodd; nonzero is the widget default.
@@ -2130,41 +2095,46 @@ static bool emit_js_svg_path_node(const NativeEmit& e) {
     // the generated JS reads the way it resolves.
     if (auto g = node.attributes.find("svg_fill_gradient");
         g != node.attributes.end() && !g->second.empty())
-        ss << ind << "setSvgFillGradient('" << id << "', '"
-           << js_single_quote_escape(g->second) << "');\n";
+        ss << ind << "setSvgFillGradient('" << id << "', "
+           << emit_js_string(g->second) << ");\n";
     if (auto s = node.attributes.find("svg_stroke"); s != node.attributes.end())
-        ss << ind << "setSvgStroke('" << id << "', '"
-           << js_single_quote_escape(s->second) << "');\n";
+        ss << ind << "setSvgStroke('" << id << "', "
+           << emit_js_string(s->second) << ");\n";
     else if (node.style.border_color && !node.style.border_color->empty())
         // A vector that arrived WITH its own path never passes through
         // synthesize_node — it returns early on `path_data` — so nothing
         // moved the node's stroke onto the path, and this branch is the
         // only place left that could paint it. That is why every `Oval`
         // rim in a real design lowered to no stroke at all.
-        ss << ind << "setSvgStroke('" << id << "', '"
-           << js_single_quote_escape(*node.style.border_color) << "');\n";
+        ss << ind << "setSvgStroke('" << id << "', "
+           << emit_js_string(*node.style.border_color) << ");\n";
     // Gradient stroke rides beside the solid, same contract as the fill
     // pair above: the widget prefers the gradient and keeps the solid as
     // its parse-failure fallback, and the solid is emitted first so the
     // generated JS reads the way it resolves.
     if (auto sg = node.attributes.find("svg_stroke_gradient");
         sg != node.attributes.end() && !sg->second.empty())
-        ss << ind << "setSvgStrokeGradient('" << id << "', '"
-           << js_single_quote_escape(sg->second) << "');\n";
-    if (auto sw = node.attributes.find("svg_stroke_width");
-        sw != node.attributes.end())
-        ss << ind << "setSvgStrokeWidth('" << id << "', " << sw->second << ");\n";
+        ss << ind << "setSvgStrokeGradient('" << id << "', "
+           << emit_js_string(sg->second) << ");\n";
+    // A stroke width the document wrote that is not one finite number is
+    // treated as absent, so the border width below still applies.
+    const auto authored_stroke = node.attributes.find("svg_stroke_width");
+    const auto stroke_width = authored_stroke != node.attributes.end()
+                                  ? emit_js_number(authored_stroke->second)
+                                  : std::nullopt;
+    if (stroke_width)
+        ss << ind << "setSvgStrokeWidth('" << id << "', " << *stroke_width << ");\n";
     else if (node.style.border_color && !node.style.border_color->empty() &&
              node.style.border_width && *node.style.border_width > 0.0f)
         // Paired with the stroke color above: a stroke without its weight paints at
         // the default, so a 1px rim arrives visibly wrong, which is harder to spot.
         ss << ind << "setSvgStrokeWidth('" << id << "', "
-           << *node.style.border_width << ");\n";
+           << emit_js_number(*node.style.border_width) << ");\n";
     emit_svg_stroke_style_js(ss, ind, id, node);
     const float vw = node.style.width.value_or(0.0f);
     const float vh = node.style.height.value_or(0.0f);
-    if (vw > 0.0f) ss << ind << "setFlex('" << id << "', 'width', " << vw << ");\n";
-    if (vh > 0.0f) ss << ind << "setFlex('" << id << "', 'height', " << vh << ");\n";
+    if (vw > 0.0f) ss << ind << "setFlex('" << id << "', 'width', " << emit_js_number(vw) << ");\n";
+    if (vh > 0.0f) ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(vh) << ");\n";
     if (opts.fidelity_report)
         run_fidelity_checks({node, id, vw, vh, FidelityElement::container},
                             *opts.fidelity_report);
@@ -2187,7 +2157,7 @@ static void emit_js_image_node(const NativeEmit& e) {
     // missing the attribute (bare type=image callers) fall
     // through with no source set.
     if (opts.include_comments && !node.name.empty() && depth > 0)
-        ss << ind << "// " << node.name << "\n";
+        ss << ind << "// " << emit_comment(node.name) << "\n";
     ss << ind << "createImage('" << id << "', " << pid << ");\n";
     emit_js_absolute_position(e, id);
     emit_js_visual_overrides(e, id);
@@ -2196,23 +2166,23 @@ static void emit_js_image_node(const NativeEmit& e) {
     // (Figma: a SOLID fill below an IMAGE fill in the same paint stack). Not
     // in the shared emit_js_visual_overrides: see the note there.
     if (node.style.background_color)
-        ss << ind << "setBackground('" << id << "', '"
-           << js_single_quote_escape(*node.style.background_color) << "');\n";
+        ss << ind << "setBackground('" << id << "', "
+           << emit_js_string(*node.style.background_color) << ");\n";
     if (node.style.background_gradient)
-        ss << ind << "setBackgroundGradient('" << id << "', '"
-           << js_single_quote_escape(*node.style.background_gradient) << "');\n";
+        ss << ind << "setBackgroundGradient('" << id << "', "
+           << emit_js_string(*node.style.background_gradient) << ");\n";
     // CSS object-fit — the Figma IMAGE fill scale mode lowers here
     // (FILL → cover, FIT → contain). ImageView::paint honors the keyword, so
     // without this line a photo whose box aspect differs from the bitmap's
     // imports stretched instead of cropped/letterboxed the way Figma shows it.
     if (node.style.object_fit && !node.style.object_fit->empty())
-        ss << ind << "setObjectFit('" << id << "', '"
-           << js_single_quote_escape(*node.style.object_fit) << "');\n";
+        ss << ind << "setObjectFit('" << id << "', "
+           << emit_js_string(*node.style.object_fit) << ");\n";
     auto it = node.attributes.find("asset_path");
     if (it != node.attributes.end() && !it->second.empty()) {
         ss << ind << "if (typeof setImageSource === 'function') {\n";
-        ss << ind << "  setImageSource('" << id << "', '"
-           << js_single_quote_escape(it->second) << "');\n";
+        ss << ind << "  setImageSource('" << id << "', "
+           << emit_js_string(it->second) << ");\n";
         ss << ind << "}\n";
     }
     // Sprite sizing. A captured sprite (knob graphic, etc.) is exported as
@@ -2232,7 +2202,7 @@ static void emit_js_image_node(const NativeEmit& e) {
     const float box_h = node.style.height.value_or(0.0f);
     auto attr_f = [&](const char* k) -> float {
         auto it = node.attributes.find(k);
-        return it != node.attributes.end() ? std::strtof(it->second.c_str(), nullptr) : 0.0f;
+        return it != node.attributes.end() ? c_strtof(it->second.c_str(), nullptr) : 0.0f;
     };
     const float png_w = attr_f("png_natural_w");
     const float png_h = attr_f("png_natural_h");
@@ -2266,8 +2236,8 @@ static void emit_js_image_node(const NativeEmit& e) {
         const float ew = png_w * s;
         const float eh = png_h * s;
         emitted_w = ew; emitted_h = eh;
-        ss << ind << "setFlex('" << id << "', 'width', " << ew << ");\n";
-        ss << ind << "setFlex('" << id << "', 'height', " << eh << ");\n";
+        ss << ind << "setFlex('" << id << "', 'width', " << emit_js_number(ew) << ");\n";
+        ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(eh) << ");\n";
         // Place so the core's top-left lands on the layout box, then nudge
         // so the core is centered within the box on each axis.
         const float core_box_w = core_w * s, core_box_h = core_h * s;
@@ -2275,9 +2245,9 @@ static void emit_js_image_node(const NativeEmit& e) {
         const float pad_y = (box_h - core_box_h) * 0.5f;
         if (node.style.position && *node.style.position == "absolute") {
             if (node.style.left)
-                ss << ind << "setLeft('" << id << "', " << (*node.style.left - core_x * s + pad_x) << ");\n";
+                ss << ind << "setLeft('" << id << "', " << emit_js_number(*node.style.left - core_x * s + pad_x) << ");\n";
             if (node.style.top)
-                ss << ind << "setTop('" << id << "', " << (*node.style.top - core_y * s + pad_y) << ");\n";
+                ss << ind << "setTop('" << id << "', " << emit_js_number(*node.style.top - core_y * s + pad_y) << ");\n";
         }
     } else if (is_bleed_sprite && png_w > 0.0f && png_h > 0.0f &&
                box_w > 0.0f && box_h > 0.0f) {
@@ -2293,8 +2263,8 @@ static void emit_js_image_node(const NativeEmit& e) {
         if (box_w / box_h > png_aspect) { eh = box_h; ew = box_h * png_aspect; }
         else                            { ew = box_w; eh = box_w / png_aspect; }
         emitted_w = ew; emitted_h = eh;
-        ss << ind << "setFlex('" << id << "', 'width', " << ew << ");\n";
-        ss << ind << "setFlex('" << id << "', 'height', " << eh << ");\n";
+        ss << ind << "setFlex('" << id << "', 'width', " << emit_js_number(ew) << ");\n";
+        ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(eh) << ");\n";
         // Center the contained element within the declared box — the bleed
         // art is documented as centered, and leaving the original top/left
         // (from emit_position_if_absolute) would pin the reduced element to
@@ -2303,16 +2273,16 @@ static void emit_js_image_node(const NativeEmit& e) {
             const float pad_x = (box_w - ew) * 0.5f;
             const float pad_y = (box_h - eh) * 0.5f;
             if (node.style.left)
-                ss << ind << "setLeft('" << id << "', " << (*node.style.left + pad_x) << ");\n";
+                ss << ind << "setLeft('" << id << "', " << emit_js_number(*node.style.left + pad_x) << ");\n";
             if (node.style.top)
-                ss << ind << "setTop('" << id << "', " << (*node.style.top + pad_y) << ");\n";
+                ss << ind << "setTop('" << id << "', " << emit_js_number(*node.style.top + pad_y) << ");\n";
         }
     } else {
         // Ordinary image (no bleed) or unknown dims → keep the declared box.
         if (node.style.width)
-            ss << ind << "setFlex('" << id << "', 'width', " << *node.style.width << ");\n";
+            ss << ind << "setFlex('" << id << "', 'width', " << emit_js_number(*node.style.width) << ");\n";
         if (node.style.height)
-            ss << ind << "setFlex('" << id << "', 'height', " << *node.style.height << ");\n";
+            ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(*node.style.height) << ");\n";
         emitted_w = node.style.width.value_or(0.0f);
         emitted_h = node.style.height.value_or(0.0f);
         auto bleed_it = node.attributes.find("asset_bleed");
@@ -2339,7 +2309,7 @@ static void emit_js_text_node(const NativeEmit& e) {
     const auto& pid = e.pid;
     const bool has_browser_line_layout = captured_line_decision_usable(node);
     // Text node → createLabel with explicit height (Yoga requirement)
-    ss << ind << "createLabel('" << id << "', '" << js_single_quote_escape(node.text_content) << "', " << pid << ");\n";
+    ss << ind << "createLabel('" << id << "', " << emit_js_string(node.text_content) << ", " << pid << ");\n";
     emit_js_absolute_position(e, id);
     emit_js_visual_overrides(e, id);
     // A label's own box paints its background, exactly like a container's.
@@ -2348,8 +2318,8 @@ static void emit_js_text_node(const NativeEmit& e) {
     // to text nodes — so the gradient plate behind a heading was dropped.
     // Not in the shared emit_js_visual_overrides: see the note there.
     if (node.style.background_gradient)
-        ss << ind << "setBackgroundGradient('" << id << "', '"
-           << js_single_quote_escape(*node.style.background_gradient) << "');\n";
+        ss << ind << "setBackgroundGradient('" << id << "', "
+           << emit_js_string(*node.style.background_gradient) << ");\n";
 
     // Honor the IR-declared height when present; absolute-positioned labels
     // that are centered in a slot rely on the emitted height matching that
@@ -2359,7 +2329,7 @@ static void emit_js_text_node(const NativeEmit& e) {
     float label_h = ir_height_is_explicit
         ? std::max(*node.style.height, font_h * 1.0f)
         : std::max(font_h * 1.4f, kMinLabelHeight);
-    ss << ind << "setFlex('" << id << "', 'height', " << label_h << ");\n";
+    ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(label_h) << ");\n";
     // When the IR carries an explicit height that's meaningfully taller
     // than the font (Figma's Auto-Layout / text-frame conventions use
     // a height-greater-than-font-size to RESERVE a vertical slot the
@@ -2387,21 +2357,21 @@ static void emit_js_text_node(const NativeEmit& e) {
     }
 
     if (node.style.font_size)
-        ss << ind << "setFontSize('" << id << "', " << *node.style.font_size << ");\n";
+        ss << ind << "setFontSize('" << id << "', " << emit_js_number(*node.style.font_size) << ");\n";
     if (node.style.font_weight)
         ss << ind << "setFontWeight('" << id << "', '" << *node.style.font_weight << "');\n";
     if (node.style.font_style)
-        ss << ind << "setFontStyle('" << id << "', '"
-           << js_single_quote_escape(*node.style.font_style) << "');\n";
+        ss << ind << "setFontStyle('" << id << "', "
+           << emit_js_string(*node.style.font_style) << ");\n";
     if (node.style.color)
-        ss << ind << "setTextColor('" << id << "', '" << *node.style.color << "');\n";
+        ss << ind << "setTextColor('" << id << "', " << emit_js_string(*node.style.color) << ");\n";
     if (node.style.font_family)
-        ss << ind << "setFontFamily('" << id << "', '" << js_single_quote_escape(*node.style.font_family) << "');\n";
+        ss << ind << "setFontFamily('" << id << "', " << emit_js_string(*node.style.font_family) << ");\n";
     if (node.style.text_transform)
-        ss << ind << "setTextTransform('" << id << "', '" << *node.style.text_transform << "');\n";
+        ss << ind << "setTextTransform('" << id << "', " << emit_js_string(*node.style.text_transform) << ");\n";
     if (node.style.text_decoration)
-        ss << ind << "setTextDecoration('" << id << "', '"
-           << js_single_quote_escape(*node.style.text_decoration) << "');\n";
+        ss << ind << "setTextDecoration('" << id << "', "
+           << emit_js_string(*node.style.text_decoration) << ");\n";
     // Chromium's captured text-node box starts at the already-aligned glyph
     // origin. Reapplying center/right alignment inside that glyph-sized Label
     // shifts the run a second time whenever the cached browser line layout is
@@ -2410,17 +2380,17 @@ static void emit_js_text_node(const NativeEmit& e) {
     // alignment for this exact artifact; uncaptured text keeps normal CSS
     // alignment semantics.
     if (node.style.text_align && !has_browser_line_layout)
-        ss << ind << "setTextAlign('" << id << "', '" << *node.style.text_align << "');\n";
+        ss << ind << "setTextAlign('" << id << "', " << emit_js_string(*node.style.text_align) << ");\n";
     if (node.style.letter_spacing)
-        ss << ind << "setLetterSpacing('" << id << "', " << *node.style.letter_spacing << ");\n";
+        ss << ind << "setLetterSpacing('" << id << "', " << emit_js_number(*node.style.letter_spacing) << ");\n";
     if (node.style.line_height)
-        ss << ind << "setLineHeight('" << id << "', " << *node.style.line_height << ");\n";
+        ss << ind << "setLineHeight('" << id << "', " << emit_js_number(*node.style.line_height) << ");\n";
     if (node.style.text_overflow)
-        ss << ind << "setTextOverflow('" << id << "', '"
-           << js_single_quote_escape(*node.style.text_overflow) << "');\n";
+        ss << ind << "setTextOverflow('" << id << "', "
+           << emit_js_string(*node.style.text_overflow) << ");\n";
     if (node.style.white_space)
-        ss << ind << "setWhiteSpace('" << id << "', '"
-           << js_single_quote_escape(*node.style.white_space) << "');\n";
+        ss << ind << "setWhiteSpace('" << id << "', "
+           << emit_js_string(*node.style.white_space) << ");\n";
 
     // Install per-range typography BEFORE captured line boxes. A run changes
     // advances independently of the Label-wide style; setTextRuns therefore
@@ -2433,12 +2403,12 @@ static void emit_js_text_node(const NativeEmit& e) {
             if (ri) ss << ", ";
             ss << "{ start: " << r.start << ", end: " << r.end;
             if (r.font_weight) ss << ", fontWeight: " << *r.font_weight;
-            if (r.font_size) ss << ", fontSize: " << *r.font_size;
-            if (r.font_family) ss << ", fontFamily: '" << js_single_quote_escape(*r.font_family) << "'";
-            if (r.font_style) ss << ", fontStyle: '" << js_single_quote_escape(*r.font_style) << "'";
-            if (r.color) ss << ", color: '" << js_single_quote_escape(*r.color) << "'";
-            if (r.letter_spacing) ss << ", letterSpacing: " << *r.letter_spacing;
-            if (r.text_decoration) ss << ", textDecoration: '" << js_single_quote_escape(*r.text_decoration) << "'";
+            if (r.font_size) ss << ", fontSize: " << emit_js_number(*r.font_size);
+            if (r.font_family) ss << ", fontFamily: " << emit_js_string(*r.font_family) << "";
+            if (r.font_style) ss << ", fontStyle: " << emit_js_string(*r.font_style) << "";
+            if (r.color) ss << ", color: " << emit_js_string(*r.color) << "";
+            if (r.letter_spacing) ss << ", letterSpacing: " << emit_js_number(*r.letter_spacing);
+            if (r.text_decoration) ss << ", textDecoration: " << emit_js_string(*r.text_decoration) << "";
             ss << " }";
         }
         ss << "]);\n";
@@ -2461,15 +2431,15 @@ static void emit_js_text_node(const NativeEmit& e) {
         for (size_t i = 0; i < node.text_line_boxes.size(); ++i) {
             const auto& box = node.text_line_boxes[i];
             if (i) ss << ", ";
-            ss << "{ left: " << box.left << ", top: " << box.top << ", width: " << box.width
-               << ", height: " << box.height << ", start: " << box.start
+            ss << "{ left: " << emit_js_number(box.left) << ", top: " << emit_js_number(box.top) << ", width: " << emit_js_number(box.width)
+               << ", height: " << emit_js_number(box.height) << ", start: " << box.start
                << ", length: " << box.length << " }";
         }
-        ss << "], " << node.text_layout_basis->width << ", '"
-           << js_single_quote_escape(node.text_layout_basis->resolved_face) << "', "
+        ss << "], " << emit_js_number(node.text_layout_basis->width) << ", "
+           << emit_js_string(node.text_layout_basis->resolved_face) << ", "
            << (browser_wrap_fallback ? "true" : "false");
         if (const auto& m = node.text_layout_basis->line_metrics)
-            ss << ", " << m->ascent << ", " << m->descent;
+            ss << ", " << emit_js_number(m->ascent) << ", " << emit_js_number(m->descent);
         ss << ");\n";
     }
     // Cache eligibility and stale-cache fallback are separate. Even when a
@@ -2497,7 +2467,7 @@ static void emit_js_text_node(const NativeEmit& e) {
         float w = *node.style.width;
         if (uppercase && !captured_run)
             w *= 1.20f; // empirical: caps run ~15-20% wider
-        ss << ind << "setFlex('" << id << "', 'min_width', " << w << ");\n";
+        ss << ind << "setFlex('" << id << "', 'min_width', " << emit_js_number(w) << ");\n";
 
         // Multi-line text box: when the design's own box is taller than a
         // single line of this font, the designer intended the string to
@@ -2527,7 +2497,7 @@ static void emit_js_text_node(const NativeEmit& e) {
         const bool needs_multiline =
             (multiline_box && !browser_single_line) || browser_wrapped;
         if (needs_multiline || ellipsis_clip || captured_run) {
-            ss << ind << "setFlex('" << id << "', 'width', " << *node.style.width << ");\n";
+            ss << ind << "setFlex('" << id << "', 'width', " << emit_js_number(*node.style.width) << ");\n";
             if (needs_multiline && !has_browser_line_layout)
                 ss << ind << "setMultiLine('" << id << "', true);\n";
         }
@@ -2574,7 +2544,7 @@ static void emit_js_text_node(const NativeEmit& e) {
 // Either way, a non-solid border_style (a Figma dashPattern lowered to
 // "dashed") rides as setBorderStyle — the bridge maps the CSS keyword onto
 // View::BorderStyle and Skia installs the dash effect at stroke time.
-static void emit_js_box_border(std::ostringstream& ss, const std::string& ind,
+static void emit_js_box_border(CodeStream& ss, const std::string& ind,
                                const std::string& id, const IRNode& node) {
     const IRStyle& st = node.style;
     const bool per_side = st.border_top_width.has_value() ||
@@ -2598,21 +2568,21 @@ static void emit_js_box_border(std::ostringstream& ss, const std::string& ind,
             const std::optional<std::string>& color =
                 (s.color && !s.color->empty()) ? s.color : st.border_color;
             ss << ind << "setBorderSide('" << id << "', '" << s.side << "', "
-               << *s.width << ", '"
-               << (color ? js_single_quote_escape(*color) : "") << "');\n";
+               << emit_js_number(*s.width) << ", "
+               << emit_js_string(color ? *color : std::string()) << ");\n";
             emitted = true;
         }
     } else if (st.border_color && st.border_width && *st.border_width > 0.0f) {
         float br = st.border_radius.value_or(0.0f);
-        ss << ind << "setBorder('" << id << "', '"
-           << js_single_quote_escape(*st.border_color) << "', "
-           << *st.border_width << ", " << br << ");\n";
+        ss << ind << "setBorder('" << id << "', "
+           << emit_js_string(*st.border_color) << ", "
+           << emit_js_number(*st.border_width) << ", " << emit_js_number(br) << ");\n";
         emitted = true;
     }
     if (emitted && st.border_style && !st.border_style->empty() &&
         *st.border_style != "solid") {
-        ss << ind << "setBorderStyle('" << id << "', '"
-           << js_single_quote_escape(*st.border_style) << "');\n";
+        ss << ind << "setBorderStyle('" << id << "', "
+           << emit_js_string(*st.border_style) << ");\n";
     }
 }
 
@@ -2636,7 +2606,7 @@ static void emit_js_container(const NativeEmit& e, int& var_counter,
         e.node.layout.grid_template_columns || e.node.layout.grid_template_rows;
     // Container → createRow or createCol
     if (opts.include_comments && !node.name.empty() && depth > 0)
-        ss << ind << "// " << node.name << "\n";
+        ss << ind << "// " << emit_comment(node.name) << "\n";
 
     if (!emit_js_ua_button_surface(ss, node, ind, id, pid, is_row))
         ss << ind << (is_grid ? "createGrid" : (is_row ? "createRow" : "createCol")) << "('" << id
@@ -2649,48 +2619,42 @@ static void emit_js_container(const NativeEmit& e, int& var_counter,
         // (only rows, or none) gets a single implicit column rather than
         // vanishing — matches CSS auto-column behavior closely enough.
         if (node.layout.grid_template_columns)
-            ss << ind << "setGrid('" << id << "', 'template_columns', '"
-               << js_single_quote_escape(*node.layout.grid_template_columns) << "');\n";
+            ss << ind << "setGrid('" << id << "', 'template_columns', "
+               << emit_js_string(*node.layout.grid_template_columns) << ");\n";
         else
             ss << ind << "setGrid('" << id << "', 'template_columns', '1fr');\n";
         if (node.layout.grid_template_rows)
-            ss << ind << "setGrid('" << id << "', 'template_rows', '"
-               << js_single_quote_escape(*node.layout.grid_template_rows) << "');\n";
+            ss << ind << "setGrid('" << id << "', 'template_rows', "
+               << emit_js_string(*node.layout.grid_template_rows) << ");\n";
         if (node.layout.grid_auto_flow)
-            ss << ind << "setGrid('" << id << "', 'auto_flow', '"
-               << js_single_quote_escape(*node.layout.grid_auto_flow) << "');\n";
+            ss << ind << "setGrid('" << id << "', 'auto_flow', "
+               << emit_js_string(*node.layout.grid_auto_flow) << ");\n";
     }
 
     // Yoga: every container MUST have explicit height
     // Priority: _layoutHeight (from snapshot_layout) > style.height > fill > computed
     float fidelity_emitted_h = 0.0f;  // captured for the gross-size self-check
-    if (node.attributes.count("_layoutHeight")) {
-        int lh = std::stoi(node.attributes.at("_layoutHeight"));
-        if (lh > 0) {
-            ss << ind << "setFlex('" << id << "', 'height', " << lh << ");\n";
-            fidelity_emitted_h = static_cast<float>(lh);
-        }
+    if (const auto captured = captured_layout_size(node, "_layoutHeight")) {
+        ss << ind << "setFlex('" << id << "', 'height', " << *captured << ");\n";
+        fidelity_emitted_h = static_cast<float>(*captured);
     } else if (node.style.height) {
-        ss << ind << "setFlex('" << id << "', 'height', " << *node.style.height << ");\n";
+        ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(*node.style.height) << ");\n";
         fidelity_emitted_h = *node.style.height;
     } else if (node.layout.height_mode == SizingMode::fill) {
         ss << ind << "setFlex('" << id << "', 'flex_grow', 1);\n";
     } else {
         float est = compute_container_height(node);
-        ss << ind << "setFlex('" << id << "', 'height', " << est << ");\n";
+        ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(est) << ");\n";
         fidelity_emitted_h = est;
     }
 
     // Width: use _layoutWidth if available, then style.width
     float fidelity_emitted_w = 0.0f;  // captured for the gross-size self-check
-    if (node.attributes.count("_layoutWidth")) {
-        int lw = std::stoi(node.attributes.at("_layoutWidth"));
-        if (lw > 0) {
-            ss << ind << "setFlex('" << id << "', 'width', " << lw << ");\n";
-            fidelity_emitted_w = static_cast<float>(lw);
-        }
+    if (const auto captured = captured_layout_size(node, "_layoutWidth")) {
+        ss << ind << "setFlex('" << id << "', 'width', " << *captured << ");\n";
+        fidelity_emitted_w = static_cast<float>(*captured);
     } else if (node.style.width) {
-        ss << ind << "setFlex('" << id << "', 'width', " << *node.style.width << ");\n";
+        ss << ind << "setFlex('" << id << "', 'width', " << emit_js_number(*node.style.width) << ");\n";
         fidelity_emitted_w = *node.style.width;
     }
 
@@ -2701,39 +2665,39 @@ static void emit_js_container(const NativeEmit& e, int& var_counter,
 
     if (node.layout.gap > 0)
         ss << ind << (is_grid ? "setGrid('" : "setFlex('") << id
-           << "', 'gap', " << node.layout.gap << ");\n";
+           << "', 'gap', " << emit_js_number(node.layout.gap) << ");\n";
     // Directional gaps override the uniform gap on their axis. Grid gaps live
     // on the grid style (setGrid); flex gaps on the flex style (setFlex) —
     // Figma wrap emits the cross-axis track gap here (counterAxisSpacing).
     if (node.layout.row_gap)
         ss << ind << (is_grid ? "setGrid('" : "setFlex('") << id
-           << "', 'row_gap', " << *node.layout.row_gap << ");\n";
+           << "', 'row_gap', " << emit_js_number(*node.layout.row_gap) << ");\n";
     if (node.layout.column_gap)
         ss << ind << (is_grid ? "setGrid('" : "setFlex('") << id
-           << "', 'column_gap', " << *node.layout.column_gap << ");\n";
+           << "', 'column_gap', " << emit_js_number(*node.layout.column_gap) << ");\n";
     // Multi-line flex: wrap plus the cross-axis line distribution. Grid owns
     // its own track flow, so both are flex-only.
     if (!is_grid && node.layout.wrap)
         ss << ind << "setFlex('" << id << "', 'flex_wrap', 'wrap');\n";
     if (!is_grid && node.layout.align_content && !node.layout.align_content->empty())
-        ss << ind << "setFlex('" << id << "', 'align_content', '"
-           << js_single_quote_escape(*node.layout.align_content) << "');\n";
+        ss << ind << "setFlex('" << id << "', 'align_content', "
+           << emit_js_string(*node.layout.align_content) << ");\n";
 
     // Padding
     bool uniform = (node.layout.padding_top == node.layout.padding_right &&
                      node.layout.padding_right == node.layout.padding_bottom &&
                      node.layout.padding_bottom == node.layout.padding_left);
     if (uniform && node.layout.padding_top > 0)
-        ss << ind << "setFlex('" << id << "', 'padding', " << node.layout.padding_top << ");\n";
+        ss << ind << "setFlex('" << id << "', 'padding', " << emit_js_number(node.layout.padding_top) << ");\n";
     else {
         if (node.layout.padding_top > 0)
-            ss << ind << "setFlex('" << id << "', 'padding_top', " << node.layout.padding_top << ");\n";
+            ss << ind << "setFlex('" << id << "', 'padding_top', " << emit_js_number(node.layout.padding_top) << ");\n";
         if (node.layout.padding_right > 0)
-            ss << ind << "setFlex('" << id << "', 'padding_right', " << node.layout.padding_right << ");\n";
+            ss << ind << "setFlex('" << id << "', 'padding_right', " << emit_js_number(node.layout.padding_right) << ");\n";
         if (node.layout.padding_bottom > 0)
-            ss << ind << "setFlex('" << id << "', 'padding_bottom', " << node.layout.padding_bottom << ");\n";
+            ss << ind << "setFlex('" << id << "', 'padding_bottom', " << emit_js_number(node.layout.padding_bottom) << ");\n";
         if (node.layout.padding_left > 0)
-            ss << ind << "setFlex('" << id << "', 'padding_left', " << node.layout.padding_left << ");\n";
+            ss << ind << "setFlex('" << id << "', 'padding_left', " << emit_js_number(node.layout.padding_left) << ");\n";
     }
 
     // Single-child space_between → center.
@@ -2784,7 +2748,7 @@ static void emit_js_container(const NativeEmit& e, int& var_counter,
 
     // Visual styles
     if (node.style.background_color)
-        ss << ind << "setBackground('" << id << "', '" << *node.style.background_color << "');\n";
+        ss << ind << "setBackground('" << id << "', " << emit_js_string(*node.style.background_color) << ");\n";
     // Emitted per-branch rather than from emit_js_visual_overrides, and
     // deliberately so: this paints the node's own BOX, so it is only correct
     // for kinds that lower to a plain View (container, text, image, and the
@@ -2794,7 +2758,7 @@ static void emit_js_container(const NativeEmit& e, int& var_counter,
     // behind the circle. See synthesize_node(), which clears the style
     // gradient off the node precisely to stop that.
     if (node.style.background_gradient)
-        ss << ind << "setBackgroundGradient('" << id << "', '" << js_single_quote_escape(*node.style.background_gradient) << "');\n";
+        ss << ind << "setBackgroundGradient('" << id << "', " << emit_js_string(*node.style.background_gradient) << ");\n";
     // Figma IMAGE-fill scale modes on frame-shaped nodes lower to the CSS
     // background-repeat/background-size keywords (TILE → repeat, FILL → cover,
     // FIT → contain). The bridge stores them on the View (setBackgroundRepeat /
@@ -2802,13 +2766,13 @@ static void emit_js_container(const NativeEmit& e, int& var_counter,
     // lands — emitting them keeps the round-trip lossless instead of dropping
     // the authored scale mode at codegen.
     if (node.style.background_repeat && !node.style.background_repeat->empty())
-        ss << ind << "setBackgroundRepeat('" << id << "', '"
-           << js_single_quote_escape(*node.style.background_repeat) << "');\n";
+        ss << ind << "setBackgroundRepeat('" << id << "', "
+           << emit_js_string(*node.style.background_repeat) << ");\n";
     if (node.style.background_size && !node.style.background_size->empty())
-        ss << ind << "setBackgroundSize('" << id << "', '"
-           << js_single_quote_escape(*node.style.background_size) << "');\n";
+        ss << ind << "setBackgroundSize('" << id << "', "
+           << emit_js_string(*node.style.background_size) << ");\n";
     if (node.style.border_radius)
-        ss << ind << "setCornerRadius('" << id << "', 'All', " << *node.style.border_radius << ");\n";
+        ss << ind << "setCornerRadius('" << id << "', 'All', " << emit_js_number(*node.style.border_radius) << ");\n";
     // Emit border (Figma frame stroke): uniform setBorder(id, color, width),
     // or setBorderSide per edge when the source declared per-side widths,
     // plus setBorderStyle for a dashed stroke. Column frames inside a
@@ -2904,7 +2868,7 @@ static void emit_js_container(const NativeEmit& e, int& var_counter,
         if (nudge_this_child) {
             std::string child_ind = indent(depth + 1, opts.indent_spaces);
             ss << child_ind << "setFlex('" << child_var_id_pre
-               << "', 'margin_top', " << -cap_nudge << ");\n";
+               << "', 'margin_top', " << emit_js_number(-cap_nudge) << ");\n";
         }
     }
     if (!last_text_child_id.empty()) {
@@ -2938,16 +2902,16 @@ static void emit_js_generic_frame(const NativeEmit& e) {
     emit_js_absolute_position(e, id);
     emit_js_visual_overrides(e, id);
     if (node.style.height)
-        ss << ind << "setFlex('" << id << "', 'height', " << *node.style.height << ");\n";
+        ss << ind << "setFlex('" << id << "', 'height', " << emit_js_number(*node.style.height) << ");\n";
     else
         ss << ind << "setFlex('" << id << "', 'height', 1);\n";
     if (node.style.background_color)
-        ss << ind << "setBackground('" << id << "', '" << *node.style.background_color << "');\n";
+        ss << ind << "setBackground('" << id << "', " << emit_js_string(*node.style.background_color) << ");\n";
     if (node.style.background_gradient)
-        ss << ind << "setBackgroundGradient('" << id << "', '"
-           << js_single_quote_escape(*node.style.background_gradient) << "');\n";
+        ss << ind << "setBackgroundGradient('" << id << "', "
+           << emit_js_string(*node.style.background_gradient) << ");\n";
     if (node.style.border_radius)
-        ss << ind << "setCornerRadius('" << id << "', 'All', " << *node.style.border_radius << ");\n";
+        ss << ind << "setCornerRadius('" << id << "', 'All', " << emit_js_number(*node.style.border_radius) << ");\n";
     // A border on a generic-frame fall-through node was silently dropped: only
     // emit_js_container emitted setBorder, so any bordered node whose kind lands
     // here (a v0/claude/stitch `div`/`button`/`canvas` that maps to no widget)
@@ -2973,7 +2937,7 @@ static void emit_js_generic_frame(const NativeEmit& e) {
 /// views carried no anchor, so the inspector could not key tweaks against
 /// source, and every node-keyed validation (fidelity_diff, --dump-layout parity)
 /// had nothing to join on and skipped — reporting success by finding nothing.
-static void generate_native_node_impl(std::ostringstream& ss, const IRNode& node,
+static void generate_native_node_impl(CodeStream& ss, const IRNode& node,
                                       const ResolvedNativeNode& resolved,
                                       const CodeGenOptions& opts, int depth,
                                       int& var_counter, const std::string& parent_id,
@@ -2998,7 +2962,7 @@ static void generate_native_node_impl(std::ostringstream& ss, const IRNode& node
     // the JS.
     if (opts.include_comments && node.stable_anchor_id &&
         !node.stable_anchor_id->empty()) {
-        ss << e.ind << "// @pulp-anchor " << *node.stable_anchor_id << "\n";
+        ss << e.ind << "// @pulp-anchor " << emit_comment(*node.stable_anchor_id) << "\n";
     }
     // The matching setAnchor(id, anchor) call is emitted by the
     // generate_native_node wrapper once this body has created the widget and
@@ -3015,9 +2979,9 @@ static void generate_native_node_impl(std::ostringstream& ss, const IRNode& node
         emit_js_absolute_position(e, e.id);
         emit_js_visual_overrides(e, e.id);
         if (node.style.width)
-            ss << e.ind << "setFlex('" << e.id << "', 'width', " << *node.style.width << ");\n";
+            ss << e.ind << "setFlex('" << e.id << "', 'width', " << emit_js_number(*node.style.width) << ");\n";
         if (node.style.height)
-            ss << e.ind << "setFlex('" << e.id << "', 'height', " << *node.style.height << ");\n";
+            ss << e.ind << "setFlex('" << e.id << "', 'height', " << emit_js_number(*node.style.height) << ");\n";
         ss << "\n";
         return;
     }
@@ -3033,10 +2997,10 @@ static void generate_native_node_impl(std::ostringstream& ss, const IRNode& node
         emit_js_visual_overrides(e, e.id);
         if (node.style.width)
             ss << e.ind << "setFlex('" << e.id << "', 'width', "
-               << *node.style.width << ");\n";
+               << emit_js_number(*node.style.width) << ");\n";
         if (node.style.height)
             ss << e.ind << "setFlex('" << e.id << "', 'height', "
-               << *node.style.height << ");\n";
+               << emit_js_number(*node.style.height) << ");\n";
         ss << "\n";
         return;
     }
@@ -3075,7 +3039,7 @@ static void generate_native_node_impl(std::ostringstream& ss, const IRNode& node
     emit_js_generic_frame(e);
 }
 
-static void generate_native_node(std::ostringstream& ss, const IRNode& node,
+static void generate_native_node(CodeStream& ss, const IRNode& node,
                                  const ResolvedNativeNode& resolved,
                                  const CodeGenOptions& opts, int depth,
                                  int& var_counter, const std::string& parent_id,
@@ -3092,8 +3056,8 @@ static void generate_native_node(std::ostringstream& ss, const IRNode& node,
     emit_js_captured_paint_rect(ss, node, indent(depth, opts.indent_spaces), it->second);
     if (!node.stable_anchor_id || node.stable_anchor_id->empty())
         return;
-    ss << indent(depth, opts.indent_spaces) << "setAnchor('" << it->second << "', '"
-       << js_single_quote_escape(*node.stable_anchor_id) << "');\n";
+    ss << indent(depth, opts.indent_spaces) << "setAnchor('" << it->second << "', "
+       << emit_js_string(*node.stable_anchor_id) << ");\n";
 }
 
 // ── Public code generation ──────────────────────────────────────────────
@@ -3117,12 +3081,12 @@ std::string sealed_font_asset_name(const DesignIR& ir, const IRFontAsset& face) 
 }
 
 std::string generate_pulp_js(const DesignIR& ir, const CodeGenOptions& opts) {
-    std::ostringstream ss;
+    CodeStream ss;
 
     if (opts.include_comments) {
         ss << "// Generated by Pulp import-design from " << design_source_name(ir.source) << "\n";
         if (!ir.source_file.empty())
-            ss << "// Source: " << ir.source_file << "\n";
+            ss << "// Source: " << emit_comment(ir.source_file) << "\n";
         ss << "\n";
     }
 
@@ -3146,16 +3110,10 @@ std::string generate_pulp_js(const DesignIR& ir, const CodeGenOptions& opts) {
         } else {
             root_id = "bundle";
         }
-        // Escape single quotes for embedding in the JS string literal.
-        std::string safe_id;
-        safe_id.reserve(root_id.size());
-        for (char c : root_id) {
-            if (c == '\'' || c == '\\') safe_id += '\\';
-            safe_id += c;
-        }
         ss << "if (typeof motion !== 'undefined' && motion.setProvenance)\n"
-           << "    motion.setProvenance('design-import', '"
-           << design_source_vendor_key(ir.source) << ":" << safe_id << "');\n\n";
+           << "    motion.setProvenance('design-import', "
+           << emit_js_string(std::string(design_source_vendor_key(ir.source)) + ":" +
+                                     root_id) << ");\n\n";
     }
 
     ss << "setTheme('dark');\n\n";
@@ -3190,9 +3148,8 @@ std::string generate_pulp_js(const DesignIR& ir, const CodeGenOptions& opts) {
             const auto weight_max = fa.weight_max > 0 ? fa.weight_max : fa.weight;
             const auto fn = sealed.empty() ? "registerFont" : "registerEmbeddedFont";
             const auto& name = sealed.empty() ? fa.resolved_path : sealed;
-            ss << "if (typeof " << fn << " === 'function') " << fn << "('"
-               << js_single_quote_escape(fa.family) << "', '" << js_single_quote_escape(name)
-               << "', " << fa.weight << ", " << weight_max << ");\n";
+            ss << "if (typeof " << fn << " === 'function') " << fn << "("
+               << emit_js_string(fa.family) << ", " << emit_js_string(name) << ", " << fa.weight << ", " << weight_max << ");\n";
         }
         if (any) ss << "\n";
     }
@@ -3206,9 +3163,11 @@ std::string generate_pulp_js(const DesignIR& ir, const CodeGenOptions& opts) {
 
         if (opts.mode == CodeGenMode::bridge_native_js) {
             for (auto& [name, value] : ir.tokens.colors)
-                ss << "setColorToken('" << name << "', '" << value << "');\n";
+                ss << "setColorToken(" << emit_js_string(name) << ", "
+                   << emit_js_string(value) << ");\n";
             for (auto& [name, value] : ir.tokens.dimensions)
-                ss << "setDimensionToken('" << name << "', " << value << ");\n";
+                ss << "setDimensionToken(" << emit_js_string(name) << ", " << emit_js_number(value)
+                   << ");\n";
 
             // The design states `css/accent`; a Knob resolves `knob.arc`. The
             // native materializer bridges the two through ir_tokens_to_theme,
@@ -3227,15 +3186,19 @@ std::string generate_pulp_js(const DesignIR& ir, const CodeGenOptions& opts) {
                 if (!wrote_widget_token && opts.include_comments)
                     ss << "// Widget keys derived from the design's palette\n";
                 wrote_widget_token = true;
-                ss << "setColorToken('" << name << "', '" << value << "');\n";
+                ss << "setColorToken(" << emit_js_string(name) << ", "
+                   << emit_js_string(value) << ");\n";
             }
         } else {
             for (auto& [name, value] : ir.tokens.colors)
-                ss << "theme.colors[\"" << name << "\"] = '" << value << "';\n";
+                ss << "theme.colors[" << emit_js_string(name) << "] = "
+                   << emit_js_string(value) << ";\n";
             for (auto& [name, value] : ir.tokens.dimensions)
-                ss << "theme.dimensions[\"" << name << "\"] = " << value << ";\n";
+                ss << "theme.dimensions[" << emit_js_string(name) << "] = " << emit_js_number(value)
+                   << ";\n";
             for (auto& [name, value] : ir.tokens.strings)
-                ss << "theme.strings[\"" << name << "\"] = '" << value << "';\n";
+                ss << "theme.strings[" << emit_js_string(name) << "] = "
+                   << emit_js_string(value) << ";\n";
         }
 
         ss << "\n";
@@ -3261,26 +3224,15 @@ std::string generate_pulp_js(const DesignIR& ir, const CodeGenOptions& opts) {
         // physical chord we're intercepting — so the bundled React
         // handler's `e.ctrlKey`, `e.metaKey`, `e.metaKey || e.ctrlKey`
         // checks all see the right state.
-        // Escape a key string for a single-quoted JS literal. Printable keys can
-        // include characters like `'` and `\`; escape them at emission time so
-        // generated shortcut thunks remain valid JS.
-        auto js_escape_single_quoted = [](const std::string& in) {
-            std::string out;
-            out.reserve(in.size() + 2);
-            for (char c : in) {
-                if (c == '\\' || c == '\'') out += '\\';
-                out += c;
-            }
-            return out;
-        };
+        // A printable key can be `'` or `\`, so the key reaches the thunk
+        // through emit_js_string.
 
         auto emit_binding = [&](int kc, int mask, const std::string& key_str,
                                 const std::string& handler) {
-            const std::string key_esc = js_escape_single_quoted(key_str);
             ss << "globalThis." << handler << " = function() {\n";
             ss << "    if (typeof __dispatch__ !== 'function') return;\n";
             ss << "    __dispatch__('__global__', 'keydown', {\n";
-            ss << "        key: '" << key_esc << "',\n";
+            ss << "        key: " << emit_js_string(key_str) << ",\n";
             ss << "        keyCode: " << kc << ",\n";
             ss << "        ctrlKey: " << ((mask & kModCtrl) ? "true" : "false") << ",\n";
             ss << "        shiftKey: " << ((mask & kModShift) ? "true" : "false") << ",\n";
@@ -3301,7 +3253,8 @@ std::string generate_pulp_js(const DesignIR& ir, const CodeGenOptions& opts) {
             if (kc == 0) {
                 if (opts.include_comments) {
                     ss << "// shortcut #" << i << " skipped: unmapped key \""
-                       << s.key << "\" (handler: " << s.handler_excerpt << ")\n";
+                       << emit_comment(s.key) << "\" (handler: "
+                       << emit_comment(s.handler_excerpt) << ")\n";
                 }
                 continue;
             }

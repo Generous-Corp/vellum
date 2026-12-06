@@ -8,6 +8,7 @@
 #include <vellum/view/design_ir.hpp>
 #include <vellum/view/design_shortcuts.hpp>  // DetectedShortcut (CodeGenOptions::shortcuts)
 #include <vellum/view/design_fidelity.hpp>   // FidelityIssue + run_fidelity_checks (sink)
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -103,6 +104,13 @@ struct CppExportOptions {
     /// what makes the remaining gaps findable instead of silent.
     /// Non-owning; the caller owns the vector.
     std::vector<FidelityIssue>* fidelity_report = nullptr;
+
+    /// The directory the DesignIR document was loaded from. Code generation
+    /// reads a faithful SVG node's file to embed it, and resolves that file
+    /// relative to this directory: a path that leaves it is refused, not read.
+    /// Empty means no document directory. Last, so positional initialization
+    /// of the fields above keeps its meaning.
+    std::filesystem::path asset_base_directory;
 };
 
 struct CppExportResult {

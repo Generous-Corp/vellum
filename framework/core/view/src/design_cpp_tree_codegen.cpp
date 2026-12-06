@@ -23,7 +23,7 @@ bool body_is_painted_beneath(const IRNode& node) {
            (it->second == "underlay" || it->second == "capture");
 }
 
-void emit_captured_raster_origin(std::ostringstream& out,
+void emit_captured_raster_origin(CodeStream& out,
                                  int depth,
                                  const EmitContext& ctx,
                                  std::string_view var,
@@ -44,7 +44,7 @@ void emit_captured_raster_origin(std::ostringstream& out,
               float_expr(ctx, *dpr) + ");");
 }
 
-void emit_captured_knob_indicator(std::ostringstream& out,
+void emit_captured_knob_indicator(CodeStream& out,
                                   int depth,
                                   const EmitContext& ctx,
                                   std::string_view var,
@@ -154,7 +154,7 @@ std::string span_color_expr(const EmitContext& ctx, canvas::Color color) {
            float_expr(ctx, color.a) + ")";
 }
 
-void emit_attributed_text(std::ostringstream& out,
+void emit_attributed_text(CodeStream& out,
                           int depth,
                           const EmitContext& ctx,
                           std::string_view var,
@@ -220,7 +220,7 @@ void emit_attributed_text(std::ostringstream& out,
                   attributed_var + "));");
 }
 
-void emit_captured_text_layout(std::ostringstream& out,
+void emit_captured_text_layout(CodeStream& out,
                                int depth,
                                const EmitContext& ctx,
                                std::string_view var,
@@ -258,7 +258,7 @@ void emit_captured_text_layout(std::ostringstream& out,
 
 // The same state the native lane applies in design_import_form_controls.cpp,
 // so a baked panel builds the identical theme-painted control.
-void emit_ua_form_control(std::ostringstream& out, int depth, const EmitContext& ctx,
+void emit_ua_form_control(CodeStream& out, int depth, const EmitContext& ctx,
                           std::string_view var, const IRNode& node) {
     const auto state = ua_form_control_state(node);
     if (!state)
@@ -295,7 +295,7 @@ void emit_ua_form_control(std::ostringstream& out, int depth, const EmitContext&
         line("set_enabled(false)");
 }
 
-void emit_widget_specific(std::ostringstream& out,
+void emit_widget_specific(CodeStream& out,
                           int depth,
                           const EmitContext& ctx,
                           std::string_view var,
@@ -544,6 +544,9 @@ void emit_widget_specific(std::ostringstream& out,
                 for (const char* key : {"svg_viewbox", "viewBox"}) {
                     if (auto viewbox = attr(node, key)) {
                         std::istringstream input(*viewbox);
+                        // Design text uses a '.' decimal whatever the global
+                        // C++ locale is.
+                        input.imbue(std::locale::classic());
                         float min_x = 0.0f, min_y = 0.0f, width = 0.0f, height = 0.0f;
                         if (input >> min_x >> min_y >> width >> height) {
                             emit_line(out, depth, opts.indent_spaces,
@@ -583,7 +586,7 @@ void emit_widget_specific(std::ostringstream& out,
                     break;
                 }
             }
-            emit_svg_paint(out, depth, ctx, var, node, true);
+            emit_svg_paint(out, depth, ctx, var, node, true, true);
             break;
         case NativeWidgetKind::svg_rect:
             emit_line(out, depth, opts.indent_spaces,
@@ -592,7 +595,7 @@ void emit_widget_specific(std::ostringstream& out,
                       float_expr(ctx, attr_float(node, "y").value_or(0.0f)) + ", " +
                       float_expr(ctx, attr_float(node, "width").value_or(node.style.width.value_or(0.0f))) + ", " +
                       float_expr(ctx, attr_float(node, "height").value_or(node.style.height.value_or(0.0f))) + ");");
-            emit_svg_paint(out, depth, ctx, var, node, true);
+            emit_svg_paint(out, depth, ctx, var, node, true, false);
             break;
         case NativeWidgetKind::svg_line:
             emit_line(out, depth, opts.indent_spaces,
@@ -601,7 +604,7 @@ void emit_widget_specific(std::ostringstream& out,
                       float_expr(ctx, attr_float(node, "y1").value_or(0.0f)) + ", " +
                       float_expr(ctx, attr_float(node, "x2").value_or(0.0f)) + ", " +
                       float_expr(ctx, attr_float(node, "y2").value_or(0.0f)) + ");");
-            emit_svg_paint(out, depth, ctx, var, node, false);
+            emit_svg_paint(out, depth, ctx, var, node, false, false);
             break;
         default:
             break;
@@ -641,19 +644,22 @@ const char* frame_element_kind_token(InteractiveElementKind kind) {
 std::string resolve_frame_svg(EmitContext& ctx, const IRNode& node) {
     if (!node.svg_asset_id) return {};
     const IRAssetRef* asset = ctx.manifest.resolve(*node.svg_asset_id);
-    return asset ? resolve_svg_document(*asset) : std::string{};
+    return asset ? resolve_svg_document(*asset, ctx.opts.asset_base_directory) : std::string{};
 }
 
 // Emit `std::string <name>;` holding one frame's SVG, as chunked base64 joined
 // and decoded once. Each call scopes its own kParts, so a multi-frame node can
 // call this per frame without colliding.
-void emit_frame_svg(std::ostringstream& out,
+void emit_frame_svg(CodeStream& out,
                     int depth,
                     EmitContext& ctx,
                     const std::string& name,
                     const std::string& svg) {
     const std::string b64 = runtime::base64_encode(svg);
     emit_line(out, depth, ctx.opts.indent_spaces, "std::string " + name + ";");
+    // A blank frame (its SVG was refused) is just the empty string: a
+    // zero-length kParts array is not valid C++.
+    if (b64.empty()) return;
     emit_line(out, depth, ctx.opts.indent_spaces, "{");
     emit_line(out, depth + 1, ctx.opts.indent_spaces,
               "static const char* const kParts[] = {");
@@ -677,7 +683,7 @@ void emit_frame_svg(std::ostringstream& out,
 
 // Emit `std::vector<DesignFrameElement> <name>;` holding one frame's interactive
 // overlays (knob / dropdown / text_field / tab_group / stepper / swap / ...).
-void emit_frame_elements(std::ostringstream& out,
+void emit_frame_elements(CodeStream& out,
                          int depth,
                          EmitContext& ctx,
                          const std::string& name,
@@ -766,7 +772,7 @@ bool frame_set_has_bound_control(const IRNode& node) {
 // Returns false when the node is not faithful, has no svg_asset_id, or the asset
 // can't be resolved at codegen time — the caller then falls back to the normal
 // native-widget emit so the output always compiles and renders something.
-bool emit_faithful_frame(std::ostringstream& out,
+bool emit_faithful_frame(CodeStream& out,
                          int depth,
                          EmitContext& ctx,
                          const std::string& var,
@@ -777,7 +783,7 @@ bool emit_faithful_frame(std::ostringstream& out,
     if (svg.empty()) {
         if (ctx.opts.include_comments)
             emit_line(out, depth, ctx.opts.indent_spaces,
-                      "// faithful_svg asset '" + *node.svg_asset_id +
+                      "// faithful_svg asset '" + emit_comment(*node.svg_asset_id) +
                       "' unresolved at codegen time — falling back to native widgets");
         return false;
     }
@@ -812,7 +818,8 @@ bool emit_faithful_frame(std::ostringstream& out,
         else if (ctx.opts.include_comments)
             emit_line(out, depth, ctx.opts.indent_spaces,
                       "// frame " + std::to_string(i + 1) + ": " +
-                      (frame.name.empty() ? std::string("alternate state") : frame.name));
+                      (frame.name.empty() ? std::string("alternate state")
+                                          : emit_comment(frame.name)));
         emit_frame_svg(out, depth, ctx, var + "_svg" + suffix, frame_svg);
         emit_frame_elements(out, depth, ctx, var + "_els" + suffix, frame);
         emit_line(out, depth, ctx.opts.indent_spaces,
@@ -828,7 +835,7 @@ bool emit_faithful_frame(std::ostringstream& out,
     return true;
 }
 
-void emit_node(std::ostringstream& out,
+void emit_node(CodeStream& out,
                EmitContext& ctx,
                const IRNode& node,
                const ResolvedNativeNode& resolved,
@@ -843,11 +850,11 @@ void emit_node(std::ostringstream& out,
     const std::string var = "node_" + std::to_string(counter++);
     if (ctx.opts.include_comments) {
         if (node.stable_anchor_id && !node.stable_anchor_id->empty()) {
-            std::string comment = "// anchor: " + *node.stable_anchor_id;
-            if (!node.name.empty()) comment += " - " + node.name;
+            std::string comment = "// anchor: " + emit_comment(*node.stable_anchor_id);
+            if (!node.name.empty()) comment += " - " + emit_comment(node.name);
             emit_line(out, depth, ctx.opts.indent_spaces, comment);
         } else if (!node.name.empty()) {
-            emit_line(out, depth, ctx.opts.indent_spaces, "// " + node.name);
+            emit_line(out, depth, ctx.opts.indent_spaces, "// " + emit_comment(node.name));
         }
     }
     // A faithful_svg node renders its own SVG via DesignFrameView; the SVG is the
@@ -978,7 +985,7 @@ void emit_node(std::ostringstream& out,
 
 }  // namespace
 
-void emit_function(std::ostringstream& out,
+void emit_function(CodeStream& out,
                    EmitContext& ctx,
                    std::string_view function_name,
                    const IRNode& node,
@@ -986,7 +993,7 @@ void emit_function(std::ostringstream& out,
                    std::optional<LayoutDirection> parent_direction,
                    std::string_view comment) {
     if (ctx.opts.include_comments && !comment.empty())
-        out << "// " << comment << "\n";
+        out << "// " << emit_comment(comment) << "\n";
     out << "std::unique_ptr<vellum::view::View> " << function_name
         << "(const std::filesystem::path& asset_base_directory) {\n";
     int counter = 0;
