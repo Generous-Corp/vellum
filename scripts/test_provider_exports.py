@@ -25,10 +25,14 @@ def macho(filetype: int = 0x6) -> bytes:
     return b"\xcf\xfa\xed\xfe" + bytes(8) + filetype.to_bytes(4, "little") + bytes(48)
 
 
-def link_map_text(provider: str, kept: dict[str, int], dead: tuple[str, ...] = ()) -> str:
-    """A linker map in the shape ld -map writes."""
+def link_map_text(provider: str, kept: dict[str, int], dead: tuple[str, ...] = (),
+                  inputs: tuple[str, ...] = ()) -> str:
+    """A linker map in the shape ld -map writes. Records name input 1, a
+    system stub; `inputs` adds input files from index 2."""
     lines = [f"# Path: {provider}", "# Arch: arm64", "# Object files:", "[  0] linker synthesized",
-             "# Sections:", "# Address\tSize    \tSegment\tSection",
+             "[  1] /usr/lib/libSystem.tbd"]
+    lines += [f"[{index:3d}] {name}" for index, name in enumerate(inputs, start=2)]
+    lines += ["# Sections:", "# Address\tSize    \tSegment\tSection",
              "0x00001000\t0x00000100\t__TEXT\t__text", "# Symbols:", "# Address\tSize    \tFile  Name"]
     lines += [f"0x{address:08X}\t0x00000008\t[  1] {name}" for name, address in kept.items()]
     if dead:
@@ -344,6 +348,49 @@ class LinkMapTests(unittest.TestCase):
         self.assertIn(literal, found)
         self.assertIn("literal string: \x0c\x0c", found)
 
+    def test_a_record_naming_an_unlisted_input_is_an_error(self) -> None:
+        whole = link_map_text(self.provider.name, {VIEW: 0x2000, RUNTIME: 0x2008})
+        with self.assertRaises(pe.InspectionError):
+            self.definitions(whole.replace(f"[  1] {VIEW}", f"[  7] {VIEW}"))
+        with self.assertRaises(pe.InspectionError):
+            self.definitions(whole.replace("[  1] /usr/lib/libSystem.tbd", "[  1]"))
+
+    def complete(self, dead: tuple[str, ...], inputs: tuple[str, ...], nm: dict[str, str]) -> set[str]:
+        """map_definitions over a map listing `inputs`, with nm reading `nm`."""
+        self.map.write_text(link_map_text(self.provider.name, {VIEW: 0x2000, RUNTIME: 0x2008},
+                                          dead=dead, inputs=inputs), encoding="utf-8")
+
+        def fake_run(cmd: list[str]) -> str:
+            return nm[cmd[-1]] if cmd[0] == "nm" else self.exports
+        with mock.patch.object(pe, "run", side_effect=fake_run):
+            return pe.map_definitions(self.map, self.provider)
+
+    def test_a_map_must_record_every_owned_definition_its_inputs_carry(self) -> None:
+        obj = Path(self.tmp.name) / "unit.o"
+        obj.write_bytes(b"")
+        nm = {str(obj): f"{VIEW}\n{STATIC}\n_free_function\n__ZN4pulp1xEv\n"}
+        self.assertIn(STATIC, self.complete((STATIC,), (str(obj),), nm))
+        # The map kept every export but lost the dead-stripped STATIC record.
+        with self.assertRaisesRegex(pe.InspectionError, "omits 1 Vellum-owned"):
+            self.complete((), (str(obj),), nm)
+
+    def test_only_the_archive_members_the_link_loaded_count(self) -> None:
+        archive = Path(self.tmp.name) / "libunit.a"
+        archive.write_bytes(b"")
+        nm = {str(archive): f"\nloaded.o:\n{STATIC}\n\nunloaded.o:\n{GUARD}\n"}
+        member = f"{archive}(loaded.o)"
+        self.assertIn(STATIC, self.complete((STATIC,), (member,), nm))
+        with self.assertRaises(pe.InspectionError):
+            self.complete((), (member,), nm)
+
+    def test_a_relative_input_is_read_beside_the_map_and_a_missing_one_is_an_error(self) -> None:
+        (Path(self.tmp.name) / "CMakeFiles").mkdir()
+        (Path(self.tmp.name) / "CMakeFiles" / "unit.o").write_bytes(b"")
+        nm = {str(self.map.parent / "CMakeFiles/unit.o"): f"{STATIC}\n"}
+        self.assertIn(STATIC, self.complete((STATIC,), ("CMakeFiles/unit.o",), nm))
+        with self.assertRaisesRegex(pe.InspectionError, "missing"):
+            self.complete((STATIC,), ("CMakeFiles/gone.o",), nm)
+
     def test_a_malformed_symbol_record_is_an_error(self) -> None:
         whole = link_map_text(self.provider.name, {VIEW: 0x2000, RUNTIME: 0x2008}, dead=(STATIC,))
         for bad in ("garbage", "0x1\t[  1] name", f"<<dead>>\t0x00000008\t[  1] {GUARD}"):
@@ -507,7 +554,11 @@ class LinkedControlTests(unittest.TestCase):
         list_file.write_text(pe.render(set(exports)), encoding="utf-8")
         provider = root / "libvellum-skia-dawn-provider-0123456789ab.dylib"
         link_map = root / "provider.map"
-        subprocess.run(["clang++", "-std=c++17", "-O1", "-dynamiclib", str(root / "provider.cpp"),
+        # Compiled, then linked, as a build does: the map names the object,
+        # and the check reads the object's definitions back.
+        subprocess.run(["clang++", "-std=c++17", "-O1", "-c", str(root / "provider.cpp"),
+                        "-o", str(root / "provider.o")], check=True, capture_output=True)
+        subprocess.run(["clang++", "-dynamiclib", str(root / "provider.o"),
                         "-o", str(provider), "-install_name",
                         "@rpath/libvellum-skia-dawn-provider-0123456789ab.dylib",
                         "-Wl,-dead_strip", f"-Wl,-exported_symbols_list,{list_file}",
@@ -539,6 +590,21 @@ class LinkedControlTests(unittest.TestCase):
         status, exported = self.run_check([KEEP])
         self.assertNotIn(STATIC_SYMBOL, exported)
         self.assertEqual(status, 1)
+
+    def test_a_map_that_lost_a_dead_stripped_record_is_refused(self) -> None:
+        # The provider strips its copy of the static, so only the map's
+        # dead-stripped record shows the consumer coalesces with it. Without
+        # that record the check would wrongly pass; the inputs prove it is lost.
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = self.build(Path(tmp), [KEEP])
+            link_map = Path(argv[argv.index("--provider-map") + 1])
+            lines = link_map.read_bytes().split(b"\n")
+            kept = [line for line in lines
+                    if not (line.startswith(b"<<dead>>") and line.endswith(STATIC_SYMBOL.encode()))]
+            self.assertEqual(len(lines) - len(kept), 1)
+            self.assertEqual(pe.main(argv), 1)
+            link_map.write_bytes(b"\n".join(kept))
+            self.assertEqual(pe.main(argv), 2)
 
     def test_a_shared_static_the_provider_keeps_private_fails(self) -> None:
         # bump() keeps the provider's copy alive but unexported: two copies.
