@@ -1001,6 +1001,7 @@
     ]
   },
   "timing": [
+    "vellum.framework.plugin-view-host-cpu-paint",
     "vellum.framework.plugin-view-host-frame-driver",
     "vellum.framework.plugin-view-host-idle-after-click",
     "vellum.framework.plugin-view-host-live-resize",
