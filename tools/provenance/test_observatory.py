@@ -3469,6 +3469,26 @@ class ReportReceiverOnlyTests(unittest.TestCase):
         with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
             self.verify_group(target, now_text)
 
+    def test_a_receiver_entry_does_not_vouch_for_a_non_receiver_entry_ahead(self) -> None:
+        # Entry A (ahead) rewrites the report beside code. Entry B, queued on
+        # top of A, is the receiver's evidence-only commit. B's own diff is
+        # receiver-shaped, but the entries ahead are inspected regardless.
+        run(self.root, "git", "checkout", "-q", "-b", "vouch", self.base)
+        path = self.root / observatory.REPORT_JSON_PATH
+        write_json(path, {**json.loads(path.read_text()), "pending": 0})
+        write(self.root / "entry_a_code.txt", "entry A changes code and the report\n")
+        a_tip = commit_all(self.root, "entry A")
+        write(self.vellum / "graphics/vouch.cpp", "int x = 1;\n")
+        target = commit_all(self.vellum, "main lands another mapped change")
+        now_text = (datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        observatory.reconcile(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum,
+                              pulp_target=self.pulp_head, vellum_target=target, now_text=now_text, write=True)
+        commit_all(self.root, "chore(provenance): coalesce Pulp observatory evidence")
+        run(self.root, "git", "checkout", "-q", "--detach", a_tip)
+        subprocess.run(["git", "merge", "-q", "--no-ff", "--no-edit", "vouch"], cwd=self.root, check=True)
+        with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
+            self.verify_group(target, now_text)
+
     def test_a_net_zero_report_edit_on_the_branch_does_not_become_the_anchor(self) -> None:
         # The branch edits the report in a commit dated in the future, next to a
         # resolution, then restores the report. Its net diff leaves the report

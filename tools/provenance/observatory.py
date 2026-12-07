@@ -1495,15 +1495,19 @@ def refuse_report_edit(root: Path, git_base: str | None, *, queue_group: bool = 
         if len(parents) != 2:
             raise ObservatoryError("a merge-queue run must judge a merge of the entry onto its group")
         own = paths(parents[0], "HEAD")
+        # Judge each entry ahead as a whole (its group merge, or its commit when
+        # it lands as one), not commit by commit, and always: an entry that is
+        # receiver-shaped itself does not vouch for the entries below it.
+        ahead = git(root, "rev-list", "--first-parent", f"{git_base}..{parents[0]}").splitlines()
+        writers = [g for g in ahead if any(p in REPORT_PATHS for p in paths(f"{g}^", g))]
+        if not all(receiver_shaped(paths(f"{g}^", g)) for g in writers):
+            raise ObservatoryError(
+                "a change may not commit provenance/pulp-observatory/reports/current.{json,md}: "
+                "an entry ahead of this one in the merge queue wrote the report and is not the "
+                "receiver's evidence-only commit"
+            )
         if not any(path in REPORT_PATHS for path in own):
-            # Judge each entry ahead as a whole (its group merge, or its commit
-            # when it lands as one), not commit by commit: a split commit or a
-            # merge that hides an edit is refused here as it is in its own run.
-            ahead = git(root, "rev-list", "--first-parent", f"{git_base}..{parents[0]}").splitlines()
-            writers = [g for g in ahead if any(p in REPORT_PATHS for p in paths(f"{g}^", g))]
-            if writers and all(receiver_shaped(paths(f"{g}^", g)) for g in writers):
-                return True
-            own = changed
+            return True  # only receiver-shaped entries ahead wrote the report
     if receiver_shaped(own):
         return True
     raise ObservatoryError(
