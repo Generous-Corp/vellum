@@ -26,6 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "scripts" / "ctest_classes.json"
 SELECTION = ROOT / "scripts" / "ctest_selection.py"
+SPLIT_SAFE = ROOT / "scripts" / "ctest_split_safe.py"
 CLASSES = ("pr-fast", "gpu", "slow")
 
 ADD_TEST = re.compile(r"add_test\(\s*NAME\s+([^\s)]+)")
@@ -456,6 +457,7 @@ class ParallelSplitTest(unittest.TestCase):
             work = tmp / f"work-{source.name}"
             (work / "scripts").mkdir(parents=True)
             shutil.copy(SELECTION, work / "scripts" / "ctest_selection.py")
+            shutil.copy(SPLIT_SAFE, work / "scripts" / "ctest_split_safe.py")
             (work / "scripts" / "ctest_classes.json").write_text(json.dumps(
                 {"schema": "vellum.ctest-classes.v1", "classes": classes,
                  **({"run-first": run_first} if run_first is not None else {})}))
@@ -537,7 +539,11 @@ class PartitionListingTest(unittest.TestCase):
     TESTS = ["t.a", "t.b", "t.c", "t.d", "t.e"]
     CLASSES = {"pr-fast": ["t.a", "t.b"], "gpu": ["t.c", "t.d"], "slow": ["t.e"]}
 
-    def run_step(self, mode: str) -> str:
+    def run_step(self, mode: str, extra: str = "", run_first: list[str] | None = None,
+                 tests: list[str] | None = None, classes: dict[str, list[str]] | None = None,
+                 expect_success: bool = True) -> str:
+        tests = self.TESTS if tests is None else tests
+        classes = self.CLASSES if classes is None else classes
         step = workflow_step(FULL_STEP)
         body = step.split("        run: |\n", 1)[1]
         script = "\n".join(line[10:] for line in body.splitlines()).split("./build-gpu/apps/gpu-native", 1)[0]
@@ -546,17 +552,21 @@ class PartitionListingTest(unittest.TestCase):
         source = tmp / "src"
         (source / "cmake").mkdir(parents=True)
         shutil.copy(MODULE, source / "cmake" / "VellumTestClasses.cmake")
-        manifest = json.dumps({"schema": "vellum.ctest-classes.v1", "classes": self.CLASSES})
+        manifest = json.dumps({"schema": "vellum.ctest-classes.v1", "classes": classes})
         (source / "ctest_classes.json").write_text(manifest)
         (source / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.24)\nproject(vellum NONE)\nenable_testing()\n"
-            + "".join(f"add_test(NAME {t} COMMAND ${{CMAKE_COMMAND}} -E echo ran-{t})\n" for t in self.TESTS)
+            + "".join(f"add_test(NAME {t} COMMAND ${{CMAKE_COMMAND}} -E echo ran-{t})\n" for t in tests)
+            + extra
             + "include(cmake/VellumTestClasses.cmake)\n"
             'vellum_apply_test_classes("${CMAKE_CURRENT_SOURCE_DIR}/ctest_classes.json")\n')
         work = tmp / "work"
         (work / "scripts").mkdir(parents=True)
         shutil.copy(SELECTION, work / "scripts" / "ctest_selection.py")
-        (work / "scripts" / "ctest_classes.json").write_text(manifest)
+        shutil.copy(SPLIT_SAFE, work / "scripts" / "ctest_split_safe.py")
+        (work / "scripts" / "ctest_classes.json").write_text(json.dumps(
+            {"schema": "vellum.ctest-classes.v1", "classes": classes,
+             **({"run-first": run_first} if run_first else {})}))
         subprocess.run([CMAKE, "-S", str(source), "-B", str(work / "build-gpu")], check=True,
                        capture_output=True, env={**os.environ, "VELLUM_UNLISTED_TEST_POLICY": "fail"})
         # A ctest that passes through, except that its listing of the gpu
@@ -569,6 +579,7 @@ class PartitionListingTest(unittest.TestCase):
             f"real={shlex_quote(real)}\n"
             'listing=false; gpu=false\n'
             'for a in "$@"; do [ "$a" = -N ] && listing=true; [ "$a" = "^gpu$" ] && gpu=true; done\n'
+            'for a in "$@"; do [ "$a" = --show-only=json-v1 ] && [ "$PARTITION_MODE" = showonly ] && exit 1; done\n'
             'if [ "$listing" = true ] && [ "$gpu" = true ]; then\n'
             '  case "$PARTITION_MODE" in\n'
             '    fail) "$real" "$@" >/dev/null; exit 1 ;;\n'
@@ -587,10 +598,44 @@ class PartitionListingTest(unittest.TestCase):
             env={**os.environ, "PATH": f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}",
                  "PARTITION_MODE": mode, "CTEST_PARALLEL_SETTING": "split", "RUNNER_TEMP": str(work)})
         out = result.stdout + result.stderr
+        if not expect_success:
+            self.assertNotEqual(result.returncode, 0, out)
+            return out
         self.assertEqual(result.returncode, 0, out)
-        for name in self.TESTS:
+        for name in tests:
             self.assertEqual(len(re.findall(rf"\b{re.escape(name)}\b \.+\s+Passed", out)), 1, (mode, name, out))
         return out
+
+    def test_scheduling_constraints_across_the_split_run_serially(self) -> None:
+        # Each constraint two ctest processes cannot enforce between them
+        # sends the pass to the serial run, which still runs every test once.
+        for label, extra in (
+            ("run-serial", "set_tests_properties(t.c PROPERTIES RUN_SERIAL TRUE)\n"),
+            ("resource-lock", "set_tests_properties(t.a t.c PROPERTIES RESOURCE_LOCK dev)\n"),
+            ("depends", "set_tests_properties(t.a PROPERTIES DEPENDS t.c)\n"),
+        ):
+            with self.subTest(constraint=label):
+                out = self.run_step("pass", extra=extra)
+                self.assertIn("scheduling constraints cross the split", out)
+                self.assertNotIn("ctest gpu tests", out)
+
+    def test_constraints_within_one_side_keep_the_split(self) -> None:
+        out = self.run_step("pass", extra="set_tests_properties(t.a t.b PROPERTIES RESOURCE_LOCK dev)\n"
+                                          "set_tests_properties(t.d PROPERTIES DEPENDS t.c)\n")
+        self.assertNotIn("scheduling constraints cross", out)
+        self.assertIn("ctest gpu tests", out)
+
+    def test_an_unreadable_constraint_listing_runs_serially(self) -> None:
+        out = self.run_step("showonly")
+        self.assertIn("scheduling constraints cross the split (or cannot be read)", out)
+
+    def test_an_empty_serial_remainder_is_an_error_unless_run_first_took_everything(self) -> None:
+        # No tests at all: the serial pass must fail, not report `complete`.
+        out = self.run_step("pass", tests=[], classes={"pr-fast": [], "gpu": [], "slow": []}, expect_success=False)
+        self.assertNotIn("run-first covered every test", out)
+        # Every test in run-first: nothing is left, and that is a pass.
+        out = self.run_step("pass", run_first=self.TESTS)
+        self.assertIn("run-first covered every test", out)
 
     def test_a_correct_listing_splits(self) -> None:
         # Control: the wrapper itself leaves a correct listing alone.
@@ -649,7 +694,7 @@ class GpuTestsNeverOverlapTest(unittest.TestCase):
             shutil.copy(MODULE, source / "cmake" / "VellumTestClasses.cmake")
             (source / "ctest_classes.json").write_text(json.dumps(
                 {"schema": "vellum.ctest-classes.v1", "classes": classes}))
-            stamp = "python3 -c \"import sys,time;open(sys.argv[1],'a').write(sys.argv[2]+' '+str(time.time())+chr(10))\""
+            stamp = "python3 -c \"import sys,time;open(sys.argv[1],'a').write(sys.argv[2]+' '+str(time.monotonic())+chr(10))\""
             (source / "CMakeLists.txt").write_text(
                 "cmake_minimum_required(VERSION 3.24)\nproject(vellum NONE)\nenable_testing()\n"
                 + "".join(f'add_test(NAME {t} COMMAND sh -c "{stamp.replace(chr(34), chr(92) + chr(34))} {log} start-{t}; '
@@ -661,6 +706,7 @@ class GpuTestsNeverOverlapTest(unittest.TestCase):
             work = tmp / f"work-{source.name}"
             (work / "scripts").mkdir(parents=True)
             shutil.copy(SELECTION, work / "scripts" / "ctest_selection.py")
+            shutil.copy(SPLIT_SAFE, work / "scripts" / "ctest_split_safe.py")
             (work / "scripts" / "ctest_classes.json").write_text(json.dumps(
                 {"schema": "vellum.ctest-classes.v1", "classes": classes,
                  **({"run-first": run_first} if run_first else {})}))
@@ -711,6 +757,32 @@ class GpuTestsNeverOverlapTest(unittest.TestCase):
         for i, a in enumerate(names):
             for b in names[i + 1:]:
                 self.assertFalse(overlaps(spans[a], spans[b]), (a, b, spans))
+
+
+class SplitSafeTest(unittest.TestCase):
+    """scripts/ctest_split_safe.py reads ctest's JSON registry."""
+
+    def verdict(self, tests: list[dict], a: list[str], b: list[str]) -> int:
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-safe-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "t.json").write_text(json.dumps({"tests": tests}))
+        (tmp / "a").write_text("\n".join(a))
+        (tmp / "b").write_text("\n".join(b))
+        return subprocess.run([sys.executable, "-I", str(SPLIT_SAFE), str(tmp / "t.json"), str(tmp / "a"), str(tmp / "b")],
+                              capture_output=True, text=True).returncode
+
+    def test_verdicts(self) -> None:
+        def test(name, **props):
+            return {"name": name, "properties": [{"name": k, "value": v} for k, v in props.items()]}
+        self.assertEqual(self.verdict([test("x"), test("y")], ["x"], ["y"]), 0)
+        self.assertEqual(self.verdict([test("x", RUN_SERIAL=True), test("y")], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", RUN_SERIAL=False), test("y")], ["x"], ["y"]), 0)
+        self.assertEqual(self.verdict([test("x", RESOURCE_LOCK=["l"]), test("y", RESOURCE_LOCK=["l"])], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", RESOURCE_LOCK=["l"]), test("y", RESOURCE_LOCK=["l"])], ["x", "y"], []), 0)
+        self.assertEqual(self.verdict([test("x", FIXTURES_SETUP=["f"]), test("y", FIXTURES_REQUIRED=["f"])], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", DEPENDS=["y"]), test("y")], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", DEPENDS=["y"]), test("y")], ["x", "y"], []), 0)
+        self.assertEqual(self.verdict("not-a-list", ["x"], ["y"]), 2)  # type: ignore[arg-type]
 
 
 class CtestSelectionTest(unittest.TestCase):
@@ -890,6 +962,9 @@ class ParallelDefaultTest(unittest.TestCase):
         # A dispatch takes its own input, whose default is off.
         self.assertEqual(setting_for("workflow_dispatch"), "off")
         self.assertEqual(setting_for("workflow_dispatch", dispatch_input="split"), "split")
+        # The dispatch input outranks a conflicting repository variable.
+        self.assertEqual(setting_for("workflow_dispatch", dispatch_input="off", variable="split"), "off")
+        self.assertEqual(setting_for("workflow_dispatch", dispatch_input="split", variable="off"), "split")
 
     def test_the_variable_overrides_every_event(self) -> None:
         for event in ("pull_request", "merge_group", "push", "schedule"):

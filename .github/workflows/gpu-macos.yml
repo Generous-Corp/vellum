@@ -1404,7 +1404,15 @@ jobs:
                [ -s "$part/all" ] && [ -s "$part/gpu" ] && [ -s "$part/other" ] &&
                [ -z "$both" ] &&
                sort -u "$part/gpu" "$part/other" | cmp -s - "$part/all"; then
-              serial=false
+              # Two ctest processes cannot enforce RUN_SERIAL, RESOURCE_LOCK,
+              # fixtures or DEPENDS across the split, so a registry that uses
+              # one across it, or whose metadata cannot be read, runs serially.
+              if ctest --test-dir build-gpu -N --show-only=json-v1 ${excl[@]+"${excl[@]}"} > "$part/all.json" &&
+                 python3 -I scripts/ctest_split_safe.py "$part/all.json" "$part/gpu" "$part/other"; then
+                serial=false
+              else
+                echo "::warning::ctest scheduling constraints cross the split (or cannot be read); running them serially"
+              fi
             else
               echo "::warning::ctest labels do not partition the tests (listed=$listed all=$(wc -l < "$part/all" 2>/dev/null) gpu=$(wc -l < "$part/gpu" 2>/dev/null) other=$(wc -l < "$part/other" 2>/dev/null)); running them serially"
             fi
@@ -1412,7 +1420,21 @@ jobs:
           if [ "$serial" = true ]; then
             status=0
             capture="$RUNNER_TEMP/ctest-serial.capture"
-            ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} --output-on-failure >"$capture" 2>&1 || status=$?
+            # An empty remainder is not a pass: --no-tests=error fails it. The
+            # one exception is a successful inventory showing run-first took
+            # every test, so there is nothing left to run.
+            nothing_left=false
+            if [ "${#excl[@]}" -gt 0 ]; then
+              rest_total="$(ctest --test-dir build-gpu -N "${excl[@]}" | sed -n 's/^Total Tests: //p')" || rest_total=""
+              if [ "$rest_total" = 0 ]; then
+                nothing_left=true
+              fi
+            fi
+            if [ "$nothing_left" = true ]; then
+              echo "run-first covered every test; nothing is left for the serial pass" >"$capture"
+            else
+              ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} --no-tests=error --output-on-failure >"$capture" 2>&1 || status=$?
+            fi
             cat "$capture" || echo "::warning::unable to print the serial ctest capture"
             cp "$capture" "$flake_out/serial.out" || echo "::warning::unable to preserve the serial ctest capture"
             printf 'serial %s\ncomplete\n' "$status" >> "$flake_out/status"
