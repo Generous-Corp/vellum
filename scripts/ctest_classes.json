@@ -1189,5 +1189,12 @@
     "vellum.web.superconvolver-view-solid-background-control": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.web.superconvolver-view-swap-control": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named"
   },
+  "timing": [
+    "vellum.framework.plugin-view-host-cpu-paint",
+    "vellum.framework.plugin-view-host-frame-driver",
+    "vellum.framework.plugin-view-host-idle-after-click",
+    "vellum.framework.plugin-view-host-live-resize",
+    "vellum.framework.plugin-view-host-reentrant-paint"
+  ],
   "note": "slow also covers tests that need an input only the GPU lane provides: vellum.mirror-install-consumer and vellum.design-emitter-conformance need VELLUM_VIEW_AUDIO_ARCHIVE, fetched from a Pulp release by tools/mirror/fetch_view_audio_archive.py; vellum.framework.threejs-modules needs V8, which only the GPU lane configures. cheap-lane-extra names the slow tests the pull-request cheap lane also runs (its configure passes the view-audio archive); run-first names the tests the full proof runs before the rest of ctest. The cheap lane reads cheap-lane-extra from the base branch, so a pull request cannot drop one. gpu-only-coverage names, for every gpu or slow test the cheap lane does not run, the repository paths whose change only that test can catch; scripts/classify_gpu_proof.py runs the early full proof for a pull request that changes one, and scripts/test_ctest_classes.py requires an entry for every such test."
 }

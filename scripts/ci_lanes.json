@@ -452,6 +452,10 @@
     ],
     "product-quality": [
       {
+        "script": "scripts/test_pr_batch_advisor.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_gha_annotate.py",
         "isolated": true
       },
@@ -461,6 +465,10 @@
       },
       {
         "script": "scripts/test_stress_test.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_timing_tests.py",
         "isolated": true
       },
       {
