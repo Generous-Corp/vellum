@@ -220,8 +220,9 @@ class RasterCachedRoot : public View {
         auto child = std::make_unique<RasterCachedLeaf>();
         leaf = child.get();
         add_child(std::move(child));
-        leaf->set_bounds({0, 0, 160, 100});
     }
+    // A fixed box, so flex layout cannot give the leaf a zero height.
+    void layout_children() override { leaf->set_bounds({0, 0, 160, 100}); }
     RasterCachedLeaf* leaf = nullptr;
 };
 
