@@ -353,6 +353,54 @@ FRAMEWORK_TEST(a_repaint_right_after_a_frame_waits_for_the_next_refresh) {
     editor.close();
 }
 
+// An animating editor whose paint now and then holds the main thread for
+// 1.75 refreshes: the refresh it overran runs late, and the next one lands a
+// few milliseconds after it. The host keeps those two frames at least half a
+// refresh apart instead of presenting one the window server replaces unseen.
+class StallingRoot : public View {
+public:
+    void paint(vellum::canvas::Canvas&) override {
+        const auto now = std::chrono::steady_clock::now();
+        paints.push_back(now);
+        if (stall_ms > 0 && paints.size() % 5 == 2)
+            std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(stall_ms));
+    }
+    std::vector<std::chrono::steady_clock::time_point> paints;
+    double stall_ms = 0;
+};
+
+FRAMEWORK_TEST(a_late_refresh_and_the_next_stay_half_a_refresh_apart) {
+    NSScreen* screen = [NSScreen mainScreen];
+    const NSInteger reported = screen ? screen.maximumFramesPerSecond : 0;
+    const double fps = reported > 0 ? static_cast<double>(reported) : 60.0;
+    StallingRoot root;
+    Editor editor;
+    if (!editor.open(root)) return;
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    const double refresh_ms = 1000.0 / fps;
+    root.stall_ms = 1.75 * refresh_ms;
+    int ticks = 0;
+    const int id = subscribe_dirtying(*clock, root, ticks);
+    root.request_repaint();
+    run_main_loop_for(1.0);
+    clock->unsubscribe(id);
+    run_main_loop_for(0.1);
+    double closest_ms = 1e9;
+    for (std::size_t i = 1; i < root.paints.size(); ++i)
+        closest_ms = std::min(closest_ms, std::chrono::duration<double, std::milli>(
+                                              root.paints[i] - root.paints[i - 1])
+                                              .count());
+    const int stalls = static_cast<int>(root.paints.size() / 5);
+    std::printf("%zu frame(s), %d stall(s) of %.1f ms; closest two %.2f ms apart (half a refresh "
+                "%.2f ms)\n",
+                root.paints.size(), stalls, root.stall_ms, closest_ms, refresh_ms / 2);
+    CHECK(stalls >= 4);  // control: the editor animated through several stalls
+    CHECK(closest_ms >= refresh_ms / 2 - 0.5);
+    editor.close();
+}
+
 FRAMEWORK_TEST(a_static_editor_and_an_unchanged_subscriber_present_nothing) {
     Counter root;
     Editor editor;

@@ -1562,6 +1562,15 @@ public:
                                          std::memory_order_relaxed);
                 return;
             }
+            // A refresh that ran late (main-thread work held it past its
+            // time) has just presented, and this one comes less than half a
+            // refresh after it: a frame that close is replaced before the
+            // window server shows it. Keep the request; the next refresh
+            // paints it.
+            if (presented_within_half_refresh()) {
+                needs_repaint_.store(true, std::memory_order_relaxed);
+                return;
+            }
             const bool from_settle = !queued_paint_starts_chain_;
             queued_paint_starts_chain_ = false;
             in_hover_settle_frame_ = from_settle;
