@@ -16,6 +16,7 @@
 namespace vellum::view {
 
 class NativeViewHost;
+class PluginViewHost;
 
 namespace detail {
 /// Observer list behind PluginViewHost::observe_gpu_surface(). Held by
@@ -37,6 +38,32 @@ struct GpuSurfaceLeaseState {
 bool note_lite_host_gpu_request();
 /// Requests noted by note_lite_host_gpu_request() in this process.
 std::size_t lite_host_gpu_request_count() noexcept;
+
+// Test seam, not for consumers: the framework tests use these functions to
+// move a macOS GPU plug-in editor between displays without a second screen,
+// and to count what its display-link frame driver did.
+//
+/// Which display a window (an NSWindow*) is on: true with `display` filled in,
+/// or false to use the window's screen.
+using PluginEditorDisplayResolver = bool (*)(void* ns_window, std::uint32_t& display);
+/// A display's refresh interval in seconds: true with `nominal_dt` filled in,
+/// or false to ask CoreVideo.
+using PluginEditorDisplayInterval = bool (*)(std::uint32_t display, float& nominal_dt);
+/// Installs both for the macOS GPU plug-in editor host's frame driver;
+/// nullptr restores the default. Main thread only.
+void set_plugin_editor_display_seam(PluginEditorDisplayResolver resolver,
+                                    PluginEditorDisplayInterval interval);
+/// The display the frame driver's display link was last bound to, and the
+/// nominal interval the host seeds frames with. False while the driver is
+/// stopped, and for any other host.
+bool plugin_editor_frame_link_binding(PluginViewHost& host, std::uint32_t& display,
+                                      float& nominal_dt);
+/// Display-link refreshes the host has seen, across every link it has run.
+/// Zero for any other host.
+std::uint64_t plugin_editor_frame_link_refreshes(PluginViewHost& host);
+/// Frame ticks a stopped display link queued that the host dropped instead of
+/// running, because a later link had started. Zero for any other host.
+std::uint64_t plugin_editor_stale_ticks_dropped(PluginViewHost& host);
 
 /// Called when a counted editor host (one made by PluginViewHost::create) is
 /// destroyed; @p last is true for the last open one. View Core defines the
@@ -116,8 +143,11 @@ public:
 
     struct Options {
         Size size = {400, 300};
-        /// Request GPU rendering. The macOS built-in host is always GPU-backed
-        /// and ignores this flag; GPU initialization failure leaves it unavailable.
+        /// Request GPU rendering. Without it the macOS host paints with Skia's
+        /// raster backend and creates no Metal or Dawn device. When GPU
+        /// initialization fails the macOS host falls back to that path. A root
+        /// that requires_gpu_host() but is painted on the CPU, either way,
+        /// shows a notice saying so.
         bool use_gpu = false;
 
         /// Presentation policy for this host. Embedded plug-in editors default

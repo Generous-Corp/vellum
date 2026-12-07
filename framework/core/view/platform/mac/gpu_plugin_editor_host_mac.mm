@@ -9,11 +9,16 @@
 #include <vellum/view/accessibility.hpp>
 #include <vellum/view/text_accessibility.hpp>
 #include <vellum/view/window_host.hpp>
+#include <vellum/view/continuous_frames.hpp>
+#include <vellum/view/frame_clock.hpp>
+#include <vellum/view/host_frame_pump.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/runtime/log.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/canvas/canvas.hpp>
+#include <vellum/canvas/skia_canvas.hpp>
+#include <vellum/view/widgets.hpp>
 #include <vellum/render/frame_trace_adapter.hpp>
 #include <vellum/runtime/trace.hpp>
 #include "mac_gpu_host_config.h"
@@ -22,6 +27,10 @@
 
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#include "include/core/SkCanvas.h"
+#include "include/core/SkColorSpace.h"
+#include "include/core/SkImageInfo.h"
+#include "include/core/SkSurface.h"
 #include <set>
 #include <utility>
 #include <objc/runtime.h>
@@ -30,8 +39,10 @@
 #include <mutex>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -47,6 +58,8 @@ namespace vellum::view::detail {
 namespace {
 class MacPluginViewHost;
 Class host_class(bool shares_keyboard);
+PluginEditorDisplayResolver g_display_resolver = nullptr;
+PluginEditorDisplayInterval g_display_interval = nullptr;
 
 // Mirrors the order build_accessibility_elements() walks: every descendant of
 // the root, parents before children, keeping the views that pass the shared
@@ -635,9 +648,18 @@ public:
           shares_keyboard_(o.keyboard == Options::Keyboard::shared_with_host),
           offscreen_(o.offscreen) {
         mark_gpu_surface_pending();
+        // An editor that asks for no GPU paints on the CPU: no Metal device,
+        // no Dawn device, no Graphite context, no pipelines. Offscreen or not,
+        // the same choice holds, so a capture shows the path the editor uses.
+        const bool wants_gpu = o.use_gpu;
         view_ = [[host_class(shares_keyboard_) alloc]
-            initWithFrame:NSMakeRect(0, 0, size_.width, size_.height)];
+            initWithFrame:NSMakeRect(0, 0, size_.width, size_.height)
+            createsDevice:wants_gpu ? YES : NO];
+        // CAMetalLayer can start with backing contents even without a device.
+        // A capture-only host never publishes native contents.
+        if (offscreen_) view_.metalLayer.contents = nil;
         view_.rootView = &root_;
+        install_frame_clock();
         view_.backgroundRGB = background_rgb_;
         view_.hostOwnsRootLayout = YES;
         view_.pointTransform = ^(Point pt) { return this->window_to_root_point(pt); };
@@ -645,7 +667,8 @@ public:
         // frame on the main run loop (see queue_paint()).
         view_.repaintBlock = ^{ this->queue_paint(); };
         view_.backingChangedBlock = ^{ this->handle_backing_change(); };
-        gpu_ = render::GpuSurface::create_dawn();
+        if (wants_gpu && gpu_init_failure_for_testing() != GpuInitFailure::create)
+            gpu_ = render::GpuSurface::create_dawn();
         if (gpu_) {
             render::GpuSurface::Config c;
             const CGFloat scale = view_.metalLayer.contentsScale;
@@ -655,7 +678,12 @@ public:
             // no surface to present to.
             c.native_surface_handle =
                 o.offscreen ? nullptr : (__bridge void*)view_.metalLayer;
-            if (gpu_->initialize(c)) {
+            const bool initialized = gpu_->initialize(c);
+            const bool fail_after_surface =
+                initialized && gpu_init_failure_for_testing() == GpuInitFailure::after_surface;
+            if (fail_after_surface)
+                runtime::log_info("[plugin-gpu-host] test fault reached=after-surface");
+            if (initialized && !fail_after_surface) {
                 render::SkiaSurface::Config sc;
                 sc.width = size_.width; sc.height = size_.height;
                 sc.scale_factor = static_cast<float>(scale);
@@ -669,10 +697,51 @@ public:
             invalidate_gpu_surface();
             skia_.reset();
             gpu_.reset();
+            cpu_paint_ = true;
+            // A GPU editor whose device could not be made still opens,
+            // painted on the CPU, rather than staying blank. Said once per
+            // process: every later editor would fail the same way.
+            static std::atomic<bool> fallback_logged{false};
+            if (wants_gpu && !fallback_logged.exchange(true))
+                runtime::log_warn("[plugin-gpu-host] gpu init failed falling_back=cpu-paint");
+            // However it got here, a root that needs the GPU says it has none.
+            if (root_.requires_gpu_host()) show_gpu_unavailable_notice();
         }
+    }
+    // VELLUM_TEST_PLUGIN_GPU_INIT_FAILS makes GPU initialization fail, so a
+    // test can drive the CPU fallback on a machine that has a GPU: `1` before
+    // the device is created, `after-surface` once Dawn has configured the
+    // layer's surface (Graphite then fails).
+    enum class GpuInitFailure { none, create, after_surface };
+    static GpuInitFailure gpu_init_failure_for_testing() {
+        const char* v = std::getenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS");
+        if (!v) return GpuInitFailure::none;
+        if (std::string(v) == "1") return GpuInitFailure::create;
+        if (std::string(v) == "after-surface") return GpuInitFailure::after_surface;
+        return GpuInitFailure::none;
+    }
+    // A view that needs the GPU says so in its own tree when it does not get
+    // one: a label, which accessibility reads like any other.
+    void show_gpu_unavailable_notice() {
+        auto label = std::make_unique<Label>(
+            "GPU unavailable: this editor needs the GPU and is shown without it.");
+        label->set_position(View::Position::absolute);
+        label->set_top(8);
+        label->set_left(8);
+        gpu_notice_ = label.get();
+        // add_child() returns nullptr when it attached the child and hands the
+        // child back when it refused it. Keep gpu_notice_ only on attach, so
+        // the destructor removes the label; drop it when the child was refused
+        // (the returned unique_ptr then frees it).
+        const bool refused = root_.add_child(std::move(label)) != nullptr;
+        if (refused) gpu_notice_ = nullptr;
     }
     ~MacPluginViewHost() override {
         alive_->store(false, std::memory_order_release);
+        // Stopping waits for a callback in flight, so none runs past here.
+        // alive_ is already false: nothing is delivered to the editor.
+        stop_frame_link();
+        remove_frame_clock();
         view_.repaintBlock = nil;
         view_.backingChangedBlock = nil;
         view_.pointTransform = nil;
@@ -681,13 +750,20 @@ public:
         invalidate_gpu_surface();
         skia_.reset();
         gpu_.reset();
+        if (gpu_notice_) root_.remove_child(gpu_notice_);
         [view_ removeFromSuperview];
         view_ = nil;
     }
     NativeViewHandle native_handle() override { return (__bridge void*)view_; }
     void attach_to_parent(NativeViewHandle parent) override {
         NSView* p = (__bridge NSView*)parent;
+        if (!install_frame_clock()) return;
         if (p && view_ && view_.superview != p) {
+            // The link is bound to the old window's screen; the paint below
+            // starts it again for the new one when the editor needs it. Held
+            // drag motion is delivered by the stop, and the editor it reaches
+            // may destroy this host: nothing below runs then.
+            if (!stop_frame_link()) return;
             [view_ removeFromSuperview];
             // A new parent composites this layer from scratch: its first
             // frame goes out with the transaction that inserts it.
@@ -709,11 +785,41 @@ public:
         }
         repaint();
     }
+    // Attaching can destroy this host (a clock-change hook, or held drag
+    // motion delivered when the link stops), so the base class's
+    // attach-then-ask would ask a freed host.
+    bool try_attach_to_parent(NativeViewHandle parent) override {
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        attach_to_parent(parent);
+        return alive->load(std::memory_order_acquire) && is_attached();
+    }
     bool is_attached() const noexcept override { return view_ && view_.superview != nil; }
-    void detach() override { [view_ removeFromSuperview]; }
-    void repaint() override { [view_ setNeedsDisplay:YES]; }
+    void detach() override {
+        // Held drag motion is delivered by the stop; the editor may destroy
+        // this host from it.
+        if (!stop_frame_link()) return;
+        if (!remove_frame_clock()) return;
+        [view_ removeFromSuperview];
+    }
+    // A repaint never goes through AppKit's invalidation: the view draws
+    // nothing itself, so only the host's own frame scheduling is involved.
+    void repaint() override { queue_paint(); }
     void set_size(uint32_t w, uint32_t h) override {
         size_ = {w,h};
+        // Once an ordinary frame is out, a running display link paints the
+        // new size at the next refresh, and that paint resizes the surfaces
+        // first. A live resize then costs at most one frame per refresh and no
+        // GPU work inside the resize call. The frames that open the editor are
+        // still painted here, with the transaction.
+        if (frame_link_.is_open() && live_frame_presented_) {
+            {
+                const PaintHold hold(*this);
+                [view_ setFrameSize:NSMakeSize(w,h)];
+            }
+            surfaces_stale_ = true;
+            queue_paint();
+            return;
+        }
         const Settling settling(*this);
         {
             // AppKit asks the view to redraw while its frame changes, before
@@ -771,6 +877,10 @@ public:
         return mac_geometry::clip_child_view_in_host(view_, child, has_clip, x, y, width, height);
     }
     bool is_gpu_backed() const override { return gpu_ready_; }
+    // Whether this host has a way to present frames: a GPU device. A frame
+    // that missed its output on such a host is run again (see
+    // run_queued_paint()); on one without, no later attempt can succeed.
+    bool can_present() const { return gpu_ready_; }
     render::GpuSurface* gpu_surface() const override { return gpu_.get(); }
     // The frame goes out with the Core Animation transaction, so the first
     // image composited for this view is that frame. Outside the open's
@@ -781,6 +891,15 @@ public:
     }
     std::size_t presented_frame_count() const override { return presented_frame_count_; }
     std::vector<uint8_t> capture_back_buffer_png() override {
+        if (cpu_paint_) {
+            const auto alive = alive_;
+            layout_scene();
+            if (!alive->load(std::memory_order_acquire)) return {};
+            render::HeadlessSurface::Rgba rgba;
+            if (!rasterize_scene(kRGBA_8888_SkColorType, rgba.pixels, rgba.width, rgba.height))
+                return {};
+            return render::HeadlessSurface::encode_png(rgba);
+        }
         if (!gpu_ready_ || !gpu_->begin_frame()) return {};
         auto* c = skia_->begin_frame();
         if (!c) { gpu_->end_frame(); return {}; }
@@ -810,7 +929,17 @@ public:
         // Focus can change without an input event (a script focuses or blurs a
         // field); a frame is where that is noticed.
         if (shares_keyboard_) sync_key_focus(view_, true);
-        if (!root_presentation_allowed() || paint_held_) return false;
+        if (!root_presentation_allowed()) {
+            // Nothing is presented while the open is deferred, but the editor's
+            // frame callbacks run: the link starts for a subscriber or an
+            // animation, and ticks until they are done. A request made now is
+            // answered by the paint that resume_presentation() asks for, so it
+            // must not keep the link dispatching in the meantime.
+            needs_repaint_.store(false, std::memory_order_relaxed);
+            update_frame_link();
+            return false;
+        }
+        if (paint_held_) return false;
         // This frame answers every repaint requested before it: a frame still
         // queued is dropped rather than presented as a second one. An editor
         // that lays out for a new size (asking for a repaint) and then calls
@@ -829,6 +958,9 @@ public:
                 queued_paint_generation_ == answered_generation) {
                 paint_queued_ = true;
                 queued_paint_starts_chain_ = answered_starts_chain;
+                // Only a host that can present gets a drawable later; one
+                // that cannot never paints, so its frame is not run again.
+                queued_paint_missed_ = can_present();
             }
         };
         // An ordinary present lands when the GPU finishes, asynchronously,
@@ -847,18 +979,55 @@ public:
             settling_depth_ > 0 && !live_frame_presented_ &&
             std::chrono::steady_clock::now() - parented_at_ < kOpenSettleWindow;
         CAMetalLayer* layer = view_.metalLayer;
+        // This frame answers every request made before it. A request made
+        // while it lays out or paints stays set for the next refresh.
+        needs_repaint_.store(false, std::memory_order_relaxed);
         layout_scene();
         if (!alive->load(std::memory_order_acquire)) return false;
         queue_stationary_hover_settle();
-        if (!gpu_ready_ || !gpu_->begin_frame()) {
-            restore_queued_paint();
-            return false;
+        if (cpu_paint_) {
+            VELLUM_TRACE_SPAN_ARGS("render", "plugin_editor_frame",
+                                        "frame", static_cast<int64_t>(presented_frame_count_),
+                                        "root_children", static_cast<int64_t>(root_.child_count()),
+                                        "width", static_cast<int64_t>(size_.width),
+                                        "height", static_cast<int64_t>(size_.height));
+            const bool reached = present_cpu_frame();
+            if (!alive->load(std::memory_order_acquire)) return false;
+            if (reached) {
+                ++presented_frame_count_;
+                // As on the GPU path: the open ends at the first frame that
+                // can be seen, inside a parent view or an offscreen host.
+                if (!first_present_marked_ && (offscreen_ || view_.superview != nil)) {
+                    first_present_marked_ = true;
+                    vellum_native_trace_instant("editor_first_present", "");
+                }
+                if (settling_depth_ == 0 && view_.superview != nil)
+                    live_frame_presented_ = true;
+            } else {
+                // A frame that does not reach output answers nothing, as on
+                // the GPU path: the queued frame still runs.
+                restore_queued_paint();
+            }
+            if (reached) clear_pending_dirty();
+            // As on the GPU path: keep the display link running for FrameClock
+            // subscribers and continuous animation, or start it.
+            update_frame_link();
+            return reached;
         }
-        auto* c = skia_->begin_frame();
-        if (!c) {
-            gpu_->end_frame();
-            restore_queued_paint();
-            return false;
+        if (surfaces_stale_) resize_surfaces();
+        decltype(skia_->begin_frame()) c = nullptr;
+        {
+            VELLUM_TRACE_SPAN("render", "drawable_acquire");
+            if (!gpu_ready_ || !gpu_->begin_frame()) {
+                restore_queued_paint();
+                return false;
+            }
+            c = skia_->begin_frame();
+            if (!c) {
+                gpu_->end_frame();
+                restore_queued_paint();
+                return false;
+            }
         }
         // One span per painted editor frame. `frame` counts frames that
         // reached output, so an editor's first presented frame is frame 0;
@@ -897,14 +1066,16 @@ public:
             // nowhere; the attach that parents it presents again.
             if (settling_depth_ == 0 && view_.superview != nil)
                 live_frame_presented_ = true;
+            missed_frames_ = 0;
         } else {
             restore_queued_paint();
         }
         clear_pending_dirty();
+        update_frame_link();
         return reached;
     }
-    // Queue one frame on the main run loop. Requests coalesce: while a frame is
-    // queued, more requests only join it. A request from outside a paint (an
+    // Without a running display link, queue one frame on the main run loop.
+    // Requests coalesce: while a frame is queued, more requests only join it. A request from outside a paint (an
     // input handler, a timer, a script) runs on the next run-loop pass. A
     // request made while a paint runs (a view animating by asking for a
     // repaint from paint()) waits for one display refresh after that paint
@@ -918,6 +1089,13 @@ public:
         // chain; any other request starts a new one (see
         // queue_stationary_hover_settle()).
         if (!in_hover_settle_frame_ || painting_) queued_paint_starts_chain_ = true;
+        // While the display link runs it paints: the request waits for the
+        // next refresh, so every source of requests shares one frame per
+        // refresh.
+        if (frame_link_.is_open()) {
+            needs_repaint_.store(true, std::memory_order_relaxed);
+            return;
+        }
         if (paint_queued_) return;
         paint_queued_ = true;
         const std::uint64_t generation = ++queued_paint_generation_;
@@ -947,6 +1125,12 @@ public:
     }
     // Runs from the main run loop. A frame for a detached view paints nothing,
     // and neither does one a paint since it was queued already answered.
+    // The frame stays queued while it paints: paint() answers it, and restores
+    // it when the frame does not reach output (no drawable came back, or the
+    // present was dropped). A restored frame runs again a refresh later, so an
+    // editor that animates by asking for the next frame from paint() is not
+    // stopped by one missed drawable: its paint() never ran, so it never asked.
+    // Repeated misses back off to at most 2^kMaxMissedFrameShift refreshes.
     // Paint callbacks may throw or destroy this host: a throw is logged rather
     // than let out of a block the run loop runs, and nothing of the host is
     // touched once its token says it is gone.
@@ -955,15 +1139,18 @@ public:
         // A paint since this frame was queued answered it, or a later request
         // queued a frame of its own.
         if (!paint_queued_ || generation != queued_paint_generation_) return;
-        paint_queued_ = false;
         const bool from_settle = !queued_paint_starts_chain_;
-        queued_paint_starts_chain_ = false;
 #if __has_feature(objc_arc)
         VellumMirrorMetalView* view = view_;
 #else
         VellumMirrorMetalView* view = [[view_ retain] autorelease];
 #endif
-        if (view == nil || view.superview == nil) return;
+        if (view == nil || view.superview == nil) {
+            paint_queued_ = false;
+            queued_paint_starts_chain_ = false;
+            return;
+        }
+        queued_paint_missed_ = false;
         in_hover_settle_frame_ = from_settle;
         try {
             paint();
@@ -974,14 +1161,300 @@ public:
             if (!alive->load(std::memory_order_acquire)) return;
             runtime::log_warn("plug-in editor frame failed: unknown exception");
         }
+        if (!alive->load(std::memory_order_acquire)) return;
+        in_hover_settle_frame_ = false;
+        if (!paint_queued_ || generation != queued_paint_generation_) return;
+        if (!queued_paint_missed_) {
+            // paint() returned before answering the frame (paints are held,
+            // or presentation is deferred): drop it, as whatever releases
+            // them paints once.
+            paint_queued_ = false;
+            queued_paint_starts_chain_ = false;
+            return;
+        }
+        retry_missed_frame(alive, generation);
+    }
+    // Runs a restored frame again after one refresh, doubling the wait for
+    // each further miss up to 2^kMaxMissedFrameShift refreshes.
+    void retry_missed_frame(const std::shared_ptr<std::atomic<bool>>& alive,
+                            std::uint64_t generation) {
+        missed_frames_ = std::min(missed_frames_ + 1, kMaxMissedFrameShift + 1);
+        const auto wait = refresh_interval() * (1 << (missed_frames_ - 1));
+        MacPluginViewHost* host = this;
+        const std::shared_ptr<std::atomic<bool>> token = alive;
+        run_on_main_loop_after(^{
+            if (!token->load(std::memory_order_acquire)) return;
+            host->run_queued_paint(token, generation);
+        }, std::chrono::duration_cast<std::chrono::duration<double>>(wait).count());
+    }
+    // ── Display-link frame driver ───────────────────────────────────────────
+    //
+    // While the editor's FrameClock has a subscriber or an activity probe, or
+    // the tree animates,
+    // a display link bound to the editor's screen drives the editor: each
+    // refresh ticks the clock and the animations once, then paints at most
+    // once, only when something is dirty. Repaint requests made while the link
+    // runs only mark the editor dirty (see queue_paint()). When a refresh finds
+    // nothing subscribed, animating or dirty, the link stops and requests go
+    // back to queuing their own run-loop frame. Without a window, or where
+    // CoreVideo offers no link, the run-loop frames are all there is.
+    // Installing or removing the clock runs every view's clock-change hook,
+    // and a hook may destroy this host: each returns false then, and the
+    // caller must not touch the host again.
+    bool install_frame_clock() {
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        if (root_.frame_clock() == nullptr) root_.set_frame_clock(&frame_clock_);
+        return alive->load(std::memory_order_acquire);
+    }
+    bool remove_frame_clock() {
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        if (root_.frame_clock() == &frame_clock_) root_.set_frame_clock(nullptr);
+        return alive->load(std::memory_order_acquire);
+    }
+    // Whether the clock has anyone to tick each refresh: a render subscriber,
+    // or an activity probe that looks each refresh and wakes the editor when it
+    // has something to show.
+    bool clock_wants_ticks() const {
+        return frame_clock_.has_active_subscribers() || frame_clock_.has_activity_subscribers();
+    }
+    // After each paint: keep the link running while the editor needs
+    // per-refresh ticks, and start it if it is not running.
+    void update_frame_link() {
+        const bool continuous = clock_wants_ticks() || needs_continuous_frames(&root_);
+        continuous_frames_.store(continuous, std::memory_order_relaxed);
+        if (continuous) start_frame_link();
+    }
+    void start_frame_link() {
+        if (frame_link_.is_open() || frame_link_unavailable_) return;
+        NSWindow* window = view_.window;
+        if (window == nil || view_.superview == nil) return;
+        if (!frame_link_.open(&MacPluginViewHost::frame_link_callback, this)) {
+            // No display to pace by: the run-loop frames carry on alone.
+            frame_link_unavailable_ = true;
+            runtime::log_warn("plug-in editor: no display link; frames follow the run loop");
+            return;
+        }
+        bind_frame_link_to_screen();
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        MacPluginViewHost* host = this;
+        screen_observer_ = [[NSNotificationCenter defaultCenter]
+            addObserverForName:NSWindowDidChangeScreenNotification
+                        object:window
+                         queue:nil
+                    usingBlock:^(NSNotification*) {
+                        if (alive->load(std::memory_order_acquire))
+                            host->bind_frame_link_to_screen();
+                    }];
+#if !__has_feature(objc_arc)
+        [screen_observer_ retain];
+#endif
+        // Drag motion is held until the next refresh, which delivers it (see
+        // run_frame_tick()), so several samples within a refresh reach the
+        // editor once.
+        view_.coalescePointerInput = YES;
+        // Time spent stopped is not animation time.
+        frame_pump_.suspend();
+        // A block an earlier link queued may still be waiting on the run loop;
+        // the new generation makes it drop itself.
+        frame_link_generation_.fetch_add(1, std::memory_order_acq_rel);
+        frame_link_.resume();
+        if (!frame_link_logged_) {
+            frame_link_logged_ = true;
+            runtime::log_info("plug-in editor: display link on display {} at {:.1f} Hz",
+                              bound_display_,
+                              frame_pump_.nominal_dt() > 0.0f ? 1.0f / frame_pump_.nominal_dt()
+                                                              : 0.0f);
+        }
+    }
+    // Pace by the screen the editor is on (the main screen while its window is
+    // on none), and seed the first and wake frames' interval from it.
+    void bind_frame_link_to_screen() {
+        if (!frame_link_.is_open()) return;
+        std::uint32_t resolved = 0;
+        if (g_display_resolver != nullptr &&
+            g_display_resolver((__bridge void*)view_.window, resolved)) {
+            bound_display_ = resolved;
+        } else {
+            NSScreen* screen = view_.window.screen ?: [NSScreen mainScreen];
+            NSNumber* number = screen.deviceDescription[@"NSScreenNumber"];
+            bound_display_ = number ? static_cast<CGDirectDisplayID>(number.unsignedIntValue)
+                                    : CGMainDisplayID();
+        }
+        frame_link_.bind_to_display(bound_display_);
+        // The interval is the one of the display the link is now bound to.
+        float nominal = 0.0f;
+        if (g_display_interval == nullptr || !g_display_interval(frame_link_.display(), nominal))
+            nominal = frame_link_.nominal_dt();
+        if (nominal > 0.0f) frame_pump_.set_nominal_dt(nominal);
+    }
+    std::uint64_t frame_link_refreshes() const {
+        return frame_link_refreshes_.load(std::memory_order_acquire);
+    }
+    std::uint64_t stale_ticks_dropped() const { return stale_ticks_dropped_; }
+    bool frame_link_binding(std::uint32_t& display, float& nominal_dt) const {
+        if (!frame_link_.is_open()) return false;
+        display = frame_link_.display();
+        nominal_dt = frame_pump_.nominal_dt();
+        return true;
+    }
+    // Stops the link. Held drag motion is delivered on the way out, and the
+    // editor it reaches may destroy this host: returns false then, and the
+    // caller must not touch the host again.
+    bool stop_frame_link() {
+        if (!frame_link_.is_open()) return true;
+        view_.coalescePointerInput = NO;
+        frame_link_.stop();
+        if (screen_observer_) {
+            [[NSNotificationCenter defaultCenter] removeObserver:screen_observer_];
+#if !__has_feature(objc_arc)
+            [screen_observer_ release];
+#endif
+            screen_observer_ = nil;
+        }
+        frame_pump_.suspend();
+        frame_tick_queued_.store(false, std::memory_order_release);
+        frame_link_stop_queued_.store(false, std::memory_order_release);
+        // Nothing releases held motion once the link is stopped: deliver it
+        // now, unless the host is being destroyed. A repaint it asks for takes
+        // the run-loop path.
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        if (!alive->load(std::memory_order_acquire)) return false;
+#if __has_feature(objc_arc)
+        VellumMirrorMetalView* view = view_;
+#else
+        VellumMirrorMetalView* view = [[view_ retain] autorelease];
+#endif
+        [view flushCoalescedPointerInput];
+        return alive->load(std::memory_order_acquire);
+    }
+    // Runs on the display link's thread and reads only atomics. A refresh with
+    // nothing to do is recorded as skipped and asks the main thread to stop the
+    // link; any other hands one tick to the main run loop, at most one queued
+    // at a time. The run loop, not the main dispatch queue, so an embedding
+    // that runs its loop inside a main-queue block still gets frames. Each
+    // block carries the link generation it was queued under and does nothing
+    // once a later link has started: its timestamp and queue flag belong to a
+    // link that is gone.
+    static CVReturn frame_link_callback(CVDisplayLinkRef, const CVTimeStamp*,
+                                        const CVTimeStamp* output_time, CVOptionFlags,
+                                        CVOptionFlags*, void* context) {
+        auto* host = static_cast<MacPluginViewHost*>(context);
+        const std::shared_ptr<std::atomic<bool>> alive = host->alive_;
+        if (!alive->load(std::memory_order_acquire)) return kCVReturnSuccess;
+        const std::uint64_t generation =
+            host->frame_link_generation_.load(std::memory_order_acquire);
+        host->frame_link_refreshes_.fetch_add(1, std::memory_order_acq_rel);
+        const bool dispatch = should_dispatch_host_frame(
+            host->frame_pump_, host->needs_repaint_.load(std::memory_order_relaxed),
+            host->continuous_frames_.load(std::memory_order_relaxed),
+            /*has_idle_callback=*/false);
+        std::atomic<bool>& queued =
+            dispatch ? host->frame_tick_queued_ : host->frame_link_stop_queued_;
+        bool expected = false;
+        if (!queued.compare_exchange_strong(expected, true, std::memory_order_acq_rel,
+                                            std::memory_order_relaxed))
+            return kCVReturnSuccess;
+        if (!dispatch) {
+            run_on_main_loop(^{
+                if (alive->load(std::memory_order_acquire) &&
+                    host->is_current_frame_link(generation))
+                    host->stop_frame_link_if_idle();
+            });
+            return kCVReturnSuccess;
+        }
+        const double frame_time = mac_frame_timing::display_link_seconds(output_time);
+        run_on_main_loop(^{
+            if (!alive->load(std::memory_order_acquire)) return;
+            if (!host->is_current_frame_link(generation)) {
+                ++host->stale_ticks_dropped_;
+                return;
+            }
+            host->run_frame_tick(alive, generation, frame_time);
+        });
+        return kCVReturnSuccess;
+    }
+    bool is_current_frame_link(std::uint64_t generation) const {
+        return frame_link_.is_open() &&
+               frame_link_generation_.load(std::memory_order_acquire) == generation;
+    }
+    void stop_frame_link_if_idle() {
+        frame_link_stop_queued_.store(false, std::memory_order_release);
+        if (!needs_repaint_.load(std::memory_order_relaxed) &&
+            !continuous_frames_.load(std::memory_order_relaxed))
+            stop_frame_link();
+    }
+    // One refresh on the main run loop: tick the clock, its subscribers and
+    // the animations, then paint when that or a request dirtied the editor.
+    // Callbacks may throw or destroy this host, as in run_queued_paint().
+    void run_frame_tick(const std::shared_ptr<std::atomic<bool>>& alive, std::uint64_t generation,
+                        double frame_time) {
+        frame_tick_queued_.store(false, std::memory_order_release);
+        if (!frame_link_.is_open()) return;
+#if __has_feature(objc_arc)
+        VellumMirrorMetalView* view = view_;
+#else
+        VellumMirrorMetalView* view = [[view_ retain] autorelease];
+#endif
+        if (view == nil || view.superview == nil) {
+            stop_frame_link();
+            return;
+        }
+        // A callback may also detach or reparent the editor, which stops this
+        // link and may start another: the rest of the tick belongs to a link
+        // that is gone, and its timestamp must not reach the new one.
+        const auto tick_still_current = [&] {
+            return alive->load(std::memory_order_acquire) &&
+                   is_current_frame_link(generation) && view.superview != nil;
+        };
+        try {
+            // Drag motion held since the last refresh, before the frame
+            // decision: a refresh that paints nothing still delivers input.
+            [view flushCoalescedPointerInput];
+            if (!tick_still_current()) return;
+            const auto tick = begin_host_frame(&root_, frame_clock_, frame_pump_, frame_time,
+                                               needs_repaint_.load(std::memory_order_relaxed));
+            if (!tick_still_current()) return;
+            if (tick.should_render) {
+                advance_host_frame(&root_, frame_clock_, tick.dt);
+                if (!tick_still_current()) return;
+            }
+            if (tick.animating) {
+                // Animations change what is drawn without asking for it.
+                needs_repaint_.store(true, std::memory_order_relaxed);
+                queued_paint_starts_chain_ = true;
+            }
+            if (!host_frame_composites(tick, needs_repaint_.load(std::memory_order_relaxed))) {
+                continuous_frames_.store(clock_wants_ticks() || tick.animating,
+                                         std::memory_order_relaxed);
+                return;
+            }
+            const bool from_settle = !queued_paint_starts_chain_;
+            queued_paint_starts_chain_ = false;
+            in_hover_settle_frame_ = from_settle;
+            paint();
+        } catch (const std::exception& e) {
+            if (!alive->load(std::memory_order_acquire)) return;
+            runtime::log_warn("plug-in editor frame tick failed: {}", e.what());
+        } catch (...) {
+            if (!alive->load(std::memory_order_acquire)) return;
+            runtime::log_warn("plug-in editor frame tick failed: unknown exception");
+        }
         if (alive->load(std::memory_order_acquire)) in_hover_settle_frame_ = false;
     }
     void handle_backing_change() {
+        // As in set_size(): once an ordinary frame is out, a running display
+        // link paints the new backing at the next refresh.
+        if (frame_link_.is_open() && live_frame_presented_) {
+            surfaces_stale_ = true;
+            queue_paint();
+            return;
+        }
         const Settling settling(*this);
         resize_surfaces();
         paint();
     }
     void resize_surfaces() {
+        surfaces_stale_ = false;
         if (!gpu_) return;
         const CGFloat scale = view_.metalLayer.contentsScale;
         gpu_->resize(static_cast<uint32_t>(size_.width * scale),
@@ -1068,7 +1541,64 @@ private:
         }
         if (alive->load(std::memory_order_acquire)) in_hover_settle_frame_ = false;
     }
+    // The scene drawn with Skia's raster backend at the layer's backing
+    // scale, into `pixels` (tightly packed rows of `color_type`).
+    bool rasterize_scene(SkColorType color_type, std::vector<uint8_t>& pixels,
+                         uint32_t& width, uint32_t& height) {
+        const auto alive = alive_;
+        const CGFloat scale = view_.metalLayer.contentsScale > 0 ? view_.metalLayer.contentsScale : 1.0;
+        const auto w = static_cast<int>(std::lround(size_.width * scale));
+        const auto h = static_cast<int>(std::lround(size_.height * scale));
+        if (w <= 0 || h <= 0) return false;
+        const SkImageInfo info = SkImageInfo::Make(w, h, color_type, kPremul_SkAlphaType,
+                                                   SkColorSpace::MakeSRGB());
+        // Not cleared: paint_scene() fills the whole frame first.
+        pixels.resize(info.computeMinByteSize());
+        auto surface = SkSurfaces::WrapPixels(info, pixels.data(), info.minRowBytes());
+        if (!surface) return false;
+        SkCanvas* sk = surface->getCanvas();
+        sk->scale(static_cast<float>(scale), static_cast<float>(scale));
+        {
+            canvas::SkiaCanvas c(sk);
+            paint_scene(c);
+        }
+        if (!alive->load(std::memory_order_acquire)) return false;
+        width = static_cast<uint32_t>(w);
+        height = static_cast<uint32_t>(h);
+        return true;
+    }
+    // A CPU frame: the scene rasterized into an image the layer shows. Core
+    // Animation commits it with the transaction this paint runs in, so the
+    // view's insertion and its first contents reach the window server
+    // together without any wait.
+    bool present_cpu_frame() {
+        // VELLUM_TEST_CPU_FRAME_FAILS=1 makes a CPU frame miss output, for tests.
+        if (const char* v = std::getenv("VELLUM_TEST_CPU_FRAME_FAILS"); v && v[0] == '1')
+            return false;
+        auto pixels = std::make_unique<std::vector<uint8_t>>();
+        uint32_t w = 0, h = 0;
+        if (!rasterize_scene(kBGRA_8888_SkColorType, *pixels, w, h)) return false;
+        // Offscreen output is available through capture, never the native layer.
+        if (offscreen_) return true;
+        const size_t row_bytes = static_cast<size_t>(w) * 4;
+        auto* owned = pixels.release();
+        CGDataProviderRef provider = CGDataProviderCreateWithData(
+            owned, owned->data(), owned->size(),
+            [](void* info, const void*, size_t) { delete static_cast<std::vector<uint8_t>*>(info); });
+        if (!provider) { delete owned; return false; }
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGImageRef image = CGImageCreate(w, h, 8, 32, row_bytes, cs,
+            kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst, provider, nullptr,
+            false, kCGRenderingIntentDefault);
+        CGColorSpaceRelease(cs);
+        CGDataProviderRelease(provider);
+        if (!image) return false;
+        view_.metalLayer.contents = (__bridge id)image;
+        CGImageRelease(image);
+        return true;
+    }
     void paint_scene(canvas::Canvas& canvas) {
+        const auto alive = alive_;
         canvas.set_fill_color(canvas::Color::hex(background_rgb_));
         canvas.fill_rect(0, 0, size_.width, size_.height);
 
@@ -1079,12 +1609,14 @@ private:
             // The editor owns the root's bounds here; anything its document
             // added since the last frame still has to be laid out.
             root_.layout_children_if_needed();
+            if (!alive->load(std::memory_order_acquire)) return;
             root_.paint_all(canvas);
             return;
         }
 
         root_.set_bounds({0, 0, design_width_, design_height_});
         root_.layout_children_if_needed();
+        if (!alive->load(std::memory_order_acquire)) return;
         const int saved = canvas.save_count();
         canvas.save();
         canvas.translate(tx, ty);
@@ -1100,6 +1632,11 @@ private:
     // Whether `editor_first_present` has been marked (see paint()).
     bool first_present_marked_ = false;
     bool gpu_ready_ = false;
+    // Paints with Skia's raster backend into the layer's contents (see
+    // present_cpu_frame()): an editor that asked for no GPU, or one whose GPU
+    // could not be initialized.
+    bool cpu_paint_ = false;
+    View* gpu_notice_ = nullptr;
     float fixed_aspect_ratio_ = 0.0f;
     float design_width_ = 0.0f;
     float design_height_ = 0.0f;
@@ -1112,9 +1649,37 @@ private:
     // did not come from a hover settle joined it; and whether a paint runs.
     bool paint_queued_ = false;
     std::uint64_t queued_paint_generation_ = 0;
+    // Set when paint() restored the queued frame because it did not reach
+    // output; consecutive frames that missed, for the retry's backoff.
+    bool queued_paint_missed_ = false;
+    int missed_frames_ = 0;
+    // The retry waits at most 2^kMaxMissedFrameShift refreshes.
+    static constexpr int kMaxMissedFrameShift = 4;
     bool queued_paint_starts_chain_ = false;
     bool painting_ = false;
     std::chrono::steady_clock::time_point paint_started_{};
+    // The display-link frame driver (see start_frame_link()). The link thread
+    // reads the flags and the generation below; everything else is
+    // main-thread state.
+    FrameClock frame_clock_;
+    HostFramePump frame_pump_;
+    mac_frame_timing::MacDisplayLinkDriver frame_link_;
+    std::atomic<bool> needs_repaint_{false};
+    std::atomic<bool> continuous_frames_{false};
+    std::atomic<bool> frame_tick_queued_{false};
+    std::atomic<bool> frame_link_stop_queued_{false};
+    // Bumped each time a link starts; see frame_link_callback().
+    std::atomic<std::uint64_t> frame_link_generation_{0};
+    // Counted for the framework tests: every refresh the link thread sees, and
+    // every queued tick dropped because its link had been replaced.
+    std::atomic<std::uint64_t> frame_link_refreshes_{0};
+    std::uint64_t stale_ticks_dropped_ = 0;
+    CGDirectDisplayID bound_display_ = 0;
+    id screen_observer_ = nil;
+    bool frame_link_unavailable_ = false;
+    // A resize or backing change the next paint applies to the surfaces.
+    bool surfaces_stale_ = false;
+    bool frame_link_logged_ = false;
     // Marks a paint in progress. A paint callback may destroy the host, so the
     // mark is cleared only while the host's token says it lives.
     struct PaintScope {
@@ -1136,11 +1701,16 @@ private:
     bool in_hover_settle_frame_ = false;
     // See paint(): which frames are presented with the transaction.
     struct Settling {
-        explicit Settling(MacPluginViewHost& host) : host_(host) { ++host_.settling_depth_; }
-        ~Settling() { --host_.settling_depth_; }
+        explicit Settling(MacPluginViewHost& host) : host_(host), alive_(host.alive_) {
+            ++host_.settling_depth_;
+        }
+        ~Settling() {
+            if (alive_->load(std::memory_order_acquire)) --host_.settling_depth_;
+        }
         Settling(const Settling&) = delete;
         Settling& operator=(const Settling&) = delete;
         MacPluginViewHost& host_;
+        std::shared_ptr<std::atomic<bool>> alive_;
     };
     // Drops the paints AppKit requests while the host moves or resizes the
     // view; the host paints once afterwards.
@@ -1184,6 +1754,28 @@ Class host_class(bool shares_keyboard) {
     static Class owned = make_host_class("VellumOwnedKeyboardViewHost", false);
     return shares_keyboard ? shared : owned;
 }
+}
+
+void set_plugin_editor_display_seam(PluginEditorDisplayResolver resolver,
+                                    PluginEditorDisplayInterval interval) {
+    g_display_resolver = resolver;
+    g_display_interval = interval;
+}
+
+std::uint64_t plugin_editor_frame_link_refreshes(PluginViewHost& host) {
+    auto* mac = dynamic_cast<MacPluginViewHost*>(&host);
+    return mac != nullptr ? mac->frame_link_refreshes() : 0;
+}
+
+std::uint64_t plugin_editor_stale_ticks_dropped(PluginViewHost& host) {
+    auto* mac = dynamic_cast<MacPluginViewHost*>(&host);
+    return mac != nullptr ? mac->stale_ticks_dropped() : 0;
+}
+
+bool plugin_editor_frame_link_binding(PluginViewHost& host, std::uint32_t& display,
+                                      float& nominal_dt) {
+    auto* mac = dynamic_cast<MacPluginViewHost*>(&host);
+    return mac != nullptr && mac->frame_link_binding(display, nominal_dt);
 }
 
 void install_view_accessibility_once() {

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -2633,6 +2634,41 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
             with self.assertRaisesRegex(mp.PlanError, "fetching fixture-dep failed"):
                 mp.fetch_git("fixture-dep", str(Path(tmp) / "no-such-repository"), "a" * 40,
                              Path(tmp) / "checkout", submodules=False)
+
+    def test_a_fetch_that_stops_answering_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp) / "bin"
+            tools.mkdir()
+            child_pid = Path(tmp) / "child.pid"
+            # Like git-remote-https under git: a child that does not hold git's pipes.
+            (tools / "git").write_text("#!/bin/sh\n"
+                                       "sleep 30 >/dev/null 2>&1 </dev/null &\n"
+                                       f"echo $! > '{child_pid}'\n"
+                                       "exec sleep 30\n")
+            (tools / "git").chmod(0o755)
+            started = time.monotonic()
+            try:
+                with mock.patch.object(mp, "GIT_FETCH_TIMEOUT_SECONDS", 1, create=True), \
+                     mock.patch.dict(os.environ, {"PATH": f"{tools}:/usr/bin:/bin"}), \
+                     self.assertRaisesRegex(mp.PlanError, "fetching fixture-dep timed out after 1s"):
+                    mp.fetch_git("fixture-dep", "https://example.invalid/dep.git", "a" * 40,
+                                 Path(tmp) / "checkout", submodules=False)
+                self.assertLess(time.monotonic() - started, 20)
+                # The timeout ended git's whole process group, not only git.
+                pid = int(child_pid.read_text())
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.1)
+                else:
+                    self.fail(f"git's child {pid} outlived the timeout")
+            finally:
+                if child_pid.exists():
+                    with contextlib.suppress(ProcessLookupError, ValueError):
+                        os.kill(int(child_pid.read_text()), 9)
 
     def test_a_checkout_that_is_not_the_pin_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
