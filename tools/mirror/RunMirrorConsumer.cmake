@@ -3,11 +3,20 @@
 # that one image cannot take two Skia/Dawn providers.
 cmake_minimum_required(VERSION 3.24)
 
-foreach(_required VELLUM_SOURCE_DIR VELLUM_BUILD_DIR VELLUM_MIRROR_DEPS_DIR VELLUM_MIRROR_ORIGIN VELLUM_INSTALL_LIBDIR Python3_EXECUTABLE)
+foreach(_required VELLUM_SOURCE_DIR VELLUM_BUILD_DIR VELLUM_MIRROR_DEPS_DIR VELLUM_MIRROR_ORIGIN VELLUM_INSTALL_LIBDIR Python3_EXECUTABLE VELLUM_TARGET_SYSTEM_NAME)
     if(NOT DEFINED ${_required})
         message(FATAL_ERROR "mirror consumer test: ${_required} was not supplied")
     endif()
 endforeach()
+# The build's target system. In script mode APPLE describes the host and
+# CMAKE_SYSTEM_NAME is unset, so neither tells an iOS build from a macOS one.
+# The units fold into the provider, with its link map, and service discovery
+# gets its own image on macOS only.
+if(VELLUM_TARGET_SYSTEM_NAME STREQUAL "Darwin")
+    set(_macos_build TRUE)
+else()
+    set(_macos_build FALSE)
+endif()
 
 # A view unit makes the archive-backed symbol-floor proof mandatory.  Keep the
 # value explicit at the test boundary so CI can supply the provenance-pinned
@@ -111,7 +120,7 @@ endif()
 # archives, read through the provider's link map in the build tree (the one
 # map there written for that file; none or several fails the run).
 set(_mirror_image_args)
-if(APPLE)
+if(_macos_build)
     set(_mirror_image_args --mirror-image "${_provider}" --mirror-map-dir "${VELLUM_BUILD_DIR}")
 endif()
 set(_intersection "${Python3_EXECUTABLE}" "${VELLUM_SOURCE_DIR}/tools/mirror/mirror_symbol_intersection.py"
@@ -249,7 +258,7 @@ message(STATUS "provider export census negative control: ok")
 # imports the DNSService API, kept out of the provider by the census above).
 # The image must hold the discovery classes: a renamed source would otherwise
 # leave it empty and a consumer would fail to link.
-if(APPLE)
+if(_macos_build)
     file(GLOB _service_discovery "${_prefix}/mirror/lib/libvellum-mirror-service-discovery*.dylib")
     list(LENGTH _service_discovery _service_discovery_count)
     if(NOT _service_discovery_count EQUAL 1)

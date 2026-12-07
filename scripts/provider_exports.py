@@ -1009,9 +1009,12 @@ def cmd_check(args: argparse.Namespace) -> int:
         # changed dyld_info listing would read as no weak exports and pass.
         # dyld_info marks a thread-local variable [per-thread] and not
         # [weak-def], so nm's thread-local entries stay out of the comparison.
+        # A weak private extern is defined but not exported, so dyld_info does
+        # not list it; only nm's exported weak definitions are compared.
         nm_listing = "\n".join(line for line in run(["nm", "-m", "-gU", str(args.provider)]).split("\n")
                                if "(__DATA,__thread_" not in line)
-        nm_weak = sorted(_nm_globals(nm_listing, None).weak)
+        nm_globals = _nm_globals(nm_listing, None)
+        nm_weak = sorted(nm_globals.weak - nm_globals.hidden)
         if weak != nm_weak:
             raise InspectionError(f"{args.provider}: dyld_info reads {len(weak)} weak export(s), "
                                   f"nm reads {len(nm_weak)}; one listing was not understood")

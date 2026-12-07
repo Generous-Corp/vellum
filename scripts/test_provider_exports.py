@@ -564,12 +564,14 @@ class ExportListTests(unittest.TestCase):
                 "--provider", "/tmp/provider"]
         self.assertEqual(pe.main(argv), 2)  # no --provider-map
 
-    def weak_check(self, weak: int, *extra: str, nm_weak: int | None = None) -> int:
+    def weak_check(self, weak: int, *extra: str, nm_weak: int | None = None, nm_private: int = 0) -> int:
         exports = "x [arm64]:\n    -exports:\n        offset      symbol\n" + "".join(
             f"        0x{0x1000 + i:08X}  __ZN6vellum6inline{i}Ev [weak-def]\n" for i in range(weak)) + \
             f"        0x00000F00  {VIEW}\n"
         nm = "".join(f"{0x1000 + i:016x} (__TEXT,__text) weak external __ZN6vellum6inline{i}Ev\n"
                      for i in range(weak if nm_weak is None else nm_weak))
+        nm += "".join(f"{0x2000 + i:016x} (__TEXT,__text) weak private external __ZN6vellum6hidden{i}Ev\n"
+                      for i in range(nm_private))
         self.write()
         argv = ["check", "--manifests", str(self.manifests), "--exports", str(self.exports),
                 "--build-dir", self.tmp.name, "--provider", "/tmp/provider",
@@ -594,6 +596,14 @@ class ExportListTests(unittest.TestCase):
         self.assertEqual(self.weak_check(3, nm_weak=3), 0)
         self.assertEqual(self.weak_check(0, nm_weak=3), 2)
         self.assertEqual(self.weak_check(3, nm_weak=0), 2)
+
+    def test_a_weak_private_extern_is_not_an_export(self) -> None:
+        # nm can list a retained weak definition the provider keeps hidden;
+        # dyld_info does not export it, so the two readers still agree.
+        self.assertEqual(self.weak_check(3, nm_private=2), 0)
+        self.assertEqual(self.weak_check(0, nm_private=4), 0)
+        # An exported weak definition nm sees and dyld_info misses still fails.
+        self.assertEqual(self.weak_check(0, nm_weak=1, nm_private=2), 2)
 
     def test_a_weak_thread_local_is_left_to_dyld_info(self) -> None:
         # dyld_info lists a thread-local variable as [per-thread], not weak.
