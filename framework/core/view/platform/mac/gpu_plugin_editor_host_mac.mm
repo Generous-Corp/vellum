@@ -17,6 +17,8 @@
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/canvas/canvas.hpp>
+#include <vellum/canvas/skia_canvas.hpp>
+#include <vellum/view/widgets.hpp>
 #include <vellum/render/frame_trace_adapter.hpp>
 #include <vellum/runtime/trace.hpp>
 #include "mac_gpu_host_config.h"
@@ -25,6 +27,10 @@
 
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#include "include/core/SkCanvas.h"
+#include "include/core/SkColorSpace.h"
+#include "include/core/SkImageInfo.h"
+#include "include/core/SkSurface.h"
 #include <set>
 #include <utility>
 #include <objc/runtime.h>
@@ -33,8 +39,10 @@
 #include <mutex>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -640,8 +648,16 @@ public:
           shares_keyboard_(o.keyboard == Options::Keyboard::shared_with_host),
           offscreen_(o.offscreen) {
         mark_gpu_surface_pending();
+        // An editor that asks for no GPU paints on the CPU: no Metal device,
+        // no Dawn device, no Graphite context, no pipelines. Offscreen or not,
+        // the same choice holds, so a capture shows the path the editor uses.
+        const bool wants_gpu = o.use_gpu;
         view_ = [[host_class(shares_keyboard_) alloc]
-            initWithFrame:NSMakeRect(0, 0, size_.width, size_.height)];
+            initWithFrame:NSMakeRect(0, 0, size_.width, size_.height)
+            createsDevice:wants_gpu ? YES : NO];
+        // CAMetalLayer can start with backing contents even without a device.
+        // A capture-only host never publishes native contents.
+        if (offscreen_) view_.metalLayer.contents = nil;
         view_.rootView = &root_;
         install_frame_clock();
         view_.backgroundRGB = background_rgb_;
@@ -651,7 +667,8 @@ public:
         // frame on the main run loop (see queue_paint()).
         view_.repaintBlock = ^{ this->queue_paint(); };
         view_.backingChangedBlock = ^{ this->handle_backing_change(); };
-        gpu_ = render::GpuSurface::create_dawn();
+        if (wants_gpu && gpu_init_failure_for_testing() != GpuInitFailure::create)
+            gpu_ = render::GpuSurface::create_dawn();
         if (gpu_) {
             render::GpuSurface::Config c;
             const CGFloat scale = view_.metalLayer.contentsScale;
@@ -661,7 +678,12 @@ public:
             // no surface to present to.
             c.native_surface_handle =
                 o.offscreen ? nullptr : (__bridge void*)view_.metalLayer;
-            if (gpu_->initialize(c)) {
+            const bool initialized = gpu_->initialize(c);
+            const bool fail_after_surface =
+                initialized && gpu_init_failure_for_testing() == GpuInitFailure::after_surface;
+            if (fail_after_surface)
+                runtime::log_info("[plugin-gpu-host] test fault reached=after-surface");
+            if (initialized && !fail_after_surface) {
                 render::SkiaSurface::Config sc;
                 sc.width = size_.width; sc.height = size_.height;
                 sc.scale_factor = static_cast<float>(scale);
@@ -675,7 +697,44 @@ public:
             invalidate_gpu_surface();
             skia_.reset();
             gpu_.reset();
+            cpu_paint_ = true;
+            // A GPU editor whose device could not be made still opens,
+            // painted on the CPU, rather than staying blank. Said once per
+            // process: every later editor would fail the same way.
+            static std::atomic<bool> fallback_logged{false};
+            if (wants_gpu && !fallback_logged.exchange(true))
+                runtime::log_warn("[plugin-gpu-host] gpu init failed falling_back=cpu-paint");
+            // However it got here, a root that needs the GPU says it has none.
+            if (root_.requires_gpu_host()) show_gpu_unavailable_notice();
         }
+    }
+    // VELLUM_TEST_PLUGIN_GPU_INIT_FAILS makes GPU initialization fail, so a
+    // test can drive the CPU fallback on a machine that has a GPU: `1` before
+    // the device is created, `after-surface` once Dawn has configured the
+    // layer's surface (Graphite then fails).
+    enum class GpuInitFailure { none, create, after_surface };
+    static GpuInitFailure gpu_init_failure_for_testing() {
+        const char* v = std::getenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS");
+        if (!v) return GpuInitFailure::none;
+        if (std::string(v) == "1") return GpuInitFailure::create;
+        if (std::string(v) == "after-surface") return GpuInitFailure::after_surface;
+        return GpuInitFailure::none;
+    }
+    // A view that needs the GPU says so in its own tree when it does not get
+    // one: a label, which accessibility reads like any other.
+    void show_gpu_unavailable_notice() {
+        auto label = std::make_unique<Label>(
+            "GPU unavailable: this editor needs the GPU and is shown without it.");
+        label->set_position(View::Position::absolute);
+        label->set_top(8);
+        label->set_left(8);
+        gpu_notice_ = label.get();
+        // add_child() returns nullptr when it attached the child and hands the
+        // child back when it refused it. Keep gpu_notice_ only on attach, so
+        // the destructor removes the label; drop it when the child was refused
+        // (the returned unique_ptr then frees it).
+        const bool refused = root_.add_child(std::move(label)) != nullptr;
+        if (refused) gpu_notice_ = nullptr;
     }
     ~MacPluginViewHost() override {
         alive_->store(false, std::memory_order_release);
@@ -691,6 +750,7 @@ public:
         invalidate_gpu_surface();
         skia_.reset();
         gpu_.reset();
+        if (gpu_notice_) root_.remove_child(gpu_notice_);
         [view_ removeFromSuperview];
         view_ = nil;
     }
@@ -831,6 +891,15 @@ public:
     }
     std::size_t presented_frame_count() const override { return presented_frame_count_; }
     std::vector<uint8_t> capture_back_buffer_png() override {
+        if (cpu_paint_) {
+            const auto alive = alive_;
+            layout_scene();
+            if (!alive->load(std::memory_order_acquire)) return {};
+            render::HeadlessSurface::Rgba rgba;
+            if (!rasterize_scene(kRGBA_8888_SkColorType, rgba.pixels, rgba.width, rgba.height))
+                return {};
+            return render::HeadlessSurface::encode_png(rgba);
+        }
         if (!gpu_ready_ || !gpu_->begin_frame()) return {};
         auto* c = skia_->begin_frame();
         if (!c) { gpu_->end_frame(); return {}; }
@@ -916,6 +985,35 @@ public:
         layout_scene();
         if (!alive->load(std::memory_order_acquire)) return false;
         queue_stationary_hover_settle();
+        if (cpu_paint_) {
+            VELLUM_TRACE_SPAN_ARGS("render", "plugin_editor_frame",
+                                        "frame", static_cast<int64_t>(presented_frame_count_),
+                                        "root_children", static_cast<int64_t>(root_.child_count()),
+                                        "width", static_cast<int64_t>(size_.width),
+                                        "height", static_cast<int64_t>(size_.height));
+            const bool reached = present_cpu_frame();
+            if (!alive->load(std::memory_order_acquire)) return false;
+            if (reached) {
+                ++presented_frame_count_;
+                // As on the GPU path: the open ends at the first frame that
+                // can be seen, inside a parent view or an offscreen host.
+                if (!first_present_marked_ && (offscreen_ || view_.superview != nil)) {
+                    first_present_marked_ = true;
+                    vellum_native_trace_instant("editor_first_present", "");
+                }
+                if (settling_depth_ == 0 && view_.superview != nil)
+                    live_frame_presented_ = true;
+            } else {
+                // A frame that does not reach output answers nothing, as on
+                // the GPU path: the queued frame still runs.
+                restore_queued_paint();
+            }
+            if (reached) clear_pending_dirty();
+            // As on the GPU path: keep the display link running for FrameClock
+            // subscribers and continuous animation, or start it.
+            update_frame_link();
+            return reached;
+        }
         if (surfaces_stale_) resize_surfaces();
         decltype(skia_->begin_frame()) c = nullptr;
         {
@@ -1443,7 +1541,64 @@ private:
         }
         if (alive->load(std::memory_order_acquire)) in_hover_settle_frame_ = false;
     }
+    // The scene drawn with Skia's raster backend at the layer's backing
+    // scale, into `pixels` (tightly packed rows of `color_type`).
+    bool rasterize_scene(SkColorType color_type, std::vector<uint8_t>& pixels,
+                         uint32_t& width, uint32_t& height) {
+        const auto alive = alive_;
+        const CGFloat scale = view_.metalLayer.contentsScale > 0 ? view_.metalLayer.contentsScale : 1.0;
+        const auto w = static_cast<int>(std::lround(size_.width * scale));
+        const auto h = static_cast<int>(std::lround(size_.height * scale));
+        if (w <= 0 || h <= 0) return false;
+        const SkImageInfo info = SkImageInfo::Make(w, h, color_type, kPremul_SkAlphaType,
+                                                   SkColorSpace::MakeSRGB());
+        // Not cleared: paint_scene() fills the whole frame first.
+        pixels.resize(info.computeMinByteSize());
+        auto surface = SkSurfaces::WrapPixels(info, pixels.data(), info.minRowBytes());
+        if (!surface) return false;
+        SkCanvas* sk = surface->getCanvas();
+        sk->scale(static_cast<float>(scale), static_cast<float>(scale));
+        {
+            canvas::SkiaCanvas c(sk);
+            paint_scene(c);
+        }
+        if (!alive->load(std::memory_order_acquire)) return false;
+        width = static_cast<uint32_t>(w);
+        height = static_cast<uint32_t>(h);
+        return true;
+    }
+    // A CPU frame: the scene rasterized into an image the layer shows. Core
+    // Animation commits it with the transaction this paint runs in, so the
+    // view's insertion and its first contents reach the window server
+    // together without any wait.
+    bool present_cpu_frame() {
+        // VELLUM_TEST_CPU_FRAME_FAILS=1 makes a CPU frame miss output, for tests.
+        if (const char* v = std::getenv("VELLUM_TEST_CPU_FRAME_FAILS"); v && v[0] == '1')
+            return false;
+        auto pixels = std::make_unique<std::vector<uint8_t>>();
+        uint32_t w = 0, h = 0;
+        if (!rasterize_scene(kBGRA_8888_SkColorType, *pixels, w, h)) return false;
+        // Offscreen output is available through capture, never the native layer.
+        if (offscreen_) return true;
+        const size_t row_bytes = static_cast<size_t>(w) * 4;
+        auto* owned = pixels.release();
+        CGDataProviderRef provider = CGDataProviderCreateWithData(
+            owned, owned->data(), owned->size(),
+            [](void* info, const void*, size_t) { delete static_cast<std::vector<uint8_t>*>(info); });
+        if (!provider) { delete owned; return false; }
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGImageRef image = CGImageCreate(w, h, 8, 32, row_bytes, cs,
+            kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst, provider, nullptr,
+            false, kCGRenderingIntentDefault);
+        CGColorSpaceRelease(cs);
+        CGDataProviderRelease(provider);
+        if (!image) return false;
+        view_.metalLayer.contents = (__bridge id)image;
+        CGImageRelease(image);
+        return true;
+    }
     void paint_scene(canvas::Canvas& canvas) {
+        const auto alive = alive_;
         canvas.set_fill_color(canvas::Color::hex(background_rgb_));
         canvas.fill_rect(0, 0, size_.width, size_.height);
 
@@ -1454,12 +1609,14 @@ private:
             // The editor owns the root's bounds here; anything its document
             // added since the last frame still has to be laid out.
             root_.layout_children_if_needed();
+            if (!alive->load(std::memory_order_acquire)) return;
             root_.paint_all(canvas);
             return;
         }
 
         root_.set_bounds({0, 0, design_width_, design_height_});
         root_.layout_children_if_needed();
+        if (!alive->load(std::memory_order_acquire)) return;
         const int saved = canvas.save_count();
         canvas.save();
         canvas.translate(tx, ty);
@@ -1475,6 +1632,11 @@ private:
     // Whether `editor_first_present` has been marked (see paint()).
     bool first_present_marked_ = false;
     bool gpu_ready_ = false;
+    // Paints with Skia's raster backend into the layer's contents (see
+    // present_cpu_frame()): an editor that asked for no GPU, or one whose GPU
+    // could not be initialized.
+    bool cpu_paint_ = false;
+    View* gpu_notice_ = nullptr;
     float fixed_aspect_ratio_ = 0.0f;
     float design_width_ = 0.0f;
     float design_height_ = 0.0f;
@@ -1539,11 +1701,16 @@ private:
     bool in_hover_settle_frame_ = false;
     // See paint(): which frames are presented with the transaction.
     struct Settling {
-        explicit Settling(MacPluginViewHost& host) : host_(host) { ++host_.settling_depth_; }
-        ~Settling() { --host_.settling_depth_; }
+        explicit Settling(MacPluginViewHost& host) : host_(host), alive_(host.alive_) {
+            ++host_.settling_depth_;
+        }
+        ~Settling() {
+            if (alive_->load(std::memory_order_acquire)) --host_.settling_depth_;
+        }
         Settling(const Settling&) = delete;
         Settling& operator=(const Settling&) = delete;
         MacPluginViewHost& host_;
+        std::shared_ptr<std::atomic<bool>> alive_;
     };
     // Drops the paints AppKit requests while the host moves or resizes the
     // view; the host paints once afterwards.
