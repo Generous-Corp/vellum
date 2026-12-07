@@ -138,6 +138,18 @@ struct ScopedKeepAlive {
     ScopedKeepAlive(const ScopedKeepAlive&) = delete;
     ScopedKeepAlive& operator=(const ScopedKeepAlive&) = delete;
 };
+
+// The retained layers of every CPU-painted editor in this image: the cached
+// pixels of View::set_raster_cached() views and of cacheable
+// Canvas::begin_layer() layers. One store for the image's lifetime, so a
+// cached layer is reused on later frames and by an editor opened later, which
+// finds its handle still valid instead of rasterizing the content again. Its
+// LRU budget bounds what it keeps. Used on the main thread only, like every
+// paint.
+const std::shared_ptr<canvas::SkiaCanvas::RetainedLayerStore>& cpu_retained_layers() {
+    static const auto store = canvas::SkiaCanvas::create_retained_layer_store();
+    return store;
+}
 } // namespace
 
 void add_typed_method(Class cls, SEL selector, const std::string& types, id block) {
@@ -1703,8 +1715,10 @@ private:
         SkCanvas* sk = surface->getCanvas();
         sk->scale(static_cast<float>(scale), static_cast<float>(scale));
         {
-            canvas::SkiaCanvas c(sk);
+            canvas::SkiaCanvas c(sk, nullptr, cpu_retained_layers());
             paint_scene(c);
+            // A layer that was not cacheable has been drawn by now; drop it.
+            c.prune_abandoned_retained_layers();
         }
         if (!alive->load(std::memory_order_acquire)) return false;
         width = static_cast<uint32_t>(w);

@@ -200,6 +200,52 @@ void run_queued_frames() {
                                  beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
 }
 
+// A static leaf whose pixels the view keeps (View::set_raster_cached).
+class RasterCachedLeaf : public View {
+  public:
+    RasterCachedLeaf() { set_raster_cached(true); }
+    int paints = 0;
+    void paint(vellum::canvas::Canvas& c) override {
+        ++paints;
+        c.set_fill_color(vellum::canvas::Color::hex(0x2E7D8C));
+        c.fill_rect(0, 0, 160, 100);
+        c.set_fill_color(vellum::canvas::Color::hex(0xD24A5C));
+        c.fill_circle(80, 50, 30);
+    }
+};
+
+class RasterCachedRoot : public View {
+  public:
+    RasterCachedRoot() {
+        auto child = std::make_unique<RasterCachedLeaf>();
+        leaf = child.get();
+        add_child(std::move(child));
+        leaf->set_bounds({0, 0, 160, 100});
+    }
+    RasterCachedLeaf* leaf = nullptr;
+};
+
+// A root that keeps an expensive layer by handle, the way an editor caches
+// static artwork. The handle outlives the root, as a cache an editor keeps for
+// the process does.
+class LayerCachingRoot : public View {
+  public:
+    static inline vellum::canvas::Canvas::LayerHandle cached{};
+    static inline int records = 0;
+    void paint(vellum::canvas::Canvas& c) override {
+        c.set_fill_color(vellum::canvas::Color::hex(0xF4F2EC));
+        c.fill_rect(0, 0, 160, 100);
+        if (!c.layer_valid(cached)) {
+            ++records;
+            c.begin_layer({0, 0, 160, 100}, /*cacheable=*/true);
+            c.set_fill_color(vellum::canvas::Color::hex(0x2E7D8C));
+            c.fill_circle(80, 50, 30);
+            cached = c.end_layer();
+        }
+        c.draw_layer(cached);
+    }
+};
+
 Pixels layer_pixels(PluginViewHost& host) {
     NSView* view = (__bridge NSView*)host.native_handle();
     id contents = view.layer.contents;
@@ -422,6 +468,37 @@ FRAMEWORK_TEST(cpu_paint_and_capture_stop_when_a_callback_destroys_the_host) {
             }
         }
     }
+}
+
+FRAMEWORK_TEST(a_cpu_editor_reuses_a_raster_cached_view_across_frames) {
+    RasterCachedRoot root;
+    auto host = make_host(root, false);
+    CHECK(!host->is_gpu_backed());
+    const Pixels first = decode_png(host->capture_back_buffer_png());
+    const int painted = root.leaf->paints;
+    const Pixels second = decode_png(host->capture_back_buffer_png());
+    CHECK(has_content(first));
+    CHECK(painted >= 1);
+    CHECK(root.leaf->paints == painted);
+    CHECK(diff(first, second).max == 0);
+}
+
+FRAMEWORK_TEST(a_cpu_editor_reuses_a_cached_layer_across_editors) {
+    LayerCachingRoot::cached = {};
+    LayerCachingRoot::records = 0;
+    Pixels first;
+    {
+        LayerCachingRoot root;
+        auto host = make_host(root, false);
+        first = decode_png(host->capture_back_buffer_png());
+        CHECK(LayerCachingRoot::records == 1);
+    }
+    LayerCachingRoot reopened;
+    auto host = make_host(reopened, false);
+    const Pixels again = decode_png(host->capture_back_buffer_png());
+    CHECK(LayerCachingRoot::records == 1);
+    CHECK(has_content(again));
+    CHECK(diff(first, again).max == 0);
 }
 
 FRAMEWORK_TEST(cpu_offscreen_attach_and_repaint_never_publish_to_the_layer) {
