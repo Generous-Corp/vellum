@@ -105,6 +105,13 @@ def cmake_commands(text: str) -> list[tuple[str, list[str]]]:
 
 
 def own_sources(root: Path, tracked: set[str]) -> dict[str, set[str]]:
+    """Registered tests that own at least one test-source file; see
+    registration_sources."""
+    return {name: owned for name, paths in registration_sources(root, tracked).items()
+            if (owned := {p for p in paths if TEST_OWNED.search(p)})}
+
+
+def registration_sources(root: Path, tracked: set[str]) -> dict[str, set[str]]:
     """Each literally registered test's own source files, repository-relative:
     the sources of the executable its registration runs (add_executable,
     target_sources, or the SOURCES of vellum_add_framework_test), a script it
@@ -144,7 +151,18 @@ def own_sources(root: Path, tracked: set[str]) -> dict[str, set[str]]:
             if command in ("add_executable", "target_sources") and args:
                 targets.setdefault(args[0], set()).update(
                     r for r in (resolve(directory, a) for a in args[1:]) if r)
+        loop: tuple[str, list[str]] | None = None
         for command, args in commands:
+            if command == "vellum_rmlui_add_test" and args:
+                targets.setdefault(args[0], set()).update(
+                    r for r in (resolve(directory, a) for a in args[1:2]) if r)
+        for command, args in commands:
+            if command == "foreach":
+                loop = (args[0], args[args.index("ITEMS") + 1:]) if "IN" in args and "ITEMS" in args else None
+                continue
+            if command == "endforeach":
+                loop = None
+                continue
             if command == "vellum_add_framework_test" and args and "SOURCES" in args:
                 sources = args[args.index("SOURCES") + 1:]
                 stop = next((i for i, a in enumerate(sources) if a in ("UNITS", "ARGS")), len(sources))
@@ -155,18 +173,18 @@ def own_sources(root: Path, tracked: set[str]) -> dict[str, set[str]]:
                 run = args[args.index("COMMAND") + 1:]
                 paths: set[str] = set()
                 for token in run[:6]:
+                    token = re.sub(r"^\$<TARGET_FILE:([^>]+)>$", r"\1", token)
                     paths |= targets.get(token, set())
                     resolved = resolve(directory, token)
                     if resolved:
                         paths.add(resolved)
                 if paths and "$" not in name:
                     found.setdefault(name, set()).update(paths)
-    for name in list(found):
-        owned = {p for p in with_headers(set(found[name])) if TEST_OWNED.search(p)}
-        if owned:
-            found[name] = owned
-        else:
-            del found[name]
+                elif paths and loop and "${" + loop[0] + "}" in name:
+                    for item in loop[1]:
+                        found.setdefault(name.replace("${" + loop[0] + "}", item), set()).update(paths)
+    for name in found:
+        found[name] = with_headers(set(found[name]))
     return found
 
 
@@ -181,20 +199,21 @@ def own_source_problems(document: dict, tracked: list[str], root: Path = ROOT) -
     gpu_only = (set(classes["gpu"]) | set(classes["slow"])) - set(document.get("cheap-lane-extra", []))
     coverage = document.get("gpu-only-coverage", {})
     sources = own_sources(root, set(tracked))
+    derived = registration_sources(root, set(tracked))
     problems = []
-    acknowledged = document.get("own-source-unresolved", [])
-    if not isinstance(acknowledged, list) or acknowledged != sorted(set(acknowledged)):
-        problems.append("own-source-unresolved is not a sorted, unique list")
-        acknowledged = []
+    acknowledged = document.get("own-source-unresolved", {})
+    if not (isinstance(acknowledged, dict) and list(acknowledged) == sorted(acknowledged)
+            and all(isinstance(r, str) and r.strip() for r in acknowledged.values())):
+        problems.append("own-source-unresolved is not a sorted map of test name to a reason")
+        acknowledged = {}
     if set(acknowledged) - gpu_only:
         problems.append(f"own-source-unresolved names tests that are not gpu-lane-only: "
                         f"{sorted(set(acknowledged) - gpu_only)}")
     acknowledged = set(acknowledged)
     for test in sorted(gpu_only & set(coverage)):
-        own = sources.get(test)
-        if own is None and test.endswith("-required-failure"):
-            own = sources.get(test[: -len("-required-failure")])
-        if own is None:
+        twin = test[: -len("-required-failure")] if test.endswith("-required-failure") else None
+        own = sources.get(test) or (sources.get(twin) if twin else None) or set()
+        if test not in derived and twin not in derived:
             if test not in acknowledged:
                 problems.append(f"{test}: its own sources cannot be derived from a literal registration; "
                                 "register it with literal sources, or list it under own-source-unresolved "
@@ -351,6 +370,18 @@ class CtestClassesTest(unittest.TestCase):
         document["gpu-only-coverage"]["vellum.foo"] = ["apps/foo_test.cpp"]
         self.assertEqual(own_source_problems(document, tracked, root), [])
 
+    def test_loop_registrations_and_target_file_commands_resolve_their_sources(self) -> None:
+        root, tracked = self.own_source_fixture({
+            "CMakeLists.txt": "add_executable(baz tests/baz_test.cpp)\n"
+                              "foreach(_f IN ITEMS one two)\n"
+                              "    add_test(NAME \"vellum.baz.${_f}\" COMMAND baz \"${_f}\")\n"
+                              "endforeach()\n"
+                              "add_test(NAME vellum.baz-file COMMAND $<TARGET_FILE:baz> --self-test)\n",
+            "tests/baz_test.cpp": "int main() {}\n",
+        })
+        self.assertEqual(sorted(own_sources(root, set(tracked))),
+                         ["vellum.baz-file", "vellum.baz.one", "vellum.baz.two"])
+
     def test_unresolved_own_sources_fail_unless_acknowledged(self) -> None:
         root, tracked = self.own_source_fixture({
             "CMakeLists.txt": "set(src main.cpp)\nadd_executable(bar ${src})\n"
@@ -363,11 +394,15 @@ class CtestClassesTest(unittest.TestCase):
         problems = own_source_problems(document, tracked, root)
         self.assertEqual(len(problems), 1, problems)
         self.assertTrue(problems[0].startswith("vellum.bar: its own sources cannot be derived"))
-        document["own-source-unresolved"] = ["vellum.bar"]
+        document["own-source-unresolved"] = {"vellum.bar": ""}
+        self.assertEqual(own_source_problems(document, tracked, root),
+                         ["own-source-unresolved is not a sorted map of test name to a reason"]
+                         + [p for p in own_source_problems(document, tracked, root)[1:]])
+        document["own-source-unresolved"] = {"vellum.bar": "the sources come from a variable"}
         self.assertEqual(own_source_problems(document, tracked, root), [])
         # An acknowledgment for a test that is not gpu-lane-only, or that is
         # now derivable, is itself an error.
-        document["own-source-unresolved"] = ["vellum.bar", "vellum.other"]
+        document["own-source-unresolved"] = {"vellum.bar": "variable", "vellum.other": "variable"}
         self.assertEqual(len(own_source_problems(document, tracked, root)), 1)
         derivable, derivable_tracked = self.own_source_fixture({
             "CMakeLists.txt": "add_executable(bar bar_test.cpp)\nadd_test(NAME vellum.bar COMMAND bar)\n",
@@ -375,7 +410,7 @@ class CtestClassesTest(unittest.TestCase):
         })
         document = {"classes": {"gpu": ["vellum.bar"], "slow": [], "pr-fast": []},
                     "gpu-only-coverage": {"vellum.bar": ["bar_test.cpp"]},
-                    "own-source-unresolved": ["vellum.bar"]}
+                    "own-source-unresolved": {"vellum.bar": "variable"}}
         stale = own_source_problems(document, derivable_tracked, derivable)
         self.assertEqual(len(stale), 1)
         self.assertIn("now derived", stale[0])

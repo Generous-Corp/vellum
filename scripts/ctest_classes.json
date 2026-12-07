@@ -464,6 +464,7 @@
       "gpu-runtime/tests/device_release_test.cpp"
     ],
     "gpu-runtime.graphite-old-sdk-host": [
+      "gpu-runtime/tests/graphite_host_smoke.cpp",
       "gpu-runtime/tools/check_graphite_host.py"
     ],
     "gpu-runtime.install-consumer": [
@@ -782,6 +783,7 @@
       "graphics/tests/gpu_grouping_test.cpp"
     ],
     "vellum.gpu.design-ir-compositing": [
+      "authoring/tests/design_gpu_test.cpp",
       "authoring/tests/design_gpu_tree.mjs",
       "authoring/tests/run_design_gpu.py"
     ],
@@ -956,19 +958,24 @@
       "scripts/provider_exports.py"
     ],
     "vellum.rmlui.cpu-bench": [
-      "rmlui/tests/cpu_bench.cpp"
+      "rmlui/tests/cpu_bench.cpp",
+      "rmlui/tests/test_support.hpp"
     ],
     "vellum.rmlui.cpu-bench-2x": [
-      "rmlui/tests/cpu_bench.cpp"
+      "rmlui/tests/cpu_bench.cpp",
+      "rmlui/tests/test_support.hpp"
     ],
     "vellum.rmlui.cpu-blend-control": [
-      "rmlui/tests/metal/cpu_vs_metal_test.mm"
+      "rmlui/tests/metal/cpu_vs_metal_test.mm",
+      "rmlui/tests/metal/visual_common.hpp"
     ],
     "vellum.rmlui.cpu-vs-metal": [
-      "rmlui/tests/metal/cpu_vs_metal_test.mm"
+      "rmlui/tests/metal/cpu_vs_metal_test.mm",
+      "rmlui/tests/metal/visual_common.hpp"
     ],
     "vellum.rmlui.first-frame-transform": [
-      "rmlui/tests/first_frame_transform_test.cpp"
+      "rmlui/tests/first_frame_transform_test.cpp",
+      "rmlui/tests/test_support.hpp"
     ],
     "vellum.rmlui.install-consumer-native": [
       "rmlui/tests/RunInstallConsumer.cmake"
@@ -977,16 +984,19 @@
       "rmlui/tests/RunNativePackageConsumer.cmake"
     ],
     "vellum.rmlui.metal-blend-control": [
-      "rmlui/tests/metal/metal_visual_test.mm"
+      "rmlui/tests/metal/metal_visual_test.mm",
+      "rmlui/tests/metal/visual_common.hpp"
     ],
     "vellum.rmlui.metal-effects": [
       "rmlui/tests/metal/metal_effects_test.cpp"
     ],
     "vellum.rmlui.metal-filters": [
-      "rmlui/tests/metal/metal_filters_test.mm"
+      "rmlui/tests/metal/metal_filters_test.mm",
+      "rmlui/tests/metal/visual_common.hpp"
     ],
     "vellum.rmlui.metal-image-decode": [
-      "rmlui/tests/metal/metal_image_decode_test.mm"
+      "rmlui/tests/metal/metal_image_decode_test.mm",
+      "rmlui/tests/test_support.hpp"
     ],
     "vellum.rmlui.metal-ios-cocoa-negative": [
       "tools/mirror/consumer/ios-auv3/metal_ios_negative_test.cmake"
@@ -1004,33 +1014,43 @@
       "tools/mirror/consumer/ios-auv3/**"
     ],
     "vellum.rmlui.metal-layers": [
-      "rmlui/tests/metal/metal_layers_test.mm"
+      "rmlui/tests/metal/metal_layers_test.mm",
+      "rmlui/tests/metal/visual_common.hpp"
     ],
     "vellum.rmlui.metal-reference": [
-      "rmlui/tests/metal/soft_reference.mm"
+      "rmlui/tests/metal/soft_reference.mm",
+      "rmlui/tests/metal/visual_common.hpp"
     ],
     "vellum.rmlui.metal-trim": [
-      "rmlui/tests/metal/metal_trim_test.mm"
+      "rmlui/tests/metal/metal_trim_test.mm",
+      "rmlui/tests/metal/visual_common.hpp"
     ],
     "vellum.rmlui.metal-visual": [
-      "rmlui/tests/metal/metal_visual_test.mm"
+      "rmlui/tests/metal/metal_visual_test.mm",
+      "rmlui/tests/metal/visual_common.hpp"
     ],
     "vellum.rmlui.native": [
-      "rmlui/tests/native_test.cpp"
+      "rmlui/tests/native_test.cpp",
+      "rmlui/tests/test_support.hpp"
     ],
     "vellum.rmlui.native-api-version": [
-      "rmlui/tests/native_api_version_test.cpp"
+      "rmlui/tests/native_api_version_test.cpp",
+      "rmlui/tests/test_support.hpp"
     ],
     "vellum.rmlui.native-text-input": [
-      "rmlui/tests/native_text_input_test.cpp"
+      "rmlui/tests/native_text_input_test.cpp",
+      "rmlui/tests/test_support.hpp"
     ],
     "vellum.rmlui.native-text-width": [
-      "rmlui/tests/native_text_width_test.mm"
+      "rmlui/tests/native_text_width_test.mm",
+      "rmlui/tests/test_support.hpp"
     ],
     "vellum.rmlui.native-warm": [
-      "rmlui/tests/native_warm_test.cpp"
+      "rmlui/tests/native_warm_test.cpp",
+      "rmlui/tests/test_support.hpp"
     ],
     "vellum.rmlui.vellum-renderer": [
+      "rmlui/tests/test_support.hpp",
       "rmlui/tests/vellum_renderer_test.cpp"
     ],
     "vellum.scene-capture-harness": [
@@ -1106,95 +1126,34 @@
       "web/tests/run_text_semantics_browser.py"
     ],
     "vellum.web.vector-canvas-oracle": [
+      "graphics/tests/support/scene_capture_harness.hpp",
+      "graphics/tests/vector_asset_gpu_test.cpp",
       "web/shell/**",
       "web/tests/run_vector_canvas_oracle.py"
     ]
   },
-  "own-source-unresolved": [
-    "gpu-runtime.graphite-old-sdk-host",
-    "gpu-runtime.install-consumer",
-    "vellum.app-host",
-    "vellum.framework.plugin-view-host-cpu-paint-reference-required-failure",
-    "vellum.framework.threejs-render",
-    "vellum.framework.threejs-scene",
-    "vellum.framework.wgsl-validate-creates-stamp-dir",
-    "vellum.framework.wgsl-validate-rejects-invalid",
-    "vellum.gpu-native",
-    "vellum.gpu-native-watchdog",
-    "vellum.gpu.alpha_and_luminance_masks",
-    "vellum.gpu.attributed_text_runs_materialization",
-    "vellum.gpu.blend_layer_cache_matches_direct",
-    "vellum.gpu.blend_stays_inside_an_isolated_parent",
-    "vellum.gpu.blend_version_refusal",
-    "vellum.gpu.blend_with_opacity",
-    "vellum.gpu.clearing_blend_scope_is_the_enclosing_group",
-    "vellum.gpu.clipped_text_overflow",
-    "vellum.gpu.faded_command_layers",
-    "vellum.gpu.group_opacity_layers",
-    "vellum.gpu.grouping_version_refusal",
-    "vellum.gpu.isolated_overlap_matches_flat",
-    "vellum.gpu.masked_blend_refusal",
-    "vellum.gpu.nested_faded_shadow_layers",
-    "vellum.gpu.nested_rounded_and_path_clips",
-    "vellum.gpu.node_transform_rotation_scale",
-    "vellum.gpu.outset_shadow_spread_diagonal",
-    "vellum.gpu.packaged_text_fallback_weights",
-    "vellum.gpu.path_arc_gradient_and_refusal",
-    "vellum.gpu.path_damage_bounds_contain_paint",
-    "vellum.gpu.path_fill_rule_and_stroke",
-    "vellum.gpu.per_corner_radii",
-    "vellum.gpu.radii_overflow_scaling",
-    "vellum.gpu.repeating_linear_gradient_non_square",
-    "vellum.gpu.scene_version_refusal",
-    "vellum.gpu.source_out_clears_beyond_its_source",
-    "vellum.gpu.subtree_clip_keeps_own_shadow",
-    "vellum.gpu.textured_triangle_mesh",
-    "vellum.gpu.tier1_mode_captures",
-    "vellum.gpu.tier2_mode_captures",
-    "vellum.gpu.transformed_clip",
-    "vellum.gpu.transformed_shadow_and_text",
-    "vellum.install-consumer-nested-libdir",
-    "vellum.provider-exports-in-tree",
-    "vellum.provider-public-api",
-    "vellum.rmlui.cpu-bench",
-    "vellum.rmlui.cpu-bench-2x",
-    "vellum.rmlui.cpu-blend-control",
-    "vellum.rmlui.cpu-vs-metal",
-    "vellum.rmlui.first-frame-transform",
-    "vellum.rmlui.install-consumer-native",
-    "vellum.rmlui.install-consumer-native-package",
-    "vellum.rmlui.metal-blend-control",
-    "vellum.rmlui.metal-effects",
-    "vellum.rmlui.metal-filters",
-    "vellum.rmlui.metal-image-decode",
-    "vellum.rmlui.metal-ios-cocoa-negative",
-    "vellum.rmlui.metal-ios-compile",
-    "vellum.rmlui.metal-ios-runtime",
-    "vellum.rmlui.metal-ios-runtime-control",
-    "vellum.rmlui.metal-layers",
-    "vellum.rmlui.metal-reference",
-    "vellum.rmlui.metal-trim",
-    "vellum.rmlui.metal-visual",
-    "vellum.rmlui.native",
-    "vellum.rmlui.native-api-version",
-    "vellum.rmlui.native-text-input",
-    "vellum.rmlui.native-text-width",
-    "vellum.rmlui.native-warm",
-    "vellum.rmlui.vellum-renderer",
-    "vellum.smoke-native",
-    "vellum.swift-host-proof",
-    "vellum.swift-host-proof-native",
-    "vellum.swift-host-proof-prefix",
-    "vellum.threejs-native-demo-cube-capture",
-    "vellum.threejs-native-demo-gltf-box-capture",
-    "vellum.threejs-native-demo-gltf-box-capture-negative",
-    "vellum.web.superconvolver-view-missing-chip-control",
-    "vellum.web.superconvolver-view-missing-field-control",
-    "vellum.web.superconvolver-view-missing-label-control",
-    "vellum.web.superconvolver-view-move-control",
-    "vellum.web.superconvolver-view-placeholder-control",
-    "vellum.web.superconvolver-view-solid-background-control",
-    "vellum.web.superconvolver-view-swap-control"
-  ],
+  "own-source-unresolved": {
+    "gpu-runtime.install-consumer": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.framework.threejs-render": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.framework.threejs-scene": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.gpu-native-watchdog": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.install-consumer-nested-libdir": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.rmlui.install-consumer-native": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.rmlui.install-consumer-native-package": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.rmlui.metal-ios-cocoa-negative": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.rmlui.metal-ios-compile": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.rmlui.metal-ios-runtime": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.rmlui.metal-ios-runtime-control": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.threejs-native-demo-cube-capture": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.threejs-native-demo-gltf-box-capture": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.threejs-native-demo-gltf-box-capture-negative": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.web.superconvolver-view-missing-chip-control": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.web.superconvolver-view-missing-field-control": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.web.superconvolver-view-missing-label-control": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.web.superconvolver-view-move-control": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.web.superconvolver-view-placeholder-control": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.web.superconvolver-view-solid-background-control": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.web.superconvolver-view-swap-control": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named"
+  },
   "note": "slow also covers tests that need an input only the GPU lane provides: vellum.mirror-install-consumer and vellum.design-emitter-conformance need VELLUM_VIEW_AUDIO_ARCHIVE, fetched from a Pulp release by tools/mirror/fetch_view_audio_archive.py; vellum.framework.threejs-modules needs V8, which only the GPU lane configures. cheap-lane-extra names the slow tests the pull-request cheap lane also runs (its configure passes the view-audio archive); run-first names the tests the full proof runs before the rest of ctest. The cheap lane reads cheap-lane-extra from the base branch, so a pull request cannot drop one. gpu-only-coverage names, for every gpu or slow test the cheap lane does not run, the repository paths whose change only that test can catch; scripts/classify_gpu_proof.py runs the early full proof for a pull request that changes one, and scripts/test_ctest_classes.py requires an entry for every such test."
 }
