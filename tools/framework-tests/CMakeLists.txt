@@ -638,6 +638,33 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             TIMEOUT 120
             ENVIRONMENT "MallocScribble=1")
         vellum_framework_gpu_probe(plugin-view-host-frame-driver)
+        # A closed editor releases its view and CAMetalLayer, across reopens.
+        # The window is never ordered in.
+        vellum_add_framework_test(plugin-view-host-teardown
+            SOURCES plugin_view_host_teardown_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-teardown-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-plugin-view-host-teardown-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-teardown-test PRIVATE
+            "-framework AppKit" "-framework Metal" "-framework QuartzCore")
+        set_tests_properties(vellum.framework.plugin-view-host-teardown PROPERTIES
+            TIMEOUT 60)
+        vellum_framework_gpu_probe(plugin-view-host-teardown)
+        # A pointer move over a plug-in editor asks its host for a frame without
+        # marking the view for AppKit's display pass. The window is never
+        # ordered in.
+        vellum_add_framework_test(plugin-view-host-pointer-move
+            SOURCES plugin_view_host_pointer_move_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-pointer-move-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-plugin-view-host-pointer-move-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-pointer-move-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-pointer-move PROPERTIES
+            TIMEOUT 60)
+        vellum_framework_gpu_probe(plugin-view-host-pointer-move)
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
             "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
@@ -647,7 +674,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
             "plugin_view_host_live_resize_test.mm"
             "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
-            "plugin_view_host_frame_driver_test.mm")
+            "plugin_view_host_frame_driver_test.mm" "plugin_view_host_teardown_test.mm" "plugin_view_host_pointer_move_test.mm")
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
@@ -658,7 +685,7 @@ else()
         "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
         "plugin_view_host_live_resize_test.mm"
         "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
-        "plugin_view_host_frame_driver_test.mm")
+        "plugin_view_host_frame_driver_test.mm" "plugin_view_host_teardown_test.mm" "plugin_view_host_pointer_move_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
@@ -994,7 +1021,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-plugin-view-host-key-ownership-test PRIVATE
         "-framework AppKit")
-    set_tests_properties(vellum.framework.plugin-view-host-key-ownership PROPERTIES TIMEOUT 60)
+    # NSZombieEnabled turns a message to a freed view into an abort, which the
+    # close-from-a-key-handler case relies on.
+    set_tests_properties(vellum.framework.plugin-view-host-key-ownership PROPERTIES TIMEOUT 60
+        ENVIRONMENT "NSZombieEnabled=YES")
 
     # Opening, clicking and closing an editor loads no text-input frameworks.
     # Its own executable, so it always starts in a fresh process: a case that

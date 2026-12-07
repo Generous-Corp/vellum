@@ -42,6 +42,17 @@
 #include <string>
 #include <vector>
 
+// A window whose backing scale the test can change, as moving it to a screen
+// of another scale does.
+@interface ControlledWindow : NSWindow
+@property(nonatomic) CGFloat fakeScale;
+@end
+@implementation ControlledWindow
+- (CGFloat)backingScaleFactor {
+    return self.fakeScale > 0 ? self.fakeScale : [super backingScaleFactor];
+}
+@end
+
 namespace {
 
 using namespace vellum::view;
@@ -505,6 +516,44 @@ FRAMEWORK_TEST(a_cpu_editor_presents_after_a_resize_and_a_reopen) {
     CHECK(frame.width == 160 * scale);
     reopened->detach();
     reopened.reset();
+    [window close];
+}
+
+// A CPU editor that has presented a frame paints nothing more for the size it
+// already shows, and paints again when the backing scale changes.
+FRAMEWORK_TEST(a_cpu_editor_repaints_for_a_new_backing_scale_but_not_for_the_size_it_shows) {
+    ControlledWindow* window =
+        [[ControlledWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 160, 100)
+                                            styleMask:NSWindowStyleMaskBorderless
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+    window.releasedWhenClosed = NO;
+    window.animationBehavior = NSWindowAnimationBehaviorNone;
+    [window orderFrontRegardless];
+    SceneRoot root;
+    auto host = make_host(root, false);
+    CHECK(host != nullptr && host->gpu_surface() == nullptr);
+    if (!host) return;
+    host->attach_to_parent((__bridge void*)window.contentView);
+    run_queued_frames();
+    const auto shown = host->presented_frame_count();
+    CHECK(shown >= 1);  // control: a frame is out
+
+    host->set_size(160, 100);
+    run_queued_frames();
+    CHECK(host->presented_frame_count() == shown);  // the size it already shows
+
+    const CGFloat scale = window.backingScaleFactor;
+    window.fakeScale = scale == 2 ? 1 : 2;
+    NSView* view = (__bridge NSView*)host->native_handle();
+    [view viewDidChangeBackingProperties];
+    run_queued_frames();
+    std::printf("cpu editor: %zu present(s) shown, %zu after a backing scale change\n", shown,
+                host->presented_frame_count());
+    CHECK(host->presented_frame_count() > shown);
+
+    host->detach();
+    host.reset();
     [window close];
 }
 

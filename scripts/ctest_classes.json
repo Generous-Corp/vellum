@@ -308,8 +308,12 @@
       "vellum.framework.plugin-view-host-live-resize-required-failure",
       "vellum.framework.plugin-view-host-offscreen",
       "vellum.framework.plugin-view-host-offscreen-required-failure",
+      "vellum.framework.plugin-view-host-pointer-move",
+      "vellum.framework.plugin-view-host-pointer-move-required-failure",
       "vellum.framework.plugin-view-host-reentrant-paint",
       "vellum.framework.plugin-view-host-reentrant-paint-required-failure",
+      "vellum.framework.plugin-view-host-teardown",
+      "vellum.framework.plugin-view-host-teardown-required-failure",
       "vellum.framework.runtime-effect-names-gpu",
       "vellum.framework.runtime-effect-names-gpu-required-failure",
       "vellum.framework.skia-surface-frames",
@@ -604,11 +608,23 @@
     "vellum.framework.plugin-view-host-offscreen-required-failure": [
       "tools/framework-tests/plugin_view_host_offscreen_test.mm"
     ],
+    "vellum.framework.plugin-view-host-pointer-move": [
+      "tools/framework-tests/plugin_view_host_pointer_move_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-pointer-move-required-failure": [
+      "tools/framework-tests/plugin_view_host_pointer_move_test.mm"
+    ],
     "vellum.framework.plugin-view-host-reentrant-paint": [
       "tools/framework-tests/plugin_view_host_reentrant_paint_test.mm"
     ],
     "vellum.framework.plugin-view-host-reentrant-paint-required-failure": [
       "tools/framework-tests/plugin_view_host_reentrant_paint_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-teardown": [
+      "tools/framework-tests/plugin_view_host_teardown_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-teardown-required-failure": [
+      "tools/framework-tests/plugin_view_host_teardown_test.mm"
     ],
     "vellum.framework.runtime-effect-names-gpu": [
       "tools/framework-tests/runtime_effect_names_gpu_test.cpp"

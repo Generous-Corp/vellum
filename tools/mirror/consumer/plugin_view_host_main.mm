@@ -139,13 +139,35 @@ int main(int argc, char** argv) {
         if (gpu->presented_frame_count() != 0)
             return fail("deferred presentation acquired or presented a drawable");
         gpu->resume_presentation();
-        if (!gpu->present_first_frame()) return fail("resumed GPU paint failed");
-        // An AppKit-driven repaint (setNeedsDisplay from resume) may add more
-        // counted frames on its own schedule, so assert "at least one".
+        // The editor's parent is in no window yet, as when an AU view factory
+        // opens an editor before the DAW puts its container in a window. The
+        // installed plugin_view_host.hpp states the contract: such a frame is
+        // composited nowhere, so present_first_frame() returns false and the
+        // frame is painted when the view joins a window.
+        if (gpu->present_first_frame())
+            return fail("resumed present_first_frame presented into no window");
+        if (gpu->presented_frame_count() != 0)
+            return fail("a view in no window presented a frame");
+        // Joining a window presents the waiting frame. The window is never
+        // ordered in, so nothing reaches the screen.
+        NSWindow* paint_window = [[NSWindow alloc]
+            initWithContentRect:NSMakeRect(0, 0, 64, 64)
+            styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+        [paint_window setReleasedWhenClosed:NO];
+        [paint_window.contentView addSubview:parent];
+        NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:2.0];
+        while (gpu->presented_frame_count() < 1 && [deadline timeIntervalSinceNow] > 0)
+            [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                     beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        // An AppKit-driven repaint may add more counted frames on its own
+        // schedule, so assert "at least one".
         if (gpu->presented_frame_count() < 1)
-            return fail("resume did not produce a first presentation");
+            return fail("joining a window did not present the waiting frame");
         if (!png_pixel_matches(gpu->capture_back_buffer_png(), 8, 8, 0x2878DC))
             return fail("first resumed presentation did not contain the View paint");
+        [parent removeFromSuperview];
+        [paint_window close];
+        [paint_window release];
     }
     // A real AppKit key event sent to the host's own view must reach the
     // View tree (calling the View's handler directly would prove nothing).
