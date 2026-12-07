@@ -673,9 +673,13 @@
       "tools/framework-tests/plugin_view_host_offscreen_test.mm"
     ],
     "vellum.framework.plugin-view-host-pointer-move": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_pointer_move_test.mm"
     ],
     "vellum.framework.plugin-view-host-pointer-move-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_pointer_move_test.mm"
     ],
     "vellum.framework.plugin-view-host-reentrant-paint": [
@@ -691,9 +695,13 @@
       "tools/framework-tests/plugin_view_host_reentrant_paint_test.mm"
     ],
     "vellum.framework.plugin-view-host-teardown": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_teardown_test.mm"
     ],
     "vellum.framework.plugin-view-host-teardown-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_teardown_test.mm"
     ],
     "vellum.framework.runtime-effect-names-gpu": [
