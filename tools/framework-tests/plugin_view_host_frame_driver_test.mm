@@ -293,6 +293,11 @@ FRAMEWORK_TEST(the_host_gives_the_editor_a_frame_clock_and_ticks_its_subscribers
     editor.close();
 }
 
+namespace vellum::view::detail {
+// Defined by the macOS plug-in host (gpu_plugin_editor_host_mac.mm).
+std::size_t mac_plugin_host_repaints_held_for_refresh();
+} // namespace vellum::view::detail
+
 // Records when each frame's paint ran.
 class TimedRoot : public View {
 public:
@@ -313,7 +318,7 @@ FRAMEWORK_TEST(a_repaint_right_after_a_frame_waits_for_the_next_refresh) {
     constexpr int kCycles = 8;
     double closest_ms = 1e9;
     int pairs = 0;
-    const std::size_t held_before = editor.host->repaints_held_for_refresh();
+    const std::size_t held_before = vellum::view::detail::mac_plugin_host_repaints_held_for_refresh();
     for (int cycle = 0; cycle < kCycles; ++cycle) {
         run_main_loop_for(0.25);
         root.paints.clear();
@@ -332,7 +337,7 @@ FRAMEWORK_TEST(a_repaint_right_after_a_frame_waits_for_the_next_refresh) {
                 pairs, kCycles, closest_ms, half_ms);
     CHECK(pairs == kCycles);  // control: both frames were painted every cycle
     // Every cycle's repaint took the held path, at any refresh rate.
-    CHECK(editor.host->repaints_held_for_refresh() - held_before == kCycles);
+    CHECK(vellum::view::detail::mac_plugin_host_repaints_held_for_refresh() - held_before == kCycles);
     // The repaint waits for the next refresh, one refresh after the frame's
     // paint began. Painted at once, it would follow as soon as that paint
     // ended, which on any host whose paint fits in a refresh is sooner.

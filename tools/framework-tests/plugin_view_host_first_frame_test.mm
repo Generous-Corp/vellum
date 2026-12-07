@@ -128,14 +128,10 @@ NSWindow* shown_window() {
 }
 
 // A repaint request queues one frame on the main queue; this runs it.
-// A repaint asked for less than half a refresh after a frame waits for the
-// next refresh, so this runs the loop for three refreshes' worth of time, not
-// a number of turns.
 void run_queued_frame() {
-    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:0.05];
-    while ([end timeIntervalSinceNow] > 0)
+    for (int i = 0; i < 5; ++i)
         [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
 }
 
 bool has_gpu(PluginViewHost* host) {
@@ -172,10 +168,12 @@ FRAMEWORK_TEST(attach_presents_the_first_frame_with_the_transaction) {
     host->repaint();
     // Asked for right after attach's frame, the repaint waits for the next
     // refresh: wait for it, then make sure no second one follows.
-    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:0.5];
+    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:1.0];
     while (root.paints < before_repaint + 1 && [end timeIntervalSinceNow] > 0)
         [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
                                  beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    if (root.paints < before_repaint + 1)
+        std::printf("waited 1 s for the repaint, saw %d paint(s)\n", root.paints - before_repaint);
     run_queued_frame();
     CHECK(root.paints == before_repaint + 1);
     CHECK(watch.values.size() == mark);

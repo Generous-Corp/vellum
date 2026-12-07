@@ -763,12 +763,6 @@ public:
     virtual void set_scale_factor(float scale) { (void)scale; }
     virtual float scale_factor() const { return 1.0f; }
 
-    /// Repaints this host held for the next refresh because a frame had gone
-    /// out less than half a refresh earlier, rather than presenting a second
-    /// frame the window server would replace before showing it. The macOS host
-    /// counts them; other hosts return zero. Kept at the vtable tail.
-    virtual std::size_t repaints_held_for_refresh() const { return 0; }
-
 private:
     bool presentation_deferred_ = false;
     bool presentation_resumed_ = false;

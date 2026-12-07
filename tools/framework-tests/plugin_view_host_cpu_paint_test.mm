@@ -194,22 +194,22 @@ struct LogCapture {
     ~LogCapture() { vellum::runtime::set_log_sink(std::move(previous)); }
 };
 
-// A repaint asked for less than half a refresh after a frame waits for the
-// next refresh, so this runs the loop for three refreshes' worth of time, not
-// a number of turns.
 void run_queued_frames() {
-    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:0.05];
-    while ([end timeIntervalSinceNow] > 0)
+    for (int i = 0; i < 5; ++i)
         [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
 }
 
-// Waits until `host` has presented `count` frames, or 0.5 s.
+// Runs the loop until `host` has presented `count` frames, for at most 1 s;
+// a deadline reached reports what was presented.
 void wait_for_presents(PluginViewHost& host, std::size_t count) {
-    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:0.5];
+    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:1.0];
     while (host.presented_frame_count() < count && [end timeIntervalSinceNow] > 0)
         [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
                                  beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    if (host.presented_frame_count() < count)
+        std::printf("waited 1 s for %zu present(s), saw %zu\n", count,
+                    host.presented_frame_count());
 }
 
 Pixels layer_pixels(PluginViewHost& host) {

@@ -138,7 +138,18 @@ struct ScopedKeepAlive {
     ScopedKeepAlive(const ScopedKeepAlive&) = delete;
     ScopedKeepAlive& operator=(const ScopedKeepAlive&) = delete;
 };
+// Repaints every macOS plug-in host held for the next refresh because a frame
+// had gone out less than half a refresh earlier.
+std::atomic<std::size_t> g_repaints_held_for_refresh{0};
 } // namespace
+
+namespace detail {
+// For the framework tests, which declare it themselves; nothing installed
+// names it.
+std::size_t mac_plugin_host_repaints_held_for_refresh() {
+    return g_repaints_held_for_refresh.load(std::memory_order_relaxed);
+}
+} // namespace detail
 
 void add_typed_method(Class cls, SEL selector, const std::string& types, id block) {
     class_addMethod(cls, selector, imp_implementationWithBlock(block), types.c_str());
@@ -957,7 +968,6 @@ public:
         return paint();
     }
     std::size_t presented_frame_count() const override { return presented_frame_count_; }
-    std::size_t repaints_held_for_refresh() const override { return queued_paints_spaced_; }
     std::vector<uint8_t> capture_back_buffer_png() override {
         if (cpu_paint_) {
             const auto alive = alive_;
@@ -1216,7 +1226,7 @@ public:
         if (!painting_ && presented_within_half_refresh()) {
             const auto wait = std::chrono::duration_cast<std::chrono::duration<double>>(
                 last_present_at_ + refresh_interval() - std::chrono::steady_clock::now());
-            ++queued_paints_spaced_;
+            g_repaints_held_for_refresh.fetch_add(1, std::memory_order_relaxed);
             run_on_main_loop_after(run, std::max(0.0, wait.count()));
             return;
         }
@@ -1810,11 +1820,9 @@ private:
     bool design_top_align_ = false;
     std::unique_ptr<render::GpuSurface> gpu_; std::unique_ptr<render::SkiaSurface> skia_;
     std::size_t presented_frame_count_ = 0;
-    // When the paint of the last frame that reached output started (a frame's
-    // start, not its end), and the queued repaints that waited for the next
-    // refresh because that frame was less than half a refresh earlier.
+    // When the paint of the last frame that reached output started: a frame's
+    // start, not its end.
     std::chrono::steady_clock::time_point last_present_at_{};
-    std::size_t queued_paints_spaced_ = 0;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     bool settle_queued_ = false;
     // One queued frame at a time (see queue_paint()); whether a request that
