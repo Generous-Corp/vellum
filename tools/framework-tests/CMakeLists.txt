@@ -958,7 +958,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-web-view-test PRIVATE
         "-framework AppKit" "-framework CoreFoundation")
-    set_tests_properties(vellum.framework.web-view PROPERTIES TIMEOUT 120)
+    # Six live panels, each allowed 5 s to become ready and 15 s for its first
+    # evaluation, take 120 s when every one fails; the slack lets those
+    # failures report instead of the run timing out.
+    set_tests_properties(vellum.framework.web-view PROPERTIES TIMEOUT 180)
 
     # The plug-in view host parents a native child; never placed in a window.
     vellum_add_framework_test(plugin-view-host-native-child
