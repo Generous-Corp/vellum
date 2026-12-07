@@ -166,6 +166,14 @@ FRAMEWORK_TEST(attach_presents_the_first_frame_with_the_transaction) {
     const auto mark = watch.values.size();
     const int before_repaint = root.paints;
     host->repaint();
+    // Asked for right after attach's frame, the repaint waits for the next
+    // refresh: wait for it, then make sure no second one follows.
+    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:1.0];
+    while (root.paints < before_repaint + 1 && [end timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    if (root.paints < before_repaint + 1)
+        std::printf("waited 1 s for the repaint, saw %d paint(s)\n", root.paints - before_repaint);
     run_queued_frame();
     CHECK(root.paints == before_repaint + 1);
     CHECK(watch.values.size() == mark);

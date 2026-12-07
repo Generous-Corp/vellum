@@ -1102,6 +1102,7 @@ public:
             if (!alive->load(std::memory_order_acquire)) return false;
             if (reached) {
                 ++presented_frame_count_;
+                last_present_at_ = paint_started_;
                 // As on the GPU path: the open ends at the first frame that
                 // can be seen, inside a parent view or an offscreen host.
                 if (!first_present_marked_ && (offscreen_ || view_.superview != nil)) {
@@ -1165,6 +1166,7 @@ public:
         const bool reached = render::frame_reached_output(outcome);
         if (reached) {
             ++presented_frame_count_;
+            last_present_at_ = paint_started_;
             presented_size_ = size_;
             presented_scale_ = layer.contentsScale;
             // The end of an editor open, for a trace that compares editor
@@ -1221,6 +1223,16 @@ public:
             if (!alive->load(std::memory_order_acquire)) return;
             host->run_queued_paint(alive, generation);
         };
+        // A frame went out less than half a refresh ago (an open's frame, a
+        // state change painted at once): this one waits for the next refresh
+        // rather than replacing that frame before it is seen. A running display
+        // link already paints once per refresh.
+        if (!painting_ && presented_within_half_refresh()) {
+            const auto wait = std::chrono::duration_cast<std::chrono::duration<double>>(
+                last_present_at_ + refresh_interval() - std::chrono::steady_clock::now());
+            run_on_main_loop_after(run, std::max(0.0, wait.count()));
+            return;
+        }
         if (!painting_) {
             run_on_main_loop(run);
             return;
@@ -1499,6 +1511,10 @@ public:
         });
         return kCVReturnSuccess;
     }
+    bool presented_within_half_refresh() const {
+        if (presented_frame_count_ == 0) return false;
+        return std::chrono::steady_clock::now() - last_present_at_ < refresh_interval() / 2;
+    }
     bool is_current_frame_link(std::uint64_t generation) const {
         return frame_link_.is_open() &&
                frame_link_generation_.load(std::memory_order_acquire) == generation;
@@ -1559,6 +1575,15 @@ public:
             if (!host_frame_composites(tick, needs_repaint_.load(std::memory_order_relaxed))) {
                 continuous_frames_.store(clock_wants_ticks() || tick.animating,
                                          std::memory_order_relaxed);
+                return;
+            }
+            // A refresh that ran late (main-thread work held it past its
+            // time) has just presented, and this one comes less than half a
+            // refresh after it: a frame that close is replaced before the
+            // window server shows it. Keep the request; the next refresh
+            // paints it.
+            if (presented_within_half_refresh()) {
+                needs_repaint_.store(true, std::memory_order_relaxed);
                 return;
             }
             const bool from_settle = !queued_paint_starts_chain_;
@@ -1809,6 +1834,9 @@ private:
     bool design_top_align_ = false;
     std::unique_ptr<render::GpuSurface> gpu_; std::unique_ptr<render::SkiaSurface> skia_;
     std::size_t presented_frame_count_ = 0;
+    // When the paint of the last frame that reached output started: a frame's
+    // start, not its end.
+    std::chrono::steady_clock::time_point last_present_at_{};
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     bool settle_queued_ = false;
     // One queued frame at a time (see queue_paint()); whether a request that
