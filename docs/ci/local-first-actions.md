@@ -234,8 +234,22 @@ tests the base lists as `cheap-lane-extra` in `scripts/ctest_classes.json`
 need that archive). The list and the script that reads it come from the base,
 so a pull request cannot drop a test from the lane. The full proof runs the
 manifest's `run-first` tests before the rest of ctest, so the tests that most
-often fail end the job early. `sterile-consumer` prints a notice on a hosted runner. The
-merge group runs the full GPU proof and `sterile-consumer` exactly as before,
+often fail end the job early. On a pull request or queue run, the full proof
+then runs the gpu-labelled tests in one ctest process and the pr-fast and slow
+tests in a second, side by side. Each process runs one test at a time, so no
+two gpu-labelled tests ever run at once. The split runs only when the two
+label selections are exactly a partition of the tests by name; otherwise the
+whole pass is serial. Pushes, tags and the nightly run are serial by default.
+The level is chosen in this order: a workflow dispatch's `ctest_parallel`
+input, then the repository variable `VELLUM_CTEST_PARALLEL` (`off`, `split`
+or `on`, for every other event), then that default. The split also needs the
+registry's scheduling constraints to stay on one side: a `RUN_SERIAL` test, a
+`RESOURCE_LOCK` or fixture name used on both sides, or a `DEPENDS` across the
+sides (or metadata that cannot be read) runs the whole pass serially. A serial
+pass over an empty remainder fails (`--no-tests=error`), unless the run-first
+tests were every test.
+
+On the cheap lane only, `sterile-consumer` prints a notice on a hosted runner. The merge group runs the full GPU proof and `sterile-consumer` exactly as before,
 on the merged tree, so `main` keeps its guarantee. The cheap lane writes no
 `vellum-gpu-proof-tree` receipt, so the merge group never reuses a cheap run in
 place of a GPU proof.

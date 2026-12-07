@@ -1,0 +1,9 @@
+# Released spectr-1.0.13: what its 32 binaries bind or coalesce from their bundled provider
+# (libvellum-skia-dawn-provider-b889e720e80b.dylib), limited to symbols today's provider still defines.
+# A release runs against the provider in its own bundle; this keeps a later build of
+# the same product, in the configuration it shipped, covered by the list.
+__ZGVZN6vellum7runtime6detail17log_sink_registryEvE8registry
+__ZGVZN6vellum7runtime6detail8log_implENS0_8LogLevelENSt3__117basic_string_viewIcNS3_11char_traitsIcEEEES7_E8pulp_log
+__ZZN6vellum7runtime6detail17log_sink_registryEvE8registry
+__ZZN6vellum7runtime6detail20in_log_sink_dispatchEvE4flag
+__ZZN6vellum7runtime6detail8log_implENS0_8LogLevelENSt3__117basic_string_viewIcNS3_11char_traitsIcEEEES7_E8pulp_log

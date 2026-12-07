@@ -26,6 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "scripts" / "ctest_classes.json"
 SELECTION = ROOT / "scripts" / "ctest_selection.py"
+SPLIT_SAFE = ROOT / "scripts" / "ctest_split_safe.py"
 CLASSES = ("pr-fast", "gpu", "slow")
 
 ADD_TEST = re.compile(r"add_test\(\s*NAME\s+([^\s)]+)")
@@ -735,6 +736,7 @@ class ParallelSplitTest(unittest.TestCase):
             work = tmp / f"work-{source.name}"
             (work / "scripts").mkdir(parents=True)
             shutil.copy(SELECTION, work / "scripts" / "ctest_selection.py")
+            shutil.copy(SPLIT_SAFE, work / "scripts" / "ctest_split_safe.py")
             (work / "scripts" / "ctest_classes.json").write_text(json.dumps(
                 {"schema": "vellum.ctest-classes.v1", "classes": classes,
                  **({"run-first": run_first} if run_first is not None else {})}))
@@ -807,6 +809,264 @@ class ParallelSplitTest(unittest.TestCase):
         code, out, err = run("off", rf_classes, rf_tests, run_first=["t.missing"])
         self.assertNotEqual(code, 0, out + err)
         self.assertIn("run-first", out + err)
+
+
+@unittest.skipUnless(CMAKE and shutil.which("ctest"), "cmake and ctest are required")
+class PartitionListingTest(unittest.TestCase):
+    """A failed, partial or inconsistent name listing runs the serial pass."""
+
+    TESTS = ["t.a", "t.b", "t.c", "t.d", "t.e"]
+    CLASSES = {"pr-fast": ["t.a", "t.b"], "gpu": ["t.c", "t.d"], "slow": ["t.e"]}
+
+    def run_step(self, mode: str, extra: str = "", run_first: list[str] | None = None,
+                 tests: list[str] | None = None, classes: dict[str, list[str]] | None = None,
+                 expect_success: bool = True) -> str:
+        tests = self.TESTS if tests is None else tests
+        classes = self.CLASSES if classes is None else classes
+        step = workflow_step(FULL_STEP)
+        body = step.split("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in body.splitlines()).split("./build-gpu/apps/gpu-native", 1)[0]
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-partition-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        source = tmp / "src"
+        (source / "cmake").mkdir(parents=True)
+        shutil.copy(MODULE, source / "cmake" / "VellumTestClasses.cmake")
+        manifest = json.dumps({"schema": "vellum.ctest-classes.v1", "classes": classes})
+        (source / "ctest_classes.json").write_text(manifest)
+        (source / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.24)\nproject(vellum NONE)\nenable_testing()\n"
+            + "".join(f"add_test(NAME {t} COMMAND ${{CMAKE_COMMAND}} -E echo ran-{t})\n" for t in tests)
+            + extra
+            + "include(cmake/VellumTestClasses.cmake)\n"
+            'vellum_apply_test_classes("${CMAKE_CURRENT_SOURCE_DIR}/ctest_classes.json")\n')
+        work = tmp / "work"
+        (work / "scripts").mkdir(parents=True)
+        shutil.copy(SELECTION, work / "scripts" / "ctest_selection.py")
+        shutil.copy(SPLIT_SAFE, work / "scripts" / "ctest_split_safe.py")
+        (work / "scripts" / "ctest_classes.json").write_text(json.dumps(
+            {"schema": "vellum.ctest-classes.v1", "classes": classes,
+             **({"run-first": run_first} if run_first else {})}))
+        subprocess.run([CMAKE, "-S", str(source), "-B", str(work / "build-gpu")], check=True,
+                       capture_output=True, env={**os.environ, "VELLUM_UNLISTED_TEST_POLICY": "fail"})
+        # A ctest that passes through, except that its listing of the gpu
+        # label fails, drops a name, or swaps one gpu name for a pr-fast one.
+        real = shutil.which("ctest")
+        wrapper = tmp / "bin" / "ctest"
+        wrapper.parent.mkdir()
+        wrapper.write_text(
+            "#!/bin/bash\n"
+            f"real={shlex_quote(real)}\n"
+            'listing=false; gpu=false\n'
+            'for a in "$@"; do [ "$a" = -N ] && listing=true; [ "$a" = "^gpu$" ] && gpu=true; done\n'
+            'for a in "$@"; do [ "$a" = --show-only=json-v1 ] && [ "$PARTITION_MODE" = showonly ] && exit 1; done\n'
+            'if [ "$listing" = true ] && [ "$gpu" = true ]; then\n'
+            '  case "$PARTITION_MODE" in\n'
+            '    fail) "$real" "$@" >/dev/null; exit 1 ;;\n'
+            '    drop) "$real" "$@" | grep -v "t\\.d$"; exit "${PIPESTATUS[0]}" ;;\n'
+            '    swap) "$real" "$@" | sed "s/: t\\.d$/: t.a/"; exit "${PIPESTATUS[0]}" ;;\n'
+            # gap: drops a name and its count, so only the union check sees it.
+            '    gap) "$real" "$@" | grep -v "t\\.d$" | sed "s/^Total Tests: 2$/Total Tests: 1/"; exit "${PIPESTATUS[0]}" ;;\n'
+            # total: a wrong total over the right names, so only the count check sees it.
+            '    total) "$real" "$@" | sed "s/^Total Tests: 2$/Total Tests: 3/"; exit "${PIPESTATUS[0]}" ;;\n'
+            '  esac\n'
+            'fi\n'
+            'exec "$real" "$@"\n')
+        wrapper.chmod(0o755)
+        result = subprocess.run(
+            ["bash", "-e", "-c", script], cwd=work, capture_output=True, text=True,
+            env={**os.environ, "PATH": f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}",
+                 "PARTITION_MODE": mode, "CTEST_PARALLEL_SETTING": "split", "RUNNER_TEMP": str(work)})
+        out = result.stdout + result.stderr
+        if not expect_success:
+            self.assertNotEqual(result.returncode, 0, out)
+            return out
+        self.assertEqual(result.returncode, 0, out)
+        for name in tests:
+            self.assertEqual(len(re.findall(rf"\b{re.escape(name)}\b \.+\s+Passed", out)), 1, (mode, name, out))
+        return out
+
+    def test_scheduling_constraints_across_the_split_run_serially(self) -> None:
+        # Each constraint two ctest processes cannot enforce between them
+        # sends the pass to the serial run, which still runs every test once.
+        for label, extra in (
+            ("run-serial", "set_tests_properties(t.c PROPERTIES RUN_SERIAL TRUE)\n"),
+            ("resource-lock", "set_tests_properties(t.a t.c PROPERTIES RESOURCE_LOCK dev)\n"),
+            ("depends", "set_tests_properties(t.a PROPERTIES DEPENDS t.c)\n"),
+            ("multi-value", 'set_tests_properties(t.a PROPERTIES DEPENDS "t.b;t.c")\n'),
+        ):
+            with self.subTest(constraint=label):
+                out = self.run_step("pass", extra=extra)
+                self.assertIn("scheduling constraints cross the split", out)
+                self.assertNotIn("ctest gpu tests", out)
+
+    def test_constraints_within_one_side_keep_the_split(self) -> None:
+        out = self.run_step("pass", extra="set_tests_properties(t.a t.b PROPERTIES RESOURCE_LOCK dev)\n"
+                                          "set_tests_properties(t.d PROPERTIES DEPENDS t.c)\n")
+        self.assertNotIn("scheduling constraints cross", out)
+        self.assertIn("ctest gpu tests", out)
+
+    def test_an_unreadable_constraint_listing_runs_serially(self) -> None:
+        out = self.run_step("showonly")
+        self.assertIn("scheduling constraints cross the split (or cannot be read)", out)
+
+    def test_an_empty_serial_remainder_is_an_error_unless_run_first_took_everything(self) -> None:
+        # No tests at all: the serial pass must fail, not report `complete`.
+        out = self.run_step("pass", tests=[], classes={"pr-fast": [], "gpu": [], "slow": []}, expect_success=False)
+        self.assertNotIn("run-first covered every test", out)
+        # Every test in run-first: nothing is left, and that is a pass.
+        out = self.run_step("pass", run_first=self.TESTS)
+        self.assertIn("run-first covered every test", out)
+
+    def test_a_correct_listing_splits(self) -> None:
+        # Control: the wrapper itself leaves a correct listing alone.
+        out = self.run_step("pass")
+        self.assertNotIn("running them serially", out)
+        self.assertIn("ctest gpu tests", out)
+
+    def test_a_failed_partial_or_inconsistent_listing_runs_serially(self) -> None:
+        for mode in ("fail", "drop", "swap", "gap", "total"):
+            with self.subTest(mode=mode):
+                out = self.run_step(mode)
+                self.assertIn("running them serially", out)
+                self.assertNotIn("ctest gpu tests", out)
+
+
+def running_ctest_lines(step: str) -> list[str]:
+    """Every ctest invocation in a step that runs tests (not -N listings)."""
+    # Join `\` continuations, so a flag on a later line belongs to its command.
+    joined = re.sub(r"\\\n\s*", " ", step)
+    lines = [line.strip() for line in joined.splitlines() if re.search(r"\bctest --test-dir build-gpu\b", line)]
+    return [line for line in lines if " -N " not in f" {line} "]
+
+
+class GpuTestsNeverOverlapTest(unittest.TestCase):
+    """No two gpu-labelled tests run at once, at any parallel level."""
+
+    def test_every_running_ctest_in_the_full_proof_is_pinned_to_one_job(self) -> None:
+        lines = running_ctest_lines(workflow_step(FULL_STEP))
+        self.assertGreaterEqual(len(lines), 4, lines)  # control: run-first, serial, gpu, other
+        for line in lines:
+            self.assertIn(" -j1 ", f" {line} ", line)
+            self.assertNotRegex(line, r"(?:^|\s)(?:-j(?!1\b)\S*|--parallel)", line)
+        gpu_runs = [line for line in lines if '"$gpu_label"' in line]
+        self.assertEqual(len(gpu_runs), 1, lines)
+
+    def test_a_step_without_the_pin_is_caught(self) -> None:
+        # Negative control: the same check on the step with -j1 removed.
+        step = workflow_step(FULL_STEP).replace(" -j1 ", " ")
+        self.assertTrue([line for line in running_ctest_lines(step) if " -j1 " not in f" {line} "])
+
+    @unittest.skipUnless(CMAKE, "cmake is required")
+    def test_gpu_tests_run_one_at_a_time_beside_the_other_process(self) -> None:
+        step = workflow_step(FULL_STEP)
+        body = step.split("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in body.splitlines()).split("./build-gpu/apps/gpu-native", 1)[0]
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-overlap-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        log = tmp / "times.log"
+        gpu = ["g.a", "g.b", "g.c", "g.d"]
+        other = ["o.a", "o.b", "o.c", "o.d"]
+
+        def run(classes: dict[str, list[str]], both: str = "",
+                run_first: list[str] | None = None) -> tuple[int, str, dict[str, tuple[float, float]]]:
+            source = tmp / f"src{len(list(tmp.iterdir()))}"
+            (source / "cmake").mkdir(parents=True)
+            shutil.copy(MODULE, source / "cmake" / "VellumTestClasses.cmake")
+            (source / "ctest_classes.json").write_text(json.dumps(
+                {"schema": "vellum.ctest-classes.v1", "classes": classes}))
+            stamp = "python3 -c \"import sys,time;open(sys.argv[1],'a').write(sys.argv[2]+' '+str(time.monotonic())+chr(10))\""
+            (source / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.24)\nproject(vellum NONE)\nenable_testing()\n"
+                + "".join(f'add_test(NAME {t} COMMAND sh -c "{stamp.replace(chr(34), chr(92) + chr(34))} {log} start-{t}; '
+                          f'sleep 0.4; {stamp.replace(chr(34), chr(92) + chr(34))} {log} end-{t}")\n'
+                          for t in gpu + other)
+                + (f"set_tests_properties({both} PROPERTIES LABELS gpu)\n" if both else "")
+                + "include(cmake/VellumTestClasses.cmake)\n"
+                'vellum_apply_test_classes("${CMAKE_CURRENT_SOURCE_DIR}/ctest_classes.json")\n')
+            work = tmp / f"work-{source.name}"
+            (work / "scripts").mkdir(parents=True)
+            shutil.copy(SELECTION, work / "scripts" / "ctest_selection.py")
+            shutil.copy(SPLIT_SAFE, work / "scripts" / "ctest_split_safe.py")
+            (work / "scripts" / "ctest_classes.json").write_text(json.dumps(
+                {"schema": "vellum.ctest-classes.v1", "classes": classes,
+                 **({"run-first": run_first} if run_first else {})}))
+            subprocess.run([CMAKE, "-S", str(source), "-B", str(work / "build-gpu")], check=True,
+                           capture_output=True, env={**os.environ, "VELLUM_UNLISTED_TEST_POLICY": "fail"})
+            if log.exists():
+                log.unlink()
+            result = subprocess.run(
+                ["bash", "-e", "-c", script], cwd=work, capture_output=True, text=True,
+                env={**os.environ, "CTEST_PARALLEL_SETTING": "split", "RUNNER_TEMP": str(work),
+                     "CTEST_PARALLEL_LEVEL": "4", "GITHUB_EVENT_NAME": "push"})
+            spans: dict[str, list[float]] = {}
+            for line in log.read_text().splitlines() if log.exists() else []:
+                mark, when = line.split()
+                kind, name = mark.split("-", 1)
+                spans.setdefault(name, [0.0, 0.0])[0 if kind == "start" else 1] = float(when)
+            return result.returncode, result.stdout + result.stderr, {k: (v[0], v[1]) for k, v in spans.items()}
+
+        def overlaps(a: tuple[float, float], b: tuple[float, float]) -> bool:
+            return a[0] < b[1] and b[0] < a[1]
+
+        classes = {"pr-fast": other[:2], "gpu": gpu, "slow": other[2:]}
+        code, out, spans = run(classes)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted(spans), sorted(gpu + other), out)
+        self.assertIn("ctest gpu tests", out)  # control: the split path ran
+        for i, a in enumerate(gpu):
+            for b in gpu[i + 1:]:
+                self.assertFalse(overlaps(spans[a], spans[b]), (a, b, spans))
+        # Control: the two processes really ran at the same time, so the
+        # check above would see an overlap if the gpu process ran in parallel.
+        self.assertTrue(any(overlaps(spans[g], spans[o]) for g in gpu for o in other), spans)
+
+        # The run-first pass runs its gpu tests one at a time too.
+        code, out, spans = run(classes, run_first=["g.a", "g.b"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted(spans), sorted(gpu + other), out)
+        for i, a in enumerate(gpu):
+            for b in gpu[i + 1:]:
+                self.assertFalse(overlaps(spans[a], spans[b]), ("run-first", a, b, spans))
+
+        # A test that also carries the gpu label never reaches the other
+        # process: the overlap check sends the whole pass to the serial run.
+        code, out, spans = run(classes, both="o.a")
+        self.assertEqual(code, 0, out)
+        self.assertIn("running them serially", out)
+        names = sorted(spans)
+        for i, a in enumerate(names):
+            for b in names[i + 1:]:
+                self.assertFalse(overlaps(spans[a], spans[b]), (a, b, spans))
+
+
+class SplitSafeTest(unittest.TestCase):
+    """scripts/ctest_split_safe.py reads ctest's JSON registry."""
+
+    def verdict(self, tests: list[dict], a: list[str], b: list[str]) -> int:
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-safe-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "t.json").write_text(json.dumps({"tests": tests}))
+        (tmp / "a").write_text("\n".join(a))
+        (tmp / "b").write_text("\n".join(b))
+        return subprocess.run([sys.executable, "-I", str(SPLIT_SAFE), str(tmp / "t.json"), str(tmp / "a"), str(tmp / "b")],
+                              capture_output=True, text=True).returncode
+
+    def test_verdicts(self) -> None:
+        def test(name, **props):
+            return {"name": name, "properties": [{"name": k, "value": v} for k, v in props.items()]}
+        self.assertEqual(self.verdict([test("x"), test("y")], ["x"], ["y"]), 0)
+        self.assertEqual(self.verdict([test("x", RUN_SERIAL=True), test("y")], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", RUN_SERIAL=False), test("y")], ["x"], ["y"]), 0)
+        self.assertEqual(self.verdict([test("x", RESOURCE_LOCK=["l"]), test("y", RESOURCE_LOCK=["l"])], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", RESOURCE_LOCK=["l"]), test("y", RESOURCE_LOCK=["l"])], ["x", "y"], []), 0)
+        self.assertEqual(self.verdict([test("x", FIXTURES_SETUP=["f"]), test("y", FIXTURES_REQUIRED=["f"])], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", DEPENDS=["y"]), test("y")], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", DEPENDS=["y"]), test("y")], ["x", "y"], []), 0)
+        # Multi-value properties: as arrays (what ctest prints) or as `;` strings.
+        self.assertEqual(self.verdict([test("x", DEPENDS=["z", "y"]), test("y")], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", DEPENDS="z;y"), test("y")], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", RESOURCE_LOCK="a;l"), test("y", RESOURCE_LOCK="l;b")], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict("not-a-list", ["x"], ["y"]), 2)  # type: ignore[arg-type]
 
 
 class CtestSelectionTest(unittest.TestCase):
@@ -950,6 +1210,57 @@ class CheapLaneConsumersTest(unittest.TestCase):
 def shlex_quote(text: str) -> str:
     import shlex
     return shlex.quote(text)
+
+
+def setting_for(event: str, variable: str = "", dispatch_input: str = "off") -> str:
+    """Evaluate the full proof's CTEST_PARALLEL_SETTING expression.
+
+    GitHub's `&&` and `||` return an operand, and an empty string is false,
+    exactly like Python's `and` and `or`, so the expression is translated
+    token by token rather than restated."""
+    step = workflow_step(FULL_STEP)
+    found = re.search(r"CTEST_PARALLEL_SETTING: \$\{\{ (.+) \}\}\n", step)
+    assert found, "the full proof no longer sets CTEST_PARALLEL_SETTING"
+    expression = found.group(1)
+    names = {"github.event_name": "event", "inputs.ctest_parallel": "dispatch_input",
+             "vars.VELLUM_CTEST_PARALLEL": "variable"}
+    tokens = re.findall(r"'[^']*'|&&|\|\||==|[()]|[A-Za-z_][A-Za-z0-9_.]*", expression)
+    assert "".join(tokens) == expression.replace(" ", ""), expression
+    translated = " ".join({"&&": "and", "||": "or"}.get(t, names.get(t, t)) for t in tokens)
+    assert not set(re.findall(r"[A-Za-z_][A-Za-z0-9_.]*", translated)) - {
+        "and", "or", "event", "dispatch_input", "variable"} - {t.strip("'") for t in tokens if t.startswith("'")}, translated
+    return eval(translated, {"__builtins__": {}},  # noqa: S307 - a fixed, checked token set
+                {"event": event, "dispatch_input": dispatch_input, "variable": variable})
+
+
+class ParallelDefaultTest(unittest.TestCase):
+    """The full proof splits on pull requests and queue runs unless told otherwise."""
+
+    def test_pull_requests_and_queue_runs_split_by_default(self) -> None:
+        for event in ("pull_request", "merge_group"):
+            self.assertEqual(setting_for(event), "split", event)
+
+    def test_trusted_runs_stay_serial_by_default(self) -> None:
+        for event in ("push", "schedule"):
+            self.assertEqual(setting_for(event), "off", event)
+        # A dispatch takes its own input, whose default is off.
+        self.assertEqual(setting_for("workflow_dispatch"), "off")
+        self.assertEqual(setting_for("workflow_dispatch", dispatch_input="split"), "split")
+        # The dispatch input outranks a conflicting repository variable.
+        self.assertEqual(setting_for("workflow_dispatch", dispatch_input="off", variable="split"), "off")
+        self.assertEqual(setting_for("workflow_dispatch", dispatch_input="split", variable="off"), "split")
+
+    def test_the_variable_overrides_every_event(self) -> None:
+        for event in ("pull_request", "merge_group", "push", "schedule"):
+            for value in ("off", "split", "on"):
+                self.assertEqual(setting_for(event, variable=value), value, (event, value))
+
+    def test_the_evaluator_sees_a_changed_default(self) -> None:
+        # Negative control: the same evaluation of an expression that never
+        # splits by default reads `off` for a pull request.
+        step = workflow_step(FULL_STEP)
+        with mock.patch(f"{__name__}.workflow_step", return_value=step.replace("&& 'split')", "&& 'off')")):
+            self.assertEqual(setting_for("pull_request"), "off")
 
 
 class CheapLaneParallelTest(unittest.TestCase):

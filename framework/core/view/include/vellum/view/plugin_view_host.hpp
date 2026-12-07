@@ -141,6 +141,8 @@ public:
         nonblocking,
     };
 
+    // Options is a public aggregate: fields are only ever appended (see the
+    // end of the struct), never inserted or reordered.
     struct Options {
         Size size = {400, 300};
         /// Request GPU rendering. Without it the macOS host paints with Skia's
@@ -206,6 +208,17 @@ public:
         /// that embeds this host sets `owned`. macOS honours it; other
         /// platform hosts deliver keys as before.
         Keyboard keyboard = Keyboard::shared_with_host;
+
+        /// The caller presents the open frame. attach_to_parent() parents the
+        /// view and paints nothing itself; the caller finishes opening the
+        /// editor (an `editor_opened()` that mounts its content) and then calls
+        /// present_first_frame(), so the first frame shows the opened editor
+        /// and the open takes one drawable instead of two. A frame stays queued
+        /// on the run loop in case present_first_frame() never comes. Other
+        /// platform hosts may treat this as unsupported and paint at attach.
+        bool caller_presents_first_frame = false;
+        // New fields go at the end of Options, after every existing one, so
+        // positional initializers and compiled callers keep their offsets.
     };
 
     // Create a plugin view host for the given view tree.
@@ -291,11 +304,17 @@ public:
     // Present one frame of the current tree NOW, before the host shows the
     // view, so the first thing it composites is that frame rather than the
     // backing layer's colour. `ViewBridge::prepare_first_frame()` calls this
-    // once the document is mounted (content-first open). A host that can paint
-    // without a window (the macOS GPU host draws into its CAMetalLayer) does so
-    // and returns true; one that only paints from the platform's display pass
-    // marks itself dirty, so that first pass draws the tree, and returns false.
-    // Main thread only.
+    // once the document is mounted (content-first open). Main thread only.
+    //
+    // Returns true when the frame was presented. The macOS GPU host paints
+    // synchronously into its CAMetalLayer when its view is in a window, when
+    // it has no parent at all, or when it is offscreen. When its view is
+    // parented into a container that is in no window (an AU view factory opens
+    // the editor before the host puts the container in a window), the frame
+    // would be composited nowhere: it returns false and paints the frame when
+    // the view joins a window. A host that only paints from the platform's
+    // display pass marks itself dirty, so that first pass draws the tree, and
+    // returns false.
     virtual bool present_first_frame() {
         repaint();
         return false;

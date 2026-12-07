@@ -121,6 +121,25 @@ void add_method(Class cls, SEL selector, const char* return_type, id block) {
 }
 
 // Same, for a method that takes arguments: `types` is the full encoding.
+// Keeps an Objective-C receiver alive until the end of the enclosing scope. An
+// input method calls into plug-in code, which may close the editor and so
+// release the view's last owner; the method then returns through a view that
+// must still exist.
+namespace {
+struct ScopedKeepAlive {
+#if __has_feature(objc_arc)
+    explicit ScopedKeepAlive(id object) : object_(object) {}
+    __strong id object_;
+#else
+    explicit ScopedKeepAlive(id object) : object_([object retain]) {}
+    ~ScopedKeepAlive() { [object_ release]; }
+    id object_;
+#endif
+    ScopedKeepAlive(const ScopedKeepAlive&) = delete;
+    ScopedKeepAlive& operator=(const ScopedKeepAlive&) = delete;
+};
+} // namespace
+
 void add_typed_method(Class cls, SEL selector, const std::string& types, id block) {
     class_addMethod(cls, selector, imp_implementationWithBlock(block), types.c_str());
 }
@@ -165,6 +184,8 @@ bool editor_should_hold_keyboard(View* root) {
 }
 
 constexpr char kPriorResponderKey = 0;
+// Set on a host's view while a frame waits for the view to be in a window.
+constexpr char kPaintWaitsForWindowKey = 0;
 
 // The editor view that is briefly handing first responder to the host's view in
 // forward_key_to_host, or nil. That handoff is transient: that view's resign
@@ -532,6 +553,7 @@ void install_key_ownership(Class cls) {
         return super_bool(host, @selector(resignFirstResponder));
     });
     add_typed_method(cls, @selector(keyDown:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
+        const ScopedKeepAlive keep_alive(host);
         View* root = host.rootView;
         if (!editor_should_hold_keyboard(root)) {
             if (NSResponder* next = host.nextResponder) [next keyDown:event];
@@ -550,6 +572,7 @@ void install_key_ownership(Class cls) {
         if (!host_took_keyboard) sync_key_focus(host);
     });
     add_typed_method(cls, @selector(keyUp:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
+        const ScopedKeepAlive keep_alive(host);
         View* root = host.rootView;
         // A release goes where its press went, whatever has focus now. The
         // record ends with the release, on every path.
@@ -569,6 +592,7 @@ void install_key_ownership(Class cls) {
     // before keyDown:, first responder or not. Only a focused text field may
     // claim a plain key; a Command chord reaches the root's global hook.
     add_typed_method(cls, @selector(performKeyEquivalent:), std::string(@encode(BOOL)) + "@:@", ^BOOL(VellumMirrorView* host, NSEvent* event) {
+        const ScopedKeepAlive keep_alive(host);
         View* root = host.rootView;
         // A DAW can claim Space or Return here, before keyDown:, for its
         // transport. While a dialog holds the editor's keyboard, its keys are
@@ -591,7 +615,9 @@ void install_key_ownership(Class cls) {
         key.is_down = true;
         key.is_repeat = event.isARepeat;
         if (root->on_global_key && root->on_global_key(key)) {
-            [host setNeedsDisplay:YES];
+            // The handler may have closed the editor; then there is nothing
+            // left to repaint.
+            if (host.rootView != nullptr) [host setNeedsDisplay:YES];
             return YES;
         }
         script_events::dispatch_global_key(static_cast<int>(key.key), key.modifiers, true);
@@ -600,6 +626,7 @@ void install_key_ownership(Class cls) {
     // A press or release may have focused a text field or ended one.
     for (SEL selector : {@selector(mouseDown:), @selector(mouseUp:)}) {
         add_typed_method(cls, selector, "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
+            const ScopedKeepAlive keep_alive(host);
             super_event(host, selector, event);
             sync_key_focus(host);
         });
@@ -646,7 +673,7 @@ public:
     MacPluginViewHost(View& root, const Options& o)
         : root_(root), size_(o.size), background_rgb_(o.background_rgb),
           shares_keyboard_(o.keyboard == Options::Keyboard::shared_with_host),
-          offscreen_(o.offscreen) {
+          offscreen_(o.offscreen), caller_presents_first_frame_(o.caller_presents_first_frame) {
         mark_gpu_surface_pending();
         // An editor that asks for no GPU paints on the CPU: no Metal device,
         // no Dawn device, no Graphite context, no pipelines. Offscreen or not,
@@ -750,8 +777,25 @@ public:
         invalidate_gpu_surface();
         skia_.reset();
         gpu_.reset();
+        // Core Animation can keep a layer that has presented alive from a
+        // worker thread's transaction after the view lets go of it; give up
+        // its drawables now so a held layer pins no editor-sized surfaces.
+        if (CAMetalLayer* layer = view_.metalLayer) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            layer.contents = nil;
+            layer.drawableSize = CGSizeMake(1, 1);
+            [CATransaction commit];
+        }
         if (gpu_notice_) root_.remove_child(gpu_notice_);
         [view_ removeFromSuperview];
+#if !__has_feature(objc_arc)
+        // The constructor's alloc is this host's reference; without the
+        // release the view and its CAMetalLayer outlive the editor. An input
+        // method that closes the editor keeps the view alive itself until it
+        // returns (ScopedKeepAlive).
+        [view_ release];
+#endif
         view_ = nil;
     }
     NativeViewHandle native_handle() override { return (__bridge void*)view_; }
@@ -776,6 +820,13 @@ public:
                 // once the move is done, is the one that is presented.
                 const PaintHold hold(*this);
                 [p addSubview:view_];
+            }
+            // A caller that presents the open frame itself does so right
+            // after this returns, once the editor has opened. Should it not,
+            // the frame still comes from the run loop.
+            if (caller_presents_first_frame_) {
+                queue_open_frame_fallback();
+                return;
             }
             // Painted here, inside the settling scope, rather than through
             // setNeedsDisplay: a display AppKit runs later would present
@@ -805,7 +856,23 @@ public:
     // nothing itself, so only the host's own frame scheduling is involved.
     void repaint() override { queue_paint(); }
     void set_size(uint32_t w, uint32_t h) override {
+        // The size it already has, at a backing scale it has already
+        // presented: nothing to paint now. An AU host's container calls this
+        // when its backing changes as the editor joins the window, right
+        // after the editor painted for that window.
+        if (w == size_.width && h == size_.height && presented_current()) return;
         size_ = {w,h};
+        // A view with no parent yet (a plug-in host that sizes the editor
+        // before it parents it) is composited nowhere: the new size is laid
+        // out for the frame the open presents, and nothing is painted now.
+        if (!offscreen_ && view_.superview == nil) {
+            {
+                const PaintHold hold(*this);
+                [view_ setFrameSize:NSMakeSize(w,h)];
+            }
+            surfaces_stale_ = true;
+            return;
+        }
         // Once an ordinary frame is out, a running display link paints the
         // new size at the next refresh, and that paint resizes the surfaces
         // first. A live resize then costs at most one frame per refresh and no
@@ -900,7 +967,12 @@ public:
                 return {};
             return render::HeadlessSurface::encode_png(rgba);
         }
-        if (!gpu_ready_ || !gpu_->begin_frame()) return {};
+        if (!gpu_ready_) return {};
+        // A resize requested while the view had no parent is still pending:
+        // apply it, so the capture is at the editor's current size. Nothing
+        // is presented.
+        if (surfaces_stale_) resize_surfaces();
+        if (!gpu_->begin_frame()) return {};
         auto* c = skia_->begin_frame();
         if (!c) { gpu_->end_frame(); return {}; }
         paint_scene(*c);
@@ -940,6 +1012,19 @@ public:
             return false;
         }
         if (paint_held_) return false;
+        // A view parented into a container that is in no window is composited
+        // nowhere, and its layer takes the main screen's backing scale, which
+        // need not be the window's. An AU view factory attaches, opens and
+        // presents its editor before the host puts the container in a window:
+        // the frame waits for the window. AppKit reports a backing change as
+        // the view joins one, at any scale, and that paints the frame (see
+        // handle_backing_change()) before the move returns, at the window's
+        // own scale. A view with no parent at all still paints, so a caller
+        // can render an editor it never shows.
+        if (!offscreen_ && view_.superview != nil && view_.window == nil) {
+            mark_waiting_for_window(view_);
+            return false;
+        }
         // This frame answers every repaint requested before it: a frame still
         // queued is dropped rather than presented as a second one. An editor
         // that lays out for a new size (asking for a repaint) and then calls
@@ -971,13 +1056,20 @@ public:
         // the host paints itself (attach, resize, backing change,
         // present_first_frame) are presented with the transaction instead:
         // the GPU work finishes first and one flush commits the layer's
-        // geometry and its contents together, window or not. The window closes
-        // at the first ordinary frame or kOpenSettleWindow after the view was
-        // parented, whichever comes first, so a later live resize of an editor
-        // that never repaints on its own does not wait on the GPU each step.
+        // geometry and its contents together. The window closes at the first
+        // ordinary frame or kOpenSettleWindow after the view was parented,
+        // whichever comes first, so a later live resize of an editor that
+        // never repaints on its own does not wait on the GPU each step.
+        // Only a window on screen is composited by that commit. An AU host
+        // puts the editor in its window before showing the window, and a
+        // present made with the transaction into a window not yet shown can be
+        // lost: the window then appears blank, or with whatever the layer held
+        // before. Outside a visible window the frame is an ordinary present,
+        // which lands before the window is first composited.
         const bool with_transaction =
             settling_depth_ > 0 && !live_frame_presented_ &&
-            std::chrono::steady_clock::now() - parented_at_ < kOpenSettleWindow;
+            std::chrono::steady_clock::now() - parented_at_ < kOpenSettleWindow &&
+            view_.window.isVisible;
         CAMetalLayer* layer = view_.metalLayer;
         // This frame answers every request made before it. A request made
         // while it lays out or paints stays set for the next refresh.
@@ -1003,6 +1095,12 @@ public:
                 }
                 if (settling_depth_ == 0 && view_.superview != nil)
                     live_frame_presented_ = true;
+                // As on the GPU path: record what reached output, so a
+                // set_size() or backing change for the size and scale already
+                // shown (an AU container joining its window) paints nothing.
+                presented_size_ = size_;
+                presented_scale_ = view_.metalLayer.contentsScale;
+                missed_frames_ = 0;
             } else {
                 // A frame that does not reach output answers nothing, as on
                 // the GPU path: the queued frame still runs.
@@ -1052,6 +1150,8 @@ public:
         const bool reached = render::frame_reached_output(outcome);
         if (reached) {
             ++presented_frame_count_;
+            presented_size_ = size_;
+            presented_scale_ = layer.contentsScale;
             // The end of an editor open, for a trace that compares editor
             // stacks: the first frame this host presents where it can be
             // seen, inside a parent view or into an offscreen host's surface.
@@ -1123,8 +1223,11 @@ public:
         if (fps <= 0) fps = 60;
         return std::chrono::nanoseconds(1'000'000'000LL / fps);
     }
-    // Runs from the main run loop. A frame for a detached view paints nothing,
-    // and neither does one a paint since it was queued already answered.
+    // Runs from the main run loop. A frame for a view outside any window paints
+    // nothing: it would be composited nowhere. An AU host closes an editor by
+    // taking the editor's container out of its window, so the view keeps its
+    // superview. The frame is painted once the view is in a window again. A
+    // frame that a paint since it was queued already answered paints nothing.
     // The frame stays queued while it paints: paint() answers it, and restores
     // it when the frame does not reach output (no drawable came back, or the
     // present was dropped). A restored frame runs again a refresh later, so an
@@ -1145,9 +1248,17 @@ public:
 #else
         VellumMirrorMetalView* view = [[view_ retain] autorelease];
 #endif
-        if (view == nil || view.superview == nil) {
+        // An offscreen host's output is its own surface, so it paints wherever
+        // its view is parented; any other host waits for a window. A view
+        // with no parent paints nothing from the queue, as before.
+        const bool waits_for_window = view != nil && !offscreen_ && view.window == nil;
+        if (view == nil || view.superview == nil || waits_for_window) {
             paint_queued_ = false;
             queued_paint_starts_chain_ = false;
+            // A dropped frame ends any run of missed frames, so the first miss
+            // after the view rejoins a window waits one refresh, not a backoff.
+            missed_frames_ = 0;
+            if (view != nil && !offscreen_) mark_waiting_for_window(view);
             return;
         }
         queued_paint_missed_ = false;
@@ -1395,7 +1506,14 @@ public:
 #else
         VellumMirrorMetalView* view = [[view_ retain] autorelease];
 #endif
-        if (view == nil || view.superview == nil) {
+        // Out of every window (a detach, or an AU container taken out of the
+        // host's window): the link stops, and the editor paints again once
+        // the view is back in a window.
+        if (view == nil || view.window == nil) {
+            if (view != nil &&
+                (needs_repaint_.load(std::memory_order_relaxed) ||
+                 continuous_frames_.load(std::memory_order_relaxed)))
+                mark_waiting_for_window(view);
             stop_frame_link();
             return;
         }
@@ -1442,6 +1560,9 @@ public:
         if (alive->load(std::memory_order_acquire)) in_hover_settle_frame_ = false;
     }
     void handle_backing_change() {
+        // Already painted at this scale: the backing change AppKit reports as
+        // the view joins its window comes after that window's frame.
+        if (presented_current()) return;
         // As in set_size(): once an ordinary frame is out, a running display
         // link paints the new backing at the next refresh.
         if (frame_link_.is_open() && live_frame_presented_) {
@@ -1463,6 +1584,29 @@ public:
             skia_->resize(size_.width, size_.height, static_cast<float>(scale));
     }
 private:
+    // Whether the last presented frame is at the current size and backing
+    // scale, in a window, with no surface resize pending.
+    bool presented_current() const {
+        return presented_frame_count_ > 0 && !surfaces_stale_ && view_ != nil &&
+               view_.window != nil && presented_size_.width == size_.width &&
+               presented_size_.height == size_.height &&
+               presented_scale_ == view_.metalLayer.contentsScale;
+    }
+    // The open frame for a caller that presents it itself, should it not: on
+    // the next run-loop pass, painted only when nothing has been presented
+    // since the attach.
+    void queue_open_frame_fallback() {
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        const std::size_t presented = presented_frame_count_;
+        MacPluginViewHost* host = this;
+        run_on_main_loop(^{
+            if (!alive->load(std::memory_order_acquire)) return;
+            if (host->presented_frame_count_ == presented) host->queue_paint();
+        });
+    }
+    void mark_waiting_for_window(NSView* view) {
+        objc_setAssociatedObject(view, &kPaintWaitsForWindowKey, @YES, OBJC_ASSOCIATION_RETAIN);
+    }
     bool has_design_viewport() const {
         return design_width_ > 0.0f && design_height_ > 0.0f;
     }
@@ -1631,6 +1775,11 @@ private:
     bool offscreen_ = false;
     // Whether `editor_first_present` has been marked (see paint()).
     bool first_present_marked_ = false;
+    // See Options::caller_presents_first_frame.
+    bool caller_presents_first_frame_ = false;
+    // The size and backing scale of the last frame that reached output.
+    Size presented_size_{};
+    CGFloat presented_scale_ = 0;
     bool gpu_ready_ = false;
     // Paints with Skia's raster backend into the layer's contents (see
     // present_cpu_frame()): an editor that asked for no GPU, or one whose GPU
@@ -1739,11 +1888,30 @@ Class make_host_class(const char* name, bool shares_keyboard) {
     if (Class old = objc_getClass(n)) return old;
     Class x = objc_allocateClassPair([VellumMirrorMetalView class], n, 0);
     add_method(x, @selector(accessibilityLabel), @encode(id), ^NSString*(id) { return @"Plugin UI"; });
+    // A frame dropped while the view had no window is requested again when
+    // it is back in one.
+    add_typed_method(x, @selector(viewDidMoveToWindow), "v@:", ^(VellumMirrorMetalView* host) {
+        objc_super sup{host, [VellumMirrorMetalView class]};
+        reinterpret_cast<void (*)(objc_super*, SEL)>(objc_msgSendSuper)(
+            &sup, @selector(viewDidMoveToWindow));
+        if (host.window == nil || objc_getAssociatedObject(host, &kPaintWaitsForWindowKey) == nil)
+            return;
+        objc_setAssociatedObject(host, &kPaintWaitsForWindowKey, nil, OBJC_ASSOCIATION_RETAIN);
+        if (host.repaintBlock) host.repaintBlock();
+    });
     // An editor is an instrument surface: a press on a control while its
     // window is not key acts on the control instead of only bringing the
     // window forward. The window host's own view keeps AppKit's default.
     add_typed_method(x, @selector(acceptsFirstMouse:), std::string(@encode(BOOL)) + "@:@",
                      ^BOOL(id, NSEvent*) { return YES; });
+    // The host schedules every frame itself and the view draws nothing through
+    // AppKit, so a repaint request only goes to the host: marking the view for
+    // AppKit's display pass would be work on every pointer move that draws
+    // nothing.
+    add_typed_method(x, @selector(setNeedsDisplay:), std::string("v@:") + @encode(BOOL),
+                     ^(VellumMirrorMetalView* view, BOOL needs) {
+                         if (needs && view.repaintBlock) view.repaintBlock();
+                     });
     if (shares_keyboard) install_key_ownership(x);
     objc_registerClassPair(x);
     return x;
