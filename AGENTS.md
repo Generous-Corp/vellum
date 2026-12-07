@@ -4,6 +4,9 @@ Guidance for coding agents working in this repository. The overview is in [READM
 
 ## How a PR lands here
 
+- Enable the tracked pre-push hook once per clone with `git config --local core.hooksPath .githooks`.
+  It suggests related local branches that could share a PR and a merge-group GPU proof.
+  Use `VELLUM_SKIP_PR_BATCH_ADVICE=1` to silence the advice for one push.
 - **Before every push,** run `scripts/gates.sh` (the fast default, about 5 minutes). It runs prose lint, product-quality, the UI packages, release-policy and the authority and observatory unit tests against your committed range, and prints each check's time. `scripts/gates.sh --full` adds the mirror-export proofs and the full observatory verification (25+ minutes).
 - **Open the PR and stop.** Use `shipyard pr --base main --no-arm --no-steward-handoff`; it runs `scripts/gates.sh --full` in the background. Never arm, enqueue, auto-merge or merge; admission has exactly one writer.
 - **Review:** a standing reviewer posts an exact-head APPROVE or a HOLD once required checks are green. Vellum counts the `pulp-review` and `infra-review2` signers. Never approve your own team's work.
