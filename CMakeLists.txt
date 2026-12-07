@@ -418,6 +418,33 @@ if(VELLUM_BUILD_TESTS)
                 "$<TARGET_FILE:vellum-gpu>"
                 "$<TARGET_FILE:vellum-skia-dawn-provider>")
         if(APPLE)
+            # Every in-tree consumer of the provider (apps, tools and tests)
+            # finds each symbol it binds or coalesces exported by the built
+            # provider. A coalesced one that is missing would link and load,
+            # and leave the consumer with its own copy of a Vellum singleton.
+            # The provider's definitions come from its link map, so one the
+            # export list let the linker strip still counts.
+            add_test(NAME vellum.provider-exports-in-tree
+                COMMAND "${Python3_EXECUTABLE}" -I
+                    "${CMAKE_CURRENT_SOURCE_DIR}/scripts/provider_exports.py" check
+                    --build-dir "${CMAKE_CURRENT_BINARY_DIR}"
+                    --provider "$<TARGET_FILE:vellum-skia-dawn-provider>"
+                    --provider-map "${VELLUM_PROVIDER_LINK_MAP}"
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+            # Every out-of-line function, constructor, destructor and data the
+            # installed public headers declare, and the provider defines, is
+            # exported, whether or not a known consumer calls it yet. Installs
+            # this build to a scratch prefix to read its headers.
+            add_test(NAME vellum.provider-public-api
+                COMMAND "${Python3_EXECUTABLE}" -I
+                    "${CMAKE_CURRENT_SOURCE_DIR}/scripts/provider_exports.py" public
+                    --install-build "${CMAKE_CURRENT_BINARY_DIR}"
+                    --provider "$<TARGET_FILE:vellum-skia-dawn-provider>"
+                    --provider-map "${VELLUM_PROVIDER_LINK_MAP}"
+                    # Service discovery's own library exports its part of the API.
+                    "$<$<TARGET_EXISTS:vellum-mirror-service-discovery>:--also-exported-by=$<TARGET_FILE:vellum-mirror-service-discovery>>"
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+            set_tests_properties(vellum.provider-public-api PROPERTIES TIMEOUT 900)
             # The provider is dead-stripped against its export list: unreachable
             # archive code is gone, and exports, initializers and Objective-C
             # classes remain.
@@ -651,6 +678,12 @@ if(VELLUM_BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}"
             scripts/test_ci_runner_policy.py
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    # Unit tests of scripts/provider_exports.py: fixtures, and on macOS a
+    # provider and consumer the test links itself. The build-tree check is
+    # vellum.provider-exports-in-tree.
+    add_test(NAME vellum.provider-exports
+        COMMAND "${Python3_EXECUTABLE}" -I scripts/test_provider_exports.py
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME vellum.renderer-lock-drift
         COMMAND "${Python3_EXECUTABLE}" -I scripts/check_renderer_lock.py
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -830,6 +863,7 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_MIRROR_DEPS_DIR=${VELLUM_MIRROR_DEPS_DIR}"
                 "-DVELLUM_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
                 "-DPython3_EXECUTABLE=${Python3_EXECUTABLE}"
+                "-DVELLUM_TARGET_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}"
                 "-DVELLUM_ENABLE_V8=${VELLUM_MIRROR_HAS_V8}"
                 "-DVELLUM_V8_VERSION=${VELLUM_V8_VERSION}"
                 "-DVELLUM_INSTALL_THREEJS=${VELLUM_INSTALL_THREEJS}"

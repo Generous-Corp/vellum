@@ -569,6 +569,13 @@
         "isolated": true
       },
       {
+        "script": "scripts/conflict_marker_check.py",
+        "args": [
+          "--selftest"
+        ],
+        "isolated": true
+      },
+      {
         "script": "scripts/prose_lint.py",
         "isolated": true
       },
@@ -636,6 +643,10 @@
       },
       {
         "script": "scripts/test_pinned_cmake.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_provider_exports.py",
         "isolated": true
       },
       {

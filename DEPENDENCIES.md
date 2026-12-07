@@ -330,12 +330,13 @@ for every unit of the current mirror receipt (`foundation`, `gpu-device-api`,
 `view-script`; `tools/mirror/VellumMirror.cmake`). The units' external inputs
 above are fetched at the commits their closure manifests pin, and every file a
 closure lists is checked against its recorded SHA-256 before configure
-(`tools/mirror/mirror_package.py`). Only the foundation and state-core
-libraries carry code of their own, and the provider loads both at launch;
-Highway and Mbed TLS objects are linked into the foundation library. The other
-six are installed forwarding dylibs that re-export the shared
-`Vellum::SkiaDawnProvider`, which owns their objects, the SheenBidi, Brotli,
-WOFF2, SDL3, Yoga and yaml-cpp objects, and the locked Skia/Dawn archives.
+(`tools/mirror/mirror_package.py`). Every unit's objects are linked into the
+shared `Vellum::SkiaDawnProvider`, with the Highway, Mbed TLS, SheenBidi,
+Brotli, WOFF2, SDL3, Yoga and yaml-cpp objects and the locked Skia/Dawn
+archives, so a plug-in loads one Vellum image. The `Vellum::Mirror<Unit>`
+package targets are interfaces on the provider. Each unit's installed dylib is
+a forwarding library that re-exports the provider, for consumers that link the
+files `runtime-images.json` lists.
 CHOC headers that the public headers include ship under
 `sdk/mirror/include/choc/`. Each fetched dependency's license file is
 installed under `sdk/mirror/share/licenses/`.

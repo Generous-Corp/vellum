@@ -185,11 +185,21 @@ class MirrorPlatformTargetTests(unittest.TestCase):
         if os.uname().sysname != "Darwin":
             self.skipTest("the Darwin control needs a macOS host")
         props = self.run_platform("Darwin", "arm64")
-        self.assertIn("@loader_path", props[("vellum-mirror-view-core", "INSTALL_RPATH")])
-        self.assertEqual(props[("vellum-mirror-view-core", "OSX_ARCHITECTURES")], "arm64")
+        # The units' objects live in the provider: a unit's package target is
+        # an interface on it, and its installed file is a forwarding image.
+        for unit in ("view-core", "view-script", "canvas"):
+            self.assertEqual(props[(f"vellum-mirror-{unit}", "TYPE")], "INTERFACE_LIBRARY")
+            self.assertIn("Vellum::SkiaDawnProvider",
+                          props[(f"vellum-mirror-{unit}", "INTERFACE_LINK_LIBRARIES")])
+            self.assertEqual(props[(f"vellum-mirror-{unit}-image", "TYPE")], "SHARED_LIBRARY")
+        self.assertIn("pulp-view-core", props[("vellum-skia-dawn-provider", "LINK_LIBRARIES")])
+        self.assertIn("@loader_path", props[("vellum-mirror-view-core-image", "INSTALL_RPATH")])
+        self.assertEqual(props[("vellum-mirror-view-core-image", "OSX_ARCHITECTURES")], "arm64")
         self.assertEqual(v8_provider_path(props), "@rpath/libv8.dylib")
         self.assertIn("exported_symbols_list",
-                      props[("vellum-mirror-canvas", "LINK_OPTIONS")])
+                      props[("vellum-mirror-canvas-image", "LINK_OPTIONS")])
+        self.assertIn("reexport_library",
+                      props[("vellum-mirror-canvas-image", "LINK_OPTIONS")])
 
     def test_an_undeclared_system_is_refused_by_the_module(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

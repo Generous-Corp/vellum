@@ -169,6 +169,7 @@
       "vellum.plot",
       "vellum.pointer-router",
       "vellum.provenance-retirement",
+      "vellum.provider-exports",
       "vellum.render-cache",
       "vellum.rendered-tree-materializer",
       "vellum.renderer-lock-drift",
@@ -292,6 +293,9 @@
       "vellum.framework.native-trace",
       "vellum.framework.paragraph-cache-sizes",
       "vellum.framework.paragraph-cache-sizes-required-failure",
+      "vellum.framework.plugin-view-host-cpu-paint",
+      "vellum.framework.plugin-view-host-cpu-paint-reference-required-failure",
+      "vellum.framework.plugin-view-host-cpu-paint-required-failure",
       "vellum.framework.plugin-view-host-first-frame",
       "vellum.framework.plugin-view-host-first-frame-required-failure",
       "vellum.framework.plugin-view-host-first-mouse",
@@ -376,6 +380,8 @@
       "vellum.gpu.vector-assets",
       "vellum.macos-accessibility",
       "vellum.provider-dead-strip",
+      "vellum.provider-exports-in-tree",
+      "vellum.provider-public-api",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
       "vellum.rmlui.first-frame-transform",
@@ -547,6 +553,17 @@
     ],
     "vellum.framework.paragraph-cache-sizes-required-failure": [
       "tools/framework-tests/paragraph_cache_sizes_test.cpp"
+    ],
+    "vellum.framework.plugin-view-host-cpu-paint": [
+      "tools/framework-tests/plugin_view_host_cpu_paint_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-cpu-paint-reference-required-failure": [
+      "cmake/CheckRequiredGpuFailure.cmake",
+      "tools/framework-tests/plugin_view_host_cpu_paint_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-cpu-paint-required-failure": [
+      "cmake/CheckRequiredGpuFailure.cmake",
+      "tools/framework-tests/plugin_view_host_cpu_paint_test.mm"
     ],
     "vellum.framework.plugin-view-host-first-frame": [
       "tools/framework-tests/plugin_view_host_first_frame_test.mm"
@@ -820,6 +837,16 @@
     ],
     "vellum.provider-dead-strip": [
       "graphics/tests/test_provider_dead_strip.py"
+    ],
+    "vellum.provider-exports-in-tree": [
+      "cmake/VellumSkiaDawn.cmake",
+      "cmake/skia_dawn_provider.exports",
+      "scripts/provider_exports.py"
+    ],
+    "vellum.provider-public-api": [
+      "cmake/VellumSkiaDawn.cmake",
+      "cmake/skia_dawn_provider.exports",
+      "scripts/provider_exports.py"
     ],
     "vellum.rmlui.cpu-bench": [
       "rmlui/tests/cpu_bench.cpp"

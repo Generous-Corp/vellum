@@ -7,6 +7,7 @@
 // host view's -scrollWheel:; the window is never ordered in.
 
 #include "framework_test.hpp"
+#include "test_layout.hpp"
 
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
@@ -64,7 +65,7 @@ WheelProbe deliver(bool lines) {
     if (!host)
         return probe;
     root.set_bounds({0, 0, 240, 160});
-    child->set_bounds({0, 0, 240, 160});
+    framework_test::place(*child, {0, 0, 240, 160});
 
     NSView* host_view = (__bridge NSView*)host->native_handle();
     NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(80, 80, 240, 160)

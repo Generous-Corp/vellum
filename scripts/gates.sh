@@ -51,6 +51,7 @@ set -uo pipefail
 
 cd "$(git rev-parse --show-toplevel)" || exit 2
 ROOT="$PWD"
+CONFLICT_MARKER_GUARD="$ROOT/scripts/conflict_marker_check.py"
 FULL=0
 BASE=""
 for arg in "$@"; do
@@ -284,6 +285,10 @@ json_field() { # json_field <file> <python expression over d> [argv3]; the expre
 # ---- product-quality -------------------------------------------------------
 check_product_quality() {
   python3 -I scripts/run_ci_lane.py --lane product-quality
+}
+
+check_conflict_marker_guard() {
+  python3 -I "$CONFLICT_MARKER_GUARD"
 }
 
 check_product_ui() {
@@ -619,6 +624,7 @@ if wants_check release-policy || wants_check release-policy-base; then
 fi
 
 if [[ $FULL -eq 0 ]]; then PARALLEL=1; fi
+run_check conflict-marker-guard check_conflict_marker_guard
 run_check prose-lint check_prose_lint
 run_check product-quality check_product_quality
 if command -v npm >/dev/null; then
