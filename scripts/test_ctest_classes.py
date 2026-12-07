@@ -85,7 +85,7 @@ def coverage_problems(document: dict, tracked: list[str]) -> list[str]:
 
 
 SOURCE_SUFFIXES = (".cpp", ".cc", ".mm", ".m", ".c", ".py", ".cmake", ".sh", ".js", ".mjs")
-TEST_OWNED = re.compile(r"(^|/)(tests?|framework-tests)/|(^|/)(test_[^/]*|[^/]*_test\\.[a-z]+)$")
+TEST_OWNED = re.compile(r"(^|/)(tests?|framework-tests)/|(^|/)(test_[^/]*|[^/]*_test\.[a-z]+)$")
 LOCAL_INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
 
 
@@ -182,12 +182,28 @@ def own_source_problems(document: dict, tracked: list[str], root: Path = ROOT) -
     coverage = document.get("gpu-only-coverage", {})
     sources = own_sources(root, set(tracked))
     problems = []
+    acknowledged = document.get("own-source-unresolved", [])
+    if not isinstance(acknowledged, list) or acknowledged != sorted(set(acknowledged)):
+        problems.append("own-source-unresolved is not a sorted, unique list")
+        acknowledged = []
+    if set(acknowledged) - gpu_only:
+        problems.append(f"own-source-unresolved names tests that are not gpu-lane-only: "
+                        f"{sorted(set(acknowledged) - gpu_only)}")
+    acknowledged = set(acknowledged)
     for test in sorted(gpu_only & set(coverage)):
         own = sources.get(test)
         if own is None and test.endswith("-required-failure"):
             own = sources.get(test[: -len("-required-failure")])
+        if own is None:
+            if test not in acknowledged:
+                problems.append(f"{test}: its own sources cannot be derived from a literal registration; "
+                                "register it with literal sources, or list it under own-source-unresolved "
+                                "and name its sources in gpu-only-coverage by hand")
+            continue
+        if test in acknowledged:
+            problems.append(f"{test}: own-source-unresolved lists a test whose sources are now derived; remove it")
         rules = [classifier.glob_rule(glob) for glob in coverage[test] if isinstance(glob, str)]
-        missing = sorted(path for path in own or () if not any(rule.fullmatch(path) for rule in rules))
+        missing = sorted(path for path in own if not any(rule.fullmatch(path) for rule in rules))
         if missing:
             problems.append(f"{test}: gpu-only-coverage does not cover its own source {missing}")
     return problems
@@ -309,6 +325,60 @@ class CtestClassesTest(unittest.TestCase):
             **coverage, victim + "-required-failure": ["CMakeLists.txt"]}}
         self.assertTrue(any(p.startswith(victim + "-required-failure:")
                             for p in own_source_problems(twin, tracked)))
+
+    def own_source_fixture(self, files: dict[str, str]) -> tuple[Path, list[str]]:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for relative, text in files.items():
+            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+            (root / relative).write_text(text, encoding="utf-8")
+        return root, sorted(files)
+
+    def test_a_named_test_file_outside_a_test_directory_is_own_source(self) -> None:
+        self.assertTrue(TEST_OWNED.search("apps/foo_test.cpp"))
+        self.assertTrue(TEST_OWNED.search("foo_test.mm"))
+        self.assertFalse(TEST_OWNED.search("apps/foo.cpp"))
+        root, tracked = self.own_source_fixture({
+            "apps/CMakeLists.txt": "add_executable(foo foo_test.cpp)\nadd_test(NAME vellum.foo COMMAND foo)\n",
+            "apps/foo_test.cpp": "int main() {}\n",
+        })
+        self.assertEqual(own_sources(root, set(tracked)), {"vellum.foo": {"apps/foo_test.cpp"}})
+        document = {"classes": {"gpu": ["vellum.foo"], "slow": [], "pr-fast": []},
+                    "gpu-only-coverage": {"vellum.foo": ["apps/CMakeLists.txt"]}}
+        self.assertEqual(own_source_problems(document, tracked, root),
+                         ["vellum.foo: gpu-only-coverage does not cover its own source ['apps/foo_test.cpp']"])
+        document["gpu-only-coverage"]["vellum.foo"] = ["apps/foo_test.cpp"]
+        self.assertEqual(own_source_problems(document, tracked, root), [])
+
+    def test_unresolved_own_sources_fail_unless_acknowledged(self) -> None:
+        root, tracked = self.own_source_fixture({
+            "CMakeLists.txt": "set(src main.cpp)\nadd_executable(bar ${src})\n"
+                              "add_test(NAME vellum.bar COMMAND bar)\n",
+            "main.cpp": "int main() {}\n",
+        })
+        self.assertEqual(own_sources(root, set(tracked)), {})
+        document = {"classes": {"gpu": ["vellum.bar"], "slow": [], "pr-fast": []},
+                    "gpu-only-coverage": {"vellum.bar": ["main.cpp"]}}
+        problems = own_source_problems(document, tracked, root)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("vellum.bar: its own sources cannot be derived"))
+        document["own-source-unresolved"] = ["vellum.bar"]
+        self.assertEqual(own_source_problems(document, tracked, root), [])
+        # An acknowledgment for a test that is not gpu-lane-only, or that is
+        # now derivable, is itself an error.
+        document["own-source-unresolved"] = ["vellum.bar", "vellum.other"]
+        self.assertEqual(len(own_source_problems(document, tracked, root)), 1)
+        derivable, derivable_tracked = self.own_source_fixture({
+            "CMakeLists.txt": "add_executable(bar bar_test.cpp)\nadd_test(NAME vellum.bar COMMAND bar)\n",
+            "bar_test.cpp": "int main() {}\n",
+        })
+        document = {"classes": {"gpu": ["vellum.bar"], "slow": [], "pr-fast": []},
+                    "gpu-only-coverage": {"vellum.bar": ["bar_test.cpp"]},
+                    "own-source-unresolved": ["vellum.bar"]}
+        stale = own_source_problems(document, derivable_tracked, derivable)
+        self.assertEqual(len(stale), 1)
+        self.assertIn("now derived", stale[0])
 
     @HAS_MANIFEST
     def test_a_test_leaving_the_cheap_lane_needs_a_coverage_entry(self) -> None:
