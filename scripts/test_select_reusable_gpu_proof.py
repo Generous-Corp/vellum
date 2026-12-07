@@ -562,6 +562,12 @@ def zipped(name: str, data: bytes) -> bytes:
     return buffer.getvalue()
 
 
+QUEUE_CODES = {
+    "git_error", "head_mismatch", "invalid_merge_group_sha", "malformed_object_id",
+    "wrong_parent_count",
+}
+
+
 class ReasonCodeTests(unittest.TestCase):
     """Every way a reuse is refused names which key input differed."""
 
@@ -612,19 +618,56 @@ class ReasonCodeTests(unittest.TestCase):
                 github = FakeGitHub()
                 mutate(github)
                 self.assertEqual(self.code_for(github), code)
-        # The reported set is exactly the set the selector can emit, apart from
-        # the ones below that need git, paging or an API outage to reach.
+        # Every code the source can emit is exercised by a case here or in the
+        # tests named below; a new or renamed code fails this until it is tested.
         elsewhere = {
-            "api_error", "git_error", "head_mismatch", "invalid_merge_group_sha",
+            "api_error", "api_shape", "git_error", "head_mismatch", "invalid_merge_group_sha",
             "malformed_object_id", "no_reusable_proof", "too_many_candidates",
-            "wrong_parent_count", "reused",
+            "wrong_parent_count",
         }
         source = SCRIPT.read_text(encoding="utf-8")
         emitted = set(re.findall(r'decline\(\s*"([a-z_]+)"', source))
         emitted |= {f"receipt_{key}_mismatch" for key in ("schema", "event", "repository", "run_id", "tree")}
         emitted |= set(re.findall(r'code: str = "([a-z_]+)"', source))
-        emitted |= {"receipt_undecodable"}
+        emitted |= set(re.findall(r'code="([a-z_]+)"', source))
         self.assertEqual(emitted - elsewhere, set(cases))
+        self.assertEqual(elsewhere, QUEUE_CODES | {
+            "api_error", "api_shape", "no_reusable_proof", "too_many_candidates"})
+
+    def test_a_malformed_api_response_keeps_the_candidate_and_is_not_an_api_error(self) -> None:
+        for name, mutate, operation in (
+            ("jobs not an object", lambda g: g.jobs.update({RUN_ID: []}), "list_jobs"),
+            ("job not an object", lambda g: g.jobs.update({RUN_ID: ["x"]}), "list_jobs"),
+            ("artifacts not an object", lambda g: g.artifacts.update({RUN_ID: "x"}), "list_artifacts"),
+        ):
+            with self.subTest(name):
+                github = FakeGitHub()
+                mutate(github)
+                original = github.api
+                def api(path, original=original, github=github):
+                    value = original(path)
+                    if "/jobs?" in path and github.jobs[RUN_ID] == []:
+                        return []
+                    if "/artifacts?" in path and github.artifacts[RUN_ID] == "x":
+                        return "x"
+                    return value
+                github.api = api
+                records = []
+                with self.assertRaises(selector.OperationFailed):
+                    github.select(records.append)
+                self.assertEqual(records, [{
+                    "candidate": RUN_ID, "decision": "decline",
+                    "reason_code": "api_shape", "operation": operation}])
+
+    def test_a_malformed_run_listing_is_recorded_as_api_shape(self) -> None:
+        github = FakeGitHub()
+        github.runs = ["not a run"]
+        records = []
+        with self.assertRaises(selector.OperationFailed):
+            github.select(records.append)
+        self.assertEqual(records, [{
+            "candidate": None, "decision": "decline",
+            "reason_code": "api_shape", "operation": "list_runs"}])
 
     def test_too_many_candidates_is_a_code(self) -> None:
         github = FakeGitHub()
@@ -688,6 +731,40 @@ class QueueCommitTests(unittest.TestCase):
             selector.queue_commit(self.root, "f" * 40)
         with self.assertRaisesRegex(selector.Decline, "full lowercase SHA"):
             selector.queue_commit(self.root, "HEAD")
+
+    def test_every_queue_commit_refusal_has_its_own_code(self) -> None:
+        from unittest import mock
+        head = self.git("rev-parse", "HEAD")
+        def code(call) -> str:
+            with self.assertRaises(selector.Decline) as caught:
+                call()
+            return caught.exception.code
+        self.assertEqual(code(lambda: selector.queue_commit(self.root, "HEAD")), "invalid_merge_group_sha")
+        self.assertEqual(code(lambda: selector.queue_commit(self.root, "f" * 40)), "head_mismatch")
+        self.assertEqual(code(lambda: selector.queue_commit(self.root, head)), "wrong_parent_count")
+        with tempfile.TemporaryDirectory() as empty:
+            self.assertEqual(code(lambda: selector.queue_commit(Path(empty), head)), "git_error")
+        self.git("merge", "-q", "--no-ff", "-m", "queue", "topic")
+        merged = self.git("rev-parse", "HEAD")
+        real = selector.git
+        def malformed(root, *arguments):
+            return "zz" if arguments[:2] == ("rev-parse", "HEAD^{tree}") else real(root, *arguments)
+        with mock.patch.object(selector, "git", malformed):
+            self.assertEqual(code(lambda: selector.queue_commit(self.root, merged)), "malformed_object_id")
+
+    def test_an_unexpected_error_is_recorded_as_api_error_and_runs_the_full_proof(self) -> None:
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest import mock
+        target = self.root / "telemetry.json"
+        stdout = io.StringIO()
+        with mock.patch.object(selector, "queue_commit", side_effect=RuntimeError("boom")), \
+             redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+            status = selector.main([
+                "--repository", REPO, "--merge-group-sha", "f" * 40,
+                "--telemetry-file", str(target)])
+        self.assertEqual((status, stdout.getvalue()), (selector.NO_REUSE, ""))
+        self.assertEqual(json.loads(target.read_text())["records"], [{
+            "candidate": None, "decision": "decline", "reason_code": "api_error"}])
 
     def test_main_declines_with_exit_3_and_prints_nothing(self) -> None:
         head = self.git("rev-parse", "HEAD")

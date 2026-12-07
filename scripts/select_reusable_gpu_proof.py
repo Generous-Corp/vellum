@@ -185,9 +185,14 @@ def check_run(
 
     jobs = guarded("list_jobs", run_id, lambda: api(
         f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100"))
-    by_name: dict[str, list[dict[str, Any]]] = {}
-    for job in jobs.get("jobs", []):
-        by_name.setdefault(job.get("name"), []).append(job)
+
+    def parse_jobs() -> dict[str, list[dict[str, Any]]]:
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for job in jobs.get("jobs", []):
+            grouped.setdefault(job.get("name"), []).append(job)
+        return grouped
+
+    by_name = guarded("list_jobs", run_id, parse_jobs, code="api_shape")
     for name in PROOF_JOBS:
         matches = by_name.get(name, [])
         if len(matches) != 1:
@@ -206,13 +211,17 @@ def check_run(
         f"repos/{repository}/actions/runs/{run_id}/artifacts"
         f"?name={RECEIPT_ARTIFACT}&per_page=100"
     ))
-    artifacts = [
-        artifact for artifact in listing.get("artifacts", [])
-        if artifact.get("name") == RECEIPT_ARTIFACT
-        and artifact.get("expired") is False
-        and positive_int(artifact.get("id"))
-        and (artifact.get("workflow_run") or {}).get("id") == run_id
-    ]
+
+    def list_artifacts() -> list[dict[str, Any]]:
+        return [
+            artifact for artifact in listing.get("artifacts", [])
+            if artifact.get("name") == RECEIPT_ARTIFACT
+            and artifact.get("expired") is False
+            and positive_int(artifact.get("id"))
+            and (artifact.get("workflow_run") or {}).get("id") == run_id
+        ]
+
+    artifacts = guarded("list_artifacts", run_id, list_artifacts, code="api_shape")
     for artifact in artifacts:
         archive = guarded("download_receipt", run_id, lambda: download(
             f"repos/{repository}/actions/artifacts/{artifact['id']}/zip"
@@ -250,11 +259,19 @@ def successful_runs(api: Api, repository: str, head_sha: str) -> list[dict[str, 
     # on the same head (a fork's, a failed attempt) cannot hide the real one.
     runs: list[dict[str, Any]] = []
     for page in range(1, 11):
-        batch = guarded("list_runs", None, lambda: api(
+        response = guarded("list_runs", None, lambda: api(
             f"repos/{repository}/actions/workflows/gpu-macos.yml/runs"
             f"?event=pull_request&status=success&head_sha={head_sha}"
             f"&per_page=100&page={page}"
-        )).get("workflow_runs", [])
+        ))
+
+        def read_page() -> list[dict[str, Any]]:
+            found = response.get("workflow_runs", [])
+            if not all(isinstance(run, dict) for run in found):
+                raise TypeError("workflow run entry is not an object")
+            return found
+
+        batch = guarded("list_runs", None, read_page, code="api_shape")
         runs.extend(batch)
         if len(batch) < 100:
             return runs
