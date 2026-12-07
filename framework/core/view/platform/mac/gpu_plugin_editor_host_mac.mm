@@ -144,9 +144,10 @@ std::atomic<std::size_t> g_repaints_held_for_refresh{0};
 } // namespace
 
 namespace detail {
-// For the framework tests, which declare it themselves; nothing installed
-// names it.
-std::size_t mac_plugin_host_repaints_held_for_refresh() {
+// For the framework tests, which declare it themselves and link this source's
+// static library; nothing installed names it, and hidden visibility keeps it
+// out of any shared image's exports.
+__attribute__((visibility("hidden"))) std::size_t mac_plugin_host_repaints_held_for_refresh() {
     return g_repaints_held_for_refresh.load(std::memory_order_relaxed);
 }
 } // namespace detail
