@@ -211,6 +211,74 @@ void wait_for_presents(PluginViewHost& host, std::size_t count) {
         std::printf("waited 1 s for %zu present(s), saw %zu\n", count,
                     host.presented_frame_count());
 }
+// A static leaf whose pixels the view keeps (View::set_raster_cached).
+class RasterCachedLeaf : public View {
+  public:
+    RasterCachedLeaf() { set_raster_cached(true); }
+    int paints = 0;
+    void paint(vellum::canvas::Canvas& c) override {
+        ++paints;
+        c.set_fill_color(vellum::canvas::Color::hex(0x2E7D8C));
+        c.fill_rect(0, 0, 160, 100);
+        c.set_fill_color(vellum::canvas::Color::hex(0xD24A5C));
+        c.fill_circle(80, 50, 30);
+    }
+};
+
+class RasterCachedRoot : public View {
+  public:
+    RasterCachedRoot() {
+        auto child = std::make_unique<RasterCachedLeaf>();
+        leaf = child.get();
+        add_child(std::move(child));
+    }
+    // A fixed box, so flex layout cannot give the leaf a zero height.
+    void layout_children() override { leaf->set_bounds({0, 0, 160, 100}); }
+    RasterCachedLeaf* leaf = nullptr;
+};
+
+// A root that keeps an expensive layer by handle, the way an editor caches
+// static artwork. The handle outlives the root, as a cache an editor keeps for
+// the process does. The image's store is shared by every case in this binary;
+// that is safe because layer ids are never reused, so a layer another case
+// left in the store cannot answer this case's handle.
+class LayerCachingRoot : public View {
+  public:
+    static inline vellum::canvas::Canvas::LayerHandle cached{};
+    static inline int records = 0;
+    void paint(vellum::canvas::Canvas& c) override {
+        c.set_fill_color(vellum::canvas::Color::hex(0xF4F2EC));
+        c.fill_rect(0, 0, 160, 100);
+        if (!c.layer_valid(cached)) {
+            ++records;
+            c.begin_layer({0, 0, 160, 100}, /*cacheable=*/true);
+            c.set_fill_color(vellum::canvas::Color::hex(0x2E7D8C));
+            c.fill_circle(80, 50, 30);
+            cached = c.end_layer();
+        }
+        c.draw_layer(cached);
+    }
+};
+
+// A root that opens a non-cacheable layer on its first frame and never draws
+// it, then asks on the next frame whether that layer is still held.
+class AbandonedLayerRoot : public View {
+  public:
+    vellum::canvas::Canvas::LayerHandle abandoned{};
+    int frames = 0;
+    bool held_on_next_frame = true;
+    void paint(vellum::canvas::Canvas& c) override {
+        c.set_fill_color(vellum::canvas::Color::hex(0xF4F2EC));
+        c.fill_rect(0, 0, 160, 100);
+        if (frames++ == 0) {
+            c.begin_layer({0, 0, 160, 100}, /*cacheable=*/false);
+            c.fill_circle(80, 50, 30);
+            abandoned = c.end_layer();
+        } else {
+            held_on_next_frame = c.layer_valid(abandoned);
+        }
+    }
+};
 
 Pixels layer_pixels(PluginViewHost& host) {
     NSView* view = (__bridge NSView*)host.native_handle();
@@ -437,6 +505,47 @@ FRAMEWORK_TEST(cpu_paint_and_capture_stop_when_a_callback_destroys_the_host) {
             }
         }
     }
+}
+
+FRAMEWORK_TEST(a_cpu_editor_reuses_a_raster_cached_view_across_frames) {
+    RasterCachedRoot root;
+    auto host = make_host(root, false);
+    CHECK(!host->is_gpu_backed());
+    const Pixels first = decode_png(host->capture_back_buffer_png());
+    const int painted = root.leaf->paints;
+    const Pixels second = decode_png(host->capture_back_buffer_png());
+    CHECK(has_content(first));
+    CHECK(painted >= 1);
+    CHECK(root.leaf->paints == painted);
+    CHECK(diff(first, second).max == 0);
+}
+
+FRAMEWORK_TEST(a_cpu_editor_reuses_a_cached_layer_across_editors) {
+    LayerCachingRoot::cached = {};
+    LayerCachingRoot::records = 0;
+    Pixels first;
+    {
+        LayerCachingRoot root;
+        auto host = make_host(root, false);
+        first = decode_png(host->capture_back_buffer_png());
+        CHECK(LayerCachingRoot::records == 1);
+    }
+    LayerCachingRoot reopened;
+    auto host = make_host(reopened, false);
+    const Pixels again = decode_png(host->capture_back_buffer_png());
+    CHECK(LayerCachingRoot::records == 1);
+    CHECK(has_content(again));
+    CHECK(diff(first, again).max == 0);
+}
+
+FRAMEWORK_TEST(a_cpu_editor_drops_a_non_cacheable_layer_it_never_drew) {
+    AbandonedLayerRoot root;
+    auto host = make_host(root, false);
+    CHECK(!host->capture_back_buffer_png().empty());
+    CHECK(static_cast<bool>(root.abandoned));
+    CHECK(!host->capture_back_buffer_png().empty());
+    CHECK(root.frames >= 2);
+    CHECK(!root.held_on_next_frame);
 }
 
 FRAMEWORK_TEST(cpu_offscreen_attach_and_repaint_never_publish_to_the_layer) {
