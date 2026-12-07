@@ -13,13 +13,17 @@
 @implementation VellumMirrorMetalView
 
 - (instancetype)initWithFrame:(NSRect)frame {
+    return [self initWithFrame:frame createsDevice:YES];
+}
+
+- (instancetype)initWithFrame:(NSRect)frame createsDevice:(BOOL)createsDevice {
     self = [super initWithFrame:frame];
     if (self) {
         self.hostOwnsRootLayout = YES;
         self.wantsLayer = YES;
 
         CAMetalLayer* layer = [CAMetalLayer layer];
-        layer.device = MTLCreateSystemDefaultDevice();
+        if (createsDevice) layer.device = MTLCreateSystemDefaultDevice();
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
         layer.framebufferOnly = NO;
         CGFloat scale =

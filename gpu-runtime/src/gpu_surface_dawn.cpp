@@ -21,7 +21,11 @@
 #include "webgpu/webgpu_cpp.h"
 #include <gpu_runtime/gpu_diagnostics.hpp>
 #include <gpu_runtime/gpu_proc_installer.hpp>
+#include "detail/device_release.hpp"
 #include "detail/log.hpp"
+
+#include <cassert>
+#include <memory>
 
 namespace gpu_runtime {
 
@@ -137,14 +141,44 @@ public:
             detail::log_info("GpuSurface: dawn blob cache memory_hits={} disk_hits={} misses={} stores={} disk_writes={} rejected={} memory_bytes={}",
                 s.memory_hits, s.disk_hits, s.misses, s.stores, s.disk_writes, s.rejected_files, s.memory_bytes);
         }
-        // Release in reverse order — native instance last (owns the backend)
+        // Order matters. On this thread, which for a plug-in editor is the
+        // host's main thread:
+        //   1. the current texture goes;
+        //   2. the surface is unconfigured, which drops the swapchain and with
+        //      it every reference to the CAMetalLayer and its drawables, so no
+        //      layer or drawable is released off this thread;
+        //   3. the surface goes.
+        // The caller has already destroyed whatever recorded on the device (a
+        // Skia Graphite context borrows it and is destroyed before this
+        // surface). What remains, the queue, device, adapter and instance, is
+        // then released on the device-release queue: the device's destructor
+        // joins Dawn's worker threads, which took about 100 ms per editor close
+        // on the main thread. Nothing else holds these objects after the
+        // handoff, so the background release is the last use of the device.
         current_texture_ = nullptr;
+        if (surface_ && surface_configured_) surface_.Unconfigure();
         surface_ = nullptr;
-        queue_ = nullptr;
-        device_ = nullptr;
-        adapter_ = nullptr;
-        instance_ = nullptr;
-        native_instance_.reset();
+        if (!device_) {
+            queue_ = nullptr;
+            adapter_ = nullptr;
+            instance_ = nullptr;
+            native_instance_.reset();
+            return;
+        }
+        // Release in reverse order: the native instance last, because it owns
+        // the backend.
+        auto native = std::shared_ptr<dawn::native::Instance>(std::move(native_instance_));
+        detail::release_device_in_background(
+            [queue = std::move(queue_), device = std::move(device_), adapter = std::move(adapter_),
+             instance = std::move(instance_), native = std::move(native)]() mutable {
+                queue = nullptr;
+                device = nullptr;
+                adapter = nullptr;
+                instance = nullptr;
+                native.reset();
+            });
+        assert(!device_ && !queue_ && !surface_ && !current_texture_ &&
+               "the device-release queue must hold the last reference to the device");
     }
 
     bool initialize(const Config& config) override {
@@ -604,6 +638,7 @@ public:
         surface_config.usage =
             wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding;
         surface_.Configure(&surface_config);
+        surface_configured_ = true;
         swapchain_.mark_configured();
         ++swapchain_stats_.configure_count;
         swapchain_stats_.configure_ms += elapsed_ms(start);
@@ -767,6 +802,7 @@ public:
     wgpu::Queue queue_;
     wgpu::Surface surface_;
     wgpu::Texture current_texture_;
+    bool surface_configured_ = false;
 
     wgpu::TextureFormat preferred_format_ = wgpu::TextureFormat::BGRA8Unorm;
     wgpu::PresentMode preferred_mode_ = wgpu::PresentMode::Fifo;
