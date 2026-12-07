@@ -17,6 +17,10 @@ ARTIFACT_PREFIX = "vellum-gpu-proof-reuse-"
 TELEMETRY_FILE = "gpu-proof-reuse.json"
 TELEMETRY_SCHEMA = "vellum.gpu-proof-reuse-telemetry.v1"
 PAGE_SIZE = 100
+# The one job that uploads telemetry, and the event it records for.
+TELEMETRY_JOB = "gpu-macos-arm64"
+TELEMETRY_EVENT = "merge_group"
+DECISIONS = {"accept", "decline"}
 Api = Callable[[str], Any]
 Download = Callable[[str], bytes]
 
@@ -59,6 +63,8 @@ def check_record(record: Any) -> tuple[str, str]:
     candidate = record.get("candidate")
     if candidate is not None and not is_int(candidate):
         raise ValueError("record candidate is neither null nor an integer")
+    if decision not in DECISIONS:
+        raise ValueError(f"record decision {decision!r} is not one of {sorted(DECISIONS)}")
     return decision, code
 
 
@@ -70,7 +76,9 @@ def list_runs(repository: str, runs: int, api: Api) -> list[dict[str, Any]]:
         batch = api(
             f"repos/{repository}/actions/workflows/gpu-macos.yml/runs"
             f"?event=merge_group&per_page={PAGE_SIZE}&page={page}"
-        ).get("workflow_runs", [])
+        ).get("workflow_runs")
+        if not isinstance(batch, list):
+            raise ValueError("workflow runs response has no workflow_runs list")
         found.extend(batch)
         if len(batch) < PAGE_SIZE:
             break
@@ -88,48 +96,68 @@ def report(*, repository: str, runs: int, api: Api, download: Download) -> dict[
     run_ids: list[int] = []
     problems: list[dict[str, Any]] = []
     stale = 0
+    missing: list[int] = []
     for run in workflow_runs:
         run_id = run.get("id")
         if not is_int(run_id):
             continue
         run_ids.append(run_id)
         attempt = run.get("run_attempt")
-        artifacts = api(
-            f"repos/{repository}/actions/runs/{run_id}/artifacts?per_page=100"
-        ).get("artifacts", [])
-        for artifact in artifacts:
-            if not isinstance(artifact.get("name"), str) or not artifact["name"].startswith(ARTIFACT_PREFIX):
-                continue
-            artifact_id = artifact.get("id")
-            if not is_int(artifact_id) or artifact.get("expired"):
-                continue
-            where = {"run_id": run_id, "artifact_id": artifact_id}
+        if not is_int(attempt) or attempt < 1:
+            problems.append({"run_id": run_id, "error": "run has no positive integer run_attempt"})
+            continue
+        # Ask for the exact current-attempt artifact, so a run with many
+        # artifacts cannot push the telemetry off the first page.
+        name = f"{ARTIFACT_PREFIX}{TELEMETRY_JOB}-attempt-{attempt}"
+        listing = api(
+            f"repos/{repository}/actions/runs/{run_id}/artifacts?name={name}&per_page={PAGE_SIZE}"
+        ).get("artifacts")
+        if not isinstance(listing, list):
+            raise ValueError(f"run {run_id} artifacts response has no artifacts list")
+        current = [
+            artifact for artifact in listing
+            if isinstance(artifact, dict)
+            and artifact.get("name") == name
+            and is_int(artifact.get("id"))
+            and not artifact.get("expired")
+            and (artifact.get("workflow_run") or {}).get("id") == run_id
+        ]
+        if not current:
+            missing.append(run_id)
+            continue
+        if len(current) > 1:
+            problems.append({"run_id": run_id, "error": f"{len(current)} artifacts named {name}"})
+            continue
+        artifact_id = current[0]["id"]
+        where = {"run_id": run_id, "artifact_id": artifact_id}
+        try:
+            telemetry = read_artifact(download(
+                f"repos/{repository}/actions/artifacts/{artifact_id}/zip"
+            ))
+        except Exception as error:  # noqa: BLE001 - one bad artifact must not hide the rest.
+            problems.append({**where, "error": f"{type(error).__name__}: {error}"})
+            continue
+        artifacts_read += 1
+        # The payload must name this repository, run, head, attempt, event and
+        # job; an earlier attempt's or another job's decision is not current.
+        if (
+            telemetry.get("repository") != repository
+            or not is_int(telemetry.get("run_id")) or telemetry["run_id"] != run_id
+            or telemetry.get("merge_group_sha") != run.get("head_sha")
+            or not is_int(telemetry.get("run_attempt")) or telemetry["run_attempt"] != attempt
+            or telemetry.get("event") != TELEMETRY_EVENT
+            or telemetry.get("job") != TELEMETRY_JOB
+        ):
+            stale += 1
+            continue
+        for index, record in enumerate(telemetry["records"]):
             try:
-                telemetry = read_artifact(download(
-                    f"repos/{repository}/actions/artifacts/{artifact_id}/zip"
-                ))
-            except Exception as error:  # noqa: BLE001 - one bad artifact must not hide the rest.
-                problems.append({**where, "error": f"{type(error).__name__}: {error}"})
+                decision, code = check_record(record)
+            except ValueError as error:
+                problems.append({**where, "record": index, "error": str(error)})
                 continue
-            artifacts_read += 1
-            # The payload must name this repository, this run's head and its
-            # current attempt; an earlier attempt's decision is not current.
-            if (
-                telemetry.get("repository") != repository
-                or telemetry.get("run_id") != run_id
-                or telemetry.get("merge_group_sha") != run.get("head_sha")
-                or telemetry.get("run_attempt") != attempt
-            ):
-                stale += 1
-                continue
-            for index, record in enumerate(telemetry["records"]):
-                try:
-                    decision, code = check_record(record)
-                except ValueError as error:
-                    problems.append({**where, "record": index, "error": str(error)})
-                    continue
-                counts[code] += 1
-                decisions[decision] += 1
+            counts[code] += 1
+            decisions[decision] += 1
     return {
         "repository": repository,
         "runs_requested": runs,
@@ -137,6 +165,7 @@ def report(*, repository: str, runs: int, api: Api, download: Download) -> dict[
         "run_ids": run_ids,
         "artifacts_read": artifacts_read,
         "artifacts_not_current": stale,
+        "runs_without_telemetry": missing,
         "problems": problems,
         "decisions": dict(sorted(decisions.items())),
         "reason_codes": dict(sorted(counts.items())),

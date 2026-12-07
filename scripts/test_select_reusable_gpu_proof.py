@@ -347,7 +347,11 @@ class FakeReportGitHub:
             page = int(re.search(r"[?&]page=(\d+)", path).group(1))
             return {"workflow_runs": self.runs[(page - 1) * per_page:page * per_page]}
         run_id = int(re.search(r"/runs/(\d+)/artifacts", path).group(1))
-        return {"artifacts": self.artifacts.get(run_id, [])}
+        found = self.artifacts.get(run_id, [])
+        name = re.search(r"[?&]name=([^&]+)", path)
+        if name:
+            found = [a for a in found if a["name"] == name.group(1)]
+        return {"artifacts": found}
 
     def download(self, path):
         return self.archives[int(re.search(r"/artifacts/(\d+)/zip", path).group(1))]
@@ -360,8 +364,11 @@ def merge_run(run_id=99, attempt=1):
     return {"id": run_id, "run_attempt": attempt, "head_sha": HEAD}
 
 
-def telemetry_artifact(artifact_id, name="decide"):
-    return {"id": artifact_id, "name": reporter.ARTIFACT_PREFIX + name, "expired": False}
+def telemetry_artifact(artifact_id, attempt=1, run_id=99, job=reporter.TELEMETRY_JOB):
+    return {
+        "id": artifact_id, "expired": False, "workflow_run": {"id": run_id},
+        "name": f"{reporter.ARTIFACT_PREFIX}{job}-attempt-{attempt}",
+    }
 
 
 class ReportTests(unittest.TestCase):
@@ -396,18 +403,18 @@ class ReportTests(unittest.TestCase):
             {"candidate": RUN_ID, "decision": "accept", "reason_code": "reused"}])
         github = FakeReportGitHub(
             [merge_run(attempt=2)],
-            {99: [telemetry_artifact(1, "gpu-macos-arm64-attempt-1"),
-                  telemetry_artifact(2, "gpu-macos-arm64-attempt-2")]},
+            {99: [telemetry_artifact(1, attempt=1), telemetry_artifact(2, attempt=2)]},
             {1: earlier, 2: current},
         )
         result = github.report()
         self.assertEqual(result["reason_codes"], {"reused": 1})
         self.assertEqual(result["decisions"], {"accept": 1})
-        self.assertEqual(result["artifacts_not_current"], 1)
+        self.assertEqual(result["artifacts_not_current"], 0)
 
     def test_a_payload_for_another_repository_run_or_head_is_not_counted(self) -> None:
         for change in ({"repository": "x/y"}, {"run_id": 5}, {"merge_group_sha": "e" * 40},
-                       {"run_attempt": None}):
+                       {"run_attempt": None}, {"run_attempt": True}, {"run_id": True},
+                       {"job": "decide"}, {"event": "pull_request"}):
             with self.subTest(change=change):
                 github = FakeReportGitHub(
                     [merge_run()], {99: [telemetry_artifact(12)]}, {12: telemetry_zip(**change)})
@@ -423,16 +430,17 @@ class ReportTests(unittest.TestCase):
         ])
         github = FakeReportGitHub(
             [merge_run()],
-            {99: [telemetry_artifact(12), telemetry_artifact(13, "other"), telemetry_artifact(14, "third")]},
-            {12: bad_records, 13: b"not a zip", 14: telemetry_zip(records=[])},
+            {99: [telemetry_artifact(12)], 98: [telemetry_artifact(13, run_id=98)],
+             97: [telemetry_artifact(14, run_id=97)]},
+            {12: bad_records, 13: b"not a zip", 14: telemetry_zip(run_id=97, records=[])},
         )
-        result = github.report()
+        github.runs = [merge_run(99), merge_run(98), merge_run(97)]
+        result = github.report(runs=3)
         self.assertEqual(result["reason_codes"], {"reused": 1})
         self.assertEqual(
             sorted((p["artifact_id"], p.get("record")) for p in result["problems"]),
             [(12, 0), (12, 1), (12, 2), (13, None)],
         )
-        self.assertTrue(all(p["run_id"] == 99 for p in result["problems"]))
 
     def test_a_non_object_artifact_payload_is_a_named_problem(self) -> None:
         archive = io.BytesIO()
@@ -440,6 +448,63 @@ class ReportTests(unittest.TestCase):
             bundle.writestr(reporter.TELEMETRY_FILE, "[]")
         github = FakeReportGitHub([merge_run()], {99: [telemetry_artifact(12)]}, {12: archive.getvalue()})
         self.assertEqual([p["artifact_id"] for p in github.report()["problems"]], [12])
+
+
+    def test_telemetry_beyond_the_first_artifact_page_is_still_found(self) -> None:
+        # Run 99 holds 150 unrelated artifacts before the telemetry one; the
+        # report asks for the exact current-attempt name, so it is found.
+        noise = [{"id": 1000 + i, "name": f"other-{i}", "expired": False} for i in range(150)]
+        github = FakeReportGitHub(
+            [merge_run()], {99: noise + [telemetry_artifact(12)]}, {12: telemetry_zip()})
+        result = github.report()
+        self.assertEqual(result["reason_codes"], {"receipt_missing": 1, "reused": 1})
+        self.assertEqual(result["runs_without_telemetry"], [])
+
+    def test_a_run_without_current_telemetry_is_listed(self) -> None:
+        github = FakeReportGitHub([merge_run(99), merge_run(98, attempt=2)], {
+            99: [telemetry_artifact(12)], 98: [telemetry_artifact(13, attempt=1, run_id=98)]},
+            {12: telemetry_zip(), 13: telemetry_zip(run_id=98)})
+        result = github.report(runs=2)
+        self.assertEqual(result["runs_without_telemetry"], [98])
+        self.assertEqual(result["artifacts_read"], 1)
+
+    def test_a_missing_collection_is_an_error_not_an_empty_tally(self) -> None:
+        for broken in ("workflows/gpu-macos.yml/runs", "/artifacts"):
+            with self.subTest(broken):
+                github = FakeReportGitHub([merge_run()], {99: [telemetry_artifact(12)]}, {12: telemetry_zip()})
+                original = github.api
+                def api(path, original=original, broken=broken):
+                    return {} if broken in path else original(path)
+                with self.assertRaises(ValueError):
+                    reporter.report(repository=REPO, runs=1, api=api, download=github.download)
+
+    def test_a_duplicate_current_artifact_is_counted_for_neither(self) -> None:
+        github = FakeReportGitHub(
+            [merge_run()], {99: [telemetry_artifact(12), telemetry_artifact(13)]},
+            {12: telemetry_zip(), 13: telemetry_zip()})
+        result = github.report()
+        self.assertEqual(result["reason_codes"], {})
+        self.assertEqual(len(result["problems"]), 1)
+
+    def test_an_unsupported_decision_is_a_named_problem(self) -> None:
+        github = FakeReportGitHub([merge_run()], {99: [telemetry_artifact(12)]}, {12: telemetry_zip(records=[
+            {"candidate": None, "decision": "maybe", "reason_code": "x"}])})
+        result = github.report()
+        self.assertEqual(result["decisions"], {})
+        self.assertEqual([p["record"] for p in result["problems"]], [0])
+
+    def test_a_boolean_run_id_candidate_is_emitted_as_null_and_reported(self) -> None:
+        github = FakeGitHub()
+        github.runs[0]["id"] = True
+        records = []
+        with self.assertRaises(selector.Decline):
+            github.select(on_reason=records.append)
+        self.assertEqual(records, [{"candidate": None, "decision": "decline", "reason_code": "invalid_run_id"}])
+        stored = FakeReportGitHub([merge_run()], {99: [telemetry_artifact(12)]},
+                                  {12: telemetry_zip(records=records)})
+        result = stored.report()
+        self.assertEqual(result["reason_codes"], {"invalid_run_id": 1})
+        self.assertEqual(result["problems"], [])
 
 
 class MainTelemetryTests(unittest.TestCase):
@@ -540,19 +605,30 @@ class MainTelemetryTests(unittest.TestCase):
         # Decision parity: an operation failure on the newest run must not let
         # an older run be accepted in its place.
         github = FakeGitHub()
+        older_id = RUN_ID - 5
         older = copy.deepcopy(github.runs[0])
-        older["id"] = RUN_ID - 5
+        older["id"] = older_id
         github.runs.append(older)
-        github.jobs[RUN_ID - 5] = github.jobs[RUN_ID]
-        github.artifacts[RUN_ID - 5] = [dict(github.artifacts[RUN_ID][0], workflow_run={"id": RUN_ID - 5})]
+        github.jobs[older_id] = github.jobs[RUN_ID]
+        # The older candidate has its own artifact and a receipt that names it.
+        github.artifacts[older_id] = [
+            dict(github.artifacts[RUN_ID][0], id=8, workflow_run={"id": older_id})]
+        github.archives[8] = receipt_zip(run_id=older_id)
+        # Positive control: with the newest run gone, the older one is accepted.
+        newest = github.runs.pop(0)
+        self.assertEqual(github.select(), older_id)
+        github.runs.insert(0, newest)
         original = github.api
+        checked: list[str] = []
         def api(path):
+            checked.append(path)
             if f"/runs/{RUN_ID}/jobs" in path:
                 raise RuntimeError("boom")
             return original(path)
         github.api = api
         with self.assertRaises(selector.OperationFailed):
             github.select()
+        self.assertFalse(any(f"/runs/{older_id}/" in path for path in checked))
 
 
 def zipped(name: str, data: bytes) -> bytes:

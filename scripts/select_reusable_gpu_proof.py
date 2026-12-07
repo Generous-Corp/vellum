@@ -163,7 +163,7 @@ def check_run(
     run_id = run.get("id")
     attempt = run.get("run_attempt")
     if not positive_int(run_id):
-        raise decline("invalid_run_id", "run has an invalid ID", candidate=run_id if isinstance(run_id, int) else None)
+        raise decline("invalid_run_id", "run has an invalid ID", candidate=run_id if type(run_id) is int else None)
     if not positive_int(attempt):
         raise decline("invalid_attempt", f"run {run_id} has an invalid attempt", candidate=run_id)
     try:
