@@ -353,8 +353,8 @@ FRAMEWORK_TEST(a_repaint_right_after_a_frame_waits_for_the_next_refresh) {
     editor.close();
 }
 
-// An animating editor whose paint now and then holds the main thread for
-// 1.75 refreshes: the refresh it overran runs late, and the next one lands a
+// An animating editor whose paint now and then holds the main thread for most
+// of two refreshes: the refresh it overran runs late, and the next one lands a
 // few milliseconds after it. The host keeps those two frames at least half a
 // refresh apart instead of presenting one the window server replaces unseen.
 class StallingRoot : public View {
@@ -362,11 +362,17 @@ public:
     void paint(vellum::canvas::Canvas&) override {
         const auto now = std::chrono::steady_clock::now();
         paints.push_back(now);
-        if (stall_ms > 0 && paints.size() % 5 == 2)
-            std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(stall_ms));
+        // Stalls of 1.55 to 1.95 refreshes, so the late refresh lands at
+        // several offsets from the next one rather than one lucky phase.
+        if (refresh_ms > 0 && paints.size() % 5 == 2) {
+            const double stall = refresh_ms * (1.55 + 0.1 * static_cast<double>(stalls % 5));
+            ++stalls;
+            std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(stall));
+        }
     }
     std::vector<std::chrono::steady_clock::time_point> paints;
-    double stall_ms = 0;
+    double refresh_ms = 0;
+    int stalls = 0;
 };
 
 FRAMEWORK_TEST(a_late_refresh_and_the_next_stay_half_a_refresh_apart) {
@@ -380,11 +386,11 @@ FRAMEWORK_TEST(a_late_refresh_and_the_next_stay_half_a_refresh_apart) {
     CHECK(clock != nullptr);
     if (!clock) { editor.close(); return; }
     const double refresh_ms = 1000.0 / fps;
-    root.stall_ms = 1.75 * refresh_ms;
+    root.refresh_ms = refresh_ms;
     int ticks = 0;
     const int id = subscribe_dirtying(*clock, root, ticks);
     root.request_repaint();
-    run_main_loop_for(1.0);
+    run_main_loop_for(2.0);
     clock->unsubscribe(id);
     run_main_loop_for(0.1);
     double closest_ms = 1e9;
@@ -392,11 +398,11 @@ FRAMEWORK_TEST(a_late_refresh_and_the_next_stay_half_a_refresh_apart) {
         closest_ms = std::min(closest_ms, std::chrono::duration<double, std::milli>(
                                               root.paints[i] - root.paints[i - 1])
                                               .count());
-    const int stalls = static_cast<int>(root.paints.size() / 5);
-    std::printf("%zu frame(s), %d stall(s) of %.1f ms; closest two %.2f ms apart (half a refresh "
-                "%.2f ms)\n",
-                root.paints.size(), stalls, root.stall_ms, closest_ms, refresh_ms / 2);
-    CHECK(stalls >= 4);  // control: the editor animated through several stalls
+    const int stalls = root.stalls;
+    std::printf("%zu frame(s), %d stall(s) of 1.55-1.95 refreshes; closest two %.2f ms apart (half "
+                "a refresh %.2f ms)\n",
+                root.paints.size(), stalls, closest_ms, refresh_ms / 2);
+    CHECK(stalls >= 10);  // control: the editor animated through every stall length
     CHECK(closest_ms >= refresh_ms / 2 - 0.5);
     editor.close();
 }
