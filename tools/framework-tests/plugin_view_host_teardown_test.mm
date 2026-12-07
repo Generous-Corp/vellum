@@ -19,6 +19,8 @@
 // layer can linger briefly but closed layers do not pile up. No window is
 // ordered in.
 
+// timing-stress-exempt: the clock only bounds waits for a release to land; no check depends on how long anything took.
+
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 

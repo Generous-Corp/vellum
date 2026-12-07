@@ -6,6 +6,8 @@
 //
 // The editor attaches into a borderless window that is never ordered in.
 
+// timing-stress-exempt: the run loop spin only lets queued events drain for a bounded span; no check depends on how long anything took.
+
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
