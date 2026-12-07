@@ -8,6 +8,7 @@
 // then -keyDown: / -keyUp: to the window's first responder.
 
 #include "framework_test.hpp"
+#include "test_layout.hpp"
 
 #include <vellum/view/modal.hpp>
 #include <vellum/view/plugin_view_host.hpp>
@@ -91,16 +92,16 @@ struct Fixture {
         auto k = std::make_unique<KeyEatingKnob>();
         knob = k.get();
         knob->set_focusable(true);
-        knob->set_bounds({0, 0, 100, 100});
+        framework_test::place(*knob, {0, 0, 100, 100});
         root.add_child(std::move(k));
         auto f = std::make_unique<TextEditor>();
         field = f.get();
-        field->set_bounds({200, 0, 150, 40});
+        framework_test::place(*field, {200, 0, 150, 40});
         root.add_child(std::move(f));
         auto g = std::make_unique<NavigatingGrid>();
         grid = g.get();
         grid->set_focusable(true);
-        grid->set_bounds({0, 150, 200, 100});
+        framework_test::place(*grid, {0, 150, 200, 100});
         root.add_child(std::move(g));
         root.set_bounds({0, 0, 400, 300});
         PluginViewHost::Options options;
@@ -365,7 +366,7 @@ FRAMEWORK_TEST(a_modal_keeps_its_keys_and_hands_the_daw_every_other_key) {
             return;
         bool dismissed = false;
         auto modal = std::make_unique<ModalOverlay>();
-        modal->set_bounds({0, 0, 400, 300});
+        framework_test::place(*modal, {0, 0, 400, 300});
         modal->on_dismiss = [&dismissed] { dismissed = true; };
         auto first_owned = std::make_unique<DialogButton>();
         DialogButton* first = first_owned.get();

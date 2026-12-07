@@ -3,6 +3,7 @@
 // and delivered straight to the host view; the window is never ordered in.
 
 #include "framework_test.hpp"
+#include "test_layout.hpp"
 
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
@@ -85,7 +86,7 @@ FRAMEWORK_TEST(host_reports_shift_pressed_mid_drag_to_the_captured_view) {
     if (!host)
         return;
     root.set_bounds({0, 0, 200, 100});
-    knob->set_bounds({0, 0, 100, 100});
+    framework_test::place(*knob, {0, 0, 100, 100});
     NSView* host_view = (__bridge NSView*)host->native_handle();
     NSWindow* window = offscreen_window(host_view);
     CHECK(!window.visible);
@@ -122,7 +123,7 @@ struct HostFixture {
         if (!host)
             return false;
         root.set_bounds({0, 0, 200, 100});
-        knob->set_bounds({0, 0, 100, 100});
+        framework_test::place(*knob, {0, 0, 100, 100});
         view = (__bridge NSView*)host->native_handle();
         window = offscreen_window(view);
         return view != nil && !window.visible;
