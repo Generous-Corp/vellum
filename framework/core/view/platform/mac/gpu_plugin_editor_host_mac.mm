@@ -138,19 +138,7 @@ struct ScopedKeepAlive {
     ScopedKeepAlive(const ScopedKeepAlive&) = delete;
     ScopedKeepAlive& operator=(const ScopedKeepAlive&) = delete;
 };
-// Repaints every macOS plug-in host held for the next refresh because a frame
-// had gone out less than half a refresh earlier.
-std::atomic<std::size_t> g_repaints_held_for_refresh{0};
 } // namespace
-
-namespace detail {
-// For the framework tests, which declare it themselves and link this source's
-// static library; nothing installed names it, and hidden visibility keeps it
-// out of any shared image's exports.
-__attribute__((visibility("hidden"))) std::size_t mac_plugin_host_repaints_held_for_refresh() {
-    return g_repaints_held_for_refresh.load(std::memory_order_relaxed);
-}
-} // namespace detail
 
 void add_typed_method(Class cls, SEL selector, const std::string& types, id block) {
     class_addMethod(cls, selector, imp_implementationWithBlock(block), types.c_str());
@@ -1227,7 +1215,6 @@ public:
         if (!painting_ && presented_within_half_refresh()) {
             const auto wait = std::chrono::duration_cast<std::chrono::duration<double>>(
                 last_present_at_ + refresh_interval() - std::chrono::steady_clock::now());
-            g_repaints_held_for_refresh.fetch_add(1, std::memory_order_relaxed);
             run_on_main_loop_after(run, std::max(0.0, wait.count()));
             return;
         }
