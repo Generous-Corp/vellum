@@ -15,6 +15,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -65,10 +66,21 @@ bool eventually(WebViewPanel& panel, const std::string& js, const std::string& e
     return false;
 }
 
+// A ready panel that has already answered one evaluation. A WebView's first
+// evaluation starts its web content process, which can take seconds on a
+// loaded machine; that start gets a generous budget here so the cases below
+// time only the behaviour they test. A panel whose first evaluation never
+// answers is still a failure, reported with its error.
 std::unique_ptr<WebViewPanel> ready_panel(const WebViewOptions& options = {}) {
     auto panel = WebViewPanel::create(options);
-    const bool ready = panel && pump_until([&] { return panel->is_ready(); }, 5000ms);
-    return ready ? std::move(panel) : nullptr;
+    if (!panel || !pump_until([&] { return panel->is_ready(); }, 5000ms))
+        return nullptr;
+    const auto [json, error] = await_eval(*panel, "1", 15000ms);
+    if (!error.empty() || json != "1") {
+        std::fprintf(stderr, "  first evaluation failed: json=%s error=%s\n", json.c_str(), error.c_str());
+        return nullptr;
+    }
+    return panel;
 }
 
 void write_text(const std::filesystem::path& path, const std::string& text) {
@@ -249,6 +261,8 @@ FRAMEWORK_TEST(live_panel_becomes_ready_and_evaluates) {
     CHECK(fired); // already ready: the handler runs at once
 
     const auto [json, error] = await_eval(*panel, "6 * 7");
+    if (!error.empty())
+        std::fprintf(stderr, "  evaluation error: %s\n", error.c_str());
     CHECK(error.empty());
     CHECK(json == "42");
 
