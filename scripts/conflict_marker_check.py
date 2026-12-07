@@ -36,7 +36,7 @@ class GitError(Exception):
 #   scan to that subtree.
 # - Files that are not tracked are out of scope; the guard checks what lands.
 # - Git LFS pointer files are scanned as the small text they are, not the LFS payload.
-# - An unmerged index entry (stage 1-3) is itself a violation.
+# - An unmerged index entry (any non-zero merge stage) is itself a violation.
 GITLINK_MODE = "160000"
 BOMS = (b"\xef\xbb\xbf", b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff", b"\xff\xfe", b"\xfe\xff")
 
