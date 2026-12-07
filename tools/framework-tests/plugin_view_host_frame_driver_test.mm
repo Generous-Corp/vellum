@@ -293,6 +293,47 @@ FRAMEWORK_TEST(the_host_gives_the_editor_a_frame_clock_and_ticks_its_subscribers
     editor.close();
 }
 
+// Records when each frame's paint ran.
+class TimedRoot : public View {
+public:
+    void paint(vellum::canvas::Canvas&) override {
+        paints.push_back(std::chrono::steady_clock::now());
+    }
+    std::vector<std::chrono::steady_clock::time_point> paints;
+};
+
+// A frame presented now (an open's frame) and a repaint asked for right after
+// it: the repaint waits for the next refresh instead of replacing that frame
+// within the same one.
+FRAMEWORK_TEST(a_repaint_right_after_a_frame_waits_for_the_next_refresh) {
+    TimedRoot root;
+    Editor editor;
+    if (!editor.open(root)) return;
+    const double half_ms = 500.0 / display_fps();
+    constexpr int kCycles = 8;
+    double closest_ms = 1e9;
+    int pairs = 0;
+    for (int cycle = 0; cycle < kCycles; ++cycle) {
+        run_main_loop_for(0.25);
+        root.paints.clear();
+        editor.host->present_first_frame();
+        root.request_repaint();
+        run_main_loop_for(0.1);
+        if (root.paints.size() >= 2) {
+            ++pairs;
+            closest_ms = std::min(
+                closest_ms,
+                std::chrono::duration<double, std::milli>(root.paints[1] - root.paints[0]).count());
+        }
+    }
+    std::printf("%d of %d cycle(s) painted the frame and the repaint; closest %.2f ms apart (half a "
+                "refresh %.2f ms)\n",
+                pairs, kCycles, closest_ms, half_ms);
+    CHECK(pairs == kCycles);  // control: both frames were painted every cycle
+    CHECK(closest_ms >= half_ms - 0.5);
+    editor.close();
+}
+
 FRAMEWORK_TEST(a_static_editor_and_an_unchanged_subscriber_present_nothing) {
     Counter root;
     Editor editor;
