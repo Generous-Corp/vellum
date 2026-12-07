@@ -570,7 +570,7 @@ jobs:
         run: |
           set -uo pipefail
           base="$GITHUB_SHA^1"
-          git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/timing-paths" || exit 1
+          git diff --name-only --diff-filter=d -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/timing-paths" || exit 1
           git show "$base:scripts/ctest_classes.json" > "$RUNNER_TEMP/base-timing-classes.json" 2>/dev/null ||
             : > "$RUNNER_TEMP/base-timing-classes.json"
           python3 -I scripts/timing_tests.py check --manifest scripts/ctest_classes.json \
