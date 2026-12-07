@@ -2,6 +2,8 @@
 // surface for its Metal layer, and frame capture still works. The default host
 // keeps presenting to its layer. No window is involved.
 
+// timing-stress-exempt: the run loop wait is only a bounded deadline for a present; no check depends on how long anything took.
+
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 

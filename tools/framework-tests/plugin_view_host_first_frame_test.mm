@@ -10,6 +10,9 @@
 // tests watch the layer's presentsWithTransaction flag around each present.
 // Windows that stand for a shown host window are ordered in at (-30000, -30000),
 // off every screen; the others are never ordered in.
+//
+// timing-stress-exempt: the clock times an attach for the log and bounds a wait
+// for the window server; no check depends on how long anything took.
 
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
