@@ -28,6 +28,26 @@
 #include "window_host_mac_view.h"
 
 #include <TargetConditionals.h>
+
+// Keeps an Objective-C receiver alive until the end of the enclosing scope. An
+// input method calls into plug-in code, which may close the editor and so
+// release the view's last owner; the method then returns through a view that
+// must still exist.
+namespace {
+struct ScopedKeepAlive {
+#if __has_feature(objc_arc)
+    explicit ScopedKeepAlive(id object) : object_(object) {}
+    __strong id object_;
+#else
+    explicit ScopedKeepAlive(id object) : object_([object retain]) {}
+    ~ScopedKeepAlive() { [object_ release]; }
+    id object_;
+#endif
+    ScopedKeepAlive(const ScopedKeepAlive&) = delete;
+    ScopedKeepAlive& operator=(const ScopedKeepAlive&) = delete;
+};
+} // namespace
+
 #if TARGET_OS_OSX
 
 #include <vellum/canvas/cg_canvas.hpp>
@@ -213,13 +233,17 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (self.trackingArea) [self removeTrackingArea:self.trackingArea];
-    self.trackingArea = [[NSTrackingArea alloc]
+    NSTrackingArea* area = [[NSTrackingArea alloc]
         initWithRect:self.bounds
              options:(NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
                       NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect |
                       NSTrackingCursorUpdate)
                owner:self
             userInfo:nil];
+    self.trackingArea = area;  // the property retains it
+#if !__has_feature(objc_arc)
+    [area release];
+#endif
     [self addTrackingArea:self.trackingArea];
 }
 
@@ -282,6 +306,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)scrollWheel:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     if (!self.rootView) return;
     auto pt = [self localPoint:event];
 
@@ -302,6 +327,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)mouseDown:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     @try {
         try {
             if (!self.rootView) return;
@@ -576,6 +602,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)mouseDragged:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     PULP_TRACE_SCOPE_NAMED("state", "mac_mouse_dragged");
     PULP_TRACE_COUNTER("state", "raw_drag_samples", ++_rawDragSamples);
     @try {
@@ -669,6 +696,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)mouseUp:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     // However this release is routed, the left button is now up. When that ends
     // a press no delivery ended, ask for the frame that settles hover.
     struct LeftButtonUp {
@@ -822,6 +850,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)rightMouseDown:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     @try {
         try {
             if (!self.rootView) return;
@@ -859,6 +888,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 // chord is consumed by the responder chain before View::on_global_key or
 // the script dispatcher, leaving Cmd shortcut listeners silently dead.
 - (BOOL)performKeyEquivalent:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     if (!self.rootView) return NO;
     auto key  = key_code_from_ns(event.keyCode);
     auto mods = modifiers_from_ns_flags(event.modifierFlags);
@@ -899,6 +929,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)keyDown:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     @try {
         try {
             auto key = key_code_from_ns(event.keyCode);
@@ -1070,6 +1101,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 // any view a pointer press is captured by, so Shift pressed mid-drag takes
 // effect without the pointer moving.
 - (void)flagsChanged:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     // Drag motion held for the next frame happened before this key; deliver
     // it first, as mouseUp does, so an older sample cannot arrive after the
     // change and undo the mode it selected.
@@ -1085,6 +1117,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 // importantly musical-typing note-off (without this, computer-keyboard notes
 // stick). Routes the global-key hook (is_down=false) then the focused view.
 - (void)keyUp:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     @try {
         try {
             vellum::view::KeyEvent ke;
@@ -1203,6 +1236,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)mouseMoved:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     @try {
         try {
             if (!self.rootView) return;
@@ -1268,6 +1302,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)mouseExited:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     (void)event;
     // The pointer is off this surface: stop re-resolving for it, and make the
     // first resolve after it returns publish unconditionally.
@@ -1294,6 +1329,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 // ── Trackpad gestures (pinch/rotate) ───────────────────────────────
 
 - (void)magnifyWithEvent:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     if (!self.rootView) return;
     auto pt = [self localPoint:event];
     auto* target = vellum::view::route_passive_pointer(*self.rootView, pt).target;  // null when blocked
@@ -1471,6 +1507,16 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     // to call -prepareForTeardown, cancel any still-queued deferred-click
     // blocks here so a dangling block can never outlive this view.
     [self prepareForTeardown];
+#if !__has_feature(objc_arc)
+    // This file is compiled without ARC, so the retained and copied
+    // properties are released here, and [super dealloc] runs last: without it
+    // NSView never deallocates, so the view, its CAMetalLayer and the layer's
+    // drawables outlive every editor that closes.
+    self.animationTimer = nil;
+    self.trackingArea = nil;
+    self.pointTransform = nil;
+    [super dealloc];
+#endif
 }
 
 @end
