@@ -7,11 +7,18 @@
 
 #include <vellum/graphics/dawn_native_bootstrap.hpp>
 
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -110,9 +117,63 @@ bool validate_surface(
     return true;
 }
 
+// The self-test renders and reads back one frame, which takes well under a
+// second. A step that never returns (a drawable, a GPU wait or a readback the
+// driver never completes) is a hang, not slowness, so a watchdog ends the
+// process after the deadline and names the step it was stuck in, long before
+// a test runner's timeout would kill it without a word.
+//
+// Two environment variables exist for the watchdog's own test:
+// VELLUM_GPU_NATIVE_SELF_TEST_DEADLINE_MS shortens the deadline, and
+// VELLUM_GPU_NATIVE_SELF_TEST_STALL names a step that then never returns.
+// With a step stalled, the deadline starts when that step is reached, so how
+// long the steps before it take on a loaded host cannot change which step the
+// watchdog names.
+constexpr auto kSelfTestDeadline = std::chrono::milliseconds(120'000);
+std::atomic<const char*> g_self_test_step{"starting"};
+std::atomic<bool> g_stalled_step_reached{false};
+
+bool self_test_stall_requested() {
+    return std::getenv("VELLUM_GPU_NATIVE_SELF_TEST_STALL") != nullptr;
+}
+
+std::chrono::milliseconds self_test_deadline() {
+    const char* value = std::getenv("VELLUM_GPU_NATIVE_SELF_TEST_DEADLINE_MS");
+    if (value == nullptr) return kSelfTestDeadline;
+    const long long ms = std::atoll(value);
+    return ms > 0 ? std::chrono::milliseconds(ms) : kSelfTestDeadline;
+}
+
+void self_test_step(const char* step) {
+    g_self_test_step.store(step, std::memory_order_release);
+    const char* stall = std::getenv("VELLUM_GPU_NATIVE_SELF_TEST_STALL");
+    if (stall != nullptr && std::string_view(stall) == step) {
+        g_stalled_step_reached.store(true, std::memory_order_release);
+        for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+}
+
+void start_self_test_watchdog() {
+    const auto deadline = self_test_deadline();
+    const bool wait_for_stall = self_test_stall_requested();
+    std::thread([deadline, wait_for_stall] {
+        while (wait_for_stall && !g_stalled_step_reached.load(std::memory_order_acquire))
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::sleep_for(deadline);
+        std::fprintf(stderr,
+                     "vellum-gpu-native: self-test did not finish within %lld ms; "
+                     "stuck in: %s\n",
+                     static_cast<long long>(deadline.count()),
+                     g_self_test_step.load(std::memory_order_acquire));
+        std::fflush(stderr);
+        _exit(124);
+    }).detach();
+}
+
 int self_test(std::string_view output, bool native_surface) {
     constexpr std::uint32_t width = 640;
     constexpr std::uint32_t height = 400;
+    start_self_test_watchdog();
     @autoreleasepool {
         CAMetalLayer* layer = native_surface
             ? make_metal_layer(width, height, 1.0F)
@@ -123,10 +184,12 @@ int self_test(std::string_view output, bool native_surface) {
         }
 
         std::string error;
+        self_test_step("registering the Dawn bootstrap");
         if (!vellum::app_host::register_native_dawn_bootstrap(&error)) {
             std::cerr << error << '\n';
             return 1;
         }
+        self_test_step("creating the Skia/Dawn surface");
         auto surface = SkiaDawnSurface::create(
             {.width = width,
              .height = height,
@@ -143,6 +206,7 @@ int self_test(std::string_view output, bool native_surface) {
             std::cerr << "semantic addressability check failed\n";
             return 1;
         }
+        self_test_step("rendering the scene");
         if (!surface->render(scene, &error)) {
             std::cerr << error << '\n';
             return 1;
@@ -151,6 +215,7 @@ int self_test(std::string_view output, bool native_surface) {
         std::vector<std::uint8_t> rgba;
         std::uint32_t pixel_width = 0;
         std::uint32_t pixel_height = 0;
+        self_test_step("reading the frame back");
         if (!surface->capture_rgba(rgba, pixel_width, pixel_height, &error)) {
             std::cerr << error << '\n';
             return 1;
@@ -174,6 +239,7 @@ int self_test(std::string_view output, bool native_surface) {
         }
 
         std::vector<std::uint8_t> png;
+        self_test_step("encoding the PNG capture");
         if (!surface->capture_png(png, &error) || png.size() < 1024U ||
             png[0] != 0x89U || png[1] != 0x50U || png[2] != 0x4EU ||
             png[3] != 0x47U) {
@@ -190,6 +256,7 @@ int self_test(std::string_view output, bool native_surface) {
             }
         }
 
+        self_test_step("releasing the surface");
         const auto& evidence = surface->evidence();
         std::cout << "vellum-gpu-native: renderer=" << evidence.renderer
                   << " backend=" << evidence.backend
