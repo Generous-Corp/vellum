@@ -130,6 +130,14 @@ int main(int argc, char** argv) {
         return fail("GPU host factory returned no GPU host");
     if (probe.plugin_view_host() != gpu.get()) return fail("root did not retain its GPU host");
     NSView* parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 64, 64)];
+    // A host parents the editor into a window before the first frame: a view
+    // whose parent is in no window is composited nowhere, so the editor waits
+    // for one instead of presenting. The window is never shown.
+    NSWindow* first_frame_window = [[NSWindow alloc]
+        initWithContentRect:NSMakeRect(-30000, -30000, 64, 64)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    [first_frame_window setReleasedWhenClosed:NO];
+    [first_frame_window.contentView addSubview:parent];
     gpu->attach_to_parent((void*)parent);
     if (live_gpu) {
         if (gpu->presented_frame_count() != 0)
@@ -197,6 +205,8 @@ int main(int argc, char** argv) {
         styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
     [accessibility_window setReleasedWhenClosed:NO];
     [accessibility_window.contentView addSubview:parent];
+    [first_frame_window close];
+    [first_frame_window release];
     // The host lays out the root whenever it changes the viewport or paints,
     // so the button keeps its box through layout rather than through a bounds
     // write the next pass would discard.
