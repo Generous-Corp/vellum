@@ -330,10 +330,10 @@ FRAMEWORK_TEST(a_repaint_right_after_a_frame_waits_for_the_next_refresh) {
                 "refresh %.2f ms)\n",
                 pairs, kCycles, closest_ms, half_ms);
     CHECK(pairs == kCycles);  // control: both frames were painted every cycle
-    // The repaint waits for the next refresh: about one refresh after the
-    // frame. Painted at once, it follows as soon as the frame's own paint
-    // ends, under half a refresh later on this host.
-    CHECK(closest_ms >= 1.5 * half_ms);
+    // The repaint waits for the next refresh, one refresh after the frame's
+    // paint began. Painted at once, it would follow as soon as that paint
+    // ended, which on any host whose paint fits in a refresh is sooner.
+    CHECK(closest_ms >= 2.0 * half_ms - 2.0);
     editor.close();
 }
 
