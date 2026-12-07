@@ -57,6 +57,11 @@ def busy() -> None:
         pass
 
 
+# A run cut off by the budget still counts as a hang once it has run this much
+# longer than the slowest clean run (and at least --hang-floor seconds).
+HANG_FACTOR = 5
+
+
 def count_selected(ctest: str, build_dir: Path, regex: str) -> int:
     result = subprocess.run([ctest, "--test-dir", str(build_dir), "-N", "-R", regex],
                             capture_output=True, text=True)
@@ -82,6 +87,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="run ctest -V and keep every run's output, not only failures")
     parser.add_argument("--timeout", type=float, default=600,
                         help="seconds one run may take before it counts as failed")
+    parser.add_argument("--hang-floor", type=float, default=60,
+                        help="with --budget-seconds: a run the budget cuts off counts as a hang "
+                             "(failed) once it has run at least this long and %dx the slowest "
+                             "clean run" % HANG_FACTOR)
     parser.add_argument("--ctest", default="ctest")
     args = parser.parse_args(argv)
     if (args.iterations < 1 or args.load < 0 or args.timeout <= 0
@@ -110,6 +119,7 @@ def main(argv: list[str] | None = None) -> int:
     passed = failed = 0
     over_budget = False
     checks: collections.Counter[str] = collections.Counter()
+    slowest = 0.0
     started = time.monotonic()
     try:
         for i in range(1, args.iterations + 1):
@@ -124,6 +134,7 @@ def main(argv: list[str] | None = None) -> int:
                 limit = min(limit, left)
             # ctest runs in its own process group, so a timeout stops the test
             # it launched as well, not only ctest.
+            run_started = time.monotonic()
             run = subprocess.Popen(
                 [args.ctest, "--test-dir", str(args.build_dir), "-R", args.regex,
                  "-V" if args.keep_all else "--output-on-failure"],
@@ -133,16 +144,21 @@ def main(argv: list[str] | None = None) -> int:
                 stdout, stderr = run.communicate(timeout=limit)
                 returncode = run.returncode
                 output = stdout + stderr
+                slowest = max(slowest, time.monotonic() - run_started)
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(run.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
                 stdout, stderr = run.communicate()
-                if limit < args.timeout:
+                run_took = time.monotonic() - run_started
+                # A run the budget cut short is discarded only if it had not yet
+                # run implausibly long; one that outlasted HANG_FACTOR times the
+                # slowest clean run (or --hang-floor s) hung, and counts as failed.
+                if limit < args.timeout and run_took < max(args.hang_floor, HANG_FACTOR * slowest):
                     over_budget = True
                     break
-                timed_out = f"run timed out after {args.timeout:g} s"
+                timed_out = f"run timed out after {min(limit, args.timeout):g} s"
                 output = stdout + stderr + f"\nstress_test: {timed_out}\n"
                 returncode = None
             if args.keep_all:

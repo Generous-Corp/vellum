@@ -129,6 +129,16 @@ class StressTestTest(unittest.TestCase):
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn("stress budget exceeded: 0 of 3 runs", result.stdout)
 
+    def test_a_hang_after_the_minimum_runs_fails_instead_of_passing(self) -> None:
+        # Two clean runs reach --min-iterations; run 3 then hangs until the
+        # budget cuts it off. It ran far longer than any clean run, so it is a
+        # hang and fails the step, not a discarded over-budget run.
+        result = self.run_script(5, hang="3", extra=("--budget-seconds", "6", "--min-iterations", "2",
+                                                      "--hang-floor", "2", "--timeout", "60"))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("2 passed, 1 failed", result.stdout)
+        self.assertIn("timed out after", result.stdout)
+
     def test_a_run_that_outlasts_its_budget_stops_and_says_so(self) -> None:
         result = self.run_script(50, extra=("--budget-seconds", "1"), sleep=0.3)
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
