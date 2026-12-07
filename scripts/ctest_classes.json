@@ -738,9 +738,15 @@
       "tools/framework-tests/threejs_modules_test.cpp"
     ],
     "vellum.framework.threejs-render": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/threejs_gpu.hpp",
+      "tools/framework-tests/threejs_harness.hpp",
       "tools/framework-tests/threejs_render_test.cpp"
     ],
     "vellum.framework.threejs-scene": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/threejs_gpu.hpp",
+      "tools/framework-tests/threejs_harness.hpp",
       "tools/framework-tests/threejs_scene_test.cpp"
     ],
     "vellum.framework.v8-engine": [

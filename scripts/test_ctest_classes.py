@@ -189,6 +189,24 @@ def registration_sources(root: Path, tracked: set[str]) -> dict[str, set[str]]:
     return found
 
 
+def included_headers(root: Path, tracked: set[str], sources: set[str]) -> set[str]:
+    """The tracked local headers the C, C++ and Objective-C files among
+    `sources` include, directly or through another included header."""
+    found: set[str] = set()
+    pending = sorted(p for p in sources if p.endswith((".cpp", ".cc", ".mm", ".m", ".c")))
+    seen = set(pending)
+    while pending:
+        path = pending.pop()
+        text = (root / path).read_text(encoding="utf-8", errors="replace")
+        for include in LOCAL_INCLUDE.findall(text):
+            header = os.path.normpath(os.path.join(os.path.dirname(path), include)).replace(os.sep, "/")
+            if header in tracked and header not in seen:
+                seen.add(header)
+                found.add(header)
+                pending.append(header)
+    return found
+
+
 def own_source_problems(document: dict, tracked: list[str], root: Path = ROOT) -> list[str]:
     """A gpu-lane-only test whose own source files its gpu-only-coverage entry
     does not cover: editing the test would not trigger the early proof, so its
@@ -199,8 +217,9 @@ def own_source_problems(document: dict, tracked: list[str], root: Path = ROOT) -
     classes = document["classes"]
     gpu_only = (set(classes["gpu"]) | set(classes["slow"])) - set(document.get("cheap-lane-extra", []))
     coverage = document.get("gpu-only-coverage", {})
-    sources = own_sources(root, set(tracked))
-    derived = registration_sources(root, set(tracked))
+    tracked_set = set(tracked)
+    sources = own_sources(root, tracked_set)
+    derived = registration_sources(root, tracked_set)
     problems = []
     acknowledged = document.get("own-source-unresolved", {})
     if not (isinstance(acknowledged, dict) and list(acknowledged) == sorted(acknowledged)
@@ -219,6 +238,15 @@ def own_source_problems(document: dict, tracked: list[str], root: Path = ROOT) -
                 problems.append(f"{test}: its own sources cannot be derived from a literal registration; "
                                 "register it with literal sources, or list it under own-source-unresolved "
                                 "and name its sources in gpu-only-coverage by hand")
+                continue
+            # A source named by hand brings the local headers it includes.
+            rules = [classifier.glob_rule(glob) for glob in coverage[test] if isinstance(glob, str)]
+            named = {glob for glob in coverage[test] if isinstance(glob, str) and glob in tracked_set}
+            missing = sorted(path for path in included_headers(root, tracked_set, named)
+                             if not any(rule.fullmatch(path) for rule in rules))
+            if missing:
+                problems.append(f"{test}: gpu-only-coverage names its sources by hand but not the "
+                                f"headers they include {missing}")
             continue
         if test in acknowledged:
             problems.append(f"{test}: own-source-unresolved lists a test whose sources are now derived; remove it")
@@ -401,6 +429,21 @@ class CtestClassesTest(unittest.TestCase):
                          + [p for p in own_source_problems(document, tracked, root)[1:]])
         document["own-source-unresolved"] = {"vellum.bar": "the sources come from a variable"}
         self.assertEqual(own_source_problems(document, tracked, root), [])
+        # A source named by hand must bring the headers it includes, directly
+        # or through another header.
+        with_headers, headers_tracked = self.own_source_fixture({
+            "CMakeLists.txt": "set(src main.cpp)\nadd_executable(bar ${src})\n"
+                              "add_test(NAME vellum.bar COMMAND bar)\n",
+            "main.cpp": "#include \"gpu.hpp\"\nint main() {}\n",
+            "gpu.hpp": "#include \"harness.hpp\"\n",
+            "harness.hpp": "\n",
+        })
+        self.assertEqual(own_source_problems(document, headers_tracked, with_headers),
+                         ["vellum.bar: gpu-only-coverage names its sources by hand but not the "
+                          "headers they include ['gpu.hpp', 'harness.hpp']"])
+        document["gpu-only-coverage"]["vellum.bar"] = ["gpu.hpp", "harness.hpp", "main.cpp"]
+        self.assertEqual(own_source_problems(document, headers_tracked, with_headers), [])
+        document["gpu-only-coverage"]["vellum.bar"] = ["main.cpp"]
         # An acknowledgment for a test that is not gpu-lane-only, or that is
         # now derivable, is itself an error.
         document["own-source-unresolved"] = {"vellum.bar": "variable", "vellum.other": "variable"}
