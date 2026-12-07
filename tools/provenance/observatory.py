@@ -1079,7 +1079,7 @@ def verify(
         root, git_base, events, pulp_repo=pulp_repo, vellum_repo=vellum_repo, now=check_now,
     )
     verify_new_event_sources(root, git_base, events, cursor, vellum_repo=vellum_repo,
-                             allow_no_git_base=allow_no_git_base)
+                             allow_no_git_base=allow_no_git_base, queue_group=queue_group)
     gaps = coverage_gaps(
         root=root, mapping=mapping, cursor=cursor, events=events,
         pulp_repo=pulp_repo, vellum_repo=vellum_repo,
@@ -1151,7 +1151,7 @@ def verify(
         # Only the receiver commits the report. A change judged under the
         # coverage policy leaves it as its base had it, and the comparison
         # leaves out every event added after the commit that last wrote it.
-        receiver = refuse_report_edit(root, git_base, queue_group=queue_group)
+        receiver, rewrote = refuse_report_edit(root, git_base, queue_group=queue_group)
         report_writer = last_report_writer(root, "HEAD" if receiver or git_base is None else git_base)
         since = new_event_ids(root, report_writer, events) if report_writer else set()
         if since:
@@ -1178,7 +1178,7 @@ def verify(
     )
     if stale and not (
         vellum_tail_policy == "coverage"
-        and not receiver
+        and not rewrote
         and report_writer
         and report_explained_by_input_change(
             root, report_writer, cursor=cursor, events=committed_events,
@@ -1456,11 +1456,18 @@ def report_explained_by_input_change(
     )
 
 
-def refuse_report_edit(root: Path, git_base: str | None, *, queue_group: bool = False) -> bool:
+def refuse_report_edit(
+    root: Path, git_base: str | None, *, queue_group: bool = False,
+) -> tuple[bool, bool]:
     """A change may not commit the report unless it is the receiver's reconciliation.
 
-    Returns True for the receiver's reconciliation, False when the change
-    leaves the report alone, and raises otherwise.
+    Returns `(anchored, rewrote)`. `anchored` is True when the committed
+    report is the receiver's, so its writer is looked up from HEAD. `rewrote`
+    is True only when this change itself commits the report as the receiver's
+    reconciliation. A change that leaves the report as its base had it, or
+    inherits a receiver's report from an entry ahead in the queue, has `rewrote`
+    False and so keeps the stale-report exception for an input change. Anything
+    else that edits the report is refused.
 
     The receiver is recognised by its content, as the own-commit rule does:
     every path it changes is observatory evidence, and it moves the cursor.
@@ -1473,26 +1480,27 @@ def refuse_report_edit(root: Path, git_base: str | None, *, queue_group: bool = 
     written by an entry ahead is accepted only when every entry that wrote it is
     itself the receiver's evidence-only shape, judged per entry (its whole diff from
     its own first parent), so the rule does not rest on the queue ejecting a bad
-    entry ahead. Outside the queue the whole diff is judged.
+    entry ahead. The entries ahead are walked before the net diff is consulted,
+    because a later entry can restore the report to main's bytes and so hide an
+    earlier entry's edit from the net diff. Outside the queue the whole diff is
+    judged.
     """
     if git_base is None:
-        return False
+        return False, False
 
-    def paths(*args: str) -> list[str]:
-        return [p for p in git(root, "diff-tree" if len(args) == 1 else "diff", *(
-            ("--no-commit-id", "--name-only", "-r", "--no-renames", args[0]) if len(args) == 1
-            else ("--name-only", "--no-renames", *args))).splitlines() if p]
+    def paths(base: str, tip: str) -> list[str]:
+        return [p for p in git(root, "diff", "--name-only", "--no-renames", base, tip).splitlines() if p]
 
     def receiver_shaped(changed: list[str]) -> bool:
         return CURSOR_PATH.as_posix() in changed and all(is_evidence_path(p) for p in changed)
 
     changed = paths(git_base, "HEAD")
-    if not any(path in REPORT_PATHS for path in changed):
-        return False
     own = changed
     if queue_group:
         parents = git(root, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
         if len(parents) != 2:
+            if not any(path in REPORT_PATHS for path in changed):
+                return False, False
             raise ObservatoryError("a merge-queue run must judge a merge of the entry onto its group")
         own = paths(parents[0], "HEAD")
         # Judge each entry ahead as a whole (its group merge, or its commit when
@@ -1506,10 +1514,12 @@ def refuse_report_edit(root: Path, git_base: str | None, *, queue_group: bool = 
                 "an entry ahead of this one in the merge queue wrote the report and is not the "
                 "receiver's evidence-only commit"
             )
-        if not any(path in REPORT_PATHS for path in own):
-            return True  # only receiver-shaped entries ahead wrote the report
+    if not any(path in REPORT_PATHS for path in changed):
+        return False, False
+    if queue_group and not any(path in REPORT_PATHS for path in own):
+        return True, False  # only receiver-shaped entries ahead wrote the report
     if receiver_shaped(own):
-        return True
+        return True, True
     raise ObservatoryError(
         "a change may not commit provenance/pulp-observatory/reports/current.{json,md}: "
         "the receiver regenerates it after landing, and verify compares it with the events "
@@ -1524,10 +1534,57 @@ def commit_exists(root: Path, commit: str) -> bool:
     ).returncode == 0
 
 
+def covered_by_cursor_advance(
+    root: Path, git_base: str, entry_base: str, entry_tip: str, end: str | None,
+) -> set[str]:
+    """Commits an evidence-only change from `entry_base` to `entry_tip` covers by advancing the cursor.
+
+    `end` is the cursor the change leaves. Empty unless every path the change
+    touches is observatory evidence and the cursor moves forward over main.
+    """
+    changed = [
+        path for path in git(root, "diff", "--name-only", "--no-renames", entry_base, entry_tip).splitlines() if path
+    ]
+    if not all(is_evidence_path(path) for path in changed):
+        return set()
+    try:
+        before = json.loads(git(root, "show", f"{entry_base}:{CURSOR_PATH.as_posix()}"))
+        start = str(before["vellum"]["last_scanned_commit"])
+    except (ObservatoryError, KeyError, TypeError, ValueError):
+        start = None
+    # The advance must move forward (start an ancestor of end, and not
+    # equal) and stay on the base: an evidence-only change cannot move
+    # the cursor onto a branch or foreign commit and record that.
+    if (
+        start is not None
+        and end is not None
+        and start != end
+        and commit_exists(root, start)
+        and commit_exists(root, end)
+        and is_ancestor(root, start, end)
+        and is_ancestor(root, end, git_base)
+    ):
+        # Both ends must be positions main itself held: the receiver only
+        # ever moves the cursor to a main tip, which lies on main's
+        # first-parent line. A merged branch commit is an ancestor of main
+        # but was never main's tip.
+        mainline = set(git(root, "rev-list", "--first-parent", git_base).splitlines())
+        if start in mainline and end in mainline:
+            return set(commits_between(root, start, end))
+    return set()
+
+
+def queue_group_entries(root: Path, git_base: str, head: str) -> list[str] | None:
+    """The entries of a merge-queue group, newest first, or None when HEAD is not a two-parent merge."""
+    if len(git(root, "rev-list", "--parents", "-n", "1", head).split()[1:]) != 2:
+        return None
+    return git(root, "rev-list", "--first-parent", f"{git_base}..{head}").splitlines()
+
+
 def verify_new_event_sources(
     root: Path, git_base: str | None, events: list[tuple[Path, dict[str, object]]],
     cursor: dict[str, object], *, vellum_repo: Path | None = None,
-    allow_no_git_base: bool = False,
+    allow_no_git_base: bool = False, queue_group: bool = False,
 ) -> None:
     """A change records Vellum observations only for its own commits.
 
@@ -1541,6 +1598,12 @@ def verify_new_event_sources(
     reconcile does not move the cursor, and any code change breaks the
     evidence-only shape. The event's content is checked against Git by the
     coverage verification as before.
+
+    In a merge-queue run (`queue_group`) HEAD holds the entries ahead as well,
+    so the whole diff would hold their code. Each observation is then
+    attributed to the queue entry that added it, and that entry's own diff and
+    own cursor are judged, so a receiver entry behind an unrelated code entry
+    is still recognised and an entry cannot borrow another's evidence.
 
     The rule judges a change to the Vellum repository itself, so it applies
     only when the observed Vellum history is this checkout's.
@@ -1565,46 +1628,40 @@ def verify_new_event_sources(
     if not added:
         return
     head = git(root, "rev-parse", "HEAD")
-    own = set(commits_between(root, git_base, head))
-    foreign = [event for event in added if str(event["source_commit"]) not in own]
-    if not foreign:
-        return
-    changed = [path for path in git(root, "diff", "--name-only", "--no-renames", git_base, head).splitlines() if path]
-    advanced: set[str] = set()
-    if all(is_evidence_path(path) for path in changed):
-        try:
-            before = json.loads(git(root, "show", f"{git_base}:{CURSOR_PATH.as_posix()}"))
-            start = str(before["vellum"]["last_scanned_commit"])
-        except (ObservatoryError, KeyError, TypeError, ValueError):
-            start = None
-        end = str(cursor["vellum"]["last_scanned_commit"])
-        # The advance must move forward (start an ancestor of end, and not
-        # equal) and stay on the base: an evidence-only change cannot move
-        # the cursor onto a branch or foreign commit and record that.
-        if (
-            start is not None
-            and start != end
-            and commit_exists(root, start)
-            and commit_exists(root, end)
-            and is_ancestor(root, start, end)
-            and is_ancestor(root, end, git_base)
-        ):
-            # Both ends must be positions main itself held: the receiver only
-            # ever moves the cursor to a main tip, which lies on main's
-            # first-parent line. A merged branch commit is an ancestor of main
-            # but was never main's tip.
-            mainline = set(git(root, "rev-list", "--first-parent", git_base).splitlines())
-            if start in mainline and end in mainline:
-                advanced = set(commits_between(root, start, end))
-    refused = sorted(
-        f"{event['event_id']} ({event['source_commit']})"
-        for event in foreign if str(event["source_commit"]) not in advanced
-    )
+    entries = queue_group_entries(root, git_base, head) if queue_group else None
+    refused: list[dict[str, object]] = []
+    if entries is None:
+        own = set(commits_between(root, git_base, head))
+        foreign = [event for event in added if str(event["source_commit"]) not in own]
+        if not foreign:
+            return
+        advanced = covered_by_cursor_advance(
+            root, git_base, git_base, head, str(cursor["vellum"]["last_scanned_commit"]),
+        )
+        refused = [e for e in foreign if str(e["source_commit"]) not in advanced]
+    else:
+        for entry in entries:
+            entry_base = git(root, "rev-parse", f"{entry}^")
+            by_entry = new_event_ids(root, entry_base, events) - new_event_ids(root, entry, events)
+            own = set(commits_between(root, entry_base, entry))
+            foreign = [
+                event for event in added
+                if str(event["event_id"]) in by_entry and str(event["source_commit"]) not in own
+            ]
+            if not foreign:
+                continue
+            try:
+                end = str(json.loads(git(root, "show", f"{entry}:{CURSOR_PATH.as_posix()}"))["vellum"]["last_scanned_commit"])
+            except (ObservatoryError, KeyError, TypeError, ValueError):
+                end = None
+            advanced = covered_by_cursor_advance(root, git_base, entry_base, entry, end)
+            refused.extend(e for e in foreign if str(e["source_commit"]) not in advanced)
     if refused:
         raise ObservatoryError(
             "a change may add Vellum observations only for its own commits; "
             "these name commits outside git_base..HEAD that this change's "
-            "evidence-only cursor advance does not cover: " + ", ".join(refused)
+            "evidence-only cursor advance does not cover: "
+            + ", ".join(sorted(f"{e['event_id']} ({e['source_commit']})" for e in refused))
         )
 
 
