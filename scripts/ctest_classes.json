@@ -715,10 +715,14 @@
       "tools/framework-tests/runtime_effect_names_gpu_test.cpp"
     ],
     "vellum.framework.skia-surface-frames": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/skia_surface_frames_test.cpp",
       "tools/framework-tests/skia_surface_test_support.hpp"
     ],
     "vellum.framework.skia-surface-frames-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/skia_surface_frames_test.cpp",
       "tools/framework-tests/skia_surface_test_support.hpp"
     ],

@@ -116,7 +116,8 @@ def registration_sources(root: Path, tracked: set[str]) -> dict[str, set[str]]:
     """Each literally registered test's own source files, repository-relative:
     the sources of the executable its registration runs (add_executable,
     target_sources, or the SOURCES of vellum_add_framework_test), a script it
-    runs, and the quoted local headers those sources include, keeping only
+    runs, and the quoted local headers those sources include (directly or
+    through another local header), keeping only
     files that live in a test directory or are named as a test. A
     `<name>-required-failure` twin that a CMake loop registers takes the
     sources of `<name>`. A test whose sources a variable names yields none."""
@@ -131,16 +132,6 @@ def registration_sources(root: Path, tracked: set[str]) -> dict[str, set[str]]:
             if candidate in tracked:
                 return candidate
         return None
-
-    def with_headers(paths: set[str]) -> set[str]:
-        for path in sorted(paths):
-            if path.endswith((".cpp", ".cc", ".mm", ".m", ".c")):
-                text = (root / path).read_text(encoding="utf-8", errors="replace")
-                for include in LOCAL_INCLUDE.findall(text):
-                    header = os.path.normpath(f"{os.path.dirname(path)}/{include}").replace(os.sep, "/")
-                    if header in tracked:
-                        paths.add(header)
-        return paths
 
     for relative in sorted(p for p in tracked if p.endswith(("CMakeLists.txt", ".cmake"))):
         if STANDALONE.search(relative):
@@ -185,7 +176,7 @@ def registration_sources(root: Path, tracked: set[str]) -> dict[str, set[str]]:
                     for item in loop[1]:
                         found.setdefault(name.replace("${" + loop[0] + "}", item), set()).update(paths)
     for name in found:
-        found[name] = with_headers(set(found[name]))
+        found[name] = set(found[name]) | included_headers(root, tracked, set(found[name]))
     return found
 
 
@@ -398,6 +389,20 @@ class CtestClassesTest(unittest.TestCase):
                          ["vellum.foo: gpu-only-coverage does not cover its own source ['apps/foo_test.cpp']"])
         document["gpu-only-coverage"]["vellum.foo"] = ["apps/foo_test.cpp"]
         self.assertEqual(own_source_problems(document, tracked, root), [])
+
+    def test_own_sources_follow_headers_through_other_headers(self) -> None:
+        root, tracked = self.own_source_fixture({
+            "tests/CMakeLists.txt": "add_executable(qux qux_test.cpp)\nadd_test(NAME vellum.qux COMMAND qux)\n",
+            "tests/qux_test.cpp": "#include \"support.hpp\"\nint main() {}\n",
+            "tests/support.hpp": "#include \"required.hpp\"\n",
+            "tests/required.hpp": "\n",
+        })
+        self.assertEqual(own_sources(root, set(tracked)),
+                         {"vellum.qux": {"tests/qux_test.cpp", "tests/support.hpp", "tests/required.hpp"}})
+        document = {"classes": {"gpu": ["vellum.qux"], "slow": [], "pr-fast": []},
+                    "gpu-only-coverage": {"vellum.qux": ["tests/qux_test.cpp", "tests/support.hpp"]}}
+        self.assertEqual(own_source_problems(document, tracked, root),
+                         ["vellum.qux: gpu-only-coverage does not cover its own source ['tests/required.hpp']"])
 
     def test_loop_registrations_and_target_file_commands_resolve_their_sources(self) -> None:
         root, tracked = self.own_source_fixture({
