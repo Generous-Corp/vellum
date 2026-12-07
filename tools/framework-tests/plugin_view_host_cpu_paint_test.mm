@@ -204,6 +204,14 @@ void run_queued_frames() {
                                  beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
 }
 
+// Waits until `host` has presented `count` frames, or 0.5 s.
+void wait_for_presents(PluginViewHost& host, std::size_t count) {
+    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:0.5];
+    while (host.presented_frame_count() < count && [end timeIntervalSinceNow] > 0)
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+}
+
 Pixels layer_pixels(PluginViewHost& host) {
     NSView* view = (__bridge NSView*)host.native_handle();
     id contents = view.layer.contents;
@@ -380,6 +388,9 @@ FRAMEWORK_TEST(a_queued_repaint_survives_a_cpu_paint_that_does_not_reach_output)
     CHECK(host->has_pending_dirty_bounds());
     const auto damage = host->pending_dirty_bounds();
     CHECK(damage.x == 2 && damage.y == 3 && damage.width == 10 && damage.height == 11);
+    // The failed frame is retried a refresh later: wait for it, then make sure
+    // no second frame follows.
+    wait_for_presents(*host, before + 1);
     run_queued_frames();
     CHECK(host->presented_frame_count() == before + 1);
     CHECK(!host->has_pending_dirty_bounds());

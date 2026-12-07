@@ -957,6 +957,7 @@ public:
         return paint();
     }
     std::size_t presented_frame_count() const override { return presented_frame_count_; }
+    std::size_t repaints_held_for_refresh() const override { return queued_paints_spaced_; }
     std::vector<uint8_t> capture_back_buffer_png() override {
         if (cpu_paint_) {
             const auto alive = alive_;
