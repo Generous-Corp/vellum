@@ -13512,7 +13512,7 @@
       "class": "test",
       "deadline": "2026-12-07T11:02:09Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "not-applicable",
       "event_id": "vellum-cfb5147d5f9322ca2045ca75cc3a7d1202c6de0a",
       "mapped_contracts": [
         "retained-ui-kernel"
@@ -13524,7 +13524,7 @@
       "class": "test",
       "deadline": "2026-12-07T11:43:34Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "not-applicable",
       "event_id": "vellum-51ece9cff921a8c76c21bbf4ed6215fb03adab2c",
       "mapped_contracts": [
         "retained-ui-kernel"
@@ -13536,7 +13536,7 @@
       "class": "test",
       "deadline": "2026-12-07T11:43:34Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "not-applicable",
       "event_id": "vellum-9756d0c8766c218698e368fcb8f7562f2cfb00d9",
       "mapped_contracts": [
         "retained-ui-kernel"
@@ -13584,7 +13584,7 @@
       "class": "correctness",
       "deadline": "2026-12-07T15:50:00Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "port-required",
       "event_id": "vellum-cb5123c7abeab2db68e7e78434cc83f5d54d73e5",
       "mapped_contracts": [
         "retained-ui-kernel"
@@ -13596,7 +13596,7 @@
       "class": "correctness",
       "deadline": "2026-12-07T20:50:45Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "port-required",
       "event_id": "vellum-e2ca124e9d3245d119de2986f2f3968cbc0c4a8e",
       "mapped_contracts": [
         "retained-ui-kernel"
@@ -13757,12 +13757,12 @@
       "source_repository": "Generous-Corp/vellum"
     }
   ],
-  "generated_at": "2026-12-07T10:50:33Z",
+  "generated_at": "2026-12-07T23:25:05Z",
   "health": "pass",
-  "maximum_pending_age_days": 6.992,
+  "maximum_pending_age_days": 5.069,
   "observatory_effort_percent": 0.0,
   "overdue": 0,
-  "pending": 17,
+  "pending": 12,
   "release_blockers": [],
   "repeated_generic_fixes": {},
   "schema_version": 2,
