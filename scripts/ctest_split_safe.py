@@ -32,7 +32,7 @@ def as_list(value: object) -> list[str]:
     if isinstance(value, bool):
         return []
     if isinstance(value, str):
-        return [value]
+        return [item for item in value.split(";") if item]
     return [str(v) for v in value] if isinstance(value, list) else []
 
 

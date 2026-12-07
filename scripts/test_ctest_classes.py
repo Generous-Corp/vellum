@@ -613,6 +613,7 @@ class PartitionListingTest(unittest.TestCase):
             ("run-serial", "set_tests_properties(t.c PROPERTIES RUN_SERIAL TRUE)\n"),
             ("resource-lock", "set_tests_properties(t.a t.c PROPERTIES RESOURCE_LOCK dev)\n"),
             ("depends", "set_tests_properties(t.a PROPERTIES DEPENDS t.c)\n"),
+            ("multi-value", 'set_tests_properties(t.a PROPERTIES DEPENDS "t.b;t.c")\n'),
         ):
             with self.subTest(constraint=label):
                 out = self.run_step("pass", extra=extra)
@@ -782,6 +783,10 @@ class SplitSafeTest(unittest.TestCase):
         self.assertEqual(self.verdict([test("x", FIXTURES_SETUP=["f"]), test("y", FIXTURES_REQUIRED=["f"])], ["x"], ["y"]), 1)
         self.assertEqual(self.verdict([test("x", DEPENDS=["y"]), test("y")], ["x"], ["y"]), 1)
         self.assertEqual(self.verdict([test("x", DEPENDS=["y"]), test("y")], ["x", "y"], []), 0)
+        # Multi-value properties: as arrays (what ctest prints) or as `;` strings.
+        self.assertEqual(self.verdict([test("x", DEPENDS=["z", "y"]), test("y")], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", DEPENDS="z;y"), test("y")], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", RESOURCE_LOCK="a;l"), test("y", RESOURCE_LOCK="l;b")], ["x"], ["y"]), 1)
         self.assertEqual(self.verdict("not-a-list", ["x"], ["y"]), 2)  # type: ignore[arg-type]
 
 
