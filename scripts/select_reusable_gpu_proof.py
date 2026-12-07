@@ -59,18 +59,47 @@ MAX_AGE = timedelta(hours=6)
 class Decline(Exception):
     """The run must not be reused, with a stable code and human detail."""
 
-    def __init__(self, code: str, detail: str, *, candidate: int | None = None) -> None:
+    def __init__(self, code: str, detail: str, *, candidate: int | None = None,
+                 operation: str | None = None) -> None:
         super().__init__(detail)
         self.code = code
         self.detail = detail
         self.candidate = candidate
+        self.operation = operation
 
     def __str__(self) -> str:
         return self.detail
 
 
-def decline(code: str, detail: str, *, candidate: int | None = None) -> Decline:
-    return Decline(code, detail, candidate=candidate)
+def decline(code: str, detail: str, *, candidate: int | None = None,
+            operation: str | None = None) -> Decline:
+    return Decline(code, detail, candidate=candidate, operation=operation)
+
+
+class OperationFailed(Exception):
+    """An API call, download or receipt decode failed while checking a candidate.
+
+    Not a Decline: like any unexpected error it ends the whole selection (the
+    caller runs the full proof), exactly as before. It only carries the
+    candidate, the failing operation and a code, so the telemetry can say which
+    candidate was lost and whether GitHub or the receipt was at fault.
+    """
+
+    def __init__(self, code: str, operation: str, candidate: int | None, error: BaseException) -> None:
+        super().__init__(f"{operation} failed for run {candidate}: {type(error).__name__}: {error}")
+        self.code = code
+        self.operation = operation
+        self.candidate = candidate
+        self.recorded = False
+
+
+def guarded(operation: str, candidate: int | None, call: Callable[[], Any], *, code: str = "api_error") -> Any:
+    try:
+        return call()
+    except Decline:
+        raise
+    except Exception as error:  # noqa: BLE001 - any doubt means a full proof.
+        raise OperationFailed(code, operation, candidate, error) from error
 
 
 Api = Callable[[str], Any]
@@ -79,10 +108,13 @@ Download = Callable[[str], bytes]
 
 
 def git(root: Path, *arguments: str) -> str:
-    return subprocess.run(
-        ["git", "-C", str(root), *arguments],
-        check=True, text=True, capture_output=True,
-    ).stdout.strip()
+    try:
+        return subprocess.run(
+            ["git", "-C", str(root), *arguments],
+            check=True, text=True, capture_output=True,
+        ).stdout.strip()
+    except (subprocess.CalledProcessError, OSError) as error:
+        raise decline("git_error", f"git {' '.join(arguments)} failed: {error}", operation="git") from error
 
 
 def queue_commit(root: Path, merge_group_sha: str) -> tuple[str, str]:
@@ -151,7 +183,8 @@ def check_run(
     if run.get("status") != "completed" or run.get("conclusion") != "success":
         raise decline("run_not_successful", f"run {run_id} is {run.get('status')}/{run.get('conclusion')}", candidate=run_id)
 
-    jobs = api(f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100")
+    jobs = guarded("list_jobs", run_id, lambda: api(
+        f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100"))
     by_name: dict[str, list[dict[str, Any]]] = {}
     for job in jobs.get("jobs", []):
         by_name.setdefault(job.get("name"), []).append(job)
@@ -169,10 +202,10 @@ def check_run(
                 f"in attempt {job.get('run_attempt')}", candidate=run_id,
             )
 
-    listing = api(
+    listing = guarded("list_artifacts", run_id, lambda: api(
         f"repos/{repository}/actions/runs/{run_id}/artifacts"
         f"?name={RECEIPT_ARTIFACT}&per_page=100"
-    )
+    ))
     artifacts = [
         artifact for artifact in listing.get("artifacts", [])
         if artifact.get("name") == RECEIPT_ARTIFACT
@@ -181,10 +214,14 @@ def check_run(
         and (artifact.get("workflow_run") or {}).get("id") == run_id
     ]
     for artifact in artifacts:
+        archive = guarded("download_receipt", run_id, lambda: download(
+            f"repos/{repository}/actions/artifacts/{artifact['id']}/zip"
+        ))
         try:
-            receipt = read_receipt(download(
-                f"repos/{repository}/actions/artifacts/{artifact['id']}/zip"
-            ))
+            receipt = guarded(
+                "decode_receipt", run_id, lambda: read_receipt(archive),
+                code="receipt_undecodable",
+            )
         except Decline as reason:
             raise decline(reason.code, reason.detail, candidate=run_id) from reason
         if not (positive_int(receipt.get("run_attempt")) and receipt["run_attempt"] == attempt):
@@ -194,14 +231,13 @@ def check_run(
             "event": "pull_request",
             "repository": repository,
             "run_id": run_id,
-            "run_attempt": attempt,
             "tree": tree,
         }
         for key, value in expected.items():
             # type() as well as value: JSON true must not stand in for 1.
             if type(receipt.get(key)) is not type(value) or receipt.get(key) != value:
                 raise decline(
-                    "receipt_mismatch",
+                    f"receipt_{key}_mismatch",
                     f"run {run_id} receipt {key} is {receipt.get(key)!r}, not {value!r}",
                     candidate=run_id,
                 )
@@ -214,15 +250,22 @@ def successful_runs(api: Api, repository: str, head_sha: str) -> list[dict[str, 
     # on the same head (a fork's, a failed attempt) cannot hide the real one.
     runs: list[dict[str, Any]] = []
     for page in range(1, 11):
-        batch = api(
+        batch = guarded("list_runs", None, lambda: api(
             f"repos/{repository}/actions/workflows/gpu-macos.yml/runs"
             f"?event=pull_request&status=success&head_sha={head_sha}"
             f"&per_page=100&page={page}"
-        ).get("workflow_runs", [])
+        )).get("workflow_runs", [])
         runs.extend(batch)
         if len(batch) < 100:
             return runs
     raise decline("too_many_candidates", f"more than 1000 runs on {head_sha}")
+
+
+def decline_record(candidate: int | None, code: str, operation: str | None = None) -> dict[str, Any]:
+    value: dict[str, Any] = {"candidate": candidate, "decision": "decline", "reason_code": code}
+    if operation:
+        value["operation"] = operation
+    return value
 
 
 def select(
@@ -230,12 +273,22 @@ def select(
     now: Clock = lambda: datetime.now(timezone.utc),
     on_reason: Callable[[dict[str, Any]], None] | None = None,
 ) -> int:
-    runs = successful_runs(api, repository, head_sha)
+    try:
+        runs = successful_runs(api, repository, head_sha)
+    except OperationFailed as failure:
+        if on_reason:
+            on_reason(decline_record(failure.candidate, failure.code, failure.operation))
+        failure.recorded = True
+        raise
+    except Decline as reason:
+        if on_reason:
+            on_reason(decline_record(None, reason.code))
+        raise
     reasons = []
     if not runs:
         reason = decline("no_candidate", f"no pull_request run on {head_sha}")
         if on_reason:
-            on_reason({"candidate": None, "decision": "decline", "reason_code": reason.code})
+            on_reason(decline_record(None, reason.code))
         raise reason
     # Newest first: a later attempt or push of the same head is the one that
     # describes the current merge ref.
@@ -254,11 +307,15 @@ def select(
         except Decline as reason:
             reasons.append(str(reason))
             if on_reason:
-                on_reason({
-                    "candidate": reason.candidate,
-                    "decision": "decline",
-                    "reason_code": reason.code,
-                })
+                on_reason(decline_record(reason.candidate, reason.code, reason.operation))
+        except OperationFailed as failure:
+            # Same outcome as any other unexpected error (the whole selection
+            # ends and the caller runs the full proof); the record only keeps
+            # which candidate and which operation were lost.
+            if on_reason:
+                on_reason(decline_record(failure.candidate, failure.code, failure.operation))
+            failure.recorded = True
+            raise
     raise decline("no_reusable_proof", "; ".join(reasons) or f"no pull_request run on {head_sha}")
 
 
@@ -272,44 +329,68 @@ def gh_download(path: str) -> bytes:
     return subprocess.run(["gh", "api", path], check=True, capture_output=True).stdout
 
 
+def write_telemetry(path: Path, payload: dict[str, Any]) -> None:
+    """Best effort: a telemetry failure must never change the decision."""
+    try:
+        path.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+    except Exception as error:  # noqa: BLE001 - telemetry cannot affect reuse.
+        print(f"gpu-proof-reuse telemetry not written: {type(error).__name__}: {error}", file=sys.stderr)
+
+
+def decide(args: argparse.Namespace, record: Callable[[dict[str, Any]], None], records: list[dict[str, Any]]) -> int | None:
+    """Return the run to reuse, or None (a reason has been recorded)."""
+    try:
+        tree, head_sha = queue_commit(args.root, args.merge_group_sha)
+        return select(
+            repository=args.repository, tree=tree, head_sha=head_sha,
+            api=gh_api, download=gh_download, on_reason=record,
+        )
+    except Decline as reason:
+        if not records:
+            record(decline_record(reason.candidate, reason.code, reason.operation))
+        print(f"no reusable proof: {reason}", file=sys.stderr)
+    except OperationFailed as failure:
+        if not failure.recorded:
+            record(decline_record(failure.candidate, failure.code, failure.operation))
+        print(f"no reusable proof: {failure}", file=sys.stderr)
+    except Exception as error:  # noqa: BLE001 - any doubt means a full proof.
+        record(decline_record(None, "api_error"))
+        print(f"no reusable proof: {type(error).__name__}: {error}", file=sys.stderr)
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repository", required=True)
     parser.add_argument("--merge-group-sha", required=True)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--telemetry-file", type=Path)
+    parser.add_argument("--run-id", type=int)
+    parser.add_argument("--run-attempt", type=int)
+    parser.add_argument("--job")
     args = parser.parse_args(argv)
     records: list[dict[str, Any]] = []
+
     def record(value: dict[str, Any]) -> None:
         records.append(value)
         candidate = value.get("candidate")
         suffix = f" candidate={candidate}" if candidate is not None else ""
         print(f"::notice title=gpu-proof-reuse::{value['reason_code']}{suffix}", file=sys.stderr)
-    try:
-        tree, head_sha = queue_commit(args.root, args.merge_group_sha)
-        run_id = select(
-            repository=args.repository, tree=tree, head_sha=head_sha,
-            api=gh_api, download=gh_download, on_reason=record,
-        )
-    except Decline as reason:
-        if not records:
-            record({"candidate": reason.candidate, "decision": "decline", "reason_code": reason.code})
-        print(f"no reusable proof: {reason}", file=sys.stderr)
-        run_id = None
+
+    run_id = decide(args, record, records)
+    if args.telemetry_file:
+        write_telemetry(args.telemetry_file, {
+            "schema": TELEMETRY_SCHEMA,
+            "event": "merge_group",
+            "repository": args.repository,
+            "merge_group_sha": args.merge_group_sha,
+            "run_id": args.run_id,
+            "run_attempt": args.run_attempt,
+            "job": args.job,
+            "records": records,
+        })
+    if run_id is None:
         return NO_REUSE
-    except Exception as error:  # noqa: BLE001 - any doubt means a full proof.
-        record({"candidate": None, "decision": "decline", "reason_code": "api_error"})
-        print(f"no reusable proof: {type(error).__name__}: {error}", file=sys.stderr)
-        return NO_REUSE
-    finally:
-        if args.telemetry_file:
-            args.telemetry_file.write_text(json.dumps({
-                "schema": TELEMETRY_SCHEMA,
-                "event": "merge_group",
-                "repository": args.repository,
-                "merge_group_sha": args.merge_group_sha,
-                "records": records,
-            }, sort_keys=True) + "\n", encoding="utf-8")
     print(run_id)
     return 0
 

@@ -16,6 +16,7 @@ from typing import Any, Callable
 ARTIFACT_PREFIX = "vellum-gpu-proof-reuse-"
 TELEMETRY_FILE = "gpu-proof-reuse.json"
 TELEMETRY_SCHEMA = "vellum.gpu-proof-reuse-telemetry.v1"
+PAGE_SIZE = 100
 Api = Callable[[str], Any]
 Download = Callable[[str], bytes]
 
@@ -35,28 +36,64 @@ def read_artifact(archive: bytes) -> dict[str, Any]:
         if bundle.namelist() != [TELEMETRY_FILE]:
             raise ValueError(f"unexpected telemetry archive contents: {bundle.namelist()!r}")
         value = json.loads(bundle.read(TELEMETRY_FILE).decode("utf-8"))
-    if value.get("schema") != TELEMETRY_SCHEMA or not isinstance(value.get("records"), list):
+    if (
+        not isinstance(value, dict)
+        or value.get("schema") != TELEMETRY_SCHEMA
+        or not isinstance(value.get("records"), list)
+    ):
         raise ValueError("telemetry artifact has an unexpected schema")
     return value
+
+
+def is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def check_record(record: Any) -> tuple[str, str]:
+    """Return (decision, reason_code) or raise ValueError naming the defect."""
+    if not isinstance(record, dict):
+        raise ValueError(f"record is {type(record).__name__}, not an object")
+    decision, code = record.get("decision"), record.get("reason_code")
+    if not isinstance(decision, str) or not isinstance(code, str):
+        raise ValueError("record has no string decision and reason_code")
+    candidate = record.get("candidate")
+    if candidate is not None and not is_int(candidate):
+        raise ValueError("record candidate is neither null nor an integer")
+    return decision, code
+
+
+def list_runs(repository: str, runs: int, api: Api) -> list[dict[str, Any]]:
+    """Read merge-group runs, newest first, page by page until `runs` are held."""
+    found: list[dict[str, Any]] = []
+    page = 1
+    while len(found) < runs:
+        batch = api(
+            f"repos/{repository}/actions/workflows/gpu-macos.yml/runs"
+            f"?event=merge_group&per_page={PAGE_SIZE}&page={page}"
+        ).get("workflow_runs", [])
+        found.extend(batch)
+        if len(batch) < PAGE_SIZE:
+            break
+        page += 1
+    return found[:runs]
 
 
 def report(*, repository: str, runs: int, api: Api, download: Download) -> dict[str, Any]:
     if runs < 1:
         raise ValueError("--runs must be positive")
-    workflow_runs = api(
-        f"repos/{repository}/actions/workflows/gpu-macos.yml/runs"
-        f"?event=merge_group&per_page={runs}"
-    ).get("workflow_runs", [])[:runs]
+    workflow_runs = list_runs(repository, runs, api)
     counts: Counter[str] = Counter()
     decisions: Counter[str] = Counter()
     artifacts_read = 0
     run_ids: list[int] = []
-    seen_records: set[tuple[int, Any, Any, Any]] = set()
+    problems: list[dict[str, Any]] = []
+    stale = 0
     for run in workflow_runs:
         run_id = run.get("id")
-        if not isinstance(run_id, int) or isinstance(run_id, bool):
+        if not is_int(run_id):
             continue
         run_ids.append(run_id)
+        attempt = run.get("run_attempt")
         artifacts = api(
             f"repos/{repository}/actions/runs/{run_id}/artifacts?per_page=100"
         ).get("artifacts", [])
@@ -64,29 +101,43 @@ def report(*, repository: str, runs: int, api: Api, download: Download) -> dict[
             if not isinstance(artifact.get("name"), str) or not artifact["name"].startswith(ARTIFACT_PREFIX):
                 continue
             artifact_id = artifact.get("id")
-            if not isinstance(artifact_id, int) or isinstance(artifact_id, bool) or artifact.get("expired"):
+            if not is_int(artifact_id) or artifact.get("expired"):
                 continue
-            telemetry = read_artifact(download(
-                f"repos/{repository}/actions/artifacts/{artifact_id}/zip"
-            ))
+            where = {"run_id": run_id, "artifact_id": artifact_id}
+            try:
+                telemetry = read_artifact(download(
+                    f"repos/{repository}/actions/artifacts/{artifact_id}/zip"
+                ))
+            except Exception as error:  # noqa: BLE001 - one bad artifact must not hide the rest.
+                problems.append({**where, "error": f"{type(error).__name__}: {error}"})
+                continue
             artifacts_read += 1
-            for record in telemetry["records"]:
-                identity = (run_id, record.get("candidate"), record.get("decision"), record.get("reason_code"))
-                if identity in seen_records:
+            # The payload must name this repository, this run's head and its
+            # current attempt; an earlier attempt's decision is not current.
+            if (
+                telemetry.get("repository") != repository
+                or telemetry.get("run_id") != run_id
+                or telemetry.get("merge_group_sha") != run.get("head_sha")
+                or telemetry.get("run_attempt") != attempt
+            ):
+                stale += 1
+                continue
+            for index, record in enumerate(telemetry["records"]):
+                try:
+                    decision, code = check_record(record)
+                except ValueError as error:
+                    problems.append({**where, "record": index, "error": str(error)})
                     continue
-                seen_records.add(identity)
-                code = record.get("reason_code")
-                decision = record.get("decision")
-                if isinstance(code, str):
-                    counts[code] += 1
-                if isinstance(decision, str):
-                    decisions[decision] += 1
+                counts[code] += 1
+                decisions[decision] += 1
     return {
         "repository": repository,
         "runs_requested": runs,
         "runs_read": len(workflow_runs),
         "run_ids": run_ids,
         "artifacts_read": artifacts_read,
+        "artifacts_not_current": stale,
+        "problems": problems,
         "decisions": dict(sorted(decisions.items())),
         "reason_codes": dict(sorted(counts.items())),
     }

@@ -153,10 +153,32 @@ jobs:
               --before "${EVENT_BEFORE:-}" --summary "${GITHUB_STEP_SUMMARY:-/dev/null}")
             origin="merge-queue"
           else
-            selector=(python3 -I scripts/select_reusable_gpu_proof.py
-              --repository "$GITHUB_REPOSITORY" --merge-group-sha "$GITHUB_SHA"
-              --telemetry-file "${RUNNER_TEMP:-.}/gpu-proof-reuse.json")
             origin="pull-request"
+            # The selector decides whether the required proofs may be skipped,
+            # so it comes from main's tip (like the classifier above), never
+            # from the candidate's own checkout. Without a verified tip that
+            # sits strictly below this commit, the full proof runs.
+            trusted="$RUNNER_TEMP/trusted-select-gpu-proof.py"
+            tip="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$tip" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$tip" "$GITHUB_SHA" &&
+              git show "$tip:scripts/select_reusable_gpu_proof.py" > "$trusted" 2>/dev/null ||
+              trusted=""
+            telemetry="${RUNNER_TEMP:-.}/gpu-proof-reuse.json"
+            if [ -z "$trusted" ]; then
+              selector=(false)
+              printf '{"event":"merge_group","job":"%s","merge_group_sha":"%s","records":[{"candidate":null,"decision":"decline","reason_code":"trusted_selector_unavailable"}],"repository":"%s","run_attempt":%s,"run_id":%s,"schema":"vellum.gpu-proof-reuse-telemetry.v1"}\n' \
+                "${GITHUB_JOB:-}" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "${GITHUB_RUN_ATTEMPT:-0}" "${GITHUB_RUN_ID:-0}" \
+                > "$telemetry" 2>/dev/null || true
+            else
+              selector=(python3 -I "$trusted"
+                --repository "$GITHUB_REPOSITORY" --merge-group-sha "$GITHUB_SHA")
+              # Main's selector may predate the telemetry flags; then none are passed.
+              if grep -q -e '--run-attempt' "$trusted"; then
+                selector+=(--telemetry-file "$telemetry" --job "${GITHUB_JOB:-}"
+                  --run-id "${GITHUB_RUN_ID:-0}" --run-attempt "${GITHUB_RUN_ATTEMPT:-0}")
+              fi
+            fi
           fi
           if run_id="$("${selector[@]}")" && [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
             url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
@@ -497,10 +519,32 @@ jobs:
               --before "${EVENT_BEFORE:-}" --summary "${GITHUB_STEP_SUMMARY:-/dev/null}")
             origin="merge-queue"
           else
-            selector=(python3 -I scripts/select_reusable_gpu_proof.py
-              --repository "$GITHUB_REPOSITORY" --merge-group-sha "$GITHUB_SHA"
-              --telemetry-file "${RUNNER_TEMP:-.}/gpu-proof-reuse.json")
             origin="pull-request"
+            # The selector decides whether the required proofs may be skipped,
+            # so it comes from main's tip (like the classifier above), never
+            # from the candidate's own checkout. Without a verified tip that
+            # sits strictly below this commit, the full proof runs.
+            trusted="$RUNNER_TEMP/trusted-select-gpu-proof.py"
+            tip="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$tip" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$tip" "$GITHUB_SHA" &&
+              git show "$tip:scripts/select_reusable_gpu_proof.py" > "$trusted" 2>/dev/null ||
+              trusted=""
+            telemetry="${RUNNER_TEMP:-.}/gpu-proof-reuse.json"
+            if [ -z "$trusted" ]; then
+              selector=(false)
+              printf '{"event":"merge_group","job":"%s","merge_group_sha":"%s","records":[{"candidate":null,"decision":"decline","reason_code":"trusted_selector_unavailable"}],"repository":"%s","run_attempt":%s,"run_id":%s,"schema":"vellum.gpu-proof-reuse-telemetry.v1"}\n' \
+                "${GITHUB_JOB:-}" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "${GITHUB_RUN_ATTEMPT:-0}" "${GITHUB_RUN_ID:-0}" \
+                > "$telemetry" 2>/dev/null || true
+            else
+              selector=(python3 -I "$trusted"
+                --repository "$GITHUB_REPOSITORY" --merge-group-sha "$GITHUB_SHA")
+              # Main's selector may predate the telemetry flags; then none are passed.
+              if grep -q -e '--run-attempt' "$trusted"; then
+                selector+=(--telemetry-file "$telemetry" --job "${GITHUB_JOB:-}"
+                  --run-id "${GITHUB_RUN_ID:-0}" --run-attempt "${GITHUB_RUN_ATTEMPT:-0}")
+              fi
+            fi
           fi
           if run_id="$("${selector[@]}")" && [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
             url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
@@ -515,9 +559,11 @@ jobs:
 
       - name: Upload GPU proof reuse telemetry
         if: always() && github.event_name == 'merge_group' && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true'
+        # Telemetry only: an upload failure must never fail the proof job.
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-gpu-proof-reuse-${{ github.job }}
+          name: vellum-gpu-proof-reuse-${{ github.job }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/gpu-proof-reuse.json
           if-no-files-found: ignore
 
