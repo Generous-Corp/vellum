@@ -716,12 +716,15 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
                 "$<LINK_LIBRARY:WHOLE_ARCHIVE,vellum-perfetto>")
         endif()
         target_link_libraries("${_library}" INTERFACE Vellum::SkiaDawnProvider ${_unit_links})
-        # The forwarding image: a provider binding keeps the re-export, and it
-        # defines no mirrored symbol.
-        target_sources("${_image}" PRIVATE
-            "${PROJECT_SOURCE_DIR}/tools/mirror/canvas_provider_anchor.cpp")
-        target_include_directories("${_image}" PRIVATE
-            "${VELLUM_MIRROR_SOURCE_DIR}/core/canvas/include")
+        # The forwarding image defines no mirrored symbol. With a canvas unit
+        # in the plan, a binding to the provider's canvas code also makes
+        # loading the image load the provider; the re-export holds either way.
+        if("canvas" IN_LIST VELLUM_MIRROR_UNITS)
+            target_sources("${_image}" PRIVATE
+                "${PROJECT_SOURCE_DIR}/tools/mirror/canvas_provider_anchor.cpp")
+            target_include_directories("${_image}" PRIVATE
+                "${VELLUM_MIRROR_SOURCE_DIR}/core/canvas/include")
+        endif()
         target_compile_features("${_image}" PRIVATE cxx_std_20)
         target_link_libraries("${_image}" PRIVATE vellum-skia-dawn-provider)
         target_link_options("${_image}" PRIVATE

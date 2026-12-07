@@ -909,13 +909,29 @@ def cmd_link_list(args: argparse.Namespace) -> int:
         rules = args.rules.read_text(encoding="utf-8")
     except OSError as error:
         raise UsageError(f"{args.rules}: cannot be read: {error}") from error
+    # The provider always links static libraries (its device and graphics
+    # archives at least); none means the build passed the wrong inputs, and a
+    # list built from them would export nothing the consumers need.
+    archives = [path for path in args.inputs if path.is_file() and path.read_bytes()[:8] == b"!<arch>\n"]
+    if not archives:
+        raise InspectionError(f"none of the {len(args.inputs)} link input(s) is a static library")
     strong = sorted(input_strong(args.inputs, frozenset(args.skip_member)))
+    if not strong:
+        raise InspectionError(f"the {len(args.inputs)} link input(s) define no strong Vellum-owned symbol")
+    # An export list cannot name a symbol with a pattern character or
+    # whitespace literally; such a definition is reported, not exported.
+    listable = [s for s in strong if not any(c in s for c in "*?[]\\") and not any(c.isspace() for c in s)]
+    unlisted = sorted(set(strong) - set(listable))
+    if unlisted:
+        print(f"provider_exports: {len(unlisted)} strong definition(s) not exported, because an export "
+              f"list cannot name them literally:", file=sys.stderr)
+        for symbol in unlisted[:20]:
+            print(f"  {symbol}", file=sys.stderr)
     text = rules.rstrip("\n") + "\n\n# Strong definitions of the provider's own inputs (link-list).\n" + \
-        "".join(literal_pattern(s) + "\n" for s in strong
-                if not any(c in s for c in "*?[]\\") and not any(c.isspace() for c in s))
+        "".join(literal_pattern(s) + "\n" for s in listable)
     if not args.out.is_file() or args.out.read_text(encoding="utf-8") != text:
         args.out.write_text(text, encoding="utf-8")
-    print(f"provider_exports: {len(strong)} strong definition(s) exported from {len(args.inputs)} input(s)",
+    print(f"provider_exports: {len(listable)} strong definition(s) exported from {len(args.inputs)} input(s)",
           file=sys.stderr)
     return 0
 

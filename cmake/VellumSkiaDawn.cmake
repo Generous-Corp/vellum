@@ -297,15 +297,19 @@ function(_vellum_provider_add_link_list)
     foreach(_archive IN LISTS _archives)
         list(APPEND _files "$<TARGET_FILE:${_archive}>")
     endforeach()
+    # Service discovery's Bonjour backend imports the DNSService API, which
+    # can raise the Local Network prompt. Where it ships in its own library
+    # (Vellum::MirrorServiceDiscovery, macOS), its objects stay unexported
+    # here and the link strips them; elsewhere the provider exports them.
+    set(_skip)
+    if(TARGET vellum-mirror-service-discovery)
+        set(_skip --skip-member service_discovery.cpp.o --skip-member bonjour_backend.cpp.o)
+    endif()
     add_custom_command(TARGET vellum-skia-dawn-provider PRE_LINK
         COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/provider_exports.py" link-list
             --rules "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider.rules"
             --out "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider.exports"
-            # Service discovery's Bonjour backend imports the DNSService API,
-            # which can raise the Local Network prompt. It ships in its own
-            # library (Vellum::MirrorServiceDiscovery), so its objects stay
-            # unexported here and the link strips them.
-            --skip-member service_discovery.cpp.o --skip-member bonjour_backend.cpp.o
+            ${_skip}
             ${_files}
         COMMENT "Completing the provider's export list"
         COMMAND_EXPAND_LISTS

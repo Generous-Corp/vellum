@@ -514,5 +514,34 @@ class ConsumerProviderPathTest(unittest.TestCase):
             self.assertIn("VELLUM_TARGET_SYSTEM_NAME was not supplied", missing.stderr)
 
 
+def guarded_block(text: str, condition: str) -> str:
+    """The body of the first `if(<condition>)` block in a CMake file."""
+    start = text.index(f"if({condition})\n")
+    return text[start:text.index("endif()", start)]
+
+
+class MacosOnlyPlanTest(unittest.TestCase):
+    """Parts of the folded macOS shape stay out of other plans."""
+
+    def test_service_discovery_members_are_skipped_only_beside_their_library(self) -> None:
+        # On a system without the discovery library, its classes have no
+        # other home than the provider, so the provider exports them.
+        text = (HERE.parent.parent / "cmake" / "VellumSkiaDawn.cmake").read_text()
+        block = guarded_block(text, "TARGET vellum-mirror-service-discovery")
+        for member in ("service_discovery.cpp.o", "bonjour_backend.cpp.o"):
+            self.assertIn(f"--skip-member {member}", block)
+        self.assertEqual(text.count("--skip-member"), block.count("--skip-member"))
+
+    def test_a_forwarding_image_binds_canvas_only_when_canvas_is_planned(self) -> None:
+        text = (HERE / "VellumMirror.cmake").read_text()
+        block = guarded_block(text, '"canvas" IN_LIST VELLUM_MIRROR_UNITS')
+        self.assertIn("canvas_provider_anchor.cpp", block)
+        self.assertIn('target_sources("${_image}"', block)
+        fold = text[text.index("    if(_vellum_mirror_darwin)\n        # Every unit's objects"):]
+        fold = fold[:fold.index("    elseif(_skia)")]
+        self.assertEqual(fold.count("canvas_provider_anchor.cpp"), block.count("canvas_provider_anchor.cpp"))
+        self.assertEqual(fold.count("core/canvas/include"), block.count("core/canvas/include"))
+
+
 if __name__ == "__main__":
     unittest.main()

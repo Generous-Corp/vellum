@@ -411,7 +411,7 @@ class LinkMapTests(unittest.TestCase):
 
     def test_link_list_leaves_out_a_skipped_archive_member(self) -> None:
         archive = Path(self.tmp.name) / "libevents.a"
-        archive.write_bytes(b"")
+        archive.write_bytes(b"!<arch>\n")
         rules = Path(self.tmp.name) / "rules"
         rules.write_text("_vellum_*\n", encoding="utf-8")
         out = Path(self.tmp.name) / "list"
@@ -423,20 +423,50 @@ class LinkMapTests(unittest.TestCase):
         self.assertIn(pe.literal_pattern(VIEW), lines)
         self.assertNotIn(pe.literal_pattern(RUNTIME), lines)
 
-    def test_link_list_adds_the_strong_definitions_to_the_rules(self) -> None:
+    def link_list_inputs(self) -> tuple[Path, Path, Path, Path]:
         obj = Path(self.tmp.name) / "unit.o"
         obj.write_bytes(b"")
+        archive = Path(self.tmp.name) / "libunit.a"
+        archive.write_bytes(b"!<arch>\n")
         rules = Path(self.tmp.name) / "rules"
         rules.write_text("_vellum_*\n", encoding="utf-8")
-        out = Path(self.tmp.name) / "list"
+        return obj, archive, rules, Path(self.tmp.name) / "list"
+
+    def test_link_list_adds_the_strong_definitions_to_the_rules(self) -> None:
+        obj, archive, rules, out = self.link_list_inputs()
         with mock.patch.object(pe, "run", return_value=nm_m(VIEW, hidden=(STATIC,))):
-            self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out), str(obj)]), 0)
+            self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out),
+                                      str(obj), str(archive)]), 0)
         lines = out.read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines[0], "_vellum_*")
         self.assertIn(pe.literal_pattern(VIEW), lines)
         self.assertNotIn(pe.literal_pattern(STATIC), lines)
         missing = Path(self.tmp.name) / "gone.o"
-        self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out), str(missing)]), 2)
+        self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out),
+                                  str(missing), str(archive)]), 2)
+
+    def test_link_list_fails_without_a_static_library_or_a_strong_definition(self) -> None:
+        obj, archive, rules, out = self.link_list_inputs()
+        with mock.patch.object(pe, "run", return_value=nm_m(VIEW)):
+            # Objects alone: the provider's archives were not passed.
+            self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out), str(obj)]), 2)
+            self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out)]), 2)
+        with mock.patch.object(pe, "run", return_value=nm_m(hidden=(STATIC,))):
+            # Inputs that define nothing exportable.
+            self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out),
+                                      str(obj), str(archive)]), 2)
+        self.assertFalse(out.exists())
+
+    def test_link_list_reports_a_definition_it_cannot_list(self) -> None:
+        obj, archive, rules, out = self.link_list_inputs()
+        odd = "__ZN6vellum4oddsIXadL_Z1fv]EEEvv"
+        with mock.patch.object(pe, "run", return_value=nm_m(VIEW, odd)), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out),
+                                      str(obj), str(archive)]), 0)
+        self.assertIn("1 strong definition(s) not exported", err.getvalue())
+        self.assertIn(odd, err.getvalue())
+        self.assertNotIn(odd, out.read_text(encoding="utf-8"))
 
     def test_a_symbol_compiled_hidden_is_a_definition_marked_hidden(self) -> None:
         obj = Path(self.tmp.name) / "unit.o"
@@ -704,8 +734,11 @@ class LinkedControlTests(unittest.TestCase):
             # As the provider's pre-link step does: the committed rules plus
             # the strong definitions of the link's own inputs.
             link_list = root / "link.exports"
+            # The provider's inputs include static libraries, as a build's do.
+            subprocess.run(["libtool", "-static", "-o", str(root / "libprovider.a"), str(root / "provider.o")],
+                           check=True, capture_output=True)
             self.assertEqual(pe.main(["link-list", "--rules", str(list_file), "--out", str(link_list),
-                                      str(root / "provider.o")]), 0)
+                                      str(root / "libprovider.a")]), 0)
         subprocess.run(["clang++", "-dynamiclib", str(root / "provider.o"),
                         "-o", str(provider), "-install_name",
                         "@rpath/libvellum-skia-dawn-provider-0123456789ab.dylib",
