@@ -1604,6 +1604,11 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", executor)
         self.assertIn("python3 scripts/test_ctest_classes.py", executor)
         self.assertIn("tools/provenance/observatory.py", executor)
+        # A depth-limited PR fetch hides the merge base, so the merge with main
+        # would always fail with "unrelated histories".
+        fetches = [line for line in executor.splitlines() if "git fetch" in line and "refs/pull/" in line]
+        self.assertEqual(len(fetches), 1)
+        self.assertNotIn("--depth", fetches[0])
 
     def test_merge_ahead_reporter_never_checks_out_pr_code(self) -> None:
         reporter = (WORKFLOWS / "merge-ahead-report.yml").read_text(encoding="utf-8")

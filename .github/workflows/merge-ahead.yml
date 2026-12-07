@@ -88,7 +88,7 @@ jobs:
             result_dir="$artifact_root/pr-$pr"
             mkdir -p "$result_dir"
             workspace="$RUNNER_TEMP/merge-ahead-workspace-$pr"
-            git fetch --no-tags --depth=1 origin "+refs/pull/$pr/head:refs/remotes/origin/merge-ahead-pr-$pr"
+            git fetch --no-tags origin "+refs/pull/$pr/head:refs/remotes/origin/merge-ahead-pr-$pr"
             git worktree add --detach "$workspace" "refs/remotes/origin/merge-ahead-pr-$pr"
             check_head="$head"
             first_error=""
