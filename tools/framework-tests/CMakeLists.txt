@@ -1020,7 +1020,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-plugin-view-host-key-ownership-test PRIVATE
         "-framework AppKit")
-    set_tests_properties(vellum.framework.plugin-view-host-key-ownership PROPERTIES TIMEOUT 60)
+    # NSZombieEnabled turns a message to a freed view into an abort, which the
+    # close-from-a-key-handler case relies on.
+    set_tests_properties(vellum.framework.plugin-view-host-key-ownership PROPERTIES TIMEOUT 60
+        ENVIRONMENT "NSZombieEnabled=YES")
 
     # Opening, clicking and closing an editor loads no text-input frameworks.
     # Its own executable, so it always starts in a fresh process: a case that

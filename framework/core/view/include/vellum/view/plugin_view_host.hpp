@@ -304,11 +304,17 @@ public:
     // Present one frame of the current tree NOW, before the host shows the
     // view, so the first thing it composites is that frame rather than the
     // backing layer's colour. `ViewBridge::prepare_first_frame()` calls this
-    // once the document is mounted (content-first open). A host that can paint
-    // without a window (the macOS GPU host draws into its CAMetalLayer) does so
-    // and returns true; one that only paints from the platform's display pass
-    // marks itself dirty, so that first pass draws the tree, and returns false.
-    // Main thread only.
+    // once the document is mounted (content-first open). Main thread only.
+    //
+    // Returns true when the frame was presented. The macOS GPU host paints
+    // synchronously into its CAMetalLayer when its view is in a window, when
+    // it has no parent at all, or when it is offscreen. When its view is
+    // parented into a container that is in no window (an AU view factory opens
+    // the editor before the host puts the container in a window), the frame
+    // would be composited nowhere: it returns false and paints the frame when
+    // the view joins a window. A host that only paints from the platform's
+    // display pass marks itself dirty, so that first pass draws the tree, and
+    // returns false.
     virtual bool present_first_frame() {
         repaint();
         return false;

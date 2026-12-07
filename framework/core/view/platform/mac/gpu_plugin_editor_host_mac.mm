@@ -121,6 +121,25 @@ void add_method(Class cls, SEL selector, const char* return_type, id block) {
 }
 
 // Same, for a method that takes arguments: `types` is the full encoding.
+// Keeps an Objective-C receiver alive until the end of the enclosing scope. An
+// input method calls into plug-in code, which may close the editor and so
+// release the view's last owner; the method then returns through a view that
+// must still exist.
+namespace {
+struct ScopedKeepAlive {
+#if __has_feature(objc_arc)
+    explicit ScopedKeepAlive(id object) : object_(object) {}
+    __strong id object_;
+#else
+    explicit ScopedKeepAlive(id object) : object_([object retain]) {}
+    ~ScopedKeepAlive() { [object_ release]; }
+    id object_;
+#endif
+    ScopedKeepAlive(const ScopedKeepAlive&) = delete;
+    ScopedKeepAlive& operator=(const ScopedKeepAlive&) = delete;
+};
+} // namespace
+
 void add_typed_method(Class cls, SEL selector, const std::string& types, id block) {
     class_addMethod(cls, selector, imp_implementationWithBlock(block), types.c_str());
 }
@@ -534,6 +553,7 @@ void install_key_ownership(Class cls) {
         return super_bool(host, @selector(resignFirstResponder));
     });
     add_typed_method(cls, @selector(keyDown:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
+        const ScopedKeepAlive keep_alive(host);
         View* root = host.rootView;
         if (!editor_should_hold_keyboard(root)) {
             if (NSResponder* next = host.nextResponder) [next keyDown:event];
@@ -552,6 +572,7 @@ void install_key_ownership(Class cls) {
         if (!host_took_keyboard) sync_key_focus(host);
     });
     add_typed_method(cls, @selector(keyUp:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
+        const ScopedKeepAlive keep_alive(host);
         View* root = host.rootView;
         // A release goes where its press went, whatever has focus now. The
         // record ends with the release, on every path.
@@ -571,6 +592,7 @@ void install_key_ownership(Class cls) {
     // before keyDown:, first responder or not. Only a focused text field may
     // claim a plain key; a Command chord reaches the root's global hook.
     add_typed_method(cls, @selector(performKeyEquivalent:), std::string(@encode(BOOL)) + "@:@", ^BOOL(VellumMirrorView* host, NSEvent* event) {
+        const ScopedKeepAlive keep_alive(host);
         View* root = host.rootView;
         // A DAW can claim Space or Return here, before keyDown:, for its
         // transport. While a dialog holds the editor's keyboard, its keys are
@@ -593,7 +615,9 @@ void install_key_ownership(Class cls) {
         key.is_down = true;
         key.is_repeat = event.isARepeat;
         if (root->on_global_key && root->on_global_key(key)) {
-            [host setNeedsDisplay:YES];
+            // The handler may have closed the editor; then there is nothing
+            // left to repaint.
+            if (host.rootView != nullptr) [host setNeedsDisplay:YES];
             return YES;
         }
         script_events::dispatch_global_key(static_cast<int>(key.key), key.modifiers, true);
@@ -602,6 +626,7 @@ void install_key_ownership(Class cls) {
     // A press or release may have focused a text field or ended one.
     for (SEL selector : {@selector(mouseDown:), @selector(mouseUp:)}) {
         add_typed_method(cls, selector, "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
+            const ScopedKeepAlive keep_alive(host);
             super_event(host, selector, event);
             sync_key_focus(host);
         });
@@ -766,7 +791,9 @@ public:
         [view_ removeFromSuperview];
 #if !__has_feature(objc_arc)
         // The constructor's alloc is this host's reference; without the
-        // release the view and its CAMetalLayer outlive the editor.
+        // release the view and its CAMetalLayer outlive the editor. An input
+        // method that closes the editor keeps the view alive itself until it
+        // returns (ScopedKeepAlive).
         [view_ release];
 #endif
         view_ = nil;
@@ -940,7 +967,12 @@ public:
                 return {};
             return render::HeadlessSurface::encode_png(rgba);
         }
-        if (!gpu_ready_ || !gpu_->begin_frame()) return {};
+        if (!gpu_ready_) return {};
+        // A resize requested while the view had no parent is still pending:
+        // apply it, so the capture is at the editor's current size. Nothing
+        // is presented.
+        if (surfaces_stale_) resize_surfaces();
+        if (!gpu_->begin_frame()) return {};
         auto* c = skia_->begin_frame();
         if (!c) { gpu_->end_frame(); return {}; }
         paint_scene(*c);
@@ -1045,9 +1077,6 @@ public:
         layout_scene();
         if (!alive->load(std::memory_order_acquire)) return false;
         queue_stationary_hover_settle();
-        // Both paths answer a pending resize: the GPU surfaces are resized, and
-        // the CPU path clears the flag so presented_current() can hold.
-        if (surfaces_stale_) resize_surfaces();
         if (cpu_paint_) {
             VELLUM_TRACE_SPAN_ARGS("render", "plugin_editor_frame",
                                         "frame", static_cast<int64_t>(presented_frame_count_),
@@ -1083,6 +1112,7 @@ public:
             update_frame_link();
             return reached;
         }
+        if (surfaces_stale_) resize_surfaces();
         decltype(skia_->begin_frame()) c = nullptr;
         {
             VELLUM_TRACE_SPAN("render", "drawable_acquire");
@@ -1218,13 +1248,17 @@ public:
 #else
         VellumMirrorMetalView* view = [[view_ retain] autorelease];
 #endif
-        if (view == nil || view.window == nil) {
+        // An offscreen host's output is its own surface, so it paints wherever
+        // its view is parented; any other host waits for a window. A view
+        // with no parent paints nothing from the queue, as before.
+        const bool waits_for_window = view != nil && !offscreen_ && view.window == nil;
+        if (view == nil || view.superview == nil || waits_for_window) {
             paint_queued_ = false;
             queued_paint_starts_chain_ = false;
             // A dropped frame ends any run of missed frames, so the first miss
             // after the view rejoins a window waits one refresh, not a backoff.
             missed_frames_ = 0;
-            if (view != nil) mark_waiting_for_window(view);
+            if (view != nil && !offscreen_) mark_waiting_for_window(view);
             return;
         }
         queued_paint_missed_ = false;
@@ -1703,12 +1737,7 @@ private:
         CGColorSpaceRelease(cs);
         CGDataProviderRelease(provider);
         if (!image) return false;
-        // Without implicit actions: a layer that is not AppKit's own backing
-        // layer would otherwise cross-fade each CPU frame in.
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
         view_.metalLayer.contents = (__bridge id)image;
-        [CATransaction commit];
         CGImageRelease(image);
         return true;
     }
