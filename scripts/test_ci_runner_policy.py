@@ -1805,7 +1805,7 @@ class RunnerPolicyTests(unittest.TestCase):
         names = list(steps)
         # The check runs after both in-job decisions and before any step that
         # builds or re-checks, so a run on decide's runner never builds there.
-        self.assertEqual(names.index(AGREE_STEP), names.index("Reuse an identical-tree proof") + 1)
+        self.assertEqual(names.index(AGREE_STEP), names.index("Reuse an identical-tree proof") + 2)
         self.assertLess(names.index(AGREE_STEP), names.index("Size builds to this runner"))
         block = steps[AGREE_STEP]
         self.assertIn("        if: needs.decide.result == 'success'\n", block)
