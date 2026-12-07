@@ -85,6 +85,169 @@ def coverage_problems(document: dict, tracked: list[str]) -> list[str]:
     return problems
 
 
+SOURCE_SUFFIXES = (".cpp", ".cc", ".mm", ".m", ".c", ".py", ".cmake", ".sh", ".js", ".mjs")
+TEST_OWNED = re.compile(r"(^|/)(tests?|framework-tests)/|(^|/)(test_[^/]*|[^/]*_test\.[a-z]+)$")
+LOCAL_INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
+
+
+def cmake_commands(text: str) -> list[tuple[str, list[str]]]:
+    """(command, arguments) for each top-level call in a CMake file, comments
+    removed. Quoted arguments lose their quotes; parentheses nest."""
+    text = re.sub(r"(?m)^\s*#.*$", "", text)
+    calls = []
+    for match in re.finditer(r"(?m)^\s*([A-Za-z_]+)\s*\(", text):
+        depth, index = 1, match.end()
+        while index < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[index], 0)
+            index += 1
+        body = text[match.end():index - 1]
+        calls.append((match.group(1).lower(), [a.strip('"') for a in re.findall(r'"[^"]*"|[^\s"]+', body)]))
+    return calls
+
+
+def own_sources(root: Path, tracked: set[str]) -> dict[str, set[str]]:
+    """Registered tests that own at least one test-source file; see
+    registration_sources."""
+    return {name: owned for name, paths in registration_sources(root, tracked).items()
+            if (owned := {p for p in paths if TEST_OWNED.search(p)})}
+
+
+def registration_sources(root: Path, tracked: set[str]) -> dict[str, set[str]]:
+    """Each literally registered test's own source files, repository-relative:
+    the sources of the executable its registration runs (add_executable,
+    target_sources, or the SOURCES of vellum_add_framework_test), a script it
+    runs, and the quoted local headers those sources include (directly or
+    through another local header), keeping only
+    files that live in a test directory or are named as a test. A
+    `<name>-required-failure` twin that a CMake loop registers takes the
+    sources of `<name>`. A test whose sources a variable names yields none."""
+    found: dict[str, set[str]] = {}
+
+    def resolve(directory: str, token: str) -> str | None:
+        token = re.sub(r"^\$\{(?:CMAKE_CURRENT_SOURCE_DIR|PROJECT_SOURCE_DIR)\}/?", "", token)
+        if "$" in token or not token.endswith(SOURCE_SUFFIXES):
+            return None
+        for candidate in (f"{directory}/{token}" if directory else token, token):
+            candidate = os.path.normpath(candidate).replace(os.sep, "/")
+            if candidate in tracked:
+                return candidate
+        return None
+
+    for relative in sorted(p for p in tracked if p.endswith(("CMakeLists.txt", ".cmake"))):
+        if STANDALONE.search(relative):
+            continue
+        directory = os.path.dirname(relative)
+        commands = cmake_commands((root / relative).read_text(encoding="utf-8", errors="replace"))
+        targets: dict[str, set[str]] = {}
+        for command, args in commands:
+            if command in ("add_executable", "target_sources") and args:
+                targets.setdefault(args[0], set()).update(
+                    r for r in (resolve(directory, a) for a in args[1:]) if r)
+        loop: tuple[str, list[str]] | None = None
+        for command, args in commands:
+            if command == "vellum_rmlui_add_test" and args:
+                targets.setdefault(args[0], set()).update(
+                    r for r in (resolve(directory, a) for a in args[1:2]) if r)
+        for command, args in commands:
+            if command == "foreach":
+                loop = (args[0], args[args.index("ITEMS") + 1:]) if "IN" in args and "ITEMS" in args else None
+                continue
+            if command == "endforeach":
+                loop = None
+                continue
+            if command == "vellum_add_framework_test" and args and "SOURCES" in args:
+                sources = args[args.index("SOURCES") + 1:]
+                stop = next((i for i, a in enumerate(sources) if a in ("UNITS", "ARGS")), len(sources))
+                paths = {r for r in (resolve(directory, a) for a in sources[:stop]) if r}
+                found.setdefault(f"vellum.framework.{args[0]}", set()).update(paths)
+            elif command == "add_test" and "NAME" in args and "COMMAND" in args:
+                name = args[args.index("NAME") + 1]
+                run = args[args.index("COMMAND") + 1:]
+                paths: set[str] = set()
+                for token in run[:6]:
+                    token = re.sub(r"^\$<TARGET_FILE:([^>]+)>$", r"\1", token)
+                    paths |= targets.get(token, set())
+                    resolved = resolve(directory, token)
+                    if resolved:
+                        paths.add(resolved)
+                if paths and "$" not in name:
+                    found.setdefault(name, set()).update(paths)
+                elif paths and loop and "${" + loop[0] + "}" in name:
+                    for item in loop[1]:
+                        found.setdefault(name.replace("${" + loop[0] + "}", item), set()).update(paths)
+    for name in found:
+        found[name] = set(found[name]) | included_headers(root, tracked, set(found[name]))
+    return found
+
+
+def included_headers(root: Path, tracked: set[str], sources: set[str]) -> set[str]:
+    """The tracked local headers the C, C++ and Objective-C files among
+    `sources` include, directly or through another included header."""
+    found: set[str] = set()
+    pending = sorted(p for p in sources if p.endswith((".cpp", ".cc", ".mm", ".m", ".c")))
+    seen = set(pending)
+    while pending:
+        path = pending.pop()
+        text = (root / path).read_text(encoding="utf-8", errors="replace")
+        for include in LOCAL_INCLUDE.findall(text):
+            header = os.path.normpath(os.path.join(os.path.dirname(path), include)).replace(os.sep, "/")
+            if header in tracked and header not in seen:
+                seen.add(header)
+                found.add(header)
+                pending.append(header)
+    return found
+
+
+def own_source_problems(document: dict, tracked: list[str], root: Path = ROOT) -> list[str]:
+    """A gpu-lane-only test whose own source files its gpu-only-coverage entry
+    does not cover: editing the test would not trigger the early proof, so its
+    first run anywhere would be the merge group."""
+    spec = importlib.util.spec_from_file_location("classify_gpu_proof", ROOT / "scripts" / "classify_gpu_proof.py")
+    classifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(classifier)
+    classes = document["classes"]
+    gpu_only = (set(classes["gpu"]) | set(classes["slow"])) - set(document.get("cheap-lane-extra", []))
+    coverage = document.get("gpu-only-coverage", {})
+    tracked_set = set(tracked)
+    sources = own_sources(root, tracked_set)
+    derived = registration_sources(root, tracked_set)
+    problems = []
+    acknowledged = document.get("own-source-unresolved", {})
+    if not (isinstance(acknowledged, dict) and list(acknowledged) == sorted(acknowledged)
+            and all(isinstance(r, str) and r.strip() for r in acknowledged.values())):
+        problems.append("own-source-unresolved is not a sorted map of test name to a reason")
+        acknowledged = {}
+    if set(acknowledged) - gpu_only:
+        problems.append(f"own-source-unresolved names tests that are not gpu-lane-only: "
+                        f"{sorted(set(acknowledged) - gpu_only)}")
+    acknowledged = set(acknowledged)
+    for test in sorted(gpu_only & set(coverage)):
+        twin = test[: -len("-required-failure")] if test.endswith("-required-failure") else None
+        own = sources.get(test) or (sources.get(twin) if twin else None) or set()
+        if test not in derived and twin not in derived:
+            if test not in acknowledged:
+                problems.append(f"{test}: its own sources cannot be derived from a literal registration; "
+                                "register it with literal sources, or list it under own-source-unresolved "
+                                "and name its sources in gpu-only-coverage by hand")
+                continue
+            # A source named by hand brings the local headers it includes.
+            rules = [classifier.glob_rule(glob) for glob in coverage[test] if isinstance(glob, str)]
+            named = {glob for glob in coverage[test] if isinstance(glob, str) and glob in tracked_set}
+            missing = sorted(path for path in included_headers(root, tracked_set, named)
+                             if not any(rule.fullmatch(path) for rule in rules))
+            if missing:
+                problems.append(f"{test}: gpu-only-coverage names its sources by hand but not the "
+                                f"headers they include {missing}")
+            continue
+        if test in acknowledged:
+            problems.append(f"{test}: own-source-unresolved lists a test whose sources are now derived; remove it")
+        rules = [classifier.glob_rule(glob) for glob in coverage[test] if isinstance(glob, str)]
+        missing = sorted(path for path in own if not any(rule.fullmatch(path) for rule in rules))
+        if missing:
+            problems.append(f"{test}: gpu-only-coverage does not cover its own source {missing}")
+    return problems
+
+
 def classes_by_test(classes: dict[str, list[str]]) -> dict[str, list[str]]:
     owners: dict[str, list[str]] = {}
     for name, names in classes.items():
@@ -173,6 +336,135 @@ class CtestClassesTest(unittest.TestCase):
         self.assertEqual(coverage_problems(document, tracked), [])
 
     @HAS_MANIFEST
+    def test_every_gpu_lane_only_test_covers_its_own_sources(self) -> None:
+        # Editing a gpu-lane-only test must trigger the early PR-head proof;
+        # otherwise its first run anywhere is the merge group.
+        document = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        tracked = tracked_files()
+        sources = own_sources(ROOT, set(tracked))
+        self.assertIn("tools/framework-tests/plugin_view_host_first_mouse_test.mm",
+                      sources["vellum.framework.plugin-view-host-first-mouse"])
+        self.assertEqual(own_source_problems(document, tracked), [])
+
+    @HAS_MANIFEST
+    def test_an_entry_missing_its_own_source_fails_the_own_source_rule(self) -> None:
+        document = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        tracked = tracked_files()
+        victim = "vellum.framework.plugin-view-host-first-mouse"
+        source = "tools/framework-tests/plugin_view_host_first_mouse_test.mm"
+        coverage = document["gpu-only-coverage"]
+        self.assertIn(source, coverage[victim])
+        dropped = {**document, "gpu-only-coverage": {
+            **coverage, victim: [g for g in coverage[victim] if g != source] or ["CMakeLists.txt"]}}
+        problems = own_source_problems(dropped, tracked)
+        self.assertEqual([p for p in problems if p.startswith(victim + ":")],
+                         [f"{victim}: gpu-only-coverage does not cover its own source ['{source}']"])
+        # The twin that shares the executable is held to the same source.
+        twin = {**document, "gpu-only-coverage": {
+            **coverage, victim + "-required-failure": ["CMakeLists.txt"]}}
+        self.assertTrue(any(p.startswith(victim + "-required-failure:")
+                            for p in own_source_problems(twin, tracked)))
+
+    def own_source_fixture(self, files: dict[str, str]) -> tuple[Path, list[str]]:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for relative, text in files.items():
+            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+            (root / relative).write_text(text, encoding="utf-8")
+        return root, sorted(files)
+
+    def test_a_named_test_file_outside_a_test_directory_is_own_source(self) -> None:
+        self.assertTrue(TEST_OWNED.search("apps/foo_test.cpp"))
+        self.assertTrue(TEST_OWNED.search("foo_test.mm"))
+        self.assertFalse(TEST_OWNED.search("apps/foo.cpp"))
+        root, tracked = self.own_source_fixture({
+            "apps/CMakeLists.txt": "add_executable(foo foo_test.cpp)\nadd_test(NAME vellum.foo COMMAND foo)\n",
+            "apps/foo_test.cpp": "int main() {}\n",
+        })
+        self.assertEqual(own_sources(root, set(tracked)), {"vellum.foo": {"apps/foo_test.cpp"}})
+        document = {"classes": {"gpu": ["vellum.foo"], "slow": [], "pr-fast": []},
+                    "gpu-only-coverage": {"vellum.foo": ["apps/CMakeLists.txt"]}}
+        self.assertEqual(own_source_problems(document, tracked, root),
+                         ["vellum.foo: gpu-only-coverage does not cover its own source ['apps/foo_test.cpp']"])
+        document["gpu-only-coverage"]["vellum.foo"] = ["apps/foo_test.cpp"]
+        self.assertEqual(own_source_problems(document, tracked, root), [])
+
+    def test_own_sources_follow_headers_through_other_headers(self) -> None:
+        root, tracked = self.own_source_fixture({
+            "tests/CMakeLists.txt": "add_executable(qux qux_test.cpp)\nadd_test(NAME vellum.qux COMMAND qux)\n",
+            "tests/qux_test.cpp": "#include \"support.hpp\"\nint main() {}\n",
+            "tests/support.hpp": "#include \"required.hpp\"\n",
+            "tests/required.hpp": "\n",
+        })
+        self.assertEqual(own_sources(root, set(tracked)),
+                         {"vellum.qux": {"tests/qux_test.cpp", "tests/support.hpp", "tests/required.hpp"}})
+        document = {"classes": {"gpu": ["vellum.qux"], "slow": [], "pr-fast": []},
+                    "gpu-only-coverage": {"vellum.qux": ["tests/qux_test.cpp", "tests/support.hpp"]}}
+        self.assertEqual(own_source_problems(document, tracked, root),
+                         ["vellum.qux: gpu-only-coverage does not cover its own source ['tests/required.hpp']"])
+
+    def test_loop_registrations_and_target_file_commands_resolve_their_sources(self) -> None:
+        root, tracked = self.own_source_fixture({
+            "CMakeLists.txt": "add_executable(baz tests/baz_test.cpp)\n"
+                              "foreach(_f IN ITEMS one two)\n"
+                              "    add_test(NAME \"vellum.baz.${_f}\" COMMAND baz \"${_f}\")\n"
+                              "endforeach()\n"
+                              "add_test(NAME vellum.baz-file COMMAND $<TARGET_FILE:baz> --self-test)\n",
+            "tests/baz_test.cpp": "int main() {}\n",
+        })
+        self.assertEqual(sorted(own_sources(root, set(tracked))),
+                         ["vellum.baz-file", "vellum.baz.one", "vellum.baz.two"])
+
+    def test_unresolved_own_sources_fail_unless_acknowledged(self) -> None:
+        root, tracked = self.own_source_fixture({
+            "CMakeLists.txt": "set(src main.cpp)\nadd_executable(bar ${src})\n"
+                              "add_test(NAME vellum.bar COMMAND bar)\n",
+            "main.cpp": "int main() {}\n",
+        })
+        self.assertEqual(own_sources(root, set(tracked)), {})
+        document = {"classes": {"gpu": ["vellum.bar"], "slow": [], "pr-fast": []},
+                    "gpu-only-coverage": {"vellum.bar": ["main.cpp"]}}
+        problems = own_source_problems(document, tracked, root)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("vellum.bar: its own sources cannot be derived"))
+        document["own-source-unresolved"] = {"vellum.bar": ""}
+        self.assertEqual(own_source_problems(document, tracked, root),
+                         ["own-source-unresolved is not a sorted map of test name to a reason"]
+                         + [p for p in own_source_problems(document, tracked, root)[1:]])
+        document["own-source-unresolved"] = {"vellum.bar": "the sources come from a variable"}
+        self.assertEqual(own_source_problems(document, tracked, root), [])
+        # A source named by hand must bring the headers it includes, directly
+        # or through another header.
+        with_headers, headers_tracked = self.own_source_fixture({
+            "CMakeLists.txt": "set(src main.cpp)\nadd_executable(bar ${src})\n"
+                              "add_test(NAME vellum.bar COMMAND bar)\n",
+            "main.cpp": "#include \"gpu.hpp\"\nint main() {}\n",
+            "gpu.hpp": "#include \"harness.hpp\"\n",
+            "harness.hpp": "\n",
+        })
+        self.assertEqual(own_source_problems(document, headers_tracked, with_headers),
+                         ["vellum.bar: gpu-only-coverage names its sources by hand but not the "
+                          "headers they include ['gpu.hpp', 'harness.hpp']"])
+        document["gpu-only-coverage"]["vellum.bar"] = ["gpu.hpp", "harness.hpp", "main.cpp"]
+        self.assertEqual(own_source_problems(document, headers_tracked, with_headers), [])
+        document["gpu-only-coverage"]["vellum.bar"] = ["main.cpp"]
+        # An acknowledgment for a test that is not gpu-lane-only, or that is
+        # now derivable, is itself an error.
+        document["own-source-unresolved"] = {"vellum.bar": "variable", "vellum.other": "variable"}
+        self.assertEqual(len(own_source_problems(document, tracked, root)), 1)
+        derivable, derivable_tracked = self.own_source_fixture({
+            "CMakeLists.txt": "add_executable(bar bar_test.cpp)\nadd_test(NAME vellum.bar COMMAND bar)\n",
+            "bar_test.cpp": "int main() {}\n",
+        })
+        document = {"classes": {"gpu": ["vellum.bar"], "slow": [], "pr-fast": []},
+                    "gpu-only-coverage": {"vellum.bar": ["bar_test.cpp"]},
+                    "own-source-unresolved": {"vellum.bar": "variable"}}
+        stale = own_source_problems(document, derivable_tracked, derivable)
+        self.assertEqual(len(stale), 1)
+        self.assertIn("now derived", stale[0])
+
+    @HAS_MANIFEST
     def test_a_test_leaving_the_cheap_lane_needs_a_coverage_entry(self) -> None:
         # vellum.mirror-install-consumer has no entry because the cheap lane
         # runs it (cheap-lane-extra). Should it ever leave that list, the paths
@@ -257,6 +549,39 @@ class CtestClassesTest(unittest.TestCase):
             if len(present) != 1:
                 wrong[test["name"]] = labels
         self.assertEqual(wrong, {})
+
+
+class PullRequestHeadCoverageTest(unittest.TestCase):
+    """The cheap product check runs after the PR head is merged with main."""
+
+    def test_pr_head_step_merges_current_main_and_preserves_queue_checkout(self) -> None:
+        workflow = PRODUCT_WORKFLOW.read_text(encoding="utf-8")
+        checkout = workflow.split("      - name: Check out full preserved history\n", 1)[1].split(
+            "\n      - name: ", 1
+        )[0]
+        self.assertIn("fetch-depth: 0", checkout)
+        self.assertNotIn("ref:", checkout)
+        step = workflow.split(PR_HEAD_STEP, 1)[1].split("\n      - name: ", 1)[0]
+        self.assertIn("if: github.event_name == 'pull_request'", step)
+        self.assertIn("git fetch --no-tags origin main", step)
+        self.assertIn("git merge --no-commit --no-ff origin/main", step)
+
+    def test_fixture_pr_head_requires_coverage_and_revert_restores_failure(self) -> None:
+        document = {
+            "schema": "vellum.ctest-classes.v1",
+            "classes": {"pr-fast": [], "gpu": ["vellum.fixture.gpu"], "slow": []},
+            "cheap-lane-extra": [],
+            "gpu-only-coverage": {},
+        }
+        tracked = ["fixture/gpu_test.cpp"]
+        missing = ["gpu-lane-only tests without an entry: ['vellum.fixture.gpu']"]
+        self.assertEqual(coverage_problems(document, tracked), missing)
+
+        document["gpu-only-coverage"]["vellum.fixture.gpu"] = ["fixture/gpu_test.cpp"]
+        self.assertEqual(coverage_problems(document, tracked), [])
+
+        del document["gpu-only-coverage"]["vellum.fixture.gpu"]
+        self.assertEqual(coverage_problems(document, tracked), missing)
 
 
 CMAKE = shutil.which("cmake")
@@ -356,6 +681,8 @@ class ClassifierConfigureTest(unittest.TestCase):
 WORKFLOW = ROOT / ".github/workflows/gpu-macos.yml"
 FULL_STEP = "      - name: Run native, capture, and sterile-consumer tests\n"
 CHEAP_STEP = "      - name: Run the pr-fast tests\n"
+PRODUCT_WORKFLOW = ROOT / ".github/workflows/product-quality.yml"
+PR_HEAD_STEP = "      - name: Merge current main into the pull request head\n"
 
 
 def workflow_step(name: str) -> str:

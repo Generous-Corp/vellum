@@ -163,6 +163,12 @@ def checkout_problem(block: dict, covering_step: dict) -> str | None:
             break
         if source_seen and is_judge_step(step):
             continue
+        if source_seen and step == {
+            "name": "Merge current main into the pull request head",
+            "if": "github.event_name == 'pull_request'",
+            "run": "git fetch --no-tags origin main\ngit merge --no-commit --no-ff origin/main\n",
+        }:
+            continue
         uses = step.get("uses", "")
         inputs = step.get("with", {})
         if uses == SETUP_NODE_ACTION:
@@ -509,6 +515,15 @@ class CiLaneTests(unittest.TestCase):
                     self.assertTrue(check(transform))
             self.assertEqual(check(lambda t: t.replace(
                 "          fetch-depth: 0", "          ref: ${{ github.sha }}\n          fetch-depth: 0", 1)), [])
+            merge = (
+                "      - name: Merge current main into the pull request head\n"
+                "        if: github.event_name == 'pull_request'\n"
+                "        run: |\n"
+                "          git fetch --no-tags origin main\n"
+                "          git merge --no-commit --no-ff origin/main\n"
+            )
+            self.assertEqual(check(lambda t: t.replace(
+                "      - name: Set up Node.js\n", merge + "      - name: Set up Node.js\n", 1)), [])
 
     def test_source_mutation_before_coverage_is_rejected(self) -> None:
         quality = LANE_WORKFLOWS["product-quality"]
