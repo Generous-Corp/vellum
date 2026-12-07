@@ -2900,6 +2900,60 @@ class OwnCommitEventTests(unittest.TestCase):
         with self.assertRaisesRegex(observatory.ObservatoryError, "only for its own commits"):
             self.check()
 
+    def merge_group(self, *entries: str) -> None:
+        """A merge-queue group: each entry branch merged, in order, onto main's tip."""
+        run(self.root, "git", "checkout", "-q", "--detach", self.base)
+        for entry in entries:
+            run(self.root, "git", "merge", "-q", "--no-ff", "--no-edit", entry)
+
+    def code_entry(self) -> None:
+        run(self.root, "git", "checkout", "-q", "-b", "code-entry", self.base)
+        write(self.root / "unrelated_entry.txt", "an unrelated code entry\n")
+        self.commit_all("an unrelated code entry")
+
+    def check_group(self, *, queue_group: bool = True) -> None:
+        events = [
+            (path, json.loads(path.read_text()))
+            for path in sorted((self.root / observatory.EVENTS_PATH).glob("*.yaml"))
+        ]
+        cursor = json.loads((self.root / observatory.CURSOR_PATH).read_text())
+        observatory.verify_new_event_sources(self.root, self.base, events, cursor, vellum_repo=self.root,
+                                             queue_group=queue_group)
+
+    def test_a_receiver_entry_behind_an_unrelated_code_entry_is_accepted_in_a_queue_group(self) -> None:
+        self.code_entry()
+        self.coalesce(advance=True, with_code=False)
+        self.merge_group("code-entry", "automation/pulp-observatory-coalesced")
+        with self.assertRaisesRegex(observatory.ObservatoryError, "only for its own commits"):
+            self.check_group(queue_group=False)  # the whole group diff holds the other entry's code
+        self.check_group()
+
+    def test_a_mixed_code_and_evidence_entry_is_refused_in_a_queue_group(self) -> None:
+        self.code_entry()
+        self.coalesce(advance=True, with_code=True)
+        self.merge_group("code-entry", "automation/pulp-observatory-coalesced")
+        with self.assertRaisesRegex(observatory.ObservatoryError, "only for its own commits"):
+            self.check_group()
+
+    def test_an_entry_cannot_borrow_the_evidence_only_shape_of_another_in_a_queue_group(self) -> None:
+        # Entry A is the receiver's evidence-only commit and moves the cursor.
+        # Entry B (code) records main's commit without advancing past it.
+        self.coalesce(advance=True, with_code=False)
+        run(self.root, "git", "checkout", "-q", "-b", "borrower", self.base)
+        write(self.root / "unrelated_entry.txt", "code beside an observation\n")
+        write_json(self.root / observatory.EVENTS_PATH / f"vellum-{self.main_change}.yaml", {
+            "event_id": f"vellum-{self.main_change}", "kind": "observation",
+            "source_repository": self.REPOSITORY, "source_commit": self.main_change,
+        })
+        self.commit_all("code beside an observation")
+        # A records nothing the borrower needs: drop A's event so only B adds it.
+        run(self.root, "git", "checkout", "-q", "automation/pulp-observatory-coalesced")
+        run(self.root, "git", "rm", "-q", f"{observatory.EVENTS_PATH.as_posix()}/vellum-{self.main_change}.yaml")
+        run(self.root, "git", "commit", "-q", "-m", "the receiver records nothing itself")
+        self.merge_group("automation/pulp-observatory-coalesced", "borrower")
+        with self.assertRaisesRegex(observatory.ObservatoryError, "only for its own commits"):
+            self.check_group()
+
     def test_cursor_advance_covers_only_the_commits_it_passes(self) -> None:
         # Advancing the cursor to the root commit's successor does not cover
         # main's later change.
@@ -3330,6 +3384,202 @@ class ReportReceiverOnlyTests(unittest.TestCase):
                 observatory.verify(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum, git_base=self.base,
                                    pulp_target=self.pulp_head, vellum_target=third, vellum_tail_policy=policy,
                                    check_now=now + timedelta(minutes=1), time_budgets="report")
+
+    def queue_group(self, entry_files: dict, name: str) -> tuple[str, str]:
+        """A merge group: an unrelated entry ahead, then this entry merged onto it."""
+        run(self.root, "git", "checkout", "-q", "-b", f"{name}-entry", self.base)
+        for rel, text in entry_files.items():
+            write(self.root / rel, text)
+        write(self.vellum / f"graphics/{name}.cpp", "int x = 1;\n")
+        target = commit_all(self.vellum, f"{name}: main lands another mapped change")
+        now = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=2)
+        return target, now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def merged_group(self, name: str) -> None:
+        run(self.root, "git", "checkout", "-q", "--detach", self.base)
+        write(self.root / "unrelated_entry.txt", "an entry ahead in the queue\n")
+        commit_all(self.root, "an unrelated entry ahead")
+        merged = subprocess.run(["git", "merge", "-q", "--no-ff", "--no-edit", f"{name}-entry"], cwd=self.root,
+                                capture_output=True, text=True)
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+
+    def verify_group(self, target: str, now_text: str, queue_group: bool = True) -> None:
+        now = datetime.strptime(now_text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        observatory.verify(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum, git_base=self.base,
+                           pulp_target=self.pulp_head, vellum_target=target, vellum_tail_policy="coverage",
+                           check_now=now + timedelta(minutes=1), time_budgets="report",
+                           queue_group=queue_group)
+
+    def test_a_queue_group_with_an_unrelated_entry_ahead_still_accepts_the_reconciliation(self) -> None:
+        target, now_text = self.queue_group({}, "receiver")
+        observatory.reconcile(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum,
+                              pulp_target=self.pulp_head, vellum_target=target, now_text=now_text, write=True)
+        commit_all(self.root, "chore(provenance): coalesce Pulp observatory evidence")
+        self.merged_group("receiver")
+        self.verify_group(target, now_text)
+
+    def test_a_pull_request_pairing_an_evidence_commit_with_a_code_commit_is_refused(self) -> None:
+        # Control for the relaxation: the receiver-shaped commit is accepted
+        # alone (above), but another branch cannot smuggle a report edit in
+        # beside code, in a queue group or as a plain pull request.
+        target, now_text = self.queue_group({}, "abuse")
+        observatory.reconcile(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum,
+                              pulp_target=self.pulp_head, vellum_target=target, now_text=now_text, write=True)
+        commit_all(self.root, "evidence-only commit")
+        write(self.root / "code_change.txt", "a separate code commit on the same branch\n")
+        commit_all(self.root, "a code commit")
+        with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
+            self.verify_group(target, now_text, queue_group=False)  # a pull request: HEAD is the branch tip
+        self.merged_group("abuse")
+        with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
+            self.verify_group(target, now_text)  # queue group shape
+
+    def test_an_unrelated_entry_that_rewrites_the_report_is_still_refused(self) -> None:
+        run(self.root, "git", "checkout", "-q", "-b", "group-bad", self.base)
+        path = self.root / observatory.REPORT_JSON_PATH
+        write_json(path, {**json.loads(path.read_text()), "pending": 0})
+        write(self.root / "unrelated_entry.txt", "mixed into the same commit\n")
+        commit_all(self.root, "regenerate the report and change something else")
+        with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
+            self.verify(self.base)
+
+    def test_the_per_entry_rule_applies_only_to_a_queue_group(self) -> None:
+        # The same merge shape, judged without the queue flag, is the whole diff:
+        # a branch that merges main-plus-other-files cannot use the group rule.
+        target, now_text = self.queue_group({}, "flagless")
+        observatory.reconcile(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum,
+                              pulp_target=self.pulp_head, vellum_target=target, now_text=now_text, write=True)
+        commit_all(self.root, "chore(provenance): coalesce Pulp observatory evidence")
+        self.merged_group("flagless")
+        self.verify_group(target, now_text)  # control: accepted as a queue group
+        with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
+            self.verify_group(target, now_text, queue_group=False)
+
+    def test_a_report_written_by_a_non_receiver_entry_ahead_is_refused(self) -> None:
+        # Entry A (ahead) rewrites the report beside code; entry B adds nothing
+        # to the report. B must not accept A's report just because B's own diff
+        # leaves it alone.
+        run(self.root, "git", "checkout", "-q", "--detach", self.base)
+        path = self.root / observatory.REPORT_JSON_PATH
+        write_json(path, {**json.loads(path.read_text()), "pending": 0})
+        write(self.root / "entry_a_code.txt", "entry A changes code and the report\n")
+        commit_all(self.root, "entry A")
+        a_tip = run(self.root, "git", "rev-parse", "HEAD").strip()
+        run(self.root, "git", "checkout", "-q", "-b", "entry-b", self.base)
+        write(self.root / "entry_b.txt", "entry B is unrelated\n")
+        commit_all(self.root, "entry B")
+        run(self.root, "git", "checkout", "-q", "--detach", a_tip)
+        merged = subprocess.run(["git", "merge", "-q", "--no-ff", "--no-edit", "entry-b"], cwd=self.root,
+                                capture_output=True, text=True)
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+        with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
+            observatory.verify(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum, git_base=self.base,
+                               pulp_target=self.pulp_head, vellum_target=self.vellum_head,
+                               vellum_tail_policy="coverage", time_budgets="report", queue_group=True,
+                               check_now=datetime(2026, 10, 11, 1, 0, tzinfo=timezone.utc))
+
+    def test_an_entry_ahead_that_splits_evidence_from_code_is_refused_behind_it(self) -> None:
+        # Entry A lands as one merge holding an evidence-only commit and a code
+        # commit. Judged per commit it looks like the receiver; judged as an
+        # entry it holds code, so B behind it must refuse the report.
+        target, now_text = self.queue_group({}, "split-a")
+        observatory.reconcile(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum,
+                              pulp_target=self.pulp_head, vellum_target=target, now_text=now_text, write=True)
+        commit_all(self.root, "evidence-only commit")
+        write(self.root / "entry_a_code.txt", "code in the same entry\n")
+        commit_all(self.root, "code commit")
+        run(self.root, "git", "checkout", "-q", "-b", "split-b", self.base)
+        write(self.root / "entry_b.txt", "entry B is unrelated\n")
+        commit_all(self.root, "entry B")
+        run(self.root, "git", "checkout", "-q", "--detach", self.base)
+        subprocess.run(["git", "merge", "-q", "--no-ff", "--no-edit", "split-a-entry"], cwd=self.root, check=True)
+        subprocess.run(["git", "merge", "-q", "--no-ff", "--no-edit", "split-b"], cwd=self.root, check=True)
+        with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
+            self.verify_group(target, now_text)
+
+    def test_an_entry_ahead_hiding_a_report_edit_in_a_merge_is_refused_behind_it(self) -> None:
+        # Entry A is an evidence-only commit plus a merge that adds code and
+        # edits the report markdown. Walking commits with --no-merges would
+        # hide that merge; judging the entry whole refuses it.
+        target, now_text = self.queue_group({}, "evil-a")
+        observatory.reconcile(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum,
+                              pulp_target=self.pulp_head, vellum_target=target, now_text=now_text, write=True)
+        commit_all(self.root, "evidence-only commit")
+        run(self.root, "git", "checkout", "-q", "-b", "evil-side", self.base)
+        write(self.root / "side_code.txt", "code brought in by the merge\n")
+        commit_all(self.root, "side code")
+        run(self.root, "git", "checkout", "-q", "evil-a-entry")
+        subprocess.run(["git", "merge", "-q", "--no-ff", "--no-commit", "evil-side"], cwd=self.root, check=True)
+        md = self.root / observatory.REPORT_MD_PATH
+        md.write_text(md.read_text() + "\nedited inside the merge\n")
+        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "merge that edits the report"], cwd=self.root, check=True)
+        run(self.root, "git", "checkout", "-q", "-b", "evil-b", self.base)
+        write(self.root / "entry_b.txt", "entry B is unrelated\n")
+        commit_all(self.root, "entry B")
+        run(self.root, "git", "checkout", "-q", "--detach", self.base)
+        subprocess.run(["git", "merge", "-q", "--no-ff", "--no-edit", "evil-a-entry"], cwd=self.root, check=True)
+        subprocess.run(["git", "merge", "-q", "--no-ff", "--no-edit", "evil-b"], cwd=self.root, check=True)
+        with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
+            self.verify_group(target, now_text)
+
+    def test_a_receiver_entry_does_not_vouch_for_a_non_receiver_entry_ahead(self) -> None:
+        # Entry A (ahead) rewrites the report beside code. Entry B, queued on
+        # top of A, is the receiver's evidence-only commit. B's own diff is
+        # receiver-shaped, but the entries ahead are inspected regardless.
+        run(self.root, "git", "checkout", "-q", "-b", "vouch", self.base)
+        path = self.root / observatory.REPORT_JSON_PATH
+        write_json(path, {**json.loads(path.read_text()), "pending": 0})
+        write(self.root / "entry_a_code.txt", "entry A changes code and the report\n")
+        a_tip = commit_all(self.root, "entry A")
+        write(self.vellum / "graphics/vouch.cpp", "int x = 1;\n")
+        target = commit_all(self.vellum, "main lands another mapped change")
+        now_text = (datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        observatory.reconcile(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum,
+                              pulp_target=self.pulp_head, vellum_target=target, now_text=now_text, write=True)
+        commit_all(self.root, "chore(provenance): coalesce Pulp observatory evidence")
+        run(self.root, "git", "checkout", "-q", "--detach", a_tip)
+        subprocess.run(["git", "merge", "-q", "--no-ff", "--no-edit", "vouch"], cwd=self.root, check=True)
+        with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
+            self.verify_group(target, now_text)
+
+    def test_an_input_change_behind_a_receiver_entry_keeps_the_stale_report_exception(self) -> None:
+        # The receiver's entry ahead wrote the report; this entry changes the
+        # classification deadlines and leaves the report alone, exactly as a
+        # plain pull request may. Inheriting the report must not revoke that.
+        target, now_text = self.queue_group({}, "inherit")
+        observatory.reconcile(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum,
+                              pulp_target=self.pulp_head, vellum_target=target, now_text=now_text, write=True)
+        commit_all(self.root, "chore(provenance): coalesce Pulp observatory evidence")
+        run(self.root, "git", "checkout", "-q", "-b", "inherit-budgets", self.base)
+        self.lengthen_deadlines()
+        commit_all(self.root, "lengthen the classification deadlines")
+        run(self.root, "git", "checkout", "-q", "--detach", self.base)
+        run(self.root, "git", "merge", "-q", "--no-ff", "--no-edit", "inherit-entry")
+        run(self.root, "git", "merge", "-q", "--no-ff", "--no-edit", "inherit-budgets")
+        self.verify_group(target, now_text)
+
+    def test_a_later_entry_restoring_the_report_does_not_hide_an_earlier_report_write(self) -> None:
+        # Entry A rewrites the report beside code; entry B puts it back to
+        # main's bytes. The net diff leaves the report alone, but A still wrote
+        # it and is not the receiver.
+        run(self.root, "git", "checkout", "-q", "--detach", self.base)
+        path = self.root / observatory.REPORT_JSON_PATH
+        write_json(path, {**json.loads(path.read_text()), "pending": 0})
+        write(self.root / "entry_a_code.txt", "entry A changes code and the report\n")
+        a_tip = commit_all(self.root, "entry A")
+        run(self.root, "git", "checkout", "-q", "-b", "restorer", a_tip)
+        run(self.root, "git", "checkout", self.base, "--", observatory.REPORT_JSON_PATH.as_posix())
+        commit_all(self.root, "entry B restores the report")
+        run(self.root, "git", "checkout", "-q", "--detach", a_tip)
+        run(self.root, "git", "merge", "-q", "--no-ff", "--no-edit", "restorer")
+        self.assertEqual(run(self.root, "git", "diff", "--name-only", self.base, "HEAD", "--",
+                             observatory.REPORT_JSON_PATH.as_posix()), "")
+        with self.assertRaisesRegex(observatory.ObservatoryError, "may not commit provenance/pulp-observatory/reports"):
+            observatory.verify(root=self.root, pulp_repo=self.pulp, vellum_repo=self.vellum, git_base=self.base,
+                               pulp_target=self.pulp_head, vellum_target=self.vellum_head,
+                               vellum_tail_policy="coverage", time_budgets="report", queue_group=True,
+                               check_now=datetime(2026, 10, 11, 1, 0, tzinfo=timezone.utc))
 
     def test_a_net_zero_report_edit_on_the_branch_does_not_become_the_anchor(self) -> None:
         # The branch edits the report in a commit dated in the future, next to a

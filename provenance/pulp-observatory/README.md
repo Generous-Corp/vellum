@@ -129,7 +129,11 @@ Only the receiver commits the report. Under the coverage policy (pull
 requests, merge-queue builds and `main`), `verify` refuses a change that edits
 `reports/current.{json,md}`. The exception is the receiver's reconciliation,
 which it recognises by content: only observatory evidence, with the cursor
-moved. `verify` then compares the committed report with the ledger as it stood
+moved. In a merge-queue run (`verify --queue-group`) the change is judged on
+what the entry itself adds, its diff from the group's first parent, because the
+group also carries the entries ahead of it; a report written by an entry ahead
+counts only when that was the receiver's evidence-only commit. `verify` then
+compares the committed report with the ledger as it stood
 at the commit that last wrote the report, leaving out every event added since.
 A pull request that classifies observations by adding resolutions therefore
 leaves the report alone, and two such pull requests merge in either order
