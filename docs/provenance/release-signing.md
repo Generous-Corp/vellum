@@ -187,8 +187,9 @@ accepts exactly one of two closed shapes:
   2026-11-01), may carry it. The owner also waived `v0.2.0`, which carries the same parity state as `v0.1.11`,
   and `v0.2.1` (2026-11-18), `v0.2.2` (2026-11-21), `v0.2.3` (2026-11-25) and `v0.2.4` (2026-11-26), which ship
   the same way while the parity re-freeze remains open. `v0.2.5` ships the same way by a Vellum lead ruling
-  (2026-12-02) under the owner's 2026-11-30 delegation. The list is exact tag names; every later release needs
-  `parity-completion-1.json`.
+  (2026-12-02) under the owner's 2026-11-30 delegation. `v0.2.6` ships the same way by the owner's decision
+  (2026-12-06: the c4a lead recommended "waive v0.2.6" among the owner's pending decisions, and the owner replied
+  "i agree with your recommendations"). The list is exact tag names; every later release needs `parity-completion-1.json`.
   It binds:
   - the promoted commit and tree;
   - the exact-boundary acknowledgement;
