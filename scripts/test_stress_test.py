@@ -44,6 +44,9 @@ FAKE_CTEST = textwrap.dedent("""\
     if str(run) in os.environ.get("FAKE_FAIL", "").split(","):
         print("/w/tools/framework-tests/foo_test.mm:114: CHECK(most <= 1) failed")
         sys.exit(8)
+    if os.environ.get("FAKE_SKIP"):
+        print("1/1 Test #1: foo ......***Skipped   0.00 sec")
+        sys.exit(0)
     print("100% tests passed")
 """)
 
@@ -61,9 +64,9 @@ class StressTestTest(unittest.TestCase):
 
     def run_script(self, iterations: int, selected: int = 1, fail: str = "",
                    extra: tuple[str, ...] = (), hang: str = "",
-                   sleep: float = 0, slow: float = 0) -> subprocess.CompletedProcess[str]:
+                   sleep: float = 0, slow: float = 0, skip: str = "") -> subprocess.CompletedProcess[str]:
         env = {"FAKE_SELECTED": str(selected), "FAKE_FAIL": fail, "FAKE_HANG": hang,
-               "FAKE_SLEEP": str(sleep), "FAKE_SLOW": str(slow),
+               "FAKE_SLEEP": str(sleep), "FAKE_SLOW": str(slow), "FAKE_SKIP": skip,
                "FAKE_STATE": str(self.dir / "state"), "PATH": "/usr/bin:/bin"}
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--build-dir", str(self.dir), "--regex", "foo",
@@ -138,6 +141,11 @@ class StressTestTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("2 passed, 1 failed", result.stdout)
         self.assertIn("timed out after", result.stdout)
+
+    def test_a_skipped_test_is_not_a_passing_run(self) -> None:
+        result = self.run_script(2, skip="1")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("0 passed, 2 failed", result.stdout)
 
     def test_a_run_that_outlasts_its_budget_stops_and_says_so(self) -> None:
         result = self.run_script(50, extra=("--budget-seconds", "1"), sleep=0.3)

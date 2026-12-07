@@ -62,6 +62,9 @@ def busy() -> None:
 HANG_FACTOR = 5
 
 
+SKIPPED = re.compile(r"\*\*\*Skipped|\bNot Run\b|\(Skipped\)")
+
+
 def count_selected(ctest: str, build_dir: Path, regex: str) -> int:
     result = subprocess.run([ctest, "--test-dir", str(build_dir), "-N", "-R", regex],
                             capture_output=True, text=True)
@@ -163,6 +166,10 @@ def main(argv: list[str] | None = None) -> int:
                 returncode = None
             if args.keep_all:
                 (log_dir / f"run-{i:04d}.log").write_text(output)
+            if returncode == 0 and SKIPPED.search(output):
+                # ctest exits 0 for a skipped test; the body never ran.
+                returncode = None
+                timed_out = "run skipped: ctest did not execute the test"
             if returncode == 0:
                 passed += 1
                 continue
