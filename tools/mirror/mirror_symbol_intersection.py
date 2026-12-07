@@ -40,6 +40,7 @@ import json
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 DEFINED = set("TtDdBbSsCcGgRrVvWwIiUu") - set("Uu")
 
@@ -81,38 +82,107 @@ def objc_classes(archive: str) -> set[str]:
 
 
 MAP_OBJECT = re.compile(r"^\[ *(\d+)\] (\S.*)$")
-MAP_RECORD = re.compile(r"^(0x[0-9A-F]+)\t0x[0-9A-F]+\t\[ *(\d+)\] (\S.*)$")
+MAP_RECORD = re.compile(r"^(0x[0-9A-F]+|<<dead>>)\t0x[0-9A-F]+\t\[ *(\d+)\] (\S.*)$")
+MAP_SECTION = re.compile(r"^0x[0-9A-F]+\t0x[0-9A-F]+\t\S+\t\S+$")
+EXPORT_ROW = re.compile(r"^\s+0x[0-9A-Fa-f]+\s+(\S+)(?:\s+\[[^\]]*\])*$")
+REEXPORT_ROW = re.compile(r"^\s+\[re-export\]\s+\S+.*$")
+
+
+def map_output(link_map: str) -> str:
+    """The image a link map was written for: its "# Path:" line, which ld
+    writes relative or absolute depending on how the link named its output."""
+    with open(link_map, "rb") as handle:
+        first = handle.readline().decode("utf-8", errors="replace").rstrip("\n")
+    if not first.startswith("# Path: "):
+        raise SystemExit(f"error: {link_map} is not a linker map")
+    return first[len("# Path: "):].strip()
+
+
+def find_link_map(image: str, directory: str) -> str:
+    """The one link map in `directory` written for `image`, matched by file
+    name. None or more than one is an error, never a skipped measurement."""
+    name = Path(image).name
+    found = [str(path) for path in sorted(Path(directory).glob("vellum-skia-dawn-provider*.map"))
+             if Path(map_output(str(path))).name == name]
+    if len(found) != 1:
+        raise SystemExit(f"error: expected one link map of {name} in {directory}, found {found}")
+    return found[0]
+
+
+def read_map(link_map: str) -> tuple[dict[int, str], list[tuple[int, str]]]:
+    """(input files by index, kept symbol records) from an ld -map file.
+    Every input-file, section and symbol record must parse, each symbol must
+    name a listed input, and the map must end with a newline: a malformed or
+    truncated map is an error, not a smaller measurement."""
+    text = open(link_map, "rb").read().decode("utf-8", errors="replace")
+    if not text.endswith("\n"):
+        raise SystemExit(f"error: {link_map} is truncated")
+    objects: dict[int, str] = {}
+    kept: list[tuple[int, str]] = []
+    section = None
+    for number, line in enumerate(text[:-1].split("\n"), 1):
+        if line in ("# Object files:", "# Sections:", "# Symbols:", "# Dead Stripped Symbols:"):
+            section = line
+            continue
+        if not line or line.startswith("#"):
+            continue
+        if section == "# Object files:":
+            m = MAP_OBJECT.match(line)
+            if not m or int(m.group(1)) in objects:
+                raise SystemExit(f"error: {link_map}:{number}: malformed input-file record")
+            objects[int(m.group(1))] = m.group(2)
+        elif section == "# Sections:":
+            if not MAP_SECTION.match(line):
+                raise SystemExit(f"error: {link_map}:{number}: malformed section record")
+        elif section in ("# Symbols:", "# Dead Stripped Symbols:"):
+            m = MAP_RECORD.match(line)
+            if not m or (m.group(1) == "<<dead>>") != (section == "# Dead Stripped Symbols:") \
+                    or int(m.group(2)) not in objects:
+                raise SystemExit(f"error: {link_map}:{number}: malformed symbol record")
+            if section == "# Symbols:":
+                kept.append((int(m.group(2)), m.group(3)))
+        else:
+            raise SystemExit(f"error: {link_map}:{number}: record outside any section")
+    if not objects or not kept:
+        raise SystemExit(f"error: {link_map} lists no inputs or no symbols")
+    return objects, kept
+
+
+def image_exports(image: str) -> set[str]:
+    """The symbols `image` exports, from a complete `dyld_info -exports`
+    listing. A failed command or an unrecognised row is an error."""
+    result = subprocess.run(["xcrun", "dyld_info", "-exports", image], capture_output=True, text=True,
+                            errors="replace")
+    if result.returncode != 0:
+        raise SystemExit(f"error: dyld_info -exports {image} failed: {result.stderr.strip()[:400]}")
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
+    if len(lines) < 2 or not lines[0].endswith("[arm64]:") or lines[1].strip() != "-exports:":
+        raise SystemExit(f"error: dyld_info -exports {image}: not one arm64 export listing")
+    exported: set[str] = set()
+    for line in lines[2:]:
+        if line.split() == ["offset", "symbol"] or REEXPORT_ROW.match(line):
+            continue
+        m = EXPORT_ROW.match(line)
+        if not m:
+            raise SystemExit(f"error: dyld_info -exports {image}: unrecognised row: {line.strip()[:200]}")
+        exported.add(m.group(1))
+    if not exported:
+        raise SystemExit(f"error: dyld_info -exports {image} listed no exports")
+    return exported
 
 
 def image_mirror_symbols(image: str, link_map: str, inputs: str) -> set[str]:
     """The symbols `image` exports whose kept definition in `link_map` comes
     from an input file matching `inputs`. The map must be the image's own."""
-    text = open(link_map, "rb").read().decode("utf-8", errors="replace")
-    lines = text.split("\n")
-    if not lines[0].startswith("# Path: ") or lines[0][8:].strip().rsplit("/", 1)[-1] != image.rsplit("/", 1)[-1]:
+    if Path(map_output(link_map)).name != Path(image).name:
         raise SystemExit(f"error: {link_map} is not the link map of {image}")
+    objects, kept = read_map(link_map)
     pattern = re.compile(inputs)
-    mirror_inputs: set[int] = set()
-    from_mirror: set[str] = set()
-    section = None
-    for line in lines:
-        if line in ("# Object files:", "# Sections:", "# Symbols:", "# Dead Stripped Symbols:"):
-            section = line
-            continue
-        if section == "# Object files:":
-            m = MAP_OBJECT.match(line)
-            if m and pattern.search(m.group(2)):
-                mirror_inputs.add(int(m.group(1)))
-        elif section == "# Symbols:":
-            m = MAP_RECORD.match(line)
-            if m and int(m.group(2)) in mirror_inputs:
-                from_mirror.add(m.group(3))
+    mirror_inputs = {index for index, path in objects.items() if pattern.search(path)}
     if not mirror_inputs:
         raise SystemExit(f"error: no input of {link_map} matches {inputs!r}; the measurement is blind")
-    out = subprocess.run(["xcrun", "dyld_info", "-exports", image], capture_output=True, text=True,
-                         errors="replace").stdout
-    exported = {f[1] for f in (line.split() for line in out.splitlines()) if len(f) >= 2 and f[0].startswith("0x")}
-    return from_mirror & exported
+    from_mirror = {name for index, name in kept if index in mirror_inputs}
+    return from_mirror & image_exports(image)
 
 
 def demangle(names: set[str]) -> set[str]:
@@ -132,6 +202,8 @@ def main() -> int:
     parser.add_argument("--mirror", nargs="+", default=[])
     parser.add_argument("--mirror-image", help="one image holding the mirror's units with other code")
     parser.add_argument("--mirror-map", help="that image's link map (ld -map)")
+    parser.add_argument("--mirror-map-dir",
+                        help="or a directory holding it: the one map written for the image is used")
     parser.add_argument("--mirror-inputs", default=r"(^|/)libpulp-[^/]*\.a\(",
                         help="regex over the map's input files that marks mirror code")
     parser.add_argument("--native", nargs="+", required=True)
@@ -144,8 +216,10 @@ def main() -> int:
     parser.add_argument("--expect-objc-classes", type=int,
                         help="control: the mirror archives must define exactly this many Objective-C classes")
     args = parser.parse_args()
+    if args.mirror_image and args.mirror_map_dir and not args.mirror_map:
+        args.mirror_map = find_link_map(args.mirror_image, args.mirror_map_dir)
     if bool(args.mirror_image) != bool(args.mirror_map) or not (args.mirror or args.mirror_image):
-        parser.error("give --mirror archives, or --mirror-image with --mirror-map")
+        parser.error("give --mirror archives, or --mirror-image with --mirror-map or --mirror-map-dir")
 
     old = re.compile(rf"(?<![\w]){re.escape(args.old)}::")
     under = re.compile("|".join(rf"(?<![\w]){re.escape(ns)}::" for ns in args.namespace))

@@ -108,22 +108,11 @@ if(NOT _native_archives)
 endif()
 # On macOS the units' objects are linked into the provider beside native
 # code: the mirror side is what the provider exports from the mirror's own
-# archives, read through the provider's link map in the build tree.
+# archives, read through the provider's link map in the build tree (the one
+# map there written for that file; none or several fails the run).
 set(_mirror_image_args)
 if(APPLE)
-    get_filename_component(_provider_file "${_provider}" NAME)
-    file(GLOB _provider_maps "${VELLUM_BUILD_DIR}/vellum-skia-dawn-provider*.map")
-    set(_provider_map "")
-    foreach(_candidate IN LISTS _provider_maps)
-        file(STRINGS "${_candidate}" _map_path LIMIT_COUNT 1)
-        if(_map_path STREQUAL "# Path: ${_provider_file}")
-            set(_provider_map "${_candidate}")
-        endif()
-    endforeach()
-    if(NOT _provider_map)
-        message(FATAL_ERROR "no link map in ${VELLUM_BUILD_DIR} is the map of ${_provider_file}")
-    endif()
-    set(_mirror_image_args --mirror-image "${_provider}" --mirror-map "${_provider_map}")
+    set(_mirror_image_args --mirror-image "${_provider}" --mirror-map-dir "${VELLUM_BUILD_DIR}")
 endif()
 set(_intersection "${Python3_EXECUTABLE}" "${VELLUM_SOURCE_DIR}/tools/mirror/mirror_symbol_intersection.py"
     --old pulp --new vellum --namespace vellum

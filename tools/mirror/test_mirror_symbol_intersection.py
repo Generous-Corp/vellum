@@ -65,12 +65,14 @@ class SymbolIntersectionTest(unittest.TestCase):
         self.assertEqual(self.run_gate(names, "--old-class-prefix", "Pulp", "--new-class-prefix", "VellumMirror",
                                        classes={"mirror.dylib": {"PulpView"}, "native.a": {"VellumMirrorView"}}), 1)
 
-    def image_symbols(self, map_text: str, exports: str, image: str = "/p/libprovider.dylib") -> set[str]:
+    def image_symbols(self, map_text: str, exports: str, image: str = "/p/libprovider.dylib",
+                      returncode: int = 0) -> set[str]:
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             link_map = Path(tmp) / "provider.map"
             link_map.write_text(map_text, encoding="utf-8")
-            with mock.patch.object(si.subprocess, "run", return_value=mock.Mock(stdout=exports)):
+            result = mock.Mock(stdout=exports, stderr="", returncode=returncode)
+            with mock.patch.object(si.subprocess, "run", return_value=result):
                 return si.image_mirror_symbols(image, str(link_map), r"(^|/)libpulp-[^/]*\.a\(")
 
     MAP = ("# Path: libprovider.dylib\n# Arch: arm64\n# Object files:\n[  0] linker synthesized\n"
@@ -94,6 +96,47 @@ class SymbolIntersectionTest(unittest.TestCase):
             self.image_symbols(self.MAP, self.EXPORTS, image="/p/libother.dylib")
         with self.assertRaises(SystemExit):
             self.image_symbols(self.MAP.replace("libpulp-runtime.a", "libsomething.a"), self.EXPORTS)
+
+    def test_a_map_with_an_absolute_path_line_is_found_by_file_name(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            (build / "vellum-skia-dawn-provider-Release.map").write_text(
+                self.MAP.replace("# Path: libprovider.dylib", "# Path: /b/build/libprovider.dylib"), encoding="utf-8")
+            (build / "vellum-skia-dawn-provider-Debug.map").write_text(
+                self.MAP.replace("# Path: libprovider.dylib", "# Path: /b/build/libother.dylib"), encoding="utf-8")
+            found = si.find_link_map("/prefix/lib/libprovider.dylib", str(build))
+            self.assertEqual(Path(found).name, "vellum-skia-dawn-provider-Release.map")
+            # No map of the image, or two, is an error rather than a skipped measurement.
+            with self.assertRaises(SystemExit):
+                si.find_link_map("/prefix/lib/libmissing.dylib", str(build))
+            (build / "vellum-skia-dawn-provider-Copy.map").write_text(self.MAP, encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                si.find_link_map("/prefix/lib/libprovider.dylib", str(build))
+
+    def test_a_failed_or_unrecognised_export_listing_is_an_error(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.image_symbols(self.MAP, self.EXPORTS, returncode=1)
+        with self.assertRaises(SystemExit):
+            self.image_symbols(self.MAP, self.EXPORTS + "garbage row\n")
+        with self.assertRaises(SystemExit):
+            self.image_symbols(self.MAP, "x [arm64]:\n    -exports:\n        offset      symbol\n")
+        with self.assertRaises(SystemExit):
+            self.image_symbols(self.MAP, self.EXPORTS.replace("[arm64]", "[x86_64]"))
+        flags = self.EXPORTS.replace("3logEi\n", "3logEi [weak-def]\n") + \
+            "        [re-export] _wgpuCreateInstance (from libdawn)\n"
+        self.assertEqual(self.image_symbols(self.MAP, flags), {"__ZN6vellum7runtime3logEi"})
+
+    def test_a_malformed_or_truncated_map_is_an_error(self) -> None:
+        for broken in (self.MAP.replace("[  1] __ZN6vellum7runtime3logEi", "__ZN6vellum7runtime3logEi"),
+                       self.MAP.replace("[  1] __ZN6vellum7runtime3logEi", "[  9] __ZN6vellum7runtime3logEi"),
+                       self.MAP.replace("[  1] /b/libpulp-runtime.a(log.o)", "garbage"),
+                       self.MAP.replace("# Sections:\n", "# Sections:\nnot a section\n"),
+                       self.MAP.replace("<<dead>>", "0x00002000"),
+                       self.MAP[:-1]):
+            with self.subTest(broken=broken[-60:]):
+                with self.assertRaises(SystemExit):
+                    self.image_symbols(broken, self.EXPORTS)
 
     def test_an_image_side_takes_part_in_the_gate(self) -> None:
         argv = ["mirror_symbol_intersection.py", "--old", "pulp", "--new", "vellum", "--namespace", "vellum::runtime",
