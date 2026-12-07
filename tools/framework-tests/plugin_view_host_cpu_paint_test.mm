@@ -211,6 +211,7 @@ void wait_for_presents(PluginViewHost& host, std::size_t count) {
         std::printf("waited 1 s for %zu present(s), saw %zu\n", count,
                     host.presented_frame_count());
 }
+
 // A static leaf whose pixels the view keeps (View::set_raster_cached).
 class RasterCachedLeaf : public View {
   public:
