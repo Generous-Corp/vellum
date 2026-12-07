@@ -3,11 +3,20 @@
 # that one image cannot take two Skia/Dawn providers.
 cmake_minimum_required(VERSION 3.24)
 
-foreach(_required VELLUM_SOURCE_DIR VELLUM_BUILD_DIR VELLUM_MIRROR_DEPS_DIR VELLUM_MIRROR_ORIGIN VELLUM_INSTALL_LIBDIR Python3_EXECUTABLE)
+foreach(_required VELLUM_SOURCE_DIR VELLUM_BUILD_DIR VELLUM_MIRROR_DEPS_DIR VELLUM_MIRROR_ORIGIN VELLUM_INSTALL_LIBDIR Python3_EXECUTABLE VELLUM_TARGET_SYSTEM_NAME)
     if(NOT DEFINED ${_required})
         message(FATAL_ERROR "mirror consumer test: ${_required} was not supplied")
     endif()
 endforeach()
+# The build's target system. In script mode APPLE describes the host and
+# CMAKE_SYSTEM_NAME is unset, so neither tells an iOS build from a macOS one.
+# The units fold into the provider, with its link map, and service discovery
+# gets its own image on macOS only.
+if(VELLUM_TARGET_SYSTEM_NAME STREQUAL "Darwin")
+    set(_macos_build TRUE)
+else()
+    set(_macos_build FALSE)
+endif()
 
 # A view unit makes the archive-backed symbol-floor proof mandatory.  Keep the
 # value explicit at the test boundary so CI can supply the provenance-pinned
@@ -106,9 +115,17 @@ file(GLOB _native_archives "${_prefix}/${VELLUM_INSTALL_LIBDIR}/libvellum-*.a")
 if(NOT _native_archives)
     message(FATAL_ERROR "the install carries no native libvellum-*.a archive to intersect")
 endif()
+# On macOS the units' objects are linked into the provider beside native
+# code: the mirror side is what the provider exports from the mirror's own
+# archives, read through the provider's link map in the build tree (the one
+# map there written for that file; none or several fails the run).
+set(_mirror_image_args)
+if(_macos_build)
+    set(_mirror_image_args --mirror-image "${_provider}" --mirror-map-dir "${VELLUM_BUILD_DIR}")
+endif()
 set(_intersection "${Python3_EXECUTABLE}" "${VELLUM_SOURCE_DIR}/tools/mirror/mirror_symbol_intersection.py"
     --old pulp --new vellum --namespace vellum
-    --mirror ${_libraries} --native ${_native_archives})
+    --mirror ${_libraries} ${_mirror_image_args} --native ${_native_archives})
 _run("framework and native symbol intersection" ${_intersection})
 execute_process(COMMAND ${_intersection} --plant RESULT_VARIABLE _planted OUTPUT_QUIET ERROR_QUIET)
 if(NOT _planted EQUAL 1)
@@ -229,7 +246,7 @@ endif()
 find_program(_nm nm REQUIRED)
 set(_provider_census "${Python3_EXECUTABLE}" -I
     "${VELLUM_SOURCE_DIR}/tools/mirror/provider_symbol_census.py"
-    "${_provider}" "${VELLUM_SOURCE_DIR}/cmake/skia_dawn_provider.exports")
+    "${_provider}" "${VELLUM_BUILD_DIR}/vellum-skia-dawn-provider.exports")
 _run("provider export and bind census" ${_provider_census})
 execute_process(COMMAND ${_provider_census} --plant
     RESULT_VARIABLE _plant_result OUTPUT_VARIABLE _plant_stdout ERROR_VARIABLE _plant_stderr)
@@ -237,6 +254,29 @@ if(NOT _plant_result EQUAL 1 OR NOT _plant_stderr MATCHES "provider has 5 unexpe
     message(FATAL_ERROR "provider census did not catch the planted exports:\n${_plant_stdout}\n${_plant_stderr}")
 endif()
 message(STATUS "provider export census negative control: ok")
+# Service discovery ships in its own image on macOS (its Bonjour backend
+# imports the DNSService API, kept out of the provider by the census above).
+# The image must hold the discovery classes: a renamed source would otherwise
+# leave it empty and a consumer would fail to link.
+if(_macos_build)
+    file(GLOB _service_discovery "${_prefix}/mirror/lib/libvellum-mirror-service-discovery*.dylib")
+    list(LENGTH _service_discovery _service_discovery_count)
+    if(NOT _service_discovery_count EQUAL 1)
+        message(FATAL_ERROR "expected one installed service-discovery image, found: ${_service_discovery}")
+    endif()
+    execute_process(COMMAND "${_nm}" -gU ${_service_discovery}
+        RESULT_VARIABLE _sd_result OUTPUT_VARIABLE _sd_nm ERROR_VARIABLE _sd_err)
+    if(NOT _sd_result EQUAL 0)
+        message(FATAL_ERROR "nm on ${_service_discovery} failed: ${_sd_err}")
+    endif()
+    foreach(_class IN ITEMS ServiceBrowser ServicePublisher)
+        string(LENGTH "${_class}" _class_length)
+        if(NOT _sd_nm MATCHES "N6vellum6events${_class_length}${_class}")
+            message(FATAL_ERROR "${_service_discovery} exports no ${_class} symbol of the events unit")
+        endif()
+    endforeach()
+    message(STATUS "service-discovery image exports its classes: ok")
+endif()
 execute_process(COMMAND ${_provider_census} --plant-privacy
     RESULT_VARIABLE _plant_result OUTPUT_VARIABLE _plant_stdout ERROR_VARIABLE _plant_stderr)
 if(NOT _plant_result EQUAL 1

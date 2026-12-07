@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove a generated unexport list invalidates the images that consume it."""
+"""Prove an export or unexport list invalidates the images that link with it."""
 
 from __future__ import annotations
 
@@ -14,19 +14,16 @@ from pathlib import Path
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("cmake") and shutil.which("ninja"),
                      "needs the Darwin linker, CMake and Ninja")
 class UnexportsRelinkTest(unittest.TestCase):
-    def test_mirror_consumers_track_generated_unexport_list(self) -> None:
-        cmake = (Path(__file__).resolve().parent / "VellumMirror.cmake").read_text(encoding="utf-8")
-        self.assertIn(
-            'set_property(TARGET "${_library}" APPEND PROPERTY LINK_DEPENDS\n'
-            '            "${VELLUM_MIRROR_UNEXPORTS}")', cmake)
-
     def test_provider_tracks_its_export_list(self) -> None:
         repo = Path(__file__).resolve().parents[2]
         cmake = (repo / "cmake/VellumSkiaDawn.cmake").read_text(encoding="utf-8")
         self.assertIn('"LINKER:-exported_symbols_list,${_vellum_provider_exports}"', cmake)
+        # The link list is completed by a pre-link step from the rules file,
+        # so the link depends on the rules and on the script that completes it.
         self.assertIn(
             '    set_property(TARGET vellum-skia-dawn-provider APPEND PROPERTY LINK_DEPENDS\n'
-            '        "${_vellum_provider_exports}")', cmake)
+            '        "${_vellum_provider_export_rules_file}"', cmake)
+        self.assertIn("add_custom_command(TARGET vellum-skia-dawn-provider PRE_LINK", cmake)
 
     def test_weak_choc_definition_is_hidden_by_mirror_patterns(self) -> None:
         repo = Path(__file__).resolve().parents[2]
@@ -132,8 +129,12 @@ class GpuRuntimePinnedInterfaceTest(unittest.TestCase):
             git("rev-parse", f"{pin}:gpu-runtime/include"),
             git("rev-parse", "HEAD:gpu-runtime/include"),
         )
-        exports = (repo / "cmake/skia_dawn_provider.exports").read_text(encoding="utf-8")
-        self.assertIn("__ZN11gpu_runtime*", exports)
+        # The gpu_runtime surface ABI consumers bind is a strong definition of
+        # the provider's own device archive, which the pre-link step exports
+        # from every static library the provider links.
+        skia_dawn = (repo / "cmake/VellumSkiaDawn.cmake").read_text(encoding="utf-8")
+        self.assertIn('if(_type STREQUAL "STATIC_LIBRARY")', skia_dawn)
+        self.assertIn('"$<TARGET_FILE:${_archive}>"', skia_dawn)
 
 
 if __name__ == "__main__":
