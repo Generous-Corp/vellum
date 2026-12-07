@@ -36,6 +36,7 @@
 #include <objc/runtime.h>
 #include <objc/message.h>
 #include <algorithm>
+#include <cassert>
 #include <mutex>
 #include <atomic>
 #include <chrono>
@@ -139,14 +140,16 @@ struct ScopedKeepAlive {
     ScopedKeepAlive& operator=(const ScopedKeepAlive&) = delete;
 };
 
-// The retained layers of every CPU-painted editor in this image: the cached
-// pixels of View::set_raster_cached() views and of cacheable
-// Canvas::begin_layer() layers. One store for the image's lifetime, so a
-// cached layer is reused on later frames and by an editor opened later, which
-// finds its handle still valid instead of rasterizing the content again. Its
-// LRU budget bounds what it keeps. Used on the main thread only, like every
-// paint.
+// The retained layers of every CPU-painted editor in this image, for the CPU
+// raster path only (a GPU editor's layers live in its SkiaSurface's own
+// store): the cached pixels of View::set_raster_cached() views and of
+// cacheable Canvas::begin_layer() layers. One store for the image's lifetime,
+// so a cached layer is reused on later frames and by an editor opened later,
+// which finds its handle still valid instead of rasterizing the content again.
+// Its LRU budget, a count of layers, bounds what it keeps. The store is not
+// synchronized: it is used on the main thread only, like every paint.
 const std::shared_ptr<canvas::SkiaCanvas::RetainedLayerStore>& cpu_retained_layers() {
+    assert([NSThread isMainThread]);
     static const auto store = canvas::SkiaCanvas::create_retained_layer_store();
     return store;
 }
