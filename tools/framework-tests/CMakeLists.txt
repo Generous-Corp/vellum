@@ -495,6 +495,27 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
             "-framework AppKit" "-framework QuartzCore")
         set_tests_properties(vellum.framework.plugin-view-host-first-frame PROPERTIES TIMEOUT 120)
         vellum_framework_gpu_probe(plugin-view-host-first-frame)
+        # An editor that asks for no GPU paints on the CPU, and a failed GPU
+        # initialization falls back to it. One window at (-30000, -30000).
+        vellum_add_framework_test(plugin-view-host-cpu-paint
+            SOURCES plugin_view_host_cpu_paint_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-cpu-paint-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_link_libraries(vellum-framework-plugin-view-host-cpu-paint-test PRIVATE
+            "-framework AppKit" "-framework QuartzCore" "-framework ImageIO")
+        set_tests_properties(vellum.framework.plugin-view-host-cpu-paint PROPERTIES TIMEOUT 120)
+        vellum_framework_gpu_probe(plugin-view-host-cpu-paint)
+        if(VELLUM_REQUIRE_GPU)
+            add_test(NAME vellum.framework.plugin-view-host-cpu-paint-reference-required-failure
+                COMMAND "${CMAKE_COMMAND}"
+                    -DTEST_EXECUTABLE=$<TARGET_FILE:vellum-framework-plugin-view-host-cpu-paint-test>
+                    -DTEST_ENVIRONMENT=VELLUM_TEST_CPU_REFERENCE_GPU_FAILS=1
+                    "-DEXPECTED_OUTPUT=FAIL no GPU for the reference frame"
+                    -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+            set_tests_properties(vellum.framework.plugin-view-host-cpu-paint-reference-required-failure
+                PROPERTIES LABELS framework TIMEOUT 120)
+        endif()
         # A plug-in editor's host view takes the first press in a non-key
         # window. The window is never ordered in.
         vellum_add_framework_test(plugin-view-host-first-mouse
@@ -621,6 +642,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
             "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
             "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
+            "plugin_view_host_cpu_paint_test.mm"
             "plugin_view_host_first_mouse_test.mm"
             "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
             "plugin_view_host_live_resize_test.mm"
@@ -631,6 +653,7 @@ else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
         "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
+            "plugin_view_host_cpu_paint_test.mm"
         "plugin_view_host_first_mouse_test.mm"
         "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
         "plugin_view_host_live_resize_test.mm"

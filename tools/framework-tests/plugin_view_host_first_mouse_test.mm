@@ -9,6 +9,7 @@
 // The editor attaches into a borderless window that is never ordered in.
 
 #include "framework_test.hpp"
+#include "test_layout.hpp"
 #include "gpu_required.hpp"
 
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
@@ -104,6 +105,64 @@ FRAMEWORK_TEST(the_view_the_host_classes_derive_from_keeps_the_appkit_default) {
                 accepts ? "YES" : "NO");
     CHECK(!accepts);
     [view removeFromSuperview];
+    host.reset();
+    [window close];
+}
+
+// A control that counts the presses and keys it receives.
+class Counter : public View {
+public:
+    int presses = 0;
+    int keys = 0;
+    void on_mouse_down(vellum::view::Point) override { ++presses; }
+    bool on_key_event(const KeyEvent& event) override {
+        if (event.is_down) ++keys;
+        return true;
+    }
+    void paint(vellum::canvas::Canvas&) override {}
+};
+
+// The input routing the CPU-painted hosts are tested with elsewhere, on a
+// GPU host: a click reaches the control under it, and once that control holds
+// focus a key reaches it too.
+FRAMEWORK_TEST(a_gpu_host_routes_a_click_and_a_key_to_the_control) {
+    View root;
+    auto owned = std::make_unique<Counter>();
+    Counter* control = owned.get();
+    control->set_focusable(true);
+    framework_test::place(*control, {0, 0, 120, 80});
+    root.add_child(std::move(owned));
+    root.set_bounds({0, 0, 120, 80});
+    PluginViewHost::Options options;
+    options.size = {120, 80};
+    options.use_gpu = true;
+    options.keyboard = PluginViewHost::Options::Keyboard::owned;
+    auto host = PluginViewHost::create(root, options);
+    CHECK(host != nullptr && host->gpu_surface() != nullptr);
+    if (host == nullptr || host->gpu_surface() == nullptr) return;
+    NSWindow* window = hidden_window();
+    host->attach_to_parent((__bridge void*)window.contentView);
+    NSView* view = (__bridge NSView*)host->native_handle();
+    const NSPoint at = [view convertPoint:NSMakePoint(20, 20) toView:nil];
+    auto mouse = [&](NSEventType type) {
+        return [NSEvent mouseEventWithType:type location:at modifierFlags:0
+                                 timestamp:[[NSProcessInfo processInfo] systemUptime]
+                              windowNumber:window.windowNumber context:nil eventNumber:0
+                                clickCount:1 pressure:1.0];
+    };
+    [view mouseDown:mouse(NSEventTypeLeftMouseDown)];
+    [view mouseUp:mouse(NSEventTypeLeftMouseUp)];
+    CHECK(control->presses == 1);
+    [window makeFirstResponder:view];
+    NSEvent* key = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                               modifierFlags:0 timestamp:1.0
+                                windowNumber:window.windowNumber context:nil
+                                  characters:@"a" charactersIgnoringModifiers:@"a"
+                                   isARepeat:NO keyCode:0];
+    [view keyDown:key];
+    std::printf("gpu host: presses %d keys %d\n", control->presses, control->keys);
+    CHECK(control->keys == 1);
+    host->detach();
     host.reset();
     [window close];
 }
