@@ -32,6 +32,8 @@ class GitError(Exception):
 # - CR, LF and CRLF line endings all start a line.
 # - Gitlinks (submodules, mode 160000) hold only a commit id, no file content, so they
 #   are skipped; the submodule repository owns its own content.
+# - Run it from the repository top level (the default): --root <subdir> narrows an index
+#   scan to that subtree.
 # - Files that are not tracked are out of scope; the guard checks what lands.
 # - Git LFS pointer files are scanned as the small text they are, not the LFS payload.
 # - An unmerged index entry (stage 1-3) is itself a violation.
@@ -42,10 +44,26 @@ START_END_RE = re.compile(rb"^(?:<{7}|>{7}|\|{7})(?:\s|$)")
 SEPARATOR_RE = re.compile(rb"^={7}$")
 
 
+# Inherited repository-redirecting variables could point git at an empty index or another
+# repository, which would scan nothing and pass. Replace refs would swap marker blobs
+# for clean ones. Scrub both so the scan reads the repository at --root as committed.
+_SCRUBBED_ENV = (
+    "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_REPLACE_REF_BASE", "GIT_NAMESPACE",
+    "GIT_COMMON_DIR", "GIT_PREFIX",
+)
+
+
+def _git_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in _SCRUBBED_ENV}
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    return env
+
+
 def _git(root: Path, *args: str) -> bytes:
     try:
         return subprocess.run(
-            ["git", "-C", str(root), *args], check=True, capture_output=True
+            ["git", "-C", str(root), *args], check=True, capture_output=True, env=_git_env()
         ).stdout
     except (OSError, subprocess.CalledProcessError) as exc:
         raise GitError(f"git {' '.join(args[:2])} failed: {exc}") from exc
@@ -94,6 +112,7 @@ class BlobReader:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                env=_git_env(),
             )
         except OSError as exc:
             raise GitError(f"cannot start git cat-file: {exc}") from exc
@@ -330,6 +349,27 @@ def selftest() -> int:
             stdin="".join(f"100644 {sha} {n}\tu.txt\n" for n in (1, 2, 3)).encode())
         check("unmerged index entry is a violation", any("unmerged" in v for v in run(root)))
 
+    # Redirecting env vars and replace refs must not hide committed markers.
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        make(root, {"f.txt": conflict})
+        saved_env = dict(os.environ)
+        try:
+            os.environ["GIT_INDEX_FILE"] = str(root / "no-such-index")
+            check("GIT_INDEX_FILE cannot empty the scan", bool(run(root)))
+            del os.environ["GIT_INDEX_FILE"]
+            os.environ["GIT_DIR"] = str(Path(td) / "nowhere")
+            check("GIT_DIR cannot redirect the scan", bool(run(root)))
+        finally:
+            os.environ.clear()
+            os.environ.update(saved_env)
+        clean = subprocess.run(["git", "-C", str(root), "hash-object", "-w", "--stdin"], input=b"clean\n",
+                               check=True, capture_output=True).stdout.decode().strip()
+        marked = subprocess.run(["git", "-C", str(root), "rev-parse", ":f.txt"], check=True,
+                                capture_output=True, text=True).stdout.strip()
+        git(root, "replace", marked, clean)
+        check("replace ref cannot swap in a clean blob", bool(run(root)))
+
     # Not a git tree fails closed.
     with tempfile.TemporaryDirectory() as td:
         found = run(Path(td))
@@ -383,7 +423,7 @@ def main(argv: list[str]) -> int:
         print("selftest: all cases passed")
         return 0
     root = Path(args.root) if args.root else Path(__file__).resolve().parents[1]
-    violations = run_commit(root, args.base, args.rev) if args.rev else run(root)
+    violations = run_commit(root, args.base, args.rev) if args.rev is not None else run(root)
     if violations:
         for violation in violations:
             print(violation)
