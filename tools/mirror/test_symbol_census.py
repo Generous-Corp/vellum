@@ -485,6 +485,63 @@ class ConsumerProviderPathTest(unittest.TestCase):
         top_level = (HERE.parent.parent / "CMakeLists.txt").read_text()
         self.assertIn("if(DEFINED VELLUM_GPU_RUNTIME_PREFIX", top_level)
 
+    def test_macos_only_checks_follow_the_build_target_not_the_host(self) -> None:
+        # Script mode: APPLE is the host's and CMAKE_SYSTEM_NAME is unset, so
+        # an iOS build tested on a Mac must not run the macOS-only checks.
+        text = (HERE / "RunMirrorConsumer.cmake").read_text()
+        self.assertNotRegex(text, r"\bif\((?:NOT )?APPLE\b")
+        self.assertNotIn("CMAKE_SYSTEM_NAME", re.sub(r"#[^\n]*", "", text))
+        self.assertEqual(len(re.findall(r"^if\(_macos_build\)$", text, re.M)), 2)
+        top_level = (HERE.parent.parent / "CMakeLists.txt").read_text()
+        self.assertIn('"-DVELLUM_TARGET_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}"', top_level)
+        prologue = text[:text.index("endif()", text.index("if(VELLUM_TARGET_SYSTEM_NAME")) + len("endif()")]
+        prologue = prologue[prologue.index("foreach(_required"):]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "guard.cmake"
+            script.write_text(prologue + '\nmessage("macos=${_macos_build}")\n')
+            defines = [f"-D{name}=x" for name in ("VELLUM_SOURCE_DIR", "VELLUM_BUILD_DIR", "VELLUM_MIRROR_DEPS_DIR",
+                                                  "VELLUM_MIRROR_ORIGIN", "VELLUM_INSTALL_LIBDIR",
+                                                  "Python3_EXECUTABLE")]
+
+            def run(*extra: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(["cmake", *defines, *extra, "-P", str(script)],
+                                      capture_output=True, text=True)
+
+            self.assertIn("macos=TRUE", run("-DVELLUM_TARGET_SYSTEM_NAME=Darwin").stderr)
+            self.assertIn("macos=FALSE", run("-DVELLUM_TARGET_SYSTEM_NAME=iOS").stderr)
+            missing = run()
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("VELLUM_TARGET_SYSTEM_NAME was not supplied", missing.stderr)
+
+
+def guarded_block(text: str, condition: str) -> str:
+    """The body of the first `if(<condition>)` block in a CMake file."""
+    start = text.index(f"if({condition})\n")
+    return text[start:text.index("endif()", start)]
+
+
+class MacosOnlyPlanTest(unittest.TestCase):
+    """Parts of the folded macOS shape stay out of other plans."""
+
+    def test_service_discovery_members_are_skipped_only_beside_their_library(self) -> None:
+        # On a system without the discovery library, its classes have no
+        # other home than the provider, so the provider exports them.
+        text = (HERE.parent.parent / "cmake" / "VellumSkiaDawn.cmake").read_text()
+        block = guarded_block(text, "TARGET vellum-mirror-service-discovery")
+        for member in ("service_discovery.cpp.o", "bonjour_backend.cpp.o"):
+            self.assertIn(f"--skip-member {member}", block)
+        self.assertEqual(text.count("--skip-member"), block.count("--skip-member"))
+
+    def test_a_forwarding_image_binds_canvas_only_when_canvas_is_planned(self) -> None:
+        text = (HERE / "VellumMirror.cmake").read_text()
+        block = guarded_block(text, '"canvas" IN_LIST VELLUM_MIRROR_UNITS')
+        self.assertIn("canvas_provider_anchor.cpp", block)
+        self.assertIn('target_sources("${_image}"', block)
+        fold = text[text.index("    if(_vellum_mirror_darwin)\n        # Every unit's objects"):]
+        fold = fold[:fold.index("    elseif(_skia)")]
+        self.assertEqual(fold.count("canvas_provider_anchor.cpp"), block.count("canvas_provider_anchor.cpp"))
+        self.assertEqual(fold.count("core/canvas/include"), block.count("core/canvas/include"))
+
 
 if __name__ == "__main__":
     unittest.main()

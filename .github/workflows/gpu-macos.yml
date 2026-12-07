@@ -11,8 +11,10 @@ on:
         description: >-
           Run ctest in parallel: `split` runs the gpu-labelled tests beside the
           pr-fast and slow ones in the full proof; `on` also runs the cheap
-          lane's pr-fast tests with -j4. Default `off` (the repository variable
-          VELLUM_CTEST_PARALLEL sets the same levels for every other event).
+          lane's pr-fast tests with -j4. Default `off`. For every other event
+          the repository variable VELLUM_CTEST_PARALLEL sets the level; unset,
+          the full proof splits on pull requests and queue runs and stays
+          serial on pushes, tags and the nightly run.
         required: false
         type: choice
         options: ['off', 'split', 'on']
@@ -1333,7 +1335,10 @@ jobs:
         id: tests
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         env:
-          CTEST_PARALLEL_SETTING: ${{ (github.event_name == 'workflow_dispatch' && inputs.ctest_parallel) || vars.VELLUM_CTEST_PARALLEL || 'off' }}
+          # A dispatch's own input wins; then the repository variable, for
+          # every other event; unset, pull requests and queue runs split and
+          # everything else is serial.
+          CTEST_PARALLEL_SETTING: ${{ (github.event_name == 'workflow_dispatch' && inputs.ctest_parallel) || vars.VELLUM_CTEST_PARALLEL || ((github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'split') || 'off' }}
         run: |
           set -uo pipefail
           export VELLUM_MIRROR_LIVE_GPU=1
@@ -1349,6 +1354,11 @@ jobs:
           # and slow ones (also one at a time). The labels are the classes of
           # scripts/ctest_classes.json, disjoint and complete by construction,
           # and the counts are checked here too: any gap runs the serial pass.
+          # A gpu-labelled test never runs beside another: they all run in
+          # one process, and every ctest that runs tests here passes -j1, so a
+          # CTEST_PARALLEL_LEVEL in the runner's environment cannot change
+          # that. The overlap check below sends a test carrying both labels
+          # to the serial pass.
           gpu_label='^gpu$'
           other_label='^(pr-fast|slow)$'
           # The tests the manifest lists under run-first run before the rest,
@@ -1364,32 +1374,77 @@ jobs:
               echo "::error::ctest found $first_have of the $first_want tests the manifest lists in run-first"
               exit 1
             fi
-            ctest --test-dir build-gpu -R "$first" --no-tests=error --output-on-failure || exit 1
+            ctest --test-dir build-gpu -j1 -R "$first" --no-tests=error --output-on-failure || exit 1
             excl=(-E "$first")
           fi
           # The flake judge reads only the ctest runs after this line as the full suite.
           echo "vellum-flake: the full suite begins"
           serial=true
           if [ "$CTEST_PARALLEL_SETTING" = split ] || [ "$CTEST_PARALLEL_SETTING" = on ]; then
-            count() { ctest --test-dir build-gpu -N ${excl[@]+"${excl[@]}"} "$@" | sed -n 's/^Total Tests: //p'; }
-            all="$(count || true)"; gpu="$(count -L "$gpu_label" || true)"
-            other="$(count -L "$other_label" || true)"
-            # The overlap is counted by test name, so the check does not depend
-            # on how CTest combines repeated -L options.
-            names() { ctest --test-dir build-gpu -N ${excl[@]+"${excl[@]}"} "$@" | sed -n 's/^ *Test *#[0-9]*: //p' | sort -u; }
-            both="$(comm -12 <(names -L "$gpu_label") <(names -L "$other_label") | wc -l | tr -d ' ' || true)"
-            if [[ "$all" =~ ^[0-9]+$ && "$gpu" =~ ^[0-9]+$ && "$other" =~ ^[0-9]+$ && "$both" =~ ^[0-9]+$ ]] &&
-               [ "$all" -gt 0 ] && [ "$gpu" -gt 0 ] && [ "$other" -gt 0 ] &&
-               [ "$both" -eq 0 ] && [ $(( gpu + other )) -eq "$all" ]; then
-              serial=false
+            # The split runs only when the two label selections are exactly a
+            # partition of the tests, compared by name: neither empty, no name
+            # in both, and together equal to the full selection. Each listing
+            # must succeed and print as many names as its own total, so a
+            # failed or partial listing runs the serial pass instead. Names
+            # are compared rather than counts, so a gap and an overlap cannot
+            # cancel out, and the check does not depend on how CTest combines
+            # repeated -L options.
+            part="$RUNNER_TEMP/ctest-partition"
+            mkdir -p "$part"
+            listed=true
+            list_names() {
+              local out="$1"; shift
+              ctest --test-dir build-gpu -N ${excl[@]+"${excl[@]}"} "$@" > "$out.raw" || return 1
+              sed -n 's/^ *Test *#[0-9]*: //p' "$out.raw" | sort -u > "$out" || return 1
+              local total
+              total="$(sed -n 's/^Total Tests: //p' "$out.raw")"
+              if [[ "$total" =~ ^[0-9]+$ ]] && [ "$(wc -l < "$out" | tr -d ' ')" -eq "$total" ]; then
+                return 0
+              fi
+              return 1
+            }
+            list_names "$part/all" || listed=false
+            list_names "$part/gpu" -L "$gpu_label" || listed=false
+            list_names "$part/other" -L "$other_label" || listed=false
+            both=""
+            if [ "$listed" = true ]; then
+              both="$(comm -12 "$part/gpu" "$part/other")" || listed=false
+            fi
+            if [ "$listed" = true ] &&
+               [ -s "$part/all" ] && [ -s "$part/gpu" ] && [ -s "$part/other" ] &&
+               [ -z "$both" ] &&
+               sort -u "$part/gpu" "$part/other" | cmp -s - "$part/all"; then
+              # Two ctest processes cannot enforce RUN_SERIAL, RESOURCE_LOCK,
+              # fixtures or DEPENDS across the split, so a registry that uses
+              # one across it, or whose metadata cannot be read, runs serially.
+              if ctest --test-dir build-gpu -N --show-only=json-v1 ${excl[@]+"${excl[@]}"} > "$part/all.json" &&
+                 python3 -I scripts/ctest_split_safe.py "$part/all.json" "$part/gpu" "$part/other"; then
+                serial=false
+              else
+                echo "::warning::ctest scheduling constraints cross the split (or cannot be read); running them serially"
+              fi
             else
-              echo "::warning::ctest labels do not partition the tests (all=$all gpu=$gpu other=$other both=$both); running them serially"
+              echo "::warning::ctest labels do not partition the tests (listed=$listed all=$(wc -l < "$part/all" 2>/dev/null) gpu=$(wc -l < "$part/gpu" 2>/dev/null) other=$(wc -l < "$part/other" 2>/dev/null)); running them serially"
             fi
           fi
           if [ "$serial" = true ]; then
             status=0
             capture="$RUNNER_TEMP/ctest-serial.capture"
-            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} --output-on-failure >"$capture" 2>&1 || status=$?
+            # An empty remainder is not a pass: --no-tests=error fails it. The
+            # one exception is a successful inventory showing run-first took
+            # every test, so there is nothing left to run.
+            nothing_left=false
+            if [ "${#excl[@]}" -gt 0 ]; then
+              rest_total="$(ctest --test-dir build-gpu -N "${excl[@]}" | sed -n 's/^Total Tests: //p')" || rest_total=""
+              if [ "$rest_total" = 0 ]; then
+                nothing_left=true
+              fi
+            fi
+            if [ "$nothing_left" = true ]; then
+              echo "run-first covered every test; nothing is left for the serial pass" >"$capture"
+            else
+              ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} --no-tests=error --output-on-failure >"$capture" 2>&1 || status=$?
+            fi
             cat "$capture" || echo "::warning::unable to print the serial ctest capture"
             cp "$capture" "$flake_out/serial.out" || echo "::warning::unable to preserve the serial ctest capture"
             printf 'serial %s\ncomplete\n' "$status" >> "$flake_out/status"
@@ -1404,10 +1459,10 @@ jobs:
             # them, and ctest ignores a cost file it cannot parse, so the
             # processes can overwrite each other's copies without changing a
             # result. The trial run checks the logs for ctest errors.
-            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} -L "$gpu_label" --no-tests=error --output-on-failure \
+            ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} -L "$gpu_label" --no-tests=error --output-on-failure \
               --output-log "$RUNNER_TEMP/ctest-gpu.log" > "$RUNNER_TEMP/ctest-gpu.capture" 2>&1 &
             gpu_pid=$!
-            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
+            ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
               --output-log "$RUNNER_TEMP/ctest-other.log" > "$RUNNER_TEMP/ctest-other.capture" 2>&1 &
             other_pid=$!
             gpu_status=0
