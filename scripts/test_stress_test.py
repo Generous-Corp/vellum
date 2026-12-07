@@ -139,6 +139,25 @@ class StressTestTest(unittest.TestCase):
         result = self.run_script(50, fail="1", extra=("--budget-seconds", "1"), sleep=0.3)
         self.assertEqual(result.returncode, 1, result.stdout)
 
+    def test_a_budget_that_allows_the_minimum_runs_passes(self) -> None:
+        result = self.run_script(50, extra=("--budget-seconds", "1", "--min-iterations", "2"),
+                                 sleep=0.3)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("at least the 2 required", result.stdout)
+
+    def test_a_budget_that_allows_fewer_than_the_minimum_fails(self) -> None:
+        result = self.run_script(50, extra=("--budget-seconds", "1", "--min-iterations", "20"),
+                                 sleep=0.3)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("stress budget exceeded", result.stdout)
+
+    def test_a_minimum_needs_a_budget_and_a_sane_count(self) -> None:
+        for extra in (("--min-iterations", "2"),
+                      ("--budget-seconds", "5", "--min-iterations", "0"),
+                      ("--budget-seconds", "5", "--min-iterations", "51")):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.run_script(50, extra=extra).returncode, 2)
+
     def test_a_run_inside_its_budget_passes(self) -> None:
         result = self.run_script(3, extra=("--budget-seconds", "60"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

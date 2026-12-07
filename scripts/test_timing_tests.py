@@ -236,6 +236,7 @@ def stress_step_limits(text: str) -> dict[str, int | None]:
         "max_tests": number(r"\n {10}max_tests=(\d+)\n", step),
         "budget": number(r'budget="\$\{TIMING_STRESS_BUDGET_SECONDS:-(\d+)\}"', step),
         "step_minutes": number(r"\n {8}timeout-minutes: (\d+)\n", step),
+        "min_iterations": number(r"--min-iterations (\d+)", step),
         "job_minutes": number(r"\n {4}timeout-minutes: (\d+)\n", job_head),
     }
 
@@ -246,6 +247,10 @@ class StressStepLimitTests(unittest.TestCase):
         self.assertIsNotNone(limits["max_tests"])
         self.assertIsNotNone(limits["budget"])
         self.assertIsNotNone(limits["step_minutes"])
+        # A floor of runs, below the 100 attempted, so a slow test is stressed
+        # as often as fits rather than failing on time alone.
+        self.assertIsNotNone(limits["min_iterations"])
+        self.assertTrue(1 <= limits["min_iterations"] < 100, limits["min_iterations"])
         # Every budget, plus room for burners to start and logs to write,
         # ends before the step's own timeout, so the budget message is what
         # a slow run reports.
@@ -331,6 +336,20 @@ class TimingStepTests(unittest.TestCase):
             "TIMING_STRESS_BUDGET_SECONDS": "1", "FAKE_SLEEP": "0.3"})
         self.assertEqual(stressed.returncode, 1, stressed.stdout + stressed.stderr)
         self.assertIn("::error::stress budget exceeded", stressed.stdout)
+
+    def test_a_slow_timing_test_passes_on_the_runs_that_fit_its_budget(self) -> None:
+        # A test too slow for 100 runs in its budget still passes when at
+        # least 10 ran and none failed, as the frame-driver test (54 s a run)
+        # needs.
+        sha = self.repo.merge({TIMED: CLOCK_SOURCE + "// changed\n"})
+        self.assertEqual(self.run_step(CHECK_STEP, sha).returncode, 0)
+        stressed = self.run_step(STRESS_STEP, sha, extra_env={
+            "TIMING_STRESS_BUDGET_SECONDS": "4", "FAKE_SLEEP": "0.1"})
+        self.assertEqual(stressed.returncode, 0, stressed.stdout + stressed.stderr)
+        self.assertIn("at least the 10 required", stressed.stdout)
+        runs = len((self.dir / "ctest-runs.runs").read_text().splitlines())
+        self.assertGreaterEqual(runs, 10)
+        self.assertLess(runs, 100)
 
     def test_two_changed_timing_tests_each_get_their_own_runs_and_budget(self) -> None:
         # Each test is stressed on its own: 100 runs of one, then 100 of the

@@ -25,12 +25,15 @@ baseline says nothing about the fix.
 
 `--budget-seconds` bounds the whole run: when the runs so far have used it up
 and runs remain, it stops and reports "stress budget exceeded" with how many
-runs it completed, rather than leaving a caller's timeout to kill it.
+runs it completed, rather than leaving a caller's timeout to kill it. With
+`--min-iterations N`, a budget that ran out after at least N runs, none of them
+failing, is a pass: a slow test gets as many runs as fit, and fails only when
+fewer than N do.
 
 Exit status: 0 when every run passed, 1 when any run failed, 2 when the
 arguments are wrong or the regex selects no test (a selection that runs
 nothing must not read as a pass), 3 when the budget ran out before every run
-finished and none had failed.
+finished (or, with --min-iterations, before that many) and none had failed.
 """
 
 from __future__ import annotations
@@ -72,6 +75,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="busy-loop processes to run alongside (0 for none)")
     parser.add_argument("--budget-seconds", type=float,
                         help="stop and fail once the runs have taken this long")
+    parser.add_argument("--min-iterations", type=int,
+                        help="with --budget-seconds: pass once this many runs finished cleanly")
     parser.add_argument("--log-dir", type=Path)
     parser.add_argument("--keep-all", action="store_true",
                         help="run ctest -V and keep every run's output, not only failures")
@@ -80,9 +85,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ctest", default="ctest")
     args = parser.parse_args(argv)
     if (args.iterations < 1 or args.load < 0 or args.timeout <= 0
-            or (args.budget_seconds is not None and args.budget_seconds <= 0)):
-        print("stress_test: --iterations must be >= 1, --load >= 0, and --timeout and "
-              "--budget-seconds > 0", file=sys.stderr)
+            or (args.budget_seconds is not None and args.budget_seconds <= 0)
+            or (args.min_iterations is not None
+                and (args.budget_seconds is None
+                     or not 1 <= args.min_iterations <= args.iterations))):
+        print("stress_test: --iterations must be >= 1, --load >= 0, --timeout and "
+              "--budget-seconds > 0, and --min-iterations needs --budget-seconds and "
+              "1..--iterations", file=sys.stderr)
         return 2
 
     selected = count_selected(args.ctest, args.build_dir, args.regex)
@@ -156,7 +165,11 @@ def main(argv: list[str] | None = None) -> int:
     elapsed = time.monotonic() - started
     print(f"stress_test: {passed} passed, {failed} failed of {args.iterations} runs "
           f"({selected} test(s) each, load {args.load}, {elapsed:.0f} s)")
-    if over_budget:
+    enough = args.min_iterations is not None and passed + failed >= args.min_iterations
+    if over_budget and enough:
+        print(f"stress_test: the budget ({args.budget_seconds:.0f} s) allowed {passed + failed} of "
+              f"{args.iterations} runs, at least the {args.min_iterations} required")
+    elif over_budget:
         print(f"stress_test: stress budget exceeded: {passed + failed} of {args.iterations} runs "
               f"finished in {elapsed:.0f} s (budget {args.budget_seconds:.0f} s)")
     for line, count in checks.most_common():
@@ -164,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     if failed:
         print(f"stress_test: failing runs' output is in {log_dir}")
         return 1
-    return 3 if over_budget else 0
+    return 3 if over_budget and not enough else 0
 
 
 if __name__ == "__main__":

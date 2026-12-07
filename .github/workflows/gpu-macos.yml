@@ -1490,9 +1490,10 @@ jobs:
             echo "::error::$count timing tests changed; a pull request may change at most $max_tests, so its stress runs fit the step's time limit. Split the pull request."
             exit 1
           fi
-          # Each changed timing test gets its own 100 runs and its own budget
-          # of 10 minutes; a test that would take longer fails with a message
-          # that says so, not a job timeout.
+          # Each changed timing test gets up to 100 runs within its own budget
+          # of 10 minutes, and must finish at least 10 of them: a slow test
+          # gets as many runs as fit, and one too slow for 10 fails with a
+          # message that says so, not a job timeout.
           budget="${TIMING_STRESS_BUDGET_SECONDS:-600}"
           failed=0
           index=0
@@ -1502,10 +1503,10 @@ jobs:
             status=0
             python3 -I scripts/stress_test.py --build-dir build-gpu --regex "$pattern" \
               --iterations 100 --load "$(sysctl -n hw.ncpu)" \
-              --log-dir "$RUNNER_TEMP/timing-stress/$index" --budget-seconds "$budget" \
+              --log-dir "$RUNNER_TEMP/timing-stress/$index" --budget-seconds "$budget" --min-iterations 10 \
               < /dev/null || status=$?
             if [ "$status" -eq 3 ]; then
-              echo "::error::stress budget exceeded: 100 runs of $test did not finish within $budget s; shorten the test or split it"
+              echo "::error::stress budget exceeded: fewer than 10 runs of $test finished within $budget s; shorten the test or split it"
             elif [ "$status" -ne 0 ]; then
               echo "::error::$test failed under stress (stress_test.py exited $status)"
             fi
