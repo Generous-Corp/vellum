@@ -132,19 +132,44 @@ class Tests(unittest.TestCase):
                 ):
                     verifier.verify_documents(root)
 
-    def test_readme_without_its_pointers_is_rejected(self) -> None:
-        for phrase in verifier.ACTIVE_REQUIRED["README.md"]:
-            with self.subTest(phrase=phrase), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                self.copy_document_set(root)
-                readme = root / "README.md"
-                text = readme.read_text(encoding="utf-8")
-                self.assertIn(phrase, text)
-                readme.write_text(text.replace(phrase, "removed"), encoding="utf-8")
-                with self.assertRaisesRegex(
-                    verifier.VerificationError, "missing active-state claim"
-                ):
+    def test_readme_without_its_extraction_statement_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.copy_document_set(root)
+            readme = root / "README.md"
+            text = readme.read_text(encoding="utf-8")
+            self.assertIn("Vellum was extracted from Pulp", text)
+            readme.write_text(text.replace("Vellum was extracted from Pulp", "Vellum exists"),
+                              encoding="utf-8")
+            with self.assertRaisesRegex(
+                verifier.VerificationError, "missing active-state claim"
+            ):
+                verifier.verify_documents(root)
+
+    # The targets are spelled out so that dropping one from the verifier
+    # cannot also drop its case here.
+    def test_readme_must_link_each_canonical_document(self) -> None:
+        for target in ("docs/ownership.md", "docs/cli/install-artifact.md"):
+            for label, replacement in (
+                ("removed", "](docs/elsewhere.md)"),
+                ("label kept, wrong destination", f" {target}](docs/elsewhere.md)"),
+            ):
+                with self.subTest(target=target, case=label), \
+                        tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    self.copy_document_set(root)
                     verifier.verify_documents(root)
+                    readme = root / "README.md"
+                    text = readme.read_text(encoding="utf-8")
+                    self.assertIn(f"]({target})", text)
+                    changed = text.replace(f"]({target})", replacement)
+                    if label == "label kept, wrong destination":
+                        self.assertIn(target, changed)
+                    readme.write_text(changed, encoding="utf-8")
+                    with self.assertRaisesRegex(
+                        verifier.VerificationError, f"does not link to {target}"
+                    ):
+                        verifier.verify_documents(root)
 
     def test_coordinate_disagreement_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

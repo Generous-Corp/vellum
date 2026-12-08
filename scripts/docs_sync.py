@@ -15,9 +15,18 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "docs/status/capabilities.yaml"
 README = ROOT / "README.md"
 SCHEMA = "vellum.docs-status.v2"
+WORKFLOWS = Path(".github/workflows")
+# shipped: in a published SDK. partial: in a published SDK with a named gap.
+# in progress: work is under way, whether or not CI builds it yet.
+# planned: not started.
 STATUSES = {"shipped", "partial", "in progress", "planned"}
 # A row in one of these states names the CI check that shows it.
-NEEDS_EVIDENCE = {"shipped", "partial", "in progress"}
+NEEDS_EVIDENCE = {"shipped", "partial"}
+# A planned row has no work, so it has no check.
+NO_EVIDENCE = {"planned"}
+# Evidence is `<workflow file>:<job id>`, checked against the workflow.
+EVIDENCE = re.compile(r"(?P<workflow>[a-z0-9-]+\.yml):(?P<job>[A-Za-z0-9_-]+)\Z")
+CELL_FORBIDDEN = re.compile(r"[|\r\n]")
 START = "<!-- docs-sync: capabilities:start -->"
 END = "<!-- docs-sync: capabilities:end -->"
 IDENTIFIER = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
@@ -27,7 +36,18 @@ class Error(ValueError):
     pass
 
 
-def load(path: Path) -> list[dict[str, Any]]:
+def workflow_jobs(root: Path, workflow: str) -> set[str]:
+    try:
+        text = (root / WORKFLOWS / workflow).read_text(encoding="utf-8")
+    except OSError as error:
+        raise Error(f"evidence workflow {workflow} cannot be read: {error}") from error
+    jobs = re.search(r"^jobs:\s*$\n(.*?)(?=^\S|\Z)", text, flags=re.MULTILINE | re.DOTALL)
+    if jobs is None:
+        raise Error(f"evidence workflow {workflow} has no jobs")
+    return set(re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", jobs.group(1), flags=re.MULTILINE))
+
+
+def load(path: Path, root: Path = ROOT) -> list[dict[str, Any]]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
@@ -55,12 +75,23 @@ def load(path: Path) -> list[dict[str, Any]]:
         if not all(isinstance(raw[name], str) and raw[name].strip()
                    for name in ("label", "ships", "missing")):
             raise Error(f"{context} label, ships and missing must be non-empty")
+        for name in ("label", "ships", "missing"):
+            if CELL_FORBIDDEN.search(raw[name]):
+                raise Error(f"{context}.{name} contains a pipe or line break")
         evidence = raw["evidence"]
         if (not isinstance(evidence, list)
                 or not all(isinstance(item, str) and item.strip() for item in evidence)):
             raise Error(f"{context}.evidence must be an array of check names")
         if raw["status"] in NEEDS_EVIDENCE and not evidence:
             raise Error(f"{context}: {raw['status']} requires a named evidence check")
+        if raw["status"] in NO_EVIDENCE and evidence:
+            raise Error(f"{context}: {raw['status']} cannot name an evidence check")
+        for item in evidence:
+            match = EVIDENCE.fullmatch(item)
+            if match is None:
+                raise Error(f"{context}.evidence {item!r} is not <workflow>.yml:<job>")
+            if match["job"] not in workflow_jobs(root, match["workflow"]):
+                raise Error(f"{context}.evidence {item!r}: no such job in {match['workflow']}")
         rows.append(raw)
     if not rows:
         raise Error("status source must contain at least one row")
@@ -74,7 +105,10 @@ def render(rows: list[dict[str, Any]]) -> str:
         "| --- | --- | --- | --- | --- |",
     ]
     for row in rows:
-        evidence = ", ".join(f"`{item}`" for item in row["evidence"]) or "none"
+        evidence = ", ".join(
+            f"[`{job}`]({WORKFLOWS.as_posix()}/{workflow})"
+            for workflow, job in (item.split(":", 1) for item in row["evidence"])
+        ) or ("none yet" if row["status"] == "in progress" else "none")
         lines.append(
             f"| {row['label']} | {row['status']} | {row['ships']} | "
             f"{row['missing']} | {evidence} |"

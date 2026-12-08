@@ -24,13 +24,15 @@ vellum doctor --fix
 vellum import ./revision-a.source.json --source-type figma --as main
 vellum reimport --source ./revision-b.source.json --as main
 vellum build --target macos
-vellum dev --target macos
 vellum run --target macos
 vellum test
 vellum capture --scenario smoke --output artifacts/smoke.png
 vellum capture --matrix tests/capture-matrix.json --montage --output artifacts/montage.png
 vellum package --target macos --output dist
 ```
+
+`vellum dev --target macos` watches the project, rebuilds and reloads until
+you stop it, so run it in its own terminal. See [Development loop](cli/dev.md).
 
 `vellum create` scaffolds, builds, and runs a finite smoke scenario, and fails
 if any step fails. Pass `--run` to launch the app after that. The packaged host

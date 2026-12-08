@@ -50,44 +50,57 @@ class Tests(unittest.TestCase):
                         encoding="utf-8")
         return path
 
-    def test_status_without_evidence_fails(self) -> None:
-        for status in sorted(docs_sync.NEEDS_EVIDENCE):
-            row = {
-                "id": "test",
-                "label": "Test",
-                "status": status,
-                "ships": "fixture",
-                "missing": "fixture",
-                "evidence": [],
-            }
-            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
-                with self.assertRaisesRegex(docs_sync.Error, "requires"):
-                    docs_sync.load(self.write_rows(directory, [row]))
+    @staticmethod
+    def row(status: str, evidence: list[str], **fields: str) -> dict:
+        return {"id": "test", "label": "Test", "status": status,
+                "ships": "fixture", "missing": "fixture", "evidence": evidence,
+                **fields}
 
-    def test_planned_without_evidence_loads(self) -> None:
-        row = {
-            "id": "test",
-            "label": "Test",
-            "status": "planned",
-            "ships": "fixture",
-            "missing": "fixture",
-            "evidence": [],
-        }
+    def load_row(self, row: dict) -> list[dict]:
         with tempfile.TemporaryDirectory() as directory:
-            self.assertEqual(len(docs_sync.load(self.write_rows(directory, [row]))), 1)
+            return docs_sync.load(self.write_rows(directory, [row]))
+
+    # The literals are spelled out so that weakening the rule in docs_sync
+    # cannot also remove the case that tests it.
+    def test_shipped_or_partial_without_a_check_fails(self) -> None:
+        for status in ("shipped", "partial"):
+            with self.subTest(status=status):
+                with self.assertRaisesRegex(docs_sync.Error, "requires"):
+                    self.load_row(self.row(status, []))
+
+    def test_in_progress_without_a_check_says_none_yet(self) -> None:
+        rows = self.load_row(self.row("in progress", []))
+        self.assertIn("| fixture | fixture | none yet |", docs_sync.render(rows))
+
+    def test_planned_without_a_check_says_none(self) -> None:
+        rows = self.load_row(self.row("planned", []))
+        self.assertIn("| fixture | fixture | none |", docs_sync.render(rows))
+
+    def test_planned_with_a_check_fails(self) -> None:
+        with self.assertRaisesRegex(docs_sync.Error, "cannot name"):
+            self.load_row(self.row("planned", ["linux.yml:linux"]))
+
+    def test_check_must_name_a_real_job(self) -> None:
+        self.assertEqual(len(self.load_row(self.row("shipped", ["linux.yml:linux"]))), 1)
+        for evidence in ("linux.yml:no-such-job", "no-such.yml:linux", "linux"):
+            with self.subTest(evidence=evidence):
+                with self.assertRaises(docs_sync.Error):
+                    self.load_row(self.row("shipped", [evidence]))
+
+    def test_check_renders_as_a_link_to_its_workflow(self) -> None:
+        rows = self.load_row(self.row("shipped", ["linux.yml:linux"]))
+        self.assertIn("[`linux`](.github/workflows/linux.yml)", docs_sync.render(rows))
+
+    def test_cells_with_a_pipe_or_line_break_fail(self) -> None:
+        for field in ("label", "ships", "missing"):
+            for value in ("a | b", "a\nb"):
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(docs_sync.Error, "pipe or line break"):
+                        self.load_row(self.row("planned", [], **{field: value}))
 
     def test_unknown_status_fails(self) -> None:
-        row = {
-            "id": "test",
-            "label": "Test",
-            "status": "experimental",
-            "ships": "fixture",
-            "missing": "fixture",
-            "evidence": ["check"],
-        }
-        with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaisesRegex(docs_sync.Error, "status is invalid"):
-                docs_sync.load(self.write_rows(directory, [row]))
+        with self.assertRaisesRegex(docs_sync.Error, "status is invalid"):
+            self.load_row(self.row("experimental", ["linux.yml:linux"]))
 
     def test_duplicate_identifier_fails(self) -> None:
         row = {

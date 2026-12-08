@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import importlib.util, os, tempfile, unittest
+import importlib.util, os, subprocess, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 P=Path(__file__).with_name("readme_exec.py"); S=importlib.util.spec_from_file_location("r",P)
@@ -75,4 +75,49 @@ class Tests(unittest.TestCase):
             evidence=(path/"timings.json").read_text()
             self.assertIn('"manualBlockCount": 1',evidence)
             self.assertIn('"requires-user-supplied-export"',evidence)
+    def run_quick_start(self, *, tag, verify_ok, shell):
+        """Run the README install block against a stub gh and vellum.
+
+        The stub download writes an install.sh that records that it ran.
+        """
+        block=next(b for b in r.parse(r.README) if b["id"]=="release-install-create-run")
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); bin_dir=root/"bin"; bin_dir.mkdir(); marker=root/"installer-ran"
+            calls=root/"gh-calls"
+            (bin_dir/"gh").write_text(
+                "#!/bin/sh\n"
+                f"echo \"$*\" >> '{calls}'\n"
+                "case \"$1 $2\" in\n"
+                f"  'release list') printf '%s\\n' '{tag}' ;;\n"
+                "  'release download')\n"
+                "    while [ $# -gt 0 ]; do [ \"$1\" = --dir ] && dir=$2; shift; done\n"
+                f"    printf 'touch %s\\n' '{marker}' > \"$dir/install.sh\" ;;\n"
+                f"  'release verify-asset') exit {0 if verify_ok else 1} ;;\n"
+                "  *) exit 2 ;;\n"
+                "esac\n")
+            (bin_dir/"vellum").write_text(
+                "#!/bin/sh\n[ \"$1\" = create ] && mkdir -p \"$4\"\nexit 0\n")
+            for name in ("gh","vellum"): (bin_dir/name).chmod(0o755)
+            env={"PATH":f"{bin_dir}:/usr/bin:/bin","HOME":str(root),"TMPDIR":str(root)}
+            args=["bash","-euo","pipefail","-c",block["command"]] if shell=="exec" else ["bash","-c",block["command"]]
+            run=subprocess.run(args,cwd=root,env=env,capture_output=True,text=True)
+            return run.returncode, marker.exists(), calls.read_text() if calls.exists() else ""
+    def test_quick_start_installs_after_verification(self):
+        for shell in ("exec","interactive"):
+            with self.subTest(shell=shell):
+                code,ran,calls=self.run_quick_start(tag="v9.9.9",verify_ok=True,shell=shell)
+                self.assertEqual(code,0); self.assertTrue(ran)
+                self.assertIn("release list --repo Generous-Corp/vellum --exclude-drafts",calls)
+                self.assertIn("release download v9.9.9",calls)
+    def test_failed_verification_never_runs_the_installer(self):
+        for shell in ("exec","interactive"):
+            with self.subTest(shell=shell):
+                code,ran,_=self.run_quick_start(tag="v9.9.9",verify_ok=False,shell=shell)
+                self.assertNotEqual(code,0); self.assertFalse(ran)
+    def test_missing_tag_downloads_nothing(self):
+        for shell in ("exec","interactive"):
+            with self.subTest(shell=shell):
+                code,ran,calls=self.run_quick_start(tag="",verify_ok=True,shell=shell)
+                self.assertNotEqual(code,0); self.assertFalse(ran)
+                self.assertNotIn("release download",calls)
 if __name__=="__main__": unittest.main(verbosity=2)

@@ -5,17 +5,17 @@
       "id": "macos-arm64",
       "label": "macOS 13.3+ on Apple silicon",
       "status": "shipped",
-      "ships": "SDK archive: `vellum` CLI, CMake package, Skia Graphite on Dawn and Metal, `@vellum/ui` runtime. Pulp's AU, VST3, CLAP and standalone editors run on it. GPU runtime and `VellumRmlUiNative` as separate archives. The installer needs a macOS 15+ host.",
+      "ships": "SDK archive: `vellum` CLI, CMake package, Skia Graphite on Dawn and Metal, `@vellum/ui` runtime, `.app` packaging. GPU runtime and `VellumRmlUiNative` as separate archives. The installer needs a macOS 15+ host.",
       "missing": "Notarized packages: `vellum package` makes an ad-hoc-signed `.app`.",
-      "evidence": ["gpu-macos-arm64", "sterile-consumer"]
+      "evidence": ["gpu-macos.yml:gpu-macos-arm64", "gpu-macos.yml:sterile-consumer"]
     },
     {
       "id": "browser-wasm",
       "label": "Browser (WebAssembly)",
       "status": "partial",
-      "ships": "The C++ runtime compiled to Wasm, driven by browser JavaScript, inside the macOS SDK. `--target web` builds, runs, tests, captures and packages a static site.",
-      "missing": "GPU rendering: it draws through Canvas2D.",
-      "evidence": ["gpu-macos-arm64"]
+      "ships": "The C++ runtime compiled to Wasm, driven by browser JavaScript, inside the macOS SDK. `--target web` builds, tests, runs and packages a static site.",
+      "missing": "GPU rendering (it draws through Canvas2D) and `vellum capture`.",
+      "evidence": ["gpu-macos.yml:gpu-macos-arm64", "gpu-macos.yml:sterile-consumer"]
     },
     {
       "id": "windows",
@@ -23,7 +23,7 @@
       "status": "in progress",
       "ships": "Nothing yet. CI builds and tests the core C++ libraries with MSVC, without the renderer.",
       "missing": "Renderer, windowing, SDK archive.",
-      "evidence": ["Windows MSVC (x64)", "Windows MSVC (ARM64)"]
+      "evidence": ["windows.yml:windows"]
     },
     {
       "id": "linux",
@@ -31,22 +31,22 @@
       "status": "in progress",
       "ships": "Nothing yet. CI builds and tests the core C++ libraries, without the renderer or the script host.",
       "missing": "Renderer, windowing, SDK archive.",
-      "evidence": ["linux (no mirror, no GPU)"]
+      "evidence": ["linux.yml:linux"]
     },
     {
       "id": "ios",
       "label": "iOS",
-      "status": "planned",
-      "ships": "Nothing. Platform source is in the tree; no CI builds it.",
-      "missing": "Everything: build, simulator, device and package.",
+      "status": "in progress",
+      "ships": "Nothing yet.",
+      "missing": "Build, simulator, device, package.",
       "evidence": []
     },
     {
       "id": "macos-x86-64",
       "label": "macOS on Intel",
-      "status": "planned",
-      "ships": "Nothing. The SDK is arm64 only, and Pulp builds without Vellum on Intel Macs.",
-      "missing": "x86_64 or universal SDK archive.",
+      "status": "in progress",
+      "ships": "Nothing yet. Pulp builds without Vellum on Intel Macs.",
+      "missing": "An x86_64 or universal SDK archive.",
       "evidence": []
     },
     {
@@ -55,7 +55,7 @@
       "status": "in progress",
       "ships": "Nothing yet. CI compiles the framework for arm64-v8a with the NDK and checks the objects.",
       "missing": "Window, GPU surface, input, packaged app.",
-      "evidence": ["android-framework-arm64"]
+      "evidence": ["android.yml:android-framework-arm64"]
     }
   ]
 }

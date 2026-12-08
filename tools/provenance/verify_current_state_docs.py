@@ -13,12 +13,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 ACTIVE_REQUIRED = {
-    # The README points at ownership.md and install-artifact.md, which carry
-    # the authority and release-tag claims checked below.
     "README.md": (
         "Vellum was extracted from Pulp",
-        "docs/ownership.md",
-        "docs/cli/install-artifact.md",
     ),
     "docs/ownership.md": (
         "Source authority for the selected mapped framework slices is active",
@@ -47,6 +43,10 @@ ACTIVE_REQUIRED = {
         "Tagged-release installation",
     ),
 }
+# The README links to the documents that carry the authority and release-tag
+# claims. A path only in prose, or only in a link's label, does not count.
+README_LINKS = ("docs/ownership.md", "docs/cli/install-artifact.md")
+MARKDOWN_LINK = re.compile(r"\]\(([^)\s]+)\)")
 ACTIVE_FORBIDDEN = (
     "authority handoff is prepared, not activated",
     "No authority-transfer handshake is active",
@@ -141,6 +141,12 @@ def verify_documents(root: Path) -> None:
                 raise VerificationError(
                     f"{relative} is missing active-state claim: {phrase!r}"
                 )
+    destinations = {
+        target.split("#", 1)[0] for target in MARKDOWN_LINK.findall(documents["README.md"])
+    }
+    for target in README_LINKS:
+        if target not in destinations:
+            raise VerificationError(f"README.md does not link to {target}")
     for relative in (
         "docs/ownership.md",
         "provenance/authority/README.md",

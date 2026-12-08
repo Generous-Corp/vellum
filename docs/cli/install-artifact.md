@@ -13,8 +13,9 @@ release was published from either and none will be.
 
 ## Tagged-release installation
 
-The application SDK requires
-macOS 13.3 or newer on arm64 plus Python 3.9 or newer. Install
+Installing the application SDK requires an arm64 Mac running macOS 15.0 or
+newer (`install.sh` refuses older hosts) plus Python 3.9 or newer. Applications
+built with it target macOS 13.3 or newer. Install
 [GitHub CLI 2.75.0 or newer](https://cli.github.com/) and authenticate with
 `gh auth login`, or provide `GH_TOKEN`/`GITHUB_TOKEN` for unattended use. The
 minimum version provides the immutable-release verification commands required
@@ -26,21 +27,23 @@ Verified archive and release installation is currently exposed only through
 closed before reading, downloading, extracting, or installing anything. This
 prevents PowerShell from becoming a second artifact-verification authority.
 
+Each step runs only if the one before it succeeded, so a failed verification
+never reaches `sh`:
+
 ```sh
 bootstrap_dir="$(mktemp -d)"
 gh release download v0.1.6 \
   --repo Generous-Corp/vellum \
   --pattern install.sh \
-  --dir "$bootstrap_dir"
-gh release verify-asset v0.1.6 "$bootstrap_dir/install.sh" \
-  --repo Generous-Corp/vellum
-sh "$bootstrap_dir/install.sh" --version 0.1.6
-export PATH="$HOME/.local/bin:$PATH"
-
-app_dir="$(mktemp -d)/vellum-hello"
-vellum create "Vellum Hello" --directory "$app_dir"
-cd "$app_dir"
-vellum run --no-build
+  --dir "$bootstrap_dir" &&
+  gh release verify-asset v0.1.6 "$bootstrap_dir/install.sh" \
+    --repo Generous-Corp/vellum &&
+  sh "$bootstrap_dir/install.sh" --version 0.1.6 &&
+  export PATH="$HOME/.local/bin:$PATH" &&
+  app_dir="$(mktemp -d)/vellum-hello" &&
+  vellum create "Vellum Hello" --directory "$app_dir" &&
+  cd "$app_dir" &&
+  vellum run --no-build
 ```
 
 The convenience path verifies the initial bootstrap against GitHub's
@@ -53,20 +56,25 @@ For a cautious bootstrap, download the release manifest and both scripts,
 extract only their exact basename entries, require exactly one row for each
 bootstrap file, and verify them before execution:
 
+The checks run in a subshell with `set -e`, and the installer runs only if
+that subshell exits 0. The subshell is its own command, not part of an `&&`
+list, because a shell ignores `set -e` inside a list it is testing:
+
 ```sh
 bootstrap_dir="$(mktemp -d)"
-gh release download v0.1.6 \
-  --repo Generous-Corp/vellum \
-  --pattern SHA256SUMS \
-  --pattern install.sh \
-  --pattern install_core.py \
-  --dir "$bootstrap_dir"
-for asset in install.sh install_core.py SHA256SUMS
-do
-  gh release verify-asset v0.1.6 "$bootstrap_dir/$asset" \
-    --repo Generous-Corp/vellum
-done
 (
+  set -e
+  gh release download v0.1.6 \
+    --repo Generous-Corp/vellum \
+    --pattern SHA256SUMS \
+    --pattern install.sh \
+    --pattern install_core.py \
+    --dir "$bootstrap_dir"
+  for asset in install.sh install_core.py SHA256SUMS
+  do
+    gh release verify-asset v0.1.6 "$bootstrap_dir/$asset" \
+      --repo Generous-Corp/vellum
+  done
   cd "$bootstrap_dir"
   awk '$2 == "install.sh" || $2 == "*install.sh"' \
     SHA256SUMS > install.sh.sha256
@@ -77,7 +85,8 @@ done
   cat install.sh.sha256 install_core.py.sha256 > bootstrap.sha256
   shasum -a 256 -c bootstrap.sha256
 )
-sh "$bootstrap_dir/install.sh" --version 0.1.6
+verified=$?
+test "$verified" -eq 0 && sh "$bootstrap_dir/install.sh" --version 0.1.6
 ```
 
 Do not replace either flow with `curl | sh`: anonymous `curl` does not perform
