@@ -1,0 +1,20 @@
+{
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "created_at": "2026-12-08T03:36:15Z",
+  "disposition": "not-applicable",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-312d0ffc0559f0843cd2621785c84f4043699e2e",
+  "kind": "resolution",
+  "linked_commits": [],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#956"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Lead ruling, recommended option; Daniel informed after. Owner of record: Daniel. Vellum#956 adds a comment in the design-emit CLI saying why it still passes the document base to codegen; no behaviour changes. The behaviour it documents is the one ruled on vellum-0bb1bcca (port-required against pulp#13456), so this commit carries nothing to port on its own. ",
+  "resolves": "vellum-312d0ffc0559f0843cd2621785c84f4043699e2e",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}
