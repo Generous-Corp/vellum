@@ -2000,6 +2000,10 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("github.event_name != 'workflow_dispatch' || !inputs.intel_build",
                       jobs["gpu-macos-arm64"])
         self.assertRegex(gpu, r"(?m)^      intel_build:\n[^\n]+\n        type: boolean\n        default: false$")
+        # The mirror packager proves each unit's pinned commit is in history, so
+        # a shallow checkout cannot package the Intel mirror.
+        self.assertIn("fetch-depth: 0",
+                      job_step_blocks(intel)["Check out full preserved Vellum history without credentials"])
         build = job_step_blocks(intel)["Build the Intel mirror"]
         for argument in ("-DCMAKE_OSX_ARCHITECTURES=x86_64", "-DVELLUM_REQUIRE_GPU=ON",
                          "-DVELLUM_ENABLE_MIRROR=ON", "vellum-gpu", "vellum-mirror-view-core-image"):
