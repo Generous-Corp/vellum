@@ -1,0 +1,10 @@
+{
+  "image_os": "win11-vs2026-arm64",
+  "platform": "windows-arm64",
+  "pulp_sha": "bb77e1f9dbfdc8fbd969cc791769770aee0e4a3f",
+  "renderer_asset_name": "skia-build-win-arm64-gpu-release.zip",
+  "runner_image": {
+    "name": "windows-11-arm",
+    "version": "20261127.230.1"
+  }
+}

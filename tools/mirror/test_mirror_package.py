@@ -1923,12 +1923,14 @@ class PlatformRecordPlanTest(unittest.TestCase):
 
     RUNNER_ROOT = "C:/Users/runneradmin/AppData/Local/Pulp/fetchcontent-src/"
 
-    def load_windows(self, sources: list[str]) -> None:
-        self.write_record(sources, record_platform="windows-x64")
-        mp.platform_closures.load_record(self.fixture.repo, "windows-x64")
+    def load_windows(self, platform: str, sources: list[str]) -> None:
+        self.write_record(sources, record_platform=platform)
+        mp.platform_closures.load_record(self.fixture.repo, platform)
 
     def test_windows_record_accepts_sources_under_the_runner_fetchcontent_cache(self) -> None:
-        self.load_windows([self.RUNNER_ROOT + "brotli-v1.2.1/c/common/constants.c"])
+        for platform in ("windows-x64", "windows-arm64"):
+            with self.subTest(platform=platform):
+                self.load_windows(platform, [self.RUNNER_ROOT + "brotli-v1.2.1/c/common/constants.c"])
 
     def test_windows_runner_source_rule_stays_narrow(self) -> None:
         for source in (
@@ -1943,20 +1945,17 @@ class PlatformRecordPlanTest(unittest.TestCase):
             "//server/share/x.c",                                         # UNC
             "/Users/runneradmin/AppData/Local/Pulp/fetchcontent-src/x.c",  # POSIX absolute
         ):
-            with self.subTest(source=source):
-                with self.assertRaises(mp.platform_closures.RecordError) as caught:
-                    self.load_windows([source])
-                self.assertIn("safe relative path", str(caught.exception))
+            for platform in ("windows-x64", "windows-arm64"):
+                with self.subTest(source=source, platform=platform):
+                    with self.assertRaises(mp.platform_closures.RecordError) as caught:
+                        self.load_windows(platform, [source])
+                    self.assertIn("safe relative path", str(caught.exception))
 
     def test_runner_absolute_sources_are_refused_off_windows(self) -> None:
-        for platform in ("linux-x64", "windows-arm64"):
-            if platform not in mp.platform_closures.IDENTITIES:
-                continue
-            with self.subTest(platform=platform):
-                self.write_record([self.RUNNER_ROOT + "x.c"], record_platform=platform)
-                with self.assertRaises(mp.platform_closures.RecordError) as caught:
-                    mp.platform_closures.load_record(self.fixture.repo, platform)
-                self.assertIn("safe relative path", str(caught.exception))
+        self.write_record([self.RUNNER_ROOT + "x.c"])
+        with self.assertRaises(mp.platform_closures.RecordError) as caught:
+            mp.platform_closures.load_record(self.fixture.repo, "linux-x64")
+        self.assertIn("safe relative path", str(caught.exception))
 
     def test_export_binding_must_match_the_recorded_manifests(self) -> None:
         record = self.write_record()
