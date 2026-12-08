@@ -1234,12 +1234,12 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", finalizer)
         self.assertIn("permission-administration: write", finalizer)
         self.assertIn("permission-contents: write", finalizer)
-        self.assertIn("needs: validate-sdk-artifacts", finalizer)
+        self.assertIn("needs: [release-platforms, validate-sdk-artifacts]", finalizer)
         self.assertIn("trusted-sdk-verification.json", finalizer)
         self.assertIn("trusted-sdk-installed-validation.json", finalizer)
         self.assertIn('git show "$SOURCE_COMMIT:scripts/install.sh"', finalizer)
         self.assertIn('git show "$SOURCE_COMMIT:scripts/install_core.py"', finalizer)
-        self.assertIn('> "$RUNNER_TEMP/trusted/SHA256SUMS"', finalizer)
+        self.assertIn("python3 -I scripts/sdk_release_matrix.py checksums", finalizer)
         self.assertIn("immutable-release-attestation.json", finalizer)
         self.assertIn('python3 -I scripts/verify_release_attestation.py \\\n', finalizer)
         self.assertIn('--tag-object-sha "$TAG_OBJECT_SHA"', finalizer)
@@ -3014,13 +3014,17 @@ class ReleaseShapeTests(unittest.TestCase):
             "set -euo pipefail",
             "# Whether releases are immutable is read live now", through=False)
         runner = self.root / "runner"
-        (runner / "trusted").mkdir(parents=True)
+        trusted = runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64"
+        trusted.mkdir(parents=True)
         verified = self.verified_sha or hashlib.sha256(
             (self.gpu_output / self.ARCHIVE).read_bytes()).hexdigest()
-        (runner / "trusted/trusted-sdk-verification.json").write_text(
-            json.dumps({"sha256": verified}) + "\n")
-        (runner / "trusted/trusted-sdk-installed-validation.json").write_text(
-            json.dumps({"artifact_sha256": verified}) + "\n")
+        coordinates = {"artifact": self.ARCHIVE, "target": "darwin-arm64", "source_commit": self.commit}
+        for name, key in (("trusted-sdk-verification", "sha256"),
+                          ("trusted-sdk-installed-validation", "artifact_sha256")):
+            (trusted / f"{name}.json").write_text(json.dumps({**coordinates, key: verified}))
+        for path in (runner / "release-trust.json", trusted / "validation-release-trust.json"):
+            path.write_text("{}")
+        shutil.copyfile(ROOT / "scripts/sdk_release_matrix.py", self.repo / "scripts/sdk_release_matrix.py")
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         # `gh run download ... --dir DIR` delivers the source run's artifact.
@@ -3033,7 +3037,9 @@ class ReleaseShapeTests(unittest.TestCase):
         return subprocess.run(
             ["bash", "-c", script], cwd=self.repo, capture_output=True, text=True,
             env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-                 "RUNNER_TEMP": str(runner), "RELEASE_ARCHIVE": self.ARCHIVE,
+                 "RUNNER_TEMP": str(runner), "RELEASE_VERSION": self.ARCHIVE.split("-")[2],
+                 "RELEASE_MATRIX": '{"include":[{"platform":"darwin-arm64",'
+                                   '"source_artifact":"vellum-gpu-macos-arm64-evidence"}]}',
                  "SOURCE_COMMIT": self.commit, "GPU_OUTPUT": str(self.gpu_output),
                  "GITHUB_REPOSITORY": "Generous-Corp/vellum", "SOURCE_RUN_ID": "1"})
 
@@ -3047,7 +3053,7 @@ class ReleaseShapeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.runner / "trusted/SHA256SUMS").read_text(), source)
         self.assertEqual(
-            json.loads((self.runner / "trusted/web-payload.json").read_text()),
+            json.loads((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").read_text()),
             {**self.manifest, "output": "/runner/web-payload"})
 
     def test_an_archive_other_than_the_verified_one_is_refused(self) -> None:
@@ -3079,9 +3085,7 @@ class ReleaseShapeTests(unittest.TestCase):
         sums.write_text("\n".join(forged) + "\n")
         result = self.run_finalizer()
         self.assertNotEqual(result.returncode, 0)
-        # Refused by the `cmp` against the trusted copy (it reports on stdout
-        # or stderr), not by setup.
-        self.assertIn(str(self.runner / "trusted/SHA256SUMS"), result.stdout + result.stderr)
+        self.assertIn("darwin-arm64 source checksums differ", result.stderr)
 
     def test_an_archive_only_gpu_checksum_file_is_refused(self) -> None:
         sums = self.gpu_output / "SHA256SUMS"
@@ -3089,23 +3093,13 @@ class ReleaseShapeTests(unittest.TestCase):
         sums.write_text("\n".join(only) + "\n")
         result = self.run_finalizer()
         self.assertNotEqual(result.returncode, 0)
-        # Refused by the `cmp` against the trusted copy, not by setup. The
-        # archive-only file is a prefix of the trusted one, and GNU cmp names
-        # the shorter file ("EOF on ...") where BSD cmp names the other, so
-        # either path proves the comparison ran.
-        output = result.stdout + result.stderr
-        self.assertTrue(
-            any(str(path) in output for path in (
-                self.runner / "trusted/SHA256SUMS", self.runner / "gpu/SHA256SUMS")),
-            output)
+        self.assertIn("darwin-arm64 source checksums differ", result.stderr)
 
     def test_a_changed_installer_is_refused(self) -> None:
         (self.gpu_output / "install_core.py").write_text("print('other')\n")
         result = self.run_finalizer()
         self.assertNotEqual(result.returncode, 0)
-        # Refused by the `cmp` against the trusted copy (it reports on stdout
-        # or stderr), not by setup.
-        self.assertIn(str(self.runner / "trusted/install_core.py"), result.stdout + result.stderr)
+        self.assertIn("darwin-arm64 source installer differs: install_core.py", result.stderr)
 
 
 class DestroyedMergeGroupStepTests(unittest.TestCase):
@@ -3625,7 +3619,7 @@ class BareBracketGuardTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertNotIn("REACHED", done.stdout)
                     self.assertIn("::error::", done.stdout)
-        self.assertEqual(count, 39)
+        self.assertEqual(count, 38)
 
     def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
         # Why the explicit form exists. Runs only where /bin/bash is older

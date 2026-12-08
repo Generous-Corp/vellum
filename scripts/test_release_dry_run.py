@@ -28,6 +28,15 @@ DRY_TAG = "dry-run/v0.1.10/41-1"
 TAG_OBJECT = "c" * 40
 
 
+def release_matrix(*platforms: str) -> str:
+    return json.dumps({"include": [
+        {"platform": platform,
+         "source_artifact": ("vellum-gpu-macos-arm64-evidence" if platform == "darwin-arm64"
+                             else f"vellum-gpu-{platform}-evidence")}
+        for platform in platforms
+    ]})
+
+
 def step_script(workflow: str, title: str) -> str:
     """The `run: |` text of the named step, dedented, read without a YAML library."""
     lines = (WORKFLOWS / workflow).read_text().splitlines()
@@ -195,30 +204,37 @@ class PublishStep(unittest.TestCase):
     """sdk-release's publish step, run for real against a stand-in GitHub."""
 
     def run_publish(self, dry_run: str | None, tag: str = DRY_TAG, script: str | None = None,
-                    github: "FakeGitHub | None" = None):
+                    github: "FakeGitHub | None" = None, platforms: tuple[str, ...] = ("darwin-arm64",)):
         github = github or FakeGitHub(self, {tag: TAG_OBJECT})
         temp = github.root / "runner-temp"
-        for directory in ("gpu", "trusted"):
-            (temp / directory).mkdir(parents=True, exist_ok=True)
-        archive = "vellum-sdk-0.1.10-darwin-arm64.tar.gz"
-        files = {f"gpu/{archive}": b"archive", "trusted/install.sh": b"#!/bin/sh\n",
-                 "trusted/install_core.py": b"print(1)\n", "trusted/SHA256SUMS": b"sums\n",
-                 "trusted/trusted-sdk-verification.json": b"{}\n",
-                 "trusted/trusted-sdk-installed-validation.json": b"{}\n", "trusted/web-payload.json": b"{}\n",
-                 "release-trust.json": b"{}\n", "immutable-release-preflight.json": b"{}\n",
-                 # The gpu-runtime archive ships beside the SDK (sdk-release.yml).
-                 "gpu/vellum-gpu-runtime-0.1.10-darwin-arm64.tar.gz": b"gpu-runtime",
-                 "trusted/vellum-gpu-runtime.sha256": b"sums\n",
-                 "trusted/trusted-gpu-runtime-verification.json": b"{}\n",
-                 # So does the optional RmlUi SDK archive.
-                 "gpu/vellum-rmlui-sdk-0.1.10-darwin-arm64.tar.gz": b"rmlui-sdk",
-                 "trusted/vellum-rmlui-sdk.sha256": b"sums\n",
-                 "trusted/trusted-rmlui-sdk-verification.json": b"{}\n"}
-        for relative, data in files.items():
-            (temp / relative).write_bytes(data)
-        env = github.env(RUNNER_TEMP=str(temp), RELEASE_TAG=tag, RELEASE_ARCHIVE=archive,
+        version = "0.1.10"
+        trusted = temp / "trusted"
+        trusted.mkdir(parents=True, exist_ok=True)
+        (trusted / "install.sh").write_bytes(b"#!/bin/sh\n")
+        (trusted / "install_core.py").write_bytes(b"print(1)\n")
+        (temp / "immutable-release-preflight.json").write_text("{}\n")
+        trust = {"source_commit": "a" * 40, "tag_object_sha": TAG_OBJECT}
+        (temp / "release-trust.json").write_text(json.dumps(trust))
+        for platform in platforms:
+            gpu = temp / "gpu" / platform
+            validation = trusted / f"vellum-trusted-sdk-validation-{platform}"
+            for directory in (gpu, validation):
+                directory.mkdir(parents=True, exist_ok=True)
+            for kind in ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk"):
+                (gpu / f"{kind}-{version}-{platform}.tar.gz").write_bytes(f"{kind} {platform}".encode())
+            for name in ("trusted-sdk-verification", "trusted-sdk-installed-validation", "web-payload",
+                         "trusted-gpu-runtime-verification", "trusted-rmlui-sdk-verification"):
+                (validation / f"{name}.json").write_text(json.dumps({"target": platform}))
+            (validation / "validation-release-trust.json").write_text(json.dumps(trust))
+            for kind in ("vellum-gpu-runtime", "vellum-rmlui-sdk"):
+                (validation / f"{kind}.sha256").write_text("sums\n")
+        env = github.env(RUNNER_TEMP=str(temp), RELEASE_TAG=tag, RELEASE_VERSION=version,
+                         RELEASE_MATRIX=release_matrix(*platforms),
                          RELEASE_NAME="Vellum 0.1.10 experimental SDK (release dry run)",
                          TAG_OBJECT_SHA=TAG_OBJECT)
+        for command in ("checksums", "bind-trust"):
+            subprocess.run([sys.executable, "-I", "scripts/sdk_release_matrix.py", command],
+                           cwd=ROOT, env=env, capture_output=True, text=True, check=True)
         if dry_run is not None:
             env["DRY_RUN"] = dry_run
         else:
@@ -246,6 +262,34 @@ class PublishStep(unittest.TestCase):
         self.assertFalse(any(call[:2] == ["release", "verify"] for call in calls))
         self.assertFalse(any("draft=false" in call for call in calls))
         self.assertTrue(github.current()["releases"][0]["draft"])
+
+    def test_one_draft_covers_a_two_platform_matrix(self) -> None:
+        platforms = ("darwin-arm64", "linux-x64")
+        done, github = self.run_publish("true", platforms=platforms)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        releases = github.current()["releases"]
+        self.assertEqual(len(releases), 1)
+        uploaded = {asset["name"] for asset in releases[0]["assets"]}
+        root = github.root / "runner-temp"
+        lines = []
+        for platform in platforms:
+            for kind in ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk"):
+                name = f"{kind}-0.1.10-{platform}.tar.gz"
+                self.assertIn(name, uploaded)
+                if kind == "vellum-sdk":
+                    lines.append(f"{hashlib.sha256(f'{kind} {platform}'.encode()).hexdigest()}  {name}")
+            suffix = "" if platform == "darwin-arm64" else f"-{platform}"
+            for name in ("sdk-verification", "sdk-installed-validation", "web-payload",
+                         "gpu-runtime-verification", "rmlui-sdk-verification"):
+                self.assertIn(f"{name}{suffix}.json", uploaded)
+            for kind in ("vellum-gpu-runtime", "vellum-rmlui-sdk"):
+                self.assertIn(f"{kind}{suffix}.sha256", uploaded)
+        for name in ("install.sh", "install_core.py"):
+            lines.append(f"{hashlib.sha256((root / 'trusted' / name).read_bytes()).hexdigest()}  {name}")
+        self.assertEqual((root / "trusted/SHA256SUMS").read_text().splitlines(), sorted(lines))
+        self.assertEqual(json.loads((root / "release-trust.json").read_text())["platforms"], list(platforms))
+        verification = json.loads((root / "release-assets-verification.json").read_text())
+        self.assertEqual(set(verification["assets"]), uploaded - {"release-assets-verification.json"})
 
     def test_a_second_run_resumes_a_draft_that_holds_the_verification_record(self) -> None:
         # Publish rehearsal run 42572076591: a run resuming a complete draft
@@ -321,10 +365,43 @@ class PublishStep(unittest.TestCase):
                         text.index('if [ "$draft" = true ]; then'))
         del github
 
+    def test_finalizer_refuses_conflicting_matrix_evidence(self) -> None:
+        platforms = ("darwin-arm64", "linux-x64")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            output = root / "env"
+            coordinates = {"schema": "vellum.trusted-release-source.v1", "source_run_id": 41,
+                           "release_tag": DRY_TAG, "source_commit": "a" * 40, "tag_object_sha": TAG_OBJECT}
+            trust = {"source_commit": coordinates["source_commit"], "tag_object_sha": TAG_OBJECT}
+            for platform in platforms:
+                leg = root / "trusted" / f"vellum-trusted-sdk-validation-{platform}"
+                leg.mkdir(parents=True)
+                (leg / "trusted-release-source.json").write_text(json.dumps(coordinates))
+                (leg / "validation-release-trust.json").write_text(json.dumps(trust))
+            (root / "release-trust.json").write_text(json.dumps(trust))
+            env = dict(os.environ, RELEASE_MATRIX=release_matrix(*platforms),
+                       RUNNER_TEMP=temp, GITHUB_ENV=str(output))
+            load = ["bash", "-eo", "pipefail", "-c",
+                    step_script("sdk-release.yml", "Load validated release coordinates")]
+            bind = [sys.executable, "-I", "scripts/sdk_release_matrix.py", "bind-trust"]
+            for command in (load, bind):
+                done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+            other = root / "trusted/vellum-trusted-sdk-validation-linux-x64"
+            (other / "trusted-release-source.json").write_text(json.dumps({**coordinates, "source_run_id": 42}))
+            done = subprocess.run(load, cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("differ", done.stdout)
+            (root / "release-trust.json").write_text(json.dumps(trust))
+            (other / "validation-release-trust.json").write_text(json.dumps({**trust, "tag_object_sha": "b" * 40}))
+            done = subprocess.run(bind, cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("linux-x64 trust differs", done.stderr)
+
     def test_the_dry_run_flag_comes_only_from_the_validated_tag(self) -> None:
         load = step_script("sdk-release.yml", "Load validated release coordinates")
         self.assertIn('"DRY_RUN": "true" if dry_run else "false"', load)
-        derive = step_script("sdk-release.yml", "Derive the release name and archive from the tag")
+        derive = step_script("sdk-release.yml", "Derive the release name from the tag")
         self.assertIn('dry-run/*) test "$DRY_RUN" = true', derive)
         self.assertIn('*) test "$DRY_RUN" = false', derive)
 
@@ -719,6 +796,23 @@ class ObservatoryHealth(unittest.TestCase):
 
 
 class Wiring(unittest.TestCase):
+    def test_production_and_rehearsal_share_the_darwin_only_matrix(self) -> None:
+        script = step_script("sdk-release.yml", "Select release platforms")
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "output"
+            subprocess.run(["bash", "-eo", "pipefail", "-c", script],
+                           env={**os.environ, "GITHUB_OUTPUT": str(output)}, check=True)
+            name, value = output.read_text().strip().split("=", 1)
+            self.assertEqual(name, "matrix")
+            self.assertEqual(json.loads(value), json.loads(release_matrix("darwin-arm64")))
+        validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
+        self.assertIn("matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}", validation)
+        self.assertIn("RELEASE_PLATFORM: ${{ matrix.platform }}", validation)
+        self.assertIn("name: ${{ matrix.source_artifact }}", validation)
+        rehearsal = (WORKFLOWS / "release-publish-rehearsal.yml").read_text()
+        self.assertIn('--job release-platforms --step "Select release platforms"', rehearsal)
+        self.assertEqual(rehearsal.count("RELEASE_MATRIX: ${{ steps.platforms.outputs.matrix }}"), 3)
+
     def test_the_dry_run_tag_is_signed_only_by_hand_on_main_and_never_frozen(self) -> None:
         text = (WORKFLOWS / "release-tag.yml").read_text()
         self.assertIn("  workflow_dispatch:\n", text)

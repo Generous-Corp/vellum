@@ -176,17 +176,20 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
 
     def test_the_release_workflow_steps_validate_and_bind_an_archive(self) -> None:
         # The sdk-release.yml steps themselves, as the release runs them.
-        from test_release_dry_run import step_script
+        from test_release_dry_run import release_matrix, step_script
         hold = step_script("sdk-release.yml", "Hold the RmlUi SDK archive to the release source")
         bind = step_script("sdk-release.yml", "Bind the RmlUi SDK archive to its validated record")
         temp = self.root / "runner-temp"
-        for directory in ("gpu", "trusted"):
+        trusted = temp / "trusted/vellum-trusted-sdk-validation-darwin-arm64"
+        for directory in ("gpu", "gpu/darwin-arm64", trusted):
             (temp / directory).mkdir(parents=True)
         archive = self.archive()
         published = temp / "gpu" / archive.name
         published.write_bytes(archive.read_bytes())
+        (temp / "gpu/darwin-arm64" / archive.name).hardlink_to(published)
         repo = Path(__file__).resolve().parents[1]
         env = dict(os.environ, RUNNER_TEMP=str(temp), SOURCE_COMMIT="0" * 40,
+                   RELEASE_VERSION=VERSION, RELEASE_MATRIX=release_matrix("darwin-arm64"),
                    RELEASE_ARCHIVE=f"vellum-sdk-{VERSION}-darwin-arm64.tar.gz")
 
         def run(script: str, **extra: str) -> subprocess.CompletedProcess:
@@ -197,11 +200,11 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         record = temp / "trusted-rmlui-sdk-verification.json"
         self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["archive"], archive.name)
-        (temp / "trusted" / record.name).write_bytes(record.read_bytes())
+        (trusted / record.name).write_bytes(record.read_bytes())
         done = run(bind)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         digest = hashlib.sha256(published.read_bytes()).hexdigest()
-        self.assertEqual((temp / "trusted/vellum-rmlui-sdk.sha256").read_text(encoding="utf-8"),
+        self.assertEqual((trusted / "vellum-rmlui-sdk.sha256").read_text(encoding="utf-8"),
                          f"{digest}  {archive.name}\n")
         # The release commit must be the one the archive was built from, and
         # the bytes published must be the bytes validated.
