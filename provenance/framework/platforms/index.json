@@ -1,5 +1,6 @@
 {
   "platforms": {
+    "linux-arm64": "provenance/framework/platforms/linux-arm64/record.json",
     "linux-x64": "provenance/framework/platforms/linux-x64/record.json",
     "windows-arm64": "provenance/framework/platforms/windows-arm64/record.json",
     "windows-x64": "provenance/framework/platforms/windows-x64/record.json"

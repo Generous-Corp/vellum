@@ -24,7 +24,7 @@ CXX = shutil.which("clang++") or shutil.which("c++")
 
 # The platforms the tests below probe. A declared platform missing from this
 # set fails test_every_declared_platform_is_probed instead of going unprobed.
-PROBED_PLATFORMS = {("Linux", "x86_64"), ("Windows", "AMD64")}
+PROBED_PLATFORMS = {("Linux", "aarch64"), ("Linux", "x86_64"), ("Windows", "AMD64")}
 
 
 def declared_non_darwin(record_root: Path | None = None) -> set[tuple[str, str]]:
@@ -138,22 +138,25 @@ class MirrorPlatformTargetTests(unittest.TestCase):
             root = Path(tmp) / "platforms"
             for key in ("linux-x64", "windows-x64"):
                 shutil.copytree(REPO / "provenance/framework/platforms" / key, root / key)
-            extra = root / "linux-arm64"
+            extra = root / "freebsd-x64"
             extra.mkdir()
             text = (root / "linux-x64/record.json").read_text(encoding="utf-8")
-            text = text.replace('"platform": "linux-x64"', '"platform": "linux-arm64"')
-            text = text.replace('"processor": "x86_64"', '"processor": "aarch64"')
+            text = text.replace('"platform": "linux-x64"', '"platform": "freebsd-x64"')
+            text = text.replace('"system": "Linux"', '"system": "FreeBSD"')
             (extra / "record.json").write_text(text, encoding="utf-8")
             index = {"schema": "vellum.framework-platform-index.v1", "platforms": {
                 key: f"provenance/framework/platforms/{key}/record.json"
-                for key in ("linux-x64", "windows-x64", "linux-arm64")}}
+                for key in ("linux-x64", "windows-x64", "freebsd-x64")}}
             (root / "index.json").write_text(json.dumps(index), encoding="utf-8")
             declared = declared_non_darwin(root)
-        self.assertIn(("Linux", "aarch64"), declared)
-        self.assertNotEqual(declared, PROBED_PLATFORMS)
+        self.assertEqual(declared - PROBED_PLATFORMS, {("FreeBSD", "x86_64")})
 
     def test_linux_generates_origin_rpath_x11_host_and_so_provider(self) -> None:
-        props = self.run_platform("Linux", "x86_64")
+        for processor in ("x86_64", "aarch64"):
+            with self.subTest(processor=processor):
+                self.check_linux_targets(self.run_platform("Linux", processor))
+
+    def check_linux_targets(self, props) -> None:
         for unit in ("view-core", "view-script", "canvas"):
             rpath = props[(f"vellum-mirror-{unit}", "INSTALL_RPATH")]
             self.assertIn("$ORIGIN", rpath)
