@@ -13,11 +13,12 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 ACTIVE_REQUIRED = {
+    # The README points at ownership.md and install-artifact.md, which carry
+    # the authority and release-tag claims checked below.
     "README.md": (
-        "Source authority for the selected mapped framework slices is active",
-        "published, immutable `v0.1.6`",
-        "`v0.1.7` is retired",
-        "`v0.1.8` and `v0.1.9` are retired too",
+        "Vellum was extracted from Pulp",
+        "docs/ownership.md",
+        "docs/cli/install-artifact.md",
     ),
     "docs/ownership.md": (
         "Source authority for the selected mapped framework slices is active",

@@ -22,37 +22,41 @@ class Tests(unittest.TestCase):
     def test_repository_readme(self) -> None:
         readme_lint.validate(self.readme)
 
-    def test_banner_negative_control(self) -> None:
-        changed = self.readme.replace("work in progress. Under active development", "stable", 1)
-        with self.assertRaisesRegex(readme_lint.Error, "banner"):
+    def test_title_negative_control(self) -> None:
+        self.assertTrue(self.readme.startswith("# Vellum\n\n"))
+        changed = self.readme.replace("# Vellum\n", "# Vellum SDK\n", 1)
+        with self.assertRaisesRegex(readme_lint.Error, "title"):
             readme_lint.validate(changed)
 
     def test_section_order_negative_control(self) -> None:
         changed = self.readme.replace(
-            "## What this is\n",
+            "## Status\n",
             "## __swap__\n",
             1,
         ).replace(
-            "## Requirements\n",
-            "## What this is\n",
+            "## Getting started\n",
+            "## Status\n",
             1,
         ).replace(
             "## __swap__\n",
-            "## Requirements\n",
+            "## Getting started\n",
             1,
         )
+        self.assertNotEqual(changed, self.readme)
         with self.assertRaisesRegex(readme_lint.Error, "section order"):
             readme_lint.validate(changed)
 
     def test_boundary_negative_control(self) -> None:
+        self.assertEqual(self.readme.count("audio DesignIR extensions"), 1)
         changed = self.readme.replace("audio DesignIR extensions", "format extensions", 1)
         with self.assertRaisesRegex(readme_lint.Error, "boundary"):
             readme_lint.validate(changed)
 
     def test_forbidden_claim_negative_control(self) -> None:
+        self.assertIn("Vellum is a C++ UI", self.readme)
         changed = self.readme.replace(
-            "Vellum is an experimental",
-            "Vellum imports arbitrary web apps. Vellum is an experimental",
+            "Vellum is a C++ UI",
+            "Vellum imports arbitrary web apps. Vellum is a C++ UI",
             1,
         )
         with self.assertRaisesRegex(readme_lint.Error, "forbidden claim"):

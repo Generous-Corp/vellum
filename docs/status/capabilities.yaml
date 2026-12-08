@@ -1,54 +1,61 @@
 {
-  "schema": "vellum.docs-status.v1",
+  "schema": "vellum.docs-status.v2",
   "rows": [
     {
-      "id": "macos-native",
-      "label": "macOS native application",
-      "status": "experimental",
-      "evidence": ["gpu-macos-arm64"],
-      "boundary": "macOS 13.3+ arm64; exact-pin SDK; ad-hoc package"
-    },
-    {
-      "id": "figma-import",
-      "label": "Figma plugin export import/reimport",
-      "status": "experimental",
-      "evidence": ["product-quality", "gpu-macos-arm64"],
-      "boundary": "bounded single-root Pulp plugin JSON or `.pulp.zip`; not `.fig` or live REST"
+      "id": "macos-arm64",
+      "label": "macOS 13.3+ on Apple silicon",
+      "status": "shipped",
+      "ships": "SDK archive: `vellum` CLI, CMake package, Skia Graphite on Dawn and Metal, `@vellum/ui` runtime. Pulp's AU, VST3, CLAP and standalone editors run on it. GPU runtime and `VellumRmlUiNative` as separate archives. The installer needs a macOS 15+ host.",
+      "missing": "Notarized packages: `vellum package` makes an ad-hoc-signed `.app`.",
+      "evidence": ["gpu-macos-arm64", "sterile-consumer"]
     },
     {
       "id": "browser-wasm",
-      "label": "Browser JavaScript plus shared C++ Wasm core",
+      "label": "Browser (WebAssembly)",
       "status": "partial",
-      "evidence": ["gpu-macos-arm64"],
-      "boundary": "Canvas2D presentation shell; no browser GPU-backend claim"
+      "ships": "The C++ runtime compiled to Wasm, driven by browser JavaScript, inside the macOS SDK. `--target web` builds, runs, tests, captures and packages a static site.",
+      "missing": "GPU rendering: it draws through Canvas2D.",
+      "evidence": ["gpu-macos-arm64"]
     },
     {
-      "id": "windows-native",
-      "label": "Windows native application",
-      "status": "planned",
-      "evidence": [],
-      "boundary": "local-development CLI bootstrap only; no native product evidence"
+      "id": "windows",
+      "label": "Windows (x64, ARM64)",
+      "status": "in progress",
+      "ships": "Nothing yet. CI builds and tests the core C++ libraries with MSVC, without the renderer.",
+      "missing": "Renderer, windowing, SDK archive.",
+      "evidence": ["Windows MSVC (x64)", "Windows MSVC (ARM64)"]
     },
     {
-      "id": "linux-native",
-      "label": "Linux native application",
-      "status": "planned",
-      "evidence": [],
-      "boundary": "no native product evidence"
+      "id": "linux",
+      "label": "Linux",
+      "status": "in progress",
+      "ships": "Nothing yet. CI builds and tests the core C++ libraries, without the renderer or the script host.",
+      "missing": "Renderer, windowing, SDK archive.",
+      "evidence": ["linux (no mirror, no GPU)"]
     },
     {
-      "id": "ios-native",
-      "label": "iOS native application",
+      "id": "ios",
+      "label": "iOS",
       "status": "planned",
-      "evidence": [],
-      "boundary": "no simulator, device, or package evidence"
+      "ships": "Nothing. Platform source is in the tree; no CI builds it.",
+      "missing": "Everything: build, simulator, device and package.",
+      "evidence": []
     },
     {
-      "id": "android-native",
-      "label": "Android native application",
+      "id": "macos-x86-64",
+      "label": "macOS on Intel",
       "status": "planned",
-      "evidence": [],
-      "boundary": "no emulator, device, or package evidence"
+      "ships": "Nothing. The SDK is arm64 only, and Pulp builds without Vellum on Intel Macs.",
+      "missing": "x86_64 or universal SDK archive.",
+      "evidence": []
+    },
+    {
+      "id": "android",
+      "label": "Android",
+      "status": "in progress",
+      "ships": "Nothing yet. CI compiles the framework for arm64-v8a with the NDK and checks the objects.",
+      "missing": "Window, GPU surface, input, packaged app.",
+      "evidence": ["android-framework-arm64"]
     }
   ]
 }

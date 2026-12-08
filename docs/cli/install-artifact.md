@@ -2,9 +2,10 @@
 
 The repository builds a reproducible local artifact, and the installer supports
 local development, verified local archive, and an exact-version release mode.
-The commands below install the published, immutable `v0.1.6` tagged release
-from `Generous-Corp/vellum`, the current published release. The source tree
-identifies as `0.2.6`, the next release, and is unreleased.
+The commands below use the published, immutable `v0.1.6` release of
+`Generous-Corp/vellum` as an example; substitute any tag from the
+[releases page](https://github.com/Generous-Corp/vellum/releases), where the
+newest is listed first. The source tree identifies as `0.2.6`.
 The name `v0.1.7` is retired and is never reused; [`provenance/retired-release-tags.json`](../../provenance/retired-release-tags.json)
 records why, and `scripts/verify_release_tag.py` refuses any retired tag.
 `v0.1.8` and `v0.1.9` are retired too: their tags stay in place, frozen, but no

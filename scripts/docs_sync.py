@@ -14,8 +14,10 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "docs/status/capabilities.yaml"
 README = ROOT / "README.md"
-SCHEMA = "vellum.docs-status.v1"
-STATUSES = {"supported", "experimental", "partial", "planned", "unsupported"}
+SCHEMA = "vellum.docs-status.v2"
+STATUSES = {"shipped", "partial", "in progress", "planned"}
+# A row in one of these states names the CI check that shows it.
+NEEDS_EVIDENCE = {"shipped", "partial", "in progress"}
 START = "<!-- docs-sync: capabilities:start -->"
 END = "<!-- docs-sync: capabilities:end -->"
 IDENTIFIER = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
@@ -39,7 +41,7 @@ def load(path: Path) -> list[dict[str, Any]]:
     for index, raw in enumerate(value["rows"]):
         context = f"rows[{index}]"
         if not isinstance(raw, dict) or set(raw) != {
-            "id", "label", "status", "evidence", "boundary",
+            "id", "label", "status", "ships", "missing", "evidence",
         }:
             raise Error(f"{context} fields differ")
         identifier = raw["id"]
@@ -51,14 +53,14 @@ def load(path: Path) -> list[dict[str, Any]]:
         if raw["status"] not in STATUSES:
             raise Error(f"{context}.status is invalid")
         if not all(isinstance(raw[name], str) and raw[name].strip()
-                   for name in ("label", "boundary")):
-            raise Error(f"{context} label and boundary must be non-empty")
+                   for name in ("label", "ships", "missing")):
+            raise Error(f"{context} label, ships and missing must be non-empty")
         evidence = raw["evidence"]
         if (not isinstance(evidence, list)
                 or not all(isinstance(item, str) and item.strip() for item in evidence)):
             raise Error(f"{context}.evidence must be an array of check names")
-        if raw["status"] == "supported" and not evidence:
-            raise Error(f"{context}: supported requires a named evidence check")
+        if raw["status"] in NEEDS_EVIDENCE and not evidence:
+            raise Error(f"{context}: {raw['status']} requires a named evidence check")
         rows.append(raw)
     if not rows:
         raise Error("status source must contain at least one row")
@@ -68,14 +70,14 @@ def load(path: Path) -> list[dict[str, Any]]:
 def render(rows: list[dict[str, Any]]) -> str:
     lines = [
         START,
-        "| Capability or target | Status | Evidence check | Honest boundary |",
-        "| --- | --- | --- | --- |",
+        "| Platform | Status | What ships | Not yet | CI check |",
+        "| --- | --- | --- | --- | --- |",
     ]
     for row in rows:
         evidence = ", ".join(f"`{item}`" for item in row["evidence"]) or "none"
         lines.append(
-            f"| {row['label']} | {row['status']} | {evidence} | "
-            f"{row['boundary']} |"
+            f"| {row['label']} | {row['status']} | {row['ships']} | "
+            f"{row['missing']} | {evidence} |"
         )
     lines.append(END)
     return "\n".join(lines)

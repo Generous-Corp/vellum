@@ -115,7 +115,7 @@ class Tests(unittest.TestCase):
                 verifier.verify_documents(root)
 
     def test_missing_superseded_release_statement_is_rejected(self) -> None:
-        for relative in ("README.md", "docs/cli/install-artifact.md"):
+        for relative in ("docs/cli/install-artifact.md",):
             with self.subTest(relative=relative), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 self.copy_document_set(root)
@@ -127,6 +127,20 @@ class Tests(unittest.TestCase):
                     text.replace("`v0.1.8` and `v0.1.9` are retired too", "`v0.1.9` is pending", 1),
                     encoding="utf-8",
                 )
+                with self.assertRaisesRegex(
+                    verifier.VerificationError, "missing active-state claim"
+                ):
+                    verifier.verify_documents(root)
+
+    def test_readme_without_its_pointers_is_rejected(self) -> None:
+        for phrase in verifier.ACTIVE_REQUIRED["README.md"]:
+            with self.subTest(phrase=phrase), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                self.copy_document_set(root)
+                readme = root / "README.md"
+                text = readme.read_text(encoding="utf-8")
+                self.assertIn(phrase, text)
+                readme.write_text(text.replace(phrase, "removed"), encoding="utf-8")
                 with self.assertRaisesRegex(
                     verifier.VerificationError, "missing active-state claim"
                 ):
