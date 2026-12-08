@@ -306,7 +306,8 @@ def windows_runner_source(value: Any) -> bool:
 def _source_strings(value: Any, platform: str = "") -> bool:
     if not isinstance(value, list):
         return False
-    return all(safe_relative_path(item) or (platform == "windows-x64" and windows_runner_source(item))
+    allow_runner_source = platform in {"windows-x64", "windows-arm64"}
+    return all(safe_relative_path(item) or (allow_runner_source and windows_runner_source(item))
                for item in value)
 
 
