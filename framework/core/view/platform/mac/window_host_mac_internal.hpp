@@ -52,6 +52,12 @@ struct WindowOptions;
 // non-positive step or repeat count — disables the drive rather than
 // guessing, so a typo cannot silently drag off-window and report a
 // plausible-looking idle trace.
+namespace vellum::view::detail {
+// Adds the accessibility methods CPU and Metal hosts share to their common
+// view class. Every new view calls it; only the first call does the work.
+void install_view_accessibility_once();
+}  // namespace vellum::view::detail
+
 namespace vellum::view::mac_test_drag {
 
 enum class Mode { disabled, bands, minimap, rect };
@@ -335,8 +341,14 @@ public:
     /// Point the link at `display`, so frames are paced by the vsync of the
     /// screen the host is actually on. No-op while closed.
     void bind_to_display(CGDirectDisplayID display) {
-        if (link_) CVDisplayLinkSetCurrentCGDisplay(link_, display);
+        if (!link_) return;
+        display_ = display;
+        CVDisplayLinkSetCurrentCGDisplay(link_, display);
     }
+
+    /// The display last requested with bind_to_display(), or 0 while closed or
+    /// before the first request.
+    CGDirectDisplayID display() const { return link_ ? display_ : 0; }
 
     /// Start ticking. No-op while closed.
     void resume() {
@@ -355,10 +367,12 @@ public:
         CVDisplayLinkStop(link_);
         CVDisplayLinkRelease(link_);
         link_ = nullptr;
+        display_ = 0;
     }
 
 private:
     CVDisplayLinkRef link_ = nullptr;
+    CGDirectDisplayID display_ = 0;
 };
 
 /// Should the CPU plugin-view host drive a per-vsync render link?

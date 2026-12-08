@@ -11,8 +11,10 @@ on:
         description: >-
           Run ctest in parallel: `split` runs the gpu-labelled tests beside the
           pr-fast and slow ones in the full proof; `on` also runs the cheap
-          lane's pr-fast tests with -j4. Default `off` (the repository variable
-          VELLUM_CTEST_PARALLEL sets the same levels for every other event).
+          lane's pr-fast tests with -j4. Default `off`. For every other event
+          the repository variable VELLUM_CTEST_PARALLEL sets the level; unset,
+          the full proof splits on pull requests and queue runs and stays
+          serial on pushes, tags and the nightly run.
         required: false
         type: choice
         options: ['off', 'split', 'on']
@@ -42,6 +44,21 @@ env:
   # A merge group or main run, where a test added by a sibling PR may not be
   # listed yet, runs an unlisted test as gpu and warns instead of failing.
   VELLUM_UNLISTED_TEST_POLICY: ${{ github.event_name == 'pull_request' && 'fail' || 'gpu' }}
+  # No git call may wait for a person. A configure or install that clones or
+  # fetches over HTTPS (RmlUi's FetchContent, the mirror's pinned fetches,
+  # emsdk) and is refused by the server must fail at once, not sit on a
+  # credential prompt until the job times out. The checkout keeps no
+  # credentials, so no step needs a helper. Git asks its helpers before it
+  # looks at the terminal, and a keychain helper blocks on a locked keychain,
+  # so the empty value clears every helper the runner's own git config names
+  # and the askpass programs answer no at once.
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_ASKPASS: /usr/bin/false
+  SSH_ASKPASS: /usr/bin/false
+  GCM_INTERACTIVE: never
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.helper
+  GIT_CONFIG_VALUE_0: ""
 
 concurrency:
   # GitHub keeps only one pending run per concurrency group. Keep PRs keyed
@@ -136,9 +153,32 @@ jobs:
               --before "${EVENT_BEFORE:-}" --summary "${GITHUB_STEP_SUMMARY:-/dev/null}")
             origin="merge-queue"
           else
-            selector=(python3 -I scripts/select_reusable_gpu_proof.py
-              --repository "$GITHUB_REPOSITORY" --merge-group-sha "$GITHUB_SHA")
             origin="pull-request"
+            # The selector decides whether the required proofs may be skipped,
+            # so it comes from main's tip (like the classifier above), never
+            # from the candidate's own checkout. Without a verified tip that
+            # sits strictly below this commit, the full proof runs.
+            trusted="$RUNNER_TEMP/trusted-select-gpu-proof.py"
+            tip="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$tip" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$tip" "$GITHUB_SHA" &&
+              git show "$tip:scripts/select_reusable_gpu_proof.py" > "$trusted" 2>/dev/null ||
+              trusted=""
+            telemetry="${RUNNER_TEMP:-.}/gpu-proof-reuse.json"
+            if [ -z "$trusted" ]; then
+              selector=(false)
+              printf '{"event":"merge_group","job":"%s","merge_group_sha":"%s","records":[{"candidate":null,"decision":"decline","reason_code":"trusted_selector_unavailable"}],"repository":"%s","run_attempt":%s,"run_id":%s,"schema":"vellum.gpu-proof-reuse-telemetry.v1"}\n' \
+                "${GITHUB_JOB:-}" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "${GITHUB_RUN_ATTEMPT:-0}" "${GITHUB_RUN_ID:-0}" \
+                > "$telemetry" 2>/dev/null || true
+            else
+              selector=(python3 -I "$trusted"
+                --repository "$GITHUB_REPOSITORY" --merge-group-sha "$GITHUB_SHA")
+              # Main's selector may predate the telemetry flags; then none are passed.
+              if grep -q -e '--run-attempt' "$trusted"; then
+                selector+=(--telemetry-file "$telemetry" --job "${GITHUB_JOB:-}"
+                  --run-id "${GITHUB_RUN_ID:-0}" --run-attempt "${GITHUB_RUN_ATTEMPT:-0}")
+              fi
+            fi
           fi
           if run_id="$("${selector[@]}")" && [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
             url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
@@ -154,6 +194,14 @@ jobs:
   gpu-macos-arm64:
     name: gpu-macos-arm64
     needs: decide
+    # The workflow's read scopes, plus the issue and pull-request reads the
+    # flake judgement needs (scripts/flake_exoneration.py).
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
+      issues: read
+      pull-requests: read
     # Only first-party PRs may use the private local fleet. Fork PRs are
     # intentionally skipped while the local selector is enabled.
     # !cancelled(): a failed or skipped decide must never skip this required
@@ -170,6 +218,9 @@ jobs:
     # never queue ahead of a merge-queue entry. Unset, every event selects
     # exactly what it did before.
     runs-on: ${{ fromJSON((vars.VELLUM_GPU_PREDECIDE == 'on' && needs.decide.result == 'success' && (needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '') && (vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]')) || (github.event_name == 'merge_group' && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    # Bounds a hung job to 2.5 h instead of the 6 h default. The slowest green
+    # proof in the last 300 successful runs took 92 min.
+    timeout-minutes: 150
     # $GITHUB_ENV does not cross jobs; dependent jobs read the validated
     # release identity through these outputs.
     outputs:
@@ -191,6 +242,92 @@ jobs:
       sterile_vm_result: ${{ steps.sterile-in-vm.outputs.result }}
       sterile_in_proof_vm: ${{ steps.sterile-in-vm.outputs.reported }}
     steps:
+      # A merge-queue entry's group lives on refs/heads/gh-readonly-queue/main/
+      # pr-<n>-<sha> until the queue destroys it. The helper job that cancels
+      # a destroyed group's proof does so only when the entry gets a newer
+      # group, so the proof of an entry the queue sends back to waiting can
+      # still reach a runner later, for a commit that can no longer land.
+      # This stops it before anything is built. Only three answers in a row,
+      # ten seconds apart, each saying the ref is gone or names another
+      # commit, and then main not containing this commit (a re-run after the
+      # group landed proves as before), stop the proof; any other answer runs
+      # it. A stopped proof fails rather than passes: the required
+      # gpu-macos-arm64 check belongs to this commit alone, which no live
+      # group has, and a failure can never let a live group through on a
+      # misread answer. Until the repository variable
+      # VELLUM_DESTROYED_GROUP_STOP is `enforce`, the step only says it would
+      # stop, and the proof runs.
+      - name: Stop a proof whose merge group no longer exists
+        id: destroyed-group
+        if: github.event_name == 'merge_group'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUEUE_REF: ${{ github.ref }}
+          GROUP_SHA: ${{ github.sha }}
+          STOP_MODE: ${{ vars.VELLUM_DESTROYED_GROUP_STOP }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$QUEUE_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}$ ]]; then
+            echo "::notice::$QUEUE_REF is not a merge-queue ref; the proof runs"
+            exit 0
+          fi
+          [[ "$GROUP_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::GROUP_SHA has an unexpected form"; exit 1; }
+          answer="$(mktemp "$RUNNER_TEMP/queue-ref.XXXXXX")"
+          # The token reaches curl on stdin, never in its argument list.
+          ask() {
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl --config - --silent --show-error --max-time 20 --output "$answer" --write-out '%{http_code}' \
+                --header "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/$1"
+          }
+          field() {
+            python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]][sys.argv[3]] if sys.argv[3] else json.load(open(sys.argv[1]))[sys.argv[2]])' "$answer" "$1" "${2:-}" 2>/dev/null
+          }
+          runs() {
+            rm -f "$answer"
+            echo "$1"
+            exit 0
+          }
+          state=""
+          for attempt in 1 2 3; do
+            code="$(ask "git/ref/${QUEUE_REF#refs/}")" || code=unreadable
+            points=""
+            if [ "$code" = 200 ]; then
+              points="$(field object sha)" || points=""
+            fi
+            if [ "$code" = 200 ] && [ "$points" = "$GROUP_SHA" ]; then
+              runs "merge group $GROUP_SHA is live; the proof runs"
+            elif [ "$code" = 404 ]; then
+              state="is gone (HTTP 404)"
+            elif [ "$code" = 200 ] && [[ "$points" =~ ^[0-9a-f]{40}$ ]]; then
+              state="names $points"
+            else
+              runs "::warning::$QUEUE_REF could not be read (HTTP $code); the proof runs"
+            fi
+            if [ "$attempt" != 3 ]; then
+              sleep 10
+            fi
+          done
+          # A re-run after the group landed finds its ref gone too; main then
+          # contains this commit, and the proof runs as it always did.
+          code="$(ask "compare/main...$GROUP_SHA")" || code=unreadable
+          relation=""
+          if [ "$code" = 200 ]; then
+            relation="$(field status)" || relation=""
+          fi
+          case "$relation" in
+            identical|behind) runs "::notice::$GROUP_SHA is already in main; the proof runs" ;;
+            ahead|diverged) ;;
+            *) runs "::warning::whether main contains $GROUP_SHA could not be read (HTTP $code); the proof runs" ;;
+          esac
+          rm -f "$answer"
+          if [ "$STOP_MODE" != enforce ]; then
+            echo "::warning::would stop: merge group $GROUP_SHA no longer exists ($QUEUE_REF $state, and main does not contain it). VELLUM_DESTROYED_GROUP_STOP is not enforce, so the proof runs."
+            exit 0
+          fi
+          echo "::error::merge group $GROUP_SHA no longer exists: $QUEUE_REF $state, and main does not contain it. The queue destroyed this group, so its proof stops here, before any build."
+          exit 1
+
       # VELLUM_STERILE_CONSUMER_MODE chooses where a pull-request or queue
       # run's sterile-consumer journey runs. Unset, any other value, and every
       # other event: none of the sterile steps in this job run, and
@@ -232,7 +369,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(sed -n '/^project(Vellum/,/LANGUAGES/s/^ *VERSION \([0-9][0-9.]*\)$/\1/p' CMakeLists.txt)"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version has an unexpected form"; exit 1; }
           if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match CMakeLists version v$version"
             exit 1
@@ -382,9 +519,32 @@ jobs:
               --before "${EVENT_BEFORE:-}" --summary "${GITHUB_STEP_SUMMARY:-/dev/null}")
             origin="merge-queue"
           else
-            selector=(python3 -I scripts/select_reusable_gpu_proof.py
-              --repository "$GITHUB_REPOSITORY" --merge-group-sha "$GITHUB_SHA")
             origin="pull-request"
+            # The selector decides whether the required proofs may be skipped,
+            # so it comes from main's tip (like the classifier above), never
+            # from the candidate's own checkout. Without a verified tip that
+            # sits strictly below this commit, the full proof runs.
+            trusted="$RUNNER_TEMP/trusted-select-gpu-proof.py"
+            tip="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$tip" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$tip" "$GITHUB_SHA" &&
+              git show "$tip:scripts/select_reusable_gpu_proof.py" > "$trusted" 2>/dev/null ||
+              trusted=""
+            telemetry="${RUNNER_TEMP:-.}/gpu-proof-reuse.json"
+            if [ -z "$trusted" ]; then
+              selector=(false)
+              printf '{"event":"merge_group","job":"%s","merge_group_sha":"%s","records":[{"candidate":null,"decision":"decline","reason_code":"trusted_selector_unavailable"}],"repository":"%s","run_attempt":%s,"run_id":%s,"schema":"vellum.gpu-proof-reuse-telemetry.v1"}\n' \
+                "${GITHUB_JOB:-}" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "${GITHUB_RUN_ATTEMPT:-0}" "${GITHUB_RUN_ID:-0}" \
+                > "$telemetry" 2>/dev/null || true
+            else
+              selector=(python3 -I "$trusted"
+                --repository "$GITHUB_REPOSITORY" --merge-group-sha "$GITHUB_SHA")
+              # Main's selector may predate the telemetry flags; then none are passed.
+              if grep -q -e '--run-attempt' "$trusted"; then
+                selector+=(--telemetry-file "$telemetry" --job "${GITHUB_JOB:-}"
+                  --run-id "${GITHUB_RUN_ID:-0}" --run-attempt "${GITHUB_RUN_ATTEMPT:-0}")
+              fi
+            fi
           fi
           if run_id="$("${selector[@]}")" && [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
             url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
@@ -396,6 +556,16 @@ jobs:
           else
             echo "::notice::Running the full proof"
           fi
+
+      - name: Upload GPU proof reuse telemetry
+        if: always() && github.event_name == 'merge_group' && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true'
+        # Telemetry only: an upload failure must never fail the proof job.
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-gpu-proof-reuse-${{ github.job }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gpu-proof-reuse.json
+          if-no-files-found: ignore
 
       # The second check on decide: this job reaches both decisions itself,
       # and its own answer is the one that counts, as it always was. When
@@ -443,9 +613,28 @@ jobs:
             --defer-mirror-identity \
             --output "$RUNNER_TEMP/provenance-report.json"
 
-      # The job owns its whole machine: a disposable fleet VM (6 cores,
-      # 10 GiB) or a hosted runner (3 cores, 7 GiB). Size every build to it
-      # rather than to a constant, allowing 1.5 GiB per compile job.
+      # A test whose result depends on how fast the machine runs must be on
+      # the manifest's `timing` list, so the stress step below runs it, or
+      # say in its source why the clock it reads cannot change its result.
+      # The base's timing list counts too, so a pull request cannot drop its
+      # own test from it. See scripts/timing_tests.py. A pull request that
+      # changes a gpu-class framework test takes this full proof
+      # (scripts/classify_gpu_proof.py).
+      - name: Check changed tests that read a clock
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
+        timeout-minutes: 5
+        run: |
+          set -uo pipefail
+          base="$GITHUB_SHA^1"
+          git diff --name-only --diff-filter=d -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/timing-paths" || exit 1
+          git show "$base:scripts/ctest_classes.json" > "$RUNNER_TEMP/base-timing-classes.json" 2>/dev/null ||
+            : > "$RUNNER_TEMP/base-timing-classes.json"
+          python3 -I scripts/timing_tests.py check --manifest scripts/ctest_classes.json \
+            --base-manifest "$RUNNER_TEMP/base-timing-classes.json" --files0-from "$RUNNER_TEMP/timing-paths"
+
+      # The job owns its whole machine: a disposable fleet VM (3 to 6 cores and
+      # 8 to 10 GiB, by host) or a hosted runner (3 cores, 7 GiB). Size every
+      # build to it rather than to a constant, allowing 1.5 GiB per compile job.
       - name: Size builds to this runner
         if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         shell: bash
@@ -453,7 +642,7 @@ jobs:
           set -euo pipefail
           cores="$(sysctl -n hw.ncpu)"
           memory_bytes="$(sysctl -n hw.memsize)"
-          [[ "$cores" =~ ^[1-9][0-9]*$ && "$memory_bytes" =~ ^[1-9][0-9]*$ ]]
+          [[ "$cores" =~ ^[1-9][0-9]*$ && "$memory_bytes" =~ ^[1-9][0-9]*$ ]] || { echo "::error::cores or memory_bytes have an unexpected form"; exit 1; }
           by_memory=$(( memory_bytes * 2 / 3 / 1024 / 1024 / 1024 ))
           jobs=$(( cores < by_memory ? cores : by_memory ))
           jobs=$(( jobs < 1 ? 1 : jobs > 16 ? 16 : jobs ))
@@ -520,8 +709,8 @@ jobs:
           PY
           python3 -I "$reader" > "$RUNNER_TEMP/renderer-lock-asset.txt"
           read -r url asset sha256 < "$RUNNER_TEMP/renderer-lock-asset.txt"
-          [[ "$url" =~ ^https://github\.com/danielraffel/skia-builder/releases/download/chrome/m[0-9]+(-attested\.[0-9]+)?/[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]
-          [[ "$sha256" =~ ^[0-9a-f]{64}$ && "$asset" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]
+          [[ "$url" =~ ^https://github\.com/danielraffel/skia-builder/releases/download/chrome/m[0-9]+(-attested\.[0-9]+)?/[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || { echo "::error::url has an unexpected form"; exit 1; }
+          [[ "$sha256" =~ ^[0-9a-f]{64}$ && "$asset" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || { echo "::error::sha256 or asset have an unexpected form"; exit 1; }
           archive="$RUNNER_TEMP/$asset"
           # Resumable, with curl's own exponential backoff (a fixed retry
           # delay would turn it off) inside the same three-minute budget as
@@ -561,8 +750,8 @@ jobs:
           PY
           python3 -I "$reader" > "$RUNNER_TEMP/v8-lock-asset.txt"
           read -r url asset sha256 < "$RUNNER_TEMP/v8-lock-asset.txt"
-          [[ "$url" =~ ^https://github\.com/danielraffel/v8-builder/releases/download/v8-m[0-9]+-[0-9.]+-[0-9a-f]+/v8-mac-arm64-[A-Za-z0-9._-]+\.zip$ ]]
-          [[ "$sha256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$url" =~ ^https://github\.com/danielraffel/v8-builder/releases/download/v8-m[0-9]+-[0-9.]+-[0-9a-f]+/v8-mac-arm64-[A-Za-z0-9._-]+\.zip$ ]] || { echo "::error::url has an unexpected form"; exit 1; }
+          [[ "$sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::sha256 has an unexpected form"; exit 1; }
           archive="$RUNNER_TEMP/$asset"
           curl --fail --location --silent --show-error \
             --retry 12 --retry-max-time 180 --retry-all-errors \
@@ -656,12 +845,18 @@ jobs:
           printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
             "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
 
+      # Each build or fetch step below has a timeout of about three times or
+      # more its slowest green run on any fleet host (3-core m1 VMs are the
+      # slowest), so a hung configure or fetch fails in minutes rather than
+      # holding the runner for hours.
+
       # The cheap pull-request lane: the same configure as the full proof
       # (the pinned Skia/Dawn archive, mirror and RmlUi included) without the
       # GPU adapter, so a compile or link error anywhere in the GPU backend
       # fails here, then every test the manifest labels pr-fast.
       - name: Build the cheap pull-request slice
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
+        timeout-minutes: 30
         run: |
           cmake -S . -B build-cheap \
             ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
@@ -751,6 +946,7 @@ jobs:
 
       - name: Build the release GPU slice
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 45
         run: |
           cmake -S . -B build-gpu \
             ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
@@ -783,6 +979,7 @@ jobs:
 
       - name: Stress parallel text shaping with AddressSanitizer
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 30
         shell: bash
         run: |
           set -euo pipefail
@@ -805,8 +1002,70 @@ jobs:
           VELLUM_TEXT_STRESS_ROUNDS=20 \
             ./build-gpu-asan/vellum-text-shaping-concurrency-test
 
+      # Tracing-ON (VELLUM_ENABLE_TRACING) is development-only, so no other step
+      # builds it. A plug-in's own objects trace through the Perfetto runtime
+      # the foundation library exports; this narrow configure builds the
+      # foundation and the trace-consumer test (which links nothing else that
+      # carries Perfetto, so a dropped export fails its link) and runs the
+      # consumer, tracing-build-state (one runtime, the consumer defines none,
+      # the package config's tracing record) and the checker's unit tests. It
+      # runs when a tracing, mirror or runtime path changed, and fails closed:
+      # all three tests must run and pass.
+      - name: Build and check the tracing-ON foundation and trace consumer
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        shell: bash
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$(tools/tracing/tracing_selector.sh)" != true ]; then
+            echo "No tracing, mirror or runtime path changed; the tracing-ON check does not apply."
+            exit 0
+          fi
+          started=$SECONDS
+          # tools/tracing/check_tracing.py reads build.ninja, so this configure
+          # must generate Ninja files; a directory left by another generator
+          # cannot be reconfigured in place.
+          if ! command -v ninja >/dev/null; then
+            echo "::error::ninja is required for the tracing-ON check and was not found"
+            exit 1
+          fi
+          if [ -f build-tracing/CMakeCache.txt ] && ! grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja$' build-tracing/CMakeCache.txt; then
+            cmake -E remove_directory build-tracing
+          fi
+          cmake -S . -B build-tracing -G Ninja \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJC_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJCXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DVELLUM_BUILD_TESTS=ON \
+            -DVELLUM_REQUIRE_GPU=ON \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
+            -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR" \
+            -DVELLUM_ENABLE_TRACING=ON
+          cmake --build build-tracing --parallel "$VELLUM_BUILD_JOBS" \
+            --target vellum-framework-trace-consumer-test pulp-gpu-device vellum-skia-dawn-provider
+          if [ -n "${VELLUM_CCACHE_LAUNCHER:-}" ]; then "$VELLUM_CCACHE_LAUNCHER" --show-stats || true; fi
+          tests='^(vellum\.framework\.trace-consumer|vellum\.tracing-build-state|vellum\.tracing-check-unit)$'
+          have="$(ctest --test-dir build-tracing -N -R "$tests" | sed -n 's/^Total Tests: //p')"
+          if [ "$have" != 3 ]; then
+            echo "::error::the tracing-ON build registers $have of the 3 tracing tests"
+            exit 1
+          fi
+          report="$RUNNER_TEMP/tracing-ctest.xml"
+          rm -f "$report"
+          ctest --test-dir build-tracing -R "$tests" --no-tests=error --output-on-failure --output-junit "$report"
+          # A skipped or disabled test leaves ctest's exit status at success:
+          # require exactly one passing result for each named test.
+          python3 -I tools/tracing/check_tracing.py ctest "$report" \
+            vellum.framework.trace-consumer vellum.tracing-build-state vellum.tracing-check-unit
+          echo "tracing-ON check took $((SECONDS - started)) s"
+
       - name: Install the pinned Emscripten SDK
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 60
         shell: bash
         run: |
           set -euo pipefail
@@ -856,6 +1115,7 @@ jobs:
 
       - name: Build the source-matched browser payload
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
@@ -883,6 +1143,7 @@ jobs:
       - name: Prove the installed SDK artifact is reproducible
         id: sdk-reproducible
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 40
         shell: bash
         env:
           # A byte comparison must never compare a cached object with itself.
@@ -1093,6 +1354,7 @@ jobs:
 
       - name: Prove and install the gpu-runtime package for mirror consumers
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 20
         shell: bash
         env:
           # A byte comparison must never compare a cached object with itself.
@@ -1123,18 +1385,45 @@ jobs:
             --output "$RUNNER_TEMP/gpu-runtime-verification.json"
           (cd "$RUNNER_TEMP" && shasum -a 256 "$archive" > vellum-gpu-runtime.sha256)
 
+      # Flake evidence is observation-only. The suite always controls the gate;
+      # the separate main workflow judges a failed merge-group run afterwards.
+      - name: Prepare flake observation input
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'merge_group'
+        run: |
+          set -uo pipefail
+          dir="$RUNNER_TEMP/flake"
+          mkdir -p "$dir"
+          base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" || base=""
+          printf '{"main_sha": "%s", "workspace": "%s"}\n' "$base" "${GITHUB_WORKSPACE:-}" > "$dir/meta.json"
+
       - name: Run native, capture, and sterile-consumer tests
+        id: tests
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         env:
-          CTEST_PARALLEL_SETTING: ${{ (github.event_name == 'workflow_dispatch' && inputs.ctest_parallel) || vars.VELLUM_CTEST_PARALLEL || 'off' }}
+          # A dispatch's own input wins; then the repository variable, for
+          # every other event; unset, pull requests and queue runs split and
+          # everything else is serial.
+          CTEST_PARALLEL_SETTING: ${{ (github.event_name == 'workflow_dispatch' && inputs.ctest_parallel) || vars.VELLUM_CTEST_PARALLEL || ((github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'split') || 'off' }}
         run: |
           set -uo pipefail
           export VELLUM_MIRROR_LIVE_GPU=1
+          # Each ctest exit and output is kept for the flake judgement; the
+          # status file ends with `complete` only when the whole suite ran.
+          # The isolated suite log needs its own workspace for source paths.
+          printf "Working directory is '%s'\n" "$PWD"
+          flake_out="$RUNNER_TEMP/flake/ctest"
+          mkdir -p "$flake_out"
+          : > "$flake_out/status"
           # The levels `split` and `on` run two ctest processes at once: the
           # gpu-labelled tests (one at a time, as before) beside the pr-fast
           # and slow ones (also one at a time). The labels are the classes of
           # scripts/ctest_classes.json, disjoint and complete by construction,
           # and the counts are checked here too: any gap runs the serial pass.
+          # A gpu-labelled test never runs beside another: they all run in
+          # one process, and every ctest that runs tests here passes -j1, so a
+          # CTEST_PARALLEL_LEVEL in the runner's environment cannot change
+          # that. The overlap check below sends a test carrying both labels
+          # to the serial pass.
           gpu_label='^gpu$'
           other_label='^(pr-fast|slow)$'
           # The tests the manifest lists under run-first run before the rest,
@@ -1150,28 +1439,83 @@ jobs:
               echo "::error::ctest found $first_have of the $first_want tests the manifest lists in run-first"
               exit 1
             fi
-            ctest --test-dir build-gpu -R "$first" --no-tests=error --output-on-failure || exit 1
+            ctest --test-dir build-gpu -j1 -R "$first" --no-tests=error --output-on-failure || exit 1
             excl=(-E "$first")
           fi
+          # The flake judge reads only the ctest runs after this line as the full suite.
+          echo "vellum-flake: the full suite begins"
           serial=true
           if [ "$CTEST_PARALLEL_SETTING" = split ] || [ "$CTEST_PARALLEL_SETTING" = on ]; then
-            count() { ctest --test-dir build-gpu -N ${excl[@]+"${excl[@]}"} "$@" | sed -n 's/^Total Tests: //p'; }
-            all="$(count || true)"; gpu="$(count -L "$gpu_label" || true)"
-            other="$(count -L "$other_label" || true)"
-            # The overlap is counted by test name, so the check does not depend
-            # on how CTest combines repeated -L options.
-            names() { ctest --test-dir build-gpu -N ${excl[@]+"${excl[@]}"} "$@" | sed -n 's/^ *Test *#[0-9]*: //p' | sort -u; }
-            both="$(comm -12 <(names -L "$gpu_label") <(names -L "$other_label") | wc -l | tr -d ' ' || true)"
-            if [[ "$all" =~ ^[0-9]+$ && "$gpu" =~ ^[0-9]+$ && "$other" =~ ^[0-9]+$ && "$both" =~ ^[0-9]+$ ]] &&
-               [ "$all" -gt 0 ] && [ "$gpu" -gt 0 ] && [ "$other" -gt 0 ] &&
-               [ "$both" -eq 0 ] && [ $(( gpu + other )) -eq "$all" ]; then
-              serial=false
+            # The split runs only when the two label selections are exactly a
+            # partition of the tests, compared by name: neither empty, no name
+            # in both, and together equal to the full selection. Each listing
+            # must succeed and print as many names as its own total, so a
+            # failed or partial listing runs the serial pass instead. Names
+            # are compared rather than counts, so a gap and an overlap cannot
+            # cancel out, and the check does not depend on how CTest combines
+            # repeated -L options.
+            part="$RUNNER_TEMP/ctest-partition"
+            mkdir -p "$part"
+            listed=true
+            list_names() {
+              local out="$1"; shift
+              ctest --test-dir build-gpu -N ${excl[@]+"${excl[@]}"} "$@" > "$out.raw" || return 1
+              sed -n 's/^ *Test *#[0-9]*: //p' "$out.raw" | sort -u > "$out" || return 1
+              local total
+              total="$(sed -n 's/^Total Tests: //p' "$out.raw")"
+              if [[ "$total" =~ ^[0-9]+$ ]] && [ "$(wc -l < "$out" | tr -d ' ')" -eq "$total" ]; then
+                return 0
+              fi
+              return 1
+            }
+            list_names "$part/all" || listed=false
+            list_names "$part/gpu" -L "$gpu_label" || listed=false
+            list_names "$part/other" -L "$other_label" || listed=false
+            both=""
+            if [ "$listed" = true ]; then
+              both="$(comm -12 "$part/gpu" "$part/other")" || listed=false
+            fi
+            if [ "$listed" = true ] &&
+               [ -s "$part/all" ] && [ -s "$part/gpu" ] && [ -s "$part/other" ] &&
+               [ -z "$both" ] &&
+               sort -u "$part/gpu" "$part/other" | cmp -s - "$part/all"; then
+              # Two ctest processes cannot enforce RUN_SERIAL, RESOURCE_LOCK,
+              # fixtures or DEPENDS across the split, so a registry that uses
+              # one across it, or whose metadata cannot be read, runs serially.
+              if ctest --test-dir build-gpu -N --show-only=json-v1 ${excl[@]+"${excl[@]}"} > "$part/all.json" &&
+                 python3 -I scripts/ctest_split_safe.py "$part/all.json" "$part/gpu" "$part/other"; then
+                serial=false
+              else
+                echo "::warning::ctest scheduling constraints cross the split (or cannot be read); running them serially"
+              fi
             else
-              echo "::warning::ctest labels do not partition the tests (all=$all gpu=$gpu other=$other both=$both); running them serially"
+              echo "::warning::ctest labels do not partition the tests (listed=$listed all=$(wc -l < "$part/all" 2>/dev/null) gpu=$(wc -l < "$part/gpu" 2>/dev/null) other=$(wc -l < "$part/other" 2>/dev/null)); running them serially"
             fi
           fi
           if [ "$serial" = true ]; then
-            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} --output-on-failure
+            status=0
+            capture="$RUNNER_TEMP/ctest-serial.capture"
+            # An empty remainder is not a pass: --no-tests=error fails it. The
+            # one exception is a successful inventory showing run-first took
+            # every test, so there is nothing left to run.
+            nothing_left=false
+            if [ "${#excl[@]}" -gt 0 ]; then
+              rest_total="$(ctest --test-dir build-gpu -N "${excl[@]}" | sed -n 's/^Total Tests: //p')" || rest_total=""
+              if [ "$rest_total" = 0 ]; then
+                nothing_left=true
+              fi
+            fi
+            if [ "$nothing_left" = true ]; then
+              echo "run-first covered every test; nothing is left for the serial pass" >"$capture"
+            else
+              ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} --no-tests=error --output-on-failure >"$capture" 2>&1 || status=$?
+            fi
+            cat "$capture" || echo "::warning::unable to print the serial ctest capture"
+            cp "$capture" "$flake_out/serial.out" || echo "::warning::unable to preserve the serial ctest capture"
+            printf 'serial %s\ncomplete\n' "$status" >> "$flake_out/status"
+            if [ "$status" -ne 0 ]; then
+              exit "$status"
+            fi
           else
             # Each process keeps its own log: both would otherwise write
             # build-gpu/Testing/Temporary/LastTest.log. ctest has no option to
@@ -1180,11 +1524,11 @@ jobs:
             # them, and ctest ignores a cost file it cannot parse, so the
             # processes can overwrite each other's copies without changing a
             # result. The trial run checks the logs for ctest errors.
-            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} -L "$gpu_label" --no-tests=error --output-on-failure \
-              --output-log "$RUNNER_TEMP/ctest-gpu.log" > "$RUNNER_TEMP/ctest-gpu.out" 2>&1 &
+            ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} -L "$gpu_label" --no-tests=error --output-on-failure \
+              --output-log "$RUNNER_TEMP/ctest-gpu.log" > "$RUNNER_TEMP/ctest-gpu.capture" 2>&1 &
             gpu_pid=$!
-            ctest --test-dir build-gpu ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
-              --output-log "$RUNNER_TEMP/ctest-other.log" > "$RUNNER_TEMP/ctest-other.out" 2>&1 &
+            ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
+              --output-log "$RUNNER_TEMP/ctest-other.log" > "$RUNNER_TEMP/ctest-other.capture" 2>&1 &
             other_pid=$!
             gpu_status=0
             other_status=0
@@ -1192,20 +1536,94 @@ jobs:
             wait "$other_pid" || other_status=$?
             for part in gpu other; do
               echo "::group::ctest $part tests"
-              cat "$RUNNER_TEMP/ctest-$part.out"
+              cat "$RUNNER_TEMP/ctest-$part.capture" || echo "::warning::unable to print the $part ctest capture"
+              cp "$RUNNER_TEMP/ctest-$part.capture" "$RUNNER_TEMP/ctest-$part.out" ||
+                echo "::warning::unable to preserve the $part ctest capture"
               echo "::endgroup::"
             done
+            printf 'gpu %s\nother %s\ncomplete\n' "$gpu_status" "$other_status" >> "$flake_out/status"
             if [ "$gpu_status" -ne 0 ] || [ "$other_status" -ne 0 ]; then
               echo "::error::ctest exited $gpu_status (gpu tests) and $other_status (pr-fast and slow tests)"
               exit 1
             fi
           fi
+
+      - name: Keep the failed suite for the shadow flake judge
+        # Hands failed-suite output to flake-shadow-judge.yml after the gate.
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && failure() && steps.tests.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-flake-input
+          path: |
+            ${{ runner.temp }}/flake/meta.json
+            ${{ runner.temp }}/flake/ctest/
+            ${{ runner.temp }}/ctest-gpu.out
+            ${{ runner.temp }}/ctest-other.out
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # Runs only after the tests step passed.
+      - name: Capture the native GPU self-test
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        run: |
+          set -euo pipefail
+          export VELLUM_MIRROR_LIVE_GPU=1
           ./build-gpu/apps/gpu-native/vellum-gpu-native.app/Contents/MacOS/vellum-gpu-native \
             --self-test --capture "$RUNNER_TEMP/vellum-gpu-proof.png" \
             | tee "$RUNNER_TEMP/vellum-gpu-proof.txt"
           file "$RUNNER_TEMP/vellum-gpu-proof.png"
           shasum -a 256 "$RUNNER_TEMP/vellum-gpu-proof.png" \
             > "$RUNNER_TEMP/vellum-gpu-proof.sha256"
+
+      # A timing test can pass once and fail often on a loaded gate VM, and
+      # then fails merge group after merge group. A pull request that changes
+      # one runs it 100 times beside one busy loop per core before it can
+      # merge, and any failure, or running past the step's budget, fails the
+      # proof.
+      - name: Stress the changed timing tests
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
+        # At most max_tests budgets of 600 s each, plus 5 minutes; checked
+        # against both in scripts/test_timing_tests.py.
+        timeout-minutes: 45
+        run: |
+          set -uo pipefail
+          export VELLUM_MIRROR_LIVE_GPU=1
+          max_tests=4
+          selection="$(python3 -I scripts/timing_tests.py select --regex-each --manifest scripts/ctest_classes.json \
+            --base-manifest "$RUNNER_TEMP/base-timing-classes.json" --files0-from "$RUNNER_TEMP/timing-paths")" || exit 1
+          if [ -z "$selection" ]; then
+            echo "::notice::No timing test changed; nothing to stress"
+            exit 0
+          fi
+          count="$(printf '%s\n' "$selection" | wc -l | tr -d ' ')"
+          if [ "$count" -gt "$max_tests" ]; then
+            echo "::error::$count timing tests changed; a pull request may change at most $max_tests, so its stress runs fit the step's time limit. Split the pull request."
+            exit 1
+          fi
+          # Each changed timing test gets up to 100 runs within its own budget
+          # of 10 minutes, and must finish at least 10 of them: a slow test
+          # gets as many runs as fit, and one too slow for 10 fails with a
+          # message that says so, not a job timeout.
+          budget="${TIMING_STRESS_BUDGET_SECONDS:-600}"
+          failed=0
+          index=0
+          while IFS=$'\t' read -r test pattern; do
+            index=$((index + 1))
+            echo "::notice::Stressing $test"
+            status=0
+            python3 -I scripts/stress_test.py --build-dir build-gpu --regex "$pattern" \
+              --iterations 100 --load "$(sysctl -n hw.ncpu)" \
+              --log-dir "$RUNNER_TEMP/timing-stress/$index" --budget-seconds "$budget" --min-iterations 10 \
+              < /dev/null || status=$?
+            if [ "$status" -eq 3 ]; then
+              echo "::error::stress budget exceeded: fewer than 10 runs of $test finished within $budget s; shorten the test or split it"
+            elif [ "$status" -ne 0 ]; then
+              echo "::error::$test failed under stress (stress_test.py exited $status)"
+            fi
+            [ "$status" -eq 0 ] || failed=1
+          done <<< "$selection"
+          exit "$failed"
 
       - name: Execute every declared parity proof
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && hashFiles('provenance/authority/expansions/full-design-import-render-v1/parity-completion-1.json') != ''
@@ -1226,6 +1644,7 @@ jobs:
 
       - name: Prove the RmlUi SDK archive is reproducible and consumable
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 20
         shell: bash
         env:
           # A byte comparison must never compare a cached object with itself.
@@ -1401,7 +1820,8 @@ jobs:
           test "$elapsed" -lt 10
           # Measurement runs time more imports on the same VM.
           repeats="${HTML_IMPORT_REPEATS:-0}"
-          [[ "$repeats" =~ ^[0-9]+$ ]] && [ "$repeats" -le 50 ]
+          [[ "$repeats" =~ ^[0-9]+$ ]] || { echo "::error::repeats has an unexpected form"; exit 1; }
+          [ "$repeats" -le 50 ]
           for index in $(seq 1 "$repeats"); do
             extra="$RUNNER_TEMP/html-import-repeat-$index"
             run_json "$RUNNER_TEMP/html-import-repeat-$index-create.json" \
@@ -1679,7 +2099,7 @@ jobs:
           retention-days: 14
 
       - name: Upload retained GPU evidence
-        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.destroyed-group.outcome != 'failure'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-macos-arm64-evidence
@@ -1972,7 +2392,7 @@ jobs:
           REUSED_RUN: ${{ needs.gpu-macos-arm64.outputs.reused_run }}
         run: |
           set -euo pipefail
-          [[ "$REUSED_RUN" =~ ^[1-9][0-9]*$ ]]
+          [[ "$REUSED_RUN" =~ ^[1-9][0-9]*$ ]] || { echo "::error::REUSED_RUN has an unexpected form"; exit 1; }
           echo "::notice::sterile-consumer passed on this tree in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$REUSED_RUN"
 
       - name: Report a change the proof does not cover

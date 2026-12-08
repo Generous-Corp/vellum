@@ -76,9 +76,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = Generous-Corp/vellum
-          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
-          [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dry-run/v[0-9]+\.[0-9]+\.[0-9]+/[1-9][0-9]*-[1-9][0-9]*)$ ]]
-          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::SOURCE_RUN_ID has an unexpected form"; exit 1; }
+          [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dry-run/v[0-9]+\.[0-9]+\.[0-9]+/[1-9][0-9]*-[1-9][0-9]*)$ ]] || { echo "::error::RELEASE_TAG has an unexpected form"; exit 1; }
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
           # The archive name follows from the validated tag, so a release of
           # any version validates its own archive rather than a fixed one.
           printf 'RELEASE_ARCHIVE=vellum-sdk-%s-darwin-arm64.tar.gz\n' \
@@ -155,7 +155,7 @@ jobs:
       - name: Materialize the release source's view-audio pin
         run: |
           set -euo pipefail
-          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
           pin_root="$RUNNER_TEMP/release-source-pin"
           mkdir -p "$pin_root/provenance/mirror/receipts"
           git show "$SOURCE_COMMIT:provenance/mirror/pulp-view-audio-archive.json" \
@@ -164,7 +164,7 @@ jobs:
             > "$pin_root/provenance/mirror/receipts/index.json"
           receipt="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["receipts"][-1])' \
             "$pin_root/provenance/mirror/receipts/index.json")"
-          [[ "$receipt" =~ ^provenance/mirror/receipts/[A-Za-z0-9._-]+\.json$ ]]
+          [[ "$receipt" =~ ^provenance/mirror/receipts/[A-Za-z0-9._-]+\.json$ ]] || { echo "::error::receipt has an unexpected form"; exit 1; }
           git show "$SOURCE_COMMIT:$receipt" > "$pin_root/$receipt"
 
       - name: Fetch and verify the pinned Pulp view-audio archive
@@ -184,9 +184,9 @@ jobs:
       - name: Rebuild trusted controls and run the complete installed journey
         run: |
           set -euo pipefail
-          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
-          [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dry-run/v[0-9]+\.[0-9]+\.[0-9]+/[1-9][0-9]*-[1-9][0-9]*)$ ]]
-          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::SOURCE_RUN_ID has an unexpected form"; exit 1; }
+          [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dry-run/v[0-9]+\.[0-9]+\.[0-9]+/[1-9][0-9]*-[1-9][0-9]*)$ ]] || { echo "::error::RELEASE_TAG has an unexpected form"; exit 1; }
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
           test -x "$VELLUM_CHROME_PATH"
           input="$RUNNER_TEMP/gpu"
           python3 scripts/verify_sdk_artifact.py \
@@ -279,7 +279,7 @@ jobs:
       - name: Hold the gpu-runtime archive to the release source
         run: |
           set -euo pipefail
-          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
           # The gpu-runtime archive ships beside the SDK under the same version.
           # main's verifiers hold it to a detached checkout of the release
           # source: the renderer that source locks, every file and regenerated
@@ -299,7 +299,7 @@ jobs:
       - name: Hold the RmlUi SDK archive to the release source
         run: |
           set -euo pipefail
-          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
           # The optional RmlUi SDK ships beside the SDK under the same version.
           # main's verifier holds it to the release commit and version: its
           # files, manifest digests, notices and canonical archive stream. The
@@ -337,6 +337,7 @@ jobs:
       (startsWith(github.event.workflow_run.head_branch, 'v') ||
         startsWith(github.event.workflow_run.head_branch, 'dry-run/v')) &&
       github.event.workflow_run.conclusion == 'success'
+    environment: app-key
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     steps:
       - name: Check out trusted finalizer controls
@@ -406,7 +407,7 @@ jobs:
       - name: Derive the release name and archive from the tag
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dry-run/v[0-9]+\.[0-9]+\.[0-9]+/[1-9][0-9]*-[1-9][0-9]*)$ ]]
+          [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dry-run/v[0-9]+\.[0-9]+\.[0-9]+/[1-9][0-9]*-[1-9][0-9]*)$ ]] || { echo "::error::RELEASE_TAG has an unexpected form"; exit 1; }
           test "$RELEASE_IDENTITY" = "v$RELEASE_VERSION"
           suffix=""
           case "$RELEASE_TAG" in
@@ -438,9 +439,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = Generous-Corp/vellum
-          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
-          [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dry-run/v[0-9]+\.[0-9]+\.[0-9]+/[1-9][0-9]*-[1-9][0-9]*)$ ]]
-          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::SOURCE_RUN_ID has an unexpected form"; exit 1; }
+          [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dry-run/v[0-9]+\.[0-9]+\.[0-9]+/[1-9][0-9]*-[1-9][0-9]*)$ ]] || { echo "::error::RELEASE_TAG has an unexpected form"; exit 1; }
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" \
             > "$RUNNER_TEMP/source-run.json"
           gh api --paginate --slurp \
@@ -537,7 +538,7 @@ jobs:
             "$RUNNER_TEMP/trusted/trusted-sdk-verification.json")"
           installed_sha="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["artifact_sha256"])' \
             "$RUNNER_TEMP/trusted/trusted-sdk-installed-validation.json")"
-          [[ "$archive_sha" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$archive_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::archive_sha has an unexpected form"; exit 1; }
           test "$archive_sha" = "$verified_sha"
           test "$archive_sha" = "$installed_sha"
           install_sha="$(shasum -a 256 "$RUNNER_TEMP/trusted/install.sh" | awk '{print $1}')"
@@ -711,9 +712,9 @@ jobs:
           # that mode publishes and runs every post-publish check, and nothing
           # in this workflow can set it.
           case "$DRY_RUN" in
-            false) [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ;;
-            true) [[ "$RELEASE_TAG" =~ ^(dry-run/v[0-9]+\.[0-9]+\.[0-9]+|publish-rehearsal)/[1-9][0-9]*-[1-9][0-9]*$ ]] ;;
-            publish-rehearsal) [[ "$RELEASE_TAG" =~ ^publish-rehearsal/[1-9][0-9]*-[1-9][0-9]*$ ]] ;;
+            false) [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::RELEASE_TAG has an unexpected form"; exit 1; } ;;
+            true) [[ "$RELEASE_TAG" =~ ^(dry-run/v[0-9]+\.[0-9]+\.[0-9]+|publish-rehearsal)/[1-9][0-9]*-[1-9][0-9]*$ ]] || { echo "::error::RELEASE_TAG has an unexpected form"; exit 1; } ;;
+            publish-rehearsal) [[ "$RELEASE_TAG" =~ ^publish-rehearsal/[1-9][0-9]*-[1-9][0-9]*$ ]] || { echo "::error::RELEASE_TAG has an unexpected form"; exit 1; } ;;
             *) echo "::error::DRY_RUN is not false, true or publish-rehearsal"; exit 1 ;;
           esac
           notes="$RUNNER_TEMP/release-notes.md"
@@ -988,6 +989,7 @@ jobs:
       always() &&
       github.event.workflow_run.event == 'push' &&
       startsWith(github.event.workflow_run.head_branch, 'dry-run/v')
+    environment: app-key
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     steps:
       - name: Mint one-repository cleanup token
@@ -1008,9 +1010,9 @@ jobs:
           SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
-          [[ "$DRY_RUN_TAG" =~ ^dry-run/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)/[1-9][0-9]*-[1-9][0-9]*$ ]]
-          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
-          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$DRY_RUN_TAG" =~ ^dry-run/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)/[1-9][0-9]*-[1-9][0-9]*$ ]] || { echo "::error::DRY_RUN_TAG has an unexpected form"; exit 1; }
+          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::SOURCE_RUN_ID has an unexpected form"; exit 1; }
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SOURCE_SHA has an unexpected form"; exit 1; }
           # The run must be gpu-macos.yml started by a push of that tag: a branch
           # of the same name must not get a live dry run's tag deleted.
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" \

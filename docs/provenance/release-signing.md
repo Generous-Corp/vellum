@@ -187,8 +187,9 @@ accepts exactly one of two closed shapes:
   2026-11-01), may carry it. The owner also waived `v0.2.0`, which carries the same parity state as `v0.1.11`,
   and `v0.2.1` (2026-11-18), `v0.2.2` (2026-11-21), `v0.2.3` (2026-11-25) and `v0.2.4` (2026-11-26), which ship
   the same way while the parity re-freeze remains open. `v0.2.5` ships the same way by a Vellum lead ruling
-  (2026-12-02) under the owner's 2026-11-30 delegation. The list is exact tag names; every later release needs
-  `parity-completion-1.json`.
+  (2026-12-02) under the owner's 2026-11-30 delegation. `v0.2.6` ships the same way by the owner's decision
+  (2026-12-06: the c4a lead recommended "waive v0.2.6" among the owner's pending decisions, and the owner replied
+  "i agree with your recommendations"). The list is exact tag names; every later release needs `parity-completion-1.json`.
   It binds:
   - the promoted commit and tree;
   - the exact-boundary acknowledgement;
@@ -304,8 +305,11 @@ promotion attestation and prove full-matrix parity.
 - **Only the release App can create a release tag.** `create-release-tags` refuses `v*` tag creation to everyone but
   integration 3878000 ("Shipyard Local"), the App `release-tag.yml` mints from `RELEASE_APP_ID`. The repository secret
   `SHIPYARD_APP_PRIVATE_KEY`, which the observatory receiver and version-at-land use, mints tokens for the same App, so
-  a workflow holding it could create a `v*` tag. It cannot sign one, but a stray tag would burn that version name. The
-  fix is the owner's: a separate App for release tags, or that key in a `main`-only environment.
+  a workflow holding it could create a `v*` tag. It cannot sign one, but a stray tag would burn that version name.
+  Every job that reads that key declares the `app-key` environment, and `scripts/test_app_key_environment.py` fails
+  when one does not. The environment's main-only branch policy is an owner-verified repository configuration
+  precondition that this gate cannot inspect. A repository-level copy of the secret still reaches a workflow that
+  names no environment; deleting it is an optional later hardening step.
 
 Owner authorization (owner decisions in the planning repository), release signing (this key) and ordinary commit
 signing (each host's own key) are three separate keys.

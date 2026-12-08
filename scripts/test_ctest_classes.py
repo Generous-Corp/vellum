@@ -11,6 +11,7 @@ it also reads a configured build tree and checks the labels ctest reports.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -25,6 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "scripts" / "ctest_classes.json"
 SELECTION = ROOT / "scripts" / "ctest_selection.py"
+SPLIT_SAFE = ROOT / "scripts" / "ctest_split_safe.py"
 CLASSES = ("pr-fast", "gpu", "slow")
 
 ADD_TEST = re.compile(r"add_test\(\s*NAME\s+([^\s)]+)")
@@ -41,6 +43,209 @@ def load_manifest(path: Path = MANIFEST) -> dict[str, list[str]]:
     if set(classes) != set(CLASSES):
         raise AssertionError(f"{path}: classes must be exactly {CLASSES}, found {sorted(classes)}")
     return classes
+
+
+def tracked_files() -> list[str]:
+    return subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True,
+                          check=True).stdout.splitlines()
+
+
+def coverage_problems(document: dict, tracked: list[str]) -> list[str]:
+    """What is wrong with a manifest's gpu-only-coverage map: an entry for each
+    gpu or slow test the cheap lane does not run and for no other test, sorted,
+    each with at least one sorted, unique glob that matches a tracked file."""
+    spec = importlib.util.spec_from_file_location("classify_gpu_proof", ROOT / "scripts" / "classify_gpu_proof.py")
+    classifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(classifier)
+    classes = document["classes"]
+    gpu_only = (set(classes["gpu"]) | set(classes["slow"])) - set(document.get("cheap-lane-extra", []))
+    coverage = document.get("gpu-only-coverage")
+    if not isinstance(coverage, dict):
+        return ["the manifest has no gpu-only-coverage map"]
+    problems = []
+    if set(coverage) - gpu_only:
+        problems.append(f"entries for tests the cheap lane runs or that do not exist: {sorted(set(coverage) - gpu_only)}")
+    if gpu_only - set(coverage):
+        problems.append(f"gpu-lane-only tests without an entry: {sorted(gpu_only - set(coverage))}")
+    if list(coverage) != sorted(coverage):
+        problems.append("entries are not sorted")
+    for test, globs in coverage.items():
+        if not isinstance(globs, list) or not globs:
+            problems.append(f"{test}: name at least the test's own source")
+            continue
+        if globs != sorted(set(globs)):
+            problems.append(f"{test}: globs are not sorted and unique")
+        for glob in globs:
+            if not isinstance(glob, str) or glob.startswith(("/", "**")) or ".." in glob.split("/"):
+                problems.append(f"{test}: {glob!r} is not a repository glob")
+                continue
+            rule = classifier.glob_rule(glob)
+            if not any(rule.fullmatch(path) for path in tracked):
+                problems.append(f"{test}: {glob} matches no tracked file")
+    return problems
+
+
+SOURCE_SUFFIXES = (".cpp", ".cc", ".mm", ".m", ".c", ".py", ".cmake", ".sh", ".js", ".mjs")
+TEST_OWNED = re.compile(r"(^|/)(tests?|framework-tests)/|(^|/)(test_[^/]*|[^/]*_test\.[a-z]+)$")
+LOCAL_INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
+
+
+def cmake_commands(text: str) -> list[tuple[str, list[str]]]:
+    """(command, arguments) for each top-level call in a CMake file, comments
+    removed. Quoted arguments lose their quotes; parentheses nest."""
+    text = re.sub(r"(?m)^\s*#.*$", "", text)
+    calls = []
+    for match in re.finditer(r"(?m)^\s*([A-Za-z_]+)\s*\(", text):
+        depth, index = 1, match.end()
+        while index < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[index], 0)
+            index += 1
+        body = text[match.end():index - 1]
+        calls.append((match.group(1).lower(), [a.strip('"') for a in re.findall(r'"[^"]*"|[^\s"]+', body)]))
+    return calls
+
+
+def own_sources(root: Path, tracked: set[str]) -> dict[str, set[str]]:
+    """Registered tests that own at least one test-source file; see
+    registration_sources."""
+    return {name: owned for name, paths in registration_sources(root, tracked).items()
+            if (owned := {p for p in paths if TEST_OWNED.search(p)})}
+
+
+def registration_sources(root: Path, tracked: set[str]) -> dict[str, set[str]]:
+    """Each literally registered test's own source files, repository-relative:
+    the sources of the executable its registration runs (add_executable,
+    target_sources, or the SOURCES of vellum_add_framework_test), a script it
+    runs, and the quoted local headers those sources include (directly or
+    through another local header), keeping only
+    files that live in a test directory or are named as a test. A
+    `<name>-required-failure` twin that a CMake loop registers takes the
+    sources of `<name>`. A test whose sources a variable names yields none."""
+    found: dict[str, set[str]] = {}
+
+    def resolve(directory: str, token: str) -> str | None:
+        token = re.sub(r"^\$\{(?:CMAKE_CURRENT_SOURCE_DIR|PROJECT_SOURCE_DIR)\}/?", "", token)
+        if "$" in token or not token.endswith(SOURCE_SUFFIXES):
+            return None
+        for candidate in (f"{directory}/{token}" if directory else token, token):
+            candidate = os.path.normpath(candidate).replace(os.sep, "/")
+            if candidate in tracked:
+                return candidate
+        return None
+
+    for relative in sorted(p for p in tracked if p.endswith(("CMakeLists.txt", ".cmake"))):
+        if STANDALONE.search(relative):
+            continue
+        directory = os.path.dirname(relative)
+        commands = cmake_commands((root / relative).read_text(encoding="utf-8", errors="replace"))
+        targets: dict[str, set[str]] = {}
+        for command, args in commands:
+            if command in ("add_executable", "target_sources") and args:
+                targets.setdefault(args[0], set()).update(
+                    r for r in (resolve(directory, a) for a in args[1:]) if r)
+        loop: tuple[str, list[str]] | None = None
+        for command, args in commands:
+            if command == "vellum_rmlui_add_test" and args:
+                targets.setdefault(args[0], set()).update(
+                    r for r in (resolve(directory, a) for a in args[1:2]) if r)
+        for command, args in commands:
+            if command == "foreach":
+                loop = (args[0], args[args.index("ITEMS") + 1:]) if "IN" in args and "ITEMS" in args else None
+                continue
+            if command == "endforeach":
+                loop = None
+                continue
+            if command == "vellum_add_framework_test" and args and "SOURCES" in args:
+                sources = args[args.index("SOURCES") + 1:]
+                stop = next((i for i, a in enumerate(sources) if a in ("UNITS", "ARGS")), len(sources))
+                paths = {r for r in (resolve(directory, a) for a in sources[:stop]) if r}
+                found.setdefault(f"vellum.framework.{args[0]}", set()).update(paths)
+            elif command == "add_test" and "NAME" in args and "COMMAND" in args:
+                name = args[args.index("NAME") + 1]
+                run = args[args.index("COMMAND") + 1:]
+                paths: set[str] = set()
+                for token in run[:6]:
+                    token = re.sub(r"^\$<TARGET_FILE:([^>]+)>$", r"\1", token)
+                    paths |= targets.get(token, set())
+                    resolved = resolve(directory, token)
+                    if resolved:
+                        paths.add(resolved)
+                if paths and "$" not in name:
+                    found.setdefault(name, set()).update(paths)
+                elif paths and loop and "${" + loop[0] + "}" in name:
+                    for item in loop[1]:
+                        found.setdefault(name.replace("${" + loop[0] + "}", item), set()).update(paths)
+    for name in found:
+        found[name] = set(found[name]) | included_headers(root, tracked, set(found[name]))
+    return found
+
+
+def included_headers(root: Path, tracked: set[str], sources: set[str]) -> set[str]:
+    """The tracked local headers the C, C++ and Objective-C files among
+    `sources` include, directly or through another included header."""
+    found: set[str] = set()
+    pending = sorted(p for p in sources if p.endswith((".cpp", ".cc", ".mm", ".m", ".c")))
+    seen = set(pending)
+    while pending:
+        path = pending.pop()
+        text = (root / path).read_text(encoding="utf-8", errors="replace")
+        for include in LOCAL_INCLUDE.findall(text):
+            header = os.path.normpath(os.path.join(os.path.dirname(path), include)).replace(os.sep, "/")
+            if header in tracked and header not in seen:
+                seen.add(header)
+                found.add(header)
+                pending.append(header)
+    return found
+
+
+def own_source_problems(document: dict, tracked: list[str], root: Path = ROOT) -> list[str]:
+    """A gpu-lane-only test whose own source files its gpu-only-coverage entry
+    does not cover: editing the test would not trigger the early proof, so its
+    first run anywhere would be the merge group."""
+    spec = importlib.util.spec_from_file_location("classify_gpu_proof", ROOT / "scripts" / "classify_gpu_proof.py")
+    classifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(classifier)
+    classes = document["classes"]
+    gpu_only = (set(classes["gpu"]) | set(classes["slow"])) - set(document.get("cheap-lane-extra", []))
+    coverage = document.get("gpu-only-coverage", {})
+    tracked_set = set(tracked)
+    sources = own_sources(root, tracked_set)
+    derived = registration_sources(root, tracked_set)
+    problems = []
+    acknowledged = document.get("own-source-unresolved", {})
+    if not (isinstance(acknowledged, dict) and list(acknowledged) == sorted(acknowledged)
+            and all(isinstance(r, str) and r.strip() for r in acknowledged.values())):
+        problems.append("own-source-unresolved is not a sorted map of test name to a reason")
+        acknowledged = {}
+    if set(acknowledged) - gpu_only:
+        problems.append(f"own-source-unresolved names tests that are not gpu-lane-only: "
+                        f"{sorted(set(acknowledged) - gpu_only)}")
+    acknowledged = set(acknowledged)
+    for test in sorted(gpu_only & set(coverage)):
+        twin = test[: -len("-required-failure")] if test.endswith("-required-failure") else None
+        own = sources.get(test) or (sources.get(twin) if twin else None) or set()
+        if test not in derived and twin not in derived:
+            if test not in acknowledged:
+                problems.append(f"{test}: its own sources cannot be derived from a literal registration; "
+                                "register it with literal sources, or list it under own-source-unresolved "
+                                "and name its sources in gpu-only-coverage by hand")
+                continue
+            # A source named by hand brings the local headers it includes.
+            rules = [classifier.glob_rule(glob) for glob in coverage[test] if isinstance(glob, str)]
+            named = {glob for glob in coverage[test] if isinstance(glob, str) and glob in tracked_set}
+            missing = sorted(path for path in included_headers(root, tracked_set, named)
+                             if not any(rule.fullmatch(path) for rule in rules))
+            if missing:
+                problems.append(f"{test}: gpu-only-coverage names its sources by hand but not the "
+                                f"headers they include {missing}")
+            continue
+        if test in acknowledged:
+            problems.append(f"{test}: own-source-unresolved lists a test whose sources are now derived; remove it")
+        rules = [classifier.glob_rule(glob) for glob in coverage[test] if isinstance(glob, str)]
+        missing = sorted(path for path in own if not any(rule.fullmatch(path) for rule in rules))
+        if missing:
+            problems.append(f"{test}: gpu-only-coverage does not cover its own source {missing}")
+    return problems
 
 
 def classes_by_test(classes: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -121,6 +326,167 @@ class CtestClassesTest(unittest.TestCase):
         self.assertEqual(repeated, {})
 
     @HAS_MANIFEST
+    def test_every_gpu_lane_only_test_declares_the_paths_only_it_covers(self) -> None:
+        # scripts/classify_gpu_proof.py runs the early full proof for a pull
+        # request that changes one of these paths, so a new test the cheap lane
+        # does not run cannot land without saying what it alone can catch.
+        document = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        tracked = tracked_files()
+        self.assertGreater(len(tracked), 100, "git ls-files saw the repository")
+        self.assertEqual(coverage_problems(document, tracked), [])
+
+    @HAS_MANIFEST
+    def test_every_gpu_lane_only_test_covers_its_own_sources(self) -> None:
+        # Editing a gpu-lane-only test must trigger the early PR-head proof;
+        # otherwise its first run anywhere is the merge group.
+        document = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        tracked = tracked_files()
+        sources = own_sources(ROOT, set(tracked))
+        self.assertIn("tools/framework-tests/plugin_view_host_first_mouse_test.mm",
+                      sources["vellum.framework.plugin-view-host-first-mouse"])
+        self.assertEqual(own_source_problems(document, tracked), [])
+
+    @HAS_MANIFEST
+    def test_an_entry_missing_its_own_source_fails_the_own_source_rule(self) -> None:
+        document = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        tracked = tracked_files()
+        victim = "vellum.framework.plugin-view-host-first-mouse"
+        source = "tools/framework-tests/plugin_view_host_first_mouse_test.mm"
+        coverage = document["gpu-only-coverage"]
+        self.assertIn(source, coverage[victim])
+        dropped = {**document, "gpu-only-coverage": {
+            **coverage, victim: [g for g in coverage[victim] if g != source] or ["CMakeLists.txt"]}}
+        problems = own_source_problems(dropped, tracked)
+        self.assertEqual([p for p in problems if p.startswith(victim + ":")],
+                         [f"{victim}: gpu-only-coverage does not cover its own source ['{source}']"])
+        # The twin that shares the executable is held to the same source.
+        twin = {**document, "gpu-only-coverage": {
+            **coverage, victim + "-required-failure": ["CMakeLists.txt"]}}
+        self.assertTrue(any(p.startswith(victim + "-required-failure:")
+                            for p in own_source_problems(twin, tracked)))
+
+    def own_source_fixture(self, files: dict[str, str]) -> tuple[Path, list[str]]:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for relative, text in files.items():
+            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+            (root / relative).write_text(text, encoding="utf-8")
+        return root, sorted(files)
+
+    def test_a_named_test_file_outside_a_test_directory_is_own_source(self) -> None:
+        self.assertTrue(TEST_OWNED.search("apps/foo_test.cpp"))
+        self.assertTrue(TEST_OWNED.search("foo_test.mm"))
+        self.assertFalse(TEST_OWNED.search("apps/foo.cpp"))
+        root, tracked = self.own_source_fixture({
+            "apps/CMakeLists.txt": "add_executable(foo foo_test.cpp)\nadd_test(NAME vellum.foo COMMAND foo)\n",
+            "apps/foo_test.cpp": "int main() {}\n",
+        })
+        self.assertEqual(own_sources(root, set(tracked)), {"vellum.foo": {"apps/foo_test.cpp"}})
+        document = {"classes": {"gpu": ["vellum.foo"], "slow": [], "pr-fast": []},
+                    "gpu-only-coverage": {"vellum.foo": ["apps/CMakeLists.txt"]}}
+        self.assertEqual(own_source_problems(document, tracked, root),
+                         ["vellum.foo: gpu-only-coverage does not cover its own source ['apps/foo_test.cpp']"])
+        document["gpu-only-coverage"]["vellum.foo"] = ["apps/foo_test.cpp"]
+        self.assertEqual(own_source_problems(document, tracked, root), [])
+
+    def test_own_sources_follow_headers_through_other_headers(self) -> None:
+        root, tracked = self.own_source_fixture({
+            "tests/CMakeLists.txt": "add_executable(qux qux_test.cpp)\nadd_test(NAME vellum.qux COMMAND qux)\n",
+            "tests/qux_test.cpp": "#include \"support.hpp\"\nint main() {}\n",
+            "tests/support.hpp": "#include \"required.hpp\"\n",
+            "tests/required.hpp": "\n",
+        })
+        self.assertEqual(own_sources(root, set(tracked)),
+                         {"vellum.qux": {"tests/qux_test.cpp", "tests/support.hpp", "tests/required.hpp"}})
+        document = {"classes": {"gpu": ["vellum.qux"], "slow": [], "pr-fast": []},
+                    "gpu-only-coverage": {"vellum.qux": ["tests/qux_test.cpp", "tests/support.hpp"]}}
+        self.assertEqual(own_source_problems(document, tracked, root),
+                         ["vellum.qux: gpu-only-coverage does not cover its own source ['tests/required.hpp']"])
+
+    def test_loop_registrations_and_target_file_commands_resolve_their_sources(self) -> None:
+        root, tracked = self.own_source_fixture({
+            "CMakeLists.txt": "add_executable(baz tests/baz_test.cpp)\n"
+                              "foreach(_f IN ITEMS one two)\n"
+                              "    add_test(NAME \"vellum.baz.${_f}\" COMMAND baz \"${_f}\")\n"
+                              "endforeach()\n"
+                              "add_test(NAME vellum.baz-file COMMAND $<TARGET_FILE:baz> --self-test)\n",
+            "tests/baz_test.cpp": "int main() {}\n",
+        })
+        self.assertEqual(sorted(own_sources(root, set(tracked))),
+                         ["vellum.baz-file", "vellum.baz.one", "vellum.baz.two"])
+
+    def test_unresolved_own_sources_fail_unless_acknowledged(self) -> None:
+        root, tracked = self.own_source_fixture({
+            "CMakeLists.txt": "set(src main.cpp)\nadd_executable(bar ${src})\n"
+                              "add_test(NAME vellum.bar COMMAND bar)\n",
+            "main.cpp": "int main() {}\n",
+        })
+        self.assertEqual(own_sources(root, set(tracked)), {})
+        document = {"classes": {"gpu": ["vellum.bar"], "slow": [], "pr-fast": []},
+                    "gpu-only-coverage": {"vellum.bar": ["main.cpp"]}}
+        problems = own_source_problems(document, tracked, root)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("vellum.bar: its own sources cannot be derived"))
+        document["own-source-unresolved"] = {"vellum.bar": ""}
+        self.assertEqual(own_source_problems(document, tracked, root),
+                         ["own-source-unresolved is not a sorted map of test name to a reason"]
+                         + [p for p in own_source_problems(document, tracked, root)[1:]])
+        document["own-source-unresolved"] = {"vellum.bar": "the sources come from a variable"}
+        self.assertEqual(own_source_problems(document, tracked, root), [])
+        # A source named by hand must bring the headers it includes, directly
+        # or through another header.
+        with_headers, headers_tracked = self.own_source_fixture({
+            "CMakeLists.txt": "set(src main.cpp)\nadd_executable(bar ${src})\n"
+                              "add_test(NAME vellum.bar COMMAND bar)\n",
+            "main.cpp": "#include \"gpu.hpp\"\nint main() {}\n",
+            "gpu.hpp": "#include \"harness.hpp\"\n",
+            "harness.hpp": "\n",
+        })
+        self.assertEqual(own_source_problems(document, headers_tracked, with_headers),
+                         ["vellum.bar: gpu-only-coverage names its sources by hand but not the "
+                          "headers they include ['gpu.hpp', 'harness.hpp']"])
+        document["gpu-only-coverage"]["vellum.bar"] = ["gpu.hpp", "harness.hpp", "main.cpp"]
+        self.assertEqual(own_source_problems(document, headers_tracked, with_headers), [])
+        document["gpu-only-coverage"]["vellum.bar"] = ["main.cpp"]
+        # An acknowledgment for a test that is not gpu-lane-only, or that is
+        # now derivable, is itself an error.
+        document["own-source-unresolved"] = {"vellum.bar": "variable", "vellum.other": "variable"}
+        self.assertEqual(len(own_source_problems(document, tracked, root)), 1)
+        derivable, derivable_tracked = self.own_source_fixture({
+            "CMakeLists.txt": "add_executable(bar bar_test.cpp)\nadd_test(NAME vellum.bar COMMAND bar)\n",
+            "bar_test.cpp": "int main() {}\n",
+        })
+        document = {"classes": {"gpu": ["vellum.bar"], "slow": [], "pr-fast": []},
+                    "gpu-only-coverage": {"vellum.bar": ["bar_test.cpp"]},
+                    "own-source-unresolved": {"vellum.bar": "variable"}}
+        stale = own_source_problems(document, derivable_tracked, derivable)
+        self.assertEqual(len(stale), 1)
+        self.assertIn("now derived", stale[0])
+
+    @HAS_MANIFEST
+    def test_a_test_leaving_the_cheap_lane_needs_a_coverage_entry(self) -> None:
+        # vellum.mirror-install-consumer has no entry because the cheap lane
+        # runs it (cheap-lane-extra). Should it ever leave that list, the paths
+        # it covers would lose their early proof unless it gains an entry.
+        document = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        self.assertIn("vellum.mirror-install-consumer", document["cheap-lane-extra"])
+        self.assertNotIn("vellum.mirror-install-consumer", document["gpu-only-coverage"])
+        moved = {**document, "cheap-lane-extra": [name for name in document["cheap-lane-extra"]
+                                                  if name != "vellum.mirror-install-consumer"]}
+        tracked = tracked_files()
+        # Judged against the unmodified manifest, so another test's missing
+        # entry cannot mask or fake this one.
+        before = coverage_problems(document, tracked)
+        after = coverage_problems(moved, tracked)
+        missing = re.compile(r"gpu-lane-only tests without an entry: (\[.*\])$")
+        def missing_tests(problems: list[str]) -> set[str]:
+            return {name for problem in problems if (m := missing.match(problem))
+                    for name in json.loads(m.group(1).replace("'", '"'))}
+        self.assertEqual(missing_tests(after) - missing_tests(before), {"vellum.mirror-install-consumer"})
+        self.assertEqual([p for p in after if not missing.match(p)], [p for p in before if not missing.match(p)])
+
+    @HAS_MANIFEST
     def test_every_registered_test_has_one_class(self) -> None:
         registered = registered_tests()
         self.assertGreater(len(registered), 40, "the scan found the registrations")
@@ -183,6 +549,39 @@ class CtestClassesTest(unittest.TestCase):
             if len(present) != 1:
                 wrong[test["name"]] = labels
         self.assertEqual(wrong, {})
+
+
+class PullRequestHeadCoverageTest(unittest.TestCase):
+    """The cheap product check runs after the PR head is merged with main."""
+
+    def test_pr_head_step_merges_current_main_and_preserves_queue_checkout(self) -> None:
+        workflow = PRODUCT_WORKFLOW.read_text(encoding="utf-8")
+        checkout = workflow.split("      - name: Check out full preserved history\n", 1)[1].split(
+            "\n      - name: ", 1
+        )[0]
+        self.assertIn("fetch-depth: 0", checkout)
+        self.assertNotIn("ref:", checkout)
+        step = workflow.split(PR_HEAD_STEP, 1)[1].split("\n      - name: ", 1)[0]
+        self.assertIn("if: github.event_name == 'pull_request'", step)
+        self.assertIn("git fetch --no-tags origin main", step)
+        self.assertIn("git merge --no-commit --no-ff origin/main", step)
+
+    def test_fixture_pr_head_requires_coverage_and_revert_restores_failure(self) -> None:
+        document = {
+            "schema": "vellum.ctest-classes.v1",
+            "classes": {"pr-fast": [], "gpu": ["vellum.fixture.gpu"], "slow": []},
+            "cheap-lane-extra": [],
+            "gpu-only-coverage": {},
+        }
+        tracked = ["fixture/gpu_test.cpp"]
+        missing = ["gpu-lane-only tests without an entry: ['vellum.fixture.gpu']"]
+        self.assertEqual(coverage_problems(document, tracked), missing)
+
+        document["gpu-only-coverage"]["vellum.fixture.gpu"] = ["fixture/gpu_test.cpp"]
+        self.assertEqual(coverage_problems(document, tracked), [])
+
+        del document["gpu-only-coverage"]["vellum.fixture.gpu"]
+        self.assertEqual(coverage_problems(document, tracked), missing)
 
 
 CMAKE = shutil.which("cmake")
@@ -282,6 +681,8 @@ class ClassifierConfigureTest(unittest.TestCase):
 WORKFLOW = ROOT / ".github/workflows/gpu-macos.yml"
 FULL_STEP = "      - name: Run native, capture, and sterile-consumer tests\n"
 CHEAP_STEP = "      - name: Run the pr-fast tests\n"
+PRODUCT_WORKFLOW = ROOT / ".github/workflows/product-quality.yml"
+PR_HEAD_STEP = "      - name: Merge current main into the pull request head\n"
 
 
 def workflow_step(name: str) -> str:
@@ -383,6 +784,7 @@ class ParallelSplitTest(unittest.TestCase):
             work = tmp / f"work-{source.name}"
             (work / "scripts").mkdir(parents=True)
             shutil.copy(SELECTION, work / "scripts" / "ctest_selection.py")
+            shutil.copy(SPLIT_SAFE, work / "scripts" / "ctest_split_safe.py")
             (work / "scripts" / "ctest_classes.json").write_text(json.dumps(
                 {"schema": "vellum.ctest-classes.v1", "classes": classes,
                  **({"run-first": run_first} if run_first is not None else {})}))
@@ -455,6 +857,264 @@ class ParallelSplitTest(unittest.TestCase):
         code, out, err = run("off", rf_classes, rf_tests, run_first=["t.missing"])
         self.assertNotEqual(code, 0, out + err)
         self.assertIn("run-first", out + err)
+
+
+@unittest.skipUnless(CMAKE and shutil.which("ctest"), "cmake and ctest are required")
+class PartitionListingTest(unittest.TestCase):
+    """A failed, partial or inconsistent name listing runs the serial pass."""
+
+    TESTS = ["t.a", "t.b", "t.c", "t.d", "t.e"]
+    CLASSES = {"pr-fast": ["t.a", "t.b"], "gpu": ["t.c", "t.d"], "slow": ["t.e"]}
+
+    def run_step(self, mode: str, extra: str = "", run_first: list[str] | None = None,
+                 tests: list[str] | None = None, classes: dict[str, list[str]] | None = None,
+                 expect_success: bool = True) -> str:
+        tests = self.TESTS if tests is None else tests
+        classes = self.CLASSES if classes is None else classes
+        step = workflow_step(FULL_STEP)
+        body = step.split("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in body.splitlines()).split("./build-gpu/apps/gpu-native", 1)[0]
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-partition-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        source = tmp / "src"
+        (source / "cmake").mkdir(parents=True)
+        shutil.copy(MODULE, source / "cmake" / "VellumTestClasses.cmake")
+        manifest = json.dumps({"schema": "vellum.ctest-classes.v1", "classes": classes})
+        (source / "ctest_classes.json").write_text(manifest)
+        (source / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.24)\nproject(vellum NONE)\nenable_testing()\n"
+            + "".join(f"add_test(NAME {t} COMMAND ${{CMAKE_COMMAND}} -E echo ran-{t})\n" for t in tests)
+            + extra
+            + "include(cmake/VellumTestClasses.cmake)\n"
+            'vellum_apply_test_classes("${CMAKE_CURRENT_SOURCE_DIR}/ctest_classes.json")\n')
+        work = tmp / "work"
+        (work / "scripts").mkdir(parents=True)
+        shutil.copy(SELECTION, work / "scripts" / "ctest_selection.py")
+        shutil.copy(SPLIT_SAFE, work / "scripts" / "ctest_split_safe.py")
+        (work / "scripts" / "ctest_classes.json").write_text(json.dumps(
+            {"schema": "vellum.ctest-classes.v1", "classes": classes,
+             **({"run-first": run_first} if run_first else {})}))
+        subprocess.run([CMAKE, "-S", str(source), "-B", str(work / "build-gpu")], check=True,
+                       capture_output=True, env={**os.environ, "VELLUM_UNLISTED_TEST_POLICY": "fail"})
+        # A ctest that passes through, except that its listing of the gpu
+        # label fails, drops a name, or swaps one gpu name for a pr-fast one.
+        real = shutil.which("ctest")
+        wrapper = tmp / "bin" / "ctest"
+        wrapper.parent.mkdir()
+        wrapper.write_text(
+            "#!/bin/bash\n"
+            f"real={shlex_quote(real)}\n"
+            'listing=false; gpu=false\n'
+            'for a in "$@"; do [ "$a" = -N ] && listing=true; [ "$a" = "^gpu$" ] && gpu=true; done\n'
+            'for a in "$@"; do [ "$a" = --show-only=json-v1 ] && [ "$PARTITION_MODE" = showonly ] && exit 1; done\n'
+            'if [ "$listing" = true ] && [ "$gpu" = true ]; then\n'
+            '  case "$PARTITION_MODE" in\n'
+            '    fail) "$real" "$@" >/dev/null; exit 1 ;;\n'
+            '    drop) "$real" "$@" | grep -v "t\\.d$"; exit "${PIPESTATUS[0]}" ;;\n'
+            '    swap) "$real" "$@" | sed "s/: t\\.d$/: t.a/"; exit "${PIPESTATUS[0]}" ;;\n'
+            # gap: drops a name and its count, so only the union check sees it.
+            '    gap) "$real" "$@" | grep -v "t\\.d$" | sed "s/^Total Tests: 2$/Total Tests: 1/"; exit "${PIPESTATUS[0]}" ;;\n'
+            # total: a wrong total over the right names, so only the count check sees it.
+            '    total) "$real" "$@" | sed "s/^Total Tests: 2$/Total Tests: 3/"; exit "${PIPESTATUS[0]}" ;;\n'
+            '  esac\n'
+            'fi\n'
+            'exec "$real" "$@"\n')
+        wrapper.chmod(0o755)
+        result = subprocess.run(
+            ["bash", "-e", "-c", script], cwd=work, capture_output=True, text=True,
+            env={**os.environ, "PATH": f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}",
+                 "PARTITION_MODE": mode, "CTEST_PARALLEL_SETTING": "split", "RUNNER_TEMP": str(work)})
+        out = result.stdout + result.stderr
+        if not expect_success:
+            self.assertNotEqual(result.returncode, 0, out)
+            return out
+        self.assertEqual(result.returncode, 0, out)
+        for name in tests:
+            self.assertEqual(len(re.findall(rf"\b{re.escape(name)}\b \.+\s+Passed", out)), 1, (mode, name, out))
+        return out
+
+    def test_scheduling_constraints_across_the_split_run_serially(self) -> None:
+        # Each constraint two ctest processes cannot enforce between them
+        # sends the pass to the serial run, which still runs every test once.
+        for label, extra in (
+            ("run-serial", "set_tests_properties(t.c PROPERTIES RUN_SERIAL TRUE)\n"),
+            ("resource-lock", "set_tests_properties(t.a t.c PROPERTIES RESOURCE_LOCK dev)\n"),
+            ("depends", "set_tests_properties(t.a PROPERTIES DEPENDS t.c)\n"),
+            ("multi-value", 'set_tests_properties(t.a PROPERTIES DEPENDS "t.b;t.c")\n'),
+        ):
+            with self.subTest(constraint=label):
+                out = self.run_step("pass", extra=extra)
+                self.assertIn("scheduling constraints cross the split", out)
+                self.assertNotIn("ctest gpu tests", out)
+
+    def test_constraints_within_one_side_keep_the_split(self) -> None:
+        out = self.run_step("pass", extra="set_tests_properties(t.a t.b PROPERTIES RESOURCE_LOCK dev)\n"
+                                          "set_tests_properties(t.d PROPERTIES DEPENDS t.c)\n")
+        self.assertNotIn("scheduling constraints cross", out)
+        self.assertIn("ctest gpu tests", out)
+
+    def test_an_unreadable_constraint_listing_runs_serially(self) -> None:
+        out = self.run_step("showonly")
+        self.assertIn("scheduling constraints cross the split (or cannot be read)", out)
+
+    def test_an_empty_serial_remainder_is_an_error_unless_run_first_took_everything(self) -> None:
+        # No tests at all: the serial pass must fail, not report `complete`.
+        out = self.run_step("pass", tests=[], classes={"pr-fast": [], "gpu": [], "slow": []}, expect_success=False)
+        self.assertNotIn("run-first covered every test", out)
+        # Every test in run-first: nothing is left, and that is a pass.
+        out = self.run_step("pass", run_first=self.TESTS)
+        self.assertIn("run-first covered every test", out)
+
+    def test_a_correct_listing_splits(self) -> None:
+        # Control: the wrapper itself leaves a correct listing alone.
+        out = self.run_step("pass")
+        self.assertNotIn("running them serially", out)
+        self.assertIn("ctest gpu tests", out)
+
+    def test_a_failed_partial_or_inconsistent_listing_runs_serially(self) -> None:
+        for mode in ("fail", "drop", "swap", "gap", "total"):
+            with self.subTest(mode=mode):
+                out = self.run_step(mode)
+                self.assertIn("running them serially", out)
+                self.assertNotIn("ctest gpu tests", out)
+
+
+def running_ctest_lines(step: str) -> list[str]:
+    """Every ctest invocation in a step that runs tests (not -N listings)."""
+    # Join `\` continuations, so a flag on a later line belongs to its command.
+    joined = re.sub(r"\\\n\s*", " ", step)
+    lines = [line.strip() for line in joined.splitlines() if re.search(r"\bctest --test-dir build-gpu\b", line)]
+    return [line for line in lines if " -N " not in f" {line} "]
+
+
+class GpuTestsNeverOverlapTest(unittest.TestCase):
+    """No two gpu-labelled tests run at once, at any parallel level."""
+
+    def test_every_running_ctest_in_the_full_proof_is_pinned_to_one_job(self) -> None:
+        lines = running_ctest_lines(workflow_step(FULL_STEP))
+        self.assertGreaterEqual(len(lines), 4, lines)  # control: run-first, serial, gpu, other
+        for line in lines:
+            self.assertIn(" -j1 ", f" {line} ", line)
+            self.assertNotRegex(line, r"(?:^|\s)(?:-j(?!1\b)\S*|--parallel)", line)
+        gpu_runs = [line for line in lines if '"$gpu_label"' in line]
+        self.assertEqual(len(gpu_runs), 1, lines)
+
+    def test_a_step_without_the_pin_is_caught(self) -> None:
+        # Negative control: the same check on the step with -j1 removed.
+        step = workflow_step(FULL_STEP).replace(" -j1 ", " ")
+        self.assertTrue([line for line in running_ctest_lines(step) if " -j1 " not in f" {line} "])
+
+    @unittest.skipUnless(CMAKE, "cmake is required")
+    def test_gpu_tests_run_one_at_a_time_beside_the_other_process(self) -> None:
+        step = workflow_step(FULL_STEP)
+        body = step.split("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in body.splitlines()).split("./build-gpu/apps/gpu-native", 1)[0]
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-overlap-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        log = tmp / "times.log"
+        gpu = ["g.a", "g.b", "g.c", "g.d"]
+        other = ["o.a", "o.b", "o.c", "o.d"]
+
+        def run(classes: dict[str, list[str]], both: str = "",
+                run_first: list[str] | None = None) -> tuple[int, str, dict[str, tuple[float, float]]]:
+            source = tmp / f"src{len(list(tmp.iterdir()))}"
+            (source / "cmake").mkdir(parents=True)
+            shutil.copy(MODULE, source / "cmake" / "VellumTestClasses.cmake")
+            (source / "ctest_classes.json").write_text(json.dumps(
+                {"schema": "vellum.ctest-classes.v1", "classes": classes}))
+            stamp = "python3 -c \"import sys,time;open(sys.argv[1],'a').write(sys.argv[2]+' '+str(time.monotonic())+chr(10))\""
+            (source / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.24)\nproject(vellum NONE)\nenable_testing()\n"
+                + "".join(f'add_test(NAME {t} COMMAND sh -c "{stamp.replace(chr(34), chr(92) + chr(34))} {log} start-{t}; '
+                          f'sleep 0.4; {stamp.replace(chr(34), chr(92) + chr(34))} {log} end-{t}")\n'
+                          for t in gpu + other)
+                + (f"set_tests_properties({both} PROPERTIES LABELS gpu)\n" if both else "")
+                + "include(cmake/VellumTestClasses.cmake)\n"
+                'vellum_apply_test_classes("${CMAKE_CURRENT_SOURCE_DIR}/ctest_classes.json")\n')
+            work = tmp / f"work-{source.name}"
+            (work / "scripts").mkdir(parents=True)
+            shutil.copy(SELECTION, work / "scripts" / "ctest_selection.py")
+            shutil.copy(SPLIT_SAFE, work / "scripts" / "ctest_split_safe.py")
+            (work / "scripts" / "ctest_classes.json").write_text(json.dumps(
+                {"schema": "vellum.ctest-classes.v1", "classes": classes,
+                 **({"run-first": run_first} if run_first else {})}))
+            subprocess.run([CMAKE, "-S", str(source), "-B", str(work / "build-gpu")], check=True,
+                           capture_output=True, env={**os.environ, "VELLUM_UNLISTED_TEST_POLICY": "fail"})
+            if log.exists():
+                log.unlink()
+            result = subprocess.run(
+                ["bash", "-e", "-c", script], cwd=work, capture_output=True, text=True,
+                env={**os.environ, "CTEST_PARALLEL_SETTING": "split", "RUNNER_TEMP": str(work),
+                     "CTEST_PARALLEL_LEVEL": "4", "GITHUB_EVENT_NAME": "push"})
+            spans: dict[str, list[float]] = {}
+            for line in log.read_text().splitlines() if log.exists() else []:
+                mark, when = line.split()
+                kind, name = mark.split("-", 1)
+                spans.setdefault(name, [0.0, 0.0])[0 if kind == "start" else 1] = float(when)
+            return result.returncode, result.stdout + result.stderr, {k: (v[0], v[1]) for k, v in spans.items()}
+
+        def overlaps(a: tuple[float, float], b: tuple[float, float]) -> bool:
+            return a[0] < b[1] and b[0] < a[1]
+
+        classes = {"pr-fast": other[:2], "gpu": gpu, "slow": other[2:]}
+        code, out, spans = run(classes)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted(spans), sorted(gpu + other), out)
+        self.assertIn("ctest gpu tests", out)  # control: the split path ran
+        for i, a in enumerate(gpu):
+            for b in gpu[i + 1:]:
+                self.assertFalse(overlaps(spans[a], spans[b]), (a, b, spans))
+        # Control: the two processes really ran at the same time, so the
+        # check above would see an overlap if the gpu process ran in parallel.
+        self.assertTrue(any(overlaps(spans[g], spans[o]) for g in gpu for o in other), spans)
+
+        # The run-first pass runs its gpu tests one at a time too.
+        code, out, spans = run(classes, run_first=["g.a", "g.b"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted(spans), sorted(gpu + other), out)
+        for i, a in enumerate(gpu):
+            for b in gpu[i + 1:]:
+                self.assertFalse(overlaps(spans[a], spans[b]), ("run-first", a, b, spans))
+
+        # A test that also carries the gpu label never reaches the other
+        # process: the overlap check sends the whole pass to the serial run.
+        code, out, spans = run(classes, both="o.a")
+        self.assertEqual(code, 0, out)
+        self.assertIn("running them serially", out)
+        names = sorted(spans)
+        for i, a in enumerate(names):
+            for b in names[i + 1:]:
+                self.assertFalse(overlaps(spans[a], spans[b]), (a, b, spans))
+
+
+class SplitSafeTest(unittest.TestCase):
+    """scripts/ctest_split_safe.py reads ctest's JSON registry."""
+
+    def verdict(self, tests: list[dict], a: list[str], b: list[str]) -> int:
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-safe-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "t.json").write_text(json.dumps({"tests": tests}))
+        (tmp / "a").write_text("\n".join(a))
+        (tmp / "b").write_text("\n".join(b))
+        return subprocess.run([sys.executable, "-I", str(SPLIT_SAFE), str(tmp / "t.json"), str(tmp / "a"), str(tmp / "b")],
+                              capture_output=True, text=True).returncode
+
+    def test_verdicts(self) -> None:
+        def test(name, **props):
+            return {"name": name, "properties": [{"name": k, "value": v} for k, v in props.items()]}
+        self.assertEqual(self.verdict([test("x"), test("y")], ["x"], ["y"]), 0)
+        self.assertEqual(self.verdict([test("x", RUN_SERIAL=True), test("y")], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", RUN_SERIAL=False), test("y")], ["x"], ["y"]), 0)
+        self.assertEqual(self.verdict([test("x", RESOURCE_LOCK=["l"]), test("y", RESOURCE_LOCK=["l"])], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", RESOURCE_LOCK=["l"]), test("y", RESOURCE_LOCK=["l"])], ["x", "y"], []), 0)
+        self.assertEqual(self.verdict([test("x", FIXTURES_SETUP=["f"]), test("y", FIXTURES_REQUIRED=["f"])], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", DEPENDS=["y"]), test("y")], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", DEPENDS=["y"]), test("y")], ["x", "y"], []), 0)
+        # Multi-value properties: as arrays (what ctest prints) or as `;` strings.
+        self.assertEqual(self.verdict([test("x", DEPENDS=["z", "y"]), test("y")], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", DEPENDS="z;y"), test("y")], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict([test("x", RESOURCE_LOCK="a;l"), test("y", RESOURCE_LOCK="l;b")], ["x"], ["y"]), 1)
+        self.assertEqual(self.verdict("not-a-list", ["x"], ["y"]), 2)  # type: ignore[arg-type]
 
 
 class CtestSelectionTest(unittest.TestCase):
@@ -598,6 +1258,57 @@ class CheapLaneConsumersTest(unittest.TestCase):
 def shlex_quote(text: str) -> str:
     import shlex
     return shlex.quote(text)
+
+
+def setting_for(event: str, variable: str = "", dispatch_input: str = "off") -> str:
+    """Evaluate the full proof's CTEST_PARALLEL_SETTING expression.
+
+    GitHub's `&&` and `||` return an operand, and an empty string is false,
+    exactly like Python's `and` and `or`, so the expression is translated
+    token by token rather than restated."""
+    step = workflow_step(FULL_STEP)
+    found = re.search(r"CTEST_PARALLEL_SETTING: \$\{\{ (.+) \}\}\n", step)
+    assert found, "the full proof no longer sets CTEST_PARALLEL_SETTING"
+    expression = found.group(1)
+    names = {"github.event_name": "event", "inputs.ctest_parallel": "dispatch_input",
+             "vars.VELLUM_CTEST_PARALLEL": "variable"}
+    tokens = re.findall(r"'[^']*'|&&|\|\||==|[()]|[A-Za-z_][A-Za-z0-9_.]*", expression)
+    assert "".join(tokens) == expression.replace(" ", ""), expression
+    translated = " ".join({"&&": "and", "||": "or"}.get(t, names.get(t, t)) for t in tokens)
+    assert not set(re.findall(r"[A-Za-z_][A-Za-z0-9_.]*", translated)) - {
+        "and", "or", "event", "dispatch_input", "variable"} - {t.strip("'") for t in tokens if t.startswith("'")}, translated
+    return eval(translated, {"__builtins__": {}},  # noqa: S307 - a fixed, checked token set
+                {"event": event, "dispatch_input": dispatch_input, "variable": variable})
+
+
+class ParallelDefaultTest(unittest.TestCase):
+    """The full proof splits on pull requests and queue runs unless told otherwise."""
+
+    def test_pull_requests_and_queue_runs_split_by_default(self) -> None:
+        for event in ("pull_request", "merge_group"):
+            self.assertEqual(setting_for(event), "split", event)
+
+    def test_trusted_runs_stay_serial_by_default(self) -> None:
+        for event in ("push", "schedule"):
+            self.assertEqual(setting_for(event), "off", event)
+        # A dispatch takes its own input, whose default is off.
+        self.assertEqual(setting_for("workflow_dispatch"), "off")
+        self.assertEqual(setting_for("workflow_dispatch", dispatch_input="split"), "split")
+        # The dispatch input outranks a conflicting repository variable.
+        self.assertEqual(setting_for("workflow_dispatch", dispatch_input="off", variable="split"), "off")
+        self.assertEqual(setting_for("workflow_dispatch", dispatch_input="split", variable="off"), "split")
+
+    def test_the_variable_overrides_every_event(self) -> None:
+        for event in ("pull_request", "merge_group", "push", "schedule"):
+            for value in ("off", "split", "on"):
+                self.assertEqual(setting_for(event, variable=value), value, (event, value))
+
+    def test_the_evaluator_sees_a_changed_default(self) -> None:
+        # Negative control: the same evaluation of an expression that never
+        # splits by default reads `off` for a pull request.
+        step = workflow_step(FULL_STEP)
+        with mock.patch(f"{__name__}.workflow_step", return_value=step.replace("&& 'split')", "&& 'off')")):
+            self.assertEqual(setting_for("pull_request"), "off")
 
 
 class CheapLaneParallelTest(unittest.TestCase):

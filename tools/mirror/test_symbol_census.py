@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import re
 import subprocess
@@ -25,6 +26,28 @@ spec.loader.exec_module(sc)
 ANCHOR = "_vellum_mirror_forwarding_anchor"
 FN = "__ZN6vellum8graphics11clip_extentEv"
 PULP_FN = "__ZN4pulp4view4drawEv"
+
+
+def current_runtime_images(build: Path, identity: str) -> tuple[list[Path], list[Path]]:
+    """The mirror dylibs and the provider the build's current configure names.
+
+    A build directory keeps images from earlier identities. The configure
+    writes runtime-images.json (VellumMirror.cmake) with the current file
+    names; the other mirror units carry the identity in their names.
+    """
+    manifest = build / "runtime-images.json"
+    if not manifest.is_file():
+        raise FileNotFoundError(f"{manifest} is missing; configure the build first")
+    named = {key: build / Path(value).name
+             for key, value in json.loads(manifest.read_text(encoding="utf-8")).items()}
+    missing = sorted(str(path) for path in named.values() if not path.is_file())
+    if missing:
+        raise FileNotFoundError("runtime-images.json names images that were not built: "
+                                + ", ".join(missing))
+    provider = named.pop("provider")
+    images = set(named.values())
+    images.update(build.glob(f"libvellum-mirror-*-{identity}.dylib"))
+    return sorted(images), [provider]
 
 
 def listing(*rows: str) -> str:
@@ -99,9 +122,18 @@ class MirrorRuntimeIdentityTest(unittest.TestCase):
             'string(TOUPPER "${_key}" _key)',
             'set(_provided "SDL3-static")',
             'set(APPLE TRUE)',
+            'function(vellum_runtime_source_checked target)',
+            'set_property(GLOBAL PROPERTY _sdl_checked "${target}")',
+            'endfunction()',
             condition,
             'if(NOT _sdl_rename_taken)',
             'message(FATAL_ERROR "SDL rename branch was not taken")',
+            'endif()',
+            # The renamed classes carry the identity, so the archive waits for
+            # the source check.
+            'get_property(_sdl_checked GLOBAL PROPERTY _sdl_checked)',
+            'if(NOT _sdl_checked STREQUAL "SDL3-static")',
+            'message(FATAL_ERROR "SDL3-static does not wait for the source check")',
             'endif()',
         )) + "\n"
         with tempfile.TemporaryDirectory() as tmp:
@@ -116,10 +148,8 @@ class MirrorRuntimeIdentityTest(unittest.TestCase):
         build = Path(os.environ["VELLUM_RUNTIME_IDENTITY_BUILD"])
         identity = os.environ["VELLUM_RUNTIME_IDENTITY_TAG"]
         objc_suffix = "_" + identity.replace("-", "_").replace(".", "_")
-        images = sorted(build.glob("libvellum-mirror-*.dylib"))
+        images, providers = current_runtime_images(build, identity)
         self.assertTrue(images, f"no mirror dylibs in {build}")
-        providers = sorted(build.glob("libvellum-skia-dawn-provider*.dylib"))
-        self.assertEqual(len(providers), 1, f"expected one provider in {build}")
 
         findings = []
         classes_seen = set()
@@ -138,6 +168,38 @@ class MirrorRuntimeIdentityTest(unittest.TestCase):
                         "the selected dylibs do not define the plug-in's Metal view base class")
         if findings:
             self.fail("\n".join(findings))
+
+
+class CurrentRuntimeImagesTest(unittest.TestCase):
+    def test_images_from_an_earlier_identity_are_left_out(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            for name in ("libvellum-mirror-canvas-new.dylib", "libvellum-mirror-canvas-old.dylib",
+                         "libvellum-mirror-view-core-new.dylib", "libvellum-mirror-view-core-old.dylib",
+                         "libvellum-skia-dawn-provider-new.dylib",
+                         "libvellum-skia-dawn-provider-old.dylib"):
+                (build / name).write_bytes(b"")
+            (build / "runtime-images.json").write_text(json.dumps({
+                "provider": "lib/libvellum-skia-dawn-provider-new.dylib",
+                "canvas": "lib/vellum/mirror/lib/libvellum-mirror-canvas-new.dylib",
+            }), encoding="utf-8")
+            images, providers = current_runtime_images(build, "new")
+            self.assertEqual([path.name for path in images],
+                             ["libvellum-mirror-canvas-new.dylib",
+                              "libvellum-mirror-view-core-new.dylib"])
+            self.assertEqual([path.name for path in providers],
+                             ["libvellum-skia-dawn-provider-new.dylib"])
+
+    def test_a_missing_manifest_or_image_is_an_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            with self.assertRaises(FileNotFoundError):
+                current_runtime_images(build, "new")
+            (build / "runtime-images.json").write_text(
+                json.dumps({"provider": "lib/libvellum-skia-dawn-provider-new.dylib"}),
+                encoding="utf-8")
+            with self.assertRaises(FileNotFoundError):
+                current_runtime_images(build, "new")
 
 
 class SymbolCensusTest(unittest.TestCase):
@@ -380,8 +442,8 @@ class RuntimeIdentityRevisionCheckTest(unittest.TestCase):
     """The configure-time source revision check must accept a real commit id."""
 
     def test_cmake_revision_check_accepts_a_full_sha_and_rejects_junk(self) -> None:
-        text = (HERE / "VellumMirror.cmake").read_text()
-        start = text.index("string(LENGTH \"${_vellum_runtime_source_revision}\"")
+        text = (HERE / "VellumRuntimeSource.cmake").read_text()
+        start = text.index("string(LENGTH \"${revision}\"")
         end = text.index("endif()", start) + len("endif()")
         check = text[start:end].replace(
             'message(FATAL_ERROR "Vellum: runtime identity needs an authoritative source revision")',
@@ -391,8 +453,8 @@ class RuntimeIdentityRevisionCheckTest(unittest.TestCase):
             with self.subTest(revision=revision), tempfile.TemporaryDirectory() as tmp:
                 script = Path(tmp) / "check.cmake"
                 script.write_text(
-                    f'set(_vellum_runtime_source_revision "{revision}")\n'
-                    "set(_vellum_runtime_source_result 0)\nset(rejected FALSE)\n"
+                    f'set(revision "{revision}")\n'
+                    "set(result 0)\nset(rejected FALSE)\n"
                     f"{check}\nif(rejected)\nmessage(\"REJECTED\")\nelse()\nmessage(\"ACCEPTED\")\nendif()\n")
                 out = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
                 self.assertIn("REJECTED" if rejected else "ACCEPTED", out.stderr + out.stdout)
@@ -422,6 +484,63 @@ class ConsumerProviderPathTest(unittest.TestCase):
         self.assertIn('"-DVellumGpuRuntime_DIR=${VELLUM_GPU_RUNTIME_PREFIX}/lib/cmake/VellumGpuRuntime"', text)
         top_level = (HERE.parent.parent / "CMakeLists.txt").read_text()
         self.assertIn("if(DEFINED VELLUM_GPU_RUNTIME_PREFIX", top_level)
+
+    def test_macos_only_checks_follow_the_build_target_not_the_host(self) -> None:
+        # Script mode: APPLE is the host's and CMAKE_SYSTEM_NAME is unset, so
+        # an iOS build tested on a Mac must not run the macOS-only checks.
+        text = (HERE / "RunMirrorConsumer.cmake").read_text()
+        self.assertNotRegex(text, r"\bif\((?:NOT )?APPLE\b")
+        self.assertNotIn("CMAKE_SYSTEM_NAME", re.sub(r"#[^\n]*", "", text))
+        self.assertEqual(len(re.findall(r"^if\(_macos_build\)$", text, re.M)), 2)
+        top_level = (HERE.parent.parent / "CMakeLists.txt").read_text()
+        self.assertIn('"-DVELLUM_TARGET_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}"', top_level)
+        prologue = text[:text.index("endif()", text.index("if(VELLUM_TARGET_SYSTEM_NAME")) + len("endif()")]
+        prologue = prologue[prologue.index("foreach(_required"):]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "guard.cmake"
+            script.write_text(prologue + '\nmessage("macos=${_macos_build}")\n')
+            defines = [f"-D{name}=x" for name in ("VELLUM_SOURCE_DIR", "VELLUM_BUILD_DIR", "VELLUM_MIRROR_DEPS_DIR",
+                                                  "VELLUM_MIRROR_ORIGIN", "VELLUM_INSTALL_LIBDIR",
+                                                  "Python3_EXECUTABLE")]
+
+            def run(*extra: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(["cmake", *defines, *extra, "-P", str(script)],
+                                      capture_output=True, text=True)
+
+            self.assertIn("macos=TRUE", run("-DVELLUM_TARGET_SYSTEM_NAME=Darwin").stderr)
+            self.assertIn("macos=FALSE", run("-DVELLUM_TARGET_SYSTEM_NAME=iOS").stderr)
+            missing = run()
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("VELLUM_TARGET_SYSTEM_NAME was not supplied", missing.stderr)
+
+
+def guarded_block(text: str, condition: str) -> str:
+    """The body of the first `if(<condition>)` block in a CMake file."""
+    start = text.index(f"if({condition})\n")
+    return text[start:text.index("endif()", start)]
+
+
+class MacosOnlyPlanTest(unittest.TestCase):
+    """Parts of the folded macOS shape stay out of other plans."""
+
+    def test_service_discovery_members_are_skipped_only_beside_their_library(self) -> None:
+        # On a system without the discovery library, its classes have no
+        # other home than the provider, so the provider exports them.
+        text = (HERE.parent.parent / "cmake" / "VellumSkiaDawn.cmake").read_text()
+        block = guarded_block(text, "TARGET vellum-mirror-service-discovery")
+        for member in ("service_discovery.cpp.o", "bonjour_backend.cpp.o"):
+            self.assertIn(f"--skip-member {member}", block)
+        self.assertEqual(text.count("--skip-member"), block.count("--skip-member"))
+
+    def test_a_forwarding_image_binds_canvas_only_when_canvas_is_planned(self) -> None:
+        text = (HERE / "VellumMirror.cmake").read_text()
+        block = guarded_block(text, '"canvas" IN_LIST VELLUM_MIRROR_UNITS')
+        self.assertIn("canvas_provider_anchor.cpp", block)
+        self.assertIn('target_sources("${_image}"', block)
+        fold = text[text.index("    if(_vellum_mirror_darwin)\n        # Every unit's objects"):]
+        fold = fold[:fold.index("    elseif(_skia)")]
+        self.assertEqual(fold.count("canvas_provider_anchor.cpp"), block.count("canvas_provider_anchor.cpp"))
+        self.assertEqual(fold.count("core/canvas/include"), block.count("core/canvas/include"))
 
 
 if __name__ == "__main__":

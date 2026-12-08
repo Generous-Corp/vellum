@@ -51,6 +51,7 @@ set -uo pipefail
 
 cd "$(git rev-parse --show-toplevel)" || exit 2
 ROOT="$PWD"
+CONFLICT_MARKER_GUARD="$ROOT/scripts/conflict_marker_check.py"
 FULL=0
 BASE=""
 for arg in "$@"; do
@@ -160,6 +161,18 @@ report_check() {
     tail -n 40 "$WORK/$name.log" | sed 's/^/    | /'
     failed+=("$name")
   fi
+  if [[ -s "$WORK/$name.warn" ]]; then
+    sed "s/^/gates: WARN $name: /" "$WORK/$name.warn"
+  fi
+}
+
+# gates_warn <message>: a warning that gates.sh prints after the check's result,
+# whether it passed or failed, so it is seen even when the log is not.
+gates_warn() {
+  echo "WARNING: $*" >&2
+  if [[ -n "${GATES_WARN_FILE:-}" ]]; then
+    echo "$*" >>"$GATES_WARN_FILE"
+  fi
 }
 
 run_check() {
@@ -176,6 +189,7 @@ run_check() {
   (
     started=$SECONDS
     export RUNNER_TEMP="$WORK/tmp-$name"
+    export GATES_WARN_FILE="$WORK/$name.warn"
     ( set -euo pipefail; "$fn" ) >"$WORK/$name.log" 2>&1
     rc=$?
     echo "$((SECONDS - started))" >"$WORK/$name.sec"
@@ -273,13 +287,21 @@ check_product_quality() {
   python3 -I scripts/run_ci_lane.py --lane product-quality
 }
 
+check_conflict_marker_guard() {
+  python3 -I "$CONFLICT_MARKER_GUARD"
+}
+
 check_product_ui() {
   # CI runs Node 20; a newer npm changes `npm pack --json` output the sterile
   # consumer test parses. Prefer an installed Node 20 when the default differs.
+  # Finding none is not an error: the check runs on the default node and says so.
   if [[ "$(node --version 2>/dev/null)" != v20.* ]]; then
     local node20
-    node20="$(ls -d "$HOME"/.nvm/versions/node/v20.*/bin 2>/dev/null | sed -n '$p')"
+    node20="$(ls -d "$HOME"/.nvm/versions/node/v20.*/bin 2>/dev/null | sed -n '$p' || true)"
     if [[ -n "$node20" ]]; then PATH="$node20:$PATH"; fi
+  fi
+  if [[ "$(node --version 2>/dev/null)" != v20.* ]]; then
+    gates_warn "Node 20 not found; ran with node $(node --version 2>/dev/null || echo missing). CI uses Node 20, and a newer npm can change the output these checks parse."
   fi
   echo "node $(node --version)"
   command -v npm >/dev/null || { echo "npm not found" >&2; return 1; }
@@ -602,6 +624,7 @@ if wants_check release-policy || wants_check release-policy-base; then
 fi
 
 if [[ $FULL -eq 0 ]]; then PARALLEL=1; fi
+run_check conflict-marker-guard check_conflict_marker_guard
 run_check prose-lint check_prose_lint
 run_check product-quality check_product_quality
 if command -v npm >/dev/null; then

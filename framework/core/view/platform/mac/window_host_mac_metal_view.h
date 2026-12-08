@@ -16,6 +16,10 @@
 @property(nonatomic) BOOL pulpLiveResizeActive;
 @property(nonatomic) NSUInteger resizeCoverGeneration;
 - (void)releaseResizeCoverAfterPresent;
+// `createsDevice` NO leaves the layer without a Metal device: a host that
+// paints on the CPU sets images as the layer's contents and never asks Metal
+// for one. -initWithFrame: creates it.
+- (instancetype)initWithFrame:(NSRect)frame createsDevice:(BOOL)createsDevice;
 @end
 
 #endif // TARGET_OS_OSX && defined(__OBJC__) && defined(PULP_HAS_SKIA)

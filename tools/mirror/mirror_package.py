@@ -49,6 +49,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -203,7 +204,14 @@ DEPENDENCIES: dict[str, dict[str, Any]] = {
     "brotli": {"kind": "sources", "sources": ["https://github.com/google/brotli.git"]},
     "woff2": {"kind": "sources", "sources": ["https://github.com/google/woff2.git"]},
     "skia": {"kind": "archive", "sources": ["https://skia.googlesource.com/skia.git"]},
-    "sdl3": {"kind": "cmake", "sources": ["https://github.com/libsdl-org/SDL.git"], "provides": ["SDL3-static"], "options": {"SDL_SHARED": "OFF", "SDL_STATIC": "ON", "SDL_TEST": "OFF", "CMAKE_DISABLE_PRECOMPILE_HEADERS": "ON"}},
+    # Vellum initialises only SDL's video subsystem. The audio, camera,
+    # joystick, haptic and HIDAPI subsystems stay out of the image: the
+    # provider is a shared library, so nothing dead-strips them, and their
+    # CoreAudio HAL, AVCapture and IOHIDManager imports are what macOS privacy
+    # prompts key on (any HAL query draws a Microphone check).
+    "sdl3": {"kind": "cmake", "sources": ["https://github.com/libsdl-org/SDL.git"], "provides": ["SDL3-static"],
+             "options": {"SDL_SHARED": "OFF", "SDL_STATIC": "ON", "SDL_TEST": "OFF", "CMAKE_DISABLE_PRECOMPILE_HEADERS": "ON",
+                         "SDL_AUDIO": "OFF", "SDL_CAMERA": "OFF", "SDL_JOYSTICK": "OFF", "SDL_HAPTIC": "OFF", "SDL_HIDAPI": "OFF"}},
     # Yoga's project defaults compile with -fno-rtti, which gives yogacore its
     # own hidden copy of std::exception's typeinfo; a catch elsewhere in the
     # image can then miss an exception thrown through it. Pulp re-enables RTTI
@@ -613,12 +621,37 @@ def reusable_checkout(destination: Path, pin: str, patched: set[str]) -> bool:
     return changed <= patched
 
 
+# One git command of a dependency fetch. A shallow fetch of one pinned commit
+# takes seconds; a server that stops answering must fail the plan, not hold it.
+GIT_FETCH_TIMEOUT_SECONDS = 900
+
+
 def fetch_git(name: str, source: str, pin: str, destination: Path, *, submodules: bool,
               patched: set[str] = frozenset()) -> None:
     def git(*args: str, cwd: Path) -> None:
-        completed = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
-        if completed.returncode:
-            raise PlanError(f"fetching {name} failed: git {' '.join(args)}\n{completed.stderr.strip()}")
+        # Its own session, so a timeout also ends git's children (git-remote-https,
+        # a credential helper), which would otherwise outlive it holding the pipes.
+        posix = os.name == "posix"
+        with subprocess.Popen(["git", *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, start_new_session=posix) as process:
+            try:
+                _, stderr = process.communicate(timeout=GIT_FETCH_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                if posix:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    process.kill()
+                try:
+                    process.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
+                raise PlanError(f"fetching {name} timed out after {GIT_FETCH_TIMEOUT_SECONDS}s: "
+                                f"git {' '.join(args)}") from None
+        if process.returncode:
+            raise PlanError(f"fetching {name} failed: git {' '.join(args)}\n{stderr.strip()}")
     if reusable_checkout(destination, pin, patched):
         return
     if destination.exists():

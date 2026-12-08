@@ -53,6 +53,21 @@ env:
   # A merge group or main run, where a test added by a sibling PR may not be
   # listed yet, runs an unlisted test as gpu and warns instead of failing.
   VELLUM_UNLISTED_TEST_POLICY: ${{ github.event_name == 'pull_request' && 'fail' || 'gpu' }}
+  # No git call may wait for a person. A configure or install that clones or
+  # fetches over HTTPS (RmlUi's FetchContent, the mirror's pinned fetches,
+  # emsdk) and is refused by the server must fail at once, not sit on a
+  # credential prompt until the job times out. The checkout keeps no
+  # credentials, so no step needs a helper. Git asks its helpers before it
+  # looks at the terminal, and a keychain helper blocks on a locked keychain,
+  # so the empty value clears every helper the runner's own git config names
+  # and the askpass programs answer no at once.
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_ASKPASS: /usr/bin/false
+  SSH_ASKPASS: /usr/bin/false
+  GCM_INTERACTIVE: never
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.helper
+  GIT_CONFIG_VALUE_0: ""
 
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('vellum-rmlui-pr-{0}', github.ref) || format('vellum-rmlui-run-{0}', github.run_id) }}
@@ -75,7 +90,7 @@ jobs:
           set -euo pipefail
           cores="$(sysctl -n hw.ncpu)"
           memory_bytes="$(sysctl -n hw.memsize)"
-          [[ "$cores" =~ ^[1-9][0-9]*$ && "$memory_bytes" =~ ^[1-9][0-9]*$ ]]
+          [[ "$cores" =~ ^[1-9][0-9]*$ && "$memory_bytes" =~ ^[1-9][0-9]*$ ]] || { echo "::error::cores or memory_bytes have an unexpected form"; exit 1; }
           by_memory=$(( memory_bytes * 2 / 3 / 1024 / 1024 / 1024 ))
           jobs=$(( cores < by_memory ? cores : by_memory ))
           jobs=$(( jobs < 1 ? 1 : jobs > 16 ? 16 : jobs ))
@@ -83,6 +98,7 @@ jobs:
           echo "Building with $jobs jobs ($cores cores, $(( memory_bytes / 1024 / 1024 / 1024 )) GiB)"
 
       - name: Configure rmlui with Metal, recording dependency requests
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
@@ -106,6 +122,7 @@ jobs:
             --require 'vellum_rmlui_rmlui' --require 'vellum_rmlui_freetype'
 
       - name: Control - the Vellum renderer configure must request Vellum
+        timeout-minutes: 10
         shell: bash
         run: |
           set -uo pipefail
@@ -123,6 +140,7 @@ jobs:
             --require 'vellum'
 
       - name: Configure Vellum's default build, recording dependency requests
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
@@ -143,6 +161,7 @@ jobs:
             --require 'recorder-loaded'
 
       - name: Control - Vellum with the RmlUi module must request RmlUi
+        timeout-minutes: 10
         shell: bash
         run: |
           set -uo pipefail
@@ -242,6 +261,7 @@ jobs:
           persist-credentials: false
 
       - name: Configure
+        timeout-minutes: 10
         shell: bash
         env:
           # Exercise idle scheduling and settings validation under inherited finite-math.

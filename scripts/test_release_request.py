@@ -23,6 +23,15 @@ import release_request as rr  # noqa: E402
 import verify_release_tag_ruleset as ruleset  # noqa: E402
 import version_at_land as val  # noqa: E402
 
+
+# Fixture repositories must not read the developer's git configuration. A
+# global tag.gpgsign, for one, turns every bare `git tag` into an annotated tag
+# that needs a message; CI runners have no global configuration at all. Every
+# git this process starts, in a fixture or in the code under test, inherits this.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+
+
 COMMIT = "a" * 40
 OTHER = "b" * 40
 CMAKE = "project(Vellum\n    VERSION 0.1.10\n    LANGUAGES CXX)\n"
@@ -604,7 +613,7 @@ class Attestation(unittest.TestCase):
         root, head = self.fixture()
         data = rr.attestation(root, head, "2026-10-31T12:00:00Z", "v0.1.10")
         self.assertEqual(data["kind"], "vellum-mirror-promotion-attestation")
-        for tag in ("v0.1.11", "v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4", "v0.2.5"):
+        for tag in ("v0.1.11", "v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4", "v0.2.5", "v0.2.6"):
             self.assertEqual(rr.attestation(root, head, "2026-10-31T12:00:00Z", tag)["kind"],
                              "vellum-mirror-promotion-attestation", tag)
         self.assertEqual(data["parity"], "not-proven-deferred-to-matrix-refreeze")
@@ -616,8 +625,8 @@ class Attestation(unittest.TestCase):
 
     def test_without_parity_a_later_tag_refuses_before_signing(self) -> None:
         root, head = self.fixture()
-        # v0.2.5 is the last waived name; its neighbours are not.
-        for tag in ("v0.1.9", "v0.1.12", "v0.2.6", "v0.2.0.1", "v0.2.5.1", "v0.3.0", "v1.0.0"):
+        # v0.2.6 is the last waived name; its neighbours are not.
+        for tag in ("v0.1.9", "v0.1.12", "v0.2.7", "v0.2.0.1", "v0.2.6.1", "v0.3.0", "v1.0.0"):
             with self.subTest(tag=tag), self.assertRaisesRegex(rr.ReleaseRequestError,
                                                                 "needs a parity completion record"):
                 rr.attestation(root, head, "2026-10-31T12:00:00Z", tag)

@@ -1,0 +1,45 @@
+{
+  "class": "platform",
+  "contract_keys": [
+    "capture-primitives",
+    "macos-shell"
+  ],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-06T22:03:57Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-279d8354446ff9654c6edef1428d933977c4e78e",
+  "include_dependency_deltas": [
+    "apps/gpu-native/CMakeLists.txt"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "capture-primitives",
+    "macos-shell"
+  ],
+  "mapped_paths": [
+    "apps/gpu-native/CMakeLists.txt"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "2cbdab70fad5a0022682f335ccfdcb27a856a871",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "6a978ff1c357c78778f29575b6faec0d74910347",
+    "to_commit": "cff732b46953a9295339dee35ef89d08a12dc1fe"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "279d8354446ff9654c6edef1428d933977c4e78e",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}

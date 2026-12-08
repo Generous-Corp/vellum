@@ -16,6 +16,7 @@
 namespace vellum::view {
 
 class NativeViewHost;
+class PluginViewHost;
 
 namespace detail {
 /// Observer list behind PluginViewHost::observe_gpu_surface(). Held by
@@ -37,6 +38,43 @@ struct GpuSurfaceLeaseState {
 bool note_lite_host_gpu_request();
 /// Requests noted by note_lite_host_gpu_request() in this process.
 std::size_t lite_host_gpu_request_count() noexcept;
+
+// Test seam, not for consumers: the framework tests use these functions to
+// move a macOS GPU plug-in editor between displays without a second screen,
+// and to count what its display-link frame driver did.
+//
+/// Which display a window (an NSWindow*) is on: true with `display` filled in,
+/// or false to use the window's screen.
+using PluginEditorDisplayResolver = bool (*)(void* ns_window, std::uint32_t& display);
+/// A display's refresh interval in seconds: true with `nominal_dt` filled in,
+/// or false to ask CoreVideo.
+using PluginEditorDisplayInterval = bool (*)(std::uint32_t display, float& nominal_dt);
+/// Installs both for the macOS GPU plug-in editor host's frame driver;
+/// nullptr restores the default. Main thread only.
+void set_plugin_editor_display_seam(PluginEditorDisplayResolver resolver,
+                                    PluginEditorDisplayInterval interval);
+/// The display the frame driver's display link was last bound to, and the
+/// nominal interval the host seeds frames with. False while the driver is
+/// stopped, and for any other host.
+bool plugin_editor_frame_link_binding(PluginViewHost& host, std::uint32_t& display,
+                                      float& nominal_dt);
+/// Display-link refreshes the host has seen, across every link it has run.
+/// Zero for any other host.
+std::uint64_t plugin_editor_frame_link_refreshes(PluginViewHost& host);
+/// Frame ticks a stopped display link queued that the host dropped instead of
+/// running, because a later link had started. Zero for any other host.
+std::uint64_t plugin_editor_stale_ticks_dropped(PluginViewHost& host);
+
+/// Called when a counted editor host (one made by PluginViewHost::create) is
+/// destroyed; @p last is true for the last open one. View Core defines the
+/// counting and the hook slot; Pulp View Tooling installs the hook that
+/// releases the text caches, so View Core links without Tooling.
+using EditorCloseHook = void (*)(bool last);
+void set_editor_close_hook(EditorCloseHook hook) noexcept;
+/// Counts a new editor host as open.
+void editor_host_opened() noexcept;
+/// Counts an editor host as closed and runs the installed hook, if any.
+void editor_host_closed() noexcept;
 }  // namespace detail
 
 // Platform-specific handle types
@@ -103,10 +141,15 @@ public:
         nonblocking,
     };
 
+    // Options is a public aggregate: fields are only ever appended (see the
+    // end of the struct), never inserted or reordered.
     struct Options {
         Size size = {400, 300};
-        /// Request GPU rendering. The macOS built-in host is always GPU-backed
-        /// and ignores this flag; GPU initialization failure leaves it unavailable.
+        /// Request GPU rendering. Without it the macOS host paints with Skia's
+        /// raster backend and creates no Metal or Dawn device. When GPU
+        /// initialization fails the macOS host falls back to that path. A root
+        /// that requires_gpu_host() but is painted on the CPU, either way,
+        /// shows a notice saying so.
         bool use_gpu = false;
 
         /// Presentation policy for this host. Embedded plug-in editors default
@@ -165,6 +208,17 @@ public:
         /// that embeds this host sets `owned`. macOS honours it; other
         /// platform hosts deliver keys as before.
         Keyboard keyboard = Keyboard::shared_with_host;
+
+        /// The caller presents the open frame. attach_to_parent() parents the
+        /// view and paints nothing itself; the caller finishes opening the
+        /// editor (an `editor_opened()` that mounts its content) and then calls
+        /// present_first_frame(), so the first frame shows the opened editor
+        /// and the open takes one drawable instead of two. A frame stays queued
+        /// on the run loop in case present_first_frame() never comes. Other
+        /// platform hosts may treat this as unsupported and paint at attach.
+        bool caller_presents_first_frame = false;
+        // New fields go at the end of Options, after every existing one, so
+        // positional initializers and compiled callers keep their offsets.
     };
 
     // Create a plugin view host for the given view tree.
@@ -250,11 +304,17 @@ public:
     // Present one frame of the current tree NOW, before the host shows the
     // view, so the first thing it composites is that frame rather than the
     // backing layer's colour. `ViewBridge::prepare_first_frame()` calls this
-    // once the document is mounted (content-first open). A host that can paint
-    // without a window (the macOS GPU host draws into its CAMetalLayer) does so
-    // and returns true; one that only paints from the platform's display pass
-    // marks itself dirty, so that first pass draws the tree, and returns false.
-    // Main thread only.
+    // once the document is mounted (content-first open). Main thread only.
+    //
+    // Returns true when the frame was presented. The macOS GPU host paints
+    // synchronously into its CAMetalLayer when its view is in a window, when
+    // it has no parent at all, or when it is offscreen. When its view is
+    // parented into a container that is in no window (an AU view factory opens
+    // the editor before the host puts the container in a window), the frame
+    // would be composited nowhere: it returns false and paints the frame when
+    // the view joins a window. A host that only paints from the platform's
+    // display pass marks itself dirty, so that first pass draws the tree, and
+    // returns false.
     virtual bool present_first_frame() {
         repaint();
         return false;
@@ -710,6 +770,11 @@ private:
     // Set by create() only after the host has been installed on the tree.
     // The View tree must outlive its host, as concrete hosts also retain it.
     View* root_view_ = nullptr;
+
+    // Counted among the open editor hosts by create(); its destructor calls
+    // the close hook that tooling installed (see detail::set_editor_close_hook
+    // below), so View Core itself never depends on Tooling or the text caches.
+    bool counted_editor_ = false;
 
     // ── Attached-view registry ──────────────────────────────────────────────
     //

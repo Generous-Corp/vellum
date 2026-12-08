@@ -30,6 +30,21 @@
 /// frame, such as a meter readout, therefore cycles through probation without
 /// pushing out the labels that are repainted unchanged.
 ///
+/// One text in one style is kept at a few sizes at most
+/// (kMaxSizesPerText). A UI that scales its font sizes with the window draws
+/// every label at a new size on each resize step; each size is a different
+/// layout, but the older ones are seldom drawn again, and without this bound a
+/// live resize fills the cache with one stale entry per label per step. When a
+/// new size is stored, the least recently used size of the same text and style
+/// beyond the bound is dropped.
+///
+/// Text that is drawn only for a moment, such as a knob's value while it is
+/// dragged, stays on probation: an entry is protected only when it is looked
+/// up again at least kPromoteAfter after it was built, and probation beyond
+/// kProbationSoftCap entries drops whatever no frame has used for
+/// kProbationIdle. Plug-in editor hosts trim the cache when they close and
+/// clear it when the last one closes, so a closed editor leaves no text behind.
+///
 /// The key includes the text and the size, so each distinct string at each
 /// size can become its own entry: a readout formatted
 /// at every value during a drag, or a label whose font size scales
@@ -42,8 +57,19 @@
 /// mutates itself while painting and in queries. Entries are destroyed outside
 /// the map lock.
 
+namespace vellum::canvas {
+
+/// Release the text caches a closed plug-in editor leaves behind: with
+/// @p last_editor the paragraph cache is emptied, otherwise only the entries
+/// no later frame drew again are dropped (ParagraphCache::trim). A no-op in a
+/// build without the Skia text path. Called by the plug-in editor host.
+void release_editor_text_caches(bool last_editor);
+
+} // namespace vellum::canvas
+
 #ifdef PULP_HAS_SKIA
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -72,6 +98,11 @@ class ParagraphCache {
     /// Drop every entry.
     void clear();
 
+    /// Drop the entries no later frame has drawn again (probation), keeping the
+    /// labels the UI repaints. Plug-in editor hosts call it when one closes;
+    /// when the last one closes the cache is cleared.
+    void trim();
+
     /// When false, every lookup builds a fresh paragraph and nothing is stored,
     /// which is the uncached path for A/B comparison.
     void set_enabled(bool enabled);
@@ -94,6 +125,17 @@ class ParagraphCache {
     // long text respectively.
     static constexpr std::size_t kDefaultMaxEntries = 1024;
     static constexpr std::size_t kDefaultMaxBytes = 16u * 1024u * 1024u;
+    // Sizes kept for one text in one style; see the file comment. Four covers
+    // a text shown at a few sizes at once and the step a resize just left.
+    static constexpr std::size_t kMaxSizesPerText = 4;
+    // An entry is protected only when it is looked up again at least this
+    // long after it was built, so a measure and a paint in one frame do not
+    // protect text that is gone by the next value.
+    static constexpr std::chrono::milliseconds kPromoteAfter{100};
+    // Probation entries above this many are dropped once no frame has used
+    // them for kProbationIdle.
+    static constexpr std::size_t kProbationSoftCap = 64;
+    static constexpr std::chrono::milliseconds kProbationIdle{1000};
 
   private:
     ParagraphCache() = default;

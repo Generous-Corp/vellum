@@ -1,11 +1,22 @@
 # Installs this build, then builds and runs the mirror consumer against the
 # installed package alone, proves the Phase-6 debts inert there, and proves
 # that one image cannot take two Skia/Dawn providers.
-foreach(_required VELLUM_SOURCE_DIR VELLUM_BUILD_DIR VELLUM_MIRROR_DEPS_DIR VELLUM_MIRROR_ORIGIN VELLUM_INSTALL_LIBDIR Python3_EXECUTABLE)
+cmake_minimum_required(VERSION 3.24)
+
+foreach(_required VELLUM_SOURCE_DIR VELLUM_BUILD_DIR VELLUM_MIRROR_DEPS_DIR VELLUM_MIRROR_ORIGIN VELLUM_INSTALL_LIBDIR Python3_EXECUTABLE VELLUM_TARGET_SYSTEM_NAME)
     if(NOT DEFINED ${_required})
         message(FATAL_ERROR "mirror consumer test: ${_required} was not supplied")
     endif()
 endforeach()
+# The build's target system. In script mode APPLE describes the host and
+# CMAKE_SYSTEM_NAME is unset, so neither tells an iOS build from a macOS one.
+# The units fold into the provider, with its link map, and service discovery
+# gets its own image on macOS only.
+if(VELLUM_TARGET_SYSTEM_NAME STREQUAL "Darwin")
+    set(_macos_build TRUE)
+else()
+    set(_macos_build FALSE)
+endif()
 
 # A view unit makes the archive-backed symbol-floor proof mandatory.  Keep the
 # value explicit at the test boundary so CI can supply the provenance-pinned
@@ -40,8 +51,22 @@ _run("install" "${CMAKE_COMMAND}" --install "${VELLUM_BUILD_DIR}" --prefix "${_p
 file(READ "${_prefix}/share/vellum/runtime-images.json" _runtime_images)
 string(JSON _provider_relative GET "${_runtime_images}" provider)
 string(JSON _canvas_relative GET "${_runtime_images}" canvas)
+string(JSON _foundation_relative GET "${_runtime_images}" foundation)
+# The definitions a raw-path consumer compiles with, as the manifest lists them;
+# the reader refuses anything but an array of strings.
+include("${CMAKE_CURRENT_LIST_DIR}/RuntimeImagesDefinitions.cmake")
+vellum_runtime_images_definitions("${_runtime_images}" _raw_definitions)
+if(NOT "VELLUM_RUNTIME_LOG_SHARED_STATE=1" IN_LIST _raw_definitions)
+    message(FATAL_ERROR "runtime-images.json does not give raw-path consumers the shared log registry")
+endif()
+if(NOT EXISTS "${_prefix}/mirror/include/vellum/runtime/log.hpp" AND
+   NOT EXISTS "${_prefix}/mirror/include/pulp/runtime/log.hpp")
+    message(FATAL_ERROR "installed mirror SDK is missing the required runtime/log.hpp header")
+endif()
+string(REPLACE ";" "|" _raw_definitions_arg "${_raw_definitions}")
 set(_provider "${_prefix}/${_provider_relative}")
 set(_canvas "${_prefix}/${_canvas_relative}")
+set(_foundation "${_prefix}/${_foundation_relative}")
 get_filename_component(_provider_name "${_provider}" NAME)
 get_filename_component(_canvas_name "${_canvas}" NAME)
 file(GLOB_RECURSE _package_files "${_prefix}/*.cmake")
@@ -90,9 +115,17 @@ file(GLOB _native_archives "${_prefix}/${VELLUM_INSTALL_LIBDIR}/libvellum-*.a")
 if(NOT _native_archives)
     message(FATAL_ERROR "the install carries no native libvellum-*.a archive to intersect")
 endif()
+# On macOS the units' objects are linked into the provider beside native
+# code: the mirror side is what the provider exports from the mirror's own
+# archives, read through the provider's link map in the build tree (the one
+# map there written for that file; none or several fails the run).
+set(_mirror_image_args)
+if(_macos_build)
+    set(_mirror_image_args --mirror-image "${_provider}" --mirror-map-dir "${VELLUM_BUILD_DIR}")
+endif()
 set(_intersection "${Python3_EXECUTABLE}" "${VELLUM_SOURCE_DIR}/tools/mirror/mirror_symbol_intersection.py"
     --old pulp --new vellum --namespace vellum
-    --mirror ${_libraries} --native ${_native_archives})
+    --mirror ${_libraries} ${_mirror_image_args} --native ${_native_archives})
 _run("framework and native symbol intersection" ${_intersection})
 execute_process(COMMAND ${_intersection} --plant RESULT_VARIABLE _planted OUTPUT_QUIET ERROR_QUIET)
 if(NOT _planted EQUAL 1)
@@ -213,7 +246,7 @@ endif()
 find_program(_nm nm REQUIRED)
 set(_provider_census "${Python3_EXECUTABLE}" -I
     "${VELLUM_SOURCE_DIR}/tools/mirror/provider_symbol_census.py"
-    "${_provider}" "${VELLUM_SOURCE_DIR}/cmake/skia_dawn_provider.exports")
+    "${_provider}" "${VELLUM_BUILD_DIR}/vellum-skia-dawn-provider.exports")
 _run("provider export and bind census" ${_provider_census})
 execute_process(COMMAND ${_provider_census} --plant
     RESULT_VARIABLE _plant_result OUTPUT_VARIABLE _plant_stdout ERROR_VARIABLE _plant_stderr)
@@ -221,6 +254,36 @@ if(NOT _plant_result EQUAL 1 OR NOT _plant_stderr MATCHES "provider has 5 unexpe
     message(FATAL_ERROR "provider census did not catch the planted exports:\n${_plant_stdout}\n${_plant_stderr}")
 endif()
 message(STATUS "provider export census negative control: ok")
+# Service discovery ships in its own image on macOS (its Bonjour backend
+# imports the DNSService API, kept out of the provider by the census above).
+# The image must hold the discovery classes: a renamed source would otherwise
+# leave it empty and a consumer would fail to link.
+if(_macos_build)
+    file(GLOB _service_discovery "${_prefix}/mirror/lib/libvellum-mirror-service-discovery*.dylib")
+    list(LENGTH _service_discovery _service_discovery_count)
+    if(NOT _service_discovery_count EQUAL 1)
+        message(FATAL_ERROR "expected one installed service-discovery image, found: ${_service_discovery}")
+    endif()
+    execute_process(COMMAND "${_nm}" -gU ${_service_discovery}
+        RESULT_VARIABLE _sd_result OUTPUT_VARIABLE _sd_nm ERROR_VARIABLE _sd_err)
+    if(NOT _sd_result EQUAL 0)
+        message(FATAL_ERROR "nm on ${_service_discovery} failed: ${_sd_err}")
+    endif()
+    foreach(_class IN ITEMS ServiceBrowser ServicePublisher)
+        string(LENGTH "${_class}" _class_length)
+        if(NOT _sd_nm MATCHES "N6vellum6events${_class_length}${_class}")
+            message(FATAL_ERROR "${_service_discovery} exports no ${_class} symbol of the events unit")
+        endif()
+    endforeach()
+    message(STATUS "service-discovery image exports its classes: ok")
+endif()
+execute_process(COMMAND ${_provider_census} --plant-privacy
+    RESULT_VARIABLE _plant_result OUTPUT_VARIABLE _plant_stdout ERROR_VARIABLE _plant_stderr)
+if(NOT _plant_result EQUAL 1
+        OR NOT _plant_stderr MATCHES "provider has 8 unexpected privacy-prompt imports: _AESendMessage, _AXIsProcessTrustedWithOptions, _AudioObjectGetPropertyData, _CGRequestListenEventAccess, _CGRequestPostEventAccess, _CGRequestScreenCaptureAccess, _IOHIDRequestAccess, _OBJC_CLASS_\\$_AVCaptureDevice")
+    message(FATAL_ERROR "provider census did not catch the planted privacy imports:\n${_plant_stdout}\n${_plant_stderr}")
+endif()
+message(STATUS "provider privacy-import census negative control: ok")
 
 set(_weak_tint_dir "${_work}/weak-tint")
 file(MAKE_DIRECTORY "${_weak_tint_dir}")
@@ -427,8 +490,9 @@ _run("consumer build" "${CMAKE_COMMAND}" --build "${_work}/consumer")
 _run("consumer run" "${_work}/consumer/vellum-mirror-consumer" "${VELLUM_MIRROR_ORIGIN}")
 
 # Keep a raw installed-consumer contract check separate from CMake target
-# transitivity. The consumer force-loads only MirrorCanvas, then resolves and
-# calls Color::from_hsv through its re-exported provider. This validates the
+# transitivity. The consumer force-loads MirrorCanvas, and links the foundation
+# image that owns the shared runtime log registry. It then resolves and calls
+# Color::from_hsv through the canvas's re-exported provider. This validates the
 # installed LC_REEXPORT_DYLIB path on older AppleClang/dyld combinations that
 # cannot statically bind a C++ symbol through an indirect re-export.
 file(MAKE_DIRECTORY "${_work}/direct")
@@ -439,31 +503,52 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(VELLUM_MIRROR_PREFIX "" CACHE PATH "Installed Vellum prefix")
 set(VELLUM_INSTALL_LIBDIR "lib" CACHE STRING "Installed Vellum library directory")
+set(VELLUM_RAW_DEFINITIONS "" CACHE STRING "compile_definitions from runtime-images.json, |-separated")
+string(REPLACE "|" ";" _raw_definitions "${VELLUM_RAW_DEFINITIONS}")
 add_library(vellum-mirror-direct SHARED IMPORTED)
 set_target_properties(vellum-mirror-direct PROPERTIES
     IMPORTED_LOCATION "${VELLUM_MIRROR_CANVAS}"
-    INTERFACE_INCLUDE_DIRECTORIES "${VELLUM_MIRROR_PREFIX}/mirror/include")
+    INTERFACE_INCLUDE_DIRECTORIES "${VELLUM_MIRROR_PREFIX}/mirror/include"
+    INTERFACE_COMPILE_DEFINITIONS "${_raw_definitions}")
+add_library(vellum-mirror-foundation SHARED IMPORTED)
+set_target_properties(vellum-mirror-foundation PROPERTIES
+    IMPORTED_LOCATION "${VELLUM_MIRROR_FOUNDATION}")
+add_library(vellum-local-provider-control SHARED local_provider_log_probe.cpp)
+target_include_directories(vellum-local-provider-control PRIVATE
+    "${VELLUM_MIRROR_PREFIX}/mirror/include")
+set_target_properties(vellum-local-provider-control PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_executable(vellum-mirror-direct-consumer direct_main.cpp)
-target_link_libraries(vellum-mirror-direct-consumer PRIVATE vellum-mirror-direct)
-# Retain only the canvas dylib as the explicit link input.
+target_link_libraries(vellum-mirror-direct-consumer PRIVATE
+    vellum-mirror-direct vellum-mirror-foundation)
+# Retain the canvas and foundation dylibs as the explicit link inputs: the
+# provider's log record and the shared log accessor come through them.
 target_link_directories(vellum-mirror-direct-consumer PRIVATE
     "${VELLUM_MIRROR_PREFIX}/${VELLUM_INSTALL_LIBDIR}")
 target_link_options(vellum-mirror-direct-consumer PRIVATE
-    "LINKER:-needed_library,${VELLUM_MIRROR_CANVAS}")
+    "LINKER:-needed_library,${VELLUM_MIRROR_CANVAS}"
+    "LINKER:-needed_library,${VELLUM_MIRROR_FOUNDATION}")
+add_dependencies(vellum-mirror-direct-consumer vellum-local-provider-control)
 set_target_properties(vellum-mirror-direct-consumer PROPERTIES
     BUILD_RPATH "${VELLUM_MIRROR_PREFIX}/mirror/lib;${VELLUM_MIRROR_PREFIX}/${VELLUM_INSTALL_LIBDIR}")
 ]=])
 file(COPY "${VELLUM_SOURCE_DIR}/tools/mirror/consumer/direct_main.cpp"
+    DESTINATION "${_work}/direct")
+file(COPY "${VELLUM_SOURCE_DIR}/tools/mirror/consumer/local_provider_log_probe.cpp"
     DESTINATION "${_work}/direct")
 _run("direct consumer configure" "${CMAKE_COMMAND}"
     -S "${_work}/direct" -B "${_work}/direct-build"
     ${_generator} -DCMAKE_BUILD_TYPE=Release
     "-DVELLUM_MIRROR_PREFIX=${_prefix}"
     "-DVELLUM_INSTALL_LIBDIR=${VELLUM_INSTALL_LIBDIR}"
-    "-DVELLUM_MIRROR_CANVAS=${_canvas}")
+    "-DVELLUM_MIRROR_CANVAS=${_canvas}"
+    "-DVELLUM_MIRROR_FOUNDATION=${_foundation}"
+    "-DVELLUM_RAW_DEFINITIONS=${_raw_definitions_arg}")
 _run("direct consumer build" "${CMAKE_COMMAND}" --build "${_work}/direct-build")
 _run("direct consumer run" "${_work}/direct-build/vellum-mirror-direct-consumer"
-    "@rpath/${_canvas_name}" "${_provider_name}")
+    "@rpath/${_canvas_name}" "${_provider_name}"
+    "${_work}/direct-build/libvellum-local-provider-control.dylib")
 
 # Keep the ABI assertion explicit so a future change cannot make this fixture
 # pass by hiding the re-export behind target transitivity or a second provider
