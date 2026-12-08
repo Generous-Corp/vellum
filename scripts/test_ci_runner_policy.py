@@ -1338,6 +1338,34 @@ class RunnerPolicyTests(unittest.TestCase):
                         f"{filename}: {job_name} must export the pinned browser path",
                     )
 
+    def test_linux_x64_builds_the_locked_gpu_mirror_and_runs_host_tests(self) -> None:
+        linux = (WORKFLOWS / "linux.yml").read_text(encoding="utf-8")
+        job = workflow_jobs(linux)["linux"]
+        for option in ("VELLUM_ENABLE_MIRROR", "VELLUM_ENABLE_GPU",
+                       "VELLUM_REQUIRE_GPU", "VELLUM_ENABLE_GRAPHICS"):
+            self.assertRegex(job, rf"-D{option}=ON\b")
+            self.assertNotRegex(job, rf"-D{option}=OFF\b")
+        self.assertIn('-DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE"', job)
+        self.assertIn("xvfb-run -a dbus-run-session -- ctest", job)
+        self.assertIn("-L linux-host --no-tests=error", job)
+        triggers = linux.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        self.assertIn("\n  workflow_dispatch:", triggers)
+        self.assertNotIn("\n  merge_group:", triggers)
+
+        download = job.split("- name: Download and verify the locked Skia and Dawn archive", 1)[1]
+        download = download.split("\n      - name:", 1)[0]
+        reader = download.split("<<'PY'\n", 1)[1].split("\n          PY\n", 1)[0]
+        result = subprocess.run([sys.executable, "-I", "-c", textwrap.dedent(reader)],
+                                cwd=ROOT, capture_output=True, text=True, check=True)
+        lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text(encoding="utf-8"))
+        row = lock["platforms"]["linux-x64"]
+        self.assertEqual(result.stdout.split(), [
+            f"{lock['builder']['repository']}/releases/download/{row.get('release', lock['milestone'])}/{row['asset']}",
+            row["asset"], row["sha256"],
+        ])
+        self.assertLess(download.index("sha256sum -c -"),
+                        download.index("VELLUM_SKIA_ARCHIVE="))
+
     def test_locked_gpu_archive_download_is_resumable_and_hash_gated(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         self.assertIn("--retry 12 --retry-max-time 180 --retry-all-errors", gpu)
