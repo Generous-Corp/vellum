@@ -265,25 +265,29 @@ class FakeRelease:
     release = "chrome/m158-attested.2"
     commit = "c" * 40
 
-    def __init__(self) -> None:
+    def __init__(self, *, simulator: bool = False) -> None:
         self.files: dict[str, bytes] = {}
         self.digests: dict[str, str] = {}
         self.keys = {"linux-x64": "skia-build-linux-x64-gpu-release.zip",
                      "windows-x64": "skia-build-win-x64-gpu-release.zip"}
+        if simulator:
+            self.keys["ios-simulator-arm64"] = "skia-build-ios-simulator-arm64-x86_64-gpu-release.zip"
         subjects = []
         for key, asset in self.keys.items():
             stem = asset.removesuffix(".zip")
             zip_digest = hashlib.sha256(asset.encode()).hexdigest()
             suffix = ".lib" if key.startswith("windows") else ".a"
             prefix = "" if suffix == ".lib" else "lib"
-            root = f"build/{key}/lib/Release"
+            roots = [f"build/{key}/lib/Release"]
+            if key == "ios-simulator-arm64":
+                roots = [f"build/ios-gpu/lib/Release/simulator-{arch}" for arch in ("arm64", "x86_64")]
             manifest = json.dumps({
                 "archive": {"name": asset, "sha256": zip_digest, "size": 1},
                 "cell": {"configuration": "Release"},
                 "zip_members": [
                     {"kind": "static-archive", "name": f"{root}/{prefix}{lib}{suffix}",
-                     "sha256": hashlib.sha256(f"{key}{lib}".encode()).hexdigest(), "size": 1}
-                    for lib in ("skia", "dawn_combined")] +
+                     "sha256": hashlib.sha256(f"{root}{lib}".encode()).hexdigest(), "size": 1}
+                    for root in roots for lib in ("skia", "dawn_combined")] +
                     [{"kind": "packaged-file", "name": "build/include/x.h", "sha256": "0" * 64}],
             }).encode()
             manifest_digest = hashlib.sha256(manifest).hexdigest()
@@ -301,11 +305,13 @@ class FakeRelease:
                                       "digest": {"gitCommit": self.commit}}]}}}
         self.set_statement(statement)
 
-    def set_statement(self, statement: dict) -> None:
+    def set_statement(self, statement: dict, *, only: str | None = None) -> None:
         bundle = json.dumps({"dsseEnvelope": {"payload": base64.b64encode(
             json.dumps(statement).encode()).decode()}}).encode()
         digest = hashlib.sha256(bundle).hexdigest()
         for key, asset in self.keys.items():
+            if only is not None and key != only:
+                continue
             name = f"{asset.removesuffix('.zip')}.provenance-attestation.sha256-{digest}.sigstore.json"
             for old in [n for n in self.files if n.startswith(asset.removesuffix('.zip') + ".provenance")]:
                 del self.files[old]
@@ -338,6 +344,26 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual(sorted(record["archives"]), ["dawn_combined.lib", "skia.lib"])
         self.assertEqual(record["configuration"], "Release")
         self.assertEqual(evidence.render(result), evidence.render(self.derive(fake)))
+
+    def test_simulator_evidence_uses_only_the_arm64_archives(self) -> None:
+        fake = FakeRelease(simulator=True)
+        desktop = fake.statement()
+        mobile = copy.deepcopy(desktop)
+        mobile["predicate"]["runDetails"] = {"metadata": {"invocationId": "ios"}}
+        fake.set_statement(mobile, only="ios-simulator-arm64")
+        result = self.derive(fake)
+        record = result["platforms"]["ios-simulator-arm64"]
+        root = "build/ios-gpu/lib/Release/simulator-arm64"
+        self.assertEqual(record["archive_root"], root)
+        self.assertEqual(record["attestation"]["sha256"], next(
+            digest for name, digest in fake.digests.items()
+            if name.startswith("skia-build-ios-") and ".provenance-attestation." in name
+        ))
+        self.assertNotEqual(record["attestation"], result["attestation"])
+        self.assertEqual(record["archives"], {
+            f"lib{lib}.a": hashlib.sha256(f"{root}{lib}".encode()).hexdigest()
+            for lib in ("skia", "dawn_combined")
+        })
 
     def test_a_manifest_whose_bytes_do_not_match_its_digest_is_refused(self) -> None:
         fake = FakeRelease()
@@ -409,7 +435,7 @@ class DeriveTest(unittest.TestCase):
                 evidence.PLATFORM_ASSETS = keys
 
     def test_the_committed_fixture_is_a_release_derivation_shape(self) -> None:
-        pinned = load("evidence-chrome-m158-attested.2.json")
+        pinned = json.loads((ROOT / evidence.EVIDENCE).read_text(encoding="utf-8"))
         self.assertEqual(sorted(pinned["platforms"]), sorted(evidence.PLATFORM_ASSETS))
         for key, record in pinned["platforms"].items():
             self.assertEqual(record["asset"], evidence.PLATFORM_ASSETS[key])
