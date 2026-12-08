@@ -73,7 +73,7 @@ set(VELLUM_MACOS_DEPLOYMENT_TARGET "13.3")
 # Set the deployment target before creating any Vellum target so static
 # objects later linked into the GPU application cannot silently raise the
 # finished binary's minimum OS.
-if(APPLE AND VELLUM_ENABLE_GPU AND
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GPU AND
    (VELLUM_SKIA_ARCHIVE OR VELLUM_SKIA_DIR) AND
    NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "${VELLUM_MACOS_DEPLOYMENT_TARGET}" CACHE STRING
