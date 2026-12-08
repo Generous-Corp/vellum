@@ -11,12 +11,12 @@
     "repository": "Generous-Corp/pulp",
     "scan_base_commit": "2ccff748f0d59da34b01ce1fbceabcf19f452731"
   },
-  "reconciled_at": "2026-12-07T10:50:33Z",
+  "reconciled_at": "2026-12-07T23:25:05Z",
   "schema_version": 2,
   "state": "active",
   "vellum": {
     "last_dispatch_event": null,
-    "last_scanned_commit": "bdec25f466451531f2708c1ade05da6a4300cdd6",
+    "last_scanned_commit": "94d4cf085a3f31873af083e5b3bde59acf2a98da",
     "repository": "Generous-Corp/vellum",
     "scan_base_commit": "5e413a793879478173318918514d7252a4670266"
   }
