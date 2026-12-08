@@ -92,16 +92,11 @@ if(VELLUM_SKIA_ARCHIVE)
 endif()
 
 set(VELLUM_HAS_SKIA_DAWN OFF)
-if(APPLE AND CMAKE_OSX_ARCHITECTURES AND
-   NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_OSX_ARCHITECTURES AND
+   NOT CMAKE_OSX_ARCHITECTURES MATCHES "^(arm64|x86_64)$")
     message(FATAL_ERROR
-        "Vellum: the locked first GPU artifact supports only macOS arm64; "
+        "Vellum: the macOS GPU build requires one architecture, arm64 or x86_64; "
         "requested CMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
-endif()
-if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES AND
-   NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
-    message(FATAL_ERROR
-        "Vellum: the locked first GPU artifact supports only macOS arm64")
 endif()
 if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET AND
    CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS VELLUM_MACOS_DEPLOYMENT_TARGET)
@@ -337,7 +332,6 @@ set_target_properties(vellum-skia-dawn-provider PROPERTIES
 if(APPLE)
     set_target_properties(vellum-skia-dawn-provider PROPERTIES
         MACOSX_RPATH ON
-        OSX_ARCHITECTURES arm64
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
 endif()
 set_property(TARGET vellum-skia-dawn-provider APPEND PROPERTY
