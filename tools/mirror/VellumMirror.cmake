@@ -472,6 +472,7 @@ if(TARGET pulp-view-core AND WIN32)
         "${PROJECT_SOURCE_DIR}/framework/core/view/platform/win/gpu_plugin_editor_host_win.cpp")
     target_include_directories(pulp-view-core PRIVATE
         "${PROJECT_SOURCE_DIR}/framework/core/view/include")
+    target_link_libraries(pulp-view-core PRIVATE uiautomationcore oleaut32)
 endif()
 
 if(TARGET vellum-skia-dawn-provider)

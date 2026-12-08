@@ -899,6 +899,16 @@ vellum_add_framework_test(accessibility-provider
     SOURCES accessibility_provider_test.cpp
     UNITS Vellum::MirrorView_core)
 
+if(WIN32)
+    vellum_add_framework_test(windows-accessibility
+        SOURCES windows_accessibility_test.cpp
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-windows-accessibility-test PRIVATE oleaut32)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        windows_accessibility_test.cpp)
+endif()
+
 vellum_add_framework_test(scripted-ui-param-model
     SOURCES scripted_ui_param_model_test.cpp
     UNITS Vellum::MirrorView_script Vellum::Value)
