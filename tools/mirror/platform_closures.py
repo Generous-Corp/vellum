@@ -506,7 +506,7 @@ def errors(repo: Path) -> list[str]:
                         and not record.is_symlink() and not record.exists():
                     link = _staged_symlink(child)
                     if link is not None:
-                        found.append(f"{link.relative_to(repo)}: staged path must not be a symlink")
+                        found.append(f"{link.relative_to(repo).as_posix()}: staged path must not be a symlink")
                     continue
                 found.append(f"{ROOT}/{child.name}/ is not listed in {INDEX}")
     return found
