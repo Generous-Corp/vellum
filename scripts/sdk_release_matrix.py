@@ -114,6 +114,8 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
         record = read_json(trusted / name)
         if record.get("schema") != schema or record.get("ok") is not True:
             raise ValueError(f"{platform} {name} is not a successful {schema} receipt")
+        if record.get("framework_version") != version or record.get("cli_version") != version:
+            raise ValueError(f"{platform} {name} version differs from the release")
         if (record[key], record["target"], record["artifact"], record["source_commit"]) != (
             digest, platform, archive.name, commit
         ):

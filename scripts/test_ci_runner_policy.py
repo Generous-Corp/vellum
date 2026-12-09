@@ -3143,7 +3143,9 @@ class ReleaseShapeTests(unittest.TestCase):
         trusted.mkdir(parents=True)
         verified = self.verified_sha or hashlib.sha256(
             (self.gpu_output / self.ARCHIVE).read_bytes()).hexdigest()
-        coordinates = {"artifact": self.ARCHIVE, "target": "darwin-arm64", "source_commit": self.commit}
+        coordinates = {"artifact": self.ARCHIVE, "target": "darwin-arm64", "source_commit": self.commit,
+                       "framework_version": self.ARCHIVE.split("-")[2],
+                       "cli_version": self.ARCHIVE.split("-")[2]}
         import sdk_release_matrix as matrix
         for name, schema, key in matrix.RECEIPTS:
             record = {"schema": schema, "ok": True, **coordinates, key: verified, **self.receipt_edits}
@@ -3183,6 +3185,26 @@ class ReleaseShapeTests(unittest.TestCase):
                  "SOURCE_COMMIT": self.commit, "RELEASE_TAG": "v0.1.10",
                  "VALIDATED_TAG_OBJECT_SHA": "c" * 40, "GPU_OUTPUT": str(self.gpu_output),
                  "GITHUB_REPOSITORY": "Generous-Corp/vellum", "SOURCE_RUN_ID": "1"})
+
+    def test_finalizer_binds_both_receipt_versions_to_the_release(self) -> None:
+        import sdk_release_matrix as matrix
+        result = self.run_finalizer()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        trusted = matrix.trusted_leg(self.runner, "darwin-arm64")
+        matrix.verify_sdk(self.runner, self.ARCHIVE.split("-")[2], "darwin-arm64", self.commit)
+        for name, _, _ in matrix.RECEIPTS:
+            path = trusted / name
+            original = path.read_text()
+            for field in ("framework_version", "cli_version"):
+                with self.subTest(receipt=name, field=field):
+                    record = json.loads(original)
+                    record[field] = "0.1.11"
+                    path.write_text(json.dumps(record))
+                    try:
+                        with self.assertRaisesRegex(ValueError, "version differs"):
+                            matrix.verify_sdk(self.runner, self.ARCHIVE.split("-")[2], "darwin-arm64", self.commit)
+                    finally:
+                        path.write_text(original)
 
     def test_identical_incomplete_trust_records_are_not_verified_trust(self) -> None:
         for text in ("{}", '{"platforms": []}', '{"schema": "vellum.release-trust.v1"}'):
