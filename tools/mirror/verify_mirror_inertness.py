@@ -575,9 +575,12 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
             path for suffix in (".dylib", ".so")
             if (path := prefix / install_libdir / f"libvellum-skia-dawn-provider{suffix}").is_file()
         )
+    images = [image, *libraries]
+    if len({path.name for path in images}) != len(images):
+        raise EvidenceError("SDK mirror inspection has duplicate image basenames")
     symbols = {}
     defined_symbols = {}
-    for path in [image, *libraries]:
+    for path in images:
         names = image_symbols(path)
         if not names:
             raise EvidenceError(f"{path} lists no symbols")

@@ -102,11 +102,16 @@ def reject_duplicate_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return record
 
 
-def load_json(path: Path) -> Any:
+def load_json_document(path: Path) -> tuple[Any, bytes]:
     try:
-        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_members)
+        data = path.read_bytes()
+        return json.loads(data.decode("utf-8"), object_pairs_hook=reject_duplicate_members), data
     except (OSError, ValueError, Unusable) as error:
         raise Unusable(f"cannot read {path}: {error}") from error
+
+
+def load_json(path: Path) -> Any:
+    return load_json_document(path)[0]
 
 
 def newest_receipt_path(index: Any) -> str:
@@ -127,9 +132,9 @@ def newest_receipt(root: Path) -> tuple[str, dict[str, Any]]:
     return relative, receipt
 
 
-def check_descriptor(root: Path, repository: str) -> dict[str, Any]:
-    """The descriptor, once it is fully pinned and agrees with the receipt."""
-    descriptor = load_json(root / DESCRIPTOR_PATH)
+def check_descriptor(root: Path, repository: str) -> tuple[dict[str, Any], str]:
+    """Return the checked descriptor and the SHA-256 of the bytes it came from."""
+    descriptor, data = load_json_document(root / DESCRIPTOR_PATH)
     if not isinstance(descriptor, dict) or descriptor.get("schema") != DESCRIPTOR_SCHEMA:
         raise Unusable(f"{DESCRIPTOR_PATH} is not a {DESCRIPTOR_SCHEMA} descriptor")
     relative, receipt = newest_receipt(root)
@@ -177,7 +182,7 @@ def check_descriptor(root: Path, repository: str) -> dict[str, Any]:
         raise Unusable(
             f"{DESCRIPTOR_PATH} is not pinned yet ({', '.join(unpinned)}); a package with a "
             "view unit needs Pulp's published archive for this commit")
-    return descriptor
+    return descriptor, hashlib.sha256(data).hexdigest()
 
 
 def sha256_file(path: Path) -> str:
@@ -280,12 +285,13 @@ def run_attest(gh: str, path: Path, bundle: Path, descriptor: dict[str, Any], re
                           errors="replace", check=False, env=env)
 
 
-def fetch_receipt(descriptor: dict[str, Any], output_dir: Path) -> dict[str, Any]:
+def fetch_receipt(descriptor: dict[str, Any], descriptor_sha256: str, output_dir: Path) -> dict[str, Any]:
     return {
         "schema": FETCH_SCHEMA,
         "source_sha": descriptor["source_sha"],
         "archive": str(output_dir / descriptor["archive"]["name"]),
         "archive_sha256": descriptor["archive"]["sha256"],
+        "descriptor_sha256": descriptor_sha256,
         "manifest": str(output_dir / descriptor["manifest"]["name"]),
         "workflow_run_id": descriptor["workflow_run_id"],
     }
@@ -293,7 +299,7 @@ def fetch_receipt(descriptor: dict[str, Any], output_dir: Path) -> dict[str, Any
 
 def fetch(root: Path, repository: str, output_dir: Path, gh: str,
           fetcher: Callable[[str, Path], None] = download) -> dict[str, Any]:
-    descriptor = check_descriptor(root, repository)
+    descriptor, descriptor_sha256 = check_descriptor(root, repository)
     output_dir.mkdir(parents=True, exist_ok=True)
     if any(output_dir.iterdir()):
         raise Unusable(f"{output_dir} is not empty; the fetch must hold exactly the six assets")
@@ -322,7 +328,7 @@ def fetch(root: Path, repository: str, output_dir: Path, gh: str,
     check_floor(manifest, paths)
     for asset in ATTESTED:
         attest(gh, paths[asset], paths["attestation_bundle"], descriptor, repository)
-    return fetch_receipt(descriptor, output_dir)
+    return fetch_receipt(descriptor, descriptor_sha256, output_dir)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -336,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.check:
-            descriptor = check_descriptor(args.root.resolve(), args.repository)
+            descriptor, _ = check_descriptor(args.root.resolve(), args.repository)
             result: dict[str, Any] = {"status": "pinned", "source_sha": descriptor["source_sha"]}
         else:
             if args.output_dir is None:

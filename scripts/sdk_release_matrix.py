@@ -340,14 +340,18 @@ def check_mirror_install(proof: dict, archive: tarfile.TarFile, export_path: Pat
             manifest = stream.read()
         json.loads(manifest, object_pairs_hook=reject_duplicates)
     images = {PurePosixPath("sdk") / name for name in runtime_images(manifest).values()}
-    libraries = {path.name for path in installed_paths if path.parent == mirror / "lib"
+    libraries = {path for path in installed_paths if path.parent == mirror / "lib"
                  and any(path.match(pattern) for pattern in LIBRARY_GLOBS)}
-    expected_images = libraries | {path.name for path in images} | {"vellum-mirror-consumer"}
+    image_paths = libraries | images
+    expected_images = {path.name for path in image_paths} | {"vellum-mirror-consumer"}
+    if len(expected_images) != len(image_paths) + 1:
+        raise ValueError("SDK mirror inspection has duplicate image basenames")
     if not images.issubset(installed_paths) or set(proof["evidence"]["images"]) != expected_images:
         raise ValueError("SDK mirror inspection images differ from the installed package and consumer")
 
 
-def check_view_audio_receipt(record: dict, descriptor: dict, output_dir: Path | None) -> None:
+def check_view_audio_receipt(record: dict, descriptor: dict, descriptor_sha256: str,
+                             output_dir: Path | None) -> None:
     from fetch_view_audio_archive import fetch_receipt
 
     archive = record.get("archive")
@@ -357,14 +361,15 @@ def check_view_audio_receipt(record: dict, descriptor: dict, output_dir: Path | 
     if (not parent.is_absolute() or ".." in parent.parts or parent.name != "pulp-view-audio"
             or (output_dir is not None and parent != output_dir.resolve())):
         raise ValueError("view-audio fetch receipt names an unexpected output directory")
-    expected = fetch_receipt(descriptor, parent)
+    expected = fetch_receipt(descriptor, descriptor_sha256, parent)
     if set(record) != set(expected) or any(type(record[key]) is not type(value) or record[key] != value
                                           for key, value in expected.items()):
         raise ValueError("view-audio fetch receipt differs from the release source descriptor")
 
 
 def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str, digest: str,
-                        archive: tarfile.TarFile, pin_root: Path, *, view_audio_dir: Path | None = None) -> None:
+                        archive: tarfile.TarFile, pin_root: Path, *, source_fetch_receipt: Path,
+                        view_audio_dir: Path | None = None) -> None:
     from fetch_view_audio_archive import Mismatch, Unusable, check_descriptor
 
     artifact_name, artifact_schema, _ = RECEIPTS[0]
@@ -374,8 +379,10 @@ def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str,
     installed = read_json(trusted / installed_name)
     assess_sdk(installed, installed_schema, digest, version, platform, commit, artifact)
     try:
-        descriptor = check_descriptor(pin_root, PULP_REPOSITORY)
-        check_view_audio_receipt(read_json(trusted / "pulp-view-audio-archive.json"), descriptor, view_audio_dir)
+        descriptor, descriptor_sha256 = check_descriptor(pin_root, PULP_REPOSITORY)
+        check_view_audio_receipt(read_json(trusted / "pulp-view-audio-archive.json"),
+                                 descriptor, descriptor_sha256, view_audio_dir)
+        check_view_audio_receipt(read_json(source_fetch_receipt), descriptor, descriptor_sha256, None)
         check_mirror_install(installed["mirror"]["inertness"], archive, pin_root / descriptor["export_receipt"])
     except (InstallError, Mismatch, Unusable) as error:
         raise ValueError(str(error)) from error
@@ -402,7 +409,8 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     if evidence["source_commit"] != commit or not isinstance(evidence["output"], str):
         raise ValueError("web payload evidence source differs")
     with tarfile.open(archive, "r:gz") as handle:
-        verify_sdk_receipts(trusted, version, platform, commit, digest, handle, root / "release-source-pin")
+        verify_sdk_receipts(trusted, version, platform, commit, digest, handle, root / "release-source-pin",
+                            source_fetch_receipt=gpu / "pulp-view-audio-archive.json")
         matches = [member for member in handle.getmembers() if member.name == "web/manifest.json"]
         if len(matches) != 1 or not matches[0].isfile():
             raise ValueError("SDK archive web manifest coverage differs")

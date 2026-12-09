@@ -135,6 +135,7 @@ class FetchTest(unittest.TestCase):
     def test_a_pinned_published_archive_is_verified(self) -> None:
         result = self.fetch()
         self.assertEqual(Path(result["archive"]).read_bytes(), ARCHIVE)
+        self.assertEqual(result["descriptor_sha256"], sha((self.root / fva.DESCRIPTOR_PATH).read_bytes()))
         self.assertTrue(all(url.startswith(f"https://github.com/{REPO}/releases/download/{TAG}/")
                             for url in self.urls))
         os.environ["GH_TOKEN"] = "must-not-reach-gh"

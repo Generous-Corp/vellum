@@ -3115,6 +3115,7 @@ class ReleaseShapeTests(unittest.TestCase):
             "source_sha": descriptor["source_sha"],
             "archive": str(output_dir / descriptor["archive"]["name"]),
             "archive_sha256": descriptor["archive"]["sha256"],
+            "descriptor_sha256": hashlib.sha256((self.repo / descriptor_path).read_bytes()).hexdigest(),
             "manifest": str(output_dir / descriptor["manifest"]["name"]),
             "workflow_run_id": descriptor["workflow_run_id"],
         }
@@ -3217,6 +3218,7 @@ class ReleaseShapeTests(unittest.TestCase):
                  "RUNNER_TEMP": str(self.gpu_output)})
         (self.gpu_output / "web-payload.json").write_text(
             json.dumps({**self.manifest, "output": "/runner/web-payload"}))
+        (self.gpu_output / "pulp-view-audio-archive.json").write_text(json.dumps(self.fetch_receipt))
 
     def write_archive(self, path: Path, member: str, manifest: dict[str, object] | bytes) -> None:
         data = manifest if isinstance(manifest, bytes) else json.dumps(manifest).encode()
@@ -3503,18 +3505,23 @@ class ReleaseShapeTests(unittest.TestCase):
         export = json.loads(provenance.read_text())
         export["files"].pop()
         provider = self.sdk_tree / "lib/libvellum-skia-dawn-provider-a1b2.dylib"
+        duplicate = self.sdk_tree / "mirror/lib" / provider.name
         for path, replacement, message in (
             (provenance, json.dumps(export).encode(), "SDK archive mirror export receipt differs"),
             (provider, None, "SDK mirror inspection images differ"),
+            (duplicate, provider.read_bytes(), "duplicate image basenames"),
         ):
             with self.subTest(path=path.name):
-                original = path.read_bytes()
+                original = path.read_bytes() if path.exists() else None
                 if replacement is None:
                     path.unlink()
                 else:
                     path.write_bytes(replacement)
                 self.rewrite_gpu_archive("web/manifest.json", self.manifest)
-                path.write_bytes(original)
+                if original is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(original)
                 for leftover in ("runner", "bin"):
                     shutil.rmtree(self.root / leftover)
                 result = self.run_finalizer()
@@ -3550,6 +3557,44 @@ class ReleaseShapeTests(unittest.TestCase):
                     matrix.verify_sdk(self.runner, self.version, "darwin-arm64", self.commit)
                 with self.subTest(stage="validator"), self.assertRaisesRegex(ValueError, "view-audio fetch receipt"):
                     assess(1)
+
+    def test_both_fetch_receipts_bind_the_committed_descriptor_bytes(self) -> None:
+        import sdk_release_matrix as matrix
+
+        result = self.run_finalizer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        validation, assess = self.validation_assessment()
+        platform = "darwin-arm64"
+        descriptor_name = "provenance/mirror/pulp-view-audio-archive.json"
+        filename = "pulp-view-audio-archive.json"
+        for root, source, trusted, verify in (
+            (validation, validation / "gpu", validation, lambda: assess(1)),
+            (self.runner, self.runner / "gpu" / platform, matrix.trusted_leg(self.runner, platform),
+             lambda: matrix.verify_sdk(self.runner, self.version, platform, self.commit)),
+        ):
+            with self.subTest(root=root.name):
+                descriptor_path = root / "release-source-pin" / descriptor_name
+                original = descriptor_path.read_bytes()
+                descriptor = json.loads(original)
+                digest = descriptor["manifest"]["sha256"]
+                changed = "0" if digest[0] != "0" else "1"
+                for data in (original.replace(digest.encode(), (changed + digest[1:]).encode()), original + b"\n"):
+                    descriptor_path.write_bytes(data)
+                    with self.assertRaisesRegex(ValueError, "view-audio fetch receipt"):
+                        verify()
+                    for directory in (source, trusted):
+                        path = directory / filename
+                        receipt = path.read_bytes()
+                        path.write_text(json.dumps({
+                            **json.loads(receipt), "descriptor_sha256": hashlib.sha256(data).hexdigest(),
+                        }))
+                        try:
+                            with self.assertRaisesRegex(ValueError, "view-audio fetch receipt"):
+                                verify()
+                        finally:
+                            path.write_bytes(receipt)
+                descriptor_path.write_bytes(original)
+                verify()
 
     def test_identical_incomplete_trust_records_are_not_verified_trust(self) -> None:
         for text in ("{}", '{"platforms": []}', '{"schema": "vellum.release-trust.v1"}'):

@@ -250,7 +250,9 @@ jobs:
           with tarfile.open(root / "gpu" / os.environ["RELEASE_ARCHIVE"], "r:gz") as archive:
               verify_sdk_receipts(root, os.environ["RELEASE_VERSION"], os.environ["RELEASE_PLATFORM"],
                                   os.environ["SOURCE_COMMIT"], artifact["sha256"], archive,
-                                  root / "release-source-pin", view_audio_dir=root / "pulp-view-audio")
+                                  root / "release-source-pin",
+                                  source_fetch_receipt=root / "gpu/pulp-view-audio-archive.json",
+                                  view_audio_dir=root / "pulp-view-audio")
           PY
 
       - name: Hold the gpu-runtime archive to the release source
