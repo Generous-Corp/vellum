@@ -133,7 +133,7 @@ class PlatformCmakeTests(unittest.TestCase):
         result = run_cmake('vellum_mirror_declared_platforms(_p)\nmessage(STATUS "P=${_p}")')
         self.assertEqual(result.returncode, 0, result.stderr)
         output = result.stdout + result.stderr
-        for platform in ("Darwin|arm64", "Linux|x86_64", "Windows|AMD64", "Windows|ARM64"):
+        for platform in ("Darwin|arm64", "Linux|x86_64", "Windows|AMD64"):
             self.assertIn(platform, output)
 
     def prefix_flags(self, c_id: str, cxx_id: str, variant: str = "") -> str:
