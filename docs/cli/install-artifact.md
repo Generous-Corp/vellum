@@ -47,8 +47,10 @@ never reaches `sh`:
   gh release verify-asset v0.1.6 "$bootstrap_dir/install.sh" \
     --repo Generous-Corp/vellum &&
   sh "$bootstrap_dir/install.sh" --version 0.1.6 \
-    --release-base-url https://github.com/Generous-Corp/vellum/releases/download &&
-  export PATH="$HOME/.local/bin:$PATH" &&
+    --release-base-url https://github.com/Generous-Corp/vellum/releases/download
+) &&
+export PATH="$HOME/.local/bin:$PATH" &&
+(
   app_dir="$(mktemp -d)/vellum-hello" &&
   vellum create "Vellum Hello" --directory "$app_dir" &&
   cd "$app_dir" &&

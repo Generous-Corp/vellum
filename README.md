@@ -152,8 +152,10 @@ RELEASES
   gh release verify-asset "$tag" "$bootstrap_dir/install.sh" \
     --repo Generous-Corp/vellum &&
   sh "$bootstrap_dir/install.sh" --version "${tag#v}" \
-    --release-base-url https://github.com/Generous-Corp/vellum/releases/download &&
-  export PATH="$HOME/.local/bin:$PATH" &&
+    --release-base-url https://github.com/Generous-Corp/vellum/releases/download
+) &&
+export PATH="$HOME/.local/bin:$PATH" &&
+(
   vellum --json doctor --require-target macos &&
   app_dir="$(mktemp -d)/vellum-hello" &&
   vellum create "Vellum Hello" --directory "$app_dir" &&
