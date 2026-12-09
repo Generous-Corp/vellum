@@ -44,6 +44,8 @@ def fixture_workflows(failing: str | None = None) -> dict[str, str]:
                 step_id = {"Resolve the exact authority lifecycle phase": "authority-phase",
                            "Resolve the committed Pulp observatory cursor": "observatory-cursor"}.get(check.step)
                 lines += [f"      - name: {check.step}"]
+                if check.when:
+                    lines += [f"        if: {check.when[0]} == '{check.when[1]}'"]
                 if step_id:
                     lines += [f"        id: {step_id}"]
                 lines += ["        env:", "          SEEN_REF: ${{ github.ref }}", "        run: |",
@@ -202,6 +204,54 @@ class Coverage(unittest.TestCase):
                       (None, provenance_checks[steps.index(verify)].when))
         workflow = (pc.ROOT / ".github/workflows/provenance.yml").read_text()
         self.assertLess(workflow.index(f"- name: {prepare}"), workflow.index(f"- name: {verify}"))
+
+    def test_real_workflow_phase_guard_order_and_replay(self) -> None:
+        workflows = {name: (pc.ROOT / ".github/workflows" / name).read_text()
+                     for name in {check.workflow for check in pc.CHECKS}}
+        pc.validate_replay(workflows)
+        text = workflows["provenance.yml"]
+        phase_check = next(c for c in pc.CHECKS if c.step == "Resolve the exact authority lifecycle phase")
+        gated = [c for c in pc.CHECKS if c.when]
+        # Execute the actual resolver, including the authority-tag-only pending state.
+        for phase, state, records, ref in (
+            ("active", "active", 1, "refs/tags/v0.1.10"),
+            ("ready", "prepared", 0, "refs/tags/v0.1.10"),
+            ("tagged-pending", "prepared", 1, "refs/tags/authority/start"),
+        ):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                lock = root / "provenance/pulp-observatory/provenance.lock"
+                lock.parent.mkdir(parents=True)
+                lock.write_text(json.dumps({"state": state}))
+                record_dir = root / "provenance/authority/records"
+                record_dir.mkdir(parents=True)
+                if records:
+                    (record_dir / "record.json").write_text("{}")
+                replay = pc.Runner(root, "v0.1.10", COMMIT, root)
+                replay.expressions["github.ref"] = ref
+                self.assertTrue(replay.run(phase_check, text))
+                self.assertEqual(replay.expressions["steps.authority-phase.outputs.phase"], phase)
+                for check in gated:
+                    with mock.patch.object(pc.subprocess, "run") as run:
+                        run.return_value.returncode = 0
+                        self.assertTrue(replay.run(check, text))
+                        self.assertEqual(run.called, phase == "active")
+        for guard in ("", "        if: steps.authority-phase.outputs.phase != 'active'\n"):
+            changed = text.replace("        if: steps.authority-phase.outputs.phase == 'active'\n", guard, 1)
+            with self.assertRaisesRegex(pc.PretagError, "condition differ"):
+                pc.validate_replay({**workflows, "provenance.yml": changed})
+        start = text.index("      - name: Test active documentation links\n")
+        end = text.index("      - name:", start + 15)
+        block = text[start:end]
+        changed = text[:start] + text[end:]
+        changed = changed.replace("      - name: Resolve the exact authority lifecycle phase\n",
+                                  block + "      - name: Resolve the exact authority lifecycle phase\n")
+        with self.assertRaisesRegex(pc.PretagError, "order differ"):
+            pc.validate_replay({**workflows, "provenance.yml": changed})
+        with tempfile.TemporaryDirectory() as directory:
+            replay = pc.Runner(pc.ROOT, "v0.1.10", COMMIT, Path(directory))
+            with self.assertRaisesRegex(pc.PretagError, "unresolved"):
+                replay.run(gated[0], text)
 
     def test_every_tag_only_content_check_is_listed(self) -> None:
         # Each of these can refuse a v* tag on the tagged commit's content and

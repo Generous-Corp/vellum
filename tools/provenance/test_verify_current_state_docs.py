@@ -200,6 +200,15 @@ class Tests(unittest.TestCase):
                     ):
                         verifier.verify_documents(root)
 
+    def test_canonical_links_require_visible_labels(self) -> None:
+        for target in ("docs/ownership.md", "docs/cli/install-artifact.md"):
+            for label in ("", " ", "\t", "&nbsp;", "<!-- hidden -->", "![]()", "![](#)", "![](javascript:bad)"):
+                with self.subTest(target=target, label=label):
+                    self.assertNotIn(target, verifier.markdown_destinations(f"[{label}]({target})"))
+            for label in ("document", "*document*", "**document**", "`document`", "![](image.png)"):
+                with self.subTest(target=target, label=label):
+                    self.assertIn(target, verifier.markdown_destinations(f"[{label}]({target})"))
+
     def test_coordinate_disagreement_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

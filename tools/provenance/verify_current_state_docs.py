@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import json
+from html import unescape
+from urllib.parse import urlsplit
 from pathlib import Path
 import re
 import sys
@@ -114,6 +116,23 @@ def active_coordinates(root: Path) -> tuple[str, str]:
     return record, pulp
 
 
+def visible_label(tokens: list[dict]) -> bool:
+    for token in tokens:
+        kind = token["type"]
+        if kind in {"text", "codespan"} and unescape(token.get("raw", "")).strip():
+            return True
+        if kind == "image":
+            url = token.get("attrs", {}).get("url", "").strip()
+            # Empty sources and executable schemes cannot render a useful image.
+            parsed = urlsplit(url)
+            if (parsed.path or parsed.netloc) and parsed.scheme.lower() in {"", "https", "http"}:
+                if not parsed.scheme or parsed.netloc:
+                    return True
+        if kind in {"emphasis", "strong", "strikethrough"} and visible_label(token.get("children", [])):
+            return True
+    return False
+
+
 def markdown_destinations(text: str) -> set[str]:
     # The syntax tree distinguishes links from code, HTML comments and plain text.
     parse = mistune.create_markdown(renderer="ast", plugins=["table"])
@@ -121,7 +140,7 @@ def markdown_destinations(text: str) -> set[str]:
     destinations = set()
     while pending:
         token = pending.pop()
-        if token["type"] == "link":
+        if token["type"] == "link" and visible_label(token.get("children", [])):
             destinations.add(token["attrs"]["url"].split("#", 1)[0])
         if token["type"] == "image":
             continue

@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 from unittest import mock
 P=Path(__file__).with_name("readme_exec.py"); S=importlib.util.spec_from_file_location("r",P)
+sys.path.insert(0, str(P.parent))
 assert S and S.loader
 r=importlib.util.module_from_spec(S); S.loader.exec_module(r)
 class Tests(unittest.TestCase):
@@ -197,6 +198,60 @@ if [ "$1" = create ]; then mkdir -p "$4"; fi
             "HOME": str(root),
             "TMPDIR": str(root),
         }
+
+    def test_published_installer_url_precedence_offline(self):
+        from published_release_fixture import tagged_blob
+        installer = tagged_blob("scripts/install.sh")
+        official = "https://github.com/Generous-Corp/vellum/releases/download"
+        for flag, expected in ((official, official), (None, "https://mirror.invalid"),
+                               ("https://other.invalid", "https://other.invalid")):
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                bin_dir = root / "bin"
+                bin_dir.mkdir()
+                # No inherited PATH, credentials or executable download. Only
+                # these commands can run; every write stays in this fixture.
+                for name in ("dirname", "basename", "sed", "awk", "tr"):
+                    (bin_dir / name).symlink_to(shutil.which(name))
+                (bin_dir / "python3").symlink_to(sys.executable)
+                command = (r.ROOT / "scripts/installer_fixture_command.py").read_text()
+                for name in ("gh", "curl", "uname", "sw_vers", "mktemp", "rm", "sha256sum"):
+                    self.stub(bin_dir / name, f"#!{sys.executable}\n" + command)
+                script = root / "install.sh"
+                script.write_bytes(installer)
+                payload = root / "payload"
+                payload.mkdir()
+                core = b'import os\nfrom pathlib import Path\nPath(os.environ["HOME"], "core-ran").write_text("inert")\n'
+                assets = {"install_core.py": core, "vellum-sdk-0.1.6-darwin-arm64.tar.gz": b"inert archive"}
+                for name, data in assets.items():
+                    (payload / name).write_bytes(data)
+                (payload / "SHA256SUMS").write_text("".join(
+                    f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in assets.items()))
+                args = ["/bin/sh", str(script), "--version", "0.1.6"]
+                if flag:
+                    args += ["--release-base-url", flag]
+                run = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=30,
+                    env={"PATH": str(bin_dir), "HOME": str(root), "TMPDIR": str(root),
+                         "GH_HOST": "github.com", "VELLUM_RELEASE_BASE_URL": "https://mirror.invalid",
+                         "EXPECTED_BASE": expected})
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual((root / "core-ran").read_text(), "inert")
+                calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
+                downloads = [c for c in calls if c[:3] == ["gh", "release", "download"]]
+                curls = [c for c in calls if c[0] == "curl"]
+                self.assertEqual(len(downloads), int(expected == official))
+                self.assertEqual(len(curls), 0 if expected == official else 3)
+                self.assertFalse((root / ".local").exists())
+                # The download boundary rejects an unexpected host and any
+                # write outside this temporary root, even for a known asset.
+                for url, destination in (
+                    ("https://unexpected.invalid/v0.1.6/SHA256SUMS", root / "rejected"),
+                    (expected + "/v0.1.6/SHA256SUMS", root.parent / "rejected"),
+                ):
+                    refused = subprocess.run([str(bin_dir / "curl"), "-q", "--proto", "=https,file",
+                        "--proto-redir", "=https,file", "-fsSL", url, "-o", str(destination)],
+                        env={"HOME": str(root), "EXPECTED_BASE": expected}, capture_output=True)
+                    self.assertNotEqual(refused.returncode, 0)
 
     def test_figma_walkthrough_leaves_an_existing_project_untouched(self):
         guide = (r.ROOT / "docs/app-project.md").read_text(encoding="utf-8")

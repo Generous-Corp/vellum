@@ -8,10 +8,13 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
+import tempfile
 import unittest
 
 
 PATH = Path(__file__).with_name("readme_lint.py")
+sys.path.insert(0, str(PATH.parent))
 SPEC = importlib.util.spec_from_file_location("readme_lint", PATH)
 assert SPEC and SPEC.loader
 readme_lint = importlib.util.module_from_spec(SPEC)
@@ -147,14 +150,35 @@ class Tests(unittest.TestCase):
         guide = (root / "docs/cli/install-artifact.md").read_text(encoding="utf-8")
         tag = re.search(r"^ +gh release download (v[0-9.]+)", guide, re.M)
         self.assertIsNotNone(tag)
-        cmake = subprocess.check_output(
-            ["git", "show", f"{tag[1]}:CMakeLists.txt"], cwd=root, text=True,
-        )
+        from published_release_fixture import TAG, tagged_blob
+        self.assertEqual(tag[1], TAG)
+        cmake = tagged_blob("CMakeLists.txt").decode()
         floors = re.findall(r'^\s*set\(CMAKE_OSX_DEPLOYMENT_TARGET "([0-9.]+)"', cmake, re.M)
         self.assertEqual(len(floors), 1)
         prose = " ".join(guide.split())
         self.assertIn("CMake library deployment targets vary by release.", prose)
         self.assertIn(f"The `{tag[1]}` SDK in this example targets macOS {floors[0]} or later.", prose)
+
+    def test_published_source_prerequisite_matches_ci_checkout(self) -> None:
+        from published_release_fixture import ROOT, TAG, tagged_blob
+        for name in ("product-quality.yml", "readme-quick-start.yml"):
+            workflow = (ROOT / ".github/workflows" / name).read_text()
+            checkout = workflow.split("uses: actions/checkout@", 1)[1].split("      - name:", 1)[0]
+            self.assertIn("fetch-depth: 0", checkout)
+            self.assertIn("persist-credentials: false", checkout)
+        # A fresh full-history checkout obtains the same tag source without
+        # depending on the test process's working directory or branch.
+        with tempfile.TemporaryDirectory() as directory:
+            clone = Path(directory) / "repo"
+            subprocess.run(["git", "clone", "--shared", "--no-checkout", str(ROOT), str(clone)],
+                           check=True, capture_output=True)
+            self.assertEqual(subprocess.check_output(
+                ["git", "rev-parse", "--is-shallow-repository"], cwd=clone, text=True).strip(), "false")
+            self.assertEqual(tagged_blob("scripts/install.sh", clone), tagged_blob("scripts/install.sh"))
+            self.assertEqual(tagged_blob("CMakeLists.txt", clone), tagged_blob("CMakeLists.txt"))
+            subprocess.run(["git", "update-ref", "-d", f"refs/tags/{TAG}"], cwd=clone, check=True)
+            with self.assertRaisesRegex(ValueError, "git fetch origin tag v0.1.6"):
+                tagged_blob("CMakeLists.txt", clone)
 
     def test_release_install_docs_require_immutable_sdk_assets(self) -> None:
         guide = (readme_lint.ROOT / "docs/cli/install-artifact.md").read_text(encoding="utf-8")

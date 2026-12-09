@@ -168,6 +168,23 @@ def read_step(workflow: str, job: str, name: str) -> Step:
     raise PretagError(f"{job} has no step {name!r}")
 
 
+def validate_replay(workflows: dict[str, str]) -> None:
+    """Refuse drift in the order and guards of explicitly phase-gated checks."""
+    positions: dict[tuple[str, str], int] = {}
+    for check in CHECKS:
+        workflow = workflows[check.workflow]
+        step = read_step(workflow, check.job, check.step)
+        key = (check.workflow, check.job)
+        position = workflow.index(f"      - name: {check.step}\n")
+        if position <= positions.get(key, -1):
+            raise PretagError(f"{check.step}: workflow and replay order differ")
+        positions[key] = position
+        if check.when:
+            output, value = check.when
+            if step.condition != f"{output} == '{value}'":
+                raise PretagError(f"{check.step}: workflow and replay condition differ")
+
+
 def resolve(text: str, expressions: dict[str, str], where: str) -> str:
     def one(match: re.Match[str]) -> str:
         key = match.group(1).strip()
@@ -221,10 +238,14 @@ class Runner:
         }
 
     def run(self, check: Check, workflow: str) -> bool:
-        if check.when and self.expressions.get(check.when[0]) != check.when[1]:
+        step = read_step(workflow, check.job, check.step)
+        if check.when and step.condition != f"{check.when[0]} == '{check.when[1]}'":
+            raise PretagError(f"{check.step}: workflow and replay condition differ")
+        if check.when and check.when[0] not in self.expressions:
+            raise PretagError(f"{check.step}: phase output is unresolved")
+        if check.when and self.expressions[check.when[0]] != check.when[1]:
             print(f"skip  {check.workflow} / {check.step} ({check.when[0]} is not {check.when[1]})", flush=True)
             return True
-        step = read_step(workflow, check.job, check.step)
         script = resolve(step.run, self.expressions, check.step)
         script = use_check_runs_commit(script, self.check_runs_commit)
         env = {**self.environment, **{key: resolve(value, self.expressions, check.step)
@@ -275,6 +296,7 @@ class Runner:
         captured_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         workflows = {name: (self.root / ".github/workflows" / name).read_text(encoding="utf-8")
                      for name in {check.workflow for check in CHECKS}}
+        validate_replay(workflows)
         self.sign_local_tag()
         try:
             for check in CHECKS:
