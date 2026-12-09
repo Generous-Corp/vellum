@@ -1858,6 +1858,28 @@ class PlatformRecordPlanTest(unittest.TestCase):
         sources = self.sources(plan)
         self.assertEqual(sources.count(self.planned(self.LINUX_HOST)), 1)  # once, though closure and row both name it
 
+    def test_enabled_noto_attaches_exact_license(self) -> None:
+        self.write_record()
+        license_file = self.fixture.repo / "tools/mirror/licenses/NotoColorEmoji.txt"
+        license_file.parent.mkdir(parents=True)
+        original = Path(__file__).resolve().parent / "licenses/NotoColorEmoji.txt"
+        license_file.write_bytes(original.read_bytes())
+        with mock.patch.object(mp.noto_input, "select", return_value=True), \
+                mock.patch.object(mp.noto_input, "read", return_value=b""):
+            result = self.plan("linux-x64")
+        self.assertEqual(result["licenses"]["noto-color-emoji"], [str(license_file.resolve())])
+
+    def test_disabled_noto_does_not_attach_port_or_license(self) -> None:
+        path = "framework/core/canvas/src/noto_color_emoji.cpp"
+        self.fixture.write(path, b"int noto_fixture() { return 1; }\n")
+        row = self.fixture.row(path, target="pulp-runtime")
+        row["platforms"] = ["linux-x64", "linux-arm64"]
+        self.fixture.write_ledger([row])
+        self.write_record()
+        result = self.plan("linux-x64")
+        self.assertNotIn(self.planned(path), self.sources(result))
+        self.assertNotIn("noto-color-emoji", result["licenses"])
+
     def test_platform_only_closure_source_gets_its_recorded_compile_options(self) -> None:
         source = "framework/core/runtime/src/linux_only.cpp"
         cmake = "framework/core/runtime/CMakeLists.txt"

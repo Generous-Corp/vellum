@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Source-only controls for the authenticated shared Linux font input."""
+import copy
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mirror_package as mp
+import noto_input as noto
+import platform_closures
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+class CacheTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.deps = Path(self.temporary.name)
+        self.data = b'small cache fault fixture'
+        self.patch = mock.patch.dict(noto.LOCK, size=len(self.data),
+                                     sha256=hashlib.sha256(self.data).hexdigest())
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def download(self, url, destination):
+        self.assertEqual(url, noto.LOCK['url'])
+        destination.write_bytes(self.data)
+
+    def test_explicit_prepare_and_offline_cache_positive(self):
+        with mock.patch.object(noto, 'download_with_retry', side_effect=self.download) as network:
+            path = noto.prepare(self.deps)
+            network.assert_called_once()
+        with mock.patch.object(noto, 'download_with_retry', side_effect=AssertionError('network')):
+            self.assertEqual(noto.prepare(self.deps), path)
+            self.assertEqual(noto.read(self.deps), self.data)
+
+    def test_absent_and_corrupt_cache_never_fetch(self):
+        with mock.patch.object(noto, 'download_with_retry', side_effect=AssertionError('network')):
+            with self.assertRaisesRegex(noto.InputError, 'prepare'):
+                noto.read(self.deps)
+            path = noto.cache_path(self.deps)
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'wrong')
+            for operation in (noto.read, noto.prepare):
+                with self.assertRaisesRegex(noto.InputError, 'mismatch'):
+                    operation(self.deps)
+
+    def test_wrong_download_never_published(self):
+        with mock.patch.object(noto, 'download_with_retry', side_effect=lambda u, p: p.write_bytes(b'bad')):
+            with self.assertRaises(noto.InputError):
+                noto.prepare(self.deps)
+        self.assertEqual(list(noto.cache_path(self.deps).parent.iterdir()), [])
+
+    def test_interrupted_download_cleanup(self):
+        def interrupted(url, path):
+            path.with_suffix('.partial').write_bytes(b'partial')
+            raise OSError('truncated')
+        with mock.patch.object(noto, 'download_with_retry', side_effect=interrupted):
+            with self.assertRaises(OSError):
+                noto.prepare(self.deps)
+        self.assertEqual(list(noto.cache_path(self.deps).parent.iterdir()), [])
+
+    def test_concurrent_preparers_publish_verified_bytes(self):
+        with mock.patch.object(noto, 'download_with_retry', side_effect=self.download):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                paths = list(pool.map(noto.prepare, [self.deps] * 4))
+        self.assertEqual(len(set(paths)), 1)
+        self.assertEqual(noto.read(self.deps), self.data)
+        self.assertEqual(list(paths[0].parent.iterdir()), [paths[0]])
+
+
+class ReceiptTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.evidence = Path(os.environ.get('VELLUM_NOTO_EVIDENCE', REPO.parent / 'evidence'))
+        if not cls.evidence.is_dir():
+            raise unittest.SkipTest('set VELLUM_NOTO_EVIDENCE to the authenticated export fixtures')
+        cls.temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temporary.cleanup)
+        cls.fixture = Path(cls.temporary.name)
+        shutil.copytree(cls.evidence / 'provenance', cls.fixture / 'provenance')
+        index = {'schema': 'vellum.framework-platform-index.v1', 'platforms': {
+            key: f'provenance/framework/platforms/{key}/record.json'
+            for key in ('linux-x64', 'linux-arm64')}}
+        (cls.fixture / platform_closures.INDEX).write_text(json.dumps(index))
+        cls.records = {}
+        for key in index['platforms']:
+            record, units = platform_closures.load_record(cls.fixture, key)
+            platform_closures.verify_export_artifact(key, record, (cls.evidence / (key + '-export.zip')).read_bytes())
+            cls.records[key] = (record, units)
+        cls.specs = mp.binary_data_targets(REPO)
+
+    def test_both_genuine_records_select_one_input(self):
+        for key, (record, units) in self.records.items():
+            self.assertTrue(noto.select(key, record, units, self.specs))
+
+    def test_wrong_digest_target_feature_pin_namespace_and_path(self):
+        for key, (record, units) in self.records.items():
+            for fault in ('digest', 'target', 'feature', 'pin', 'namespace', 'path', 'absent', 'architecture'):
+                r, u, specs = copy.deepcopy((record, units, self.specs))
+                canvas = dict(u)['canvas']
+                if fault == 'digest':
+                    next(row for row in canvas['generated_inputs'] if row['path'].startswith(noto.PREFIX))['sha256'] = '0' * 64
+                elif fault == 'target':
+                    next(t for t in canvas['targets'] if t['name'] == noto.TARGET)['name'] = 'wrong'
+                elif fault == 'feature':
+                    canvas['configure']['options']['PULP_BUNDLE_NOTO_COLOR_EMOJI'] = 'OFF'
+                elif fault == 'pin':
+                    r['pulp_sha'] = '0' * 40
+                elif fault == 'namespace':
+                    specs[noto.TARGET]['namespace'] = 'wrong'
+                elif fault == 'path':
+                    specs[noto.TARGET]['sources'] = ['/tmp/unverified.ttf']
+                elif fault == 'architecture':
+                    canvas['configure']['identity']['processor'] = 'wrong'
+                else:
+                    canvas['generated_inputs'] = [row for row in canvas['generated_inputs'] if not row['path'].startswith(noto.PREFIX)]
+                with self.subTest(platform=key, fault=fault), self.assertRaises(noto.InputError):
+                    noto.select(key, r, u, specs)
+
+    def test_unrelated_platforms_and_disabled_input_do_nothing(self):
+        record, units = self.records['linux-arm64']
+        for platform in ('macos-arm64', 'windows-x64', 'android-arm64'):
+            self.assertFalse(noto.select(platform, record, units, self.specs))
+        self.assertFalse(noto.select('linux-x64', {}, [], {}))
+
+    def test_real_generation_both_rows_and_post_configure_corruption(self):
+        deps_env = os.environ.get('VELLUM_NOTO_TEST_DEPS')
+        if not deps_env:
+            self.skipTest('set VELLUM_NOTO_TEST_DEPS to the explicitly prepared genuine cache')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            deps = root / 'deps'
+            dest = noto.cache_path(deps)
+            dest.parent.mkdir(parents=True)
+            dest.write_bytes(noto.read(Path(deps_env)))
+            with mock.patch.object(noto, 'download_with_retry', side_effect=AssertionError('network')):
+                for key, (record, units) in self.records.items():
+                    canvas = copy.deepcopy(dict(units)['canvas'])
+                    canvas['generated_inputs'] = [r for r in canvas['generated_inputs'] if r['path'].startswith(noto.PREFIX)]
+                    generated = mp.prepare_generated(REPO, record, [('canvas', canvas)], root / key, noto_deps=deps)
+                    spec = generated['binary_data'][noto.TARGET]
+                    self.assertEqual(spec['header_sha256'], noto.LOCK['header_sha256'])
+                    self.assertEqual(spec['sources_sha256'][noto.VAR], noto.LOCK['source_sha256'])
+                    for row in canvas['generated_inputs']:
+                        actual = root / key / 'noto' / Path(row['path']).name
+                        self.assertEqual(hashlib.sha256(actual.read_bytes()).hexdigest(), row['sha256'])
+                out = root / 'linux-x64' / 'noto'
+                cpp = out / (noto.TARGET + '_data_' + noto.VAR + '.cpp')
+                cpp.write_bytes(b'corrupt generated output')
+                noto.generate(REPO, deps, out)
+                self.assertEqual(hashlib.sha256(cpp.read_bytes()).hexdigest(), noto.LOCK['source_sha256'])
+                with mock.patch.dict(noto.LOCK, source_sha256='0' * 64):
+                    with self.assertRaisesRegex(noto.InputError, 'generated source'):
+                        noto.generate(REPO, deps, out)
+                with mock.patch.dict(noto.LOCK, header_sha256='0' * 64):
+                    with self.assertRaisesRegex(noto.InputError, 'generated header'):
+                        noto.generate(REPO, deps, out)
+                dest.write_bytes(b'changed after configure')
+                with self.assertRaisesRegex(noto.InputError, 'mismatch'):
+                    noto.generate(REPO, deps, root / 'linux-x64' / 'noto')
+
+    def test_cmake_consumption_without_compilation(self):
+        deps_env = os.environ.get('VELLUM_NOTO_TEST_DEPS')
+        if not deps_env:
+            self.skipTest('set VELLUM_NOTO_TEST_DEPS to the explicitly prepared genuine cache')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            body = (REPO / 'tools/mirror/VellumMirror.cmake').read_text()
+            start = body.index('function(_vellum_mirror_add_binary_data name)')
+            function = body[start:body.index('endfunction()', start) + len('endfunction()')]
+            stubs = ''.join('function(' + command + ')\nendfunction()\n' for command in
+                            ('add_custom_target', 'add_library', 'add_dependencies',
+                             'target_include_directories', 'set_target_properties', 'target_compile_options'))
+            script = root / 'check.cmake'
+            script.write_text(stubs + f"""
+function(_vellum_mirror_key output name)
+    string(REGEX REPLACE "[^A-Za-z0-9]" "_" key "${{name}}")
+    string(TOUPPER "${{key}}" key)
+    set(${{output}} "${{key}}" PARENT_SCOPE)
+endfunction()
+set(Python3_EXECUTABLE "{sys.executable}")
+set(PROJECT_SOURCE_DIR "{REPO}")
+set(VELLUM_MIRROR_BINARY_DATA_DIR "{root}/out")
+set(VELLUM_MIRROR_BINARY_PULP_BUNDLED_NOTO_COLOR_EMOJI_NOTO_DEPS "{Path(deps_env).resolve()}")
+{function}
+_vellum_mirror_add_binary_data({noto.TARGET})
+""")
+            subprocess.run(['cmake', '-P', str(script)], check=True, capture_output=True)
+            for suffix, digest in (('.hpp', noto.LOCK['header_sha256']),
+                                   ('_' + noto.VAR + '.cpp', noto.LOCK['source_sha256'])):
+                self.assertEqual(hashlib.sha256((root / 'out' / (noto.TARGET + '_data' + suffix)).read_bytes()).hexdigest(), digest)
+
+    def test_plan_refuses_absent_cache_before_dependency_acquisition(self):
+        from contextlib import ExitStack
+        for key, (record, units) in self.records.items():
+            with ExitStack() as stack:
+                for name, value in (
+                    ('newest_receipt', ('fixture', {'pulp_sha': noto.LOCK['pulp_sha']})),
+                    ('verify_framework_identity', 0), ('transferred', True),
+                    ('framework_file_set_scoped', (set(), {}, set(), {})),
+                    ('source_compile_options_for', {}), ('external_dependencies', {}),
+                    ('declared_dependencies', {}), ('binary_data_targets', self.specs)):
+                    stack.enter_context(mock.patch.object(mp, name, return_value=value))
+                stack.enter_context(mock.patch.object(mp.framework_ports, 'declared_units', return_value=([], [])))
+                dependencies = stack.enter_context(mock.patch.object(mp, 'prepare_dependencies', side_effect=AssertionError('acquisition')))
+                stack.enter_context(mock.patch.object(noto, 'download_with_retry', side_effect=AssertionError('network')))
+                with self.assertRaisesRegex(mp.PlanError, 'cache missing'):
+                    mp.plan(self.fixture, self.fixture / 'absent-cache', self.fixture / 'generated', None, platform=key)
+                dependencies.assert_not_called()
+
+    def test_missing_license_is_refused(self):
+        with self.assertRaisesRegex(noto.InputError, 'copyright/license'):
+            noto.license_file(self.fixture)
+        self.assertTrue(noto.license_file(REPO).is_file())
+
+    def test_port_inverse_identity_and_scope(self):
+        source = (REPO / 'framework/core/canvas/src/noto_color_emoji.cpp').read_bytes()
+        self.assertEqual(mp.inverse_renamed(source), (self.evidence / 'pulp-noto_color_emoji.cpp').read_bytes())
+        _, added, _, scopes = mp.framework_file_set_scoped(REPO)
+        path = 'framework/core/canvas/src/noto_color_emoji.cpp'
+        self.assertIn(path, added)
+        self.assertEqual(scopes[path], frozenset(['linux-x64', 'linux-arm64']))
+
+
+if __name__ == '__main__':
+    unittest.main()
