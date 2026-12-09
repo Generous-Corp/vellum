@@ -1999,8 +1999,13 @@ class RunnerPolicyTests(unittest.TestCase):
     def test_arm64_only_provider_audits_are_not_registered_for_an_intel_build(self) -> None:
         # provider_exports.py rejects any link map that is not `# Arch: arm64`.
         root = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
-        guard = 'if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")'
+        guard = 'if(APPLE AND NOT VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64")'
         self.assertIn(guard, root)
+        # The effective architecture falls back to the compiler's default, and
+        # authoring (arm64-only targets) refuses an x86_64 configure outright.
+        self.assertRegex(root, r'if\(NOT VELLUM_TARGET_ARCHITECTURE\)\s+set\(VELLUM_TARGET_ARCHITECTURE "\$\{CMAKE_SYSTEM_PROCESSOR\}"\)')
+        self.assertRegex(root, r'VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64"\)\s+message\(FATAL_ERROR\s+"Vellum: authoring is arm64-only')
+        self.assertLess(root.index("Vellum: authoring is arm64-only"), root.index("add_subdirectory(authoring)"))
         block = root[root.index(guard):]
         for name in ("vellum.provider-exports-in-tree", "vellum.provider-public-api",
                      "vellum.provider-dead-strip"):

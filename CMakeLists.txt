@@ -145,7 +145,20 @@ if(VELLUM_ENABLE_WEB)
     add_subdirectory(web)
 endif()
 
+# The architecture this configure builds for: the one selected explicitly, or
+# the compiler's default when none was.
+set(VELLUM_TARGET_ARCHITECTURE "${CMAKE_OSX_ARCHITECTURES}")
+if(NOT VELLUM_TARGET_ARCHITECTURE)
+    set(VELLUM_TARGET_ARCHITECTURE "${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GRAPHICS AND VELLUM_ENABLE_AUTHORING)
+    # The design pipeline and the application host are arm64-only targets.
+    if(VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64")
+        message(FATAL_ERROR
+            "Vellum: authoring is arm64-only; configure an x86_64 build with "
+            "-DVELLUM_ENABLE_AUTHORING=OFF")
+    endif()
     add_subdirectory(authoring)
 endif()
 
@@ -418,7 +431,7 @@ if(VELLUM_BUILD_TESTS)
                 "$<TARGET_FILE:vellum-skia-dawn-provider>")
         # These three audits read arm64-only link maps and fixup tables, so an
         # x86_64 provider (the advisory Intel build) does not register them.
-        if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
+        if(APPLE AND NOT VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64")
             # Every in-tree consumer of the provider (apps, tools and tests)
             # finds each symbol it binds or coalesces exported by the built
             # provider. A coalesced one that is missing would link and load,
