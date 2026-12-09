@@ -2075,6 +2075,28 @@ class PlatformRecordPlanTest(unittest.TestCase):
             self.plan("linux-x64")
         self.assertIn("lists no record for it", str(caught.exception))
 
+    def test_manifests_can_be_staged_before_the_platform_record(self) -> None:
+        pc = mp.platform_closures
+        repo = self.fixture.repo
+        self.write_record()
+        record = repo / pc.ROOT / "linux-x64" / "record.json"
+        index = repo / pc.INDEX
+        index_bytes = index.read_bytes()
+        record_bytes = record.read_bytes()
+        index.unlink()
+
+        self.assertTrue(pc.errors(repo))
+        record.unlink()
+        self.assertEqual(pc.errors(repo), [])
+        with self.assertRaisesRegex(mp.PlanError, "lists no record for it"):
+            self.plan("linux-x64")
+
+        index.write_bytes(index_bytes)
+        self.assertTrue(pc.errors(repo))
+        record.write_bytes(record_bytes)
+        self.assertEqual(pc.errors(repo), [])
+        self.plan("linux-x64")
+
     def test_a_closure_source_framework_lacks_must_be_ported_first(self) -> None:
         self.write_record(["core/runtime/src/linux_host.cpp"])
         with self.assertRaises(mp.PlanError) as caught:

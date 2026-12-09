@@ -475,10 +475,14 @@ def errors(repo: Path) -> list[str]:
             load_record(repo, key)
         except RecordError as error:
             found.append(str(error))
-    # A record directory the index does not list is an orphan the build never reads.
+    # A known platform can stage manifests before publishing its record and index entry.
     root = repo / ROOT
     if root.is_dir():
         for child in sorted(root.iterdir()):
             if child.is_dir() and child.name not in listed:
+                record = child / "record.json"
+                if child.name in IDENTITIES and child.name != RECEIPT_PLATFORM \
+                        and not child.is_symlink() and not record.exists() and not record.is_symlink():
+                    continue
                 found.append(f"{ROOT}/{child.name}/ is not listed in {INDEX}")
     return found
