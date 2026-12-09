@@ -159,13 +159,89 @@ class FrameworkGitBatchTests(unittest.TestCase):
         unreadable = f"{verify_extraction.FRAMEWORK_PORTS}: Pulp checkout {self.root} could not be asked"
         for name, line in {"other object": f"{other} blob 5\n", "garbled": "garbage\n", "no size": f"{oid} blob\n",
                            "other missing": f"{other} missing\n", "signed size": f"{oid} blob +5\n", "not a blob": f"{oid} tree 12\n",
-                           "truncated final record": f"{oid} missing"}.items():
+                           "truncated final record": f"{oid} missing",
+                           "CRLF terminator": f"{oid} missing\r\n"}.items():
             with self.subTest(name), self.fake_batch(line.encode()):
                 errors = verify_extraction.framework_ports_native_errors(vellum, added, self.root)
                 self.assertEqual(len(errors), 1)
                 self.assertTrue(errors[0].startswith(unreadable), errors)
         with self.fake_batch(f"{oid} missing\n".encode()):  # the valid missing-object case clears the row
             self.assertEqual(verify_extraction.framework_ports_native_errors(vellum, added, self.root), [])
+
+    def test_native_row_check_without_pulp_needs_a_readable_ledger(self) -> None:
+        known = b"known bytes\n"
+        vellum = self.root.parent / "vellum"
+        vellum.mkdir()
+        (vellum / "known.cpp").write_bytes(known)
+        added = {"known.cpp": {"origin": "native"}}
+        ledger = vellum / verify_extraction.MIRROR_ORIGIN_RECORDS
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text(json.dumps({"schema": verify_extraction.MIRROR_ORIGIN_SCHEMA,
+                                      "pulp_repository": "Generous-Corp/pulp", "records": []}), encoding="utf-8")
+        self.assertEqual(verify_extraction.framework_ports_native_errors(vellum, added, None), [])  # control
+        for name, text in {"malformed": "{", "wrong keys": "{}"}.items():
+            ledger.write_text(text, encoding="utf-8")
+            with self.subTest(name):
+                errors = verify_extraction.framework_ports_native_errors(vellum, added, None)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("cannot be trusted", errors[0])
+        ledger.unlink()
+        with self.subTest("missing"):
+            self.assertEqual(len(verify_extraction.framework_ports_native_errors(vellum, added, None)), 1)
+
+    def test_a_rejected_transfer_record_is_not_followed_to_its_receipt(self) -> None:
+        vellum = self.root.parent / "vellum"
+        subprocess.run(["git", "init", "-q", str(vellum)], check=True)
+        subprocess.run(["git", "-C", str(vellum), "hash-object", "-t", "tree", "-w", "--stdin"], input=b"", check=True)
+        record = vellum / verify_extraction.FRAMEWORK_TRANSFER_RECORD
+        record.parent.mkdir(parents=True)
+        outside = vellum.parent / "outside-receipt.json"
+        outside.write_text("{}", encoding="utf-8")
+        record.write_text(json.dumps({"schema": verify_extraction.FRAMEWORK_TRANSFER_SCHEMA, "records": [],
+                                      "framework_tree": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                                      "export_receipt": "../../../outside-receipt.json"}), encoding="utf-8")
+        (vellum / "framework").mkdir()
+        reads: list[str] = []
+        real_read_text = Path.read_text
+
+        def spy(path, *args, **kwargs):
+            reads.append(str(path))
+            return real_read_text(path, *args, **kwargs)
+
+        def run(base, introduction, immutable_diff):
+            state = {"head_framework": True, "base": base, "introduction": introduction}
+            patches = [mock.patch.object(verify_extraction, name, return_value=value) for name, value in (
+                ("framework_transfer_state", (state, [])), ("mirror_edge_findings", []),
+                ("framework_debt_errors", ([], {})), ("framework_introduction_errors", introduction_errors),
+                ("framework_ports_state", (set(), [], {})), ("framework_platform_errors", ([], {})))]
+            with contextlib.ExitStack() as stack:
+                for patch in patches:
+                    stack.enter_context(patch)
+                stack.enter_context(mock.patch.object(verify_extraction, "active_files", return_value=[]))
+                stack.enter_context(mock.patch.object(Path, "read_text", spy))
+                stack.enter_context(mock.patch.object(verify_extraction, "framework_external_errors",
+                                                      return_value=([], {})))
+                real_run = subprocess.run
+                stack.enter_context(mock.patch.object(subprocess, "run", side_effect=lambda cmd, **kw: (
+                    subprocess.CompletedProcess(cmd, 0, b"different\n", b"") if "show" in cmd
+                    else real_run(cmd, **kw))))
+                try:
+                    return verify_extraction.verify_framework(vellum, None, "origin/main", defer_identity=True)
+                except Exception as exc:  # the mocks stop short of a full run; only the reads matter
+                    return [f"stopped: {exc}"], {}
+
+        introduction_errors = ["not an introduction"]
+        for base, introduction in (("a" * 40, True), ("a" * 40, False)):
+            reads.clear()
+            with self.subTest(base=base, introduction=introduction):
+                errors, _ = run(base, introduction, "changed")
+                self.assertFalse([p for p in reads if "outside-receipt" in p], reads)
+                self.assertTrue(errors)
+        # An unrejected record may not name a receipt outside provenance/mirror/receipts/ either.
+        reads.clear()
+        errors, _ = run(None, False, None)
+        self.assertFalse([p for p in reads if "outside-receipt" in p], reads)
+        self.assertTrue(any("must name a file under provenance/mirror/receipts/" in e for e in errors), errors)
 
 
 class VerifyExtractionTests(unittest.TestCase):

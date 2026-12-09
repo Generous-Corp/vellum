@@ -323,6 +323,22 @@ def version_of(root: Path, commit: str) -> str | None:
         return None
 
 
+def version_of_object(root: Path, oid: str | None) -> str | None:
+    """The project VERSION in the CMakeLists.txt blob `oid`; None only when the file is absent or declares none.
+
+    An object a batch reported as present that cannot be read is an error, never "no version".
+    """
+    if oid is None:
+        return None
+    result = subprocess.run(["git", "-C", str(root), "cat-file", "blob", oid], capture_output=True, check=False)
+    if result.returncode != 0:
+        raise VersionError(f"cannot read {CMAKELISTS} object {oid}")
+    try:
+        return project_version(result.stdout.decode("utf-8", "replace"))
+    except VersionError:
+        return None
+
+
 def version_landing(root: Path, commit: str) -> str:
     """The commit on `commit`'s first-parent chain that landed its project VERSION.
 
@@ -378,7 +394,7 @@ def version_landing(root: Path, commit: str) -> str:
             break
         if (mine != parent) != (entry in changed):
             raise VersionError(f"git's answers disagree with its history about whether {entry} changed {CMAKELISTS}")
-        if mine != parent and version_of(root, entry) != version_of(root, f"{entry}^1"):
+        if mine != parent and version_of_object(root, mine) != version_of_object(root, parent):
             return entry
     raise VersionError(f"no commit on the first-parent history of {commit} set its project VERSION")
 

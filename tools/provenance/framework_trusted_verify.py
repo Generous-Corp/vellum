@@ -270,6 +270,10 @@ def newest_run_main(argv: list[str]) -> int:
     try:
         document = json.loads(args.runs_file.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
         runs = document.get("workflow_runs") if isinstance(document, dict) else None
+        # A page that reports more runs than it holds may be missing the newest row.
+        total = document.get("total_count") if isinstance(document, dict) else None
+        if type(total) is not int or not isinstance(runs, list) or total != len(runs):
+            raise InputError("the run list is incomplete: total_count does not match the runs returned")
         may_post, owner = newest_run_decision(runs, args.run_id)
     except (InputError, ValueError, OSError) as exc:
         print(f"framework-trusted-verify: cannot tell whether run {args.run_id} is the newest, posting nothing: {exc}",

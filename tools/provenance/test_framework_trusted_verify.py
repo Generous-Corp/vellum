@@ -596,38 +596,50 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         # A signal is a cancellation: the newer run owns the status, so it posts nothing more.
         self.assertIn("trap 'cancelled=1; exit 130' INT TERM", run)
         self.assertRegex(run, r'on_exit\(\) \{\n\s+if \[ "\$guard_cleared" = 1 \] && \[ "\$finished" != 1 \] && \[ "\$cancelled" != 1 \]; then\n'
-                              r'\s+post_status failure ')
+                              r'\s+post_owned failure ')
         # Genuine timeouts are this step's own deadlines, exit statuses posted as failure.
         self.assertEqual(len(re.findall(r"\btimeout \d+m ", run)), 4)
-        self.assertRegex(run, r"124\) post_status failure ")
+        self.assertRegex(run, r"124\) post_owned failure ")
         lines = run.splitlines()
         index = {name: next(i for i, line in enumerate(lines) if needle in line)
-                 for name, needle in (("trap", "trap on_exit EXIT"), ("pending", "post_status pending"),
+                 for name, needle in (("trap", "trap on_exit EXIT"), ("pending", "post_owned pending"),
                                       ("clone", " clone "))}
         self.assertLess(index["trap"], index["clone"])
         self.assertLess(index["clone"], index["pending"])
         # Nothing posts before the newest-run guard has cleared this run.
-        guard = next(i for i, line in enumerate(lines) if "framework_trusted_verify.py newest-run" in line)
+        guard = next(i for i, line in enumerate(lines) if "newest-run \\" in line)
         self.assertLess(guard, index["pending"])
         self.assertRegex(run, r'if \[ "\$guard_cleared" = 1 \]')
-        self.assertRegex(run, r"0\) post_status success ")
-        self.assertEqual(len(re.findall(r"post_status success", run)), 1)
+        self.assertRegex(run, r"0\) post_owned success ")
+        self.assertEqual(len(re.findall(r"post_owned success", run)), 1)
         # Every verdict post outside the trap.
-        posts = [i for i, line in enumerate(lines) if re.search(r"\bpost_status (success|failure) ", line)
+        posts = [i for i, line in enumerate(lines) if re.search(r"\bpost_owned (success|failure) ", line)
                  and "did not finish" not in line]
         # control: three refusals before the judge, four verdicts after. The guard's failure
         # path posts nothing: ownership of the status is unconfirmed there.
         self.assertEqual(len(posts), 7)
-        guard_failure = run[run.index("framework_trusted_verify.py newest-run"):run.index("post_status pending")]
+        guard_failure = run[run.index('case "$owner" in'):run.index("post_owned pending")]
         self.assertNotIn("post_status", guard_failure)
+        self.assertNotIn("post_owned", guard_failure)
+        # Every write re-checks ownership at publication: post_status is reached only through post_owned.
+        self.assertEqual(len(re.findall(r"\bpost_status\b", run.replace("post_status() {", ""))), 2, "comment + post_owned")
+        self.assertRegex(run, r'post_owned\(\) \{\n\s+local owner=0\n\s+check_owner \|\| owner=\$\?\n\s+if \[ "\$owner" = 0 \]; then\n\s+post_status ')
         finishes = [i for i, line in enumerate(lines) if line.strip() == "finished=1"]
         self.assertGreater(max(finishes), max(posts))
         # Every verdict the step posts itself is marked finished before the
         # step exits, so the trap cannot post a second one over it.
         for post in posts:
             after = [line.strip() for line in lines[post + 1:] if line.strip() and line.strip() not in ("fi", "esac")
-                     and not re.match(r"\S+\) post_status ", line.strip())]
+                     and not re.match(r"\S+\) post_owned ", line.strip())]
             self.assertEqual(after[0], "finished=1", lines[post])
+
+    def test_runs_are_serialized_per_status_target_and_never_preempt_each_other(self):
+        concurrency = self.text.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertRegex(concurrency, r"cancel-in-progress: false")
+        self.assertNotIn("true", concurrency)
+        # The key is the head commit the status is written to, so two pull requests at one SHA share it.
+        self.assertIn("github.event.pull_request.head.sha", concurrency)
+        self.assertNotIn("pull_request.number", concurrency)
 
     def test_the_status_token_never_reaches_git_or_the_judge(self):
         run = self.runs[0]
@@ -639,7 +651,7 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         uses = [i for i, line in enumerate(lines) if "GITHUB_TOKEN" in line or "status_token" in line]
         self.assertEqual([lines[i] for i in uses if i not in (moved, moved + 1)],
                          ["printf 'Authorization: Bearer %s\\n' \"$status_token\" |",
-                          "if printf 'Authorization: Bearer %s\\n' \"$status_token\" |",
+                          "printf 'Authorization: Bearer %s\\n' \"$status_token\" |",
                           "timeout 8m env -u GITHUB_TOKEN -u GH_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \\"])
         self.assertIsNone(re.search(r"(?<![\w-])(export|declare -x)\s", run))
         # The token reaches curl on stdin, never in its argv.
@@ -699,9 +711,9 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         self.assertEqual(len(re.findall(r"--base ", run)), 1)
         self.assertIn('merge_base="$merge_bases"', run)
         # No merge base, or more than one, is refused before the judge runs.
-        self.assertRegex(run, r'if \[ -z "\$merge_bases" \]; then\n\s+post_status failure ')
+        self.assertRegex(run, r'if \[ -z "\$merge_bases" \]; then\n\s+post_owned failure ')
         self.assertRegex(run, r'if \[ "\$\(printf \'%s\\n\' "\$merge_bases" \| wc -l\)" -ne 1 \]; then\n'
-                              r'\s+post_status failure ')
+                              r'\s+post_owned failure ')
         self.assertLess(run.index(self.MERGE_BASE), run.index("python3 -I tools/provenance"))
 
     def test_every_command_is_trusted_code(self):
@@ -710,7 +722,7 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         for forbidden in ("pip ", "npm ", "make ", "cmake ", "source ", "bash ", " sh ", "./", "pr/", "lfs"):
             self.assertNotIn(forbidden, runs, forbidden)
         interpreters = re.findall(r"python3?\b[^\n]*", runs)
-        self.assertEqual(interpreters, ["python3 -I trusted/tools/provenance/framework_trusted_verify.py newest-run \\",
+        self.assertEqual(interpreters, ['python3 -I "$judge" newest-run \\',
                                          "python3 -I tools/provenance/framework_trusted_verify.py \\"])
         # The judge runs with no token in its environment.
         self.assertIn("timeout 8m env -u GITHUB_TOKEN -u GH_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \\\n"
@@ -745,7 +757,7 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
             "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) printf '%s\\n' \"$a\" >> "
             f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) cat {self.top}/runs.json; esac; prev=\"$a\"; done\ncat > /dev/null\n",
             encoding="utf-8")
-        (self.top / "runs.json").write_text(json.dumps({"workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
+        (self.top / "runs.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
                                             encoding="utf-8")
         if not shutil.which("timeout"):
             (self.bin / "timeout").write_text("#!/bin/bash\nshift\nexec \"$@\"\n", encoding="utf-8")
@@ -796,7 +808,7 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
                                          ("success", "Passed the base rules")])
 
     def test_an_older_rerun_posts_nothing_and_exits_clean(self):
-        (self.top / "runs.json").write_text(json.dumps({"workflow_runs": [
+        (self.top / "runs.json").write_text(json.dumps({"total_count": 2, "workflow_runs": [
             {"id": 1, "created_at": "2026-11-13T05:00:00Z"}, {"id": 2, "created_at": "2026-11-13T05:05:00Z"}]}),
             encoding="utf-8")
         work = Path(tempfile.mkdtemp(dir=self.top))
@@ -814,6 +826,35 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         # Ownership is unconfirmed: an older rerun must not replace the newest run's status.
         self.assertEqual(self.states(), [])
+
+    def test_a_probe_error_is_unconfirmed_ownership_not_a_legacy_base(self):
+        (self.bin / "grep").write_text("#!/bin/bash\nexit 2\n", encoding="utf-8")
+        (self.bin / "grep").chmod(0o755)
+        work = Path(tempfile.mkdtemp(dir=self.top))
+        done = subprocess.run(["bash", str(self.step)], cwd=work, env=self.environment(self.new_main),
+                              capture_output=True, text=True, timeout=300)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(self.states(), [])
+
+    def test_an_older_run_finishing_after_a_newer_one_posts_no_verdict(self):
+        # The run owns the status when it starts and posts pending, then a newer run appears
+        # for the same head before it publishes: its verdict must not overwrite the newer run's.
+        later = {"total_count": 2, "workflow_runs": [
+            {"id": 1, "created_at": "2026-11-13T05:00:00Z"}, {"id": 2, "created_at": "2026-11-13T05:05:00Z"}]}
+        (self.top / "runs-later.json").write_text(json.dumps(later), encoding="utf-8")
+        counter = self.top / "owner-reads"
+        (self.bin / "curl").write_text(
+            "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) printf '%s\\n' \"$a\" >> "
+            f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) echo x >> {counter}; "
+            f"if [ \"$(wc -l < {counter})\" -le 2 ]; then cat {self.top}/runs.json; else cat {self.top}/runs-later.json; fi;; "
+            "esac; prev=\"$a\"; done\ncat > /dev/null\n", encoding="utf-8")
+        (self.bin / "curl").chmod(0o755)
+        work = Path(tempfile.mkdtemp(dir=self.top))
+        done = subprocess.run(["bash", str(self.step)], cwd=work, env=self.environment(self.new_main),
+                              capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stdout[-500:] + done.stderr[-500:])
+        self.assertEqual(self.states(), [("pending", "Judging with the base rules")])
+        self.assertIn("ownership of the status is not confirmed", done.stderr)
 
     def legacy_main(self) -> str:
         """A main whose judge predates the newest-run command, as merge_group's base was for this change."""
@@ -942,7 +983,7 @@ def verify_framework(root, *args, **kwargs):
             "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) printf '%s\\n' \"$a\" >> "
             f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) cat {self.top}/runs.json; esac; prev=\"$a\"; done\ncat > /dev/null\n",
             encoding="utf-8")
-        (self.top / "runs.json").write_text(json.dumps({"workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
+        (self.top / "runs.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
                                             encoding="utf-8")
         if not shutil.which("timeout"):
             (self.bin / "timeout").write_text("#!/bin/bash\nshift\nexec \"$@\"\n", encoding="utf-8")
@@ -1208,7 +1249,7 @@ class NewestRunGuardTests(unittest.TestCase):
     def test_the_command_exit_codes(self):
         with tempfile.TemporaryDirectory() as temporary:
             runs = Path(temporary, "runs.json")
-            runs.write_text(json.dumps({"workflow_runs": [self.run_row(10, "2026-11-13T05:00:00Z"),
+            runs.write_text(json.dumps({"total_count": 2, "workflow_runs": [self.run_row(10, "2026-11-13T05:00:00Z"),
                                                           self.run_row(11, "2026-11-13T05:05:00Z")]}), encoding="utf-8")
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
@@ -1218,6 +1259,19 @@ class NewestRunGuardTests(unittest.TestCase):
             runs.write_text("not json", encoding="utf-8")
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(trusted.main(["newest-run", "--runs-file", str(runs), "--run-id", "11"]), 2)
+
+    def test_an_incomplete_run_list_cannot_authorize_a_status_write(self):
+        row = self.run_row(10, "2026-11-13T05:00:00Z")
+        with tempfile.TemporaryDirectory() as temporary:
+            runs = Path(temporary, "runs.json")
+            runs.write_text(json.dumps({"total_count": 1, "workflow_runs": [row]}), encoding="utf-8")
+            self.assertEqual(trusted.main(["newest-run", "--runs-file", str(runs), "--run-id", "10"]), 0)  # control
+            for document in ({"total_count": 2, "workflow_runs": [row]}, {"workflow_runs": [row]},
+                             {"total_count": "1", "workflow_runs": [row]}, {"total_count": True, "workflow_runs": [row]},
+                             {"total_count": 0, "workflow_runs": [row]}):
+                runs.write_text(json.dumps(document), encoding="utf-8")
+                with self.subTest(document=document), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(trusted.main(["newest-run", "--runs-file", str(runs), "--run-id", "10"]), 2)
 
 
 class NoLinksOnTheDefaultBranchTests(unittest.TestCase):

@@ -16,8 +16,13 @@
 # the pull request's head, so the verdict is a commit status on the head. The
 # job is deliberately not named after that context: a check run named
 # framework-trusted-verify is not the verdict. The status starts pending and a
-# trap posts failure on any error, timeout or cancellation, so a run never
-# leaves it pending or missing.
+# trap posts failure on an error or timeout. Two paths intentionally write
+# nothing: a cancelled run, and a run that cannot confirm it is the newest for
+# the head (an older rerun, or an unreadable or incomplete run list); the job
+# result reports those. Every write after the first re-checks ownership at
+# publication, so a run that was newest earlier cannot overwrite a newer run's
+# verdict. Runs are serialized per head commit (cancel-in-progress is off), so
+# an older rerun cannot preempt the run that owns the status.
 #
 # The framework-trusted-verify context can be posted by any token with
 # statuses: write, and a ruleset bound to GitHub Actions cannot tell those
@@ -44,8 +49,10 @@ permissions:
   statuses: write
 
 concurrency:
-  group: framework-trusted-verify-${{ github.event.pull_request.number || github.event.merge_group.head_sha }}
-  cancel-in-progress: true
+  # Keyed by the status target (the head commit), not the PR number: pull requests that
+  # share a head SHA write the same status. A queued run never cancels the running one.
+  group: framework-trusted-verify-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+  cancel-in-progress: false
 
 jobs:
   framework-trusted-judge:
@@ -77,6 +84,7 @@ jobs:
           # post_status, never in the environment of git or the judge.
           status_token="$GITHUB_TOKEN"
           unset GITHUB_TOKEN GH_TOKEN
+          trusted_dir="$PWD/trusted"  # absolute: the judge step runs from inside it
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           post_status() {
             local state="$1" description="$2" payload
@@ -105,7 +113,7 @@ jobs:
           # shellcheck disable=SC2329  # invoked by the EXIT trap
           on_exit() {
             if [ "$guard_cleared" = 1 ] && [ "$finished" != 1 ] && [ "$cancelled" != 1 ]; then
-              post_status failure "The trusted judge did not finish" || true
+              post_owned failure "The trusted judge did not finish" || true
             fi
           }
           trap on_exit EXIT
@@ -128,40 +136,56 @@ jobs:
           # The rules come from TRUSTED_SHA, and on merge_group that is main's
           # tip: a base that predates the guard has no `newest-run`
           # command, so the guard is skipped there rather than run with the
-          # judge's arguments missing. Once the guard is decided to apply, a
-          # failure to run it posts nothing and fails the job: ownership of
-          # the status is unconfirmed, and a rerun posts the real verdict.
-          guard_cleared=1
-          if grep -q 'def newest_run_main' trusted/tools/provenance/framework_trusted_verify.py 2>/dev/null; then
-            guard_cleared=0
-            if printf 'Authorization: Bearer %s\n' "$status_token" |
+          # judge's arguments missing. That fallback needs a successful read
+          # that shows the command is absent (grep exit 1); a read or invocation
+          # error is unconfirmed ownership. Once the guard applies, a failure to
+          # run it posts nothing and fails the job: a rerun posts the real verdict.
+          # check_owner is run again before every later write.
+          # Returns 0 when this run owns the status, 3 when a newer run does, 2 when unconfirmed.
+          check_owner() {
+            local probe=0 guard=0 judge="$trusted_dir/tools/provenance/framework_trusted_verify.py"
+            if [ ! -f "$judge" ]; then
+              echo "framework-trusted-verify: the rules at $TRUSTED_SHA have no judge, so they predate the newest-run guard, skipping it"
+              return 0
+            fi
+            grep -q 'def newest_run_main' "$judge" || probe=$?
+            if [ "$probe" = 1 ]; then
+              echo "framework-trusted-verify: the rules at $TRUSTED_SHA predate the newest-run guard, skipping it"
+              return 0
+            fi
+            [ "$probe" = 0 ] || return 2
+            printf 'Authorization: Bearer %s\n' "$status_token" |
               curl --fail --silent --show-error --retry 3 --header @- \
               --header "Accept: application/vnd.github+json" \
               "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/framework-trusted-verify.yml/runs?head_sha=${HEAD_SHA}&per_page=100" \
-              > "$RUNNER_TEMP/framework-trusted-runs.json"; then
-              set +e
-              python3 -I trusted/tools/provenance/framework_trusted_verify.py newest-run \
-                --runs-file "$RUNNER_TEMP/framework-trusted-runs.json" --run-id "$GITHUB_RUN_ID"
-              guard=$?
-              set -e
+              > "$RUNNER_TEMP/framework-trusted-runs.json" || return 2
+            python3 -I "$judge" newest-run \
+              --runs-file "$RUNNER_TEMP/framework-trusted-runs.json" --run-id "$GITHUB_RUN_ID" || guard=$?
+            return "$guard"
+          }
+          # Posts only while this run still owns the status.
+          post_owned() {
+            local owner=0
+            check_owner || owner=$?
+            if [ "$owner" = 0 ]; then
+              post_status "$@"
             else
-              guard=2
+              echo "framework-trusted-verify: ownership of the status is not confirmed (exit $owner), posting nothing" >&2
+              return 1
             fi
-            case "$guard" in
-              0) guard_cleared=1 ;;
-              3) exit 0 ;;
-              *)
-                # Ownership is unconfirmed, so no status is written: a rerun of an
-                # older run could replace the newest run's. The job result reports it.
-                echo "framework-trusted-verify: could not tell whether run $GITHUB_RUN_ID is the newest, posting nothing" >&2
-                finished=1
-                exit 2
-                ;;
-            esac
-          else
-            echo "framework-trusted-verify: the rules at $TRUSTED_SHA predate the newest-run guard, skipping it"
-          fi
-          post_status pending "Judging with the base rules"
+          }
+          owner=0
+          check_owner || owner=$?
+          case "$owner" in
+            0) guard_cleared=1 ;;
+            3) exit 0 ;;
+            *)
+              echo "framework-trusted-verify: could not tell whether run $GITHUB_RUN_ID is the newest, posting nothing" >&2
+              finished=1
+              exit 2
+              ;;
+          esac
+          post_owned pending "Judging with the base rules" || { finished=1; exit 2; }
 
           if [ "$EVENT_NAME" = pull_request_target ]; then
             timeout 3m "${safe_git[@]}" -C trusted fetch --no-tags --quiet origin "+refs/pull/${PR_NUMBER}/head:refs/framework-verify/head"
@@ -172,7 +196,7 @@ jobs:
           # A queue commit is judged only against a main tip strictly below it.
           if [ "$EVENT_NAME" = merge_group ] && { [ "$TRUSTED_SHA" = "$HEAD_SHA" ] ||
              ! "${safe_git[@]}" -C trusted merge-base --is-ancestor "$TRUSTED_SHA" refs/framework-verify/head; }; then
-            post_status failure "Main's tip is not strictly below the queue commit"
+            post_owned failure "Main's tip is not strictly below the queue commit" || true
             finished=1
             exit 2
           fi
@@ -187,12 +211,12 @@ jobs:
           # refused rather than guessed.
           merge_bases="$("${safe_git[@]}" -C trusted merge-base --all refs/framework-verify/head "$TRUSTED_SHA")" || merge_bases=""
           if [ -z "$merge_bases" ]; then
-            post_status failure "The change shares no history with the base rules"
+            post_owned failure "The change shares no history with the base rules" || true
             finished=1
             exit 2
           fi
           if [ "$(printf '%s\n' "$merge_bases" | wc -l)" -ne 1 ]; then
-            post_status failure "The change has more than one merge base with the base rules"
+            post_owned failure "The change has more than one merge base with the base rules" || true
             finished=1
             exit 2
           fi
@@ -211,10 +235,10 @@ jobs:
           verdict=$?
           set -e
           case "$verdict" in
-            0) post_status success "Passed the base rules" ;;
-            1) post_status failure "Refused by the base rules" ;;
-            124) post_status failure "The trusted judge timed out" ;;
-            *) post_status failure "The change could not be read" ;;
+            0) post_owned success "Passed the base rules" || true ;;
+            1) post_owned failure "Refused by the base rules" || true ;;
+            124) post_owned failure "The trusted judge timed out" || true ;;
+            *) post_owned failure "The change could not be read" || true ;;
           esac
           finished=1
           exit "$verdict"

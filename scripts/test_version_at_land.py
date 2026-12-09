@@ -301,6 +301,28 @@ class VersionLanding(unittest.TestCase):
         tip = repo.git("rev-parse", "HEAD")
         self.assertEqual(val.version_landing(repo.root, tip), landing)
 
+    def test_an_unreadable_present_object_is_an_error_not_no_version(self) -> None:
+        repo = Repo(self)
+        landing = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        # A comment-only edit: the blob changes, the version does not.
+        tip = repo.land("chore: comment", {"CMakeLists.txt": CMAKE.format(v="0.1.11") + "# note\n"})
+        self.assertEqual(val.version_landing(repo.root, tip), landing)  # control
+        run_git = subprocess.run
+        parents = {repo.git("rev-parse", f"{tip}:CMakeLists.txt"), repo.git("rev-parse", f"{tip}^1:CMakeLists.txt")}
+
+        def failing(unreadable):
+            def run(command, **kwargs):
+                if "cat-file" in command and "blob" in command and command[-1] in unreadable:
+                    return subprocess.CompletedProcess(command, 128, b"", b"fatal: unreadable")
+                return run_git(command, **kwargs)
+            return run
+
+        for name, unreadable in {"parent": {repo.git("rev-parse", f"{tip}^1:CMakeLists.txt")},
+                                 "both": parents}.items():
+            with self.subTest(name), mock.patch.object(subprocess, "run", side_effect=failing(unreadable)):
+                with self.assertRaises(val.VersionError):
+                    val.version_landing(repo.root, tip)
+
     def test_inconsistent_batch_cannot_select_an_older_bump(self) -> None:
         repo = Repo(self)
         older = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
