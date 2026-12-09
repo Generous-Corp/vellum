@@ -20,7 +20,7 @@ installed SDK with macOS app and design import support.
 
 ```sh
 vellum create MyApp --from figma /absolute/path/to/frame.pulp.zip &&
-  cd myapp &&
+  cd ./myapp &&
   vellum test --scenario smoke &&
   vellum capture --scenario smoke --output artifacts/smoke.png &&
   vellum capture --matrix tests/capture-matrix.json --montage --output artifacts/montage.png &&

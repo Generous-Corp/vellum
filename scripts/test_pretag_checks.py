@@ -200,6 +200,10 @@ class ReplayContext(unittest.TestCase):
         with self.assertRaises(pc.PretagError):
             pc.read_step(self.workflow("        run: |\n        echo hi\n"), "j", "s")
 
+    def test_inline_env_mapping_refuses(self) -> None:
+        with self.assertRaisesRegex(pc.PretagError, "inline `env`"):
+            pc.read_step(self.workflow("        env: { PIP_NO_INDEX: 1 }\n        run: echo hi\n"), "j", "s")
+
     def test_working_directory_refuses(self) -> None:
         with self.assertRaisesRegex(pc.PretagError, "working-directory"):
             pc.read_step(self.workflow("        working-directory: sub\n        run: echo hi\n"), "j", "s")
@@ -517,8 +521,9 @@ class Reader(unittest.TestCase):
         workflows = self.real_workflows()
         pc.validate_replay(workflows)
         text = workflows["provenance.yml"]
-        marker = "      - name: Verify active repository documentation\n"
-        self.assertEqual(text.count(marker), 1)
+        found = list(re.finditer(r'^      - name: ["\']?Verify active repository documentation["\']?[ \t]*(?:#.*)?\n', text, re.M))
+        self.assertEqual(len(found), 1)
+        marker = found[0].group(0)
         for quote in ("'", '"'):
             changed = text.replace(marker, f"  {quote}neighbor{quote}:\n    steps:\n" + marker)
             with self.subTest(quote=quote), self.assertRaisesRegex(pc.PretagError, "has no step"):

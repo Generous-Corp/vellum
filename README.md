@@ -117,7 +117,12 @@ prereleases. It installs the first eligible SDK, then creates and runs an app.
 <!-- readme-exec: id=release-install-create-run profile=clean-release -->
 ```sh
 vellum_install_dir="${VELLUM_INSTALL_DIR:-$HOME/.local}" &&
-case "$vellum_install_dir" in /*) ;; *) vellum_install_dir="$PWD/$vellum_install_dir" ;; esac &&
+case "$vellum_install_dir" in
+  "~") vellum_install_dir="$HOME" ;;
+  "~/"*) vellum_install_dir="$HOME/${vellum_install_dir#\~/}" ;;
+  /*) ;;
+  *) vellum_install_dir="$PWD/$vellum_install_dir" ;;
+esac &&
 (
   export GH_HOST=github.com &&
   releases="$(gh release list --repo Generous-Corp/vellum --exclude-drafts \
@@ -180,7 +185,8 @@ with `cmake -S . -B build -DVellum_DIR="$vellum_install_dir/lib/vellum/sdk/lib/c
 in a fresh build directory, which binds `find_package` to that SDK, then use the package:
 
 ```cmake
-find_package(Vellum CONFIG REQUIRED)
+find_package(Vellum CONFIG REQUIRED
+  PATHS "<install prefix>/lib/vellum/sdk" NO_DEFAULT_PATH)
 target_link_libraries(my_app PRIVATE Vellum::Gpu)
 ```
 

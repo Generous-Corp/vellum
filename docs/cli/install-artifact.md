@@ -39,7 +39,12 @@ never reaches `sh`:
 
 ```sh
 vellum_install_dir="${VELLUM_INSTALL_DIR:-$HOME/.local}" &&
-case "$vellum_install_dir" in /*) ;; *) vellum_install_dir="$PWD/$vellum_install_dir" ;; esac &&
+case "$vellum_install_dir" in
+  "~") vellum_install_dir="$HOME" ;;
+  "~/"*) vellum_install_dir="$HOME/${vellum_install_dir#\~/}" ;;
+  /*) ;;
+  *) vellum_install_dir="$PWD/$vellum_install_dir" ;;
+esac &&
 (
   export GH_HOST=github.com &&
   bootstrap_dir="$(mktemp -d)" &&
@@ -80,7 +85,12 @@ bootstrap file, and verify them before execution:
 
 ```sh
 vellum_install_dir="${VELLUM_INSTALL_DIR:-$HOME/.local}" &&
-case "$vellum_install_dir" in /*) ;; *) vellum_install_dir="$PWD/$vellum_install_dir" ;; esac &&
+case "$vellum_install_dir" in
+  "~") vellum_install_dir="$HOME" ;;
+  "~/"*) vellum_install_dir="$HOME/${vellum_install_dir#\~/}" ;;
+  /*) ;;
+  *) vellum_install_dir="$PWD/$vellum_install_dir" ;;
+esac &&
 (
   export GH_HOST=github.com || exit "$?"
   bootstrap_dir="$(mktemp -d)" || exit "$?"

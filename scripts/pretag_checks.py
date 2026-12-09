@@ -256,6 +256,8 @@ def read_step(workflow: str, job: str, name: str) -> Step:
                 found_run = True
                 continue
             if key == "env":
+                if value.strip() and not value.strip().startswith("#"):
+                    raise PretagError(f"{name}: inline `env` value cannot be replayed")
                 index += 1
                 while index < len(block) and block[index].startswith("          "):
                     pair = re.match(r"          ([A-Za-z_][A-Za-z0-9_]*):(.*)$", block[index])
