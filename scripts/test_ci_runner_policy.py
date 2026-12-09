@@ -2002,10 +2002,11 @@ class RunnerPolicyTests(unittest.TestCase):
         guard = 'if(APPLE AND NOT VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64")'
         self.assertIn(guard, root)
         # The effective architecture falls back to the compiler's default, and
-        # authoring (arm64-only targets) refuses an x86_64 configure outright.
+        # the arm64-pinned design pipeline refuses an x86_64 configure where it is built.
         self.assertRegex(root, r'if\(NOT VELLUM_TARGET_ARCHITECTURE\)\s+set\(VELLUM_TARGET_ARCHITECTURE "\$\{CMAKE_SYSTEM_PROCESSOR\}"\)')
-        self.assertRegex(root, r'VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64"\)\s+message\(FATAL_ERROR\s+"Vellum: authoring is arm64-only')
-        self.assertLess(root.index("Vellum: authoring is arm64-only"), root.index("add_subdirectory(authoring)"))
+        pipeline = (ROOT / "authoring/design_pipeline/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertRegex(pipeline, r'return\(\)\s+endif\(\)\s+(#[^\n]*\n\s*)*if\(VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64"\)\s+message\(FATAL_ERROR\s+"Vellum: the design pipeline is arm64-only')
+        self.assertLess(pipeline.index("the design pipeline is arm64-only"), pipeline.index("add_library(vellum-design-pipeline"))
         block = root[root.index(guard):]
         for name in ("vellum.provider-exports-in-tree", "vellum.provider-public-api",
                      "vellum.provider-dead-strip"):

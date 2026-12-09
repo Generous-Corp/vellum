@@ -153,12 +153,6 @@ if(NOT VELLUM_TARGET_ARCHITECTURE)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GRAPHICS AND VELLUM_ENABLE_AUTHORING)
-    # The design pipeline and the application host are arm64-only targets.
-    if(VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64")
-        message(FATAL_ERROR
-            "Vellum: authoring is arm64-only; configure an x86_64 build with "
-            "-DVELLUM_ENABLE_AUTHORING=OFF")
-    endif()
     add_subdirectory(authoring)
 endif()
 
