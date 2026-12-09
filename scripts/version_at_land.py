@@ -48,6 +48,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -334,8 +335,13 @@ def version_landing(root: Path, commit: str) -> str:
     if not chain:
         raise VersionError(f"{commit} has no history")
     query = "".join(f"{entry}:{CMAKELISTS}\n{entry}^1:{CMAKELISTS}\n" for entry in chain)
-    answer = subprocess.run(["git", "-C", str(root), "cat-file", "--batch-check=%(objectname)"],
-                            input=query, capture_output=True, text=True, check=True).stdout.splitlines()
+    # Git can fill stdout before it finishes reading stdin.
+    with tempfile.TemporaryFile() as source:
+        source.write(query.encode("ascii"))
+        source.seek(0)
+        result = subprocess.run(["git", "-C", str(root), "cat-file", "--batch-check=%(objectname)"],
+                                stdin=source, capture_output=True, text=True, check=True)
+    answer = result.stdout.splitlines()
     if len(answer) != 2 * len(chain):
         raise VersionError("git answered a different number of objects than asked")
     for index, entry in enumerate(chain):

@@ -7,12 +7,14 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import version_at_land as val  # noqa: E402
@@ -262,6 +264,33 @@ class Plans(unittest.TestCase):
             val.plan(self.repo.root, self.repo.main, {"v0.1.10": side}, NO_RETIRED)
         with self.assertRaisesRegex(val.VersionError, "cannot compare"):
             val.plan(self.repo.root, self.repo.main, {"v0.1.10": "f" * 40}, NO_RETIRED)
+
+
+class VersionLanding(unittest.TestCase):
+    def test_first_parent_batch_reads_requests_from_a_file(self) -> None:
+        repo = Repo(self)
+        initial = repo.main
+        bumped = CMAKE.format(v="0.1.11")
+        landing = repo.land("release: 0.1.11", {"CMakeLists.txt": bumped})
+        tip = repo.land("build: edit project comment", {"CMakeLists.txt": bumped + "# project\n"})
+        expected = "".join(f"{commit}:CMakeLists.txt\n{commit}^1:CMakeLists.txt\n"
+                           for commit in (tip, landing, initial)).encode("ascii")
+        batch = ["git", "-C", str(repo.root), "cat-file", "--batch-check=%(objectname)"]
+        run_git = subprocess.run
+
+        def inspect_batch(command, **kwargs):
+            if command == batch:
+                self.assertIsNone(kwargs.get("input"), "batch requests must use file-backed stdin")
+                source = kwargs["stdin"]
+                self.assertTrue(stat.S_ISREG(os.fstat(source.fileno()).st_mode))
+                self.assertEqual(source.tell(), 0)
+                self.assertEqual(source.read(), expected)
+                source.seek(0)
+            return run_git(command, **kwargs, timeout=30)
+
+        with mock.patch.object(val.subprocess, "run", side_effect=inspect_batch) as run:
+            self.assertEqual(val.version_landing(repo.root, tip), landing)
+        self.assertEqual(sum(call.args[0] == batch for call in run.call_args_list), 1)
 
 
 class Apply(unittest.TestCase):
