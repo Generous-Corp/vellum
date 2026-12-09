@@ -42,20 +42,30 @@ def workflow_jobs(root: Path, workflow: str) -> set[str]:
         text = (root / WORKFLOWS / workflow).read_text(encoding="utf-8")
     except OSError as error:
         raise Error(f"evidence workflow {workflow} cannot be read: {error}") from error
-    # Ruby's bundled Psych reads the actual mapping on the macOS and Linux runners.
-    parser = """
-      document = YAML.parse(STDIN.read)
-      root = document.root if document
+    # Psych's syntax tree preserves duplicate keys for validation before lookup.
+    parser = r"""
+      def mapping_entries(node)
+        node.children.each_slice(2).each_with_object({}) do |(key, value), entries|
+          abort "expected a scalar mapping key at line #{key.start_line + 1}" unless key.scalar?
+          abort "duplicate key #{key.value.inspect} at line #{key.start_line + 1}" if entries.key?(key.value)
+          entries[key.value] = value
+        end
+      end
+
+      documents = YAML.parse_stream(STDIN.read).children
+      abort "expected a single YAML document" unless documents.length == 1
+      root = documents.first.root
       abort "expected a workflow mapping" unless root.is_a?(Psych::Nodes::Mapping)
-      jobs = root.children.each_slice(2).find do |key, _|
-        key.is_a?(Psych::Nodes::Scalar) && key.value == "jobs"
+      mappings = root.grep(Psych::Nodes::Mapping).to_h { |node| [node, mapping_entries(node)] }
+      jobs = mappings[mappings.fetch(root)["jobs"]]
+      abort "expected a jobs mapping" unless jobs
+      jobs.each do |id, node|
+        abort "invalid job id #{id.inspect}" unless id.match?(/\A[A-Za-z_][A-Za-z0-9_-]*\z/)
+        job = mappings[node]
+        abort "expected job #{id.inspect} to be a mapping" unless job
+        abort "expected job #{id.inspect} to declare runs-on or uses" unless job.key?("runs-on") || job.key?("uses")
       end
-      mapping = jobs&.last
-      abort "expected a jobs mapping" unless mapping.is_a?(Psych::Nodes::Mapping)
-      keys = mapping.children.each_slice(2).map do |key, _|
-        key.value if key.is_a?(Psych::Nodes::Scalar)
-      end
-      puts JSON.generate(keys.compact)
+      puts JSON.generate(jobs.keys)
     """
     try:
         result = subprocess.run(
@@ -67,7 +77,6 @@ def workflow_jobs(root: Path, workflow: str) -> set[str]:
     except subprocess.CalledProcessError as error:
         raise Error(f"cannot read jobs in {workflow}: {error.stderr.strip()}") from error
     return {key for key in json.loads(result.stdout) if isinstance(key, str)}
-
 
 
 def load(path: Path, root: Path = ROOT) -> list[dict[str, Any]]:

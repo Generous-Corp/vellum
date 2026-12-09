@@ -101,7 +101,7 @@ with Path("gh-calls").open("a") as log:
     log.write(" ".join(args) + "\\n")
 if args[:2] == ["release", "list"]:
     if not {lookup_ok!r}:
-        print("v1.2.3")
+        print("v1.2.3" if "--jq" in args else json.dumps([{{"tagName": "v1.2.3"}}]))
         sys.exit(2)
     releases = json.loads(Path("releases.json").read_text())
     if "--exclude-drafts" in args:
@@ -109,8 +109,12 @@ if args[:2] == ["release", "list"]:
     if "--exclude-pre-releases" in args:
         releases = [item for item in releases if not item.get("isPrerelease")]
     limit = int(args[args.index("--limit") + 1])
-    assert args[args.index("--jq") + 1] == ".[0].tagName"
-    print(releases[:limit][0]["tagName"] if releases else "")
+    tags = [{{"tagName": item["tagName"]}} for item in releases[:limit]]
+    if "--jq" in args:
+        assert args[args.index("--jq") + 1] == ".[0].tagName"
+        print(tags[0]["tagName"] if tags else "")
+    else:
+        print(json.dumps(tags))
 elif args[:2] == ["release", "download"]:
     directory = Path(args[args.index("--dir") + 1])
     (directory / "install.sh").write_text("touch installer-ran\\n")
@@ -146,6 +150,7 @@ else:
     def test_quick_start_installs_after_verification(self):
         releases = [
             {"tagName": "v3.0.0", "isDraft": True},
+            {"tagName": "v2.2.0", "isPrerelease": True},
             {"tagName": "v2.1.0-rc.1", "isPrerelease": True},
             {"tagName": "v2.0.0", "isLatest": False},
             {"tagName": "v1.9.0", "isLatest": True},
@@ -157,6 +162,35 @@ else:
                 self.assertTrue(ran)
                 self.assertIn("release download v2.0.0", calls)
                 self.assertIn("release verify-asset v2.0.0", calls)
+
+    def test_quick_start_skips_newer_stable_non_sdk_releases(self):
+        releases = [
+            {"tagName": "v4.0.0", "isDraft": True},
+            {"tagName": "v3.0.0", "isPrerelease": True},
+            {"tagName": "authority/v2.1.0"},
+            {"tagName": "publish-rehearsal/v2.1.0"},
+            {"tagName": "v2.0.0", "isLatest": False},
+            {"tagName": "v1.9.0", "isLatest": True},
+        ]
+        for shell in ("exec", "interactive"):
+            with self.subTest(shell=shell):
+                run, ran, calls = self.run_quick_start(releases=releases, shell=shell)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertTrue(ran)
+                release_calls = calls.splitlines()[1:]
+                self.assertEqual([call.split()[:3] for call in release_calls], [
+                    ["release", "download", "v2.0.0"],
+                    ["release", "verify-asset", "v2.0.0"],
+                ])
+
+    def test_quick_start_bounds_the_release_search(self):
+        releases = [{"tagName": f"authority/v2.0.{patch}"} for patch in range(100)]
+        releases.append({"tagName": "v1.2.3"})
+        run, ran, calls = self.run_quick_start(releases=releases, shell="interactive")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("No stable Vellum SDK tag found", run.stderr)
+        self.assertFalse(ran)
+        self.assertNotIn("release download", calls)
 
     def test_failed_verification_never_runs_the_installer(self):
         for shell in ("exec", "interactive"):
@@ -173,6 +207,10 @@ else:
                 {"releases": []},
                 {"releases": [{"tagName": "v1.2.3-rc.1"}]},
                 {"releases": [{"tagName": "not-a-version"}]},
+                {"releases": [{"tagName": "authority/v1.2.3"},
+                              {"tagName": "publish-rehearsal/v1.2.3"}]},
+                {"releases": [{"tagName": "v1.2.3", "isDraft": True},
+                              {"tagName": "v1.2.2", "isPrerelease": True}]},
                 {"releases": [{"tagName": "v1.2.3"}], "lookup_ok": False},
                 {"releases": [{"tagName": "v1.2.3"}], "mktemp_ok": False},
             ):

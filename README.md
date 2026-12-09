@@ -45,8 +45,8 @@ for browser target availability.
   bundled Inter and Jost fonts, Unicode fallback.
 - Layout with flexbox (Yoga) and CSS grid.
 - Scripted UIs in TypeScript, JavaScript or JSX through
-  [`@vellum/ui`](packages/vellum-ui/README.md), run by JavaScriptCore or
-  QuickJS; V8 is a build option.
+  [`@vellum/ui`](packages/vellum-ui/README.md). The macOS app host uses
+  `Vellum::Authoring` to run scripts with JavaScriptCore.
 - A [web-compat layer](docs/web-compat-sdk.md) that gives scripted UIs a
   subset of DOM and CSS.
 - [Design import](docs/cli/import-reimport.md) from Pulp Figma-plugin
@@ -86,14 +86,26 @@ gh release verify-asset --help >/dev/null
 gh auth status --hostname github.com
 ```
 
-Install the newest published release, then create and run an app. Each step
+Install the newest published SDK, then create and run an app. Each step
 runs only if the one before it succeeded:
 
 <!-- readme-exec: id=release-install-create-run profile=clean-release -->
 ```sh
-tag="$(gh release list --repo Generous-Corp/vellum --exclude-drafts \
-  --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')" &&
-  python3 -c 'import re, sys; sys.exit(not re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+", sys.argv[1]))' "$tag" &&
+releases="$(gh release list --repo Generous-Corp/vellum --exclude-drafts \
+  --exclude-pre-releases --limit 100 --json tagName)" &&
+  tag="$(python3 -c '
+import json, re, sys
+
+tags = (release["tagName"] for release in json.load(sys.stdin))
+sdk_version = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
+tag = next((tag for tag in tags if sdk_version.fullmatch(tag)), None)
+if tag is None:
+    sys.exit("No stable Vellum SDK tag found in the release list.")
+print(tag)
+' <<RELEASES
+$releases
+RELEASES
+)" &&
   bootstrap_dir="$(mktemp -d)" &&
   gh release download "$tag" \
     --repo Generous-Corp/vellum \
@@ -110,9 +122,9 @@ tag="$(gh release list --repo Generous-Corp/vellum --exclude-drafts \
   vellum run --no-build
 ```
 
-Releases are published without GitHub's "latest" marker, so the block takes
-the first stable release from GitHub's newest-first list and requires a
-`vMAJOR.MINOR.PATCH` tag. The bootstrap
+SDK releases are published without GitHub's "latest" marker. The block scans
+up to 100 releases in newest-first order, excluding drafts and prereleases,
+and takes the first `vMAJOR.MINOR.PATCH` tag. The bootstrap
 script runs only after it passes GitHub's immutable-release attestation, and it
 checks the SDK archive against the release's `SHA256SUMS` before installing
 into `~/.local`. `vellum create` builds the app

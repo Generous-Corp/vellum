@@ -32,6 +32,15 @@ class Tests(unittest.TestCase):
         self.assertIn("exports and DesignIR JSON", features)
         self.assertNotIn(".fig", features)
 
+    def test_published_sdk_feature_list_scopes_the_native_app_engine(self) -> None:
+        features = readme_lint.section(self.readme, "What it does")
+        scripted_ui = next(item for item in features.split("\n- ") if "`@vellum/ui`" in item)
+        self.assertIn("macOS app host", scripted_ui)
+        self.assertIn("`Vellum::Authoring`", scripted_ui)
+        self.assertIn("JavaScriptCore", scripted_ui)
+        self.assertNotIn("QuickJS", features)
+        self.assertNotIn("V8", features)
+
     def test_repository_readme(self) -> None:
         readme_lint.validate(self.readme)
 

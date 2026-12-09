@@ -106,6 +106,59 @@ class Tests(unittest.TestCase):
                     row = self.row("shipped", ["fixture.yml:second"])
                     self.assertEqual(docs_sync.load(self.write_rows(directory, [row]), root), [row])
 
+    def test_workflow_jobs_accept_quoted_flow_and_reusable_jobs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflows = root / docs_sync.WORKFLOWS
+            workflows.mkdir(parents=True)
+            (workflows / "fixture.yml").write_text(
+                "---\n"
+                "'jobs': {'normal': {runs-on: ubuntu-latest, steps: [{run: echo ok}]}, "
+                '"reusable": {uses: ./.github/workflows/shared.yml}} # jobs\n'
+                "...\n",
+                encoding="utf-8",
+            )
+            row = self.row("shipped", ["fixture.yml:normal", "fixture.yml:reusable"])
+            self.assertEqual(docs_sync.load(self.write_rows(directory, [row]), root), [row])
+
+    def test_workflow_evidence_rejects_invalid_jobs_and_documents(self) -> None:
+        valid = "jobs: {fixture: {runs-on: ubuntu-latest}}\n"
+        cases = {
+            "null job": "jobs: {fixture: null}\n",
+            "omitted job value": "jobs:\n  fixture:\n",
+            "scalar job": "jobs: {fixture: runner}\n",
+            "sequence job": "jobs: {fixture: [runner]}\n",
+            "empty job mapping": "jobs: {fixture: {}}\n",
+            "non-job mapping": "jobs: {fixture: {name: label only}}\n",
+            "invalid job id": "jobs: {fixture: {runs-on: ubuntu-latest}, "
+                "9invalid: {runs-on: ubuntu-latest}}\n",
+            "non-scalar job id": "jobs: {[fixture]: {runs-on: ubuntu-latest}, "
+                "fixture: {runs-on: ubuntu-latest}}\n",
+            "duplicate jobs key": valid + "'jobs': {another: {runs-on: ubuntu-latest}}\n",
+            "duplicate job id": "jobs: {fixture: {runs-on: ubuntu-latest}, "
+                "'fixture': {uses: ./.github/workflows/shared.yml}}\n",
+            "duplicate job field": "jobs: {fixture: {runs-on: ubuntu-latest, "
+                "'runs-on': macos-latest}}\n",
+            "multiple documents": valid + "---\n" + valid,
+            "empty trailing document": valid + "---\n",
+            "malformed trailing document": valid + "---\njobs: [\n",
+            "malformed first document": "jobs: {fixture: [}\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflows = root / docs_sync.WORKFLOWS
+            workflows.mkdir(parents=True)
+            workflow = workflows / "fixture.yml"
+            row = self.row("shipped", ["fixture.yml:fixture"])
+            source = self.write_rows(directory, [row])
+            workflow.write_text(valid, encoding="utf-8")
+            self.assertEqual(docs_sync.load(source, root), [row])
+            for name, invalid in cases.items():
+                with self.subTest(case=name):
+                    workflow.write_text(invalid, encoding="utf-8")
+                    with self.assertRaisesRegex(docs_sync.Error, "cannot read jobs in fixture.yml"):
+                        docs_sync.load(source, root)
+
     def test_platform_rows_keep_ci_claims_at_job_scope(self) -> None:
         rows = {row["id"]: row for row in docs_sync.load(docs_sync.SOURCE)}
         self.assertEqual(rows["macos-arm64"]["status"], "shipped")
