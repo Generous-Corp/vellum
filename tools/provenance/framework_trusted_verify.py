@@ -29,9 +29,11 @@ status (post nothing), 2 the run list could not be read (post nothing).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -42,6 +44,7 @@ FRAMEWORK_DATA_PREFIXES = ("framework/", "mirror/", "provenance/framework/", "pr
 # Git, with nothing a repository's config or content can redirect.
 SAFE_GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
             "-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"]
+GIT_BATCH_TIMEOUT_SECONDS = 120
 
 
 class InputError(RuntimeError):
@@ -59,10 +62,30 @@ def load_verifier():
 
 def git(repo: Path, *args: str, data: bytes | None = None) -> bytes:
     env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_LFS_SKIP_SMUDGE="1", GIT_TERMINAL_PROMPT="0")
-    result = subprocess.run([*SAFE_GIT, "-C", str(repo), *args], input=data, capture_output=True, env=env, check=False)
-    if result.returncode != 0:
-        raise InputError(f"git {' '.join(args[:2])} failed: {result.stderr.decode(errors='replace').strip()}")
-    return result.stdout
+    command = [*SAFE_GIT, "-C", str(repo), *args]
+    label = f"git {' '.join(args[:2])}"
+    if data is None:
+        result = subprocess.run(command, capture_output=True, env=env, check=False)
+        if result.returncode == 0:
+            return result.stdout
+        stderr = result.stderr
+    else:
+        # The full-tree batch can fill both sides of a pipe. Private temporary
+        # files let Git read and write without waiting on the parent to drain it.
+        with tempfile.TemporaryFile() as request, tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as error:
+            request.write(data)
+            request.seek(0)
+            try:
+                status = subprocess.run(command, stdin=request, stdout=output, stderr=error, env=env,
+                                        check=False, timeout=GIT_BATCH_TIMEOUT_SECONDS).returncode
+            except subprocess.TimeoutExpired as exc:
+                raise InputError(f"{label} timed out after {GIT_BATCH_TIMEOUT_SECONDS:g} seconds") from exc
+            if status == 0:
+                output.seek(0)
+                return output.read()
+            error.seek(0)
+            stderr = error.read()
+    raise InputError(f"{label} failed: {stderr.decode(errors='replace').strip()}")
 
 
 def materialize(source: Path, head: str, dest_parent: Path) -> Path:
@@ -107,7 +130,10 @@ def materialize(source: Path, head: str, dest_parent: Path) -> Path:
     clash = sorted(directories & seen)
     if clash:
         raise InputError(f"the tree lists {clash[0]!r} as both a file and a directory")
-    git(dest, "init", "-q")
+    object_format = git(source, "rev-parse", "--show-object-format").decode().strip()
+    if object_format not in ("sha1", "sha256"):
+        raise InputError("unsupported Git object format")
+    git(dest, "init", "-q", f"--object-format={object_format}")
     alternates = dest / ".git/objects/info/alternates"
     alternates.write_text(str(common / "objects") + "\n", encoding="utf-8")
     git(dest, "update-ref", "--no-deref", "HEAD", head)
@@ -115,11 +141,28 @@ def materialize(source: Path, head: str, dest_parent: Path) -> Path:
     batch = git(source, "cat-file", "--batch", data="".join(f"{sha}\n" for _, sha, _ in entries).encode())
     offset = 0
     for mode, sha, parts in entries:
-        header_end = batch.index(b"\n", offset)
-        _, kind, size = batch[offset:header_end].decode().split()
+        header_end = batch.find(b"\n", offset)
+        header = batch[offset:header_end] if header_end >= 0 else b""
+        expected_length = 40 if object_format == "sha1" else 64
+        if not re.fullmatch(rf"[0-9a-f]{{{expected_length}}}", sha):
+            raise InputError("the tree has an invalid full object ID")
+        match = re.fullmatch(re.escape(sha.encode()) + rb" blob (0|[1-9][0-9]*)", header)
+        if match is None:
+            raise InputError(f"invalid batch header for {sha}")
         start = header_end + 1
-        content = batch[start:start + int(size)]
-        offset = start + int(size) + 1
+        try:
+            size = int(match[1])
+        except ValueError as exc:
+            raise InputError("invalid batch payload length") from exc
+        end = start + size
+        if end >= len(batch) or batch[end:end + 1] != b"\n":
+            raise InputError(f"truncated batch payload or missing delimiter for {sha}")
+        content = batch[start:end]
+        digest = hashlib.new(object_format)
+        digest.update(b"blob " + str(size).encode("ascii") + b"\0" + content)
+        if digest.hexdigest() != sha:
+            raise InputError(f"batch payload does not match requested blob {sha}")
+        offset = end + 1
         directory = dest
         for part in parts[:-1]:
             directory = directory / part
@@ -135,6 +178,8 @@ def materialize(source: Path, head: str, dest_parent: Path) -> Path:
         fd = os.open(target, flags, 0o755 if mode == "100755" else 0o644)
         with os.fdopen(fd, "wb") as handle:
             handle.write(content)
+    if offset != len(batch):
+        raise InputError("unexpected trailing batch data")
     return dest
 
 

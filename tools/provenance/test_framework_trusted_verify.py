@@ -67,6 +67,135 @@ class HermeticGitTests(unittest.TestCase):
             self.assertIn("exit 128", str(caught.exception))
 
 
+class GitBatchTransportTests(unittest.TestCase):
+    def run_batch(self, child: str, data: bytes) -> bytes:
+        command = [sys.executable, "-I", "-c", child]
+        with mock.patch.object(trusted, "SAFE_GIT", command):
+            return trusted.git(ROOT, "cat-file", "--batch", data=data)
+
+    def test_batch_handles_pressure_with_private_regular_streams(self):
+        child = """
+import os
+import signal
+import stat
+import sys
+
+signal.alarm(5)
+for fd in (0, 1, 2):
+    mode = os.fstat(fd).st_mode
+    if not stat.S_ISREG(mode) or mode & 0o077:
+        sys.exit(f"batch descriptor {fd} is not a private regular file")
+# Fill both output streams before reading any of the request.
+sys.stdout.buffer.write(b"\\x00\\xff" * 524288)
+sys.stdout.buffer.flush()
+sys.stderr.buffer.write(b"diagnostic\\n" * 131072)
+sys.stderr.buffer.flush()
+sys.stdout.buffer.write(sys.stdin.buffer.read())
+"""
+        request = bytes(range(256)) * 4096
+        self.assertEqual(self.run_batch(child, request), b"\x00\xff" * 524288 + request)
+
+    def test_batch_child_failure_reports_stderr_and_discards_stdout(self):
+        child = """
+import sys
+
+sys.stdout.buffer.write(b"partial")
+sys.stderr.buffer.write(b"bad object\\xff\\n")
+sys.exit(7)
+"""
+        with self.assertRaisesRegex(trusted.InputError, "^git cat-file --batch failed: bad object\ufffd$"):
+            self.run_batch(child, b"request\n")
+
+    def test_batch_has_a_child_deadline(self):
+        # The child exits on its own even when the caller has no timeout.
+        with mock.patch.object(trusted, "GIT_BATCH_TIMEOUT_SECONDS", 0.25, create=True):
+            with self.assertRaises(trusted.InputError) as caught:
+                self.run_batch("import time; time.sleep(5)", b"request\n")
+        self.assertIsInstance(caught.exception.__cause__, subprocess.TimeoutExpired)
+        self.assertEqual(str(caught.exception), "git cat-file --batch timed out after 0.25 seconds")
+
+
+class BatchValidationTests(unittest.TestCase):
+    def test_batch_records_are_exact_and_ordered(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary, "source")
+            source.mkdir()
+            git(source, "init", "-q")
+            (source / "a").write_bytes(b"a\x00\xff\n")
+            (source / "b").write_bytes(b"second")
+            head = commit_all(source, "blobs")
+            listing = trusted.git(source, "ls-tree", "-r", "-z", head)
+            ids = [row.split(b"\t")[0].split()[2] for row in listing.split(b"\0") if row]
+            records = [oid + b" blob " + str(len(data)).encode() + b"\n" + data + b"\n"
+                       for oid, data in zip(ids, (b"a\x00\xff\n", b"second"))]
+            real_git = trusted.git
+            def materialize(batch):
+                def intercepted(repo, *args, **kwargs):
+                    if args == ("cat-file", "--batch"):
+                        return batch
+                    return real_git(repo, *args, **kwargs)
+                with mock.patch.object(trusted, "git", side_effect=intercepted):
+                    return trusted.materialize(source, head, Path(temporary))
+            good = b"".join(records)
+            dest = materialize(good)
+            self.assertEqual((dest / "a").read_bytes(), b"a\x00\xff\n")
+            self.assertEqual((dest / "b").read_bytes(), b"second")
+            for bad in (good.replace(ids[0], b"0" * 40, 1),
+                        good.replace(ids[0], ids[0][:12], 1),
+                        good.replace(b" blob ", b" tree ", 1),
+                        good.replace(b" blob 4", b" blob 04", 1),
+                        good.replace(b" blob 4", b" blob +4", 1),
+                        good.replace(b" blob 4", b" blob -4", 1),
+                        good.replace(b" blob 4", b" blob 4000", 1),
+                        good.replace(b" blob 4", b" blob 3", 1),
+                        good[:20], good[:-2], good[:-1], good + b"x",
+                        good + records[0], records[1] + records[0],
+                        records[0][:-1] + records[1]):
+                with self.subTest(batch=bad[:100]), self.assertRaises(trusted.InputError):
+                    materialize(bad)
+
+    def test_same_size_payload_substitution_is_refused_before_writing(self):
+        for object_format in ("sha1", "sha256"):
+            with self.subTest(object_format=object_format), tempfile.TemporaryDirectory() as temporary:
+                source = Path(temporary, "source")
+                source.mkdir()
+                git(source, "init", "-q", f"--object-format={object_format}")
+                (source / "payload").write_bytes(b"good")
+                head = commit_all(source, "blob")
+                real_git = trusted.git
+                dest = trusted.materialize(source, head, Path(temporary))
+                self.assertEqual((dest / "payload").read_bytes(), b"good")
+                def intercepted(repo, *args, **kwargs):
+                    result = real_git(repo, *args, **kwargs)
+                    if args == ("cat-file", "--batch"):
+                        return result.replace(b"\ngood\n", b"\nevil\n")
+                    return result
+                with mock.patch.object(trusted, "git", side_effect=intercepted):
+                    with self.assertRaisesRegex(trusted.InputError, "does not match requested blob"):
+                        trusted.materialize(source, head, Path(temporary))
+                self.assertEqual([p.read_bytes() for p in Path(temporary).glob("pr-*/payload")], [b"good"])
+
+    def test_real_large_batch_preserves_bytes_for_each_object_format(self):
+        for object_format in ("sha1", "sha256"):
+            with self.subTest(object_format=object_format), tempfile.TemporaryDirectory() as temporary:
+                source = Path(temporary, "source")
+                source.mkdir()
+                git(source, "init", "-q", f"--object-format={object_format}")
+                expected = {}
+                for index in range(1800):
+                    data = bytes(range(256)) * 4 + str(index).encode()
+                    name = f"f{index:04d}"
+                    (source / name).write_bytes(data)
+                    expected[name] = data
+                (source / "empty").write_bytes(b"")
+                expected["empty"] = b""
+                head = commit_all(source, "large binary tree")
+                dest = trusted.materialize(source, head, Path(temporary))
+                self.assertEqual({name: (dest / name).read_bytes() for name in expected}, expected)
+                self.assertEqual(git(dest, "rev-parse", "HEAD"), head)
+                self.assertEqual(git(dest, "diff", "--exit-code", "HEAD"), "")
+
+
 class Repository:
     """A Vellum-shaped repository: a base with a mirror export, and a pull request on top."""
 

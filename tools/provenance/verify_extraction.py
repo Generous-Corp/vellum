@@ -1929,6 +1929,15 @@ def framework_landed_respell(data: bytes, entries: list[dict], path: str, blob: 
     return full
 
 
+def git_cat_file_batch(root: Path, option: str, requests: bytes) -> subprocess.CompletedProcess[bytes]:
+    # Git can fill stdout before it finishes reading stdin.
+    with tempfile.TemporaryFile() as source:
+        source.write(requests)
+        source.seek(0)
+        return subprocess.run(["git", "-C", str(root), "cat-file", option],
+                              stdin=source, capture_output=True, check=False)
+
+
 def framework_ports_native_errors(root: Path, added: dict[str, dict], pulp_root: Path | None) -> list[str]:
     """A `native` row may not carry Pulp's bytes past the Pulp proof.
 
@@ -1948,12 +1957,18 @@ def framework_ports_native_errors(root: Path, added: dict[str, dict], pulp_root:
     known = {record["git_blob_sha"] for record in records}
     if pulp_root is not None:
         asked = sorted(set(native.values()))
-        batch = subprocess.run(["git", "-C", str(pulp_root), "cat-file", "--batch-check"],
-                               input="".join(f"{blob}\n" for blob in asked).encode(), capture_output=True, check=False)
-        lines = batch.stdout.decode("utf-8", errors="replace").splitlines()
-        if batch.returncode != 0 or len(lines) != len(asked):
-            return [f"{FRAMEWORK_PORTS}: Pulp checkout {pulp_root} could not be asked for the native rows' blobs"]
-        known |= {blob for blob, line in zip(asked, lines) if line.split()[1:2] == ["blob"]}
+        batch = git_cat_file_batch(pulp_root, "--batch-check", "".join(f"{blob}\n" for blob in asked).encode())
+        lines = batch.stdout.split(b"\n")
+        failure = [f"{FRAMEWORK_PORTS}: Pulp checkout {pulp_root} could not be asked for the native rows' blobs"]
+        if batch.returncode != 0 or lines[-1] != b"" or len(lines) != len(asked) + 1:
+            return failure
+        for blob, line in zip(asked, lines[:-1]):
+            if line == f"{blob} missing".encode("ascii"):
+                continue
+            match = re.fullmatch(rb"([0-9a-f]{40}) (blob|tree|commit|tag) (0|[1-9][0-9]*)", line)
+            if match is None or match[1] != blob.encode("ascii") or match[2] != b"blob":
+                return failure
+            known.add(blob)
     known.discard(EMPTY_BLOB_SHA)
     return [f"{FRAMEWORK_PORTS}: {path} is added as native, but its bytes are a Pulp blob ({blob[:12]}); "
             "a row for Pulp content names its Pulp path and commits"
@@ -2059,24 +2074,34 @@ def framework_record_texts(root: Path, records: list[dict], paths: set[str]) -> 
                     if row["framework_path"] in paths)
     if not wanted:
         return {}, []
-    batch = subprocess.run(["git", "-C", str(root), "cat-file", "--batch"],
-                           input="".join(f"{blob}\n" for _, blob in wanted).encode(), capture_output=True, check=False)
+    batch = git_cat_file_batch(root, "--batch", "".join(f"{blob}\n" for _, blob in wanted).encode())
     if batch.returncode != 0:
         return {}, [f"{FRAMEWORK_RESPELL}: cannot read the transfer record's blobs"]
     out: dict[str, str] = {}
-    errors: list[str] = []
     data, offset = batch.stdout, 0
     for path, blob in wanted:
+        failure = [f"{FRAMEWORK_RESPELL}: {path}'s transfer-record blob {blob[:12]} has an invalid batch response"]
         end = data.find(b"\n", offset)
-        header = data[offset:end].split() if end >= 0 else []
-        if len(header) != 3 or header[1] != b"blob":
-            errors.append(f"{FRAMEWORK_RESPELL}: {path}'s transfer-record blob {blob[:12]} is not in this repository")
-            offset = end + 1
-            continue
-        size = int(header[2])
-        out[path] = data[end + 1:end + 1 + size].decode("utf-8", errors="replace")
-        offset = end + 1 + size + 1
-    return out, errors
+        if end >= 0 and data[offset:end] == f"{blob} missing".encode("ascii"):
+            return {}, [f"{FRAMEWORK_RESPELL}: {path}'s transfer-record blob {blob[:12]} is not in this repository"]
+        header = re.fullmatch(rb"([0-9a-f]{40}) blob (0|[1-9][0-9]*)", data[offset:end]) if end >= 0 else None
+        if header is None or header[1] != blob.encode("ascii"):
+            return {}, failure
+        try:
+            size = int(header[2])
+        except ValueError:
+            return {}, failure
+        offset = end + 1
+        if size >= len(data) - offset or data[offset + size:offset + size + 1] != b"\n":
+            return {}, failure
+        body = data[offset:offset + size]
+        if git_blob_sha(body) != blob:
+            return {}, failure
+        out[path] = body.decode("utf-8", errors="replace")
+        offset += size + 1
+    if offset != len(data):
+        return {}, [f"{FRAMEWORK_RESPELL}: trailing bytes after the transfer record's blobs"]
+    return out, []
 
 
 def framework_respell_base_table(root: Path) -> tuple[str | None, list[dict], list[str]]:

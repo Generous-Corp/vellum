@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import importlib.util
@@ -9,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -40,6 +42,154 @@ ARTIFACT_SPEC = importlib.util.spec_from_file_location(
 assert ARTIFACT_SPEC and ARTIFACT_SPEC.loader
 verify_sdk_artifact = importlib.util.module_from_spec(ARTIFACT_SPEC)
 ARTIFACT_SPEC.loader.exec_module(verify_sdk_artifact)
+
+
+class FrameworkGitBatchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(temporary) / "repo"
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+
+    def store_blob(self, data: bytes) -> str:
+        return subprocess.run(["git", "-C", str(self.root), "hash-object", "-w", "--stdin"],
+                              input=data, capture_output=True, check=True).stdout.decode("ascii").strip()
+
+    def batch_response(self, option: str, response: bytes):
+        run_git = subprocess.run
+
+        def respond(command, **kwargs):
+            if command[-2:] == ["cat-file", option]:
+                return subprocess.CompletedProcess(command, 0, response, b"")
+            return run_git(command, **kwargs)
+
+        return mock.patch.object(subprocess, "run", side_effect=respond)
+
+    @contextlib.contextmanager
+    def check_git_batch(self, option: str, requests: bytes, expected: bytes):
+        run_git = subprocess.run
+
+        def run_with_file_stdin(command, **kwargs):
+            self.assertEqual(command, ["git", "-C", str(self.root), "cat-file", option])
+            self.assertTrue(kwargs.get("input") is None, "Git requests must use file-backed stdin")
+            source = kwargs["stdin"]
+            self.assertTrue(stat.S_ISREG(os.fstat(source.fileno()).st_mode))
+            self.assertEqual(source.tell(), 0)
+            result = run_git(command, **kwargs, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout == expected, "Git response bytes differ")
+            source.seek(0)
+            self.assertTrue(source.read() == requests, "Git request bytes differ")
+            return result
+
+        with mock.patch.object(subprocess, "run", side_effect=run_with_file_stdin) as run:
+            yield
+        run.assert_called_once()
+        self.assertTrue(run.call_args.kwargs["stdin"].closed)
+
+    def test_transfer_record_batch_preserves_large_requests_and_blob_bodies(self) -> None:
+        bodies = (b"\x00\xff\r\nline\n", b"int value;\n")
+        oids = tuple(self.store_blob(body) for body in bodies)
+        count = 32768
+        records = [
+            {"framework_path": f"framework/{index:05}.cpp", "framework_git_blob_sha": oids[index % 2]}
+            for index in reversed(range(count))
+        ]
+        paths = {row["framework_path"] for row in records}
+        requests = "".join(f"{oid}\n" for oid in oids).encode() * (count // 2)
+        response = b"".join(f"{oid} blob {len(body)}\n".encode() + body + b"\n"
+                            for oid, body in zip(oids, bodies)) * (count // 2)
+        self.assertGreater(len(requests), 1024 * 1024)
+        self.assertGreater(len(response), 1024 * 1024)
+        with self.check_git_batch("--batch", requests, response):
+            texts, errors = verify_extraction.framework_record_texts(self.root, records, paths)
+        self.assertEqual(errors, [])
+        self.assertEqual(texts, {f"framework/{index:05}.cpp": bodies[index % 2].decode("utf-8", errors="replace")
+                                 for index in range(count)})
+
+    def test_native_row_batch_preserves_blob_and_missing_results(self) -> None:
+        known, unknown = b"known bytes\n", b"unknown bytes\n"
+        oid = self.store_blob(known)
+        missing = verify_extraction.git_blob_sha(unknown)
+        vellum = self.root.parent / "vellum"
+        vellum.mkdir()
+        (vellum / "known.cpp").write_bytes(known)
+        (vellum / "unknown.cpp").write_bytes(unknown)
+        added = {path: {"origin": "native"} for path in ("known.cpp", "unknown.cpp")}
+        response = {oid: f"{oid} blob {len(known)}\n", missing: f"{missing} missing\n"}
+        requests = "".join(f"{blob}\n" for blob in sorted(response)).encode()
+        expected = "".join(response[blob] for blob in sorted(response)).encode()
+        with self.check_git_batch("--batch-check", requests, expected):
+            errors = verify_extraction.framework_ports_native_errors(vellum, added, self.root)
+        self.assertEqual(errors, [f"{verify_extraction.FRAMEWORK_PORTS}: known.cpp is added as native, but its "
+                                  f"bytes are a Pulp blob ({oid[:12]}); a row for Pulp content names its Pulp path "
+                                  "and commits"])
+
+    def test_transfer_record_batch_rejects_invalid_frames(self) -> None:
+        body = b"int value;\n"
+        oid = self.store_blob(body)
+        other = self.store_blob(b"other\n")
+        records = [{"framework_path": "framework/a.cpp", "framework_git_blob_sha": oid},
+                   {"framework_path": "framework/b.cpp", "framework_git_blob_sha": other}]
+        paths = {row["framework_path"] for row in records}
+        first = f"{oid} blob {len(body)}\n".encode() + body + b"\n"
+        second = f"{other} blob 6\nother\n\n".encode()
+        valid = first + second
+        responses = {
+            "valid": valid,
+            "same length substituted body": valid.replace(body, b"int other;\n", 1),
+            "same length undecodable body": valid.replace(body, b"\xff" + body[1:], 1),
+            "reordered": second + first,
+            "wrong identity": valid.replace(oid.encode(), b"f" * 40, 1),
+            "negative size": valid.replace(b"blob 11", b"blob -1", 1),
+            "nonnumeric size": valid.replace(b"blob 11", b"blob xx", 1),
+            "extra header field": valid.replace(b"blob 11", b"blob 11 extra", 1),
+            "truncated body": first[:-3],
+            "missing header newline": f"{oid} blob 11".encode(),
+            "wrong delimiter": first[:-1] + b"!" + second,
+            "missing delimiter": valid[:-1],
+            "trailing bytes": valid + b"extra",
+            "oversized body": valid.replace(b"blob 11", b"blob 999999999", 1),
+        }
+        for label, response in responses.items():
+            with self.subTest(response=label), self.batch_response("--batch", response):
+                texts, errors = verify_extraction.framework_record_texts(self.root, records, paths)
+                if label == "valid":
+                    self.assertEqual(errors, [])
+                    self.assertEqual(texts, {"framework/a.cpp": body.decode(), "framework/b.cpp": "other\n"})
+                else:
+                    self.assertTrue(errors)
+                    self.assertEqual(texts, {})
+
+    def test_native_row_batch_rejects_ambiguous_responses(self) -> None:
+        body = b"native bytes\n"
+        oid = verify_extraction.git_blob_sha(body)
+        (self.root / "native.cpp").write_bytes(body)
+        added = {"native.cpp": {"origin": "native"}}
+        responses = {
+            "valid missing": f"{oid} missing\n".encode(),
+            "contradictory tree": f"{oid} tree 13\n".encode(),
+            "contradictory commit": f"{oid} commit 13\n".encode(),
+            "contradictory tag": f"{oid} tag 13\n".encode(),
+            "wrong missing identity": b"f" * 40 + b" missing\n",
+            "wrong blob identity": b"f" * 40 + b" blob 13\n",
+            "empty row": b"\n",
+            "short row": f"{oid}\n".encode(),
+            "missing size": f"{oid} blob\n".encode(),
+            "negative size": f"{oid} blob -1\n".encode(),
+            "nonnumeric size": f"{oid} blob xx\n".encode(),
+            "unknown type": f"{oid} bogus 13\n".encode(),
+            "extra field": f"{oid} missing extra\n".encode(),
+            "no newline": f"{oid} missing".encode(),
+            "extra row": f"{oid} missing\n{oid} missing\n".encode(),
+        }
+        for label, response in responses.items():
+            with self.subTest(response=label), self.batch_response("--batch-check", response):
+                errors = verify_extraction.framework_ports_native_errors(self.root, added, self.root)
+                if label == "valid missing":
+                    self.assertEqual(errors, [])
+                else:
+                    self.assertTrue(errors)
+                    self.assertIn("could not be asked", errors[0])
 
 
 class VerifyExtractionTests(unittest.TestCase):

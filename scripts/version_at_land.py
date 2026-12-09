@@ -48,6 +48,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -57,6 +58,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import retired_release_tags as retired_record  # noqa: E402
 
 CMAKELISTS = "CMakeLists.txt"
+OBJECT_ID = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
 RETIRED_TAGS = retired_record.RELATIVE_PATH
 VERSION = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 # A project(...) call at the start of a line, read only after comments are
@@ -114,11 +116,15 @@ class VersionError(RuntimeError):
     pass
 
 
-def git(root: Path, *args: str, input_bytes: bytes | None = None) -> str:
+def git_bytes(root: Path, *args: str, input_bytes: bytes | None = None) -> bytes:
     result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, input=input_bytes, check=False)
     if result.returncode != 0:
         raise VersionError(f"git {' '.join(args)} failed: {result.stderr.decode('utf-8', 'replace').strip()}")
-    return result.stdout.decode("utf-8", "replace")
+    return result.stdout
+
+
+def git(root: Path, *args: str, input_bytes: bytes | None = None) -> str:
+    return git_bytes(root, *args, input_bytes=input_bytes).decode("utf-8", "replace")
 
 
 def parse_version(text: str) -> tuple[int, int, int]:
@@ -312,7 +318,7 @@ def tag_version(tag: str) -> tuple[int, int, int] | None:
 
 
 def version_of(root: Path, commit: str) -> str | None:
-    """The project VERSION CMakeLists.txt declares at `commit`, or None when it declares none readably."""
+    """The declared project VERSION, or None when the path is absent or declares no valid version."""
     data = blob(root, commit, CMAKELISTS)
     if data is None:
         return None
@@ -320,6 +326,41 @@ def version_of(root: Path, commit: str) -> str | None:
         return project_version(data.decode("utf-8", "replace"))
     except VersionError:
         return None
+
+
+def first_parent_blobs(root: Path, commit: str, chain: list[str]) -> dict[str, str | None]:
+    """Independently read each path identity, including positive path absence, in one Git process."""
+    history = git(root, "log", "--reverse", "--first-parent", "--full-history", "--sparse",
+                  "--format=commit %H", "--raw", "--no-abbrev", "--no-renames", "--no-color",
+                  "--no-ext-diff", "--no-textconv", "--root", "--diff-merges=first-parent",
+                  commit, "--", CMAKELISTS)
+    expected = iter(reversed(chain))
+    blobs: dict[str, str | None] = {}
+    current, previous, changed = None, None, False
+    for line in history.splitlines():
+        if not line:
+            continue
+        if line.startswith("commit "):
+            current = line.removeprefix("commit ")
+            if current != next(expected, None):
+                raise VersionError("git path history disagrees with the first-parent chain")
+            blobs[current] = previous
+            changed = False
+            continue
+        row = re.fullmatch(
+            rf":[0-7]{{6}} [0-7]{{6}} ({OBJECT_ID}) ({OBJECT_ID}) [AMDT]\t{re.escape(CMAKELISTS)}", line
+        )
+        if current is None or changed or row is None:
+            raise VersionError("git returned an invalid path history row")
+        old, new = (None if set(value) == {"0"} else value for value in row.groups())
+        if old != previous:
+            raise VersionError("git path history has an inconsistent parent blob")
+        previous = new
+        blobs[current] = new
+        changed = True
+    if next(expected, None) is not None or len(blobs) != len(chain):
+        raise VersionError("git returned an incomplete path history")
+    return blobs
 
 
 def version_landing(root: Path, commit: str) -> str:
@@ -333,16 +374,56 @@ def version_landing(root: Path, commit: str) -> str:
     chain = git(root, "rev-list", "--first-parent", commit).split()
     if not chain:
         raise VersionError(f"{commit} has no history")
+    # rev-list hides parents at a shallow boundary. Only a real root proves
+    # that the oldest entry's first parent is absent.
+    oldest = git(root, "cat-file", "commit", chain[-1]).split("\n\n", 1)[0]
+    if any(line.startswith("parent ") for line in oldest.splitlines()):
+        raise VersionError("the first-parent history is incomplete; fetch its missing parents")
+    identities = first_parent_blobs(root, commit, chain)
     query = "".join(f"{entry}:{CMAKELISTS}\n{entry}^1:{CMAKELISTS}\n" for entry in chain)
-    answer = subprocess.run(["git", "-C", str(root), "cat-file", "--batch-check=%(objectname)"],
-                            input=query, capture_output=True, text=True, check=True).stdout.splitlines()
-    if len(answer) != 2 * len(chain):
+    # Git can fill stdout before it finishes reading stdin.
+    with tempfile.TemporaryFile() as source:
+        source.write(query.encode("ascii"))
+        source.seek(0)
+        result = subprocess.run(["git", "-C", str(root), "cat-file", "--batch-check=%(objectname)"],
+                                stdin=source, capture_output=True, check=False)
+    if result.returncode != 0:
+        raise VersionError(f"git object batch failed: {result.stderr.decode('utf-8', 'replace').strip()}")
+    answer = result.stdout.split(b"\n")
+    if answer[-1] or len(answer) != 2 * len(chain) + 1:
         raise VersionError("git answered a different number of objects than asked")
+    answer.pop()
+    requests = query.splitlines()
+    # A batch row cannot prove its own identity. Compare the entire interval
+    # with raw first-parent diffs, including commits whose file did not change.
     for index, entry in enumerate(chain):
-        mine, parent = answer[2 * index], answer[2 * index + 1]
-        if mine.endswith(" missing"):
+        mine = identities[entry]
+        parent = identities[chain[index + 1]] if index + 1 < len(chain) else None
+        for request, row, identity in zip(requests[2 * index:2 * index + 2],
+                                          answer[2 * index:2 * index + 2], (mine, parent)):
+            authoritative = identity if identity is not None else f"{request} missing"
+            if row != authoritative.encode("ascii"):
+                raise VersionError(f"git batch disagrees with the exact object read for {request}")
+
+    versions: dict[str, str | None] = {}
+
+    def read_version(oid: str | None) -> str | None:
+        if oid is None:
+            return None
+        if oid not in versions:
+            data = read_blob(root, oid)
+            try:
+                versions[oid] = project_version(data.decode("utf-8", "replace"))
+            except VersionError:
+                versions[oid] = None
+        return versions[oid]
+
+    for index, entry in enumerate(chain):
+        mine = identities[entry]
+        parent = identities[chain[index + 1]] if index + 1 < len(chain) else None
+        if mine is None:
             break
-        if mine != parent and version_of(root, entry) != version_of(root, f"{entry}^1"):
+        if mine != parent and read_version(mine) != read_version(parent):
             return entry
     raise VersionError(f"no commit on the first-parent history of {commit} set its project VERSION")
 
@@ -526,10 +607,27 @@ BUMP_BRANCH = "automation/version-bump"
 BUMP_MERGE = re.compile(r"^Merge pull request #[0-9]+ from Generous-Corp/automation/version-bump$")
 
 
+def read_blob(root: Path, oid: str) -> bytes:
+    data = git_bytes(root, "cat-file", "blob", oid)
+    digest = hashlib.new("sha1" if len(oid) == 40 else "sha256")
+    digest.update(f"blob {len(data)}\0".encode("ascii"))
+    digest.update(data)
+    if digest.hexdigest() != oid:
+        raise VersionError(f"git returned bytes that do not match blob {oid}")
+    return data
+
+
 def blob(root: Path, commit: str, path: str) -> bytes | None:
-    result = subprocess.run(["git", "-C", str(root), "cat-file", "blob", f"{commit}:{path}"], capture_output=True,
-                            check=False)
-    return result.stdout if result.returncode == 0 else None
+    entries = git(root, "--literal-pathspecs", "ls-tree", "-z", commit, "--", path).split("\0")
+    if entries == [""]:
+        return None
+    if len(entries) != 2 or entries[-1] != "":
+        raise VersionError(f"git returned ambiguous tree entries for {commit}:{path}")
+    metadata, separator, name = entries[0].partition("\t")
+    match = re.fullmatch(rf"[0-7]{{6}} blob ({OBJECT_ID})", metadata)
+    if not separator or name != path or match is None:
+        raise VersionError(f"{commit}:{path} is not a blob")
+    return read_blob(root, match[1])
 
 
 def bot_structure_problem(root: Path, landing: str) -> str | None:
