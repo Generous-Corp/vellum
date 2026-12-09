@@ -209,6 +209,30 @@ class Tests(unittest.TestCase):
                 with self.subTest(target=target, label=label):
                     self.assertIn(target, verifier.markdown_destinations(f"[{label}]({target})"))
 
+    def test_canonical_links_require_visible_unicode_labels(self) -> None:
+        invisible = (
+            0x00AD,  # Soft hyphen
+            0x0301,  # Combining acute accent
+            0x034F,  # Combining grapheme joiner
+            0x115F, 0x1160, 0x3164, 0xFFA0,  # Hangul fillers
+            0x180B, 0xFE0F, 0xE0100,  # Variation selectors
+            0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF,  # Format controls
+        )
+        for target in ("docs/ownership.md", "docs/cli/install-artifact.md"):
+            for codepoint in invisible:
+                for label in (chr(codepoint), f"&#{codepoint};", f"&#x{codepoint:X};"):
+                    with self.subTest(target=target, label=ascii(label)):
+                        self.assertNotIn(target, verifier.markdown_destinations(f"[{label}]({target})"))
+            for label in ("*&#8203;* &zwnj;", "` \u200b\u0301 `"):
+                with self.subTest(target=target, label=ascii(label)):
+                    self.assertNotIn(target, verifier.markdown_destinations(f"[{label}]({target})"))
+            for label in (
+                "資料", "é ©", "cafe\u0301&nbsp;\u200b資料", "👩\u200d💻",
+                "&nbsp", r"\&nbsp;", "`&nbsp;`", "`&#8203;`",
+            ):
+                with self.subTest(target=target, label=ascii(label)):
+                    self.assertIn(target, verifier.markdown_destinations(f"[{label}]({target})"))
+
     def test_coordinate_disagreement_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

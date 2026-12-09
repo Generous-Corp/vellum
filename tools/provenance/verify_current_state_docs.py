@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import argparse
 import json
-from html import unescape
-from urllib.parse import urlsplit
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
+from unicodedata import category
+from urllib.parse import urlsplit
 
 import mistune
+from mistune.util import unescape
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -116,11 +117,21 @@ def active_coordinates(root: Path) -> tuple[str, str]:
     return record, pulp
 
 
+def visible_text(text: str) -> bool:
+    # Hangul fillers are default-ignorable even though Unicode classifies them as letters.
+    return any(
+        category(character)[0] not in "CMZ" and character not in "\u115f\u1160\u3164\uffa0"
+        for character in text
+    )
+
+
 def visible_label(tokens: list[dict]) -> bool:
     for token in tokens:
         kind = token["type"]
-        if kind in {"text", "codespan"} and unescape(token.get("raw", "")).strip():
-            return True
+        if kind in {"text", "codespan"}:
+            raw = token.get("raw", "")
+            if visible_text(unescape(raw) if kind == "text" else raw):
+                return True
         if kind == "image":
             url = token.get("attrs", {}).get("url", "").strip()
             # Empty sources and executable schemes cannot render a useful image.
