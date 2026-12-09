@@ -228,6 +228,7 @@ def newest_run_decision(runs: object, own_run_id: object) -> tuple[bool, int]:
     if not isinstance(runs, list) or not runs:
         raise InputError("the run list is empty or not a list")
     ranked = []
+    all_ids: set[int] = set()
     for run in runs:
         if not isinstance(run, dict) or type(run.get("id")) is not int or run["id"] <= 0:
             raise InputError("invalid run ID")
@@ -241,14 +242,22 @@ def newest_run_decision(runs: object, own_run_id: object) -> tuple[bool, int]:
             created = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
         except ValueError as exc:
             raise InputError("invalid run timestamp") from exc
-        ranked.append((created, run["id"]))
+        conclusion = run.get("conclusion")
+        if conclusion is not None and not isinstance(conclusion, str):
+            raise InputError("invalid run conclusion")
+        all_ids.add(run["id"])
+        # A run the concurrency group cancelled before it started never posts: it cannot own the status.
+        if conclusion != "cancelled":
+            ranked.append((created, run["id"]))
     # A run ID names one row; two rows for it with different creation times are ambiguous.
     first_seen: dict[int, dt.datetime] = {}
     for created, run_id in ranked:
         if first_seen.setdefault(run_id, created) != created:
             raise InputError(f"run {run_id} appears with conflicting creation times")
-    if own not in {run_id for _, run_id in ranked}:
+    if own not in all_ids:
         raise InputError(f"run {own} is not in the run list")
+    if own not in {run_id for _, run_id in ranked}:
+        raise InputError(f"run {own} is recorded as cancelled")
     owner = max(ranked)[1]
     return owner == own, owner
 

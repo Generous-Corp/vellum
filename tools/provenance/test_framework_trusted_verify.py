@@ -854,7 +854,19 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
                               capture_output=True, text=True, timeout=300)
         self.assertEqual(done.returncode, 0, done.stdout[-500:] + done.stderr[-500:])
         self.assertEqual(self.states(), [("pending", "Judging with the base rules")])
-        self.assertIn("ownership of the status is not confirmed", done.stderr)
+        self.assertIn("a newer run owns the status now", done.stderr)
+
+    def test_a_failed_final_publication_fails_the_job(self):
+        (self.bin / "curl").write_text(
+            "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) case \"$a\" in *'\"success\"'*) exit 22;; esac; "
+            f"printf '%s\\n' \"$a\" >> {self.posts}; esac; case \"$a\" in */actions/workflows/*) cat {self.top}/runs.json; esac; "
+            "prev=\"$a\"; done\ncat > /dev/null\n", encoding="utf-8")
+        (self.bin / "curl").chmod(0o755)
+        work = Path(tempfile.mkdtemp(dir=self.top))
+        done = subprocess.run(["bash", str(self.step)], cwd=work, env=self.environment(self.new_main),
+                              capture_output=True, text=True, timeout=300)
+        self.assertNotEqual(done.returncode, 0, done.stdout[-300:] + done.stderr[-300:])
+        self.assertEqual(self.states(), [("pending", "Judging with the base rules")])
 
     def legacy_main(self) -> str:
         """A main whose judge predates the newest-run command, as merge_group's base was for this change."""
@@ -1214,6 +1226,18 @@ class NewestRunGuardTests(unittest.TestCase):
                 runs.write_text(text, encoding="utf-8")
                 with self.subTest(text=text), contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(trusted.main(["newest-run", "--runs-file", str(runs), "--run-id", "10"]), 2)
+
+    def test_a_cancelled_run_cannot_own_the_status(self):
+        # A run the concurrency group cancelled while pending never posts, so it must not defer the owner to itself.
+        running = self.run_row(10, "2026-11-13T05:00:00Z")
+        cancelled = dict(self.run_row(11, "2026-11-13T05:05:00Z"), conclusion="cancelled")
+        self.assertEqual(trusted.newest_run_decision([running, cancelled], 10), (True, 10))
+        self.assertEqual(trusted.newest_run_decision([running, dict(cancelled, conclusion=None)], 10), (False, 11))
+        self.assertEqual(trusted.newest_run_decision([running, dict(cancelled, conclusion="failure")], 10), (False, 11))
+        with self.assertRaises(trusted.InputError):
+            trusted.newest_run_decision([running, cancelled], 11)  # a cancelled run is not the owner
+        with self.assertRaises(trusted.InputError):
+            trusted.newest_run_decision([running, dict(cancelled, conclusion=5)], 10)
 
     def test_run_ids_must_be_exact_positive_integers(self):
         stamp = "2026-11-13T05:00:00Z"

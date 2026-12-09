@@ -164,14 +164,20 @@ jobs:
             return "$guard"
           }
           # Posts only while this run still owns the status.
+          # Returns 0 once posted, 3 when a newer run owns the status (nothing to
+          # publish, not an error), and another nonzero status when ownership
+          # could not be confirmed or the post failed: the job result reports it.
           post_owned() {
             local owner=0
             check_owner || owner=$?
             if [ "$owner" = 0 ]; then
               post_status "$@"
+            elif [ "$owner" = 3 ]; then
+              echo "framework-trusted-verify: a newer run owns the status now, posting nothing" >&2
+              return 3
             else
               echo "framework-trusted-verify: ownership of the status is not confirmed (exit $owner), posting nothing" >&2
-              return 1
+              return "$owner"
             fi
           }
           owner=0
@@ -185,7 +191,15 @@ jobs:
               exit 2
               ;;
           esac
-          post_owned pending "Judging with the base rules" || { finished=1; exit 2; }
+          publish=0
+          post_owned pending "Judging with the base rules" || publish=$?
+          if [ "$publish" = 3 ]; then
+            finished=1
+            exit 0
+          elif [ "$publish" != 0 ]; then
+            finished=1
+            exit 2
+          fi
 
           if [ "$EVENT_NAME" = pull_request_target ]; then
             timeout 3m "${safe_git[@]}" -C trusted fetch --no-tags --quiet origin "+refs/pull/${PR_NUMBER}/head:refs/framework-verify/head"
@@ -234,11 +248,17 @@ jobs:
             --output "$RUNNER_TEMP/framework-trusted-verify.json"
           verdict=$?
           set -e
+          publish=0
           case "$verdict" in
-            0) post_owned success "Passed the base rules" || true ;;
-            1) post_owned failure "Refused by the base rules" || true ;;
-            124) post_owned failure "The trusted judge timed out" || true ;;
-            *) post_owned failure "The change could not be read" || true ;;
+            0) post_owned success "Passed the base rules" || publish=$? ;;
+            1) post_owned failure "Refused by the base rules" || publish=$? ;;
+            124) post_owned failure "The trusted judge timed out" || publish=$? ;;
+            *) post_owned failure "The change could not be read" || publish=$? ;;
           esac
           finished=1
+          # A newer owner (3) is a clean exit; a lookup or publication failure fails the job,
+          # so the status is never left pending behind a green job.
+          if [ "$publish" != 0 ] && [ "$publish" != 3 ]; then
+            exit 2
+          fi
           exit "$verdict"
