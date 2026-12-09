@@ -1965,7 +1965,7 @@ def framework_ports_native_errors(root: Path, added: dict[str, dict], pulp_root:
         # Every requested ID needs its own well-formed answer: "<id> missing" or "<id> blob <size>".
         # A mismatched or malformed line proves nothing about whether Pulp holds the blob.
         for blob, line in zip(asked, lines):
-            if not (line == f"{blob} missing" or re.fullmatch(re.escape(blob) + r" [a-z]+ (?:0|[1-9][0-9]*)", line)):
+            if not (line == f"{blob} missing" or re.fullmatch(re.escape(blob) + r" blob (?:0|[1-9][0-9]*)", line)):
                 return unreadable
         known |= {blob for blob, line in zip(asked, lines) if line.split()[1:2] == ["blob"]}
     known.discard(EMPTY_BLOB_SHA)
@@ -2094,7 +2094,11 @@ def framework_record_texts(root: Path, records: list[dict], paths: set[str]) -> 
         stop = end + 1 + size
         if stop >= len(data) or data[stop:stop + 1] != b"\n":
             return {}, [malformed]
-        out[path] = data[end + 1:stop].decode("utf-8", errors="replace")
+        payload = data[end + 1:stop]
+        digest = hashlib.sha1 if len(blob) == 40 else hashlib.sha256
+        if digest(b"blob %d\0" % size + payload).hexdigest() != blob:
+            return {}, [malformed]
+        out[path] = payload.decode("utf-8", errors="replace")
         offset = stop + 1
     if offset != len(data):
         return {}, [malformed]

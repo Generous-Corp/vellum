@@ -360,10 +360,15 @@ def version_landing(root: Path, commit: str) -> str:
     for index in range(len(chain) - 1):
         if objects[2 * index + 1] != objects[2 * index + 2]:
             raise VersionError(f"git's answers break first-parent continuity at {chain[index]}")
+    # An independent reading of which first-parent commits changed the file binds each
+    # equal/unequal pair to its commit: two rows that agree on the wrong object cannot hide a bump.
+    changed = set(git(root, "rev-list", "--first-parent", "--full-history", commit, "--", CMAKELISTS).split())
     for index, entry in enumerate(chain):
         mine, parent = objects[2 * index], objects[2 * index + 1]
         if mine is None:
             break
+        if (mine != parent) != (entry in changed):
+            raise VersionError(f"git's answers disagree with its history about whether {entry} changed {CMAKELISTS}")
         if mine != parent and version_of(root, entry) != version_of(root, f"{entry}^1"):
             return entry
     raise VersionError(f"no commit on the first-parent history of {commit} set its project VERSION")

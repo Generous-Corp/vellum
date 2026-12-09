@@ -309,11 +309,22 @@ class VersionLanding(unittest.TestCase):
                 return result
             return run
 
-        def hide_the_newest_bump(lines):
-            # Right row count, valid-looking rows, but the newest bump's file is reported unchanged.
-            index = 2 * chain.index(newest)
-            lines[index + 1] = lines[index]
+        def forge(lines, rows, oid):
+            # Replace only the object ID, keeping each row's number so the echo still matches.
+            for row in rows:
+                lines[row] = f"{oid} blob {row}"
             return "\n".join(lines) + "\n"
+
+        def hide_the_newest_bump(lines):
+            # Valid-looking rows, but the newest bump's file is reported unchanged from its parent.
+            index = 2 * chain.index(newest)
+            return forge(lines, [index + 1], lines[index].split()[0])
+
+        def both_rows_wrong(lines):
+            # A forgery that keeps row numbers and first-parent continuity: every row below the tip
+            # reports the newest bump's blob, so no skipped commit looks changed.
+            index = 2 * chain.index(newest)
+            return forge(lines, range(index, len(lines) - 1), lines[index].split()[0])
 
         def wrong_object_type(lines):
             lines[0] = lines[0].replace(" blob ", " tree ")
@@ -323,10 +334,13 @@ class VersionLanding(unittest.TestCase):
             lines[0], lines[1] = lines[1], lines[0]
             return "\n".join(lines) + "\n"
 
-        for name, rewrite in (("hidden bump", hide_the_newest_bump), ("wrong type", wrong_object_type),
-                              ("rows from the wrong request", swapped_rows)):
+        for name, rewrite, message in (
+                ("hidden bump", hide_the_newest_bump, "continuity"),
+                ("both rows wrong", both_rows_wrong, "disagree with its history"),
+                ("wrong type", wrong_object_type, "unexpected line"),
+                ("rows from the wrong request", swapped_rows, "unexpected line")):
             with self.subTest(name), mock.patch.object(val.subprocess, "run", side_effect=answer_with(rewrite)):
-                with self.assertRaises(val.VersionError):
+                with self.assertRaisesRegex(val.VersionError, message):
                     val.version_landing(repo.root, tip)
         self.assertNotEqual(older, newest)
 
