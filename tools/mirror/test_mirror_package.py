@@ -2629,6 +2629,69 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(cwd), *args],
                               check=True, capture_output=True, text=True).stdout.strip()
 
+    def test_quickjs_closure_selects_and_verifies_the_patched_bytes(self) -> None:
+        relative = "choc/javascript/choc_javascript_QuickJS.h"
+        pristine = b"""#include <math.h>
+#include <atomic>
+
+#if ! (defined(EMSCRIPTEN) || CHOC_QUICKJS_NO_STACK_CHECK || _MSC_VER)
+    return (uintptr_t)__builtin_frame_address(0);
+#endif
+"""
+        patched = b"""#include <math.h>
+#include <atomic>
+#if defined(_MSC_VER) && ! defined(__clang__)
+ #include <intrin.h>
+#endif
+
+#if ! (defined(EMSCRIPTEN) || CHOC_QUICKJS_NO_STACK_CHECK)
+#if defined(_MSC_VER) && ! defined(__clang__)
+    return (uintptr_t)_AddressOfReturnAddress();
+#else
+    return (uintptr_t)__builtin_frame_address(0);
+#endif
+#endif
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            header = source / relative
+            header.parent.mkdir(parents=True)
+            header.write_bytes(pristine)
+            json_header = source / "choc/text/choc_JSON.h"
+            json_header.parent.mkdir()
+            json_header.touch()
+            self.git(source, "init", "-q")
+            self.git(source, "add", ".")
+            self.git(source, "commit", "-qm", "QuickJS fixture")
+            pin = self.git(source, "rev-parse", "HEAD")
+            entry = {"pin": pin, "source": str(source), "files": {}}
+            deps_dir = Path(tmp) / "deps"
+            recipe = {**mp.DEPENDENCIES["choc"], "patches": [], "post_patches": []}
+            with mock.patch.dict(mp.DEPENDENCIES, choc=recipe):
+                for expected in (patched, patched, pristine):
+                    entry["files"][relative] = hashlib.sha256(expected).hexdigest()
+                    roots = mp.prepare_dependencies({"choc": entry}, deps_dir, None, None)
+                    self.assertEqual((roots["choc"] / relative).read_bytes(), expected)
+                entry["files"][relative] = "0" * 64
+                with self.assertRaisesRegex(mp.PlanError, "does not match the closure digest"):
+                    mp.prepare_dependencies({"choc": entry}, deps_dir, None, None)
+
+    def test_pinned_choc_matches_linux_records_and_darwin_receipt(self) -> None:
+        source = os.environ.get("VELLUM_TEST_CHOC_ROOT")
+        if not source:
+            self.skipTest("VELLUM_TEST_CHOC_ROOT is not set")
+        repo = HERE.parents[1]
+        _, receipt = mp.newest_receipt(repo)
+        records = [mp.platform_closures.load_record(repo, platform)[1]
+                   for platform in ("linux-x64", "linux-arm64")]
+        records.append(mp.load_closures(repo, receipt))
+        with tempfile.TemporaryDirectory() as tmp:
+            for units in records:
+                choc = mp.external_dependencies(units)["choc"]
+                self.assertEqual(self.git(Path(source), "rev-parse", "HEAD"), choc["pin"])
+                choc["source"] = source
+                mp.prepare_dependencies({"choc": choc}, Path(tmp), None, None)
+
     def test_a_fetch_that_fails_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(mp.PlanError, "fetching fixture-dep failed"):
