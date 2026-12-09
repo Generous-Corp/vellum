@@ -175,9 +175,9 @@ To choose a release yourself, follow the
 
 To link the SDK from your own CMake project, configure with the SDK under the
 install prefix you chose (`$vellum_install_dir` above, `$HOME/.local` by
-default), so CMake cannot fall back to an older SDK at another prefix. Pass
-`-DCMAKE_PREFIX_PATH="$vellum_install_dir/lib/vellum/sdk"` to `cmake -S . -B build`,
-then use the package:
+default), so CMake cannot fall back to an older SDK at another prefix. Configure
+with `cmake -S . -B build -DVellum_DIR="$vellum_install_dir/lib/vellum/sdk/lib/cmake/Vellum"`
+in a fresh build directory, which binds `find_package` to that SDK, then use the package:
 
 ```cmake
 find_package(Vellum CONFIG REQUIRED)

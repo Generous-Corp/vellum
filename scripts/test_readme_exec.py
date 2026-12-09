@@ -484,7 +484,7 @@ esac
             else:
                 self.assertEqual(installer_args.read_text().splitlines(), [
                     "--version", "0.1.6",
-                    *(["--install-dir", str(root / ".local")] if convenience else []),
+                    "--install-dir", str(root / ".local"),
                     "--release-base-url",
                     "https://github.com/Generous-Corp/vellum/releases/download",
                 ])

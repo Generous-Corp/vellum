@@ -257,8 +257,8 @@ class Coverage(unittest.TestCase):
         workflow = (pc.ROOT / ".github/workflows/provenance.yml").read_text()
         self.assertLess(pc.read_step(workflow, "provenance-verify", prepare).position,
                         pc.read_step(workflow, "provenance-verify", verify).position)
-        quoted = workflow.replace(f"- name: {prepare}\n", f'- name: "{prepare}"\n', 1)
-        self.assertNotEqual(quoted, workflow)
+        quoted = re.sub(rf'- name: ["\']?{re.escape(prepare)}["\']?[ \t]*\n', f'- name: "{prepare}"\n', workflow, count=1)
+        self.assertIn(f'- name: "{prepare}"\n', quoted)
         self.assertLess(pc.read_step(quoted, "provenance-verify", prepare).position,
                         pc.read_step(quoted, "provenance-verify", verify).position)
 

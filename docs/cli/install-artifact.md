@@ -79,6 +79,8 @@ extract only their exact basename entries, require exactly one row for each
 bootstrap file, and verify them before execution:
 
 ```sh
+vellum_install_dir="${VELLUM_INSTALL_DIR:-$HOME/.local}" &&
+case "$vellum_install_dir" in /*) ;; *) vellum_install_dir="$PWD/$vellum_install_dir" ;; esac &&
 (
   export GH_HOST=github.com || exit "$?"
   bootstrap_dir="$(mktemp -d)" || exit "$?"
@@ -103,6 +105,7 @@ bootstrap file, and verify them before execution:
   cat install.sh.sha256 install_core.py.sha256 > bootstrap.sha256 &&
   shasum -a 256 -c bootstrap.sha256 &&
   sh ./install.sh --version 0.1.6 \
+    --install-dir "$vellum_install_dir" \
     --release-base-url https://github.com/Generous-Corp/vellum/releases/download
 )
 ```

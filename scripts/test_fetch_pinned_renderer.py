@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ArchiveName(unittest.TestCase):
-    def run_helper(self, name: str):
+    def run_helper(self, name: str, url: str | None = None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for relative in ("bin", "provenance", "scripts"):
@@ -23,6 +23,8 @@ class ArchiveName(unittest.TestCase):
             shutil.copy2(ROOT / "scripts/fetch_pinned_renderer.py", root / "scripts")
             lock = json.loads((ROOT / "provenance/third-party-lock.json").read_text())
             lock["runtime_toolchain_dependencies"]["renderer"]["artifact"]["name"] = name
+            if url is not None:
+                lock["runtime_toolchain_dependencies"]["renderer"]["artifact"]["url"] = url
             (root / "provenance/third-party-lock.json").write_text(json.dumps(lock))
             curl = root / "bin/curl"
             curl.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(root / 'curl-ran')!r}).write_text('x')\n")
@@ -39,6 +41,14 @@ class ArchiveName(unittest.TestCase):
                 self.assertEqual(run.returncode, 1, run.stdout)
                 self.assertFalse(curl_ran)
                 self.assertIn("single file name", run.stderr)
+
+    def test_non_https_or_option_like_urls_stop_before_curl(self) -> None:
+        for url in ("--output=/tmp/x", "-K/etc/passwd", "http://example.invalid/a.tar", "file:///etc/passwd", "https://a b"):
+            with self.subTest(url=url):
+                run, curl_ran = self.run_helper("skia.tar.gz", url)
+                self.assertEqual(run.returncode, 1, run.stdout)
+                self.assertFalse(curl_ran)
+                self.assertIn("must be https", run.stderr)
 
     def test_plain_basename_reaches_curl(self) -> None:
         run, curl_ran = self.run_helper("skia.tar.gz")

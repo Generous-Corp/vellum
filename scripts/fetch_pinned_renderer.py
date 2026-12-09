@@ -23,10 +23,15 @@ def main() -> int:
             or "/" in name or "\\" in name or "\0" in name or Path(name).name != name):
         print(f"fetch_pinned_renderer: archive name must be a single file name: {name!r}", file=sys.stderr)
         return 1
+    url = artifact["url"]
+    if not isinstance(url, str) or not url.startswith("https://") or any(c.isspace() for c in url):
+        print(f"fetch_pinned_renderer: archive URL must be https: {url!r}", file=sys.stderr)
+        return 1
     directory = Path(tempfile.mkdtemp(prefix="vellum-skia-")).resolve()
     archive = directory / name
     try:
-        subprocess.run(["curl", "-q", "-fL", artifact["url"], "-o", str(archive)], check=True)
+        subprocess.run(["curl", "-q", "-fL", "--proto", "=https", "--proto-redir", "=https",
+                        "--url", url, "-o", str(archive)], check=True)
         digest = hashlib.sha256()
         with archive.open("rb") as source:
             for chunk in iter(lambda: source.read(1024 * 1024), b""):
