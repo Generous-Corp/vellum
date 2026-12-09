@@ -58,11 +58,39 @@ foreach(_quiet_case IN ITEMS "Linux|riscv64|" "Linux|armv7l|" "Windows|x86|"
     endif()
 endforeach()
 
-# The lock reader runs on synthetic locks written to the work directory (the
-# repository lock has no non-macOS rows yet). Each case below is one rule of the
-# release/row contract that scripts/check_renderer_lock.py enforces too, run in
-# a child cmake so a FATAL_ERROR does not end this script.
-include("${CMAKE_CURRENT_LIST_DIR}/../gpu-runtime/cmake/GpuRuntimeRendererLock.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../gpu-runtime/cmake/GpuRuntimeGraphiteHost.cmake")
+
+function(assert_android_renderer abi archive_root)
+    set(CMAKE_ANDROID_ARCH_ABI "${abi}")
+    assert_platform("Android" "" "" "android-${abi}")
+    gpu_runtime_graphite_lock_platform("Android" "" "" key)
+    gpu_runtime_read_renderer_lock(PLATFORM "${key}" PREFIX locked)
+    if(NOT locked_URL STREQUAL
+            "https://github.com/danielraffel/skia-builder/releases/download/${locked_RELEASE}/skia-build-android-${abi}-gpu-release.zip"
+       OR NOT locked_ARCHIVE_ROOT STREQUAL archive_root)
+        message(FATAL_ERROR
+            "Android ${abi} selected ${locked_URL} at ${locked_ARCHIVE_ROOT}")
+    endif()
+endfunction()
+
+assert_android_renderer("arm64-v8a" "build/android-gpu/lib/Release")
+assert_android_renderer("x86_64" "build/android-gpu-x86_64/lib/Release")
+# The configured ABI takes precedence over an adapter's stale ABI value.
+set(CMAKE_ANDROID_ARCH_ABI "arm64-v8a")
+assert_platform("Android" "aarch64" "x86_64" "android-arm64-v8a")
+set(CMAKE_ANDROID_ARCH_ABI "armeabi-v7a")
+vellum_skia_dawn_platform_key("Android" "armv7" "arm64-v8a" _quiet_key QUIET)
+if(NOT _quiet_key STREQUAL "")
+    message(FATAL_ERROR "Unsupported Android ABI selected ${_quiet_key}")
+endif()
+unset(CMAKE_ANDROID_ARCH_ABI)
+vellum_skia_dawn_platform_key("Android" "x86_64" "" _quiet_key QUIET)
+if(NOT _quiet_key STREQUAL "")
+    message(FATAL_ERROR "Android without a target ABI selected ${_quiet_key}")
+endif()
+
+# The cases below use synthetic locks to exercise the release/row contract,
+# running each expected fatal error in a child cmake.
 if(NOT WORK_DIR)
     set(WORK_DIR "$ENV{TMPDIR}")
 endif()

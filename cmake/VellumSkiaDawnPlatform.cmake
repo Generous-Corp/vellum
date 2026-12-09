@@ -3,6 +3,10 @@
 # that treat the GPU as optional keep their "no device library" path.
 function(vellum_skia_dawn_platform_key system processor android_abi output)
     cmake_parse_arguments(PARSE_ARGV 4 ARG "QUIET" "" "")
+    # Prefer the ABI CMake configured for the target over the NDK adapter input.
+    if(system STREQUAL "Android" AND NOT "${CMAKE_ANDROID_ARCH_ABI}" STREQUAL "")
+        set(android_abi "${CMAKE_ANDROID_ARCH_ABI}")
+    endif()
     set(_ios_sdk "")
     if(system STREQUAL "iOS" AND
        (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
