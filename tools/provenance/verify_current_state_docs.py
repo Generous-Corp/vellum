@@ -139,11 +139,20 @@ def visible_image_source(source: str) -> bool:
 class InlineImage(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
-        self.source = ""
+        self.visible = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "img":
-            self.source = next((value or "" for name, value in attrs if name == "src"), "")
+        if tag != "img":
+            return
+        attributes = dict(attrs)
+        supported = {"src", "alt", "title", "width", "height"}
+        if len(attributes) != len(attrs) or attributes.keys() - supported:
+            return
+        for dimension in attributes.keys() & {"width", "height"}:
+            value = (attributes[dimension] or "").strip(" \t\n\r\f")
+            if re.fullmatch(r"0*[1-9][0-9]*", value) is None:
+                return
+        self.visible = visible_image_source(attributes.get("src") or "")
 
 
 def visible_label(tokens: list[dict]) -> bool:
@@ -159,7 +168,7 @@ def visible_label(tokens: list[dict]) -> bool:
             # Mistune emits each inline tag or comment as its own token.
             image = InlineImage()
             image.feed(token["raw"])
-            if visible_image_source(image.source):
+            if image.visible:
                 return True
         if kind in {"emphasis", "strong", "strikethrough"} and visible_label(token.get("children", [])):
             return True
