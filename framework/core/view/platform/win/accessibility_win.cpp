@@ -55,29 +55,34 @@ static long access_role_to_uia_type(View::AccessRole role) {
     return static_cast<long>(uia::role_to_control_type(role));
 }
 
-// ── Geometry: View → screen-space UiaRect ─────────────────────────────────
-// Mirror accessibility_mac.mm's root-relative walk, then offset by the HWND's
-// screen position. Windows UIA wants device-pixel screen coordinates.
-static UiaRect view_to_screen_rect(UiaSession* session, View* view) {
-    UiaRect r{0, 0, 0, 0};
-    if (!session || !session->hwnd || !view) return r;
+UiaClientTransform uia_dpi_transform(HWND hwnd) {
+    const UINT dpi = hwnd ? GetDpiForWindow(hwnd) : 0;
+    const double scale = dpi ? static_cast<double>(dpi) / USER_DEFAULT_SCREEN_DPI : 1.0;
+    return {scale, scale};
+}
 
-    float rx = 0, ry = 0;
-    View* v = view;
-    while (v) {
+struct UiaScreenTransform {
+    UiaClientTransform client;
+    POINT origin;
+};
+
+static bool screen_transform(const UiaSession& session, UiaScreenTransform& transform) {
+    transform.origin = {};
+    if (!session.hwnd || !ClientToScreen(session.hwnd, &transform.origin)) return false;
+    transform.client = session.transform ? session.transform() : uia_dpi_transform(session.hwnd);
+    return true;
+}
+
+static UiaRect view_to_screen_rect(const UiaScreenTransform& transform, const View& view) {
+    double rx = 0, ry = 0;
+    for (auto* v = &view; v; v = v->parent()) {
         rx += v->bounds().x;
         ry += v->bounds().y;
-        v = v->parent();
     }
-    auto b = view->bounds();
-
-    POINT origin{0, 0};
-    ClientToScreen(session->hwnd, &origin);  // client (0,0) → screen px
-    r.left   = static_cast<double>(origin.x) + rx;
-    r.top    = static_cast<double>(origin.y) + ry;
-    r.width  = static_cast<double>(b.width);
-    r.height = static_cast<double>(b.height);
-    return r;
+    const auto bounds = view.bounds();
+    return {transform.client.screen_x(rx, transform.origin.x),
+            transform.client.screen_y(ry, transform.origin.y),
+            bounds.width * transform.client.sx, bounds.height * transform.client.sy};
 }
 
 // ── PulpFragmentProvider method bodies ────────────────────────────────────
@@ -93,11 +98,8 @@ IFACEMETHODIMP PulpFragmentProvider::GetPropertyValue(PROPERTYID propertyId,
 
     switch (propertyId) {
         case UIA_NamePropertyId: {
-            const auto& label = v->access_label();
-            if (!label.empty()) {
-                pRetVal->vt = VT_BSTR;
-                pRetVal->bstrVal = make_bstr(label);
-            }
+            pRetVal->vt = VT_BSTR;
+            pRetVal->bstrVal = make_bstr(v->access_label());
             break;
         }
         case UIA_ControlTypePropertyId: {
@@ -145,15 +147,18 @@ IFACEMETHODIMP PulpFragmentProvider::GetPropertyValue(PROPERTYID propertyId,
                 supports_range_value(v) ? VARIANT_TRUE : VARIANT_FALSE;
             break;
         }
-        case UIA_ValueValuePropertyId: {
-            // Use the same value resolver as IValueProvider::get_Value.
-            const std::string value = accessibility_value_string(*v);
-            if (!value.empty()) {
+        case UIA_ValueValuePropertyId:
+            if (supports_value(v)) {
                 pRetVal->vt = VT_BSTR;
-                pRetVal->bstrVal = make_bstr(value);
+                pRetVal->bstrVal = make_bstr(accessibility_value_string(*v));
             }
             break;
-        }
+        case UIA_RangeValueValuePropertyId:
+            if (supports_range_value(v)) {
+                pRetVal->dblVal = value_iface(v)->get_current_value();
+                pRetVal->vt = VT_R8;
+            }
+            break;
         // UIA clients query toggle state only when the fragment implements
         // IToggleProvider. Checkboxes currently expose their role and name.
         case UIA_FrameworkIdPropertyId: {
@@ -210,6 +215,10 @@ IFACEMETHODIMP PulpFragmentProvider::Navigate(
             break;
         case NavigateDirection_NextSibling:
             *pRetVal = resolve(node_.next_sibling);
+            if (node_.parent_index == -1 && !*pRetVal) {
+                auto* host = session->host_provider.load(std::memory_order_acquire);
+                if (host) *pRetVal = find_uia_text(*host, session->hwnd, true);
+            }
             break;
         case NavigateDirection_PreviousSibling:
             *pRetVal = resolve(node_.prev_sibling);
@@ -244,7 +253,9 @@ IFACEMETHODIMP PulpFragmentProvider::get_BoundingRectangle(UiaRect* pRetVal) {
     if (!pRetVal) return E_POINTER;
     Call call(*this);
     if (!call) return UIA_E_ELEMENTNOTAVAILABLE;
-    *pRetVal = view_to_screen_rect(call.session(), call.view());
+    UiaScreenTransform transform;
+    *pRetVal = call.view() && screen_transform(*call.session(), transform)
+        ? view_to_screen_rect(transform, *call.view()) : UiaRect{};
     return S_OK;
 }
 
@@ -277,11 +288,8 @@ IFACEMETHODIMP PulpHostProvider::GetPropertyValue(PROPERTYID propertyId,
 
     switch (propertyId) {
         case UIA_NamePropertyId: {
-            const auto& label = session->root->access_label();
-            if (!label.empty()) {
-                pRetVal->vt = VT_BSTR;
-                pRetVal->bstrVal = make_bstr(label);
-            }
+            pRetVal->vt = VT_BSTR;
+            pRetVal->bstrVal = make_bstr(session->root->access_label());
             break;
         }
         case UIA_ControlTypePropertyId: {
@@ -320,38 +328,32 @@ IFACEMETHODIMP PulpHostProvider::get_HostRawElementProvider(
     return UiaHostProviderFromHwnd(call.session()->hwnd, pRetVal);
 }
 
+IRawElementProviderFragment* PulpHostProvider::view_child(bool first) {
+    Call call(*this);
+    if (!call) return nullptr;
+    auto fragments = call.session()->fragment_lifecycle.read();
+    if (!fragments) return nullptr;
+    const int index = first ? fragments.first_child() : fragments.last_child();
+    if (index < 0 || index >= static_cast<int>(fragments.providers().size())) return nullptr;
+    auto* child = fragments.providers()[static_cast<size_t>(index)];
+    if (child) child->AddRef();
+    return child;
+}
+
 IFACEMETHODIMP PulpHostProvider::Navigate(
     NavigateDirection direction, IRawElementProviderFragment** pRetVal) {
     if (!pRetVal) return E_POINTER;
     *pRetVal = nullptr;
     Call call(*this);
     if (!call) return UIA_E_ELEMENTNOTAVAILABLE;
-    UiaSession* session = call.session();
-    auto fragments = session->fragment_lifecycle.read();
-    if (!fragments) return S_OK;
-
-    auto resolve = [&](int idx) -> IRawElementProviderFragment* {
-        if (idx < 0 ||
-            idx >= static_cast<int>(fragments.providers().size())) return nullptr;
-        PulpFragmentProvider* f =
-            fragments.providers()[static_cast<size_t>(idx)];
-        if (!f) return nullptr;
-        f->AddRef();
-        return static_cast<IRawElementProviderFragment*>(f);
-    };
-
     switch (direction) {
         case NavigateDirection_FirstChild:
-            *pRetVal = resolve(fragments.first_child());
+            *pRetVal = view_child(true);
+            if (!*pRetVal) *pRetVal = find_uia_text(*this, call.session()->hwnd, true);
             break;
         case NavigateDirection_LastChild:
-            *pRetVal = resolve(fragments.last_child());
-            break;
-        case NavigateDirection_Parent:
-        case NavigateDirection_NextSibling:
-        case NavigateDirection_PreviousSibling:
-            // The fragment root has no parent or siblings within this
-            // provider, UIA links it to the HWND host above it.
+            *pRetVal = find_uia_text(*this, call.session()->hwnd, false);
+            if (!*pRetVal) *pRetVal = view_child(false);
             break;
         default:
             break;
@@ -364,7 +366,9 @@ IFACEMETHODIMP PulpHostProvider::get_BoundingRectangle(UiaRect* pRetVal) {
     Call call(*this);
     if (!call) return UIA_E_ELEMENTNOTAVAILABLE;
     // Fragment root bounds = the root View (the whole client area).
-    *pRetVal = view_to_screen_rect(call.session(), call.session()->root);
+    UiaScreenTransform transform;
+    *pRetVal = call.session()->root && screen_transform(*call.session(), transform)
+        ? view_to_screen_rect(transform, *call.session()->root) : UiaRect{};
     return S_OK;
 }
 
@@ -380,10 +384,12 @@ IFACEMETHODIMP PulpHostProvider::ElementProviderFromPoint(
     // Linear hit-test over fragments; deepest (last in DFS) match wins so
     // a child reports over its container. Fragment count is small (UI
     // widgets), so a scan is cheaper than maintaining a spatial index.
+    UiaScreenTransform transform;
+    if (!screen_transform(*session, transform)) return S_OK;
     PulpFragmentProvider* hit = nullptr;
     for (auto* f : fragments.providers()) {
         if (!f || !f->view()) continue;
-        UiaRect r = view_to_screen_rect(session, f->view());
+        UiaRect r = view_to_screen_rect(transform, *f->view());
         if (x >= r.left && x < r.left + r.width &&
             y >= r.top && y < r.top + r.height) {
             hit = f;  // keep scanning; later (deeper) wins
@@ -448,38 +454,29 @@ PulpFragmentProvider* fragment_for(UiaSession& session, View& target) {
     return nullptr;
 }
 
-void raise_event(IRawElementProviderSimple& provider, View* live_view,
-                 UiaAccessibilityEvent event) {
+void raise_property_changed(IRawElementProviderSimple& provider, PROPERTYID property) {
+    // The caller reports the change after mutating the View, so the previous
+    // value is unavailable. Read the new value from the same path clients use.
+    VARIANT old_value{}, new_value{};
+    if (SUCCEEDED(provider.GetPropertyValue(property, &new_value)) && new_value.vt != VT_EMPTY)
+        UiaRaiseAutomationPropertyChangedEvent(&provider, property, old_value, new_value);
+    VariantClear(&new_value);
+}
+
+void raise_event(IRawElementProviderSimple& provider, UiaAccessibilityEvent event) {
     switch (event) {
-        case UiaAccessibilityEvent::value_changed: {
-            VARIANT old_value, new_value;
-            VariantInit(&old_value);
-            VariantInit(&new_value);
-            if (live_view) {
-                const std::string value =
-                    accessibility_value_string(*live_view);
-                if (!value.empty()) {
-                    new_value.vt = VT_BSTR;
-                    new_value.bstrVal = make_bstr(value);
-                }
-            }
-            UiaRaiseAutomationPropertyChangedEvent(
-                &provider, UIA_ValueValuePropertyId, old_value, new_value);
-            VariantClear(&new_value);
+        case UiaAccessibilityEvent::value_changed:
+            // A slider can expose both patterns. Each property getter leaves
+            // the value unset when its pattern is unavailable.
+            raise_property_changed(provider, UIA_RangeValueValuePropertyId);
+            raise_property_changed(provider, UIA_ValueValuePropertyId);
             return;
-        }
         case UiaAccessibilityEvent::focus_changed:
-            UiaRaiseAutomationEvent(
-                &provider, UIA_AutomationFocusChangedEventId);
+            UiaRaiseAutomationEvent(&provider, UIA_AutomationFocusChangedEventId);
             return;
-        case UiaAccessibilityEvent::name_changed: {
-            VARIANT old_value, new_value;
-            VariantInit(&old_value);
-            VariantInit(&new_value);
-            UiaRaiseAutomationPropertyChangedEvent(
-                &provider, UIA_NamePropertyId, old_value, new_value);
+        case UiaAccessibilityEvent::name_changed:
+            raise_property_changed(provider, UIA_NamePropertyId);
             return;
-        }
     }
 }
 
@@ -505,7 +502,7 @@ void raise_uia_accessibility_event(void* handle, View& target,
         {
             PulpFragmentProvider::Call call(*fragment);
             if (call) {
-                raise_event(*fragment, call.view(), event);
+                raise_event(*fragment, event);
                 delivered = true;
             }
         }
@@ -514,14 +511,20 @@ void raise_uia_accessibility_event(void* handle, View& target,
     }
 
     PulpHostProvider::Call host_call(*host);
-    if (host_call) raise_event(*host, nullptr, event);
+    if (host_call && (&target == session->root || event == UiaAccessibilityEvent::focus_changed))
+        raise_event(*host, event);
 }
 
 // ── Lifecycle ────────────────────────────────────────────────────────────
 
 void* init_accessibility(View& root, void* hwnd) {
+    return init_uia_accessibility(root, static_cast<HWND>(hwnd), {});
+}
+
+void* init_uia_accessibility(View& root, HWND hwnd, UiaTransformSource transform) {
     auto* session = new UiaSession{};
-    session->hwnd = static_cast<HWND>(hwnd);
+    session->hwnd = hwnd;
+    session->transform = std::move(transform);
     session->root = &root;
     session->clients_listening = UiaClientsAreListening() ? true : false;
     // Build the fragment tree before publishing the host provider so a
@@ -616,8 +619,10 @@ void accessibility_tree_changed(void* handle) {
     session->fragment_lifecycle.rebuild(session, session->root);
     if (session->shutdown_requested) return;
     if (!UiaClientsAreListening()) return;
+    // Every old View fragment was retired. Clients must re-query the subtree
+    // after a replacement, whether children were added, removed or reordered.
     UiaRaiseStructureChangedEvent(
-        hp, StructureChangeType_ChildrenBulkAdded, nullptr, 0);
+        hp, StructureChangeType_ChildrenInvalidated, nullptr, 0);
 }
 
 void accessibility_tree_will_change(void* handle) {
@@ -696,9 +701,10 @@ LRESULT CALLBACK uia_window_subclass(HWND hwnd, UINT message, WPARAM wparam,
 } // namespace
 
 void install_uia_window_subclass(View& root, HWND hwnd,
-                                 AccessibilityRegistration& registration) {
+                                 AccessibilityRegistration& registration,
+                                 UiaTransformSource transform) {
     if (!hwnd) return;
-    registration = AccessibilityRegistration(init_accessibility(root, hwnd));
+    registration = AccessibilityRegistration(init_uia_accessibility(root, hwnd, std::move(transform)));
     if (!SetWindowSubclass(hwnd, uia_window_subclass, uia_subclass_id,
                            reinterpret_cast<DWORD_PTR>(&registration))) {
         registration.release();

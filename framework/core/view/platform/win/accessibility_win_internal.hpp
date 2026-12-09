@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vellum/platform/win32_sane.hpp>
+#include <functional>
 
 struct IRawElementProviderSimple;
 
@@ -12,8 +13,27 @@ class View;
 extern "C" LRESULT vellum_uia_handle_wm_getobject(void* handle, HWND hwnd,
                                                   WPARAM wparam, LPARAM lparam);
 
+// Root View coordinates to client pixels, before adding the HWND origin.
+struct UiaClientTransform {
+    double sx = 1.0;
+    double sy = 1.0;
+    double tx = 0.0;
+    double ty = 0.0;
+
+    constexpr double screen_x(double x, double origin) const {
+        return origin + tx + x * sx;
+    }
+    constexpr double screen_y(double y, double origin) const {
+        return origin + ty + y * sy;
+    }
+};
+
+using UiaTransformSource = std::function<UiaClientTransform()>;
+UiaClientTransform uia_dpi_transform(HWND hwnd);
+void* init_uia_accessibility(View& root, HWND hwnd, UiaTransformSource transform);
 void install_uia_window_subclass(View& root, HWND hwnd,
-                                 AccessibilityRegistration& registration);
+                                 AccessibilityRegistration& registration,
+                                 UiaTransformSource transform = {});
 
 using UiaDisconnectObserver = void (*)(IRawElementProviderSimple*);
 void set_uia_disconnect_observer_for_testing(UiaDisconnectObserver observer);

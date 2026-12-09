@@ -2702,8 +2702,11 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
         self.assertIn("      WINDOWS_ARCH: ${{ matrix.arch }}\n", job)
         self.assertIn("\n  workflow_dispatch:\n", text)
         self.assertNotIn("\n  merge_group:", text)
-        for path in ("framework/**", "tools/mirror/**", "provenance/framework/**",
-                     "provenance/mirror/**"):
+        for path in ("framework/**", "tools/mirror/**", "tools/framework-tests/**",
+                     "gpu-runtime/**", "provenance/framework/**", "provenance/mirror/**",
+                     "provenance/renderer-attestation.json",
+                     "provenance/renderer-platform-evidence.json",
+                     "provenance/third-party-lock.json"):
             self.assertEqual(text.count(f"      - '{path}'\n"), 2)
 
     def test_configure_passes_and_checks_the_matrix_profile(self) -> None:
@@ -2767,6 +2770,15 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
             cygpath = root / "cygpath"
             cygpath.write_text('#!/bin/sh\nprintf "%s\\n" "$2"\n', encoding="utf-8")
             cygpath.chmod(0o755)
+            python = root / "python3"
+            python.write_text(
+                f"#!{sys.executable}\n"
+                "import subprocess, sys\n"
+                "result = subprocess.run([sys.executable, *sys.argv[1:]], stdout=subprocess.PIPE)\n"
+                "sys.stdout.buffer.write(result.stdout.replace(b'\\n', b'\\r\\n'))\n"
+                "sys.exit(result.returncode)\n",
+                encoding="utf-8")
+            python.chmod(0o755)
             exports = root / "env"
             env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", RUNNER_TEMP=str(runner_temp),
                        GITHUB_ENV=str(exports))
@@ -2784,6 +2796,25 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(exports.read_text(),
                                          f"VELLUM_SKIA_ARCHIVE={runner_temp / row['asset']}\n")
+            for target, field, invalid in (
+                (lock["builder"], "repository", "https://github.com/example/other"),
+                (row, "release", "chrome/m1"),
+                (row, "asset", "skia-build-win-arm64-gpu-release.zip"),
+            ):
+                with self.subTest(field=field):
+                    exports.unlink(missing_ok=True)
+                    original = target[field]
+                    target[field] = invalid
+                    (renderer / "renderer-lock.json").write_text(json.dumps(lock), encoding="utf-8")
+                    target[field] = original
+                    result = subprocess.run(["bash", "-c", step], cwd=root, env=env,
+                                            capture_output=True, text=True, check=False)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("renderer lock names an unexpected Windows x64 asset",
+                                  result.stderr)
+                    self.assertEqual(result.stdout, "", "curl ran for a rejected lock")
+                    self.assertFalse(exports.exists())
+
 
 
 class NonInteractiveGitTests(unittest.TestCase):

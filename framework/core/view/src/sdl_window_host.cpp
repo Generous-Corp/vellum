@@ -118,7 +118,11 @@ class SdlWindowHostImpl : public SdlWindowHost {
         }
 #ifdef _WIN32
         install_uia_window_subclass(root_, static_cast<HWND>(native_content_view_handle()),
-                                    accessibility_);
+                                    accessibility_, [this] {
+            const auto size = paint_dimensions();
+            const auto viewport = paint_viewport(size);
+            return UiaClientTransform{viewport.sx, viewport.sy, viewport.tx, viewport.ty};
+        });
 #endif
     }
 
@@ -698,6 +702,43 @@ private:
         dispatcher_queue_.reset();
     }
 
+    struct PaintDimensions {
+        int width = 0;
+        int height = 0;
+        int pixel_width = 0;
+        int pixel_height = 0;
+    };
+
+    PaintDimensions paint_dimensions() const {
+        PaintDimensions size;
+        SDL_GetWindowSize(window_, &size.width, &size.height);
+        SDL_GetWindowSizeInPixels(window_, &size.pixel_width, &size.pixel_height);
+        if (size.pixel_width <= 0 || size.pixel_height <= 0) {
+            size.pixel_width = size.width;
+            size.pixel_height = size.height;
+        }
+        return size;
+    }
+
+    struct PaintViewport {
+        float sx = 1.0f;
+        float sy = 1.0f;
+        float tx = 0.0f;
+        float ty = 0.0f;
+    };
+
+    PaintViewport paint_viewport(PaintDimensions size) const {
+        const auto [w, h, pixel_w, pixel_h] = size;
+        if (design_width_ > 0.0f && design_height_ > 0.0f) {
+            const float scale = std::min(pixel_w / design_width_, pixel_h / design_height_);
+            return {scale, scale, (pixel_w - design_width_ * scale) * 0.5f,
+                    (pixel_h - design_height_ * scale) * 0.5f};
+        }
+        if (w > 0 && h > 0)
+            return {static_cast<float>(pixel_w) / w, static_cast<float>(pixel_h) / h};
+        return {};
+    }
+
     void render_frame() {
         if (!renderer_) return;
         PULP_TRACE_SCOPE_NAMED("render", "sdl_render_frame");
@@ -709,14 +750,8 @@ private:
         // already-rendered image a second time, so a fitted editor is cropped
         // at the right/bottom edge.  Keep layout/input in logical units, but
         // allocate and paint the surface in the actual pixel dimensions.
-        int w = 0, h = 0;
-        SDL_GetWindowSize(window_, &w, &h);
-        int pixel_w = 0, pixel_h = 0;
-        SDL_GetWindowSizeInPixels(window_, &pixel_w, &pixel_h);
-        if (pixel_w <= 0 || pixel_h <= 0) {
-            pixel_w = w;
-            pixel_h = h;
-        }
+        const auto dimensions = paint_dimensions();
+        const auto [w, h, pixel_w, pixel_h] = dimensions;
 
         // Use SDL renderer for basic clearing and present
         SDL_SetRenderDrawColor(renderer_, 30, 30, 46, 255);
@@ -739,23 +774,10 @@ private:
         }
         auto* skia = surface->getCanvas();
         const bool fitted = design_width_ > 0.0f && design_height_ > 0.0f;
-        float scale = 1.0f;
-        float tx = 0.0f;
-        float ty = 0.0f;
-        if (fitted) {
-            scale = std::min(static_cast<float>(pixel_w) / design_width_,
-                             static_cast<float>(pixel_h) / design_height_);
-            tx = (pixel_w - design_width_ * scale) * 0.5f;
-            ty = (pixel_h - design_height_ * scale) * 0.5f;
-            skia->save();
-            skia->translate(tx, ty);
-            skia->scale(scale, scale);
-        } else if (w > 0 && h > 0) {
-            // Non-fitted views still lay out in logical coordinates.  Apply
-            // the platform DPI transform before painting them into pixels.
-            skia->save();
-            skia->scale(static_cast<float>(pixel_w) / w, static_cast<float>(pixel_h) / h);
-        }
+        const auto viewport = paint_viewport(dimensions);
+        skia->save();
+        skia->translate(viewport.tx, viewport.ty);
+        skia->scale(viewport.sx, viewport.sy);
         {
             canvas::SkiaCanvas skia_canvas(skia);
             PULP_TRACE_SCOPE_NAMED("layout", "sdl_layout_and_paint");
@@ -764,8 +786,7 @@ private:
             root_.layout_children();
             root_.paint_all(skia_canvas);
         }
-        if (fitted || (w > 0 && h > 0))
-            skia->restore();
+        skia->restore();
         SkPixmap pixmap;
         if (!surface->peekPixels(&pixmap)) {
             SDL_RenderPresent(renderer_);

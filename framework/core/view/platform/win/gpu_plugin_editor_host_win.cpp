@@ -53,7 +53,13 @@ public:
                                 static_cast<int>(size_.height), nullptr, nullptr,
                                 GetModuleHandleW(nullptr), this);
         if (hwnd_)
-            accessibility_ = AccessibilityRegistration(init_accessibility(root_, hwnd_));
+            accessibility_ = AccessibilityRegistration(init_uia_accessibility(root_, hwnd_, [this] {
+                const double dpi = scale_factor();
+                float sx, sy, tx, ty;
+                if (!design_viewport_transform(sx, sy, tx, ty))
+                    return UiaClientTransform{dpi, dpi};
+                return UiaClientTransform{sx * dpi, sy * dpi, tx * dpi, ty * dpi};
+            }));
         else
             publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
     }
@@ -204,9 +210,7 @@ private:
     }
 
     float scale_factor() const {
-        const UINT dpi = hwnd_ ? GetDpiForWindow(hwnd_) : USER_DEFAULT_SCREEN_DPI;
-        return static_cast<float>(dpi ? dpi : USER_DEFAULT_SCREEN_DPI) /
-               static_cast<float>(USER_DEFAULT_SCREEN_DPI);
+        return static_cast<float>(uia_dpi_transform(hwnd_).sx);
     }
 
     void ensure_surface() {
