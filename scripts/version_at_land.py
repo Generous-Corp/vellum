@@ -346,7 +346,7 @@ def version_landing(root: Path, commit: str) -> str:
                                  "--batch-check=%(objectname) %(objecttype) %(rest)"],
                                 stdin=source, capture_output=True, text=True, check=True)
     answer = result.stdout.splitlines()
-    if len(answer) != len(specs):
+    if len(answer) != len(specs) or not result.stdout.endswith("\n"):
         raise VersionError("git answered a different number of objects than asked")
     objects: list[str | None] = []
     for row, (spec, line) in enumerate(zip(specs, answer)):

@@ -346,6 +346,7 @@ class VersionLanding(unittest.TestCase):
         for name, rewrite, message in (
                 ("hidden bump", hide_the_newest_bump, "continuity"),
                 ("both rows wrong", both_rows_wrong, "disagree with its history"),
+                ("truncated final row", lambda lines: "\n".join(lines), "different number of objects"),
                 ("wrong type", wrong_object_type, "unexpected line"),
                 ("rows from the wrong request", swapped_rows, "unexpected line")):
             with self.subTest(name), mock.patch.object(val.subprocess, "run", side_effect=answer_with(rewrite)):

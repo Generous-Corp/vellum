@@ -1960,7 +1960,7 @@ def framework_ports_native_errors(root: Path, added: dict[str, dict], pulp_root:
         batch = git_cat_file_batch(pulp_root, "--batch-check", "".join(f"{blob}\n" for blob in asked).encode())
         lines = batch.stdout.decode("utf-8", errors="replace").splitlines()
         unreadable = [f"{FRAMEWORK_PORTS}: Pulp checkout {pulp_root} could not be asked for the native rows' blobs"]
-        if batch.returncode != 0 or len(lines) != len(asked):
+        if batch.returncode != 0 or len(lines) != len(asked) or not batch.stdout.endswith(b"\n"):
             return unreadable
         # Every requested ID needs its own well-formed answer: "<id> missing" or "<id> blob <size>".
         # A mismatched or malformed line proves nothing about whether Pulp holds the blob.
@@ -2088,7 +2088,7 @@ def framework_record_texts(root: Path, records: list[dict], paths: set[str]) -> 
             offset = end + 1
             continue
         if (len(header) != 3 or header[0] != blob.encode() or header[1] != b"blob"
-                or not re.fullmatch(rb"0|[1-9][0-9]*", header[2])):
+                or not re.fullmatch(rb"0|[1-9][0-9]*", header[2]) or len(header[2]) > len(str(len(data)))):
             return {}, [malformed]
         size = int(header[2])
         stop = end + 1 + size

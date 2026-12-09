@@ -137,6 +137,7 @@ class FrameworkGitBatchTests(unittest.TestCase):
             "signed length": good.replace(f" blob {len(body)}".encode(), f" blob +{len(body)}".encode(), 1),
             "wrong type": good.replace(b" blob ", b" tree ", 1),
             "same-length different bytes": f"{oid} blob {len(body)}\n".encode() + b"int other;\n" + b"\n",
+            "oversized length": f"{oid} blob {'9' * 5000}\n".encode() + body + b"\n",
             "empty": b"",
         }.items():
             with self.subTest(name), self.fake_batch(bad):
@@ -157,7 +158,8 @@ class FrameworkGitBatchTests(unittest.TestCase):
         added = {"known.cpp": {"origin": "native"}}
         unreadable = f"{verify_extraction.FRAMEWORK_PORTS}: Pulp checkout {self.root} could not be asked"
         for name, line in {"other object": f"{other} blob 5\n", "garbled": "garbage\n", "no size": f"{oid} blob\n",
-                           "other missing": f"{other} missing\n", "signed size": f"{oid} blob +5\n", "not a blob": f"{oid} tree 12\n"}.items():
+                           "other missing": f"{other} missing\n", "signed size": f"{oid} blob +5\n", "not a blob": f"{oid} tree 12\n",
+                           "truncated final record": f"{oid} missing"}.items():
             with self.subTest(name), self.fake_batch(line.encode()):
                 errors = verify_extraction.framework_ports_native_errors(vellum, added, self.root)
                 self.assertEqual(len(errors), 1)
