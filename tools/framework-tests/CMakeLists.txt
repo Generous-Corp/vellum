@@ -903,7 +903,7 @@ if(WIN32)
     vellum_add_framework_test(windows-accessibility
         SOURCES windows_accessibility_test.cpp
         UNITS Vellum::MirrorView_core)
-    target_link_libraries(vellum-framework-windows-accessibility-test PRIVATE oleaut32)
+    target_link_libraries(vellum-framework-windows-accessibility-test PRIVATE ole32 oleaut32)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         windows_accessibility_test.cpp)

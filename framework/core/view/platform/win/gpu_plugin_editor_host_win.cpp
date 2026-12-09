@@ -3,9 +3,10 @@
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
+#include <vellum/view/accessibility_provider.hpp>
 #include <vellum/view/window_host.hpp>
 
-#include <windows.h>
+#include "accessibility_win_internal.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -51,13 +52,14 @@ public:
                                 0, 0, static_cast<int>(size_.width),
                                 static_cast<int>(size_.height), nullptr, nullptr,
                                 GetModuleHandleW(nullptr), this);
-        if (!hwnd_)
+        if (hwnd_)
+            accessibility_ = AccessibilityRegistration(init_accessibility(root_, hwnd_));
+        else
             publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
     }
 
     ~WinPluginViewHost() override {
-        if (hwnd_)
-            SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
+        destroying_ = true;
         invalidate_gpu_surface();
         skia_.reset();
         gpu_.reset();
@@ -185,6 +187,17 @@ public:
         repaint();
     }
 
+    LRESULT handle_get_object(HWND hwnd, WPARAM wparam, LPARAM lparam) {
+        return vellum_uia_handle_wm_getobject(accessibility_.get(), hwnd, wparam, lparam);
+    }
+
+    void handle_window_destroyed() {
+        hwnd_ = nullptr;
+        accessibility_.release();
+    }
+
+    bool is_destroying() const { return destroying_; }
+
 private:
     bool has_design_viewport() const {
         return design_width_ > 0.0f && design_height_ > 0.0f;
@@ -262,10 +275,12 @@ private:
 
     View& root_;
     HWND hwnd_ = nullptr;
+    AccessibilityRegistration accessibility_;
     Size size_{};
     uint32_t background_rgb_ = kEditorHostClearRgb;
     bool use_gpu_ = false;
     bool gpu_ready_ = false;
+    bool destroying_ = false;
     PresentPolicy present_policy_ = PresentPolicy::nonblocking;
     bool enable_gpu_timing_ = false;
     float design_width_ = 0.0f;
@@ -283,8 +298,16 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         host = static_cast<WinPluginViewHost*>(create->lpCreateParams);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(host));
     }
-    if (host) {
+    if (host && message == WM_NCDESTROY) {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        host->handle_window_destroyed();
+    }
+    if (host && message != WM_NCDESTROY && !host->is_destroying()) {
         switch (message) {
+        case WM_GETOBJECT:
+            if (const auto result = host->handle_get_object(hwnd, wparam, lparam))
+                return result;
+            break;
         case WM_PAINT: {
             PAINTSTRUCT paint{};
             BeginPaint(hwnd, &paint);
@@ -300,9 +323,6 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         case WM_DPICHANGED:
             host->handle_dpi_message();
             return 0;
-        case WM_NCDESTROY:
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            break;
         default:
             break;
         }

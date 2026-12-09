@@ -40,6 +40,7 @@
 #include <vellum/runtime/log.hpp>
 #include <vellum/platform/win32_sane.hpp>  // brings in ObjBase.h + oleidl.h
 #include <UIAutomation.h>
+#include <commctrl.h>
 #include <atomic>
 #include <cassert>
 #include <memory>
@@ -416,6 +417,8 @@ IFACEMETHODIMP PulpHostProvider::GetFocus(
 
 namespace {
 
+thread_local UiaDisconnectObserver disconnect_observer = nullptr;
+
 class HostProviderReference {
 public:
     explicit HostProviderReference(PulpHostProvider* provider)
@@ -481,6 +484,10 @@ void raise_event(IRawElementProviderSimple& provider, View* live_view,
 }
 
 }  // namespace
+
+void set_uia_disconnect_observer_for_testing(UiaDisconnectObserver observer) {
+    disconnect_observer = observer;
+}
 
 void raise_uia_accessibility_event(void* handle, View& target,
                                    UiaAccessibilityEvent event) {
@@ -589,6 +596,7 @@ void shutdown_accessibility(void* handle) {
         // not depend on that outbound COM call succeeding.
         hp->retire();
         UiaDisconnectProvider(hp);
+        if (disconnect_observer) disconnect_observer(hp);
         hp->Release();
     }
     runtime::log_info("Windows UIA: session shutdown");
@@ -657,17 +665,46 @@ extern "C" LRESULT vellum_uia_handle_wm_getobject(void* handle,
                                                   HWND hwnd,
                                                   WPARAM wParam,
                                                   LPARAM lParam) {
+    if (static_cast<LONG>(lParam) != UiaRootObjectId) return 0;
     auto* session = static_cast<UiaSession*>(handle);
-    if (!session) return 0;
-    // Acquire-load to pair with shutdown's exchange-release: once
-    // shutdown has nulled host_provider we must NOT republish a stale
-    // pointer to UIA. UIA would AddRef a provider we are about to release.
-    auto* hp = session->host_provider.load(std::memory_order_acquire);
+    UiaSessionOperation operation(session);
+    if (!operation) return 0;
+    HostProviderReference provider(session->host_provider.load(std::memory_order_acquire));
+    auto* hp = provider.get();
     if (!hp) return 0;
-    if (static_cast<long>(lParam) != UiaRootObjectId) return 0;
     return UiaReturnRawElementProvider(hwnd, wParam, lParam, hp);
 }
 
+namespace {
+
+constexpr UINT_PTR uia_subclass_id = 1;
+
+LRESULT CALLBACK uia_window_subclass(HWND hwnd, UINT message, WPARAM wparam,
+                                     LPARAM lparam, UINT_PTR id, DWORD_PTR data) {
+    auto& registration = *reinterpret_cast<AccessibilityRegistration*>(data);
+    if (message == WM_GETOBJECT) {
+        if (const auto result =
+                vellum_uia_handle_wm_getobject(registration.get(), hwnd, wparam, lparam))
+            return result;
+    } else if (message == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, uia_window_subclass, id);
+        registration.release();
+    }
+    return DefSubclassProc(hwnd, message, wparam, lparam);
+}
+
+} // namespace
+
+void install_uia_window_subclass(View& root, HWND hwnd,
+                                 AccessibilityRegistration& registration) {
+    if (!hwnd) return;
+    registration = AccessibilityRegistration(init_accessibility(root, hwnd));
+    if (!SetWindowSubclass(hwnd, uia_window_subclass, uia_subclass_id,
+                           reinterpret_cast<DWORD_PTR>(&registration))) {
+        registration.release();
+        runtime::log_error("Windows UIA: could not subclass the host window");
+    }
+}
 
 } // namespace vellum::view
 
