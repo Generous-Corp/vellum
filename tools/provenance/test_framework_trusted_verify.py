@@ -148,6 +148,8 @@ class BatchValidationTests(unittest.TestCase):
                         good.replace(b" blob 4", b" blob -4", 1),
                         good.replace(b" blob 4", b" blob 4000", 1),
                         good.replace(b" blob 4", b" blob 3", 1),
+                        good.replace(b"second", b"SECOND", 1),
+                        good.replace(b"a\x00\xff\n", b"b\x00\xff\n", 1),
                         good[:20], good[:-2], good[:-1], good + b"x",
                         good + records[0], records[1] + records[0],
                         records[0][:-1] + records[1]):
@@ -613,7 +615,11 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         # Every verdict post outside the trap.
         posts = [i for i, line in enumerate(lines) if re.search(r"\bpost_status (success|failure) ", line)
                  and "did not finish" not in line]
-        self.assertEqual(len(posts), 8)  # control: guard failure and three refusals before the judge, four verdicts after
+        # control: three refusals before the judge, four verdicts after. The guard's failure
+        # path posts nothing: ownership of the status is unconfirmed there.
+        self.assertEqual(len(posts), 7)
+        guard_failure = run[run.index("framework_trusted_verify.py newest-run"):run.index("post_status pending")]
+        self.assertNotIn("post_status", guard_failure)
         finishes = [i for i, line in enumerate(lines) if line.strip() == "finished=1"]
         self.assertGreater(max(finishes), max(posts))
         # Every verdict the step posts itself is marked finished before the
@@ -800,13 +806,14 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         self.assertIn("run 2 is newer than run 1", done.stdout)
         self.assertEqual(self.states(), [])
 
-    def test_an_unreadable_run_list_posts_a_failure_never_nothing(self):
+    def test_an_unreadable_run_list_posts_nothing_and_fails_the_job(self):
         (self.top / "runs.json").write_text("{", encoding="utf-8")
         work = Path(tempfile.mkdtemp(dir=self.top))
         done = subprocess.run(["bash", str(self.step)], cwd=work, env=self.environment(self.new_main),
                               capture_output=True, text=True, timeout=300)
         self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(self.states(), [("failure", "The newest-run check failed; rerun this job")])
+        # Ownership is unconfirmed: an older rerun must not replace the newest run's status.
+        self.assertEqual(self.states(), [])
 
     def legacy_main(self) -> str:
         """A main whose judge predates the newest-run command, as merge_group's base was for this change."""
@@ -1141,6 +1148,31 @@ class NewestRunGuardTests(unittest.TestCase):
         runs = [self.run_row(12, "2026-11-13T05:00:00Z"), self.run_row(11, "2026-11-13T05:00:00Z")]
         self.assertEqual(trusted.newest_run_decision(runs, 12), (True, 12))
         self.assertEqual(trusted.newest_run_decision(runs, 11), (False, 12))
+
+    def test_conflicting_rows_for_one_run_are_ambiguous(self):
+        runs = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(10, "2026-11-13T06:00:00Z"),
+                self.run_row(11, "2026-11-13T05:30:00Z")]
+        with self.assertRaisesRegex(trusted.InputError, "conflicting creation times"):
+            trusted.newest_run_decision(runs, 11)
+        # The same row twice is not a conflict, and the timestamp tie-break still holds.
+        same = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(10, "2026-11-13T05:00:00Z"),
+                self.run_row(11, "2026-11-13T05:00:00Z")]
+        self.assertEqual(trusted.newest_run_decision(same, 11), (True, 11))
+        # The same instant spelled two ways is one time, not a conflict.
+        self.assertEqual(trusted.newest_run_decision(
+            [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(10, "2026-11-13T06:00:00+01:00")], 10),
+            (True, 10))
+
+    def test_duplicate_ownership_fields_in_the_json_are_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            runs = Path(temporary, "runs.json")
+            for text in ('{"workflow_runs": [{"id": 10, "id": 11, "created_at": "2026-11-13T05:00:00Z"}]}',
+                         '{"workflow_runs": [{"id": 10, "created_at": "2026-11-13T05:00:00Z", '
+                         '"created_at": "2026-11-13T07:00:00Z"}]}',
+                         '{"workflow_runs": [], "workflow_runs": [{"id": 10, "created_at": "2026-11-13T05:00:00Z"}]}'):
+                runs.write_text(text, encoding="utf-8")
+                with self.subTest(text=text), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(trusted.main(["newest-run", "--runs-file", str(runs), "--run-id", "10"]), 2)
 
     def test_run_ids_must_be_exact_positive_integers(self):
         stamp = "2026-11-13T05:00:00Z"

@@ -1959,8 +1959,14 @@ def framework_ports_native_errors(root: Path, added: dict[str, dict], pulp_root:
         asked = sorted(set(native.values()))
         batch = git_cat_file_batch(pulp_root, "--batch-check", "".join(f"{blob}\n" for blob in asked).encode())
         lines = batch.stdout.decode("utf-8", errors="replace").splitlines()
+        unreadable = [f"{FRAMEWORK_PORTS}: Pulp checkout {pulp_root} could not be asked for the native rows' blobs"]
         if batch.returncode != 0 or len(lines) != len(asked):
-            return [f"{FRAMEWORK_PORTS}: Pulp checkout {pulp_root} could not be asked for the native rows' blobs"]
+            return unreadable
+        # Every requested ID needs its own well-formed answer: "<id> missing" or "<id> blob <size>".
+        # A mismatched or malformed line proves nothing about whether Pulp holds the blob.
+        for blob, line in zip(asked, lines):
+            if not (line == f"{blob} missing" or re.fullmatch(re.escape(blob) + r" [a-z]+ (?:0|[1-9][0-9]*)", line)):
+                return unreadable
         known |= {blob for blob, line in zip(asked, lines) if line.split()[1:2] == ["blob"]}
     known.discard(EMPTY_BLOB_SHA)
     return [f"{FRAMEWORK_PORTS}: {path} is added as native, but its bytes are a Pulp blob ({blob[:12]}); "
@@ -2073,16 +2079,25 @@ def framework_record_texts(root: Path, records: list[dict], paths: set[str]) -> 
     out: dict[str, str] = {}
     errors: list[str] = []
     data, offset = batch.stdout, 0
+    malformed = f"{FRAMEWORK_RESPELL}: the transfer record's blob batch is malformed"
     for path, blob in wanted:
         end = data.find(b"\n", offset)
         header = data[offset:end].split() if end >= 0 else []
-        if len(header) != 3 or header[1] != b"blob":
+        if len(header) == 2 and header[0] == blob.encode() and header[1] == b"missing":
             errors.append(f"{FRAMEWORK_RESPELL}: {path}'s transfer-record blob {blob[:12]} is not in this repository")
             offset = end + 1
             continue
+        if (len(header) != 3 or header[0] != blob.encode() or header[1] != b"blob"
+                or not re.fullmatch(rb"0|[1-9][0-9]*", header[2])):
+            return {}, [malformed]
         size = int(header[2])
-        out[path] = data[end + 1:end + 1 + size].decode("utf-8", errors="replace")
-        offset = end + 1 + size + 1
+        stop = end + 1 + size
+        if stop >= len(data) or data[stop:stop + 1] != b"\n":
+            return {}, [malformed]
+        out[path] = data[end + 1:stop].decode("utf-8", errors="replace")
+        offset = stop + 1
+    if offset != len(data):
+        return {}, [malformed]
     return out, errors
 
 

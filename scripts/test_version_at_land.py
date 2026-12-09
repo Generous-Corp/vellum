@@ -273,9 +273,9 @@ class VersionLanding(unittest.TestCase):
         bumped = CMAKE.format(v="0.1.11")
         landing = repo.land("release: 0.1.11", {"CMakeLists.txt": bumped})
         tip = repo.land("build: edit project comment", {"CMakeLists.txt": bumped + "# project\n"})
-        expected = "".join(f"{commit}:CMakeLists.txt\n{commit}^1:CMakeLists.txt\n"
-                           for commit in (tip, landing, initial)).encode("ascii")
-        batch = ["git", "-C", str(repo.root), "cat-file", "--batch-check=%(objectname)"]
+        specs = [f"{commit}{suffix}:CMakeLists.txt" for commit in (tip, landing, initial) for suffix in ("", "^1")]
+        expected = "".join(f"{spec} {row}\n" for row, spec in enumerate(specs)).encode("ascii")
+        batch = ["git", "-C", str(repo.root), "cat-file", "--batch-check=%(objectname) %(objecttype) %(rest)"]
         run_git = subprocess.run
 
         def inspect_batch(command, **kwargs):
@@ -291,6 +291,44 @@ class VersionLanding(unittest.TestCase):
         with mock.patch.object(val.subprocess, "run", side_effect=inspect_batch) as run:
             self.assertEqual(val.version_landing(repo.root, tip), landing)
         self.assertEqual(sum(call.args[0] == batch for call in run.call_args_list), 1)
+
+    def test_inconsistent_batch_cannot_select_an_older_bump(self) -> None:
+        repo = Repo(self)
+        older = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        newest = repo.land("release: 0.1.12", {"CMakeLists.txt": CMAKE.format(v="0.1.12")})
+        tip = repo.land("fix: unrelated", {"foundation/src/core.cpp": "int y;\n"})
+        self.assertEqual(val.version_landing(repo.root, tip), newest)  # control
+        run_git = subprocess.run
+        chain = repo.git("rev-list", "--first-parent", tip).split()
+
+        def answer_with(rewrite):
+            def run(command, **kwargs):
+                result = run_git(command, **kwargs)
+                if any("--batch-check" in part for part in command):
+                    result.stdout = rewrite(result.stdout.splitlines())
+                return result
+            return run
+
+        def hide_the_newest_bump(lines):
+            # Right row count, valid-looking rows, but the newest bump's file is reported unchanged.
+            index = 2 * chain.index(newest)
+            lines[index + 1] = lines[index]
+            return "\n".join(lines) + "\n"
+
+        def wrong_object_type(lines):
+            lines[0] = lines[0].replace(" blob ", " tree ")
+            return "\n".join(lines) + "\n"
+
+        def swapped_rows(lines):
+            lines[0], lines[1] = lines[1], lines[0]
+            return "\n".join(lines) + "\n"
+
+        for name, rewrite in (("hidden bump", hide_the_newest_bump), ("wrong type", wrong_object_type),
+                              ("rows from the wrong request", swapped_rows)):
+            with self.subTest(name), mock.patch.object(val.subprocess, "run", side_effect=answer_with(rewrite)):
+                with self.assertRaises(val.VersionError):
+                    val.version_landing(repo.root, tip)
+        self.assertNotEqual(older, newest)
 
 
 class Apply(unittest.TestCase):

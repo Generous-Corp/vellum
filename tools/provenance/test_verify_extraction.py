@@ -114,6 +114,56 @@ class FrameworkGitBatchTests(unittest.TestCase):
                                   f"bytes are a Pulp blob ({oid[:12]}); a row for Pulp content names its Pulp path "
                                   "and commits"])
 
+    def fake_batch(self, stdout: bytes):
+        return mock.patch.object(verify_extraction, "git_cat_file_batch",
+                                 return_value=subprocess.CompletedProcess([], 0, stdout, b""))
+
+    def test_transfer_record_reader_rejects_malformed_successful_responses(self) -> None:
+        body = b"int value;\n"
+        oid = self.store_blob(body)
+        other = verify_extraction.git_blob_sha(b"other\n")
+        records = [{"framework_path": "framework/a.cpp", "framework_git_blob_sha": oid}]
+        good = f"{oid} blob {len(body)}\n".encode() + body + b"\n"
+        with self.fake_batch(good):  # control
+            texts, errors = verify_extraction.framework_record_texts(self.root, records, {"framework/a.cpp"})
+        self.assertEqual((texts, errors), ({"framework/a.cpp": body.decode()}, []))
+        for name, bad in {
+            "other object": good.replace(oid.encode(), other.encode(), 1),
+            "short payload": good[:-3],
+            "no delimiter": good[:-1],
+            "wrong delimiter": good[:-1] + b"x",
+            "trailing data": good + b"x",
+            "inflated length": good.replace(f" blob {len(body)}".encode(), b" blob 4000", 1),
+            "signed length": good.replace(f" blob {len(body)}".encode(), f" blob +{len(body)}".encode(), 1),
+            "wrong type": good.replace(b" blob ", b" tree ", 1),
+            "empty": b"",
+        }.items():
+            with self.subTest(name), self.fake_batch(bad):
+                texts, errors = verify_extraction.framework_record_texts(self.root, records, {"framework/a.cpp"})
+                self.assertEqual(texts, {})
+                self.assertEqual(len(errors), 1, errors)
+        with self.fake_batch(f"{oid} missing\n".encode()):  # a missing blob stays its own error
+            _, errors = verify_extraction.framework_record_texts(self.root, records, {"framework/a.cpp"})
+        self.assertIn("is not in this repository", errors[0])
+
+    def test_native_row_check_rejects_malformed_successful_responses(self) -> None:
+        known = b"known bytes\n"
+        oid = verify_extraction.git_blob_sha(known)
+        other = verify_extraction.git_blob_sha(b"other\n")
+        vellum = self.root.parent / "vellum"
+        vellum.mkdir()
+        (vellum / "known.cpp").write_bytes(known)
+        added = {"known.cpp": {"origin": "native"}}
+        unreadable = f"{verify_extraction.FRAMEWORK_PORTS}: Pulp checkout {self.root} could not be asked"
+        for name, line in {"other object": f"{other} blob 5\n", "garbled": "garbage\n", "no size": f"{oid} blob\n",
+                           "other missing": f"{other} missing\n", "signed size": f"{oid} blob +5\n"}.items():
+            with self.subTest(name), self.fake_batch(line.encode()):
+                errors = verify_extraction.framework_ports_native_errors(vellum, added, self.root)
+                self.assertEqual(len(errors), 1)
+                self.assertTrue(errors[0].startswith(unreadable), errors)
+        with self.fake_batch(f"{oid} missing\n".encode()):  # the valid missing-object case clears the row
+            self.assertEqual(verify_extraction.framework_ports_native_errors(vellum, added, self.root), [])
+
 
 class VerifyExtractionTests(unittest.TestCase):
     def test_authority_phase_is_cross_bound_to_active_lock(self) -> None:

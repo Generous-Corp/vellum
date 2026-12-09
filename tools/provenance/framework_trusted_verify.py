@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import importlib.util
 import json
 import os
@@ -158,6 +159,11 @@ def materialize(source: Path, head: str, dest_parent: Path) -> Path:
         if end >= len(batch) or batch[end:end + 1] != b"\n":
             raise InputError(f"truncated batch payload or missing delimiter for {sha}")
         content = batch[start:end]
+        # The header names the requested object, but only the payload's own hash proves
+        # these are that object's bytes.
+        digest = hashlib.sha1 if object_format == "sha1" else hashlib.sha256
+        if digest(b"blob %d\0" % size + content).hexdigest() != sha:
+            raise InputError(f"the batch payload for {sha} does not hash to that object")
         offset = end + 1
         directory = dest
         for part in parts[:-1]:
@@ -236,10 +242,24 @@ def newest_run_decision(runs: object, own_run_id: object) -> tuple[bool, int]:
         except ValueError as exc:
             raise InputError("invalid run timestamp") from exc
         ranked.append((created, run["id"]))
+    # A run ID names one row; two rows for it with different creation times are ambiguous.
+    first_seen: dict[int, dt.datetime] = {}
+    for created, run_id in ranked:
+        if first_seen.setdefault(run_id, created) != created:
+            raise InputError(f"run {run_id} appears with conflicting creation times")
     if own not in {run_id for _, run_id in ranked}:
         raise InputError(f"run {own} is not in the run list")
     owner = max(ranked)[1]
     return owner == own, owner
+
+
+def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    result: dict = {}
+    for key, value in pairs:
+        if key in result:
+            raise InputError(f"the run list repeats the field {key!r}")
+        result[key] = value
+    return result
 
 
 def newest_run_main(argv: list[str]) -> int:
@@ -248,7 +268,7 @@ def newest_run_main(argv: list[str]) -> int:
     parser.add_argument("--run-id", required=True)
     args = parser.parse_args(argv)
     try:
-        document = json.loads(args.runs_file.read_text(encoding="utf-8"))
+        document = json.loads(args.runs_file.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
         runs = document.get("workflow_runs") if isinstance(document, dict) else None
         may_post, owner = newest_run_decision(runs, args.run_id)
     except (InputError, ValueError, OSError) as exc:

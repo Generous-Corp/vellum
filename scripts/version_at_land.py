@@ -334,19 +334,35 @@ def version_landing(root: Path, commit: str) -> str:
     chain = git(root, "rev-list", "--first-parent", commit).split()
     if not chain:
         raise VersionError(f"{commit} has no history")
-    query = "".join(f"{entry}:{CMAKELISTS}\n{entry}^1:{CMAKELISTS}\n" for entry in chain)
+    # Each request carries its row number after the spec; %(rest) echoes it back, so
+    # every answer is bound to the request that produced it.
+    specs = [f"{entry}{suffix}:{CMAKELISTS}" for entry in chain for suffix in ("", "^1")]
+    query = "".join(f"{spec} {row}\n" for row, spec in enumerate(specs))
     # Git can fill stdout before it finishes reading stdin.
     with tempfile.TemporaryFile() as source:
         source.write(query.encode("ascii"))
         source.seek(0)
-        result = subprocess.run(["git", "-C", str(root), "cat-file", "--batch-check=%(objectname)"],
+        result = subprocess.run(["git", "-C", str(root), "cat-file",
+                                 "--batch-check=%(objectname) %(objecttype) %(rest)"],
                                 stdin=source, capture_output=True, text=True, check=True)
     answer = result.stdout.splitlines()
-    if len(answer) != 2 * len(chain):
+    if len(answer) != len(specs):
         raise VersionError("git answered a different number of objects than asked")
+    objects: list[str | None] = []
+    for row, (spec, line) in enumerate(zip(specs, answer)):
+        if line == f"{spec} missing":
+            objects.append(None)
+        elif match := re.fullmatch(rf"([0-9a-f]{{40}}|[0-9a-f]{{64}}) blob {row}", line):
+            objects.append(match[1])
+        else:
+            raise VersionError(f"git answered row {row} ({spec}) with an unexpected line: {line!r}")
+    # First-parent continuity: an entry's parent file is the next chain entry's own file.
+    for index in range(len(chain) - 1):
+        if objects[2 * index + 1] != objects[2 * index + 2]:
+            raise VersionError(f"git's answers break first-parent continuity at {chain[index]}")
     for index, entry in enumerate(chain):
-        mine, parent = answer[2 * index], answer[2 * index + 1]
-        if mine.endswith(" missing"):
+        mine, parent = objects[2 * index], objects[2 * index + 1]
+        if mine is None:
             break
         if mine != parent and version_of(root, entry) != version_of(root, f"{entry}^1"):
             return entry
