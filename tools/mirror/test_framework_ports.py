@@ -470,6 +470,20 @@ class PlatformScopeTest(unittest.TestCase):
         self.assertEqual(scopes, {path: frozenset(r.get("platforms", ["macos-arm64"]))
                                   for path, r in active_rows.items()})
 
+    def test_linux_platform_sources_keep_both_architectures(self) -> None:
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        expected = frozenset({"linux-x64", "linux-arm64"})
+        for path in (
+            "framework/core/events/platform/linux/avahi_backend.cpp",
+            "framework/core/events/platform/linux/libnotify_backend.cpp",
+            "framework/core/platform/platform/linux/clipboard_linux.cpp",
+            "framework/core/platform/platform/linux/environment_linux.cpp",
+            "framework/core/platform/platform/linux/file_dialog_portal_linux.cpp",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(scopes.get(path), expected)
+
     def test_shared_linux_sources_keep_macos_scope(self) -> None:
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
