@@ -22,9 +22,10 @@ CLI-generated `.app` bundles require macOS 15.0 or later.
 CMake library deployment targets vary by release.
 The `v0.1.6` SDK in this example targets macOS 15.0 or later.
 Install [GitHub CLI 2.75.0 or newer](https://cli.github.com/) and authenticate with
-`gh auth login`, or provide `GH_TOKEN`/`GITHUB_TOKEN` for unattended use. The
-minimum version provides the immutable-release verification commands required
-by the installer.
+`gh auth login --hostname github.com`, or provide `GH_TOKEN`/`GITHUB_TOKEN` for
+unattended use. The recipes and their installer subprocesses use `github.com`.
+The minimum CLI version provides the immutable-release verification commands
+required by the installer.
 
 Verified archive and release installation is currently exposed only through
 `install.sh` on the supported macOS target. `install.ps1` supports explicit
@@ -36,11 +37,13 @@ Each step runs only if the one before it succeeded, so a failed verification
 never reaches `sh`:
 
 ```sh
-bootstrap_dir="$(mktemp -d)"
-gh release download v0.1.6 \
-  --repo Generous-Corp/vellum \
-  --pattern install.sh \
-  --dir "$bootstrap_dir" &&
+(
+  export GH_HOST=github.com &&
+  bootstrap_dir="$(mktemp -d)" &&
+  gh release download v0.1.6 \
+    --repo Generous-Corp/vellum \
+    --pattern install.sh \
+    --dir "$bootstrap_dir" &&
   gh release verify-asset v0.1.6 "$bootstrap_dir/install.sh" \
     --repo Generous-Corp/vellum &&
   sh "$bootstrap_dir/install.sh" --version 0.1.6 \
@@ -50,6 +53,7 @@ gh release download v0.1.6 \
   vellum create "Vellum Hello" --directory "$app_dir" &&
   cd "$app_dir" &&
   vellum run --no-build
+)
 ```
 
 The README quick start scans up to 100 recent releases, excludes drafts
@@ -68,38 +72,33 @@ For a cautious bootstrap, download the release manifest and both scripts,
 extract only their exact basename entries, require exactly one row for each
 bootstrap file, and verify them before execution:
 
-The checks run in a subshell with `set -e`, and the installer runs only if
-that subshell exits 0. The subshell is its own command, not part of an `&&`
-list, because a shell ignores `set -e` inside a list it is testing:
-
 ```sh
-bootstrap_dir="$(mktemp -d)"
 (
-  set -e
+  export GH_HOST=github.com || exit "$?"
+  bootstrap_dir="$(mktemp -d)" || exit "$?"
   gh release download v0.1.6 \
     --repo Generous-Corp/vellum \
     --pattern SHA256SUMS \
     --pattern install.sh \
     --pattern install_core.py \
-    --dir "$bootstrap_dir"
+    --dir "$bootstrap_dir" || exit "$?"
   for asset in install.sh install_core.py SHA256SUMS
   do
     gh release verify-asset v0.1.6 "$bootstrap_dir/$asset" \
-      --repo Generous-Corp/vellum
+      --repo Generous-Corp/vellum || exit "$?"
   done
-  cd "$bootstrap_dir"
+  cd "$bootstrap_dir" &&
   awk '$2 == "install.sh" || $2 == "*install.sh"' \
-    SHA256SUMS > install.sh.sha256
+    SHA256SUMS > install.sh.sha256 &&
   awk '$2 == "install_core.py" || $2 == "*install_core.py"' \
-    SHA256SUMS > install_core.py.sha256
-  test "$(awk 'END { print NR }' install.sh.sha256)" -eq 1
-  test "$(awk 'END { print NR }' install_core.py.sha256)" -eq 1
-  cat install.sh.sha256 install_core.py.sha256 > bootstrap.sha256
-  shasum -a 256 -c bootstrap.sha256
+    SHA256SUMS > install_core.py.sha256 &&
+  awk 'END { exit (NR != 1) }' install.sh.sha256 &&
+  awk 'END { exit (NR != 1) }' install_core.py.sha256 &&
+  cat install.sh.sha256 install_core.py.sha256 > bootstrap.sha256 &&
+  shasum -a 256 -c bootstrap.sha256 &&
+  sh ./install.sh --version 0.1.6 \
+    --release-base-url https://github.com/Generous-Corp/vellum/releases/download
 )
-verified=$?
-test "$verified" -eq 0 && sh "$bootstrap_dir/install.sh" --version 0.1.6 \
-  --release-base-url https://github.com/Generous-Corp/vellum/releases/download
 ```
 
 Do not replace either flow with `curl | sh`: anonymous `curl` does not perform
@@ -353,9 +352,12 @@ After authenticated download, independently inspect GitHub's release
 verification and asset digest:
 
 ```sh
-gh release verify v0.1.6 --repo Generous-Corp/vellum
-gh release verify-asset v0.1.6 ./vellum-sdk-0.1.6-darwin-arm64.tar.gz \
-  --repo Generous-Corp/vellum
+(
+  export GH_HOST=github.com &&
+  gh release verify v0.1.6 --repo Generous-Corp/vellum &&
+  gh release verify-asset v0.1.6 ./vellum-sdk-0.1.6-darwin-arm64.tar.gz \
+    --repo Generous-Corp/vellum
+)
 ```
 
 `release-trust.json` records the exact tag and source commit, the trusted-key

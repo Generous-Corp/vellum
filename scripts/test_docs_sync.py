@@ -146,6 +146,33 @@ on: push
             ])
             self.assertEqual(docs_sync.load(self.write_rows(directory, [row]), root), [row])
 
+    def test_workflow_jobs_resolve_aliases_at_validated_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflows = root / docs_sync.WORKFLOWS
+            workflows.mkdir(parents=True)
+            (workflows / "fixture.yml").write_text(
+                """anchors:
+  group: &group gpu
+  label: &label self-hosted
+  labels: &labels [*label, macOS]
+  runner: &runner {group: *group, labels: *labels}
+  command: &command echo ok
+  action: &action actions/checkout@v4
+  step: &step {run: *command}
+  steps: &steps [*step, {uses: *action}]
+  reusable: &reusable ./.github/workflows/shared.yml
+  jobs: &jobs
+    first: &job {runs-on: *runner, steps: *steps}
+    second: *job
+    third: {uses: *reusable}
+jobs: *jobs
+""",
+                encoding="utf-8",
+            )
+            self.assertEqual(docs_sync.workflow_jobs(root, "fixture.yml"),
+                             {"first", "second", "third"})
+
     def test_workflow_evidence_rejects_invalid_jobs_and_documents(self) -> None:
         steps = "steps: [{run: echo ok}]"
         runner_job = f"{{runs-on: ubuntu-latest, {steps}}}"
@@ -169,6 +196,23 @@ on: push
             "duplicate anchored runner field": (
                 "env: {anchor: &runner {group: first, group: second}}\n"
                 f"jobs: {{fixture: {{runs-on: *runner, {steps}}}}}\n"
+            ),
+            "duplicate anchored step field": (
+                "env: {anchor: &step {run: echo first, run: echo second}}\n"
+                "jobs: {fixture: {runs-on: ubuntu-latest, steps: [*step]}}\n"
+            ),
+            "aliased boolean runner label": (
+                "env: {anchor: &label true}\n"
+                f"jobs: {{fixture: {{runs-on: [*label], {steps}}}}}\n"
+            ),
+            "aliased boolean step action": (
+                "env: {anchor: &action true}\n"
+                "jobs: {fixture: {runs-on: ubuntu-latest, steps: [{uses: *action}]}}\n"
+            ),
+            "unknown alias outside validated fields": "env: {anchor: *missing}\n" + valid,
+            "forward alias": "env: {anchor: *later}\n" + valid + "name: &later fixture\n",
+            "self-referential runner sequence": (
+                f"jobs: {{fixture: {{runs-on: &runner [*runner], {steps}}}}}\n"
             ),
             "malformed reusable reference": "jobs: {fixture: {uses: invalid}}\n",
             "remote workflow without ref": "jobs: {fixture: {uses: owner/repo/.github/workflows/shared.yml}}\n",

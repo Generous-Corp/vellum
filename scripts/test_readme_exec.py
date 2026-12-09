@@ -82,7 +82,8 @@ class Tests(unittest.TestCase):
             evidence=(path/"timings.json").read_text()
             self.assertIn('"manualBlockCount": 1',evidence)
             self.assertIn('"requires-user-supplied-export"',evidence)
-    def run_quick_start(self, *, releases, shell, verify_ok=True, lookup_ok=True, mktemp_ok=True):
+    def run_quick_start(self, *, releases, shell, verify_ok=True, lookup_ok=True, mktemp_ok=True,
+                        gh_host="github.com"):
         """Exercise the actual README block with stubbed release metadata and downloads."""
         block = next(b for b in r.parse(r.README) if b["id"] == "release-install-create-run")
         with tempfile.TemporaryDirectory() as directory:
@@ -94,6 +95,7 @@ class Tests(unittest.TestCase):
             (root / "releases.json").write_text(json.dumps(releases))
             self.stub(bin_dir / "gh", f"""#!{sys.executable}
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -101,6 +103,8 @@ args = sys.argv[1:]
 releases = json.loads(Path("releases.json").read_text())
 with Path("gh-calls").open("a") as log:
     log.write(" ".join(args) + "\\n")
+if os.environ.get("GH_HOST") != "github.com":
+    sys.exit("unexpected GitHub host")
 if args[:2] == ["release", "list"]:
     if not {lookup_ok!r}:
         print("v1.2.3" if "--jq" in args else json.dumps([{{"tagName": "v1.2.3"}}]))
@@ -128,9 +132,11 @@ elif args[0] == "api":
 elif args[:2] == ["release", "download"]:
     directory = Path(args[args.index("--dir") + 1])
     (directory / "install.sh").write_text(
-        'touch installer-ran\\nprintf "%s\\\\n" "$VELLUM_RELEASE_BASE_URL" "$@" > installer-args\\n')
+        'gh installer-host-check && touch installer-ran\\nprintf "%s\\\\n" "$VELLUM_RELEASE_BASE_URL" "$@" > installer-args\\n')
 elif args[:2] == ["release", "verify-asset"]:
     sys.exit({0 if verify_ok else 1})
+elif args == ["installer-host-check"]:
+    sys.exit(0)
 else:
     sys.exit(2)
 """)
@@ -139,9 +145,14 @@ else:
             if not mktemp_ok:
                 self.stub(bin_dir / "mktemp", "#!/bin/sh\nexit 3\n")
             args = ["bash", "-euo", "pipefail"] if shell == "exec" else ["bash"]
+            command = block["command"] + (
+                '\nstatus=$?\ntest "$GH_HOST" = "$INHERITED_GH_HOST" || exit 8\nexit "$status"'
+            )
             run = subprocess.run(
-                [*args, "-c", block["command"]], cwd=root,
-                env={**self.stub_env(root), "VELLUM_RELEASE_BASE_URL": "https://mirror.invalid"},
+                [*args, "-c", command], cwd=root,
+                env={**self.stub_env(root), "GH_HOST": gh_host,
+                     "INHERITED_GH_HOST": gh_host,
+                     "VELLUM_RELEASE_BASE_URL": "https://mirror.invalid"},
                 capture_output=True, text=True,
             )
             installer_args = (root / "installer-args").read_text().splitlines() if marker.exists() else []
@@ -207,6 +218,109 @@ printf '%s\n' "$1" >> "$HOME/walkthrough-calls"
                                                   "https://github.com/Generous-Corp/vellum/releases/download"])
                 self.assertIn("release download v2.0.0", calls)
                 self.assertIn("release verify-asset v2.0.0", calls)
+
+    def test_quick_start_pins_host_through_the_installer(self):
+        run, installer_args, calls = self.run_quick_start(
+            releases=[{"tagName": "v1.2.3"}], shell="interactive",
+            gh_host="enterprise.example.invalid",
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue(installer_args)
+        self.assertEqual([line.split()[0] for line in calls.splitlines()],
+                         ["release", "api", "release", "release", "installer-host-check"])
+
+    @staticmethod
+    def guide_install_recipes():
+        guide = (r.ROOT / "docs/cli/install-artifact.md").read_text(encoding="utf-8")
+        tagged = guide.split("## Tagged-release installation", 1)[1]
+        recipes = re.findall(r"^```sh\n(.*?)^```", tagged, re.MULTILINE | re.DOTALL)
+        return recipes[:2]
+
+    def test_guide_install_recipes_stop_at_failed_mktemp(self):
+        recipes = self.guide_install_recipes()
+        self.assertEqual(len(recipes), 2)
+        for index, recipe in enumerate(recipes):
+            with self.subTest(recipe=index), tempfile.TemporaryDirectory() as directory:
+                trace = """
+mktemp() { return 3; }
+gh() { echo gh; return 7; }
+cd() { echo cd; return 7; }
+awk() { echo awk; return 7; }
+cat() { echo cat; return 7; }
+shasum() { echo shasum; return 7; }
+sh() { echo sh; return 7; }
+vellum() { echo vellum; return 7; }
+"""
+                run = subprocess.run(
+                    ["/bin/sh", "-c", trace + recipe], cwd=directory,
+                    capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual(run.stdout, "")
+                self.assertEqual(run.returncode, 3, run.stderr)
+                self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_guide_installer_inherits_only_the_scoped_official_host(self):
+        for index, recipe in enumerate(self.guide_install_recipes()):
+            for verify_status in (0, 6):
+                with self.subTest(recipe=index, verify_status=verify_status):
+                    self.check_guide_installer_host(recipe, verify_status)
+
+    def test_cautious_guide_rejects_duplicate_and_wrong_bootstrap_checksums(self):
+        recipe = self.guide_install_recipes()[1]
+        for manifest_case in ("duplicate", "wrong digest"):
+            with self.subTest(manifest=manifest_case):
+                self.check_guide_installer_host(recipe, 0, manifest_case=manifest_case)
+
+    def check_guide_installer_host(self, recipe, verify_status, *, manifest_case="valid"):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "bin").mkdir()
+            installer = b'gh installer-host-check && printf "%s\\n" "$@" > "$HOME/installer-args"\n'
+            core = b"installer core fixture\n"
+            (root / "install.sh").write_bytes(installer)
+            (root / "install_core.py").write_bytes(core)
+            installer_row = f"{hashlib.sha256(installer).hexdigest()}  install.sh\n"
+            manifest = installer_row + f"{hashlib.sha256(core).hexdigest()}  install_core.py\n"
+            if manifest_case == "duplicate":
+                manifest += installer_row
+            elif manifest_case == "wrong digest":
+                manifest = manifest.replace(hashlib.sha256(installer).hexdigest(), "0" * 64)
+            (root / "SHA256SUMS").write_text(manifest)
+            self.stub(root / "bin/gh", f"""#!/bin/sh
+[ "$GH_HOST" = github.com ] || exit 7
+if [ "$1" = installer-host-check ]; then
+    exit 0
+fi
+case "$2" in
+    download)
+        while [ "$1" != --dir ]; do shift; done
+        cp "$HOME/install.sh" "$HOME/install_core.py" "$HOME/SHA256SUMS" "$2"
+        ;;
+    verify-asset) exit {verify_status} ;;
+    *) exit 7 ;;
+esac
+""")
+            self.stub(root / "bin/vellum",
+                      '#!/bin/sh\n[ "$1" = create ] && mkdir -p "$4"\nexit 0\n')
+            command = recipe + (
+                '\nstatus=$?\ntest "$GH_HOST" = enterprise.example.invalid || exit 8\nexit "$status"'
+            )
+            run = subprocess.run(
+                ["/bin/sh", "-c", command], cwd=root,
+                env={**self.stub_env(root), "GH_HOST": "enterprise.example.invalid",
+                     "VELLUM_RELEASE_BASE_URL": "https://mirror.invalid"},
+                capture_output=True, text=True, timeout=20,
+            )
+            expected_status = verify_status if manifest_case == "valid" else 1
+            self.assertEqual(run.returncode, expected_status, run.stderr)
+            installer_args = root / "installer-args"
+            if expected_status:
+                self.assertFalse(installer_args.exists())
+            else:
+                self.assertEqual(installer_args.read_text().splitlines(), [
+                    "--version", "0.1.6", "--release-base-url",
+                    "https://github.com/Generous-Corp/vellum/releases/download",
+                ])
 
     def test_quick_start_skips_newer_stable_non_sdk_releases(self):
         releases = [

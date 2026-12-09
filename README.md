@@ -91,21 +91,25 @@ can compose optional Remotion review clips outside the Vellum SDK.
 
 You need a Mac with Apple silicon on macOS 15.0 or later, Python 3.9 or later,
 and [GitHub CLI](https://cli.github.com/) 2.75 or later, signed in with
-`gh auth login` or given `GH_TOKEN`. The SDK bundles its own Node runtime and
-build tools.
+`gh auth login --hostname github.com` or given `GH_TOKEN`. The SDK bundles its
+own Node runtime and build tools. The commands below use `github.com` even if
+your terminal defaults to another GitHub host.
 
 Check the machine:
 
 <!-- readme-exec: id=release-prerequisites profile=clean-release -->
 ```sh
-test "$(uname -s)" = Darwin
-test "$(uname -m)" = arm64
-test "$(sw_vers -productVersion | awk -F. '{ print $1 }')" -ge 15
-python3 -c 'import sys; assert sys.version_info >= (3, 9)'
-command -v gh >/dev/null
-gh --version
-gh release verify-asset --help >/dev/null
-gh auth status --hostname github.com
+(
+  export GH_HOST=github.com &&
+  test "$(uname -s)" = Darwin &&
+  test "$(uname -m)" = arm64 &&
+  test "$(sw_vers -productVersion | awk -F. '{ print $1 }')" -ge 15 &&
+  python3 -c 'import sys; assert sys.version_info >= (3, 9)' &&
+  command -v gh >/dev/null &&
+  gh --version &&
+  gh release verify-asset --help >/dev/null &&
+  gh auth status --hostname github.com
+)
 ```
 
 Install the newest published SDK, then create and run an app. Each step
@@ -113,8 +117,10 @@ runs only if the one before it succeeded:
 
 <!-- readme-exec: id=release-install-create-run profile=clean-release -->
 ```sh
-releases="$(gh release list --repo Generous-Corp/vellum --exclude-drafts \
-  --exclude-pre-releases --limit 100 --json tagName)" &&
+(
+  export GH_HOST=github.com &&
+  releases="$(gh release list --repo Generous-Corp/vellum --exclude-drafts \
+    --exclude-pre-releases --limit 100 --json tagName)" &&
   tag="$(python3 -I -c '
 import json, re, subprocess, sys
 
@@ -153,6 +159,7 @@ RELEASES
   vellum create "Vellum Hello" --directory "$app_dir" &&
   cd "$app_dir" &&
   vellum run --no-build
+)
 ```
 
 Installation requires a published, immutable SDK release with a

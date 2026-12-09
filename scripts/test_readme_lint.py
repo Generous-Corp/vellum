@@ -145,7 +145,7 @@ class Tests(unittest.TestCase):
     def test_installer_example_uses_the_tagged_cmake_floor(self) -> None:
         root = readme_lint.ROOT
         guide = (root / "docs/cli/install-artifact.md").read_text(encoding="utf-8")
-        tag = re.search(r"^gh release download (v[0-9.]+)", guide, re.M)
+        tag = re.search(r"^ +gh release download (v[0-9.]+)", guide, re.M)
         self.assertIsNotNone(tag)
         cmake = subprocess.check_output(
             ["git", "show", f"{tag[1]}:CMakeLists.txt"], cwd=root, text=True,
@@ -169,12 +169,12 @@ class Tests(unittest.TestCase):
                 )
                 self.assertNotIn("any tag", prose)
         examples = guide.split("## Tagged-release installation", 1)[1].split("\n## ", 1)[0]
-        versions = re.findall(r"install\.sh\" --version (\S+)", examples)
+        versions = re.findall(r'install\.sh"? --version (\S+)', examples)
         self.assertEqual(len(versions), 2)
         self.assertRegex(versions[0], r"^[0-9]+\.[0-9]+\.[0-9]+$")
         self.assertEqual(versions, [versions[0]] * 2)
         official_base = "https://github.com/Generous-Corp/vellum/releases/download"
-        invocations = re.findall(r'install\.sh" --version [^\n]* \\\n\s*--release-base-url (\S+)', examples)
+        invocations = re.findall(r'install\.sh"? --version [^\n]* \\\n\s*--release-base-url (\S+)', examples)
         self.assertEqual(invocations, [official_base] * 2)
         for command, count in (("download", 2), ("verify-asset", 3)):
             tags = re.findall(rf"gh release {command} (\S+)", examples)

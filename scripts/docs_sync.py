@@ -65,18 +65,20 @@ def workflow_jobs(root: Path, workflow: str) -> set[str]:
         false
       end
 
-      def runner_labels?(node)
+      def runner_labels?(node, resolve)
+        node = resolve.call(node)
         return nonempty_string?(node) unless node.is_a?(Psych::Nodes::Sequence)
-        !node.children.empty? && node.children.all? { |label| nonempty_string?(label) }
+        !node.children.empty? && node.children.all? { |label| nonempty_string?(resolve.call(label)) }
       end
 
-      def runner_declaration?(node)
-        return runner_labels?(node) unless node.is_a?(Psych::Nodes::Mapping)
-        entries = mapping_entries(node)
+      def runner_declaration?(node, mappings, resolve)
+        node = resolve.call(node)
+        entries = mappings[node]
+        return runner_labels?(node, resolve) unless entries
         !entries.empty? && entries.all? do |key, value|
           case key
-          when "group" then nonempty_string?(value)
-          when "labels" then runner_labels?(value)
+          when "group" then nonempty_string?(resolve.call(value))
+          when "labels" then runner_labels?(value, resolve)
           else false
           end
         end
@@ -91,36 +93,40 @@ def workflow_jobs(root: Path, workflow: str) -> set[str]:
       alias_targets = {}
       root.each do |node|
         if node.is_a?(Psych::Nodes::Alias)
-          alias_targets[node] = anchors.fetch(node.anchor, node)
+          alias_targets[node] = anchors.fetch(node.anchor) do
+            abort "unknown alias #{node.anchor.inspect} at line #{node.start_line + 1}"
+          end
         elsif node.respond_to?(:anchor) && node.anchor
           anchors[node.anchor] = node
         end
       end
-      jobs = mappings[mappings.fetch(root)["jobs"]]
+      resolve = ->(node) { alias_targets.fetch(node, node) }
+      jobs = mappings[resolve.call(mappings.fetch(root)["jobs"])]
       abort "expected a jobs mapping" unless jobs
       jobs.each do |id, node|
         abort "invalid job id #{id.inspect}" unless id.match?(/\A[A-Za-z_][A-Za-z0-9_-]*\z/)
-        job = mappings[node]
+        job = mappings[resolve.call(node)]
         abort "expected job #{id.inspect} to be a mapping" unless job
         unless job.key?("runs-on") ^ job.key?("uses")
           abort "expected job #{id.inspect} to declare exactly one of runs-on or uses"
         end
         if job.key?("runs-on")
-          runner = alias_targets.fetch(job["runs-on"], job["runs-on"])
-          abort "invalid runs-on declaration in job #{id.inspect}" unless runner_declaration?(runner)
-          steps = alias_targets.fetch(job["steps"], job["steps"])
+          unless runner_declaration?(job["runs-on"], mappings, resolve)
+            abort "invalid runs-on declaration in job #{id.inspect}"
+          end
+          steps = resolve.call(job["steps"])
           unless steps.is_a?(Psych::Nodes::Sequence) && !steps.children.empty?
             abort "expected a nonempty steps sequence in job #{id.inspect}"
           end
           steps.children.each_with_index do |step, index|
-            entry = mappings[step] || {}
+            entry = mappings[resolve.call(step)] || {}
             actions = entry.keys & %w[run uses]
-            unless actions.length == 1 && nonempty_string?(entry[actions.first])
+            unless actions.length == 1 && nonempty_string?(resolve.call(entry[actions.first]))
               abort "expected step #{index + 1} to be a mapping with one nonempty run or uses in job #{id.inspect}"
             end
           end
         else
-          reference = job["uses"]
+          reference = resolve.call(job["uses"])
           unless nonempty_string?(reference) && REUSABLE.match?(reference.value)
             abort "invalid reusable workflow reference in job #{id.inspect}"
           end
