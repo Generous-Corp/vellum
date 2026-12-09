@@ -7,8 +7,9 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import sys
 import tarfile
 
@@ -17,6 +18,8 @@ SUPPORT_ROOT = SCRIPT_DIR / "sterile-support"
 if not SUPPORT_ROOT.is_dir():
     SUPPORT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SUPPORT_ROOT / "tools/mirror"))
+sys.path.insert(0, str(SCRIPT_DIR))
+from install_core import InstallError, RUNTIME_IMAGES_MANIFEST, runtime_images  # noqa: E402
 from verify_mirror_inertness import (  # noqa: E402
     DEBTS, DEBT_SPELLINGS, LIBRARY_GLOBS, NAME_DEBTS, REFERENCE_DEBTS,
     SCHEMA as INERTNESS_SCHEMA, has_complete_plugin_view_host_exports,
@@ -26,6 +29,7 @@ from verify_mirror_inertness import (  # noqa: E402
 ARCHIVES = ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk")
 INSTALLERS = ("install.sh", "install_core.py")
 LEGACY_PLATFORM = "darwin-arm64"
+PULP_REPOSITORY = "Generous-Corp/pulp"
 
 
 def reject_duplicates(pairs: list[tuple[str, object]]) -> dict:
@@ -105,6 +109,23 @@ def read_json(path: Path) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"{path.name} is not a JSON object")
     return value
+
+
+def materialize_release_pin(source: str, pin_root: Path) -> None:
+    from fetch_view_audio_archive import DESCRIPTOR_PATH, INDEX_PATH, newest_receipt_path
+
+    if not re.fullmatch(r"[0-9a-f]{40}", source):
+        raise ValueError("SOURCE_COMMIT is not a full commit")
+
+    def copy(relative: str) -> None:
+        result = subprocess.run(["git", "show", f"{source}:{relative}"], check=True, stdout=subprocess.PIPE)
+        destination = pin_root / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(result.stdout)
+
+    copy(INDEX_PATH)
+    copy(newest_receipt_path(read_json(pin_root / INDEX_PATH)))
+    copy(DESCRIPTOR_PATH)
 
 
 # The receipts the trusted validation job writes, by file name: the schema each
@@ -294,17 +315,70 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
         raise ValueError("SDK receipt has incomplete artifact checks")
 
 
-def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str, digest: str) -> None:
+def check_mirror_install(proof: dict, archive: tarfile.TarFile, export_path: Path) -> None:
+    export = read_json(export_path)
+    units = sorted(unit["name"] for unit in export["units"])
+    if (proof["packaged_units"] != units or any(proof[key] != export[key] for key in
+            ("export_id", "pulp_sha", "mirror_sha"))):
+        raise ValueError("SDK mirror export identity or units differ from the release source")
+
+    installed_paths = [PurePosixPath(member.name) for member in archive.getmembers() if member.isfile()]
+    mirror = PurePosixPath("sdk/mirror")
+    receipts = [path for path in installed_paths
+                if path.parent == mirror / "share/provenance" and path.suffix == ".json"]
+    if receipts != [mirror / "share/provenance" / export_path.name]:
+        raise ValueError("SDK archive mirror export receipt coverage differs")
+    expected = export_path.read_bytes()
+    with archive.extractfile(receipts[0].as_posix()) as stream:
+        if stream.read(len(expected) + 1) != expected:
+            raise ValueError("SDK archive mirror export receipt differs from the release source")
+
+    manifest_path = PurePosixPath("sdk") / RUNTIME_IMAGES_MANIFEST
+    manifest = None
+    if manifest_path in installed_paths:
+        with archive.extractfile(manifest_path.as_posix()) as stream:
+            manifest = stream.read()
+        json.loads(manifest, object_pairs_hook=reject_duplicates)
+    images = {PurePosixPath("sdk") / name for name in runtime_images(manifest).values()}
+    libraries = {path.name for path in installed_paths if path.parent == mirror / "lib"
+                 and any(path.match(pattern) for pattern in LIBRARY_GLOBS)}
+    expected_images = libraries | {path.name for path in images} | {"vellum-mirror-consumer"}
+    if not images.issubset(installed_paths) or set(proof["evidence"]["images"]) != expected_images:
+        raise ValueError("SDK mirror inspection images differ from the installed package and consumer")
+
+
+def check_view_audio_receipt(record: dict, descriptor: dict, output_dir: Path | None) -> None:
+    from fetch_view_audio_archive import fetch_receipt
+
+    archive = record.get("archive")
+    if not isinstance(archive, str):
+        raise ValueError("view-audio fetch receipt has no archive path")
+    parent = Path(archive).parent
+    if (not parent.is_absolute() or ".." in parent.parts or parent.name != "pulp-view-audio"
+            or (output_dir is not None and parent != output_dir.resolve())):
+        raise ValueError("view-audio fetch receipt names an unexpected output directory")
+    expected = fetch_receipt(descriptor, parent)
+    if set(record) != set(expected) or any(type(record[key]) is not type(value) or record[key] != value
+                                          for key, value in expected.items()):
+        raise ValueError("view-audio fetch receipt differs from the release source descriptor")
+
+
+def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str, digest: str,
+                        archive: tarfile.TarFile, pin_root: Path, *, view_audio_dir: Path | None = None) -> None:
+    from fetch_view_audio_archive import Mismatch, Unusable, check_descriptor
+
     artifact_name, artifact_schema, _ = RECEIPTS[0]
     installed_name, installed_schema, _ = RECEIPTS[1]
     artifact = read_json(trusted / artifact_name)
     assess_sdk(artifact, artifact_schema, digest, version, platform, commit)
     installed = read_json(trusted / installed_name)
     assess_sdk(installed, installed_schema, digest, version, platform, commit, artifact)
-    authority = read_json(trusted / "pulp-view-audio-archive.json")
-    if (authority.get("schema") != "vellum.pulp-view-audio-archive-fetch.v1"
-            or authority.get("source_sha") != installed["mirror"]["origin_commit"]):
-        raise ValueError("SDK mirror origin differs from the authenticated view-audio source")
+    try:
+        descriptor = check_descriptor(pin_root, PULP_REPOSITORY)
+        check_view_audio_receipt(read_json(trusted / "pulp-view-audio-archive.json"), descriptor, view_audio_dir)
+        check_mirror_install(installed["mirror"]["inertness"], archive, pin_root / descriptor["export_receipt"])
+    except (InstallError, Mismatch, Unusable) as error:
+        raise ValueError(str(error)) from error
 
 
 def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
@@ -313,7 +387,6 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     archive = gpu / archives(version, platform)[0]
     archive_line = checksum_line(archive)
     digest = archive_line.split()[0]
-    verify_sdk_receipts(trusted, version, platform, commit, digest)
     lines = [archive_line]
     for name in INSTALLERS:
         line = checksum_line(root / "trusted" / name)
@@ -329,6 +402,7 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     if evidence["source_commit"] != commit or not isinstance(evidence["output"], str):
         raise ValueError("web payload evidence source differs")
     with tarfile.open(archive, "r:gz") as handle:
+        verify_sdk_receipts(trusted, version, platform, commit, digest, handle, root / "release-source-pin")
         matches = [member for member in handle.getmembers() if member.name == "web/manifest.json"]
         if len(matches) != 1 or not matches[0].isfile():
             raise ValueError("SDK archive web manifest coverage differs")
@@ -426,10 +500,19 @@ def bind_trust(root: Path, platforms: list[str]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("legs", "assets", "checksums", "verify-sdk", "bind-trust"))
+    parser.add_argument("command", choices=("legs", "assets", "checksums", "verify-sdk", "bind-trust",
+                                            "materialize-pin"))
     parser.add_argument("--platform")
     args = parser.parse_args()
     try:
+        if args.command == "materialize-pin":
+            from fetch_view_audio_archive import Unusable
+
+            try:
+                materialize_release_pin(os.environ["SOURCE_COMMIT"], Path(os.environ["RUNNER_TEMP"]) / "release-source-pin")
+            except Unusable as error:
+                raise ValueError(str(error)) from error
+            return 0
         matrix = legs(os.environ["RELEASE_MATRIX"])
         platforms = [platform for platform, _ in matrix]
         if args.command == "legs":
@@ -450,7 +533,7 @@ def main() -> int:
             if args.platform not in platforms:
                 raise ValueError("SDK verification platform is outside the release matrix")
             verify_sdk(root, version, args.platform, os.environ["SOURCE_COMMIT"])
-    except (KeyError, OSError, TypeError, ValueError, tarfile.TarError) as error:
+    except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
         print(f"sdk-release-matrix: {error}", file=sys.stderr)
         return 1
     return 0

@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -177,6 +178,37 @@ class FetchTest(unittest.TestCase):
         (self.root / fva.DESCRIPTOR_PATH).unlink()
         with self.assertRaises(fva.Unusable):
             self.fetch()
+
+    def test_descriptor_counts_must_be_positive_integers(self) -> None:
+        original = self.descriptor()
+        for field, values in (("workflow_run_id", ("4242", True, 0, -1, 4242.0)),
+                              ("archive.size", (str(len(ARCHIVE)), True, 0, -1, float(len(ARCHIVE))))):
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    descriptor = json.loads(json.dumps(original))
+                    if field == "archive.size":
+                        descriptor["archive"]["size"] = value
+                    else:
+                        descriptor[field] = value
+                    self.write_descriptor(descriptor)
+                    with self.assertRaisesRegex(fva.Unusable, re.escape(field)):
+                        fva.check_descriptor(self.root, REPO)
+
+    def test_manifest_counts_never_coerce_booleans_or_floats(self) -> None:
+        for field, document, key, values in (
+            ("archive.size", self.manifest["archive"], "size", (float(len(ARCHIVE)),)),
+            ("symbol_floor_gate.exit_code", self.manifest["symbol_floor_gate"], "exit_code", (False, 0.0)),
+            ("symbol floor", self.manifest["symbol_floor"], "symbols", (2.0,)),
+        ):
+            original = document[key]
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    self.out = self.root / f"{key}-{type(value).__name__}"
+                    document[key] = value
+                    self.publish()
+                    with self.assertRaisesRegex(fva.Mismatch, re.escape(field)):
+                        self.fetch()
+            document[key] = original
 
     def test_another_pulp_commit_is_refused(self) -> None:
         self.publish(source_sha="c" * 40, release_tag=f"artifact/pulp-view-audio/{'c' * 40}")

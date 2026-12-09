@@ -166,17 +166,7 @@ jobs:
       - name: Materialize the release source's view-audio pin
         run: |
           set -euo pipefail
-          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
-          pin_root="$RUNNER_TEMP/release-source-pin"
-          mkdir -p "$pin_root/provenance/mirror/receipts"
-          git show "$SOURCE_COMMIT:provenance/mirror/pulp-view-audio-archive.json" \
-            > "$pin_root/provenance/mirror/pulp-view-audio-archive.json"
-          git show "$SOURCE_COMMIT:provenance/mirror/receipts/index.json" \
-            > "$pin_root/provenance/mirror/receipts/index.json"
-          receipt="$(python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["receipts"][-1])' \
-            "$pin_root/provenance/mirror/receipts/index.json")"
-          [[ "$receipt" =~ ^provenance/mirror/receipts/[A-Za-z0-9._-]+\.json$ ]] || { echo "::error::receipt has an unexpected form"; exit 1; }
-          git show "$SOURCE_COMMIT:$receipt" > "$pin_root/$receipt"
+          python3 -I scripts/sdk_release_matrix.py materialize-pin
 
       - name: Fetch and verify the pinned Pulp view-audio archive
         shell: bash
@@ -251,14 +241,16 @@ jobs:
             --output "$RUNNER_TEMP/trusted-sdk-installed-validation.json" \
             --json > "$RUNNER_TEMP/trusted-sdk-installed-validation.stdout.json"
           python3 - <<'PY'
-          import os, sys
+          import os, sys, tarfile
           from pathlib import Path
           sys.path.insert(0, "scripts")
           from sdk_release_matrix import read_json, verify_sdk_receipts
           root = Path(os.environ["RUNNER_TEMP"])
           artifact = read_json(root / "trusted-sdk-verification.json")
-          verify_sdk_receipts(root, os.environ["RELEASE_VERSION"], os.environ["RELEASE_PLATFORM"],
-                              os.environ["SOURCE_COMMIT"], artifact["sha256"])
+          with tarfile.open(root / "gpu" / os.environ["RELEASE_ARCHIVE"], "r:gz") as archive:
+              verify_sdk_receipts(root, os.environ["RELEASE_VERSION"], os.environ["RELEASE_PLATFORM"],
+                                  os.environ["SOURCE_COMMIT"], artifact["sha256"], archive,
+                                  root / "release-source-pin", view_audio_dir=root / "pulp-view-audio")
           PY
 
       - name: Hold the gpu-runtime archive to the release source
@@ -521,6 +513,7 @@ jobs:
             > "$RUNNER_TEMP/trusted/install.sh"
           git show "$SOURCE_COMMIT:scripts/install_core.py" \
             > "$RUNNER_TEMP/trusted/install_core.py"
+          python3 -I scripts/sdk_release_matrix.py materialize-pin
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform artifact; do
             gpu="$RUNNER_TEMP/gpu/$platform"
