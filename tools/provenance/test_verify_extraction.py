@@ -1278,23 +1278,33 @@ class VerifyExtractionTests(unittest.TestCase):
             errors, _ = self.ports_verdict(root, pulp_root=pulp, defer=False)
             self.assertEqual(sum(f"is not a commit on Pulp origin/main" in e for e in errors), 2, errors)
 
-    def write_platform_record(self, root: Path, pulp_sha: str, blob: str) -> None:
+    def write_platform_manifest(self, root: Path, key: str) -> dict:
         records = verify_extraction.load_platform_closures()
-        options = {"CMAKE_SYSTEM_NAME": "Linux", "CMAKE_SYSTEM_PROCESSOR": "x86_64", "CMAKE_BUILD_TYPE": "Release",
+        system, processor = records.IDENTITIES[key]
+        options = {"CMAKE_SYSTEM_NAME": system, "CMAKE_SYSTEM_PROCESSOR": processor, "CMAKE_BUILD_TYPE": "Release",
                    "PULP_ENABLE_GPU": "ON", "PULP_HAS_SKIA": "ON", "PULP_TEXT_SHAPING": "ON"}
         identity = {"gpu": True, "skia": True, "text_shaping": True, "build_type": "Release",
-                    "system": "Linux", "processor": "x86_64"}
-        base = root / records.ROOT / "linux-x64"
+                    "system": system, "processor": processor}
+        base = root / records.ROOT / key
         base.mkdir(parents=True, exist_ok=True)
+        configure = {"options": options, "identity": identity}
         (base / "foundation.json").write_text(json.dumps({
-            "schema": "pulp.vellum.closure.v1", "configure": {"options": options, "identity": identity},
-            "targets": []}), encoding="utf-8")
+            "schema": "pulp.vellum.closure.v1", "unit": "foundation", "configure": configure,
+            "targets": [{"name": "pulp-runtime", "type": "STATIC_LIBRARY",
+                         "sources": ["core/runtime/src/analytics.cpp"]}]}), encoding="utf-8")
+        return configure
+
+    def write_platform_record(self, root: Path, pulp_sha: str, blob: str) -> None:
+        records = verify_extraction.load_platform_closures()
+        configure = self.write_platform_manifest(root, "linux-x64")
+        base = root / records.ROOT / "linux-x64"
         units = [{"name": "foundation", "closure_manifest": f"{records.ROOT}/linux-x64/foundation.json",
                   "closure_sha256": records.sha256_file(base / "foundation.json")}]
         (base / "record.json").write_text(json.dumps({
             "schema": records.RECORD_SCHEMA, "platform": "linux-x64", "pulp_repository": "Generous-Corp/pulp",
             "pulp_sha": pulp_sha, "tool": {"path": records.EXPORTER, "pulp_blob": blob},
-            "configure": {"identity": identity, "options_sha256": records.options_sha256(options)},
+            "configure": {"identity": configure["identity"],
+                          "options_sha256": records.options_sha256(configure["options"])},
             "export": {"run_url": "https://github.com/Generous-Corp/pulp/actions/runs/123456789",
                        "artifact_sha256": "e" * 64,
                        "manifest_sha256": records.manifest_binding_sha256("e" * 64, units)},
@@ -1557,6 +1567,38 @@ class VerifyExtractionTests(unittest.TestCase):
             self.assertNotEqual(checks.get("framework_platform_exports"),
                                 {"linux-x64": f"unchanged since {landed}"})
 
+    def test_first_platform_registration_requires_export_proof_after_staging(self) -> None:
+        self.hide_ci_git_base()
+        self.platform_github(token=True)
+        records = verify_extraction.load_platform_closures()
+        with tempfile.TemporaryDirectory() as temporary:
+            root, pulp = Path(temporary) / "vellum", Path(temporary) / "pulp"
+            root.mkdir()
+            pulp.mkdir()
+            sha, blob = self.platform_pulp(pulp)
+            self.write_platform_record(root, sha, blob)
+            (root / records.INDEX).unlink()
+            (root / records.ROOT / "linux-x64/record.json").unlink()
+            os.environ["VELLUM_GIT_BASE"] = self.git_commit_all(root, "Stage the closure manifest")
+
+            def verdict():
+                return verify_extraction.framework_platform_errors(root, pulp, "origin/main", defer_identity=False)
+
+            errors, checks = verdict()
+            self.assertEqual(errors, [])
+            self.assertEqual(checks["framework_platform_records"], [])
+
+            with self.write_platform_export(root, sha, blob, claimed_sha256="a" * 64):
+                errors, checks = verdict()
+                verify_extraction.gh_download.assert_called_once()
+            self.assertTrue(any("downloaded Pulp artifact digest differs" in e for e in errors), errors)
+            self.assertIs(checks["framework_platform_records_proved"], False)
+
+            with self.write_platform_export(root, sha, blob):
+                errors, checks = verdict()
+            self.assertEqual(errors, [])
+            self.assertEqual(checks["framework_platform_exports"], {"linux-x64": "proved"})
+
     def test_a_platform_record_names_pulps_exporter_at_a_commit_on_main(self) -> None:
         self.hide_ci_git_base()
         with tempfile.TemporaryDirectory() as temporary:
@@ -1599,10 +1641,17 @@ class VerifyExtractionTests(unittest.TestCase):
             errors, checks = verdict(on_main, blob, pulp_root=None, defer=True)
             self.assertEqual(errors, [])
             self.assertEqual(checks["framework_platform_records_proved"], "deferred: no Pulp checkout")
-            # A record directory the index does not list is refused.
-            (root / "provenance/framework/platforms/wasm32").mkdir()
+            records = verify_extraction.load_platform_closures()
+            platforms = root / records.ROOT
+            self.write_platform_manifest(root, "wasm32")
+            staged = platforms / "wasm32"
+            errors, checks = verdict(on_main, blob)
+            self.assertEqual(errors, [])
+            self.assertEqual(checks["framework_platform_records"], ["linux-x64"])
+
+            (staged / "record.json").write_text("{}", encoding="utf-8")
             errors, _ = verdict(on_main, blob)
-            self.assertTrue(any("wasm32/ is not listed" in e for e in errors), errors)
+            self.assertEqual(errors, [f"{records.ROOT}/wasm32/ is not listed in {records.INDEX}"])
 
     def test_platform_record_must_match_the_downloaded_pulp_artifact(self) -> None:
         records = verify_extraction.load_platform_closures()
