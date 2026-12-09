@@ -476,20 +476,45 @@ class RendererLockDriftTest(unittest.TestCase):
             '  "renderer_asset": {', 1))
         self.assertEqual(len(self.copies(relative)), 1)
 
-    def test_a_nested_renderer_asset_object_is_not_masked(self) -> None:
-        # The loader validated the top-level field (its digest may be escaped);
-        # a nested object with the same key must not be the span that is erased.
+    def mask(self, text: str) -> str:
         from unittest import mock
         row = self.lock["platforms"][drift.PLATFORM]
-        digest = row["sha256"]
-        asset = {"name": row["asset"], "sha256": digest}
-        text = ('{"renderer_asset": {"name": "%s", "sha256": "\\u0062%s"}, '
-                '"other": {"renderer_asset": {"sha256": "%s"}}}' % (row["asset"], digest[1:], digest))
+        asset = {"name": row["asset"], "sha256": row["sha256"]}
         with mock.patch.object(drift.platform_closures, "load_record",
                                return_value=({"renderer_asset": asset}, [])):
-            masked = drift.without_bound_renderer_digest(
+            return drift.without_bound_renderer_digest(
                 self.root, text, drift.PLATFORM, self.lock, [])
-        self.assertEqual(masked, text)
+
+    def test_only_the_top_level_renderer_asset_digest_is_masked(self) -> None:
+        # The span is found by parsed path: an escaped digest is masked in place, and a nested
+        # object that reuses the member names keeps its digest visible to the scan.
+        row = self.lock["platforms"][drift.PLATFORM]
+        digest = row["sha256"]
+        text = ('{"renderer_asset": {"name": "%s", "sha256": "\\u00%02x%s"}, '
+                '"other": {"renderer_asset": {"sha256": "%s"}}}' % (row["asset"], ord(digest[0]), digest[1:], digest))
+        masked = self.mask(text)
+        self.assertNotEqual(masked, text)
+        self.assertEqual(len(masked), len(text))
+        self.assertEqual(masked.count(digest), 1)
+        self.assertIn('"sha256": "%s"}}}' % digest, masked)
+
+    def test_an_escaped_member_name_is_resolved_before_masking(self) -> None:
+        row = self.lock["platforms"][drift.PLATFORM]
+        digest = row["sha256"]
+        text = '{"renderer\\u005fasset": {"name": "%s", "sha\\u0032\\u0035\\u0036": "%s"}}' % (row["asset"], digest)
+        masked = self.mask(text)
+        self.assertNotIn(digest, masked)
+        self.assertEqual(len(masked), len(text))
+
+    def test_a_digest_that_is_only_nested_is_not_masked(self) -> None:
+        row = self.lock["platforms"][drift.PLATFORM]
+        digest = row["sha256"]
+        for text in ('{"renderer_asset": {"name": "%s"}, "other": {"renderer_asset": {"sha256": "%s"}}}'
+                     % (row["asset"], digest),
+                     '{"other": {"renderer_asset": {"sha256": "%s"}}, "renderer_asset": {"name": "x"}}' % digest,
+                     '{"renderer_asset": {"nested": {"sha256": "%s"}}}' % digest):
+            with self.subTest(text):
+                self.assertEqual(self.mask(text), text)
 
     def test_a_duplicate_digest_beside_non_ascii_punctuation_is_still_found(self) -> None:
         # Re-serializing the record escapes the dash to a \\u2014 escape, whose last digit would hide

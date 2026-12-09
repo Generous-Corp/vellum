@@ -3067,10 +3067,17 @@ class ReleaseShapeTests(unittest.TestCase):
         for name, key in (("trusted-sdk-verification", "sha256"),
                           ("trusted-sdk-installed-validation", "artifact_sha256")):
             (trusted / f"{name}.json").write_text(json.dumps({**coordinates, key: verified}))
+        import sdk_release_matrix as matrix
         trust = self.trust_text if self.trust_text is not None else json.dumps({
             "schema": "vellum.release-trust.v1", "repository": "Generous-Corp/vellum",
             "tag": "v0.1.10", "source_commit": self.commit, "tag_object_sha": "c" * 40,
-            "peeled_commit": self.commit, "tag_object_type": "tag"})
+            "peeled_commit": self.commit, "tag_object_type": "tag",
+            "trusted_release_signer": {"principal": "release@example.test",
+                                       "ssh_fingerprint": "SHA256:" + "A" * 43,
+                                       "verification": "Good signature"},
+            "github_actions_build_attestation": matrix.TRUST_BUILD_ATTESTATION,
+            "github_immutable_release_attestation": matrix.TRUST_IMMUTABLE_ATTESTATION,
+            "retained_controls": matrix.TRUST_CONTROLS})
         for path in (runner / "release-trust.json", trusted / "validation-release-trust.json"):
             path.write_text(trust)
         shutil.copyfile(ROOT / "scripts/sdk_release_matrix.py", self.repo / "scripts/sdk_release_matrix.py")

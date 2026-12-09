@@ -135,29 +135,79 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
 TRUST_SCHEMA = "vellum.release-trust.v1"
 TRUST_BINDINGS = (("repository", "GITHUB_REPOSITORY"), ("tag", "RELEASE_TAG"),
                   ("source_commit", "SOURCE_COMMIT"), ("tag_object_sha", "VALIDATED_TAG_OBJECT_SHA"))
+# The verifier's (scripts/verify_release_tag.py) complete record: every field,
+# the constant sub-records it writes, and the signer evidence it adds.
+TRUST_FIELDS = {
+    "schema", "repository", "source_commit", "tag", "tag_object_sha", "tag_object_type",
+    "peeled_commit", "trusted_release_signer", "github_actions_build_attestation",
+    "github_immutable_release_attestation", "retained_controls",
+}
+TRUST_BUILD_ATTESTATION = {
+    "status": "not-generated",
+    "reason_code": "release-workflow-does-not-generate-build-attestations",
+    "documentation": ("https://docs.github.com/en/code-security/getting-started/"
+                      "github-security-features#artifact-attestations"),
+}
+TRUST_IMMUTABLE_ATTESTATION = {
+    "status": "required",
+    "documentation": ("https://docs.github.com/en/code-security/concepts/"
+                      "supply-chain-security/immutable-releases"),
+}
+TRUST_CONTROLS = [
+    "trusted-ssh-signed-annotated-tag-bound-to-source-commit",
+    "remote-tag-object-rechecked-before-release-mutation",
+    "same-run-byte-repeatability-bound-to-source-commit",
+    "github-immutable-release-attestation",
+    "github-release-asset-digests",
+    "sha256sums",
+    "sterile-installed-sdk-validation",
+]
 
 
-def check_trust(trust: object, source: str) -> None:
-    """Accept only a verifier record bound to this release's repository, tag, commit and tag object."""
-    if not isinstance(trust, dict) or trust.get("schema") != TRUST_SCHEMA:
-        raise ValueError(f"{source} is not a {TRUST_SCHEMA} record")
+def read_trust(path: Path) -> dict:
+    """Read a verifier record, refusing a repeated key that a last-wins read would hide."""
+    value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicates)
+    if not isinstance(value, dict):
+        raise ValueError(f"{path.name} is not a JSON object")
+    return value
+
+
+def check_trust(trust: dict, source: str) -> None:
+    """Accept only the verifier's complete record, bound to this release's coordinates."""
+    if trust.get("schema") != TRUST_SCHEMA or set(trust) != TRUST_FIELDS:
+        raise ValueError(f"{source} is not a complete {TRUST_SCHEMA} record")
     for field, variable in TRUST_BINDINGS:
-        if trust.get(field) != os.environ[variable]:
+        if trust[field] != os.environ[variable]:
             raise ValueError(f"{source} {field} differs from the validated release {variable}")
-    if trust.get("peeled_commit") != trust["source_commit"] or trust.get("tag_object_type") != "tag":
+    if trust["peeled_commit"] != trust["source_commit"] or trust["tag_object_type"] != "tag":
         raise ValueError(f"{source} does not bind the annotated tag to the source commit")
+    signer = trust["trusted_release_signer"]
+    if (not isinstance(signer, dict) or set(signer) != {"principal", "ssh_fingerprint", "verification"}
+            or not all(isinstance(value, str) and value for value in signer.values())
+            or not re.fullmatch(r"SHA256:[A-Za-z0-9+/=_-]+", signer["ssh_fingerprint"])):
+        raise ValueError(f"{source} lacks the trusted signer verification evidence")
+    if (trust["github_actions_build_attestation"] != TRUST_BUILD_ATTESTATION
+            or trust["github_immutable_release_attestation"] != TRUST_IMMUTABLE_ATTESTATION
+            or trust["retained_controls"] != TRUST_CONTROLS):
+        raise ValueError(f"{source} differs from the verifier's retained controls")
 
 
 def bind_trust(root: Path, platforms: list[str]) -> None:
     path = root / "release-trust.json"
-    trust = read_json(path)
+    trust = read_trust(path)
     check_trust(trust, "release trust")
     for platform in platforms:
-        leg_trust = read_json(trusted_leg(root, platform) / "validation-release-trust.json")
+        leg_trust = read_trust(trusted_leg(root, platform) / "validation-release-trust.json")
+        check_trust(leg_trust, f"{platform} release trust")
         if leg_trust != trust:
             raise ValueError(f"{platform} trust differs from the verified release tag")
-    trust["platforms"] = platforms
-    path.write_text(json.dumps(trust, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    if platforms == [LEGACY_PLATFORM]:
+        # A Darwin-only release keeps the verifier's bytes: a replay against the
+        # release the previous finalizer published compares this file's digest
+        # with the immutable asset, so rewriting it would make that differ.
+        return
+    path.write_text(json.dumps({**trust, "platforms": platforms}, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8")
 
 
 def main() -> int:

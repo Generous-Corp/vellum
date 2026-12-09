@@ -19,6 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_dry_run as dry  # noqa: E402
+import sdk_release_matrix as matrix  # noqa: E402
 import verify_release_tag as vrt  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,10 +30,16 @@ TAG_OBJECT = "c" * 40
 
 
 def trust_record(tag: str = DRY_TAG, commit: str = "a" * 40, tag_object: str = TAG_OBJECT) -> dict:
-    """The record verify_release_tag.py writes, reduced to the fields the finalizer binds."""
+    """The complete record verify_release_tag.py writes."""
     return {"schema": "vellum.release-trust.v1", "repository": REPOSITORY, "tag": tag,
             "source_commit": commit, "tag_object_sha": tag_object, "peeled_commit": commit,
-            "tag_object_type": "tag"}
+            "tag_object_type": "tag",
+            "trusted_release_signer": {"principal": "release@example.test",
+                                       "ssh_fingerprint": "SHA256:" + "A" * 43,
+                                       "verification": 'Good "git" signature for release@example.test'},
+            "github_actions_build_attestation": dict(matrix.TRUST_BUILD_ATTESTATION),
+            "github_immutable_release_attestation": dict(matrix.TRUST_IMMUTABLE_ATTESTATION),
+            "retained_controls": list(matrix.TRUST_CONTROLS)}
 
 
 def release_matrix(*platforms: str) -> str:
@@ -295,7 +302,11 @@ class PublishStep(unittest.TestCase):
         for name in ("install.sh", "install_core.py"):
             lines.append(f"{hashlib.sha256((root / 'trusted' / name).read_bytes()).hexdigest()}  {name}")
         self.assertEqual((root / "trusted/SHA256SUMS").read_text().splitlines(), sorted(lines))
-        self.assertEqual(json.loads((root / "release-trust.json").read_text())["platforms"], list(platforms))
+        recorded = json.loads((root / "release-trust.json").read_text())
+        if platforms == ("darwin-arm64",):
+            self.assertNotIn("platforms", recorded)
+        else:
+            self.assertEqual(recorded["platforms"], list(platforms))
         verification = json.loads((root / "release-assets-verification.json").read_text())
         self.assertEqual(set(verification["assets"]), uploaded - {"release-assets-verification.json"})
 
@@ -403,7 +414,7 @@ class PublishStep(unittest.TestCase):
             self.assertNotEqual(done.returncode, 0)
             self.assertIn("differ", done.stdout)
             (root / "release-trust.json").write_text(json.dumps(trust))
-            (other / "validation-release-trust.json").write_text(json.dumps({**trust, "tag_object_sha": "b" * 40}))
+            (other / "validation-release-trust.json").write_text(json.dumps({**trust, "trusted_release_signer": {**trust["trusted_release_signer"], "verification": "other"}}))
             done = subprocess.run(bind, cwd=ROOT, env=env, capture_output=True, text=True)
             self.assertNotEqual(done.returncode, 0)
             self.assertIn("linux-x64 trust differs", done.stderr)
@@ -420,6 +431,14 @@ class PublishStep(unittest.TestCase):
             "other tag object": trust_record(tag_object="d" * 40),
             "unpeeled": {**trust_record(), "peeled_commit": "b" * 40},
             "lightweight": {**trust_record(), "tag_object_type": "commit"},
+            "no signer evidence": {k: v for k, v in trust_record().items() if k != "trusted_release_signer"},
+            "empty verification": {**trust_record(), "trusted_release_signer": {
+                **trust_record()["trusted_release_signer"], "verification": ""}},
+            "malformed fingerprint": {**trust_record(), "trusted_release_signer": {
+                **trust_record()["trusted_release_signer"], "ssh_fingerprint": "abc"}},
+            "altered controls": {**trust_record(), "retained_controls": []},
+            "altered attestation": {**trust_record(), "github_immutable_release_attestation": {"status": "none"}},
+            "extra field": {**trust_record(), "unreviewed": True},
         }
         for name, bad in cases.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as temp:
@@ -435,6 +454,44 @@ class PublishStep(unittest.TestCase):
                                       cwd=ROOT, env=env, capture_output=True, text=True)
                 self.assertNotEqual(done.returncode, 0, done.stdout)
                 self.assertIn("release trust", done.stderr)
+
+    def bind(self, temp: str, platforms: tuple[str, ...], release: str, legs: dict[str, str]):
+        root = Path(temp)
+        for platform, text in legs.items():
+            leg = root / "trusted" / f"vellum-trusted-sdk-validation-{platform}"
+            leg.mkdir(parents=True)
+            (leg / "validation-release-trust.json").write_text(text)
+        (root / "release-trust.json").write_text(release)
+        env = dict(os.environ, RELEASE_MATRIX=release_matrix(*platforms), RUNNER_TEMP=temp,
+                   GITHUB_REPOSITORY=REPOSITORY, RELEASE_TAG=DRY_TAG, SOURCE_COMMIT="a" * 40,
+                   VALIDATED_TAG_OBJECT_SHA=TAG_OBJECT)
+        return subprocess.run([sys.executable, "-I", "scripts/sdk_release_matrix.py", "bind-trust"],
+                              cwd=ROOT, env=env, capture_output=True, text=True)
+
+    def test_bind_trust_refuses_a_repeated_key_in_a_verifier_record(self) -> None:
+        good = json.dumps(trust_record())
+        repeated = good[:-1] + ', "tag": "%s"}' % DRY_TAG
+        with tempfile.TemporaryDirectory() as temp:
+            done = self.bind(temp, ("darwin-arm64",), good, {"darwin-arm64": repeated})
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("duplicate key", done.stderr)
+
+    def test_a_darwin_only_release_keeps_the_verifier_bytes(self) -> None:
+        # A replay compares this file with the asset the previous finalizer published.
+        text = json.dumps(trust_record(), indent=2, sort_keys=True) + "\n"
+        with tempfile.TemporaryDirectory() as temp:
+            done = self.bind(temp, ("darwin-arm64",), text, {"darwin-arm64": text})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual((Path(temp) / "release-trust.json").read_text(), text)
+
+    def test_a_multi_platform_release_records_its_platforms(self) -> None:
+        text = json.dumps(trust_record())
+        with tempfile.TemporaryDirectory() as temp:
+            done = self.bind(temp, ("darwin-arm64", "linux-x64"), text,
+                             {"darwin-arm64": text, "linux-x64": text})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads((Path(temp) / "release-trust.json").read_text())["platforms"],
+                             ["darwin-arm64", "linux-x64"])
 
     def test_matrix_parser_refuses_duplicate_keys_and_unknown_leg_fields(self) -> None:
         leg = '{"platform":"darwin-arm64","source_artifact":"vellum-gpu-macos-arm64-evidence"'

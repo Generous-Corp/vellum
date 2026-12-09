@@ -352,15 +352,69 @@ def without_bound_renderer_digest(root: Path, text: str, key: str, lock: dict,
         return text
     if record.get("renderer_asset") != {"name": row["asset"], "sha256": row["sha256"]}:
         return text
-    field = re.compile(r'("renderer_asset"\s*:\s*\{[^{}]*?"sha256"\s*:\s*")'
-                       + re.escape(row["sha256"]) + '"')
-    matches = list(field.finditer(text))
-    # One renderer_asset key anywhere in the text, so the span blanked is the
-    # top-level field the loader validated and not a nested object's.
-    if len(matches) != 1 or text.count('"renderer_asset"') != 1:
+    span = json_value_span(text, ("renderer_asset", "sha256"))
+    if span is None or json.loads(text[span[0]:span[1]]) != row["sha256"]:
         return text
-    match = matches[0]
-    return text[:match.end(1)] + "." * len(row["sha256"]) + text[match.end() - 1:]
+    return text[:span[0] + 1] + "." * (span[1] - span[0] - 2) + text[span[1] - 1:]
+
+
+def json_value_span(text: str, path: tuple[str, ...]) -> tuple[int, int] | None:
+    """Offsets of the string value at `path` from the top-level object, by decoded member names.
+
+    The text was already loaded without repeated keys, so each decoded name
+    occurs once per object. Escaped member names resolve to their decoded form,
+    and a same-named member of a nested object is never the top-level one.
+    """
+    space = re.compile(r"\s*")
+    scalar = re.compile(r"[^,\]}\s]+")
+
+    def skip(index: int) -> int:
+        return space.match(text, index).end()
+
+    def end_of(index: int) -> int:
+        index = skip(index)
+        if text[index] == '"':
+            return json.decoder.scanstring(text, index + 1)[1]
+        if text[index] in "{[":
+            close = "}" if text[index] == "{" else "]"
+            index = skip(index + 1)
+            if text[index] == close:
+                return index + 1
+            while True:
+                if close == "}":
+                    index = skip(json.decoder.scanstring(text, skip(index) + 1)[1])
+                    index = skip(index + 1)  # the colon
+                index = skip(end_of(index))
+                if text[index] == close:
+                    return index + 1
+                index = skip(index + 1)  # the comma
+        return scalar.match(text, index).end()
+
+    def member(index: int, name: str) -> tuple[int, int] | None:
+        index = skip(index)
+        if text[index] != "{":
+            return None
+        index = skip(index + 1)
+        while text[index] != "}":
+            key, index = json.decoder.scanstring(text, index + 1)
+            start = skip(skip(index) + 1)
+            stop = end_of(start)
+            if key == name:
+                return start, stop
+            index = skip(stop)
+            index = skip(index + 1) if text[index] == "," else index
+        return None
+
+    try:
+        start = 0
+        for name in path:
+            found = member(start, name)
+            if found is None:
+                return None
+            start = found[0]
+        return found if text[start] == '"' else None
+    except (IndexError, ValueError, AttributeError):
+        return None
 
 
 def check_no_other_copies(root: Path, lock: dict, problems: list[str]) -> None:
