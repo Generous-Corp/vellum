@@ -10,6 +10,15 @@
 #include "catch_shim.hpp"
 #include <vellum/view/accessibility_provider.hpp>
 #include <vellum/view/view.hpp>
+#ifdef _WIN32
+#include <objbase.h>
+namespace {
+// The Windows UIA backend refuses to publish from a non-STA thread and never
+// initializes COM itself; this test's main thread plays the host's STA thread.
+const HRESULT accessibility_provider_test_sta =
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+}
+#endif
 
 using namespace vellum::view;
 

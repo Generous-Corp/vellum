@@ -898,6 +898,9 @@ vellum_add_framework_test(accessibility-tree
 vellum_add_framework_test(accessibility-provider
     SOURCES accessibility_provider_test.cpp
     UNITS Vellum::MirrorView_core)
+if(WIN32)
+    target_link_libraries(vellum-framework-accessibility-provider-test PRIVATE ole32)
+endif()
 
 if(WIN32)
     vellum_add_framework_test(windows-accessibility
