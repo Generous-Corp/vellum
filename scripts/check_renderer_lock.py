@@ -38,6 +38,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(Path(__file__).resolve().parent))
 import renderer_platform_evidence as evidence  # noqa: E402
+from collect_release_tag_rulesets import strict_object  # noqa: E402
+
+sys.path.append(str(ROOT / "tools/mirror"))
+import platform_closures  # noqa: E402
 
 LOCK = "gpu-runtime/renderer-lock.json"
 SCHEMA = "gpu-runtime.renderer-lock.v1"
@@ -323,44 +327,46 @@ def tracked_files(root: Path) -> list[str]:
     return sorted(name for name in result.stdout.decode("utf-8").split("\0") if name)
 
 
-PLATFORM_RECORD = re.compile(r"^provenance/framework/platforms/([^/]+)/record\.json$")
-
-
-def own_row_digests(lock: dict, key: str) -> set[str]:
-    """The digests of one lock row; empty when the row does not exist."""
+def without_bound_renderer_digest(text: str, key: str, lock: dict) -> str:
+    """Exclude only the indexed closure's matching renderer_asset.sha256 field."""
+    try:
+        record = json.loads(text, object_pairs_hook=strict_object)
+    except ValueError:
+        return text
     row = lock["platforms"].get(key)
-    return set() if row is None else {row["sha256"], *row["archives"].values()}
+    if (row and isinstance(record, dict)
+            and record.get("schema") == platform_closures.RECORD_SCHEMA
+            and record.get("platform") == key
+            and record.get("renderer_asset") == {"name": row["asset"], "sha256": row["sha256"]}):
+        del record["renderer_asset"]["sha256"]
+    return json.dumps(record)
 
 
 def check_no_other_copies(root: Path, lock: dict, problems: list[str]) -> None:
     allowed = {LOCK, evidence.EVIDENCE, PRIOR_PIN_HOLDER, *READERS, *RECORDS, *DOCUMENTS}
     digests = locked_digests(lock)
-    for relative in tracked_files(root):
+    tracked = tracked_files(root)
+    records = {}
+    if platform_closures.INDEX in tracked:
+        try:
+            records = {path: key for key, path in platform_closures.index(root).items()}
+        except platform_closures.RecordError as error:
+            problems.append(str(error))
+    for relative in tracked:
         if relative in allowed or any(fnmatch.fnmatch(relative, pattern) for pattern in EVIDENCE):
-            continue
-        record = PLATFORM_RECORD.match(relative)
-        if record:
-            # A platform closure record names the renderer asset it was
-            # exported against, so it holds its own row's digests and no
-            # other row's (another platform's, or a hand copy of the lock).
-            try:
-                held = digests_in((root / relative).read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError):
-                continue
-            own = own_row_digests(lock, record.group(1))
-            for digest in sorted((held & digests) - own):
-                problems.append(f"{relative}: holds locked digest {digest} outside its own "
-                                f"row; read it from {LOCK}")
             continue
         if relative.startswith(("mirror/", "framework/")):
             # The mirror, and framework/ that it became, are Pulp's source,
             # verified byte for byte by the export receipts and the transfer
             # record; they pin no renderer digest of their own.
             continue
+        path = root / relative
         try:
-            text = (root / relative).read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
+        if relative in records and not path.is_symlink():
+            text = without_bound_renderer_digest(text, records[relative], lock)
         for digest in sorted(digests_in(text) & digests):
             problems.append(f"{relative}: holds locked digest {digest}; read it from {LOCK}")
 

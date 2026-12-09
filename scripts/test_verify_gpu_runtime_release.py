@@ -51,13 +51,14 @@ class Fixture(unittest.TestCase):
                     "package_files_cmake": "4.3.3", **overrides}
         return fn
 
-    def run_validate(self, verify=None, closure=None, head=COMMIT, version=VERSION, commit=COMMIT):
-        def fetch(lock, directory):
-            self.calls.append(("fetch", lock))
+    def run_validate(self, verify=None, closure=None, head=COMMIT, version=VERSION, commit=COMMIT,
+                     platform="darwin-arm64"):
+        def fetch(lock, directory, *, platform):
+            self.calls.append(("fetch", lock, platform))
             path = directory / "renderer.zip"
             path.write_bytes(b"renderer")
             return path
-        return release.validate(self.gpu, self.source, version, commit, verify_fn=verify or self.verify(),
+        return release.validate(self.gpu, self.source, version, commit, platform=platform, verify_fn=verify or self.verify(),
                                 closure_fn=closure or (lambda include: []), fetch_fn=fetch,
                                 head_fn=lambda root: head)
 
@@ -70,7 +71,7 @@ class Validate(Fixture):
         self.assertTrue(record["gpu_adapter_required"])
         self.assertEqual(record["device_api_closure"], "ok")
         self.assertEqual(record["package_files_cmake"], "4.3.3")
-        self.assertIn(("fetch", self.source / release.LOCK), self.calls)
+        self.assertIn(("fetch", self.source / release.LOCK, "darwin-arm64"), self.calls)
         self.assertEqual([c[0] for c in self.calls], ["fetch", "verify"])
 
     def test_a_verification_that_names_no_pinned_cmake_refuses(self):
@@ -173,6 +174,29 @@ class Renderer(unittest.TestCase):
         with self.assertRaisesRegex(release.ReleaseError, "locked digest"):
             release.fetch_renderer(self.lock(), directory, lambda url: io.BytesIO(b"other"))
 
+    def test_fetch_downloads_and_checks_the_requested_platform_row(self):
+        with tempfile.TemporaryDirectory(prefix="renderer-platform-") as temporary:
+            directory = Path(temporary)
+            lock = self.lock()
+            document = json.loads(lock.read_text())
+            payload = b"linux renderer"
+            document["platforms"]["linux-x64"] = {
+                "asset": "skia-linux.zip", "release": "chrome/m147-attested.2",
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
+            lock.write_text(json.dumps(document))
+
+            def opener(url):
+                self.assertEqual(url, f"{release.BUILDER}/releases/download/chrome/m147-attested.2/skia-linux.zip")
+                return io.BytesIO(payload)
+
+            path = release.fetch_renderer(lock, directory, opener, platform="linux-x64")
+            self.assertEqual((path.name, path.read_bytes()), ("skia-linux.zip", payload))
+            with self.assertRaisesRegex(release.ReleaseError, "no row for windows-x64"):
+                release.fetch_renderer(lock, directory, opener, platform="windows-x64")
+            with self.assertRaisesRegex(release.ReleaseError, "locked digest"):
+                release.fetch_renderer(lock, directory, lambda url: io.BytesIO(b"zip"), platform="linux-x64")
+
     def test_the_committed_lock_reads(self):
         url, asset, sha256 = release.renderer_asset(ROOT / release.LOCK)
         self.assertTrue(url.startswith(release.BUILDER + "/releases/download/chrome/m"))
@@ -205,6 +229,22 @@ class Finalize(Fixture):
         self.assertEqual(release.finalize(self.gpu, self.record(), VERSION, COMMIT, out), DIGEST)
         self.assertEqual(out.read_text(), f"{DIGEST}  {NAME}\n")
 
+    def test_unqualified_platform_cannot_validate_or_finalize(self):
+        platform = "linux-x64"
+        archive = f"vellum-gpu-runtime-{VERSION}-{platform}.tar.gz"
+        fields = {"archive": archive, "target": platform}
+        record = self.record(**fields)
+        self.calls.clear()
+        (self.gpu / NAME).rename(self.gpu / archive)
+        (self.gpu / release.CHECKSUM_NAME).write_text(f"{DIGEST}  {archive}\n")
+        (self.gpu / release.SOURCE_RECORD).write_text(json.dumps(source_record(**fields)))
+        with self.assertRaisesRegex(release.ReleaseError, "validation is unqualified for linux-x64"):
+            self.run_validate(platform=platform, verify=self.verify(**fields))
+        self.assertEqual(self.calls, [])
+
+        with self.assertRaisesRegex(release.ReleaseError, "finalization is unqualified for linux-x64"):
+            release.finalize(self.gpu, record, VERSION, COMMIT, self.root / "out", platform=platform)
+
     def test_an_archive_other_than_the_validated_one_is_refused(self):
         record = self.record()
         (self.gpu / NAME).write_bytes(b"swapped after validation")
@@ -230,10 +270,9 @@ class Workflow(unittest.TestCase):
 
     def test_the_finalizer_binds_and_publishes_all_three(self):
         self.assertIn("python3 -I scripts/verify_gpu_runtime_release.py finalize", self.text)
-        for asset in ('"$GPU_RUNTIME_ARCHIVE=$RUNNER_TEMP/gpu/$GPU_RUNTIME_ARCHIVE"',
-                      '"vellum-gpu-runtime.sha256=$RUNNER_TEMP/trusted/vellum-gpu-runtime.sha256"',
-                      '"gpu-runtime-verification.json=$RUNNER_TEMP/trusted/trusted-gpu-runtime-verification.json"'):
-            self.assertIn(asset, self.text)
+        self.assertIn('--platform "$platform"', self.text)
+        self.assertIn('--output "$trusted/vellum-gpu-runtime.sha256"', self.text)
+        self.assertIn("python3 -I scripts/sdk_release_matrix.py assets", self.text)
 
 
 if __name__ == "__main__":

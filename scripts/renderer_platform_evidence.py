@@ -61,6 +61,9 @@ PLATFORM_ASSETS = {
     "android-x86_64": "skia-build-android-x86_64-gpu-release.zip",
 }
 
+# A release may carry a separate iOS statement. All other platforms share one.
+SEPARATE_ATTESTATION_PLATFORMS = frozenset({"ios-device-arm64", "ios-simulator-arm64"})
+
 
 def platform_keys(root: Path) -> set[str]:
     """The keys cmake/VellumSkiaDawnPlatform.cmake can select."""
@@ -105,6 +108,13 @@ def check_evidence_record(key: str, record: object, problems: list[str]) -> None
                         f"expected {PLATFORM_ASSETS.get(key)!r}")
     if not HEX_64.fullmatch(str(record.get("sha256"))):
         problems.append(f"{label} asset digest is missing or malformed")
+    if "attestation" in record:
+        attestation = record["attestation"]
+        if key not in SEPARATE_ATTESTATION_PLATFORMS:
+            problems.append(f"{label} must use the release's shared attestation")
+        elif not isinstance(attestation, dict) or set(attestation) != {"sha256"} \
+                or not HEX_64.fullmatch(str(attestation["sha256"])):
+            problems.append(f"{label} attestation digest is missing or malformed")
     manifest = record.get("legal_manifest")
     stem = str(record.get("asset", "")).removesuffix(".zip")
     if not isinstance(manifest, dict) or not HEX_64.fullmatch(str(manifest.get("sha256"))) \
@@ -242,7 +252,7 @@ def derive(repository: str, release: str, fetcher: Fetcher,
     published = fetcher.assets(repository, release)
     platforms: dict[str, dict] = {}
     builder_commits: set[str] = set()
-    attestations: set[str] = set()
+    attestations: dict[str, str] = {}
     for key, asset in sorted(keys.items()):
         stem = asset.removesuffix(".zip")
         zip_digest = published.get(asset, "")
@@ -273,7 +283,7 @@ def derive(repository: str, release: str, fetcher: Fetcher,
         if len(commits) != 1 or not HEX_40.fullmatch(next(iter(commits))):
             raise DeriveError(f"{attestation_name}: no single builder commit: {commits}")
         builder_commits |= commits
-        attestations.add(attestation_digest)
+        attestations[key] = attestation_digest
         manifest_digest = manifest_name.rsplit(".sha256-", 1)[1].removesuffix(".json")
         if subjects.get(asset) != zip_digest or subjects.get(manifest_name) != manifest_digest \
                 or published.get(manifest_name) != manifest_digest:
@@ -288,6 +298,10 @@ def derive(repository: str, release: str, fetcher: Fetcher,
             raise DeriveError(f"{manifest_name}: does not describe {asset}")
         configuration = manifest["cell"]["configuration"]
         members = [m for m in manifest["zip_members"] if m.get("kind") == "static-archive"]
+        if key == "ios-simulator-arm64":
+            # The simulator ZIP contains separate libraries for each architecture.
+            arm64_root = "build/ios-gpu/lib/Release/simulator-arm64"
+            members = [m for m in members if m["name"].rsplit("/", 1)[0] == arm64_root]
         roots = {m["name"].rsplit("/", 1)[0] for m in members}
         if not members or len(roots) != 1:
             raise DeriveError(f"{manifest_name}: static libraries are not in one directory: {roots}")
@@ -298,9 +312,15 @@ def derive(repository: str, release: str, fetcher: Fetcher,
             "archives": {m["name"].rsplit("/", 1)[1]: m["sha256"] for m in
                          sorted(members, key=lambda m: m["name"])},
         }
-    if len(builder_commits) != 1 or len(attestations) != 1:
-        raise DeriveError(f"the release's statements differ: {builder_commits} {attestations}")
-    (attestation_digest,) = attestations
+    if len(builder_commits) != 1:
+        raise DeriveError(f"the release's statements name different builder commits: {builder_commits}")
+    common = {digest for key, digest in attestations.items() if key not in SEPARATE_ATTESTATION_PLATFORMS}
+    if len(common) != 1:
+        raise DeriveError("the release must have one shared attestation for its non-iOS platforms")
+    (attestation_digest,) = common
+    for key, digest in attestations.items():
+        if digest != attestation_digest:
+            platforms[key]["attestation"] = {"sha256": digest}
     return {"schema": SCHEMA, "release": release,
             "builder": {"repository": repository, "commit": next(iter(builder_commits))},
             "attestation": {"sha256": attestation_digest},

@@ -27,6 +27,7 @@ EXPECTED_RUNNERS = {
     "flake-quarantine.yml": ("__hosted__", "ubuntu-latest"),
     "flake-shadow-judge.yml": ("__hosted__", "ubuntu-latest"),
     "framework-trusted-verify.yml": ("__hosted__", "ubuntu-24.04"),
+    "gpu-macos-intel.yml": ("__hosted__", "macos-15-intel"),
     "gpu-macos.yml": (
         "VELLUM_LOCAL_MACOS_RUNS_ON_JSON",
         '["macos-15"]',
@@ -266,7 +267,8 @@ GPU_GUARD = (
 # job's guard is the same guard behind !cancelled(): it runs whatever
 # decide concluded.
 GPU_JOB_GUARD = (
-    "    if: ${{ !cancelled() && (" + GPU_GUARD[len("    if: "):] + ") }}"
+    "    if: ${{ !cancelled() && ("
+    + GPU_GUARD[len("    if: "):] + ") }}"
 )
 # A skip carries down the whole needs chain unless a job names its own status
 # check, so sterile-consumer, below decide, names one too: it runs exactly
@@ -1234,12 +1236,12 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", finalizer)
         self.assertIn("permission-administration: write", finalizer)
         self.assertIn("permission-contents: write", finalizer)
-        self.assertIn("needs: validate-sdk-artifacts", finalizer)
+        self.assertIn("needs: [release-platforms, validate-sdk-artifacts]", finalizer)
         self.assertIn("trusted-sdk-verification.json", finalizer)
         self.assertIn("trusted-sdk-installed-validation.json", finalizer)
         self.assertIn('git show "$SOURCE_COMMIT:scripts/install.sh"', finalizer)
         self.assertIn('git show "$SOURCE_COMMIT:scripts/install_core.py"', finalizer)
-        self.assertIn('> "$RUNNER_TEMP/trusted/SHA256SUMS"', finalizer)
+        self.assertIn("python3 -I scripts/sdk_release_matrix.py checksums", finalizer)
         self.assertIn("immutable-release-attestation.json", finalizer)
         self.assertIn('python3 -I scripts/verify_release_attestation.py \\\n', finalizer)
         self.assertIn('--tag-object-sha "$TAG_OBJECT_SHA"', finalizer)
@@ -2002,6 +2004,47 @@ class RunnerPolicyTests(unittest.TestCase):
                     context = {**base, "vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": local}
                     self.assertEqual(evaluate_actions_expression(sterile_expression, context),
                                      evaluate_actions_expression(gpu_expression, context))
+
+    def test_intel_macos_is_a_standalone_advisory_dispatch(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        advisory = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        self.assertRegex(advisory, r"(?m)^on:\n  workflow_dispatch:\n\npermissions:$")
+        jobs = workflow_jobs(advisory)
+        self.assertEqual(set(jobs), {"darwin-x64"})
+        intel = jobs["darwin-x64"]
+        for line in ("    name: darwin-x64", "    runs-on: macos-15-intel",
+                     "    timeout-minutes: 60", "    continue-on-error: true"):
+            self.assertIn(line, intel.splitlines())
+        self.assertNotIn("    needs:", intel)
+        self.assertNotIn("    if:", intel)
+        for context in ("gpu-macos-arm64", "sterile-consumer"):
+            self.assertNotIn(context, advisory)
+            self.assertIn(context, workflow_jobs(gpu))
+        self.assertNotIn("darwin-x64", gpu)
+        self.assertNotIn("intel_build", gpu)
+        # The mirror packager proves each unit's pinned commit is in history, so
+        # a shallow checkout cannot package the Intel mirror.
+        self.assertIn("fetch-depth: 0",
+                      job_step_blocks(intel)["Check out full preserved Vellum history without credentials"])
+        build = job_step_blocks(intel)["Build the Intel mirror"]
+        for argument in ("-DCMAKE_OSX_ARCHITECTURES=x86_64", "-DVELLUM_REQUIRE_GPU=ON",
+                         "-DVELLUM_ENABLE_MIRROR=ON", "vellum-gpu", "vellum-mirror-view-core-image"):
+            self.assertIn(argument, build)
+        self.assertIn("lipo -archs", build)
+
+    def test_intel_gpu_build_checks_both_default_link_consumers(self) -> None:
+        advisory = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        build = job_step_blocks(workflow_jobs(advisory)["darwin-x64"])["Build the Intel mirror"]
+        self.assertIn("-DVELLUM_BUILD_TESTS=ON", build)
+        root = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        for target in ("vellum-dawn-provider-topology-test", "vellum-legacy-config-caller-test"):
+            with self.subTest(target=target):
+                self.assertRegex(build, rf"--target[^;]+\b{target}\b")
+                self.assertIn(f"build-intel/{target}", build)
+                self.assertRegex(root, rf"target_link_libraries\({target} PRIVATE\s+Vellum::Gpu")
+                properties = re.search(rf"set_target_properties\({target} PROPERTIES([^)]*)\)", root)
+                self.assertIsNotNone(properties)
+                self.assertNotIn("OSX_ARCHITECTURES", properties[1])
 
     def test_destroyed_group_cancellation_cannot_skip_or_satisfy_a_proof(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
@@ -3064,13 +3107,17 @@ class ReleaseShapeTests(unittest.TestCase):
             "set -euo pipefail",
             "# Whether releases are immutable is read live now", through=False)
         runner = self.root / "runner"
-        (runner / "trusted").mkdir(parents=True)
+        trusted = runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64"
+        trusted.mkdir(parents=True)
         verified = self.verified_sha or hashlib.sha256(
             (self.gpu_output / self.ARCHIVE).read_bytes()).hexdigest()
-        (runner / "trusted/trusted-sdk-verification.json").write_text(
-            json.dumps({"sha256": verified}) + "\n")
-        (runner / "trusted/trusted-sdk-installed-validation.json").write_text(
-            json.dumps({"artifact_sha256": verified}) + "\n")
+        coordinates = {"artifact": self.ARCHIVE, "target": "darwin-arm64", "source_commit": self.commit}
+        for name, key in (("trusted-sdk-verification", "sha256"),
+                          ("trusted-sdk-installed-validation", "artifact_sha256")):
+            (trusted / f"{name}.json").write_text(json.dumps({**coordinates, key: verified}))
+        for path in (runner / "release-trust.json", trusted / "validation-release-trust.json"):
+            path.write_text("{}")
+        shutil.copyfile(ROOT / "scripts/sdk_release_matrix.py", self.repo / "scripts/sdk_release_matrix.py")
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         # `gh run download ... --dir DIR` delivers the source run's artifact.
@@ -3083,22 +3130,32 @@ class ReleaseShapeTests(unittest.TestCase):
         return subprocess.run(
             ["bash", "-c", script], cwd=self.repo, capture_output=True, text=True,
             env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-                 "RUNNER_TEMP": str(runner), "RELEASE_ARCHIVE": self.ARCHIVE,
+                 "RUNNER_TEMP": str(runner), "RELEASE_VERSION": self.ARCHIVE.split("-")[2],
+                 "RELEASE_MATRIX": '{"include":[{"platform":"darwin-arm64",'
+                                   '"source_artifact":"vellum-gpu-macos-arm64-evidence"}]}',
                  "SOURCE_COMMIT": self.commit, "GPU_OUTPUT": str(self.gpu_output),
                  "GITHUB_REPOSITORY": "Generous-Corp/vellum", "SOURCE_RUN_ID": "1"})
 
     def test_trusted_checksums_match_the_gpu_run_byte_for_byte(self) -> None:
-        source = (self.gpu_output / "SHA256SUMS").read_text()
+        source = (self.gpu_output / "SHA256SUMS").read_bytes()
         # The GPU run covers the archive and both installer files.
         self.assertEqual(
-            sorted(line.split("  ", 1)[1] for line in source.splitlines()),
+            sorted(line.split("  ", 1)[1] for line in source.decode("ascii").splitlines()),
             sorted([self.ARCHIVE, "install.sh", "install_core.py"]))
         result = self.run_finalizer()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((self.runner / "trusted/SHA256SUMS").read_text(), source)
+        self.assertEqual((self.runner / "trusted/SHA256SUMS").read_bytes(), source)
         self.assertEqual(
-            json.loads((self.runner / "trusted/web-payload.json").read_text()),
+            json.loads((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").read_text()),
             {**self.manifest, "output": "/runner/web-payload"})
+
+    def test_source_checksums_with_crlf_are_refused(self) -> None:
+        sums = self.gpu_output / "SHA256SUMS"
+        sums.write_bytes(sums.read_bytes().replace(b"\n", b"\r\n"))
+        result = self.run_finalizer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("darwin-arm64 source checksums differ", result.stderr)
+        self.assertFalse((self.runner / "trusted/SHA256SUMS").exists())
 
     def test_an_archive_other_than_the_verified_one_is_refused(self) -> None:
         # The source artifact is self-consistent, but its archive is not the
@@ -3129,9 +3186,7 @@ class ReleaseShapeTests(unittest.TestCase):
         sums.write_text("\n".join(forged) + "\n")
         result = self.run_finalizer()
         self.assertNotEqual(result.returncode, 0)
-        # Refused by the `cmp` against the trusted copy (it reports on stdout
-        # or stderr), not by setup.
-        self.assertIn(str(self.runner / "trusted/SHA256SUMS"), result.stdout + result.stderr)
+        self.assertIn("darwin-arm64 source checksums differ", result.stderr)
 
     def test_an_archive_only_gpu_checksum_file_is_refused(self) -> None:
         sums = self.gpu_output / "SHA256SUMS"
@@ -3139,23 +3194,13 @@ class ReleaseShapeTests(unittest.TestCase):
         sums.write_text("\n".join(only) + "\n")
         result = self.run_finalizer()
         self.assertNotEqual(result.returncode, 0)
-        # Refused by the `cmp` against the trusted copy, not by setup. The
-        # archive-only file is a prefix of the trusted one, and GNU cmp names
-        # the shorter file ("EOF on ...") where BSD cmp names the other, so
-        # either path proves the comparison ran.
-        output = result.stdout + result.stderr
-        self.assertTrue(
-            any(str(path) in output for path in (
-                self.runner / "trusted/SHA256SUMS", self.runner / "gpu/SHA256SUMS")),
-            output)
+        self.assertIn("darwin-arm64 source checksums differ", result.stderr)
 
     def test_a_changed_installer_is_refused(self) -> None:
         (self.gpu_output / "install_core.py").write_text("print('other')\n")
         result = self.run_finalizer()
         self.assertNotEqual(result.returncode, 0)
-        # Refused by the `cmp` against the trusted copy (it reports on stdout
-        # or stderr), not by setup.
-        self.assertIn(str(self.runner / "trusted/install_core.py"), result.stdout + result.stderr)
+        self.assertIn("darwin-arm64 source installer differs: install_core.py", result.stderr)
 
 
 class DestroyedMergeGroupStepTests(unittest.TestCase):
@@ -3675,7 +3720,7 @@ class BareBracketGuardTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertNotIn("REACHED", done.stdout)
                     self.assertIn("::error::", done.stdout)
-        self.assertEqual(count, 39)
+        self.assertEqual(count, 38)
 
     def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
         # Why the explicit form exists. Runs only where /bin/bash is older

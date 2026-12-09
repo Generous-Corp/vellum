@@ -1,0 +1,93 @@
+name: Advisory Intel macOS GPU build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # No git call may wait for a person. A configure or install that clones or
+  # fetches over HTTPS (RmlUi's FetchContent, the mirror's pinned fetches,
+  # emsdk) and is refused by the server must fail at once, not sit on a
+  # credential prompt until the job times out. The checkout keeps no
+  # credentials, so no step needs a helper. Git asks its helpers before it
+  # looks at the terminal, and a keychain helper blocks on a locked keychain,
+  # so the empty value clears every helper the runner's own git config names
+  # and the askpass programs answer no at once.
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_ASKPASS: /usr/bin/false
+  SSH_ASKPASS: /usr/bin/false
+  GCM_INTERACTIVE: never
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.helper
+  GIT_CONFIG_VALUE_0: ""
+
+jobs:
+  darwin-x64:
+    name: darwin-x64
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - name: Check out full preserved Vellum history without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # The mirror packager proves each unit's pinned commit is in this
+          # repository's history, which a shallow checkout cannot show.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download and verify the universal Skia and Dawn archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY' > "$RUNNER_TEMP/intel-renderer.txt"
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          from check_renderer_lock import PLATFORM, asset_url, load_lock
+
+          problems = []
+          lock = load_lock(Path.cwd(), problems)
+          if lock is None:
+              sys.exit("\n".join(problems))
+          if lock["builder"]["repository"] != "https://github.com/danielraffel/skia-builder":
+              sys.exit("unexpected Skia builder repository")
+          row = lock["platforms"][PLATFORM]  # Reads gpu-runtime/renderer-lock.json.
+          print(asset_url(lock), row["sha256"])
+          PY
+          read -r url sha256 < "$RUNNER_TEMP/intel-renderer.txt"
+          archive="$RUNNER_TEMP/intel-skia.zip"
+          curl --fail --location --silent --show-error --retry 12 --retry-max-time 180 \
+            --retry-all-errors --continue-at - --output "$archive" "$url"
+          printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c -
+          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
+
+      - name: Build the Intel mirror
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-intel -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DVELLUM_BUILD_TESTS=ON \
+            -DVELLUM_ENABLE_AUTHORING=OFF \
+            -DVELLUM_REQUIRE_GPU=ON \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
+            -DVELLUM_ENABLE_MIRROR=ON
+          cmake --build build-intel --parallel 2 --target \
+            vellum-gpu vellum-mirror-view-core-image \
+            vellum-dawn-provider-topology-test vellum-legacy-config-caller-test
+          for image in build-intel/libvellum-skia-dawn-provider-*.dylib \
+                       build-intel/libvellum-mirror-view-core-*.dylib \
+                       build-intel/graphics/libvellum-gpu.dylib \
+                       build-intel/vellum-dawn-provider-topology-test \
+                       build-intel/vellum-legacy-config-caller-test; do
+            archs="$(lipo -archs "$image")"
+            if [ "$archs" != x86_64 ]; then
+              echo "::error::$image has architecture $archs, expected x86_64"
+              exit 1
+            fi
+          done

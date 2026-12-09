@@ -72,9 +72,10 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def archive_name(version: str) -> str:
+def archive_name(version: str, platform: str = TARGET) -> str:
     require(bool(VERSION.fullmatch(version)), f"version {version!r} is not <major>.<minor>.<patch>")
-    return f"vellum-gpu-runtime-{version}-{TARGET}.tar.gz"
+    require(bool(re.fullmatch(r"[a-z0-9]+-[a-z0-9_]+", platform)), "invalid gpu-runtime platform")
+    return f"vellum-gpu-runtime-{version}-{platform}.tar.gz"
 
 
 def checksum_line(path: Path, name: str) -> str:
@@ -88,15 +89,15 @@ def checksum_line(path: Path, name: str) -> str:
     return fields[0]
 
 
-def renderer_asset(lock_path: Path) -> tuple[str, str, str]:
-    """`(url, asset, sha256)` of the macOS renderer archive the lock pins, refusing
-    anything but the pinned builder's chrome/mNNN asset (as gpu-macos.yml does)."""
+def renderer_asset(lock_path: Path, platform: str = TARGET) -> tuple[str, str, str]:
+    """Return the requested renderer's locked URL, asset name and digest."""
     lock = json.loads(lock_path.read_text(encoding="utf-8"))
-    platform = lock["platforms"]["macos-arm64"]
+    key = "macos-arm64" if platform == TARGET else platform
+    row = lock["platforms"].get(key)
+    require(isinstance(row, dict), f"renderer lock has no row for {platform}")
     repository, milestone = lock["builder"]["repository"], lock["milestone"]
-    # The macOS row may name its own release of the milestone.
-    release = platform.get("release", milestone)
-    asset, sha256 = platform["asset"], platform["sha256"]
+    release = row.get("release", milestone)
+    asset, sha256 = row["asset"], row["sha256"]
     require(repository == BUILDER and bool(re.fullmatch(r"chrome/m[0-9]+", milestone))
             and isinstance(release, str)
             and bool(re.fullmatch(re.escape(milestone) + r"(-attested\.[0-9]+)?", release))
@@ -105,8 +106,9 @@ def renderer_asset(lock_path: Path) -> tuple[str, str, str]:
     return "/".join((repository, "releases/download", release, asset)), asset, sha256
 
 
-def fetch_renderer(lock_path: Path, directory: Path, opener: Callable[[str], Any] = urllib.request.urlopen) -> Path:
-    url, asset, sha256 = renderer_asset(lock_path)
+def fetch_renderer(lock_path: Path, directory: Path, opener: Callable[[str], Any] = urllib.request.urlopen,
+                   *, platform: str = TARGET) -> Path:
+    url, asset, sha256 = renderer_asset(lock_path, platform)
     target = directory / asset
     with opener(url) as response, target.open("wb") as handle:
         for block in iter(lambda: response.read(1 << 20), b""):
@@ -142,25 +144,27 @@ def source_head(source_root: Path) -> str:
 
 
 def validate(gpu_dir: Path, source_root: Path, version: str, source_commit: str, *,
-             verify_fn=trusted_verify, closure_fn=trusted_closure, fetch_fn=fetch_renderer,
+             platform: str = TARGET, verify_fn=trusted_verify, closure_fn=trusted_closure, fetch_fn=fetch_renderer,
              head_fn=source_head) -> dict[str, Any]:
+    # The trusted package regeneration and installed consumer qualify only this target.
+    require(platform == TARGET, f"gpu-runtime release validation is unqualified for {platform}")
     require(bool(COMMIT.fullmatch(source_commit)), "the release source commit is not a full sha")
     require(head_fn(source_root) == source_commit, "the source checkout is not at the release source commit")
-    name = archive_name(version)
+    name = archive_name(version, platform)
     archive = gpu_dir / name
     require(archive.is_file() and not archive.is_symlink(), f"the source run did not upload {name}")
     digest = sha256_file(archive)
     require(checksum_line(gpu_dir / CHECKSUM_NAME, name) == digest,
             f"the source run's {CHECKSUM_NAME} does not match {name}")
     source_record = json.loads((gpu_dir / SOURCE_RECORD).read_text(encoding="utf-8"))
-    for key, expected in (("archive", name), ("sha256", digest), ("version", version), ("target", TARGET),
+    for key, expected in (("archive", name), ("sha256", digest), ("version", version), ("target", platform),
                           ("source_commit", source_commit), ("checked_against_source", True)):
         require(source_record.get(key) == expected, f"the source run's {SOURCE_RECORD} {key} differs")
     require(bool(source_record.get("consumer")), f"the source run's {SOURCE_RECORD} has no consumer run")
     with tempfile.TemporaryDirectory(prefix="vellum-gpu-runtime-renderer-") as temporary:
-        renderer = fetch_fn(source_root / LOCK, Path(temporary))
+        renderer = fetch_fn(source_root / LOCK, Path(temporary), platform=platform)
         trusted = verify_fn(archive, source_root, renderer)
-    for key, expected in (("archive", name), ("sha256", digest), ("version", version), ("target", TARGET),
+    for key, expected in (("archive", name), ("sha256", digest), ("version", version), ("target", platform),
                           ("source_commit", source_commit), ("checked_against_source", True)):
         require(trusted.get(key) == expected, f"the trusted gpu-runtime verification {key} differs")
     require(bool(trusted.get("consumer")), "the trusted gpu-runtime verification ran no consumer")
@@ -174,7 +178,7 @@ def validate(gpu_dir: Path, source_root: Path, version: str, source_commit: str,
         "archive": name,
         "sha256": digest,
         "version": version,
-        "target": TARGET,
+        "target": platform,
         "source_commit": source_commit,
         "renderer_lock_sha256": trusted.get("renderer_lock_sha256"),
         "files_verified": trusted.get("files_verified"),
@@ -186,13 +190,15 @@ def validate(gpu_dir: Path, source_root: Path, version: str, source_commit: str,
     }
 
 
-def finalize(gpu_dir: Path, record_path: Path, version: str, source_commit: str, output: Path) -> str:
+def finalize(gpu_dir: Path, record_path: Path, version: str, source_commit: str, output: Path,
+             *, platform: str = TARGET) -> str:
     """Bind the archive the finalizer publishes to the validated record, and write
     the published checksum from those bytes."""
+    require(platform == TARGET, f"gpu-runtime release finalization is unqualified for {platform}")
     record = json.loads(record_path.read_text(encoding="utf-8"))
-    name = archive_name(version)
+    name = archive_name(version, platform)
     for key, expected in (("schema", SCHEMA), ("ok", True), ("archive", name), ("version", version),
-                          ("target", TARGET), ("source_commit", source_commit), ("checked_against_source", True),
+                          ("target", platform), ("source_commit", source_commit), ("checked_against_source", True),
                           ("gpu_adapter_required", True), ("device_api_closure", "ok")):
         require(record.get(key) == expected, f"the validated gpu-runtime record {key} differs")
     archive = gpu_dir / name
@@ -212,24 +218,28 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--gpu-dir", type=Path, required=True)
     one.add_argument("--source-root", type=Path, required=True)
     one.add_argument("--version", required=True)
+    one.add_argument("--platform", default=TARGET)
     one.add_argument("--source-commit", required=True)
     one.add_argument("--output", type=Path, required=True)
     two = sub.add_parser("finalize")
     two.add_argument("--gpu-dir", type=Path, required=True)
     two.add_argument("--record", type=Path, required=True)
     two.add_argument("--version", required=True)
+    two.add_argument("--platform", default=TARGET)
     two.add_argument("--source-commit", required=True)
     two.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "validate":
-            record = validate(args.gpu_dir, args.source_root.resolve(), args.version, args.source_commit)
+            record = validate(args.gpu_dir, args.source_root.resolve(), args.version, args.source_commit,
+                              platform=args.platform)
             text = json.dumps(record, indent=2, sort_keys=True) + "\n"
             args.output.write_text(text, encoding="utf-8")
             sys.stdout.write(text)
         else:
-            digest = finalize(args.gpu_dir, args.record, args.version, args.source_commit, args.output)
-            print(f"verify-gpu-runtime-release: {archive_name(args.version)} {digest}")
+            digest = finalize(args.gpu_dir, args.record, args.version,
+                              args.source_commit, args.output, platform=args.platform)
+            print(f"verify-gpu-runtime-release: {archive_name(args.version, args.platform)} {digest}")
     except (ReleaseError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(f"verify-gpu-runtime-release: {error}", file=sys.stderr)
         return 1
