@@ -2747,68 +2747,88 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         return module.step_script(text, "windows", name)
 
-    def test_x64_is_the_only_mirror_gpu_leg(self) -> None:
+    def test_both_windows_legs_use_the_mirror_gpu_profile(self) -> None:
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         job = workflow_jobs(text)["windows"]
         legs = re.findall(r"(?m)^          - arch: (\w+)\n"
-                          r"            runs_on: .+\n"
-                          r"            mirror_gpu: '(ON|OFF)'$", job)
-        self.assertEqual(dict(legs), {"x64": "ON", "ARM64": "OFF"})
-        self.assertIn("        if: matrix.mirror_gpu == 'ON'\n", job)
-        self.assertIn("      WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}\n", job)
+                          r"            runs_on: '(.+)'\n"
+                          r"            renderer_platform: (windows-\w+)$", job)
+        self.assertEqual(legs, [("x64", '["windows-2022"]', "windows-x64"),
+                                ("ARM64", '["windows-11-arm"]', "windows-arm64")])
+        self.assertIn("      WINDOWS_RENDERER_PLATFORM: ${{ matrix.renderer_platform }}\n", job)
         self.assertIn("      WINDOWS_ARCH: ${{ matrix.arch }}\n", job)
+        self.assertRegex(job, r"(?m)^      - name: Require the Windows ARM64 closure\n"
+                             r"        if: matrix.arch == 'ARM64'$")
+        for step in ("Download and verify the locked Skia and Dawn archive", "Configure",
+                     "Check what the configure enabled", "Build", "Test the C++"):
+            self.assertRegex(job, rf"(?m)^      - name: {re.escape(step)}\n        shell: bash$")
+        self.assertLess(job.index("- name: Require the Windows ARM64 closure"),
+                        job.index("- name: Download and verify the locked Skia and Dawn archive"))
         self.assertIn("\n  workflow_dispatch:\n", text)
         self.assertNotIn("\n  merge_group:", text)
         for path in ("framework/**", "tools/mirror/**", "provenance/framework/**",
                      "provenance/mirror/**"):
             self.assertEqual(text.count(f"      - '{path}'\n"), 2)
 
-    def test_configure_passes_and_checks_the_matrix_profile(self) -> None:
+    def test_windows_arm64_requires_its_own_closure_record(self) -> None:
+        step = self.step("Require the Windows ARM64 closure")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            records = root / "provenance/framework/platforms"
+            x64 = records / "windows-x64/record.json"
+            x64.parent.mkdir(parents=True)
+            x64.touch()
+            arm64 = records / "windows-arm64/record.json"
+            arm64.parent.mkdir()
+            result = subprocess.run(["bash", "-c", step], cwd=root,
+                                    capture_output=True, text=True, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("provenance/framework/platforms/windows-arm64/record.json", result.stdout)
+            arm64.touch()
+            subprocess.run(["bash", "-c", step], cwd=root, check=True)
+
+    def test_configure_enables_and_checks_the_mirror_gpu_profile(self) -> None:
         configure = self.step("Configure")
         check = self.step("Check what the configure enabled")
-        for arch, enabled in (("x64", "ON"), ("ARM64", "OFF")):
+        for arch in ("x64", "ARM64"):
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                archive = str(root / "archive with spaces.zip") if enabled == "ON" else ""
+                archive = str(root / "archive with spaces.zip")
                 cmake = root / "cmake"
                 cmake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
                 cmake.chmod(0o755)
                 env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", WINDOWS_ARCH=arch,
-                           WINDOWS_MIRROR_GPU=enabled, VELLUM_SKIA_ARCHIVE=archive)
+                           VELLUM_SKIA_ARCHIVE=archive)
                 result = subprocess.run(["bash", "-c", configure], cwd=root, env=env,
                                         capture_output=True, text=True, check=True)
                 args = result.stdout.splitlines()
                 self.assertEqual(args[args.index("-A") + 1], arch)
                 features = ("VELLUM_ENABLE_MIRROR", "VELLUM_ENABLE_GPU")
                 for feature in features:
-                    self.assertIn(f"-D{feature}={enabled}", args)
-                if enabled == "ON":
-                    self.assertIn(f"-DVELLUM_SKIA_ARCHIVE={archive}", args)
-                    self.assertIn("-DCMAKE_BUILD_TYPE=Release", args)
-                else:
-                    self.assertFalse(any(arg.startswith("-DVELLUM_SKIA_ARCHIVE=") for arg in args))
+                    self.assertIn(f"-D{feature}=ON", args)
+                self.assertIn(f"-DVELLUM_SKIA_ARCHIVE={archive}", args)
+                self.assertIn("-DCMAKE_BUILD_TYPE=Release", args)
 
                 build = root / "build-windows"
                 build.mkdir()
                 cache = build / "CMakeCache.txt"
                 profile = [f"CMAKE_GENERATOR_PLATFORM:INTERNAL={arch}"]
-                profile.extend(f"{feature}:BOOL={enabled}" for feature in features)
+                profile.extend(f"{feature}:BOOL=ON" for feature in features)
                 cache.write_bytes(("\r\n".join(profile) + "\r\n").encode())
                 subprocess.run(["bash", "-c", check], cwd=root, env=env,
                                capture_output=True, text=True, check=True)
-                reversed_flag = "OFF" if enabled == "ON" else "ON"
-                cache.write_text("\n".join(profile[:-1] + [f"{features[-1]}:BOOL={reversed_flag}"])
-                                 + "\n", encoding="utf-8")
-                result = subprocess.run(["bash", "-c", check], cwd=root, env=env,
-                                        capture_output=True, text=True, check=False)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(f"{features[-1]} must be {enabled}", result.stdout)
+                for feature in features:
+                    cache.write_text("\n".join(profile).replace(f"{feature}:BOOL=ON",
+                                                                f"{feature}:BOOL=OFF")
+                                     + "\n", encoding="utf-8")
+                    result = subprocess.run(["bash", "-c", check], cwd=root, env=env,
+                                            capture_output=True, text=True, check=False)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"{feature} must be ON", result.stdout)
 
     def test_download_uses_and_verifies_the_windows_renderer_pin(self) -> None:
         step = self.step("Download and verify the locked Skia and Dawn archive")
         lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text(encoding="utf-8"))
-        row = lock["platforms"]["windows-x64"]
-        url = f"{lock['builder']['repository']}/releases/download/{row['release']}/{row['asset']}"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             renderer = root / "gpu-runtime"
@@ -2827,20 +2847,64 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
             exports = root / "env"
             env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", RUNNER_TEMP=str(runner_temp),
                        GITHUB_ENV=str(exports))
-            for digest in ("0" * 64, hashlib.sha256(b"renderer fixture\n").hexdigest()):
-                with self.subTest(digest=digest):
-                    row["sha256"] = digest
+            valid_digest = hashlib.sha256(b"renderer fixture\n").hexdigest()
+            for platform in ("windows-x64", "windows-arm64"):
+                row = lock["platforms"][platform]
+                url = (f"{lock['builder']['repository']}/releases/download/"
+                       f"{row['release']}/{row['asset']}")
+                env["WINDOWS_RENDERER_PLATFORM"] = platform
+                with self.subTest(platform=platform):
+                    row["sha256"] = "0" * 64
                     (renderer / "renderer-lock.json").write_text(json.dumps(lock), encoding="utf-8")
                     result = subprocess.run(["bash", "-c", step], cwd=root, env=env,
                                             capture_output=True, text=True, check=False)
                     self.assertIn(url, result.stdout.splitlines(), result.stderr)
-                    if digest == "0" * 64:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(exports.exists())
+                    row["sha256"] = valid_digest
+                    (renderer / "renderer-lock.json").write_text(json.dumps(lock), encoding="utf-8")
+                    result = subprocess.run(["bash", "-c", step], cwd=root, env=env,
+                                            capture_output=True, text=True, check=False)
+                    self.assertIn(url, result.stdout.splitlines(), result.stderr)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(exports.read_text(),
+                                     f"VELLUM_SKIA_ARCHIVE={runner_temp / row['asset']}\n")
+                    exports.unlink()
+
+    def test_ctest_requires_and_selects_the_mirror_and_accessibility_tests(self) -> None:
+        step = self.step("Test the C++")
+        required = ("vellum.mirror-install-consumer", "vellum.framework.windows-accessibility")
+        names = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
+                 "vellum.install-consumer", "gpu-runtime.bootstrap",
+                 "vellum.framework.pointer-input", *required,
+                 *(f"vellum.fixture-{i}" for i in range(20))]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ctest = root / "ctest"
+            ctest.write_text(
+                '#!/bin/sh\ncase " $* " in\n'
+                '  *" --show-only=json-v1 "*) cat fixture.json ;;\n'
+                '  *) printf "%s\\n" "$@" ;;\nesac\n', encoding="utf-8")
+            ctest.chmod(0o755)
+            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", RUNNER_TEMP=directory)
+            for missing in (None, *required):
+                with self.subTest(missing=missing):
+                    tests = [{"name": name, "command": ["binary.exe"]} for name in names
+                             if name != missing]
+                    tests.append({"name": "vellum.python-fixture", "command": ["python.exe"]})
+                    (root / "fixture.json").write_text(json.dumps({"tests": tests}), encoding="utf-8")
+                    result = subprocess.run(["bash", "-c", step], cwd=root, env=env,
+                                            capture_output=True, text=True, check=False)
+                    if missing:
                         self.assertNotEqual(result.returncode, 0)
-                        self.assertFalse(exports.exists())
+                        self.assertIn(f"{missing} is not registered", result.stderr)
                     else:
                         self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertEqual(exports.read_text(),
-                                         f"VELLUM_SKIA_ARCHIVE={runner_temp / row['asset']}\n")
+                        args = result.stdout.splitlines()
+                        pattern = args[args.index("-R") + 1]
+                        for name in names:
+                            self.assertRegex(name, pattern)
+                        self.assertNotRegex("vellum.python-fixture", pattern)
 
 
 class NonInteractiveGitTests(unittest.TestCase):

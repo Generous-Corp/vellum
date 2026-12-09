@@ -1,8 +1,7 @@
 name: Windows
 
-# Builds Vellum with MSVC on Windows x64 and ARM64. The x64 leg builds the
-# framework through the Windows x64 mirror closure and the locked Skia/Dawn
-# archive. The ARM64 leg builds with the mirror and GPU backend disabled.
+# Builds Vellum with MSVC on Windows x64 and ARM64. Each leg builds the
+# framework through its platform mirror closure and locked Skia/Dawn archive.
 #
 # Tests: every registered test not run by the Python interpreter (the C++
 # binaries and the CMake install-consumer scripts) must pass, and a named set
@@ -86,42 +85,55 @@ jobs:
         include:
           - arch: x64
             runs_on: '["windows-2022"]'
-            mirror_gpu: 'ON'
+            renderer_platform: windows-x64
           - arch: ARM64
             runs_on: '["windows-11-arm"]'
-            mirror_gpu: 'OFF'
+            renderer_platform: windows-arm64
     runs-on: ${{ fromJSON(matrix.runs_on) }}
     timeout-minutes: 60
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
       WINDOWS_ARCH: ${{ matrix.arch }}
-      WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}
+      WINDOWS_RENDERER_PLATFORM: ${{ matrix.renderer_platform }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
+      - name: Require the Windows ARM64 closure
+        if: matrix.arch == 'ARM64'
+        shell: bash
+        run: |
+          record=provenance/framework/platforms/windows-arm64/record.json
+          if [ ! -f "$record" ]; then
+            echo "::error file=$record::Windows ARM64 mirror requires $record"
+            exit 1
+          fi
+
       - name: Download and verify the locked Skia and Dawn archive
-        if: matrix.mirror_gpu == 'ON'
         shell: bash
         run: |
           set -euo pipefail
-          pin="$(python3 -I - <<'PY'
-          import json, re
+          pin="$(python3 -I - "$WINDOWS_RENDERER_PLATFORM" <<'PY'
+          import json, re, sys
+          key = sys.argv[1]
+          if key not in ("windows-x64", "windows-arm64"):
+              raise SystemExit(f"unexpected Windows renderer platform: {key}")
+          expected_asset = f"skia-build-win-{key.removeprefix('windows-')}-gpu-release.zip"
           with open("gpu-runtime/renderer-lock.json", encoding="utf-8") as handle:
               lock = json.load(handle)
-          platform = lock["platforms"]["windows-x64"]
+          platform = lock["platforms"][key]
           repository, milestone = lock["builder"]["repository"], lock["milestone"]
           release = platform.get("release", milestone)
           asset, sha256 = platform["asset"], platform["sha256"]
           if (repository != "https://github.com/danielraffel/skia-builder"
                   or not re.fullmatch(r"chrome/m[0-9]+", milestone)
                   or not re.fullmatch(re.escape(milestone) + r"(-attested\.[0-9]+)?", release)
-                  or asset != "skia-build-win-x64-gpu-release.zip"
+                  or asset != expected_asset
                   or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
-              raise SystemExit("renderer lock names an unexpected Windows x64 asset")
+              raise SystemExit(f"renderer lock names an unexpected {key} asset")
           print(f"{repository}/releases/download/{release}/{asset}", asset, sha256)
           PY
           )"
@@ -137,20 +149,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          renderer_args=()
-          if [ "$WINDOWS_MIRROR_GPU" = ON ]; then
-            renderer_args=(
-              -DCMAKE_BUILD_TYPE=Release
-              "-DVELLUM_SKIA_ARCHIVE=${VELLUM_SKIA_ARCHIVE:?missing locked renderer archive}"
-            )
-          fi
           cmake -S . -B build-windows \
             -A "$WINDOWS_ARCH" \
+            -DCMAKE_BUILD_TYPE=Release \
             -DVELLUM_BUILD_TESTS=ON \
-            "-DVELLUM_ENABLE_MIRROR=$WINDOWS_MIRROR_GPU" \
-            "-DVELLUM_ENABLE_GPU=$WINDOWS_MIRROR_GPU" \
+            -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_ENABLE_GPU=ON \
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
-            ${renderer_args[@]+"${renderer_args[@]}"}
+            "-DVELLUM_SKIA_ARCHIVE=${VELLUM_SKIA_ARCHIVE:?missing locked renderer archive}"
 
       - name: Check what the configure enabled
         shell: bash
@@ -160,8 +166,8 @@ jobs:
           grep -Fxq "CMAKE_GENERATOR_PLATFORM:INTERNAL=$WINDOWS_ARCH" <<< "$cache" \
             || { echo "::error::configured for the wrong platform"; exit 1; }
           for option in VELLUM_ENABLE_MIRROR VELLUM_ENABLE_GPU; do
-            grep -Fxq "$option:BOOL=$WINDOWS_MIRROR_GPU" <<< "$cache" \
-              || { echo "::error::$option must be $WINDOWS_MIRROR_GPU"; exit 1; }
+            grep -Fxq "$option:BOOL=ON" <<< "$cache" \
+              || { echo "::error::$option must be ON"; exit 1; }
           done
 
       - name: Build
@@ -188,7 +194,9 @@ jobs:
           # Controls: tests that must be here, so a broken selection or a
           # configure that registered nothing cannot pass.
           for required in ("vellum.foundation", "vellum.runtime", "vellum.value.feed",
-                           "vellum.install-consumer", "gpu-runtime.bootstrap"):
+                           "vellum.install-consumer", "gpu-runtime.bootstrap",
+                           "vellum.mirror-install-consumer",
+                           "vellum.framework.windows-accessibility"):
               if required not in names:
                   sys.exit(f"::error::{required} is not registered")
           if len(names) < 20:
