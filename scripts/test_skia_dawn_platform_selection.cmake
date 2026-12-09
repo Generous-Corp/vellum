@@ -11,6 +11,8 @@ function(assert_platform system processor abi expected)
 endfunction()
 
 assert_platform("Darwin" "arm64" "" "macos-arm64")
+# The macOS row pins one universal archive, so an Intel host selects it too.
+assert_platform("Darwin" "x86_64" "" "macos-arm64")
 assert_platform("Linux" "x86_64" "" "linux-x64")
 assert_platform("Linux" "aarch64" "" "linux-arm64")
 assert_platform("Windows" "AMD64" "" "windows-x64")
@@ -45,7 +47,7 @@ unset(CMAKE_OSX_SYSROOT)
 
 # QUIET: an unlisted platform yields an empty key instead of an error, so an
 # optional-GPU configure on it still succeeds.
-foreach(_quiet_case IN ITEMS "Linux|riscv64|" "Linux|armv7l|" "Windows|x86|" "Darwin|x86_64|"
+foreach(_quiet_case IN ITEMS "Linux|riscv64|" "Linux|armv7l|" "Windows|x86|"
         "FreeBSD|amd64|")
     string(REPLACE "|" ";" _quiet_args "${_quiet_case}")
     list(GET _quiet_args 0 _s)

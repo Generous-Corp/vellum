@@ -2129,7 +2129,7 @@ class PlatformRecordPlanTest(unittest.TestCase):
 
         self.assertEqual(platform_args("Darwin"), ["--platform", "macos-arm64"])
         self.assertEqual(platform_args("iOS", sysroot="iphonesimulator"),
-                         ["--system", "iOS", "--processor", "arm64", "--apple-sdk", "iphonesimulator"])
+                         ["--system", "iOS", "--processor", "arm64", "--apple-sdk=iphonesimulator"])
         for system in ("tvOS", "visionOS", "watchOS"):
             with self.subTest(system=system):
                 args = platform_args(system, sysroot="appletvos")

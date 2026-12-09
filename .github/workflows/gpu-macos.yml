@@ -84,9 +84,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Check out Vellum without credentials
+      - name: Check out full preserved Vellum history without credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          # The mirror packager proves each unit's pinned commit is in this
+          # repository's history, which a shallow checkout cannot show.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Download and verify the universal Skia and Dawn archive

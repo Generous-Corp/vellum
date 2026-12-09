@@ -15,7 +15,7 @@ function(vellum_mirror_platform_args out_var)
         endif()
         set(${out_var}
             --system "${CMAKE_SYSTEM_NAME}" --processor "${_processor}"
-            --apple-sdk "${CMAKE_OSX_SYSROOT}" PARENT_SCOPE)
+            "--apple-sdk=${CMAKE_OSX_SYSROOT}" PARENT_SCOPE)
     endif()
 endfunction()
 

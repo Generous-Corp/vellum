@@ -323,11 +323,34 @@ def tracked_files(root: Path) -> list[str]:
     return sorted(name for name in result.stdout.decode("utf-8").split("\0") if name)
 
 
+PLATFORM_RECORD = re.compile(r"^provenance/framework/platforms/([^/]+)/record\.json$")
+
+
+def own_row_digests(lock: dict, key: str) -> set[str]:
+    """The digests of one lock row; empty when the row does not exist."""
+    row = lock["platforms"].get(key)
+    return set() if row is None else {row["sha256"], *row["archives"].values()}
+
+
 def check_no_other_copies(root: Path, lock: dict, problems: list[str]) -> None:
     allowed = {LOCK, evidence.EVIDENCE, PRIOR_PIN_HOLDER, *READERS, *RECORDS, *DOCUMENTS}
     digests = locked_digests(lock)
     for relative in tracked_files(root):
         if relative in allowed or any(fnmatch.fnmatch(relative, pattern) for pattern in EVIDENCE):
+            continue
+        record = PLATFORM_RECORD.match(relative)
+        if record:
+            # A platform closure record names the renderer asset it was
+            # exported against, so it holds its own row's digests and no
+            # other row's (another platform's, or a hand copy of the lock).
+            try:
+                held = digests_in((root / relative).read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                continue
+            own = own_row_digests(lock, record.group(1))
+            for digest in sorted((held & digests) - own):
+                problems.append(f"{relative}: holds locked digest {digest} outside its own "
+                                f"row; read it from {LOCK}")
             continue
         if relative.startswith(("mirror/", "framework/")):
             # The mirror, and framework/ that it became, are Pulp's source,

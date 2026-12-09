@@ -118,13 +118,22 @@ class PlatformCmakeTests(unittest.TestCase):
                            'set(CMAKE_OSX_ARCHITECTURES arm64)\nset(CMAKE_OSX_SYSROOT iphonesimulator)\n'
                            'vellum_mirror_platform_args(args)\nmessage(STATUS "ARGS=${args}")')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("ARGS=--system;iOS;--processor;arm64;--apple-sdk;iphonesimulator", result.stdout)
+        self.assertIn("ARGS=--system;iOS;--processor;arm64;--apple-sdk=iphonesimulator", result.stdout)
+
+    def test_planner_arguments_keep_an_empty_apple_sdk_as_one_argument(self) -> None:
+        # A non-Apple configure has no SDK; a bare "--apple-sdk" followed by an
+        # empty value is dropped by CMake and argparse then rejects the flag.
+        result = run_cmake('set(CMAKE_SYSTEM_NAME Windows)\nset(CMAKE_SYSTEM_PROCESSOR AMD64)\n'
+                           'set(CMAKE_OSX_SYSROOT "")\n'
+                           'vellum_mirror_platform_args(args)\nmessage(STATUS "ARGS=${args}")')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ARGS=--system;Windows;--processor;AMD64;--apple-sdk=", result.stdout)
 
     def test_declared_platforms_name_system_and_processor(self) -> None:
         result = run_cmake('vellum_mirror_declared_platforms(_p)\nmessage(STATUS "P=${_p}")')
         self.assertEqual(result.returncode, 0, result.stderr)
         output = result.stdout + result.stderr
-        for platform in ("Darwin|arm64", "Linux|x86_64", "Windows|AMD64"):
+        for platform in ("Darwin|arm64", "Linux|x86_64", "Windows|AMD64", "Windows|ARM64"):
             self.assertIn(platform, output)
 
     def prefix_flags(self, c_id: str, cxx_id: str, variant: str = "") -> str:

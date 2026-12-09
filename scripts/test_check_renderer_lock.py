@@ -387,6 +387,25 @@ class RendererLockDriftTest(unittest.TestCase):
         closure.write_text(json.dumps({"skia": self.platform["sha256"]}), encoding="utf-8")
         self.assertEqual(drift.check(self.root), [])
 
+    def write_platform_record(self, key: str, digest: str) -> None:
+        record = self.root / "provenance/framework/platforms" / key / "record.json"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps({"renderer_asset": {"sha256": digest}}), encoding="utf-8")
+
+    def test_a_platform_record_may_hold_its_own_rows_digest(self) -> None:
+        self.write_platform_record("linux-arm64", self.lock["platforms"]["linux-arm64"]["sha256"])
+        self.assertEqual(drift.check(self.root), [])
+
+    def test_a_platform_record_holding_another_rows_digest_is_drift(self) -> None:
+        digest = self.lock["platforms"]["windows-x64"]["archives"]["skia.lib"]
+        self.write_platform_record("linux-arm64", digest)
+        self.assert_drift(f"provenance/framework/platforms/linux-arm64/record.json: holds "
+                          f"locked digest {digest} outside its own row")
+
+    def test_a_platform_record_for_an_unlocked_row_holding_a_lock_digest_is_drift(self) -> None:
+        self.write_platform_record("no-such-row", self.platform["sha256"])
+        self.assert_drift("holds locked digest")
+
     def test_a_malformed_lock_is_refused(self) -> None:
         self.edit_json(drift.LOCK, lambda lock: lock["platforms"][drift.PLATFORM]
                        .update(sha256="DCA7"))
