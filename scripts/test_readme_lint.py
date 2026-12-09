@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import unittest
 
@@ -36,7 +38,7 @@ class Tests(unittest.TestCase):
         opening, imports = (" ".join(paragraph.split()) for paragraph in paragraphs)
         self.assertEqual(
             opening,
-            "Vellum is a toolkit for building native app and plug-in UIs. "
+            "Vellum is a toolkit for building native UIs for desktop apps and audio plug-in editors. "
             "Import a design to get working native UI code, or write the UI yourself. "
             "Vellum handles layout, drawing, and input, and your app ships without an embedded browser. "
             "[Try it](#getting-started).",
@@ -48,7 +50,7 @@ class Tests(unittest.TestCase):
             "[Google Stitch](https://stitch.google.com/)",
             "[Pencil](https://www.pen.dev/)",
             "[v0](https://v0.app/)",
-            "[Pulp's importer](https://github.com/Generous-Corp/pulp/blob/"
+            "[Pulp's companion importer](https://github.com/Generous-Corp/pulp/blob/"
             "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/guides/importing-designs.md"
             "#runnable-html-and-claude-design)",
             "[import guide](docs/cli/import-reimport.md)",
@@ -57,8 +59,8 @@ class Tests(unittest.TestCase):
                 self.assertIn(link, imports)
                 self.assertEqual(self.readme.count(link), 1)
         for claim in (
-            "audio-free exports from Pulp's [Figma](https://www.figma.com/) plugin.",
-            "(React) and local HTML/CSS/JS use [Pulp's importer]",
+            "audio-free exports from Pulp's [Figma](https://www.figma.com/) plugin,",
+            "for [Claude Design](https://claude.com/product/design) React exports or local HTML/CSS/JS.",
             "Vellum's Chromium capture remains unqualified.",
             "PDF-compatible",
             "conversion uses Poppler and lacks installed proof.",
@@ -185,6 +187,46 @@ class Tests(unittest.TestCase):
         self.assertIn("Web capture requires a capture backend and a compatible browser.", prose)
         self.assertNotIn("only import and reimport", prose)
         self.assertIn("With a runnable target in the installed SDK, `vellum create`", prose)
+
+    def test_app_guide_uses_the_imported_starter_scenario(self) -> None:
+        root = readme_lint.ROOT
+        guide = (root / "docs/app-project.md").read_text(encoding="utf-8")
+        walkthrough = guide.split("```sh\n", 1)[1].split("\n```", 1)[0]
+        commands = [shlex.split(line) for line in walkthrough.splitlines()]
+        create = commands[0]
+        self.assertEqual(create[:2], ["vellum", "create"])
+        self.assertIn("--from", create)
+        source_type, source = create[create.index("--from") + 1:create.index("--from") + 3]
+        self.assertEqual(source_type, "figma")
+        self.assertTrue(source.endswith(".pulp.zip"))
+        self.assertFalse(any(command[:2] in (["vellum", "import"], ["vellum", "reimport"])
+                             for command in commands))
+
+        starter = root / "templates/basic"
+        scenario = json.loads((starter / "tests/scenarios/smoke.json.template").read_text(encoding="utf-8"))
+        for verb in ("test", "capture"):
+            with self.subTest(verb=verb):
+                command = next(command for command in commands
+                               if command[:2] == ["vellum", verb] and "--scenario" in command)
+                self.assertEqual(command[command.index("--scenario") + 1], scenario["name"])
+        montage = next(command for command in commands if "--matrix" in command)
+        matrix_path = montage[montage.index("--matrix") + 1]
+        matrix = json.loads((starter / f"{matrix_path}.template").read_text(encoding="utf-8"))
+        self.assertEqual({capture["scenario"] for capture in matrix["captures"]}, {scenario["name"]})
+
+    def test_app_guide_scopes_create_launch_and_links_web_serving(self) -> None:
+        root = readme_lint.ROOT
+        guide = (root / "docs/app-project.md").read_text(encoding="utf-8")
+        prose = " ".join(guide.split())
+        self.assertIn("On macOS, pass `--run` to launch the app after validation.", prose)
+        self.assertIn(
+            "[`vellum run --target web`](web/browser-wasm-proof.md#installed-application-lane)",
+            prose,
+        )
+        web_guide = (root / "docs/web/browser-wasm-proof.md").read_text(encoding="utf-8")
+        installed = web_guide.split("## Installed application lane\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("vellum run --target web", installed)
+        self.assertIn("python3 -m http.server", installed)
 
     def test_repository_readme(self) -> None:
         readme_lint.validate(self.readme)

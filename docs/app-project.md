@@ -11,48 +11,42 @@ prints one `vellum.cli.result.v1` object; see [the CLI contract](cli/contract.md
 | `vellum create` | Scaffold `blank`, `imported-app`, or `cpp-component` and validate the exact-pinned project |
 | `vellum doctor` | Inspect requirements and repair safe project-local state |
 | `vellum import`, `vellum reimport` | Materialize or update a supported immutable design source |
-| `vellum build`, `vellum run`, `vellum dev` | Build, launch, or watch a declared target |
+| `vellum build`, `vellum run`, `vellum dev` | Build or watch a target, launch a macOS app, or get web serving instructions |
 | `vellum test`, `vellum capture` | Run finite scenarios and keep visual evidence |
 | `vellum package` | Produce the target's current package format |
 
-A typical session. Supply your own design exports as
-`revision-a.source.json` and `revision-b.source.json` for import and reimport.
+Start on macOS with a `.pulp.zip` export from Pulp's Figma plugin and an
+installed SDK with macOS app and design import support.
 
 ```sh
-vellum create MyApp
+vellum create MyApp --from figma /absolute/path/to/frame.pulp.zip --run
 cd myapp
-vellum doctor --fix
-vellum import ./revision-a.source.json --source-type figma --as main
-vellum reimport --source ./revision-b.source.json --as main
-vellum build --target macos
-vellum run --target macos
-vellum test
+vellum test --scenario smoke
 vellum capture --scenario smoke --output artifacts/smoke.png
 vellum capture --matrix tests/capture-matrix.json --montage --output artifacts/montage.png
 vellum package --target macos --output dist
 ```
 
-`vellum dev --target macos` watches the project, rebuilds and reloads until
-you stop it, so run it in its own terminal. See [Development loop](cli/dev.md).
+Creating with `--from` sets up a smoke scenario that waits for the imported
+UI and captures it. The starter matrix uses that same scenario. The SDK keeps
+the original ZIP as immutable source evidence under the source key `main`
+unless `--as` names another. When import or reimport changes the UI, update any
+scenario selectors that refer to replaced controls before testing or capturing.
+See [Import and reimport](cli/import-reimport.md) for formats and examples.
 
 With a runnable target in the installed SDK, `vellum create` scaffolds, builds,
 and runs a finite smoke scenario. It uses macOS when both macOS and web are
-available. Pass `--run` to launch after validation. Without a runnable target,
-plain `vellum create` scaffolds the project and reports validation as unavailable.
-The macOS host must report Skia Graphite over Dawn on Metal, semantic interaction
-routing, and non-blank output without fallback. The macOS package is an
-ad-hoc-signed `.app`.
+available. On macOS, pass `--run` to launch the app after validation. With a
+web-only SDK, create JSON records `ready_to_serve` for that flag. Get local
+serving instructions with
+[`vellum run --target web`](web/browser-wasm-proof.md#installed-application-lane).
+Without a runnable target, plain `vellum create` scaffolds the project and
+reports validation as unavailable. The macOS host must report Skia Graphite
+over Dawn on Metal, semantic interaction routing, and non-blank output without
+fallback. The macOS package is an ad-hoc-signed `.app`.
 
-To start from a Pulp Figma-plugin export:
-
-```sh
-vellum create "Imported App" --from figma /absolute/path/to/frame.pulp.zip --run
-```
-
-This uses the source key `main` unless `--as` names another. The installed CLI
-unpacks the `.pulp.zip` itself and keeps the original bytes as immutable source
-evidence. The accepted source formats are listed in
-[Import and reimport](cli/import-reimport.md).
+`vellum dev --target macos` watches the project, rebuilds and reloads until
+you stop it, so run it in its own terminal. See [Development loop](cli/dev.md).
 
 `vellum doctor` reports requirements as versioned JSON. `vellum doctor --fix`
 repairs project-local SDK material that can be changed safely and gives one

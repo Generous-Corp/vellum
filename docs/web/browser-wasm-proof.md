@@ -80,8 +80,11 @@ Build bundles application TypeScript/JavaScript with installed exact tooling,
 copies the exact installed Wasm/runtime bytes, and scans the Wasm plus a detector
 negative control. Test serves the build temporarily and requires a real Chrome
 semantic scenario whose press changes the C++ command digest. Package emits a
-reproducible static `.tar.gz`. Run returns a local `python -m http.server`
-command rather than starting an unmanaged background process.
+reproducible static `.tar.gz`. Run `vellum run --target web` to get the build
+directory and URL. Serve that directory with
+`python3 -m http.server 8000 --directory "DIR"`, replacing `DIR` with the printed
+path, then open the URL in a browser. Add `--json` to the Vellum command to get
+the serve command as an argument list.
 
 ## Exact boundary
 

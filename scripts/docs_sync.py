@@ -98,6 +98,17 @@ def workflow_jobs(root: Path, workflow: str) -> set[str]:
         end
         if job.key?("runs-on")
           abort "invalid runs-on declaration in job #{id.inspect}" unless runner_declaration?(job["runs-on"])
+          steps = job["steps"]
+          unless steps.is_a?(Psych::Nodes::Sequence) && !steps.children.empty?
+            abort "expected a nonempty steps sequence in job #{id.inspect}"
+          end
+          steps.children.each_with_index do |step, index|
+            entry = mappings[step] || {}
+            actions = entry.keys & %w[run uses]
+            unless actions.length == 1 && nonempty_string?(entry[actions.first])
+              abort "expected step #{index + 1} to be a mapping with one nonempty run or uses in job #{id.inspect}"
+            end
+          end
         else
           reference = job["uses"]
           unless nonempty_string?(reference) && REUSABLE.match?(reference.value)

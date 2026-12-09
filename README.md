@@ -1,14 +1,15 @@
 # Vellum
 
-Vellum is a toolkit for building native app and plug-in UIs. Import a design to
-get working native UI code, or write the UI yourself. Vellum handles layout,
-drawing, and input, and your app ships without an embedded browser.
+Vellum is a toolkit for building native UIs for desktop apps and audio plug-in
+editors. Import a design to get working native UI code, or write the UI yourself.
+Vellum handles layout, drawing, and input, and your app ships without an embedded
+browser.
 [Try it](#getting-started).
 
-Start with audio-free exports from Pulp's [Figma](https://www.figma.com/) plugin.
-[Claude Design](https://claude.com/product/design) (React) and local HTML/CSS/JS use
-[Pulp's importer](https://github.com/Generous-Corp/pulp/blob/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/guides/importing-designs.md#runnable-html-and-claude-design).
-Vellum's Chromium capture remains unqualified.
+Start with audio-free exports from Pulp's [Figma](https://www.figma.com/) plugin,
+or use [Pulp's companion importer](https://github.com/Generous-Corp/pulp/blob/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/guides/importing-designs.md#runnable-html-and-claude-design)
+for [Claude Design](https://claude.com/product/design) React exports or local
+HTML/CSS/JS. Vellum's Chromium capture remains unqualified.
 [Google Stitch](https://stitch.google.com/), [Pencil](https://www.pen.dev/),
 and [v0](https://v0.app/) exports are experimental. PDF-compatible
 [Illustrator](https://www.adobe.com/products/illustrator.html) `.ai`
