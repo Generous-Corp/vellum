@@ -1360,11 +1360,33 @@ class RunnerPolicyTests(unittest.TestCase):
         lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text(encoding="utf-8"))
         row = lock["platforms"]["linux-x64"]
         self.assertEqual(result.stdout.split(), [
-            f"{lock['builder']['repository']}/releases/download/{row.get('release', lock['milestone'])}/{row['asset']}",
+            f"{lock['builder']['repository']}/releases/download/{row['release']}/{row['asset']}",
             row["asset"], row["sha256"],
         ])
         self.assertLess(download.index("sha256sum -c -"),
                         download.index("VELLUM_SKIA_ARCHIVE="))
+
+        # The archive comes from the exact attested release: a row with no
+        # release, or one naming the bare milestone, must stop the step.
+        def read_lock(change) -> subprocess.CompletedProcess:
+            with tempfile.TemporaryDirectory() as tmp:
+                changed = json.loads(json.dumps(lock))
+                change(changed["platforms"]["linux-x64"], changed)
+                target = Path(tmp) / "gpu-runtime/renderer-lock.json"
+                target.parent.mkdir()
+                target.write_text(json.dumps(changed), encoding="utf-8")
+                return subprocess.run([sys.executable, "-I", "-c", textwrap.dedent(reader)],
+                                      cwd=tmp, capture_output=True, text=True)
+
+        def drop_release(platform, _lock):
+            platform.pop("release", None)
+
+        def bare_milestone(platform, whole):
+            platform["release"] = whole["milestone"]
+
+        self.assertEqual(read_lock(lambda platform, whole: None).returncode, 0)
+        self.assertNotEqual(read_lock(drop_release).returncode, 0)
+        self.assertNotEqual(read_lock(bare_milestone).returncode, 0)
 
     def test_locked_gpu_archive_download_is_resumable_and_hash_gated(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
