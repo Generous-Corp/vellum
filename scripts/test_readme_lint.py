@@ -33,9 +33,10 @@ class Tests(unittest.TestCase):
         opening = self.readme.split("\n## Status\n", 1)[0].split("\n\n", 1)[1].strip()
         paragraphs = opening.split("\n\n")
         self.assertEqual(len(paragraphs), 2)
-        audience, imports = (" ".join(paragraph.split()) for paragraph in paragraphs)
-        for phrase in ("developers", "native apps and plug-in editors", "without an embedded browser"):
-            self.assertIn(phrase, audience)
+        opening, imports = (" ".join(paragraph.split()) for paragraph in paragraphs)
+        self.assertTrue(opening.startswith("Turn designs into working native UI code for apps and plug-ins. "))
+        self.assertIn("app logic", opening)
+        self.assertIn("ship without an embedded browser", opening)
         for link in (
             "[Figma](https://www.figma.com/)",
             "[Claude Design](https://claude.com/product/design)",
@@ -53,7 +54,7 @@ class Tests(unittest.TestCase):
                 self.assertEqual(self.readme.count(link), 1)
         for claim in (
             "audio-free exports from Pulp's [Figma](https://www.figma.com/) plugin.",
-            "(React) and HTML/CSS/JS use [Pulp's importer]",
+            "(React) and local HTML/CSS/JS use [Pulp's importer]",
             "Vellum's Chromium capture remains unqualified.",
             "PDF-compatible",
             "conversion uses Poppler and lacks installed proof.",
@@ -66,11 +67,29 @@ class Tests(unittest.TestCase):
         self.assertIn("An arbitrary React project has no importer.", capture)
         self.assertIn("until a real browser and native Skia/Dawn output are verified in the same run.", capture)
 
+    def test_native_output_and_renderer_claims_link_to_sources(self) -> None:
+        features = readme_lint.section(self.readme, "What it does")
+        for destination in (
+            "docs/cli/import-reimport.md#baked-c-and-swiftui-views",
+            "framework/core/render/include/vellum/render/gpu_capabilities.hpp",
+            "tools/framework-tests/gpu_capabilities_test.cpp",
+            "framework/core/canvas/include/vellum/canvas/canvas.hpp",
+            "framework/core/canvas/src/named_shader_effects.hpp",
+            "DEPENDENCIES.md#active-renderer-dependency",
+            "framework/core/canvas/src/skia_canvas_text.cpp",
+            "framework/core/canvas/include/vellum/canvas/emoji_segmenter.hpp",
+            "framework/core/canvas/include/vellum/canvas/bundled_fonts.hpp",
+            "framework/core/canvas/include/vellum/canvas/font_options.hpp",
+        ):
+            with self.subTest(destination=destination):
+                self.assertIn(f"]({destination})", features)
+
     def test_review_summary_scopes_pngs_generated_drift_and_code(self) -> None:
         features = " ".join(readme_lint.section(self.readme, "What it does").split())
         for claim in (
-            "[Capture PNGs](docs/cli/capture.md)",
+            "[capture PNGs](docs/cli/capture.md)",
             "source-built [`vellum-design-ab`](tools/fidelity/README.md)",
+            "[on the host you ship](docs/plugin-editor-performance.md#measuring)",
             "reports deterministic generated-file drift.",
             "Use Git diffs to review code changes.",
             "#remotion-composition)",
