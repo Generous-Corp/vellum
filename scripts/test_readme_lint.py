@@ -28,19 +28,49 @@ class Tests(unittest.TestCase):
             with self.subTest(claim=claim):
                 self.assertNotIn(claim, self.readme)
 
-    def test_published_sdk_feature_list_omits_local_fig_import(self) -> None:
-        features = self.readme.split("## What it does", 1)[1].split("## Getting started", 1)[0]
-        self.assertIn("exports and DesignIR JSON", features)
-        self.assertNotIn(".fig", features)
+    def test_import_summary_names_sources_in_order_and_scopes_availability(self) -> None:
+        features = readme_lint.section(self.readme, "What it does")
+        imports = " ".join(features.split("\n- ", 1)[0].split())
+        sources = ("Claude Design", "Figma", "v0", "Pencil",
+                   "Adobe Illustrator", "Google Stitch", "Local HTML/CSS/JS")
+        for source in sources:
+            self.assertIn(source, imports)
+        positions = [imports.index(source) for source in sources]
+        self.assertEqual(positions, sorted(positions))
+        for claim in (
+            "exports from the Pulp plugin (audio-free JSON or `.pulp.zip`) and canonical DesignIR JSON are supported.",
+            "`.pen` files are experimental.",
+            "SVG conversion needs Poppler and lacks installed proof.",
+            "exports are experimental.",
+            "Both Chromium import routes remain unavailable pending browser and native GPU proof.",
+            "General React project import is unavailable.",
+        ):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, imports)
+        self.assertIn("Local `.fig` files,", imports)
+        self.assertIn("(docs/cli/import-reimport.md)", imports)
+
+    def test_review_summary_scopes_pngs_generated_drift_and_code(self) -> None:
+        features = " ".join(readme_lint.section(self.readme, "What it does").split())
+        for claim in (
+            "[Capture PNGs](docs/cli/capture.md)",
+            "source-built [`vellum-design-ab`](tools/fidelity/README.md)",
+            "reports deterministic generated-file drift.",
+            "Use Git diffs to review code changes.",
+            "#remotion-composition)",
+            "optional Remotion review clips outside the Vellum SDK.",
+        ):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, features)
 
     def test_published_sdk_feature_list_scopes_the_native_app_engine(self) -> None:
         features = readme_lint.section(self.readme, "What it does")
         scripted_ui = next(item for item in features.split("\n- ") if "`@vellum/ui`" in item)
-        self.assertIn("macOS app host", scripted_ui)
-        self.assertIn("`Vellum::Authoring`", scripted_ui)
-        self.assertIn("JavaScriptCore", scripted_ui)
+        scripted_ui = " ".join(scripted_ui.split())
+        self.assertIn("macOS app host runs JavaScriptCore through `Vellum::Authoring`.", scripted_ui)
+        self.assertIn("Mirror builds can use [Three.js](assets/threejs/README.md) and opt into "
+                      "[V8](DEPENDENCIES.md#optional-v8-provider)", scripted_ui)
         self.assertNotIn("QuickJS", features)
-        self.assertNotIn("V8", features)
 
     def test_documented_macos_floors_match_the_app_and_library_sources(self) -> None:
         root = readme_lint.ROOT
@@ -135,12 +165,12 @@ class Tests(unittest.TestCase):
             readme_lint.validate(changed)
 
     def test_forbidden_claim_negative_control(self) -> None:
-        self.assertIn("Vellum is a C++ UI", self.readme)
         changed = self.readme.replace(
-            "Vellum is a C++ UI",
-            "Vellum imports arbitrary web apps. Vellum is a C++ UI",
+            "# Vellum\n\n",
+            "# Vellum\n\nVellum imports arbitrary web apps. ",
             1,
         )
+        self.assertNotEqual(changed, self.readme)
         with self.assertRaisesRegex(readme_lint.Error, "forbidden claim"):
             readme_lint.validate(changed)
 

@@ -101,6 +101,18 @@ API, state migration, sync, or mobile text input yet. Details are in
 [`@vellum/ui`](../packages/vellum-ui/README.md) and
 [Interaction capture and montages](cli/capture.md).
 
+## SDK compatibility
+
+A project pins the SDK version, source commit, target and checksum in
+`framework.lock`. Compatibility applies to that exact pin. C++ ABI, schemas
+and CLI names can change across releases.
+
+Scripted UIs use TypeScript, JavaScript or JSX. The
+[web-compat SDK](web-compat-sdk.md) provides a subset of DOM and CSS.
+Native layout includes Yoga flexbox and CSS grid. SkParagraph shapes
+attributed runs and bidirectional text with bundled Inter and Jost fonts
+and Unicode fallback. The macOS host exposes text through NSAccessibility.
+
 ## More
 
 - [Import and reimport](cli/import-reimport.md): accepted sources, the
@@ -109,3 +121,4 @@ API, state migration, sync, or mobile text input yet. Details are in
   driver, offscreen capture, and contact sheets.
 - [Development loop](cli/dev.md): watch, build and reload, and its limits.
 - [Custom components](cli/custom-components.md): application C++ components.
+- [Scene and DesignIR schema versions](schemas.md)

@@ -50,6 +50,11 @@ gh release download v0.1.6 \
   vellum run --no-build
 ```
 
+The README quick start scans up to 100 recent releases, excludes drafts
+and prereleases, and takes the first `vMAJOR.MINOR.PATCH` tag. SDK releases
+are published without GitHub's latest marker. The bootstrap installs to
+`~/.local` by default.
+
 The convenience path verifies the initial bootstrap against GitHub's
 immutable-release attestation before executing it. The bootstrap then downloads
 `SHA256SUMS`, `install_core.py`, and the exact target archive, uses

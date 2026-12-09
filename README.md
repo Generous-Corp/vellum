@@ -1,22 +1,15 @@
 # Vellum
 
-Vellum is a C++ UI and rendering framework designed for audio plug-in
-editors, though not limited to them. You build the interface with web tools
-and languages (TypeScript, JavaScript or JSX, a subset of DOM and CSS, or a
-Figma design imported through the CLI), which designers and coding agents
-already work in, and Vellum renders it natively on the GPU, so a plug-in
-inside a DAW does not embed a browser. It pairs with the
-[Pulp](https://github.com/Generous-Corp/pulp) audio framework.
+Vellum is for developers turning design prototypes into native apps and
+plug-in editors. Import a design, wire up your app logic, and ship a UI that
+runs without an embedded browser. The separate [web target](docs/web/browser-wasm-proof.md)
+uses WebAssembly and Canvas2D when the installed SDK includes web support.
 
 ## Status
 
 The source on `main` is version 0.2.6. Published SDKs are on the
-[releases page](https://github.com/Generous-Corp/vellum/releases). The table
-below is generated from [`docs/status/capabilities.yaml`](docs/status/capabilities.yaml).
-"Shipped" identifies a published SDK. "Partial" identifies a target whose
-commands depend on the installed SDK's capabilities. The CI column links to
-job declarations in the workflow files. "In progress" means work is under way,
-whether or not CI covers it yet. "Planned" means not started.
+[releases page](https://github.com/Generous-Corp/vellum/releases).
+This table comes from the [capability manifest](docs/status/capabilities.yaml).
 
 <!-- docs-sync: capabilities:start -->
 | Platform | Status | What ships | Not yet | CI check |
@@ -30,39 +23,40 @@ whether or not CI covers it yet. "Planned" means not started.
 | Android | in progress | No published SDK. | Window, GPU surface, input, packaged app. | [`android-framework-arm64`](.github/workflows/android.yml) |
 <!-- docs-sync: capabilities:end -->
 
-A project pins one exact SDK (version, source commit, target and checksum) in
-its `framework.lock`. Compatibility is promised for that exact pin only; there
-is no C++ ABI promise across versions, and schemas and CLI names can change
-between releases.
+A project's `framework.lock` pins the SDK version, source commit, target and
+checksum. See [application projects](docs/app-project.md) for the pin's scope.
 
 ## What it does
 
-The macOS Apple silicon SDK is the published native SDK. See the status table
-for browser target availability.
-
-- GPU rendering with Skia Graphite on Dawn, on Metal.
-- Text shaping with SkParagraph: attributed text runs, bidirectional text,
-  bundled Inter and Jost fonts, Unicode fallback.
-- Layout with flexbox (Yoga) and CSS grid.
-- Scripted UIs in TypeScript, JavaScript or JSX through
-  [`@vellum/ui`](packages/vellum-ui/README.md). The macOS app host uses
-  `Vellum::Authoring` to run scripts with JavaScriptCore.
-- A [web-compat layer](docs/web-compat-sdk.md) that gives scripted UIs a
-  subset of DOM and CSS.
-- [Design import](docs/cli/import-reimport.md) from Pulp Figma-plugin
-  exports and DesignIR JSON. Reimport keeps generated files apart from your
-  code. SVG becomes vector assets.
-- Text input with caret, selection and IME composition.
-- Accessibility through NSAccessibility, including text.
-- Plug-in editor hosting: `PluginViewHost` places a GPU editor in a plug-in
-  host's window.
-- macOS scenario tests with `vellum test` and offscreen PNG capture with
-  `vellum capture`.
-- The browser target draws the WebAssembly runtime through Canvas2D when the
-  installed SDK advertises web support.
-- [RmlUi](rmlui/README.md) documents drawn in a Vellum editor
-  (`VellumRmlUi`). The RmlUi entry point for hosts with their own renderer
-  (`VellumRmlUiNative`) is a separate archive.
+- [Claude Design](https://claude.com/product/design) React exports have a
+  bounded Chromium capture path under development. [Figma](https://www.figma.com/)
+  exports from the Pulp plugin (audio-free JSON or `.pulp.zip`) and canonical
+  DesignIR JSON are supported. Local `.fig` files, [v0](https://v0.app/) TSX and
+  [Pencil](https://www.pen.dev/) `.pen` files are experimental. PDF-compatible
+  [Adobe Illustrator](https://www.adobe.com/products/illustrator.html) `.ai` to
+  SVG conversion needs Poppler and lacks installed proof.
+  [Google Stitch](https://stitch.google.com/) exports are experimental.
+  Local HTML/CSS/JS shares the bounded Chromium path. Both Chromium import
+  routes remain unavailable pending browser and native GPU proof. General
+  React project import is unavailable. See the [design import guide](docs/cli/import-reimport.md) for
+  feature checks and conversion limits.
+- Reimport preserves authored files, reapplies overlays and bindings, and
+  reports conflicts before replacing the active generated state.
+- [Capture PNGs](docs/cli/capture.md) and compare the native render to a source
+  screenshot with the source-built [`vellum-design-ab`](tools/fidelity/README.md).
+  [`vellum design diff`](docs/cli/import-reimport.md#generated-file-drift)
+  reports deterministic generated-file drift. Use Git diffs to review code
+  changes. Pulp's [developer video tooling](https://github.com/Generous-Corp/pulp/blob/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/reference/desktop-video-proofs.md#remotion-composition)
+  can compose optional Remotion review clips outside the Vellum SDK.
+- Build scripted UIs with [`@vellum/ui`](packages/vellum-ui/README.md). The
+  macOS app host runs JavaScriptCore through `Vellum::Authoring`.
+  Mirror builds can use [Three.js](assets/threejs/README.md) and opt into
+  [V8](DEPENDENCIES.md#optional-v8-provider) via [CMake](CMakeLists.txt).
+- Native rendering uses Skia Graphite on Dawn and Metal on macOS.
+  `PluginViewHost` attaches an editor to a plug-in host window.
+  The opt-in [RmlUi package](rmlui/README.md) can draw through Vellum.
+  Hosts that drive RmlUi with their own renderer use the separate
+  `VellumRmlUiNative` archive.
 
 ## Getting started
 
@@ -126,17 +120,10 @@ RELEASES
 
 Installation requires a published, immutable SDK release with a
 `vMAJOR.MINOR.PATCH` tag and the required assets (`install.sh`, `install_core.py`,
-`SHA256SUMS`, and the target SDK archive). SDK releases are published without
-GitHub's "latest" marker. The block scans up to 100 releases in newest-first
-order, excluding drafts and prereleases, and selects the first tag of that
-form. The bootstrap script runs only after it passes GitHub's immutable-release
-verification. It checks the SDK archive against the release's `SHA256SUMS`
-before installing into `~/.local`. `vellum create` builds the app
-and runs a smoke scenario before `vellum run` opens it.
-[Application projects](docs/app-project.md) describes the project layout and
-commands. [SDK artifact and installer contract](docs/cli/install-artifact.md)
-covers pinning a version, the cautious bootstrap (attestation plus
-`SHA256SUMS` for both bootstrap files), verifying and uninstalling.
+`SHA256SUMS`, and the target SDK archive). The bootstrap runs after verification.
+`vellum create` builds and smoke-tests the app before `vellum run` opens it.
+See the [installer contract](docs/cli/install-artifact.md) for release selection,
+verification, and exact-version installs.
 
 To link the SDK from your own CMake project:
 
@@ -185,19 +172,8 @@ integration boundary.
 
 ## Documentation
 
-- [Application projects](docs/app-project.md): layout, commands, text input
-- [Import and reimport](docs/cli/import-reimport.md): accepted design sources
-- [Interaction capture and montages](docs/cli/capture.md)
-- [Development loop](docs/cli/dev.md)
-- [Custom components](docs/cli/custom-components.md)
-- [CLI contract](docs/cli/contract.md)
-- [SDK artifact and installer contract](docs/cli/install-artifact.md)
-- [Scene and DesignIR schema versions](docs/schemas.md)
-- [Web-compat SDK package](docs/web-compat-sdk.md)
-- [Browser target](docs/web/browser-wasm-proof.md)
-- [GPU boundary](docs/architecture/gpu-boundary.md)
-- [Plug-in editor performance](docs/plugin-editor-performance.md)
-- [Build from source](docs/build-from-source.md)
+- [Application projects](docs/app-project.md) and the [CLI contract](docs/cli/contract.md)
+- [Web-compat SDK](docs/web-compat-sdk.md) and [plug-in editor performance](docs/plugin-editor-performance.md)
 - [Releasing](docs/ci/releasing.md) and the [changelog](CHANGELOG.md)
 
 ## Ownership and provenance
@@ -206,7 +182,7 @@ Authorship of the extracted code is kept in Git history. Lineage, exclusions
 and attribution are recorded in [`docs/ownership.md`](docs/ownership.md),
 [`provenance/pulp-extraction.json`](provenance/pulp-extraction.json) and
 [`provenance/ownership-map.yaml`](provenance/ownership-map.yaml). Third-party
-terms are in [`NOTICE.md`](NOTICE.md) and [`DEPENDENCIES.md`](DEPENDENCIES.md).
+terms are listed in [`NOTICE.md`](NOTICE.md).
 
 ## License
 
