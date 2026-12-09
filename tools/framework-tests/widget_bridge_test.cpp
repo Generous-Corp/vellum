@@ -5,6 +5,7 @@
 #include "framework_test.hpp"
 
 #include "include/core/SkTypeface.h"
+#include "../../framework/core/canvas/src/runtime_effect_cache.hpp"
 #include <vellum/canvas/bundled_fonts.hpp>
 #include <vellum/dataplane/value_channel_set.hpp>
 #include <vellum/runtime/log_sink.hpp>
@@ -443,7 +444,11 @@ FRAMEWORK_TEST(shader_replacements_validate_before_publishing) {
     for (const auto& rejection : {
              Rejection{"half4 main(float2 p) { return ; }", "error"},
              Rejection{"uniform float4 resolution; half4 main(float2 p) { return half4(resolution); }",
-                       "wrong size"},
+                       "wrong type or size"},
+             Rejection{"uniform int value; half4 main(float2 p) { return half4(float(value)); }",
+                       "wrong type or size"},
+             Rejection{"uniform float value[1]; half4 main(float2 p) { return half4(value[0]); }",
+                       "wrong type or size"},
              Rejection{"uniform shader missing; half4 main(float2 p) { return missing.eval(p); }",
                        "Missing or incompatible"},
              Rejection{"uniform float4 huge[4097]; half4 main(float2 p) { return half4(huge[4096]); }",
@@ -460,23 +465,46 @@ FRAMEWORK_TEST(shader_replacements_validate_before_publishing) {
         type: 'sksl', ...spec
     })))";
     const auto call = [&](const std::string& spec) { return "(" + set_effect + ")(" + spec + ")"; };
-    CHECK(h.js_string(call(R"({source: 'uniform shader content; uniform float2 offset;
-        half4 main(float2 p) { return content.eval(p + offset); }', uniforms: {offset: [1, 0]}})") +
+    CHECK(h.js_string(call(R"({source: `uniform shader content; uniform float2 offset;
+        half4 main(float2 p) { return content.eval(p + offset); }`, uniforms: {offset: [1, 0]}})") +
         ".success") == "true");
     const auto good_effect = widget->effect();
     CHECK(good_effect != nullptr);
-    CHECK(h.js_string(call(R"({source: 'uniform shader content; uniform shader other;
-        half4 main(float2 p) { return content.eval(p) * other.eval(p); }'})") +
+    CHECK(h.js_string(call(R"({source: `uniform shader content; uniform shader other;
+        half4 main(float2 p) { return content.eval(p) * other.eval(p); }`})") +
         ".error").find("exactly one child") != std::string::npos);
-    CHECK(h.js_string(call(R"({source: 'half4 main(float2 p) { return half4(1); }'})") +
+    CHECK(h.js_string(call(R"({source: `half4 main(float2 p) { return half4(1); }`})") +
         ".error").find("named 'content'") != std::string::npos);
-    CHECK(h.js_string(call(R"({source: 'uniform shader content; uniform float2 offset;
-        half4 main(float2 p) { return content.eval(p + offset); }', uniforms: {offset: 1}})") +
-        ".error").find("wrong size") != std::string::npos);
-    CHECK(h.js_string(call(R"({source: 'uniform shader content; uniform float4 tint;
-        half4 main(float2 p) { return content.eval(p) * tint; }', uniforms: {tint: [1,1,1,1,1]}})") +
+    CHECK(h.js_string(call(R"({source: `uniform shader content; uniform float2 offset;
+        half4 main(float2 p) { return content.eval(p + offset); }`, uniforms: {offset: 1}})") +
+        ".error").find("wrong type or size") != std::string::npos);
+    CHECK(h.js_string(call(R"({source: `uniform shader content; uniform float4 tint;
+        half4 main(float2 p) { return content.eval(p) * tint; }`, uniforms: {tint: [1,1,1,1,1]}})") +
         ".error").find("1 to 4 values") != std::string::npos);
     CHECK(widget->effect() == good_effect);
+}
+
+FRAMEWORK_TEST(runtime_effect_cache_bounds_compiled_sources_before_binding) {
+    vellum::canvas::RuntimeEffectCacheStorage<std::shared_ptr<int>> cache;
+    const auto retained = std::make_shared<int>(1);
+    CHECK(cache.retain("original", retained) == retained);
+    CHECK(cache.retain("original", std::make_shared<int>(2)) == retained);
+
+    // Successful compiles occupy the cache before any binding is attempted.
+    for (int i = 0; i < 64; ++i)
+        cache.retain("unique source " + std::to_string(i), retained);
+    CHECK(!cache.find("original"));
+    CHECK(cache.find("unique source 63") == retained);
+
+    // Exhaust the byte budget without approaching the entry limit.
+    const std::string padding(768 * 1024, ' ');
+    for (int i = 0; i < 3; ++i)
+        cache.retain(padding + std::to_string(i), retained);
+    CHECK(!cache.find(padding + "0"));
+    CHECK(cache.find(padding + "2") == retained);
+    const std::string too_large(2 * 1024 * 1024 + 1, ' ');
+    CHECK(cache.retain(too_large, retained) == retained);
+    CHECK(!cache.find(too_large));
 }
 
 FRAMEWORK_TEST(shader_reload_storm_keeps_submitting_the_last_good_shader) {
@@ -489,6 +517,8 @@ FRAMEWORK_TEST(shader_reload_storm_keeps_submitting_the_last_good_shader) {
 
     vellum::dataplane::ValueChannelSet channels;
     CHECK(channels.declare_vector("scope", {}, 0.25f) != nullptr);
+    CHECK(channels.declare_vector("otherScope", {}, 0.0f) != nullptr);
+    CHECK(channels.declare_scalar("level", {}, 0.5f) != nullptr);
     view::ScriptedUiOptions options;
     options.value_channels = &channels;
     options.script_path = path;
@@ -499,6 +529,9 @@ FRAMEWORK_TEST(shader_reload_storm_keeps_submitting_the_last_good_shader) {
     view::ScriptedUiSession session(root, store, options);
     std::string error;
     if (!session.load(&error)) throw std::runtime_error(error);
+    session.attach_native_message_handler("shaderHost", [](std::string_view) {
+        return std::string(R"({"ok":true})");
+    });
 
     auto check_draw = [&](const std::string& shader) {
         if (!session.bridge()) throw std::runtime_error("Reload lost the live widget bridge");
@@ -521,7 +554,7 @@ FRAMEWORK_TEST(shader_reload_storm_keeps_submitting_the_last_good_shader) {
         write_shader("uniform float3 resolution; half4 main(float2 p) { return half4(resolution, 1); }");
         error.clear();
         CHECK(!session.reload(&error));
-        CHECK(error.find("wrong size") != std::string::npos);
+        CHECK(error.find("wrong type or size") != std::string::npos);
         CHECK(session.bridge() == live_bridge);
         check_draw(last_good);
 
@@ -539,13 +572,60 @@ FRAMEWORK_TEST(shader_reload_storm_keeps_submitting_the_last_good_shader) {
         CHECK(session.reload(&error));
         check_draw(last_good);
     }
-    const std::string scope_shader =
-        "uniform shader scope; half4 main(float2 p) { return scope.eval(p); }";
-    write_file(path, "createKnob('dial', 0, 0, 100, 80);"
-                     "bindWidgetShaderScope('dial', 'value:scope');"
-                     "setWidgetShader('dial', `" + scope_shader + "`);");
-    error.clear();
+    auto* live_bridge = session.bridge();
+    auto* live_knob = live_bridge->widget("dial");
+    for (const auto& condition : {"getRootSize().width > 0", "JSON.parse(shaderHost('{}')).ok"}) {
+        write_file(path, std::string("createKnob('dial', 0, 0, 100, 80); if (") +
+                         condition + ") { setOpacity('', 0.25);"
+                         "setWidgetShader('dial', `half4 main(float2 p) { return live_only; }`); }");
+        error.clear();
+        CHECK(!session.reload(&error));
+        CHECK(error.find("live_only") != std::string::npos);
+        CHECK(session.bridge() == live_bridge);
+        CHECK(root.child_count() == 1 && root.child_at(0) == live_knob);
+        CHECK(root.opacity() == 1.0f);
+        check_draw(last_good);
+    }
+
+    const std::string uniform_shader =
+        "uniform float level; half4 main(float2 p) { return half4(level); }";
+    const std::string setup = prefix + uniform_shader + "`);";
+    const std::string valid_binding = "bindWidgetShaderUniform('dial', 'level', 'value:level');";
+    write_file(path, setup + valid_binding);
     CHECK(session.reload(&error));
+    check_draw(uniform_shader);
+    live_bridge = session.bridge();
+    for (const auto& api : {"bindWidgetShaderUniform", "bindShaderUniform"}) {
+        write_file(path, setup + api + "('dial', 'level', 'value:absent');");
+        error.clear();
+        CHECK(!session.reload(&error));
+        CHECK(!error.empty());
+        CHECK(session.bridge() == live_bridge);
+        const auto* host = dynamic_cast<view::CustomShaderHost*>(session.bridge()->widget("dial"));
+        CHECK(host && host->shader_uniform_bound("level"));
+    }
+
+    const std::string scope_shader =
+        "uniform shader otherScope; half4 main(float2 p) { return otherScope.eval(p); }";
+    const std::string create = "createKnob('dial', 0, 0, 100, 80);";
+    const std::string setter = "if (!setWidgetShader('dial', `" + scope_shader +
+                               "`).success) throw Error('setter failed');";
+    const std::string bind = "if (!bindWidgetShaderScope('dial', 'value:otherScope').success)"
+                             " throw Error('binding failed');";
+    for (const auto& calls : {bind + setter, setter + bind}) {
+        write_file(path, create + calls + "setOpacity('', 0.5);");
+        error.clear();
+        CHECK(session.reload(&error));
+        check_draw(scope_shader);
+        CHECK(root.opacity() == 0.5f);
+    }
+
+    live_bridge = session.bridge();
+    write_file(path, create + setter);
+    error.clear();
+    CHECK(!session.reload(&error));
+    CHECK(error.find("requires a scope binding") != std::string::npos);
+    CHECK(session.bridge() == live_bridge);
     check_draw(scope_shader);
     std::filesystem::remove_all(dir);
 }

@@ -1,6 +1,42 @@
 #pragma once
 
-// Process-wide cache of compiled SkSL shaders.
+#include <cstddef>
+#include <string>
+#include <unordered_map>
+#include <utility>
+
+namespace vellum::canvas {
+
+// Callers synchronize access. Store every compile result against the same
+// budget, including effects whose uniforms or child bindings later fail.
+template <typename Effect>
+class RuntimeEffectCacheStorage {
+public:
+    Effect find(const std::string& source) const {
+        const auto it = effects_.find(source);
+        return it == effects_.end() ? Effect{} : it->second;
+    }
+
+    Effect retain(const std::string& source, Effect effect) {
+        if (auto existing = find(source)) return existing;
+        if (source.size() > kMaxSourceBytes) return effect;
+        if (effects_.size() >= kMaxEntries || source.size() > kMaxSourceBytes - source_bytes_) {
+            effects_.clear();
+            source_bytes_ = 0;
+        }
+        const auto it = effects_.emplace(source, std::move(effect)).first;
+        source_bytes_ += it->first.size();
+        return it->second;
+    }
+
+private:
+    static constexpr std::size_t kMaxEntries = 64;
+    static constexpr std::size_t kMaxSourceBytes = 2 * 1024 * 1024;
+    std::size_t source_bytes_ = 0;
+    std::unordered_map<std::string, Effect> effects_;
+};
+
+} // namespace vellum::canvas
 
 #ifdef PULP_HAS_SKIA
 
@@ -17,10 +53,8 @@
 #include <cstdio>
 #include <mutex>
 #include <optional>
-#include <string>
 #include <string_view>
-#include <unordered_map>
-#include <utility>
+#include <type_traits>
 
 namespace vellum::canvas {
 
@@ -46,10 +80,22 @@ public:
         if (!error_.empty()) return;
         const auto* info = effect_.findUniform(name);
         if (!info) return;
-        if (info->sizeInBytes() != sizeof(T) ||
+        using Type = SkRuntimeEffect::Uniform::Type;
+        constexpr auto expected = [] {
+            if constexpr (std::is_same_v<T, float>) return Type::kFloat;
+            else if constexpr (std::is_same_v<T, SkV2>) return Type::kFloat2;
+            else if constexpr (std::is_same_v<T, SkV3>) return Type::kFloat3;
+            else {
+                static_assert(std::is_same_v<T, SkV4>);
+                return Type::kFloat4;
+            }
+        }();
+        if (info->type != expected ||
+            (info->flags & SkRuntimeEffect::Uniform::kArray_Flag) ||
+            info->sizeInBytes() != sizeof(T) ||
             info->offset > effect_.uniformSize() ||
             sizeof(T) > effect_.uniformSize() - info->offset) {
-            error_ = "Runtime shader uniform '" + std::string(name) + "' has the wrong size";
+            error_ = "Runtime shader uniform '" + std::string(name) + "' has the wrong type or size";
             return;
         }
         builder_->uniform(name) = value;
@@ -151,8 +197,7 @@ public:
         error_out.clear();
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            auto it = effects_.find(sksl);
-            if (it != effects_.end()) return it->second;
+            if (auto effect = effects_.find(sksl)) return effect;
         }
 
         // Compile outside lock (may be slow).
@@ -168,12 +213,12 @@ public:
             return nullptr;
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        return effects_.try_emplace(sksl, std::move(result.effect)).first->second;
+        return effects_.retain(sksl, std::move(result.effect));
     }
 
 private:
     RuntimeEffectCache() = default;
-    std::unordered_map<std::string, sk_sp<SkRuntimeEffect>> effects_;
+    RuntimeEffectCacheStorage<sk_sp<SkRuntimeEffect>> effects_;
     std::mutex mutex_;
 };
 
