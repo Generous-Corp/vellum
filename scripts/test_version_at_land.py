@@ -833,6 +833,21 @@ class VerifyBump(unittest.TestCase):
         self.repo.bot_bump("0.1.11", mode="+x")
         self.assertIn("not mode 100644", self.verify())
 
+    def test_a_symlinked_version_surface_is_not_a_regular_file(self) -> None:
+        # Verification reads the stored link text while apply reads the file it
+        # points to, so a linked surface must be refused by both.
+        root = self.repo.root
+        self.repo.git("checkout", "-q", "--detach", self.repo.main)
+        (root / "CMakeLists.txt").rename(root / "real.cmake")
+        os.symlink("real.cmake", root / "CMakeLists.txt")
+        self.repo.git("add", "-A")
+        self.repo.git("commit", "-qm", "link a surface")
+        head = self.repo.git("rev-parse", "HEAD")
+        with self.assertRaisesRegex(val.VersionError, "not a regular file blob"):
+            val.blob(root, head, "CMakeLists.txt")
+        with self.assertRaisesRegex(val.VersionError, "symbolic link"):
+            val.apply(root, "0.1.11")
+
     def test_a_direct_commit_is_refused(self) -> None:
         self.repo.git("checkout", "-q", "--detach", self.repo.main)
         self.repo.write("CMakeLists.txt", CMAKE.format(v="0.1.11"))

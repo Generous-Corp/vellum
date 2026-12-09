@@ -69,6 +69,8 @@ class FrameworkGitBatchTests(unittest.TestCase):
         run_git = subprocess.run
 
         def run_with_file_stdin(command, **kwargs):
+            if "-e" in command:  # the independent absence probe, not the batch
+                return run_git(command, **kwargs)
             self.assertEqual(command, ["git", "-C", str(self.root), "cat-file", option])
             self.assertTrue(kwargs.get("input") is None, "Git requests must use file-backed stdin")
             source = kwargs["stdin"]
@@ -83,8 +85,9 @@ class FrameworkGitBatchTests(unittest.TestCase):
 
         with mock.patch.object(subprocess, "run", side_effect=run_with_file_stdin) as run:
             yield
-        run.assert_called_once()
-        self.assertTrue(run.call_args.kwargs["stdin"].closed)
+        batches = [call for call in run.call_args_list if "-e" not in call.args[0]]
+        self.assertEqual(len(batches), 1)
+        self.assertTrue(batches[0].kwargs["stdin"].closed)
 
     def test_transfer_record_batch_preserves_large_requests_and_blob_bodies(self) -> None:
         bodies = (b"\x00\xff\r\nline\n", b"int value;\n")
@@ -190,6 +193,41 @@ class FrameworkGitBatchTests(unittest.TestCase):
                 else:
                     self.assertTrue(errors)
                     self.assertIn("could not be asked", errors[0])
+
+
+    def test_native_row_batch_missing_for_an_existing_pulp_blob_is_not_proof_of_absence(self) -> None:
+        body = b"pulp bytes\n"
+        oid = self.store_blob(body)
+        vellum = self.root.parent / "vellum"
+        vellum.mkdir()
+        (vellum / "copied.cpp").write_bytes(body)
+        added = {"copied.cpp": {"origin": "native"}}
+        lie = f"{oid} missing\n".encode()
+        with self.batch_response("--batch-check", lie):
+            errors = verify_extraction.framework_ports_native_errors(vellum, added, self.root)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("is added as native, but its bytes are a Pulp blob", errors[0])
+
+    def test_native_row_absence_probe_errors_are_indeterminate(self) -> None:
+        body = b"unknown bytes\n"
+        oid = verify_extraction.git_blob_sha(body)
+        vellum = self.root.parent / "vellum"
+        vellum.mkdir()
+        (vellum / "n.cpp").write_bytes(body)
+        added = {"n.cpp": {"origin": "native"}}
+        run_git = subprocess.run
+
+        def respond(command, **kwargs):
+            if command[-2:] == ["cat-file", "--batch-check"]:
+                return subprocess.CompletedProcess(command, 0, f"{oid} missing\n".encode(), b"")
+            if "-e" in command:
+                return subprocess.CompletedProcess(command, 128, b"", b"fatal: unable to read")
+            return run_git(command, **kwargs)
+
+        with mock.patch.object(subprocess, "run", side_effect=respond):
+            errors = verify_extraction.framework_ports_native_errors(vellum, added, self.root)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("could not be asked", errors[0])
 
 
 class VerifyExtractionTests(unittest.TestCase):

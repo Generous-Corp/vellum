@@ -593,6 +593,8 @@ def apply(root: Path, new: str) -> list[str]:
     """Rewrite every version surface from the current version to `new`; the files written."""
     def read(relative: str) -> bytes | None:
         path = root / relative
+        if path.is_symlink():
+            raise VersionError(f"{relative} is a symbolic link; only regular files are rewritten")
         return path.read_bytes() if path.is_file() else None
 
     written = rewrite(read, new)
@@ -624,10 +626,10 @@ def blob(root: Path, commit: str, path: str) -> bytes | None:
     if len(entries) != 2 or entries[-1] != "":
         raise VersionError(f"git returned ambiguous tree entries for {commit}:{path}")
     metadata, separator, name = entries[0].partition("\t")
-    match = re.fullmatch(rf"[0-7]{{6}} blob ({OBJECT_ID})", metadata)
+    match = re.fullmatch(rf"(100644|100755) blob ({OBJECT_ID})", metadata)
     if not separator or name != path or match is None:
-        raise VersionError(f"{commit}:{path} is not a blob")
-    return read_blob(root, match[1])
+        raise VersionError(f"{commit}:{path} is not a regular file blob")
+    return read_blob(root, match[2])
 
 
 def bot_structure_problem(root: Path, landing: str) -> str | None:

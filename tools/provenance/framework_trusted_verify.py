@@ -37,6 +37,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -110,11 +111,16 @@ def materialize(source: Path, head: str, dest_parent: Path) -> Path:
     listing = git(source, "ls-tree", "-r", "-z", "--full-tree", head)
     entries = []
     seen: set[str] = set()
-    for item in listing.split(b"\0"):
+    if listing and not listing.endswith(b"\0"):
+        raise InputError("the tree listing is not NUL-terminated")
+    for item in listing.split(b"\0")[:-1]:
         if not item:
-            continue
-        meta, raw_path = item.split(b"\t", 1)
-        mode, kind, sha = meta.decode().split()
+            raise InputError("the tree listing holds an empty record")
+        try:
+            meta, raw_path = item.split(b"\t", 1)
+            mode, kind, sha = meta.decode().split()
+        except ValueError as exc:
+            raise InputError("the tree listing holds a malformed record") from exc
         path = raw_path.decode("utf-8", errors="surrogateescape")
         parts = path.split("/")
         if path.startswith("/") or any(part in ("", ".", "..", ".git") for part in parts):
@@ -138,6 +144,22 @@ def materialize(source: Path, head: str, dest_parent: Path) -> Path:
     alternates.write_text(str(common / "objects") + "\n", encoding="utf-8")
     git(dest, "update-ref", "--no-deref", "HEAD", head)
     git(dest, "read-tree", head)
+    # The index holds the whole committed tree; the listing the files are written from must match it exactly.
+    indexed = set()
+    index_listing = git(dest, "ls-files", "-s", "-z")
+    if index_listing and not index_listing.endswith(b"\0"):
+        raise InputError("the index listing is not NUL-terminated")
+    for item in index_listing.split(b"\0")[:-1]:
+        try:
+            meta, raw_path = item.split(b"\t", 1)
+            index_mode, index_sha, stage = meta.decode().split()
+        except ValueError as exc:
+            raise InputError("the index listing holds a malformed record") from exc
+        indexed.add((index_mode, index_sha, raw_path.decode("utf-8", errors="surrogateescape"), stage))
+    listed = {(mode, sha, "/".join(parts), "0") for mode, sha, parts in entries}
+    if indexed != listed:
+        raise InputError("the tree listing does not match the committed tree: "
+                         f"{len(indexed ^ listed)} entr{'y' if len(indexed ^ listed) == 1 else 'ies'} differ")
     batch = git(source, "cat-file", "--batch", data="".join(f"{sha}\n" for _, sha, _ in entries).encode())
     offset = 0
     for mode, sha, parts in entries:
@@ -215,10 +237,23 @@ def newest_run_decision(runs: object, own_run_id: object) -> tuple[bool, int]:
     trusted: malformed, or not containing this run, so callers fail closed.
     """
     try:
-        own = int(own_run_id)
+        own_text = own_run_id if isinstance(own_run_id, str) else str(own_run_id)
+        if not re.fullmatch(r"[1-9][0-9]*", own_text):
+            raise InputError(f"run id {own_run_id!r} is not a positive integer")
+        own = int(own_text)
         if not isinstance(runs, list) or not runs:
             raise InputError("the run list is empty or not a list")
-        ranked = [(str(run["created_at"]), int(run["id"])) for run in runs]
+        ranked = []
+        for run in runs:
+            run_id, created = run["id"], run["created_at"]
+            if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id < 1:
+                raise InputError(f"run id {run_id!r} is not a positive integer")
+            if not isinstance(created, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z",
+                                                                created):
+                raise InputError(f"run {run_id} has a malformed created_at {created!r}")
+            ranked.append((datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ"), run_id))
+        if len({run_id for _, run_id in ranked}) != len(ranked):
+            raise InputError("the run list repeats a run id")
     except InputError:
         raise
     except (TypeError, ValueError, KeyError) as exc:

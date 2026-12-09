@@ -512,6 +512,36 @@ class FrameworkTrustedVerifyTests(unittest.TestCase):
         lone = self.crafted_commit([("120000", "link", self.blob(str(judge).encode()))])
         self.assert_refused_and_untouched(lone, judge, before)
 
+    def test_an_incomplete_tree_listing_is_refused(self):
+        # A listing that omits a tracked regular file would leave the index
+        # complete while the files on disk are a subset.
+        head = self.repo.base
+        real_git = trusted.git
+
+        def drop_one(repo, *args, **kwargs):
+            out = real_git(repo, *args, **kwargs)
+            if args[:1] == ("ls-tree",):
+                return b"\0".join(out.split(b"\0")[1:])
+            return out
+
+        with tempfile.TemporaryDirectory() as out:
+            with mock.patch.object(trusted, "git", side_effect=drop_one):
+                with self.assertRaisesRegex(trusted.InputError, "does not match the committed tree"):
+                    trusted.materialize(self.repo.root, head, Path(out))
+            self.assertIsNotNone(trusted.materialize(self.repo.root, head, Path(out)))  # control
+
+    def test_a_tree_listing_without_strict_nul_framing_is_refused(self):
+        real_git = trusted.git
+
+        def unterminated(repo, *args, **kwargs):
+            out = real_git(repo, *args, **kwargs)
+            return out[:-1] if args[:1] == ("ls-tree",) else out
+
+        with tempfile.TemporaryDirectory() as out:
+            with mock.patch.object(trusted, "git", side_effect=unterminated):
+                with self.assertRaisesRegex(trusted.InputError, "not NUL-terminated"):
+                    trusted.materialize(self.repo.root, self.repo.base, Path(out))
+
     def test_a_gitlink_is_refused(self):
         head = self.crafted_commit([("100644", "a.txt", self.blob(b"a\n")), ("160000", "sub", "1" * 40)])
         with tempfile.TemporaryDirectory() as out:
@@ -1180,6 +1210,26 @@ class NewestRunGuardTests(unittest.TestCase):
         for bad in (None, [], "x", [{"id": "n/a", "created_at": "t"}], [{"created_at": "t"}], [self.run_row(9, "t")]):
             with self.subTest(runs=bad), self.assertRaises(trusted.InputError):
                 trusted.newest_run_decision(bad, 10)
+
+    def test_a_malformed_run_list_authorizes_no_status_write(self):
+        valid = "2026-11-13T05:00:00Z"
+        cases = {
+            "malformed timestamp outranks a valid one": [self.run_row(10, valid), self.run_row(11, "zzzz")],
+            "lowercase timestamp": [self.run_row(10, valid), self.run_row(11, "2026-11-13t05:05:00z")],
+            "non-string timestamp": [self.run_row(10, valid), self.run_row(11, 20261113)],
+            "boolean id": [self.run_row(10, valid), self.run_row(True, valid)],
+            "string id": [self.run_row(10, valid), self.run_row("11", "2026-11-13T05:05:00Z")],
+            "float id": [self.run_row(10, valid), self.run_row(11.0, "2026-11-13T05:05:00Z")],
+            "zero id": [self.run_row(10, valid), self.run_row(0, valid)],
+            "negative id": [self.run_row(10, valid), self.run_row(-3, valid)],
+            "duplicate id": [self.run_row(10, valid), self.run_row(10, "2026-11-13T05:05:00Z")],
+        }
+        for label, runs in cases.items():
+            with self.subTest(case=label), self.assertRaises(trusted.InputError):
+                trusted.newest_run_decision(runs, 10)
+        for own in ("0", "-1", "1.0", "x", True, None):
+            with self.subTest(own=own), self.assertRaises(trusted.InputError):
+                trusted.newest_run_decision([self.run_row(10, valid)], own)
 
     def test_the_command_exit_codes(self):
         with tempfile.TemporaryDirectory() as temporary:
