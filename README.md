@@ -18,7 +18,7 @@ conversion uses Poppler and lacks installed proof. See the
 
 ## Status
 
-The source on `main` is version 0.2.6. Published SDKs are on the
+The source on `main` is version 0.2.7. Published SDKs are on the
 [releases page](https://github.com/Generous-Corp/vellum/releases).
 This table comes from the [capability manifest](docs/status/capabilities.yaml).
 

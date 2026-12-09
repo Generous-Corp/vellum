@@ -8,7 +8,7 @@ example. Choose another published, immutable SDK release from the
 `vMAJOR.MINOR.PATCH` tag and the required assets (`install.sh`, `install_core.py`,
 `SHA256SUMS`, and the target SDK archive). Use the full tag for `gh release`
 and the same version without the `v` for `install.sh --version`. The source
-tree identifies as `0.2.6`.
+tree identifies as `0.2.7`.
 The name `v0.1.7` is retired and is never reused; [`provenance/retired-release-tags.json`](../../provenance/retired-release-tags.json)
 records why, and `scripts/verify_release_tag.py` refuses any retired tag.
 `v0.1.8` and `v0.1.9` are retired too: their tags stay in place, frozen, but no
@@ -300,10 +300,10 @@ Build and validate the artifact:
 ```sh
 python3 scripts/build_sdk_artifact.py --output-dir dist --json
 python3 scripts/verify_sdk_artifact.py \
-  --archive dist/vellum-sdk-0.2.6-darwin-arm64.tar.gz \
+  --archive dist/vellum-sdk-0.2.7-darwin-arm64.tar.gz \
   --checksums dist/SHA256SUMS --json
 python3 scripts/validate_installed_sdk.py \
-  --archive dist/vellum-sdk-0.2.6-darwin-arm64.tar.gz \
+  --archive dist/vellum-sdk-0.2.7-darwin-arm64.tar.gz \
   --checksums dist/SHA256SUMS \
   --output dist/installed-validation.json --json
 ```
@@ -366,7 +366,7 @@ release attestation is required and verified. See
 [Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
 and [GitHub security features](https://docs.github.com/en/code-security/getting-started/github-security-features#artifact-attestations).
 
-These are release gates, not claims that `v0.2.6` exists before the tag workflow
+These are release gates, not claims that `v0.2.7` exists before the tag workflow
 has completed. The local artifact flow exercises the same archive verification
 and transactional installation logic but cannot claim hosted release
 immutability or GitHub asset digests.
