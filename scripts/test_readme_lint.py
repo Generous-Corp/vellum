@@ -34,9 +34,13 @@ class Tests(unittest.TestCase):
         paragraphs = opening.split("\n\n")
         self.assertEqual(len(paragraphs), 2)
         opening, imports = (" ".join(paragraph.split()) for paragraph in paragraphs)
-        self.assertTrue(opening.startswith("Turn designs into working native UI code for apps and plug-ins. "))
-        self.assertIn("app logic", opening)
-        self.assertIn("ship without an embedded browser", opening)
+        self.assertEqual(
+            opening,
+            "Vellum is a toolkit for building native app and plug-in UIs. "
+            "Import a design to get working native UI code, or write the UI yourself. "
+            "Vellum handles layout, drawing, and input, and your app ships without an embedded browser. "
+            "[Try it](#getting-started).",
+        )
         for link in (
             "[Figma](https://www.figma.com/)",
             "[Claude Design](https://claude.com/product/design)",
@@ -69,6 +73,7 @@ class Tests(unittest.TestCase):
 
     def test_native_output_and_renderer_claims_link_to_sources(self) -> None:
         features = readme_lint.section(self.readme, "What it does")
+        self.assertEqual(re.findall(r"^### (.+)$", features, re.M), ["Build UIs", "Draw", "Check"])
         for destination in (
             "docs/cli/import-reimport.md#baked-c-and-swiftui-views",
             "framework/core/render/include/vellum/render/gpu_capabilities.hpp",
@@ -100,7 +105,7 @@ class Tests(unittest.TestCase):
 
     def test_published_sdk_feature_list_scopes_the_native_app_engine(self) -> None:
         features = readme_lint.section(self.readme, "What it does")
-        scripted_ui = next(item for item in features.split("\n- ") if "`@vellum/ui`" in item)
+        scripted_ui = next(item for item in features.split("\n\n") if "`@vellum/ui`" in item)
         scripted_ui = " ".join(scripted_ui.split())
         self.assertIn("macOS app host runs JavaScriptCore through `Vellum::Authoring`.", scripted_ui)
         self.assertIn("Mirror builds can use [Three.js](assets/threejs/README.md) and opt into "

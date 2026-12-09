@@ -1,7 +1,9 @@
 # Vellum
 
-Turn designs into working native UI code for apps and plug-ins.
-Connect your app logic and ship without an embedded browser.
+Vellum is a toolkit for building native app and plug-in UIs. Import a design to
+get working native UI code, or write the UI yourself. Vellum handles layout,
+drawing, and input, and your app ships without an embedded browser.
+[Try it](#getting-started).
 
 Start with audio-free exports from Pulp's [Figma](https://www.figma.com/) plugin.
 [Claude Design](https://claude.com/product/design) (React) and local HTML/CSS/JS use
@@ -39,41 +41,50 @@ Canvas2D when the installed SDK includes web support.
 
 ## What it does
 
-- For supported sources, [baked import](docs/cli/import-reimport.md#baked-c-and-swiftui-views)
-  emits C++ or SwiftUI view code. Reimport preserves authored files, reapplies
-  overlays and bindings, and reports conflicts before replacing the active
-  generated state.
-- Replay an interaction and [capture PNGs](docs/cli/capture.md). Compare the
-  native render to the original screenshot with the source-built
-  [`vellum-design-ab`](tools/fidelity/README.md). Measure time to first paint
-  with content, frame counts and memory
-  [on the host you ship](docs/plugin-editor-performance.md#measuring).
-  [`vellum design diff`](docs/cli/import-reimport.md#generated-file-drift)
-  reports deterministic generated-file drift. Use Git diffs to review code
-  changes. Pulp's [developer video tooling](https://github.com/Generous-Corp/pulp/blob/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/reference/desktop-video-proofs.md#remotion-composition)
-  can compose optional Remotion review clips outside the Vellum SDK.
-- The typed GPU API describes limits, enabled features and texture format
-  support. `pick_tier()` selects a rendering tier from supplied device facts
-  without a live device ([API](framework/core/render/include/vellum/render/gpu_capabilities.hpp),
-  [tests](tools/framework-tests/gpu_capabilities_test.cpp)). SkiaCanvas supports
-  GPU post-effects such as bloom, grain and vignette
-  ([canvas API](framework/core/canvas/include/vellum/canvas/canvas.hpp),
-  [named effects](framework/core/canvas/src/named_shader_effects.hpp)).
-- The native Skia canvas uses HarfBuzz for shaping and supports bidirectional
-  text and color emoji fallback
-  ([dependencies](DEPENDENCIES.md#active-renderer-dependency),
-  [text implementation](framework/core/canvas/src/skia_canvas_text.cpp),
-  [emoji segmentation](framework/core/canvas/include/vellum/canvas/emoji_segmenter.hpp)).
-  It includes bundled Inter and Jost and offers deterministic or system font
-  fallback ([bundled fonts](framework/core/canvas/include/vellum/canvas/bundled_fonts.hpp),
-  [font options](framework/core/canvas/include/vellum/canvas/font_options.hpp)).
-- Build scripted UIs with [`@vellum/ui`](packages/vellum-ui/README.md). The
-  macOS app host runs JavaScriptCore through `Vellum::Authoring`.
-  Mirror builds can use [Three.js](assets/threejs/README.md) and opt into
-  [V8](DEPENDENCIES.md#optional-v8-provider) via [CMake](CMakeLists.txt).
-- `PluginViewHost` attaches an editor to a plug-in host window.
-  The opt-in [RmlUi packages](rmlui/README.md) cover Vellum rendering and
-  host-owned renderers.
+### Build UIs
+
+[Baked import](docs/cli/import-reimport.md#baked-c-and-swiftui-views) emits C++
+or SwiftUI for supported sources. Reimport preserves authored files, reapplies
+overlays and bindings, and reports conflicts before replacing generated output.
+
+Use [flex layout](framework/core/view/include/vellum/view/geometry.hpp) and
+[controls](framework/core/view/include/vellum/view/ui_components.hpp) such as
+combo boxes. `PluginViewHost` embeds editors in plug-in host windows.
+Opt-in [RmlUi packages](rmlui/README.md) cover Vellum and host-owned rendering.
+
+For scripted UIs, use [`@vellum/ui`](packages/vellum-ui/README.md). The
+macOS app host runs JavaScriptCore through `Vellum::Authoring`.
+Mirror builds can use [Three.js](assets/threejs/README.md) and opt into
+[V8](DEPENDENCIES.md#optional-v8-provider) via CMake.
+
+### Draw
+
+Use the [canvas API](framework/core/canvas/include/vellum/canvas/canvas.hpp)
+for paths, gradients and layers, or render
+[SVGs](framework/core/canvas/include/vellum/canvas/svg.hpp). SkiaCanvas has
+[GPU post-effects](framework/core/canvas/src/named_shader_effects.hpp) such as
+bloom, grain and vignette. The
+[GPU API](framework/core/render/include/vellum/render/gpu_capabilities.hpp)
+describes limits, features and texture format support.
+[`pick_tier()`](tools/framework-tests/gpu_capabilities_test.cpp) selects a tier
+from device facts without a live device.
+
+The [native Skia canvas](DEPENDENCIES.md#active-renderer-dependency) uses
+HarfBuzz for [shaping and bidirectional text](framework/core/canvas/src/skia_canvas_text.cpp)
+and supports [color emoji fallback](framework/core/canvas/include/vellum/canvas/emoji_segmenter.hpp).
+It bundles [Inter and Jost](framework/core/canvas/include/vellum/canvas/bundled_fonts.hpp)
+and offers [deterministic or system font fallback](framework/core/canvas/include/vellum/canvas/font_options.hpp).
+
+### Check
+
+Replay scenarios and [capture PNGs](docs/cli/capture.md). Compare renders to
+reference screenshots with the source-built [`vellum-design-ab`](tools/fidelity/README.md).
+[`vellum design diff`](docs/cli/import-reimport.md#generated-file-drift)
+reports deterministic generated-file drift. Use Git diffs to review code changes.
+Measure time to first paint with content, frame counts and memory
+[on the host you ship](docs/plugin-editor-performance.md#measuring).
+Pulp's [video tooling](https://github.com/Generous-Corp/pulp/blob/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/reference/desktop-video-proofs.md#remotion-composition)
+can compose optional Remotion review clips outside the Vellum SDK.
 
 ## Getting started
 
