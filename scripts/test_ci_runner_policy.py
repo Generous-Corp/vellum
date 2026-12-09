@@ -3650,6 +3650,47 @@ class ReleaseShapeTests(unittest.TestCase):
             json.loads((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").read_text()),
             {**self.manifest, "output": "/runner/web-payload"})
 
+    def test_validation_materializes_only_a_full_commit_and_a_valid_receipt_path(self) -> None:
+        workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
+        script = run_block(workflow, "Materialize the release source's view-audio pin")
+        (self.repo / "scripts/sdk_release_matrix.py").symlink_to(ROOT / "scripts/sdk_release_matrix.py")
+
+        def materialize(source: str, runner: Path) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                cwd=self.repo, capture_output=True, text=True,
+                env={**os.environ, "SOURCE_COMMIT": source, "RUNNER_TEMP": str(runner)},
+            )
+
+        runner = self.root / "valid-pin"
+        result = materialize(self.commit, runner)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((runner / "release-source-pin" / self.export_path).read_bytes(),
+                         (self.repo / self.export_path).read_bytes())
+
+        runner = self.root / "invalid-commit-pin"
+        result = materialize("HEAD", runner)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("SOURCE_COMMIT is not a full commit", result.stderr)
+        self.assertFalse(runner.exists())
+
+        index_path = Path("provenance/mirror/receipts/index.json")
+        index_file = self.repo / index_path
+        index = json.loads(index_file.read_text())
+        index["receipts"][-1] = "provenance/mirror/pulp-view-audio-archive.json"
+        index_file.write_text(json.dumps(index))
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+             "commit", "-qm", "Set an invalid export receipt path", "--", str(index_path)],
+            cwd=self.repo, check=True,
+        )
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        runner = self.root / "invalid-receipt-pin"
+        result = materialize(commit, runner)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("has an invalid export receipt path", result.stderr)
+        self.assertFalse((runner / "release-source-pin" / index["receipts"][-1]).exists())
+
     def test_finalizer_materializes_the_export_from_the_validated_commit(self) -> None:
         export = self.repo / self.export_path
         committed = export.read_bytes()
@@ -4240,7 +4281,7 @@ class BareBracketGuardTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertNotIn("REACHED", done.stdout)
                     self.assertIn("::error::", done.stdout)
-        self.assertEqual(count, 38)
+        self.assertEqual(count, 36)
 
     def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
         # Why the explicit form exists. Runs only where /bin/bash is older
