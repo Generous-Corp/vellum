@@ -12,6 +12,13 @@ import re
 import sys
 import tarfile
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+SUPPORT_ROOT = SCRIPT_DIR / "sterile-support"
+if not SUPPORT_ROOT.is_dir():
+    SUPPORT_ROOT = SCRIPT_DIR.parent
+sys.path.insert(0, str(SUPPORT_ROOT / "tools/mirror"))
+from verify_mirror_inertness import has_complete_plugin_view_host_exports  # noqa: E402
+
 
 ARCHIVES = ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk")
 INSTALLERS = ("install.sh", "install_core.py")
@@ -178,8 +185,8 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
                 or not isinstance(inert.get("findings"), dict) or set(inert["findings"]) != INERT_CHECKS
                 or any(v != [] for k, v in inert["findings"].items() if k != "plugin-view-host-exports")
                 or not isinstance(inert["findings"]["plugin-view-host-exports"], list)
-                or not inert["findings"]["plugin-view-host-exports"]
                 or any(not isinstance(v, str) or not v for v in inert["findings"]["plugin-view-host-exports"])
+                or not has_complete_plugin_view_host_exports(inert["findings"]["plugin-view-host-exports"])
                 or any(mirror.get(k) != inert.get(v) for k, v in (
                     ("export_id", "export_id"), ("origin_commit", "pulp_sha"), ("mirror_sha", "mirror_sha")))
                 or not isinstance(rmlui, dict) or rmlui.get("consumer_ran") is not True

@@ -3225,6 +3225,10 @@ class ReleaseShapeTests(unittest.TestCase):
         for path in (runner / "release-trust.json", trusted / "validation-release-trust.json"):
             path.write_text(trust)
         shutil.copyfile(ROOT / "scripts/sdk_release_matrix.py", self.repo / "scripts/sdk_release_matrix.py")
+        mirror_dir = self.repo / "tools/mirror"
+        mirror_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("verify_mirror_inertness.py", "nm_symbols.py", "rtti_ownership.py"):
+            shutil.copyfile(ROOT / "tools/mirror" / name, mirror_dir / name)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         # `gh run download ... --dir DIR` delivers the source run's artifact.
@@ -3303,6 +3307,13 @@ class ReleaseShapeTests(unittest.TestCase):
                        (("mirror", "consumer_output"), "failed"), (("rmlui", "consumer_output"), "failed"),
                        (("mirror", "export_id"), None), (("mirror", "mirror_sha"), None),
                        (("claims", "authoring", "scenario_v1", "maximum_steps"), 1)])
+            if receipt_index == 1:
+                export_path = ("mirror", "inertness", "findings", "plugin-view-host-exports")
+                exports = good["mirror"]["inertness"]["findings"][export_path[-1]]
+                self.assertEqual(len(exports), 6)
+                for index in range(len(exports)):
+                    remaining = exports[:index] + exports[index + 1:]
+                    cases += [(export_path, remaining), (export_path, [*remaining, remaining[0]])]
             for keys, bad in cases:
                 with self.subTest(receipt=name, keys=keys, bad=bad):
                     record = json.loads(original); target = record
