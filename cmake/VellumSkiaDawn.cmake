@@ -92,18 +92,18 @@ if(VELLUM_SKIA_ARCHIVE)
 endif()
 
 set(VELLUM_HAS_SKIA_DAWN OFF)
-if(APPLE AND CMAKE_OSX_ARCHITECTURES AND
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_OSX_ARCHITECTURES AND
    NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
     message(FATAL_ERROR
         "Vellum: the locked first GPU artifact supports only macOS arm64; "
         "requested CMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
 endif()
-if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES AND
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_ARCHITECTURES AND
    NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
     message(FATAL_ERROR
         "Vellum: the locked first GPU artifact supports only macOS arm64")
 endif()
-if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET AND
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_OSX_DEPLOYMENT_TARGET AND
    CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS VELLUM_MACOS_DEPLOYMENT_TARGET)
     message(FATAL_ERROR
         "Vellum: the GPU artifact requires macOS ${VELLUM_MACOS_DEPLOYMENT_TARGET} or newer")
@@ -181,7 +181,7 @@ if(NOT _vellum_skia_sha256 STREQUAL _vellum_expected_skia_sha256 OR
    NOT _vellum_skunicode_icu_sha256 STREQUAL _vellum_expected_skunicode_icu_sha256)
     message(FATAL_ERROR
         "Vellum: extracted Skia/Dawn libraries do not match the locked "
-        "${_vellum_renderer_MILESTONE} macOS universal tuple")
+        "${_vellum_renderer_MILESTONE} ${_vellum_platform} tuple")
 endif()
 
 # This public headers-only target lets an embedding host compile its Dawn
@@ -337,7 +337,10 @@ set_target_properties(vellum-skia-dawn-provider PROPERTIES
 if(APPLE)
     set_target_properties(vellum-skia-dawn-provider PROPERTIES
         MACOSX_RPATH ON
-        OSX_ARCHITECTURES arm64
+        OSX_ARCHITECTURES arm64)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set_target_properties(vellum-skia-dawn-provider PROPERTIES
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
 endif()
 set_property(TARGET vellum-skia-dawn-provider APPEND PROPERTY
@@ -367,14 +370,20 @@ target_link_libraries(vellum-skia-dawn-provider PRIVATE
     # above instead of force-loading the embedded duplicate implementations.
     "${_vellum_svg}")
 if(APPLE)
+    set(_vellum_apple_ui "-framework Cocoa")
+    set(_vellum_apple_io "-framework IOKit")
+    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        set(_vellum_apple_ui "-framework UIKit")
+        set(_vellum_apple_io "")
+    endif()
     target_link_libraries(vellum-skia-dawn-provider PRIVATE
     "-framework ImageIO"
-    "-framework Cocoa"
+    ${_vellum_apple_ui}
     "-framework CoreFoundation"
     "-framework CoreGraphics"
     "-framework CoreText"
     "-framework Foundation"
-    "-framework IOKit"
+    ${_vellum_apple_io}
     "-framework IOSurface"
     "-framework Metal"
     "-framework MetalKit"
@@ -403,7 +412,7 @@ endif()
 # SDK carries the duplicate; newer SDKs dropped those re-exports and newer
 # linkers ignore -ld_classic.
 set(_vellum_sdk_path "${CMAKE_OSX_SYSROOT}")
-if(NOT IS_DIRECTORY "${_vellum_sdk_path}")
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT IS_DIRECTORY "${_vellum_sdk_path}")
     execute_process(
         COMMAND xcrun --sdk macosx --show-sdk-path
         OUTPUT_VARIABLE _vellum_sdk_path
@@ -416,7 +425,7 @@ endif()
 set(_vellum_coreservices_tbd
     "${_vellum_sdk_path}/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices.tbd")
 set(_vellum_coreservices_reexports_libm OFF)
-if(_vellum_sdk_path AND EXISTS "${_vellum_coreservices_tbd}")
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND _vellum_sdk_path AND EXISTS "${_vellum_coreservices_tbd}")
     file(STRINGS "${_vellum_coreservices_tbd}" _vellum_coreservices_libm
         REGEX "_(feholdexcept|nextafterf)[^A-Za-z0-9_]")
     if(_vellum_coreservices_libm)
@@ -462,6 +471,10 @@ if(APPLE)
 endif()
 
 set(VELLUM_HAS_SKIA_DAWN ON)
-message(STATUS
-    "Vellum: locked Skia Graphite + Dawn found at ${VELLUM_SKIA_DIR} "
-    "(macOS universal GPU host enabled; minimum macOS ${VELLUM_MACOS_DEPLOYMENT_TARGET})")
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    message(STATUS "Vellum: locked Skia Graphite + Dawn for ${_vellum_platform} found at ${VELLUM_SKIA_DIR}")
+else()
+    message(STATUS
+        "Vellum: locked Skia Graphite + Dawn found at ${VELLUM_SKIA_DIR} "
+        "(macOS universal GPU host enabled; minimum macOS ${VELLUM_MACOS_DEPLOYMENT_TARGET})")
+endif()

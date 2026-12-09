@@ -3,7 +3,19 @@
 # that treat the GPU as optional keep their "no device library" path.
 function(vellum_skia_dawn_platform_key system processor android_abi output)
     cmake_parse_arguments(PARSE_ARGV 4 ARG "QUIET" "" "")
-    if(system STREQUAL "Darwin" AND processor STREQUAL "arm64")
+    set(_ios_sdk "")
+    if(system STREQUAL "iOS" AND
+       (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
+        (NOT CMAKE_OSX_ARCHITECTURES AND processor STREQUAL "arm64")))
+        string(REGEX REPLACE "/+$" "" _sdk "${CMAKE_OSX_SYSROOT}")
+        get_filename_component(_sdk "${_sdk}" NAME)
+        string(TOLOWER "${_sdk}" _ios_sdk)
+    endif()
+    if(_ios_sdk MATCHES "^iphoneos([0-9]+([.][0-9]+)*)?([.]sdk)?$")
+        set(_key "ios-device-arm64")
+    elseif(_ios_sdk MATCHES "^iphonesimulator([0-9]+([.][0-9]+)*)?([.]sdk)?$")
+        set(_key "ios-simulator-arm64")
+    elseif(system STREQUAL "Darwin" AND processor STREQUAL "arm64")
         set(_key "macos-arm64")
     elseif(system STREQUAL "Linux" AND processor MATCHES "^(x86_64|AMD64)$")
         set(_key "linux-x64")
