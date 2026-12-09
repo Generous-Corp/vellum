@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from urllib.request import HTTPRedirectHandler, build_opener
 
 from retrying_download import DownloadError, download_with_retry
 
@@ -24,6 +25,11 @@ PREFIX = '@build/core/canvas/' + TARGET + '_data'
 
 class InputError(ValueError):
     pass
+
+
+class _NoRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def checked(data: bytes) -> bytes:
@@ -84,7 +90,7 @@ def prepare(deps: Path) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.noto-', dir=destination.parent) as temporary:
         staged = Path(temporary) / destination.name
-        download_with_retry(LOCK['url'], staged)
+        download_with_retry(LOCK['url'], staged, opener=build_opener(_NoRedirects()))
         checked(regular_bytes(staged, LOCK['size']))
         os.replace(staged, destination)
     return destination

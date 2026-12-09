@@ -2,7 +2,10 @@
 """Source-only controls for the authenticated shared Linux font input."""
 import copy
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from email.message import Message
 import hashlib
+from io import BytesIO
 import json
 import stat
 import os
@@ -13,6 +16,8 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import urllib.request
+from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mirror_package as mp
@@ -33,7 +38,7 @@ class CacheTest(unittest.TestCase):
         self.patch.start()
         self.addCleanup(self.patch.stop)
 
-    def download(self, url, destination):
+    def download(self, url, destination, *, opener):
         self.assertEqual(url, noto.LOCK['url'])
         destination.write_bytes(self.data)
 
@@ -147,13 +152,62 @@ class CacheTest(unittest.TestCase):
         self.assertFalse(noto.identical_regular(link, self.data))
 
     def test_wrong_download_never_published(self):
-        with mock.patch.object(noto, 'download_with_retry', side_effect=lambda u, p: p.write_bytes(b'bad')):
+        def wrong_download(url, path, *, opener):
+            path.write_bytes(b'bad')
+
+        with mock.patch.object(noto, 'download_with_retry', side_effect=wrong_download):
             with self.assertRaises(noto.InputError):
                 noto.prepare(self.deps)
         self.assertEqual(list(noto.cache_path(self.deps).parent.iterdir()), [])
 
+    @contextmanager
+    def scripted_transport(self, location=None):
+        def respond(connection, request, **kwargs):
+            headers = Message()
+            if location and request.full_url == noto.LOCK['url']:
+                headers['Location'] = location
+                response = addinfourl(BytesIO(b''), headers, request.full_url, 302)
+                response.msg = 'Found'
+            else:
+                headers['Content-Length'] = str(len(self.data))
+                response = addinfourl(BytesIO(self.data), headers, request.full_url, 200)
+                response.msg = 'OK'
+            return response
+
+        with mock.patch.object(urllib.request.AbstractHTTPHandler, 'do_open',
+                               side_effect=respond) as transport, \
+                mock.patch.object(urllib.request, 'getproxies', return_value={}), \
+                mock.patch.object(urllib.request, '_opener', None):
+            yield transport
+
+    def test_prepare_download_accepts_direct_response(self):
+        with self.scripted_transport() as transport:
+            self.assertEqual(noto.prepare(self.deps).read_bytes(), self.data)
+        self.assertEqual([call.args[1].full_url for call in transport.call_args_list],
+                         [noto.LOCK['url']])
+
+    def test_prepare_download_rejects_redirects(self):
+        source = noto.LOCK['url']
+        for location in ('https://other.example/font.ttf', source.replace('https:', 'http:', 1),
+                         source + '?redirected'):
+            with self.subTest(location=location), tempfile.TemporaryDirectory() as temporary, \
+                    self.scripted_transport(location) as transport:
+                deps = Path(temporary)
+                generic = deps / 'generic.ttf'
+                noto.download_with_retry(source, generic)
+                self.assertEqual(generic.read_bytes(), self.data)
+                self.assertEqual([call.args[1].full_url for call in transport.call_args_list],
+                                 [source, location])
+                transport.reset_mock()
+
+                with self.assertRaisesRegex(noto.DownloadError, 'HTTP Error 302'):
+                    noto.prepare(deps)
+                self.assertEqual([call.args[1].full_url for call in transport.call_args_list],
+                                 [source])
+                self.assertEqual(list(noto.cache_path(deps).parent.iterdir()), [])
+
     def test_interrupted_download_cleanup(self):
-        def interrupted(url, path):
+        def interrupted(url, path, *, opener):
             path.with_suffix('.partial').write_bytes(b'partial')
             raise OSError('truncated')
         with mock.patch.object(noto, 'download_with_retry', side_effect=interrupted):

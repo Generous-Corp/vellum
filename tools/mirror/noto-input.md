@@ -18,11 +18,9 @@ directory, then publishes it atomically. A populated cache is verified without
 network access. A corrupt cache is refused; remove the corrupt font file and
 prepare again. Planning never downloads this input.
 
-The shared retry helper follows redirects, including redirects away from HTTPS.
-The declared acquisition URL is the immutable HTTPS raw URL in the lock; every
-accepted download must still match its size and digest. A Noto-only redirect
-policy requires a per-call transport hook in that helper and remains separate
-work. For offline use, place the pinned font at
+Noto acquisition requires a direct response from the immutable HTTPS raw URL
+in the lock and rejects redirects. The download must match the locked size
+and digest. For offline use, place the pinned font at
 `<deps-dir>/noto-color-emoji/<sha256>/NotoColorEmoji.ttf` as a regular file with
 one link, then run preparation to verify it without network access.
 
