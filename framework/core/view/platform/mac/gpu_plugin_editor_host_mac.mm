@@ -16,6 +16,9 @@
 #include <vellum/runtime/log.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
+// bundled_fonts.hpp holds sk_sp<SkTypeface> by value, so its destructor needs
+// the complete type.
+#include "include/core/SkTypeface.h"
 #include <vellum/canvas/bundled_fonts.hpp>
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/canvas/resource_counters.hpp>
