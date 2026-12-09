@@ -985,6 +985,30 @@
       ]
     },
     {
+      "framework_path": "framework/core/view/platform/ios/ios_editor_drawable.h",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "Private interface for the UIKit editor view backed by a Metal layer."
+    },
+    {
+      "framework_path": "framework/core/view/platform/ios/ios_editor_drawable.mm",
+      "change": "added",
+      "target": "pulp-view-core",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "UIKit editor drawable view and its layout and window attachment callbacks.",
+      "platforms": [
+        "ios-device-arm64",
+        "ios-simulator-arm64"
+      ]
+    },
+    {
       "framework_path": "framework/core/view/platform/ios/ios_editor_surface_host.mm",
       "change": "added",
       "target": "pulp-view-core",

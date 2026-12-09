@@ -2145,8 +2145,10 @@ class PlatformRecordPlanTest(unittest.TestCase):
                 return out.read_text(encoding="utf-8").split(";")
 
         self.assertEqual(platform_args("Darwin"), ["--platform", "macos-arm64"])
-        self.assertEqual(platform_args("iOS", sysroot="iphonesimulator"),
-                         ["--system", "iOS", "--processor", "arm64", "--apple-sdk", "iphonesimulator"])
+        for sdk in ("iphoneos", "iphonesimulator", ""):
+            with self.subTest(sdk=sdk):
+                self.assertEqual(platform_args("iOS", sysroot=sdk),
+                                 ["--system", "iOS", "--processor", "arm64", f"--apple-sdk={sdk}"])
         for system in ("tvOS", "visionOS", "watchOS"):
             with self.subTest(system=system):
                 args = platform_args(system, sysroot="appletvos")
@@ -3336,6 +3338,47 @@ class IOSAUv3IntegrationLayoutTest(unittest.TestCase):
         self.assertNotIn("AUViewController", view_header.read_text())
         self.assertIn("CoreAudioKit/CoreAudioKit.h", integration_header.read_text())
         self.assertIn("VellumAUv3EditorController", integration_source.read_text())
+
+
+
+class IOSEditorDrawableLayoutTest(unittest.TestCase):
+    REPO = Path(__file__).resolve().parents[2]
+    DIRECTORY = "framework/core/view/platform/ios"
+    DRAWABLE = f"{DIRECTORY}/ios_editor_drawable.mm"
+
+    def test_drawable_is_registered_for_both_ios_closures(self) -> None:
+        _, added, _, scopes = mp.framework_file_set_scoped(self.REPO)
+        self.assertTrue((self.REPO / self.DRAWABLE).is_file())
+        self.assertEqual(added[self.DRAWABLE]["origin"], "native")
+        self.assertEqual(added[self.DRAWABLE]["target"], "pulp-view-core")
+        self.assertEqual(scopes[self.DRAWABLE], {"ios-device-arm64", "ios-simulator-arm64"})
+
+    def test_geometry_updates_preserve_the_uikit_frame(self) -> None:
+        host = (self.REPO / self.DIRECTORY / "ios_editor_surface_host.mm").read_text()
+        gpu = host.split("class IOSGpuPluginViewHost : public PluginViewHost", 1)[1]
+        window_change = gpu.split("void handle_window_change()", 1)[1].split("void handle_layout()", 1)[0]
+        layout = gpu.split("void handle_layout()", 1)[1].split("void start_display_link()", 1)[0]
+        self.assertIn("handle_layout();", window_change)
+        self.assertNotIn("scale_ =", window_change)
+        self.assertIn("resize_surfaces(", layout)
+        self.assertNotIn("set_size(", layout)
+        self.assertNotIn(".frame", layout)
+        self.assertIn("layer.drawableSize = CGSizeMake(width, height)", layout)
+        self.assertIn("gpu_surface_->resize(width, height)", layout)
+        self.assertIn("skia_surface_->resize(size.width, size.height, static_cast<float>(scale))", layout)
+
+    def test_teardown_clears_callbacks_before_removing_the_view(self) -> None:
+        host = (self.REPO / self.DIRECTORY / "ios_editor_surface_host.mm").read_text()
+        destructor = host.split("~IOSGpuPluginViewHost() override", 1)[1].split("NativeViewHandle", 1)[0]
+        self.assertIn("[metal_view_ release]", destructor)
+        self.assertIn("[metal_view_ removeFromSuperview]", destructor)
+        release = destructor.index("[metal_view_ release]")
+        removed = destructor.index("[metal_view_ removeFromSuperview]")
+        self.assertLess(removed, release)
+        for cleanup in ("stop_display_link()", "rootView = nullptr", "onWindowChange = nil",
+                        "onLayout = nil", "pointTransform = nil", "skia_surface_.reset()",
+                        "gpu_surface_.reset()"):
+            self.assertLess(destructor.index(cleanup), removed, cleanup)
 
 
 if __name__ == "__main__":

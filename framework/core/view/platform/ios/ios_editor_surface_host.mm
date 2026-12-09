@@ -628,7 +628,7 @@ private:
 #include <vellum/runtime/log.hpp>
 #include <functional>
 #include <memory>
-#import <QuartzCore/CAMetalLayer.h>
+#import "ios_editor_drawable.h"
 #import <Metal/Metal.h>
 
 namespace vellum::view {
@@ -643,9 +643,7 @@ class IOSGpuPluginViewHost;
 // not by attach_to_parent — the AUv3 controller adds this view to its own
 // hierarchy, so the host wires `onWindowChange` / `onLayout` to start/stop
 // the link and re-sync surfaces at the right times.
-@interface VellumMetalPluginView : UIView
-@property (nonatomic, copy) void (^onWindowChange)(void);
-@property (nonatomic, copy) void (^onLayout)(void);
+@interface VellumMetalPluginView : VellumIOSEditorDrawable
 // View tree the host paints into — set by IOSGpuPluginViewHost so touch input
 // can hit_test + dispatch JS pointer events (the GPU path previously had no
 // touch handling at all, so a scripted editor like the Three.js cube was
@@ -730,8 +728,6 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
     // per-pointer for multi-touch).
     std::unordered_map<int, vellum::view::ViewCapture> _dragTargets;
 }
-+ (Class)layerClass { return [CAMetalLayer class]; }
-- (CAMetalLayer *)metalLayer { return (CAMetalLayer *)self.layer; }
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
@@ -739,14 +735,6 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
         self.multipleTouchEnabled = YES;
     }
     return self;
-}
-- (void)didMoveToWindow {
-    [super didMoveToWindow];
-    if (self.onWindowChange) self.onWindowChange();
-}
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    if (self.onLayout) self.onLayout();
 }
 
 - (int)stableIdForTouch:(UITouch*)touch {
@@ -953,11 +941,15 @@ public:
                 VellumMetalPluginView* v = weak_view;
                 return (v && v.pointTransform) ? v.pointTransform(p) : p;
             }];
-            [metal_view_ addInteraction:[[UIDropInteraction alloc] initWithDelegate:drag_drop_]];
+            UIDropInteraction* drop =
+                [[UIDropInteraction alloc] initWithDelegate:drag_drop_];
+            [metal_view_ addInteraction:drop];
+            [drop release];
             UIDragInteraction* drag =
                 [[UIDragInteraction alloc] initWithDelegate:drag_drop_];
             drag.enabled = YES;
             [metal_view_ addInteraction:drag];
+            [drag release];
 
             scale_ = current_scale();
             uint32_t pw = static_cast<uint32_t>(opts.size.width * scale_);
@@ -1023,6 +1015,9 @@ public:
         skia_surface_.reset();
         gpu_surface_.reset();
         root_.set_frame_clock(nullptr);
+        [metal_view_ removeFromSuperview];
+        [metal_view_ release];
+        [drag_drop_ release];
     }
 
     NativeViewHandle native_handle() override { return (__bridge void*)metal_view_; }
@@ -1069,11 +1064,13 @@ public:
     void set_nominal_frame_dt(float dt) { frame_pump_.set_nominal_dt(dt); }
 
     void tick(double frame_time) {
-        if (!alive_->load(std::memory_order_acquire)) return;
+        const auto alive = alive_;
+        if (!alive->load(std::memory_order_acquire)) return;
+        handle_layout();
         // Pump idle (scripted poll: async results, timers, rAF) FIRST so any
         // request_repaint they trigger is seen below.
         if (idle_callback_) idle_callback_();
-        if (!alive_->load(std::memory_order_acquire)) return;
+        if (!alive->load(std::memory_order_acquire)) return;
 
         const auto tick_result = begin_host_frame(
             &root_, frame_clock_, frame_pump_, frame_time,
@@ -1088,22 +1085,10 @@ public:
     }
 
     void set_size(uint32_t w, uint32_t h) override {
-        size_ = {w, h};
-        @autoreleasepool {
-            metal_view_.frame = CGRectMake(0, 0, w, h);
-            scale_ = current_scale();
-            [metal_view_ metalLayer].contentsScale = scale_;
-            [metal_view_ metalLayer].drawableSize = CGSizeMake(w * scale_, h * scale_);
-            // Resize parity: GpuSurface PHYSICAL, SkiaSurface LOGICAL + scale.
-            if (gpu_surface_) {
-                gpu_surface_->resize(static_cast<uint32_t>(w * scale_),
-                                     static_cast<uint32_t>(h * scale_));
-            }
-            if (skia_surface_) {
-                skia_surface_->resize(w, h, static_cast<float>(scale_));
-            }
-        }
-        needs_repaint_.store(true, std::memory_order_relaxed);
+        CGRect frame = metal_view_.frame;
+        frame.size = CGSizeMake(w, h);
+        metal_view_.frame = frame;
+        handle_layout();
     }
 
     Size get_size() const override { return size_; }
@@ -1239,7 +1224,7 @@ private:
 
     void handle_window_change() {
         if (metal_view_.window) {
-            scale_ = current_scale();
+            handle_layout();
             start_display_link();
             needs_repaint_.store(true, std::memory_order_relaxed);
         } else {
@@ -1248,13 +1233,32 @@ private:
     }
 
     void handle_layout() {
-        const CGFloat new_scale = current_scale();
+        const CGFloat scale = current_scale();
         const CGSize bounds = metal_view_.bounds.size;
-        const uint32_t w = static_cast<uint32_t>(bounds.width);
-        const uint32_t h = static_cast<uint32_t>(bounds.height);
-        if (new_scale != scale_ || w != size_.width || h != size_.height) {
-            if (w > 0 && h > 0) set_size(w, h);
+        const Size size{
+            static_cast<uint32_t>(std::max<CGFloat>(0, bounds.width)),
+            static_cast<uint32_t>(std::max<CGFloat>(0, bounds.height)),
+        };
+        if (size.width != size_.width || size.height != size_.height || scale != scale_) {
+            resize_surfaces(size, scale);
         }
+    }
+
+    void resize_surfaces(Size size, CGFloat scale) {
+        size_ = size;
+        scale_ = scale;
+        if (size.width == 0 || size.height == 0) return;
+
+        const auto width = static_cast<uint32_t>(size.width * scale);
+        const auto height = static_cast<uint32_t>(size.height * scale);
+        CAMetalLayer* layer = metal_view_.metalLayer;
+        layer.contentsScale = scale;
+        layer.drawableSize = CGSizeMake(width, height);
+        if (gpu_surface_) gpu_surface_->resize(width, height);
+        if (skia_surface_) {
+            skia_surface_->resize(size.width, size.height, static_cast<float>(scale));
+        }
+        repaint();
     }
 
     void start_display_link() {
@@ -1275,19 +1279,16 @@ private:
     void stop_display_link() {
         frame_pump_.suspend();
         @autoreleasepool {
-            if (display_link_) {
-                [display_link_ invalidate];
-                display_link_ = nil;
-            }
-            if (display_link_target_) {
-                display_link_target_.host = nullptr;
-                display_link_target_ = nil;
-            }
+            display_link_target_.host = nullptr;
+            [display_link_ invalidate];
+            display_link_ = nil;
+            [display_link_target_ release];
+            display_link_target_ = nil;
         }
     }
 
     void render_frame() {
-        if (!gpu_surface_ || !skia_surface_) return;
+        if (!gpu_surface_ || !skia_surface_ || size_.width == 0 || size_.height == 0) return;
         if (!gpu_surface_->begin_frame()) return;
 
         auto* cv = skia_surface_->begin_frame();
