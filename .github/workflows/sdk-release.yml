@@ -51,7 +51,9 @@ jobs:
       - name: Check out trusted artifact validators
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: main
+          # workflow_run binds github.sha to the default branch at the event.
+          # GitHub keeps that SHA when this run is retried.
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -159,10 +161,8 @@ jobs:
           run-id: ${{ env.SOURCE_RUN_ID }}
           github-token: ${{ github.token }}
 
-      # The fetch below runs the trusted main checkout's verifier against the
-      # view-audio pin the release source commit carries: that commit's mirror
-      # receipt is the one the SDK archive was built from, and main may since
-      # have re-pinned Pulp.
+      # The pinned verifier reads the tagged commit's view-audio pin because
+      # that pin was used to build the SDK archive.
       - name: Materialize the release source's view-audio pin
         run: |
           set -euo pipefail
@@ -209,9 +209,12 @@ jobs:
             > "$RUNNER_TEMP/trusted-sterile-bundle.json"
           # Same tar stream, not same gzip bytes: the two runners' zlib builds
           # may compress identical input differently.
-          python3 -I scripts/build_sterile_acceptance_bundle.py --compare \
+          if ! python3 -I scripts/build_sterile_acceptance_bundle.py --compare \
             "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz" \
-            "$input/vellum-sterile-acceptance.tar.gz"
+            "$input/vellum-sterile-acceptance.tar.gz"; then
+            echo "::error::Source sterile payload does not match this run's pinned controls. A retry needs an existing compatible SDK release run and retained inputs."
+            exit 1
+          fi
           mkdir "$RUNNER_TEMP/trusted-sterile"
           tar -xzf "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz" \
             -C "$RUNNER_TEMP/trusted-sterile"
@@ -290,6 +293,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-trusted-sdk-validation-${{ matrix.platform }}
+          overwrite: ${{ github.run_attempt > 1 }}
           path: |
             ${{ runner.temp }}/trusted-sdk-verification.json
             ${{ runner.temp }}/trusted-sdk-installed-validation.json
@@ -319,7 +323,7 @@ jobs:
       - name: Check out trusted finalizer controls
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -899,6 +903,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-immutable-sdk-release
+          overwrite: ${{ github.run_attempt > 1 }}
           path: |
             ${{ runner.temp }}/source-run.json
             ${{ runner.temp }}/source-run-jobs.json

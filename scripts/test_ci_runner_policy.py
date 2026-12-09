@@ -1239,8 +1239,23 @@ class RunnerPolicyTests(unittest.TestCase):
             2,
         )
         self.assertIn("permissions:\n  actions: read\n  contents: read", finalizer)
-        self.assertIn("ref: main", finalizer)
-        self.assertIn("persist-credentials: false", finalizer)
+        jobs = workflow_jobs(finalizer)
+        for job, checkout, upload in (
+            ("validate-sdk-artifacts", "Check out trusted artifact validators",
+             "Retain trusted SDK validation"),
+            ("finalize-sdk-release", "Check out trusted finalizer controls",
+             "Retain immutable SDK release evidence"),
+        ):
+            with self.subTest(job=job):
+                body = jobs[job]
+                self.assertEqual(body.count("uses: actions/checkout@"), 1)
+                step = named_step_body(body, checkout)
+                self.assertIsNotNone(step)
+                self.assertEqual(re.findall(r"^\s+ref: (.+)$", step, re.M),
+                                 ["${{ github.sha }}"])
+                self.assertIn("persist-credentials: false", step)
+                self.assertIn("overwrite: ${{ github.run_attempt > 1 }}",
+                              named_step_body(body, upload))
         self.assertIn("permission-administration: write", finalizer)
         self.assertIn("permission-contents: write", finalizer)
         self.assertIn("needs: [release-platforms, validate-sdk-artifacts]", finalizer)
