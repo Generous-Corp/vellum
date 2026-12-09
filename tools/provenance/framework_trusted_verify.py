@@ -42,6 +42,7 @@ FRAMEWORK_DATA_PREFIXES = ("framework/", "mirror/", "provenance/framework/", "pr
 # Git, with nothing a repository's config or content can redirect.
 SAFE_GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
             "-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"]
+GIT_BATCH_TIMEOUT_SECONDS = 120
 
 
 class InputError(RuntimeError):
@@ -59,10 +60,30 @@ def load_verifier():
 
 def git(repo: Path, *args: str, data: bytes | None = None) -> bytes:
     env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_LFS_SKIP_SMUDGE="1", GIT_TERMINAL_PROMPT="0")
-    result = subprocess.run([*SAFE_GIT, "-C", str(repo), *args], input=data, capture_output=True, env=env, check=False)
-    if result.returncode != 0:
-        raise InputError(f"git {' '.join(args[:2])} failed: {result.stderr.decode(errors='replace').strip()}")
-    return result.stdout
+    command = [*SAFE_GIT, "-C", str(repo), *args]
+    label = f"git {' '.join(args[:2])}"
+    if data is None:
+        result = subprocess.run(command, capture_output=True, env=env, check=False)
+        if result.returncode == 0:
+            return result.stdout
+        stderr = result.stderr
+    else:
+        # The full-tree batch can fill both sides of a pipe. Private temporary
+        # files let Git read and write without waiting on the parent to drain it.
+        with tempfile.TemporaryFile() as request, tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as error:
+            request.write(data)
+            request.seek(0)
+            try:
+                status = subprocess.run(command, stdin=request, stdout=output, stderr=error, env=env,
+                                        check=False, timeout=GIT_BATCH_TIMEOUT_SECONDS).returncode
+            except subprocess.TimeoutExpired as exc:
+                raise InputError(f"{label} timed out after {GIT_BATCH_TIMEOUT_SECONDS:g} seconds") from exc
+            if status == 0:
+                output.seek(0)
+                return output.read()
+            error.seek(0)
+            stderr = error.read()
+    raise InputError(f"{label} failed: {stderr.decode(errors='replace').strip()}")
 
 
 def materialize(source: Path, head: str, dest_parent: Path) -> Path:

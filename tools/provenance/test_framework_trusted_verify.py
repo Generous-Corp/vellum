@@ -67,6 +67,57 @@ class HermeticGitTests(unittest.TestCase):
             self.assertIn("exit 128", str(caught.exception))
 
 
+class GitBatchTransportTests(unittest.TestCase):
+    def run_batch(self, child: str, data: bytes) -> bytes:
+        command = [sys.executable, "-I", "-c", child]
+        with mock.patch.object(trusted, "SAFE_GIT", command):
+            return trusted.git(ROOT, "cat-file", "--batch", data=data)
+
+    def test_batch_handles_pressure_with_private_regular_streams(self):
+        child = """
+import os
+import signal
+import stat
+import sys
+
+signal.alarm(5)
+for fd in (0, 1, 2):
+    mode = os.fstat(fd).st_mode
+    if not stat.S_ISREG(mode) or mode & 0o077:
+        sys.exit(f"batch descriptor {fd} is not a private regular file")
+# Fill both output streams before reading any of the request.
+sys.stdout.buffer.write(b"\\x00\\xff" * 524288)
+sys.stdout.buffer.flush()
+sys.stderr.buffer.write(b"diagnostic\\n" * 131072)
+sys.stderr.buffer.flush()
+sys.stdout.buffer.write(sys.stdin.buffer.read())
+"""
+        request = bytes(range(256)) * 4096
+        self.assertEqual(self.run_batch(child, request), b"\x00\xff" * 524288 + request)
+
+    def test_batch_child_failure_reports_stderr_and_discards_stdout(self):
+        child = """
+import sys
+
+sys.stdout.buffer.write(b"partial")
+sys.stderr.buffer.write(b"bad object\\xff\\n")
+sys.exit(7)
+"""
+        with self.assertRaisesRegex(trusted.InputError, "^git cat-file --batch failed: bad object\ufffd$"):
+            self.run_batch(child, b"request\n")
+
+    def test_batch_has_a_child_deadline(self):
+        # The child exits on its own even when the caller has no timeout.
+        with mock.patch.object(trusted, "GIT_BATCH_TIMEOUT_SECONDS", 0.25, create=True):
+            started = time.monotonic()
+            with self.assertRaises(trusted.InputError) as caught:
+                self.run_batch("import time; time.sleep(5)", b"request\n")
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 2)
+        self.assertIsInstance(caught.exception.__cause__, subprocess.TimeoutExpired)
+        self.assertEqual(str(caught.exception), "git cat-file --batch timed out after 0.25 seconds")
+
+
 class Repository:
     """A Vellum-shaped repository: a base with a mirror export, and a pull request on top."""
 
