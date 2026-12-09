@@ -1015,6 +1015,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-wheel PROPERTIES TIMEOUT 60)
 
+    vellum_add_framework_test(plugin-view-host-prewarm
+        SOURCES plugin_view_host_prewarm_test.mm
+        UNITS Vellum::MirrorView_core Vellum::MirrorCanvas)
+    target_link_libraries(vellum-framework-plugin-view-host-prewarm-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-prewarm PROPERTIES TIMEOUT 60)
+
     # The plug-in view host leaves the keyboard to the DAW unless a text field
     # needs it; the window is never ordered in.
     vellum_add_framework_test(plugin-view-host-key-ownership
@@ -1083,6 +1090,7 @@ else()
         macos_window_host_accessibility_test.mm
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
         plugin_view_host_native_child_test.mm
+        plugin_view_host_prewarm_test.mm
         plugin_view_host_key_ownership_test.mm
         plugin_view_host_text_input_frameworks_test.mm
         plugin_view_host_key_contract_test.mm
