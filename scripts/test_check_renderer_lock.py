@@ -467,6 +467,15 @@ class RendererLockDriftTest(unittest.TestCase):
             edit=lambda record: record["runner_image"].update(version=digest))
         self.assertEqual(len(self.copies(relative)), 1)
 
+    def test_a_record_repeating_a_key_cannot_hide_a_digest_copy(self) -> None:
+        digest = json.loads((ROOT / "provenance/framework/platforms/linux-x64/record.json")
+                            .read_text(encoding="utf-8"))["renderer_asset"]["sha256"]
+        # The loader keeps the last renderer_asset; the first one holds a copy.
+        relative = self.write_platform_record(text_edit=lambda text: text.replace(
+            '"renderer_asset": {', f'"renderer_asset": {{"name": "x", "sha256": "{digest}"}},\n'
+            '  "renderer_asset": {', 1))
+        self.assertEqual(len(self.copies(relative)), 1)
+
     def test_a_duplicate_digest_beside_non_ascii_punctuation_is_still_found(self) -> None:
         # Re-serializing the record escapes the dash to a \\u2014 escape, whose last digit would hide
         # the digest's word boundary; the scan must read the text as written.

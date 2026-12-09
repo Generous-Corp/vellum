@@ -340,6 +340,12 @@ def without_bound_renderer_digest(root: Path, text: str, key: str, lock: dict,
     if not row:
         return text
     try:
+        # The loader keeps the last of a repeated key; refuse text where the
+        # field it validated and the field blanked below could differ.
+        json.loads(text, object_pairs_hook=strict_object)
+    except ValueError:
+        return text
+    try:
         record, _ = platform_closures.load_record(root, key)
     except platform_closures.RecordError as error:
         problems.append(str(error))
@@ -348,9 +354,10 @@ def without_bound_renderer_digest(root: Path, text: str, key: str, lock: dict,
         return text
     field = re.compile(r'("renderer_asset"\s*:\s*\{[^{}]*?"sha256"\s*:\s*")'
                        + re.escape(row["sha256"]) + '"')
-    match = field.search(text)
-    if match is None:
+    matches = list(field.finditer(text))
+    if len(matches) != 1:
         return text
+    match = matches[0]
     return text[:match.end(1)] + "." * len(row["sha256"]) + text[match.end() - 1:]
 
 
