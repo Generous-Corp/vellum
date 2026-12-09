@@ -7,10 +7,8 @@ import argparse
 import json
 import re
 import sys
-from html.parser import HTMLParser
 from pathlib import Path
 from unicodedata import category
-from urllib.parse import urlsplit
 
 import mistune
 from mistune.util import unescape
@@ -126,51 +124,14 @@ def visible_text(text: str) -> bool:
     )
 
 
-def visible_image_source(source: str) -> bool:
-    try:
-        parsed = urlsplit(source.strip())
-    except ValueError:
-        return False
-    if parsed.scheme:
-        return parsed.scheme in {"https", "http"} and bool(parsed.netloc)
-    return bool(parsed.path or parsed.netloc)
-
-
-class InlineImage(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__()
-        self.visible = False
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag != "img":
-            return
-        attributes = dict(attrs)
-        supported = {"src", "alt", "title", "width", "height"}
-        if len(attributes) != len(attrs) or attributes.keys() - supported:
-            return
-        for dimension in attributes.keys() & {"width", "height"}:
-            value = (attributes[dimension] or "").strip(" \t\n\r\f")
-            if re.fullmatch(r"0*[1-9][0-9]*", value) is None:
-                return
-        self.visible = visible_image_source(attributes.get("src") or "")
-
-
-def visible_label(tokens: list[dict]) -> bool:
+def visible_label_text(tokens: list[dict]) -> bool:
     for token in tokens:
         kind = token["type"]
         if kind in {"text", "codespan"}:
             raw = token.get("raw", "")
             if visible_text(unescape(raw) if kind == "text" else raw):
                 return True
-        if kind == "image" and visible_image_source(token.get("attrs", {}).get("url", "")):
-            return True
-        if kind == "inline_html":
-            # Mistune emits each inline tag or comment as its own token.
-            image = InlineImage()
-            image.feed(token["raw"])
-            if image.visible:
-                return True
-        if kind in {"emphasis", "strong", "strikethrough"} and visible_label(token.get("children", [])):
+        if kind in {"emphasis", "strong", "strikethrough"} and visible_label_text(token.get("children", [])):
             return True
     return False
 
@@ -182,7 +143,7 @@ def markdown_destinations(text: str) -> set[str]:
     destinations = set()
     while pending:
         token = pending.pop()
-        if token["type"] == "link" and visible_label(token.get("children", [])):
+        if token["type"] == "link" and visible_label_text(token.get("children", [])):
             destinations.add(token["attrs"]["url"].split("#", 1)[0])
         if token["type"] == "image":
             continue

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import unittest
@@ -15,6 +16,10 @@ assert SPEC and SPEC.loader
 verifier = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(verifier)
 ROOT = SCRIPT.parents[2]
+
+
+def canonical_destination(target: str) -> re.Pattern[str]:
+    return re.compile(rf"\]\({re.escape(target)}(?:#[^)]+)?\)")
 
 
 class Tests(unittest.TestCase):
@@ -161,8 +166,8 @@ class Tests(unittest.TestCase):
                     verifier.verify_documents(root)
                     readme = root / "README.md"
                     text = readme.read_text(encoding="utf-8")
-                    self.assertIn(f"]({target})", text)
-                    changed = text.replace(f"]({target})", replacement)
+                    changed, count = canonical_destination(target).subn(replacement, text)
+                    self.assertGreater(count, 0)
                     if label == "label kept, wrong destination":
                         self.assertIn(target, changed)
                     readme.write_text(changed, encoding="utf-8")
@@ -192,9 +197,9 @@ class Tests(unittest.TestCase):
                     verifier.verify_documents(root)
                     readme = root / "README.md"
                     text = readme.read_text(encoding="utf-8")
-                    self.assertIn(f"]({target})", text)
-                    readme.write_text(text.replace(f"]({target})", "](elsewhere.md)")
-                                      + f"\n\n{hidden}\n", encoding="utf-8")
+                    without_link, count = canonical_destination(target).subn("](elsewhere.md)", text)
+                    self.assertGreater(count, 0)
+                    readme.write_text(without_link + f"\n\n{hidden}\n", encoding="utf-8")
                     with self.assertRaisesRegex(
                         verifier.VerificationError, f"does not link to {target}"
                     ):
@@ -205,7 +210,7 @@ class Tests(unittest.TestCase):
             for label in ("", " ", "\t", "&nbsp;", "<!-- hidden -->", "![]()", "![](#)", "![](javascript:bad)"):
                 with self.subTest(target=target, label=label):
                     self.assertNotIn(target, verifier.markdown_destinations(f"[{label}]({target})"))
-            for label in ("document", "*document*", "**document**", "`document`", "![](image.png)"):
+            for label in ("document", "*document*", "**document**", "`document`"):
                 with self.subTest(target=target, label=label):
                     self.assertIn(target, verifier.markdown_destinations(f"[{label}]({target})"))
 
@@ -243,29 +248,16 @@ class Tests(unittest.TestCase):
             ("\u2800", False),
             ("&#x2800;", False),
             ("⠁", True),
-            (f"![]({image})", True),
-            (f'<img src="{image}" alt="Guide">', True),
-            (f"<IMG SRC='{image}' />", True),
-            (f"<IMG HEIGHT=' 0024 ' SRC={image} WIDTH=32 ALT=''>", True),
-            (f'<img src="{image}" width="32">', True),
-            (f'<img src="{image}" height="24">', True),
-            (f'<img src="{image}" width="0" height="24">', False),
-            (f'<img src="{image}" width="32" height="0">', False),
-            (f'<img src="{image}" WiDtH=" &#48;00 ">', False),
-            (f'<img src="{image}" width="-1">', False),
-            (f'<img src="{image}" height>', False),
-            (f'<img src="{image}" width="0" WIDTH="32">', False),
-            (f'<img src="{image}" hidden="false">', False),
-            (f'<img src="{image}" style="display:none">', False),
-            (f'<img src="{image}" aria-hidden="true">', False),
-            (f"<!-- <img src='{image}'> -->", False),
-            (f"<span title='{image}'></span>", False),
-            ('<img alt="Guide">', False),
-            ('<img src="" alt="Guide">', False),
-            ('<img src="#" alt="Guide">', False),
-            ('<img src="javascript&#58;bad" alt="Guide">', False),
-            ('<img src="data:image/png;base64,AA" alt="Guide">', False),
-            ('<img src="https://&#91;" alt="Guide">', False),
+            (f"![]({image})", False),
+            (f"![Guide]({image})", False),
+            ("![](missing.png)", False),
+            ("![Guide](missing.png)", False),
+            (f'<img src="{image}" alt="">', False),
+            (f'<img src="{image}" alt="Guide">', False),
+            ('<img src="missing.png" alt="">', False),
+            ('<img src="missing.png" alt="Guide">', False),
+            (f"![]({image}) *Guide*", True),
+            ('<img src="missing.png" alt=""> Guide', True),
         )
         for target in ("docs/ownership.md", "docs/cli/install-artifact.md"):
             with tempfile.TemporaryDirectory() as temporary:
@@ -275,8 +267,8 @@ class Tests(unittest.TestCase):
                 shutil.copy2(ROOT / image, root / image)
                 readme = root / "README.md"
                 original = readme.read_text(encoding="utf-8")
-                self.assertIn(f"]({target})", original)
-                without_link = original.replace(f"]({target})", "](elsewhere.md)")
+                without_link, count = canonical_destination(target).subn("](elsewhere.md)", original)
+                self.assertGreater(count, 0)
                 for label, visible in cases:
                     with self.subTest(target=target, label=ascii(label)):
                         readme.write_text(f"{without_link}\n\n[{label}]({target})\n", encoding="utf-8")

@@ -355,6 +355,66 @@ class Reader(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(pc.PretagError, "neither"):
                 pc.read_step(flow, "j", "s")
 
+    def test_reader_keeps_lookup_in_the_requested_job_and_accepts_comments(self) -> None:
+        workflow = """jobs: # Workflow jobs.
+  first: # Selected job.
+    steps:
+      # A comment between steps is harmless.
+      - name: "quoted # step" # trailing comment
+        run: echo first
+  second:
+    steps:
+      - name: "quoted # step"
+        run: echo second
+"""
+        self.assertEqual(pc.read_step(workflow, "first", "quoted # step").run, "echo first")
+        self.assertEqual(pc.read_step(workflow, "second", "quoted # step").run, "echo second")
+
+    def test_replay_order_accepts_quoted_step_names_and_comments(self) -> None:
+        workflows = fixture_workflows()
+        original = "      - name: Test active documentation links\n"
+        replacement = '      # Check documentation before verifying it.\n      - name: "Test active documentation links" # replayed\n'
+        workflows["provenance.yml"] = workflows["provenance.yml"].replace(original, replacement)
+        pc.validate_replay(workflows)
+
+    def test_replay_order_ignores_a_same_named_step_in_another_job(self) -> None:
+        workflows = fixture_workflows()
+        original = "  provenance-verify:\n"
+        decoy = """  unrelated:
+    steps:
+      - name: Test active documentation links
+        run: echo unrelated
+"""
+        workflows["provenance.yml"] = workflows["provenance.yml"].replace(original, decoy + original)
+        pc.validate_replay(workflows)
+
+    def test_reader_does_not_use_a_later_jobs_step_as_a_match(self) -> None:
+        workflow = """jobs:
+  first:
+    steps:
+      - name: own step
+        run: echo first
+  second: # another job
+    steps:
+      - name: other step
+        run: echo second
+"""
+        self.assertEqual(pc.read_step(workflow, "first", "own step").run, "echo first")
+        with self.assertRaisesRegex(pc.PretagError, "first has no step"):
+            pc.read_step(workflow, "first", "other step")
+
+    def test_reader_rejects_ambiguous_step_names_in_one_job(self) -> None:
+        workflow = """jobs:
+  j:
+    steps:
+      - name: one
+        run: echo one
+      - name: "one" # same name, different spelling
+        run: echo two
+"""
+        with self.assertRaisesRegex(pc.PretagError, "ambiguous step"):
+            pc.read_step(workflow, "j", "one")
+
     def test_a_malformed_tag_or_commit_refuses(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             for tag, commit in (("0.1.10", COMMIT), ("v0.1.10", "abc")):

@@ -87,6 +87,7 @@ CHECKS = (
 class Step:
     name: str
     run: str
+    position: int
     id: str | None = None
     shell: str | None = None
     condition: str | None = None
@@ -94,29 +95,55 @@ class Step:
 
 
 def _scalar(text: str) -> str:
-    text = text.split(" #", 1)[0].strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
-        return text[1:-1]
-    return text
+    text = text.strip()
+    if not text:
+        return ""
+    quote = text[0]
+    if quote in "'\"":
+        index = 1
+        while index < len(text):
+            if quote == '"' and text[index] == "\\":
+                if index + 1 < len(text) and text[index + 1] not in '"\\':
+                    raise PretagError(f"unsupported escape in quoted scalar: {text}")
+                index += 2
+                continue
+            if text[index] == quote:
+                if quote == "'" and index + 1 < len(text) and text[index + 1] == quote:
+                    index += 2
+                    continue
+                suffix = text[index + 1:].strip()
+                if suffix and not suffix.startswith("#"):
+                    raise PretagError(f"malformed quoted scalar: {text}")
+                value = text[1:index]
+                if quote == "'":
+                    return value.replace("''", "'")
+                return re.sub(r'\\(["\\])', r"\1", value)
+            index += 1
+        raise PretagError(f"unterminated quoted scalar: {text}")
+    return re.split(r"\s+#", text, maxsplit=1)[0].rstrip()
 
 
 def read_step(workflow: str, job: str, name: str) -> Step:
     """The step called `name` in `job`, from a workflow's text."""
     lines = workflow.splitlines()
     try:
-        jobs = lines.index("jobs:")
-        start = lines.index(f"  {job}:", jobs)
-    except ValueError as error:
+        jobs = next(index for index, line in enumerate(lines)
+                    if re.fullmatch(r"jobs:[ \t]*(?:#.*)?", line))
+        job_header = re.compile(rf"  {re.escape(job)}:[ \t]*(?:#.*)?")
+        start = next(index for index in range(jobs + 1, len(lines)) if job_header.fullmatch(lines[index]))
+    except StopIteration as error:
         raise PretagError(f"job {job} not found") from error
     end = next((index for index in range(start + 1, len(lines))
-                if re.match(r"  [A-Za-z0-9_-]+:\s*$", lines[index])), len(lines))
+                if re.match(r"  [A-Za-z0-9_-]+:", lines[index])), len(lines))
     body = lines[start:end]
     heads = [index for index, line in enumerate(body) if re.match(r"      - name:", line)]
-    for position, head in enumerate(heads):
-        if _scalar(body[head].split(":", 1)[1]) != name:
-            continue
+    matches = [(position, head) for position, head in enumerate(heads)
+               if _scalar(body[head].split(":", 1)[1]) == name]
+    if len(matches) > 1:
+        raise PretagError(f"{job} has ambiguous step {name!r}")
+    for position, head in matches:
         block = body[head:heads[position + 1] if position + 1 < len(heads) else len(body)]
-        step = Step(name=name, run="")
+        step = Step(name=name, run="", position=position)
         index = 1
         found_run = False
         while index < len(block):
@@ -175,10 +202,9 @@ def validate_replay(workflows: dict[str, str]) -> None:
         workflow = workflows[check.workflow]
         step = read_step(workflow, check.job, check.step)
         key = (check.workflow, check.job)
-        position = workflow.index(f"      - name: {check.step}\n")
-        if position <= positions.get(key, -1):
+        if step.position <= positions.get(key, -1):
             raise PretagError(f"{check.step}: workflow and replay order differ")
-        positions[key] = position
+        positions[key] = step.position
         if check.when:
             output, value = check.when
             if step.condition != f"{output} == '{value}'":

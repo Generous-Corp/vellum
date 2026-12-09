@@ -39,17 +39,15 @@ class Tests(unittest.TestCase):
         paragraphs = opening.split("\n\n")
         self.assertEqual(len(paragraphs), 2)
         opening, imports = (" ".join(paragraph.split()) for paragraph in paragraphs)
-        self.assertEqual(
-            opening,
-            "Vellum is a toolkit for building native UIs for desktop apps and audio plug-in editors. "
-            "Import a design to get working native UI code, or write the UI yourself. "
-            "Vellum handles layout, drawing, and input, and your app ships without an embedded browser. "
-            "[Try it](#getting-started).",
-        )
+        for claim in ("native UIs for desktop apps and audio plug-in editors",
+                      "C++ or SwiftUI from supported designs", "without an embedded browser",
+                      "[Try it](#getting-started)"):
+            self.assertIn(claim, opening)
         for link in (
             "[Figma](https://www.figma.com/)",
             "[Claude Design](https://claude.com/product/design)",
-            "[Illustrator](https://www.adobe.com/products/illustrator.html)",
+            "[HTML/CSS/JS](docs/cli/import-reimport.md#claude-design-and-local-html-capture)",
+            "[Illustrator `.ai`](https://www.adobe.com/products/illustrator.html)",
             "[Google Stitch](https://stitch.google.com/)",
             "[Pencil](https://www.pen.dev/)",
             "[v0](https://v0.app/)",
@@ -62,13 +60,13 @@ class Tests(unittest.TestCase):
                 self.assertIn(link, imports)
                 self.assertEqual(self.readme.count(link), 1)
         for claim in (
-            "no audio widgets or audio bindings and export it with Pulp's [Figma]",
-            "handles local HTML/CSS/JS and [Claude Design](https://claude.com/product/design) "
-            "React exports for Pulp projects.",
-            "Vellum's Chromium capture remains unqualified.",
-            "PDF-compatible",
-            "`.ai` files has yet to be verified with the installed SDK.",
-            "exports are experimental.",
+            "installed macOS SDK imports audio-free [Figma]",
+            "React exports and local [HTML/CSS/JS]",
+            "targets Pulp projects.",
+            "Vellum's Chromium capture for those inputs remains unqualified.",
+            "macOS SDK has experimental adapters for",
+            "source tree can convert PDF-compatible",
+            "files to SVG with Poppler.",
         ):
             with self.subTest(claim=claim):
                 self.assertIn(claim, imports)
@@ -181,6 +179,17 @@ class Tests(unittest.TestCase):
             subprocess.run(["git", "update-ref", "-d", f"refs/tags/{TAG}"], cwd=clone, check=True)
             with self.assertRaisesRegex(ValueError, "git fetch origin tag v0.1.6"):
                 tagged_blob("CMakeLists.txt", clone)
+
+    def test_quick_start_documents_the_release_bound_and_exact_version_install(self) -> None:
+        getting_started = readme_lint.section(self.readme, "Getting started")
+        limit = re.search(r"--limit ([0-9]+) --json tagName", getting_started)
+        self.assertIsNotNone(limit)
+        prose = " ".join(getting_started.split())
+        self.assertIn(f"up to {limit[1]} recent releases, excluding drafts and prereleases", prose)
+        self.assertIn(
+            "[exact-version install instructions](docs/cli/install-artifact.md#tagged-release-installation)",
+            prose,
+        )
 
     def test_release_install_docs_require_immutable_sdk_assets(self) -> None:
         guide = (readme_lint.ROOT / "docs/cli/install-artifact.md").read_text(encoding="utf-8")

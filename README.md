@@ -1,21 +1,19 @@
 # Vellum
 
-Vellum is a toolkit for building native UIs for desktop apps and audio plug-in
-editors. Import a design to get working native UI code, or write the UI yourself.
-Vellum handles layout, drawing, and input, and your app ships without an embedded
-browser.
-[Try it](#getting-started).
+Vellum builds native UIs for desktop apps and audio plug-in editors. Generate
+C++ or SwiftUI from supported designs, or write the UI by hand. Native targets
+run without an embedded browser. [Try it](#getting-started).
 
-Start with a design that has no audio widgets or audio bindings and export it
-with Pulp's [Figma](https://www.figma.com/) plugin.
+The installed macOS SDK imports audio-free [Figma](https://www.figma.com/)
+exports from the Pulp plugin. For [Claude Design](https://claude.com/product/design)
+React exports and local [HTML/CSS/JS](docs/cli/import-reimport.md#claude-design-and-local-html-capture),
 [Pulp's companion importer](https://github.com/Generous-Corp/pulp/blob/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/guides/importing-designs.md#runnable-html-and-claude-design)
-handles local HTML/CSS/JS and [Claude Design](https://claude.com/product/design)
-React exports for Pulp projects. Vellum's Chromium capture remains unqualified.
-[Google Stitch](https://stitch.google.com/), [Pencil](https://www.pen.dev/),
-and [v0](https://v0.app/) exports are experimental. Conversion of PDF-compatible
-[Illustrator](https://www.adobe.com/products/illustrator.html) `.ai` files has
-yet to be verified with the installed SDK. See the
-[import guide](docs/cli/import-reimport.md) for setup and compatibility.
+targets Pulp projects. Vellum's Chromium capture for those inputs remains
+unqualified. The macOS SDK has experimental adapters for
+[Google Stitch](https://stitch.google.com/), [Pencil](https://www.pen.dev/) and
+[v0](https://v0.app/) exports. The source tree can convert PDF-compatible
+[Illustrator `.ai`](https://www.adobe.com/products/illustrator.html) files to SVG
+with Poppler. See the [import guide](docs/cli/import-reimport.md).
 
 ## Status
 
@@ -113,8 +111,8 @@ Check the machine:
 )
 ```
 
-Install the newest published SDK, then create and run an app. Each step
-runs only if the one before it succeeded:
+The quick start searches up to 100 recent releases, excluding drafts and
+prereleases. It installs the first eligible SDK, then creates and runs an app.
 
 <!-- readme-exec: id=release-install-create-run profile=clean-release -->
 ```sh
@@ -169,8 +167,8 @@ Installation requires a published, immutable SDK release with a
 `vMAJOR.MINOR.PATCH` tag and the required assets (`install.sh`, `install_core.py`,
 `SHA256SUMS`, and the target SDK archive). The bootstrap runs after verification.
 `vellum create` builds and smoke-tests the app before `vellum run` opens it.
-See the [installer contract](docs/cli/install-artifact.md) for release selection,
-verification, and exact-version installs.
+To choose a release yourself, follow the
+[exact-version install instructions](docs/cli/install-artifact.md#tagged-release-installation).
 
 To link the SDK from your own CMake project:
 
