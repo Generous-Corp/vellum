@@ -2816,6 +2816,48 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
                     self.assertFalse(exports.exists())
 
 
+    def run_ctest_step(self, mirror_gpu: str, names: list[str]) -> subprocess.CompletedProcess:
+        """Run the extracted 'Test the C++' step against a fake ctest that reports
+        ``names`` as the registered inventory and records the selection it is given."""
+        step = self.step("Test the C++")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner_temp = root / "runner temp"
+            runner_temp.mkdir()
+            inventory = json.dumps({"tests": [{"name": n, "command": [f"/bin/{n}"]} for n in names]})
+            (root / "inventory.json").write_text(inventory, encoding="utf-8")
+            ctest = root / "ctest"
+            ctest.write_text(
+                '#!/bin/sh\n'
+                'for arg in "$@"; do\n'
+                f'  if [ "$arg" = --show-only=json-v1 ]; then cat "{root}/inventory.json"; exit 0; fi\n'
+                'done\n'
+                f'printf "%s\\n" "$@" > "{root}/selection.txt"\n', encoding="utf-8")
+            ctest.chmod(0o755)
+            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
+                       RUNNER_TEMP=str(runner_temp), WINDOWS_MIRROR_GPU=mirror_gpu)
+            result = subprocess.run(["bash", "-c", step], cwd=root, env=env,
+                                    capture_output=True, text=True, check=False)
+            result.selected = (root / "selection.txt").exists()
+            return result
+
+    def test_ctest_selection_requires_the_uia_test_on_the_mirror_leg(self) -> None:
+        base = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
+                "vellum.install-consumer", "gpu-runtime.bootstrap"]
+        base += [f"vellum.filler-{i}" for i in range(20)]
+        uia = "vellum.framework.windows-accessibility"
+        missing = self.run_ctest_step("ON", base)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn(f"{uia} is not registered", missing.stdout + missing.stderr)
+        self.assertFalse(missing.selected, "ctest ran after the guard rejected the inventory")
+        present = self.run_ctest_step("ON", base + [uia])
+        self.assertEqual(present.returncode, 0, present.stdout + present.stderr)
+        self.assertTrue(present.selected)
+        arm64 = self.run_ctest_step("OFF", base)
+        self.assertEqual(arm64.returncode, 0, arm64.stdout + arm64.stderr)
+        self.assertTrue(arm64.selected)
+
+
 
 class NonInteractiveGitTests(unittest.TestCase):
     """A git call that is refused credentials fails at once, and a hung build step
