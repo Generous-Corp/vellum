@@ -332,7 +332,7 @@ printf '%s\n' "$1" >> "$HOME/walkthrough-calls"
         readme = next(b["command"] for b in r.parse(r.README)
                       if b["id"] == "release-install-create-run")
         for recipe in (readme, self.guide_install_recipes()[0]):
-            for prefix in (None, "", "custom SDK"):
+            for prefix in (None, "", "custom SDK", "rel/custom SDK"):
                 for shell in (["/bin/sh"], ["bash", "-euo", "pipefail"]):
                     with self.subTest(recipe=recipe, prefix=prefix, shell=shell), tempfile.TemporaryDirectory() as directory:
                         root = Path(directory)
@@ -378,16 +378,17 @@ else:
 """)
                         env = self.stub_env(root)
                         if prefix is not None:
-                            env["VELLUM_INSTALL_DIR"] = str(selected) if prefix else ""
+                            env["VELLUM_INSTALL_DIR"] = (prefix if prefix.startswith("rel/") else str(selected)) if prefix else ""
                         run = subprocess.run([*shell, "-c", recipe], cwd=root, env=env,
                                              capture_output=True, text=True, timeout=20)
                         self.assertEqual(run.returncode, 0, run.stderr)
                         args = (root / "installer-args").read_text().splitlines()
                         self.assertIn("--install-dir", args)
-                        self.assertEqual(args[args.index("--install-dir") + 1], str(selected))
+                        self.assertEqual(Path(args[args.index("--install-dir") + 1]).resolve(), selected.resolve())
+                        self.assertTrue(Path(args[args.index("--install-dir") + 1]).is_absolute())
                         launched = (root / "launched").read_text().splitlines()
                         self.assertEqual(len(launched), 3 if recipe == readme else 2)
-                        self.assertEqual(set(launched), {str(selected / "bin/vellum")})
+                        self.assertEqual({str(Path(item).resolve()) for item in launched}, {str((selected / "bin/vellum").resolve())})
 
     def test_guide_install_recipes_stop_at_failed_mktemp(self):
         recipes = self.guide_install_recipes()

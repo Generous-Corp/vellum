@@ -176,6 +176,55 @@ class Fixture(unittest.TestCase):
                 runner.assert_not_called()
 
 
+class ReplayContext(unittest.TestCase):
+    """The replay refuses what it cannot reproduce, and decodes YAML block indentation as Actions does."""
+
+    @staticmethod
+    def workflow(step_lines: str, header: str = "", job_extra: str = "") -> str:
+        return (f"{header}jobs:\n  j:\n{job_extra}    steps:\n      - name: s\n{step_lines}")
+
+    def test_deeper_block_indentation_keeps_a_heredoc_delimiter_at_column_zero(self) -> None:
+        text = self.workflow("        run: |\n            cat <<EOF\n            body\n            EOF\n            false\n")
+        step = pc.read_step(text, "j", "s")
+        self.assertEqual(step.run, "cat <<EOF\nbody\nEOF\nfalse\n")
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "s.sh"
+            script.write_text(step.run)
+            ran = subprocess.run(["bash", "-e", str(script)], capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 1, ran.stdout)
+
+    def test_unindented_block_refuses(self) -> None:
+        with self.assertRaises(pc.PretagError):
+            pc.read_step(self.workflow("        run: |\n        echo hi\n"), "j", "s")
+
+    def test_working_directory_refuses(self) -> None:
+        with self.assertRaisesRegex(pc.PretagError, "working-directory"):
+            pc.read_step(self.workflow("        working-directory: sub\n        run: echo hi\n"), "j", "s")
+
+    def test_unsupported_shell_refuses_but_bash_is_replayed(self) -> None:
+        for shell in ("sh", "pwsh", "python"):
+            with self.subTest(shell=shell), self.assertRaisesRegex(pc.PretagError, "cannot be replayed"):
+                pc.read_step(self.workflow(f"        shell: {shell}\n        run: echo hi\n"), "j", "s")
+        self.assertEqual(pc.read_step(self.workflow("        shell: bash\n        run: echo hi\n"),
+                                      "j", "s").shell, "bash")
+
+    def test_workflow_and_job_defaults_refuse(self) -> None:
+        run = "        run: echo hi\n"
+        with self.assertRaisesRegex(pc.PretagError, "defaults"):
+            pc.read_step(self.workflow(run, header="defaults:\n  run:\n    shell: sh\n"), "j", "s")
+        with self.assertRaisesRegex(pc.PretagError, "defaults"):
+            pc.read_step(self.workflow(run, job_extra="    defaults:\n      run:\n        working-directory: sub\n"),
+                         "j", "s")
+
+    def test_refusal_happens_before_a_local_tag_is_created(self) -> None:
+        workflows = fixture_workflows()
+        name = pc.CHECKS[0]
+        text = workflows[name.workflow]
+        changed = text.replace(f"      - name: {name.step}\n", f"      - name: {name.step}\n        working-directory: sub\n", 1)
+        with self.assertRaisesRegex(pc.PretagError, "working-directory"):
+            pc.validate_replay({**workflows, name.workflow: changed})
+
+
 class CheckRunsCommit(unittest.TestCase):
     SCRIPT = 'gh api "repos/$R/commits/$GITHUB_SHA/check-runs?per_page=100"\n'
 
@@ -203,7 +252,12 @@ class Coverage(unittest.TestCase):
         self.assertIn(provenance_checks[steps.index(prepare)].when,
                       (None, provenance_checks[steps.index(verify)].when))
         workflow = (pc.ROOT / ".github/workflows/provenance.yml").read_text()
-        self.assertLess(workflow.index(f"- name: {prepare}"), workflow.index(f"- name: {verify}"))
+        self.assertLess(pc.read_step(workflow, "provenance-verify", prepare).position,
+                        pc.read_step(workflow, "provenance-verify", verify).position)
+        quoted = workflow.replace(f"- name: {prepare}\n", f'- name: "{prepare}"\n', 1)
+        self.assertNotEqual(quoted, workflow)
+        self.assertLess(pc.read_step(quoted, "provenance-verify", prepare).position,
+                        pc.read_step(quoted, "provenance-verify", verify).position)
 
     def test_real_workflow_phase_guard_order_and_replay(self) -> None:
         workflows = {name: (pc.ROOT / ".github/workflows" / name).read_text()

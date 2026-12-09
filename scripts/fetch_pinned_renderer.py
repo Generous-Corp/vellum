@@ -18,8 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
 def main() -> int:
     lock = json.loads((ROOT / "provenance/third-party-lock.json").read_text(encoding="utf-8"))
     artifact = lock["runtime_toolchain_dependencies"]["renderer"]["artifact"]
+    name = artifact["name"]
+    if (not isinstance(name, str) or not name or name in {".", ".."}
+            or "/" in name or "\\" in name or "\0" in name or Path(name).name != name):
+        print(f"fetch_pinned_renderer: archive name must be a single file name: {name!r}", file=sys.stderr)
+        return 1
     directory = Path(tempfile.mkdtemp(prefix="vellum-skia-")).resolve()
-    archive = directory / artifact["name"]
+    archive = directory / name
     try:
         subprocess.run(["curl", "-q", "-fL", artifact["url"], "-o", str(archive)], check=True)
         digest = hashlib.sha256()

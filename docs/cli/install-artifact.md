@@ -16,9 +16,10 @@ release was published from either and none will be.
 
 ## Tagged-release installation
 
-Installing the application SDK requires an arm64 Mac running macOS 15.0 or
-newer (`install.sh` refuses older hosts) plus Python 3.9 or newer.
-CLI-generated `.app` bundles require macOS 15.0 or later.
+Installing the application SDK is documented for an arm64 Mac running macOS
+15.0 or newer plus Python 3.9 or newer. These docs make no claim about a published
+installer's own host check.
+Current source's CLI-generated `.app` bundles require macOS 15.0 or later.
 CMake library deployment targets vary by release.
 The `v0.1.6` SDK in this example targets macOS 15.0 or later.
 Install [GitHub CLI 2.75.0 or newer](https://cli.github.com/) and authenticate with
@@ -38,6 +39,7 @@ never reaches `sh`:
 
 ```sh
 vellum_install_dir="${VELLUM_INSTALL_DIR:-$HOME/.local}" &&
+case "$vellum_install_dir" in /*) ;; *) vellum_install_dir="$PWD/$vellum_install_dir" ;; esac &&
 (
   export GH_HOST=github.com &&
   bootstrap_dir="$(mktemp -d)" &&

@@ -174,6 +174,9 @@ def read_step(workflow: str, job: str, name: str) -> Step:
     end = next((index for index in range(start + 1, jobs_end)
                 if _mapping(lines[index], 2) is not None), jobs_end)
     body = lines[start:end]
+    if any((_mapping(line, 0) or ("", ""))[0] == "defaults" for line in lines) or any(
+            (_mapping(line, 4) or ("", ""))[0] == "defaults" for line in body):
+        raise PretagError(f"{job}: workflow or job `defaults` cannot be replayed")
     steps = next((index for index, line in enumerate(body)
                   if _mapping(line, 4) and _mapping(line, 4)[0] == "steps"), None)
     if steps is None:
@@ -238,9 +241,16 @@ def read_step(workflow: str, job: str, name: str) -> Step:
                 if value.strip() != "|":
                     raise PretagError(f"{name}: `run` is neither a `|` block nor a plain one-line command")
                 index += 1
+                # YAML takes the block's indentation from its first non-blank line.
+                first_line = next((line for line in block[index:] if line.strip()), "")
+                indent = len(first_line) - len(first_line.lstrip(" "))
+                if indent <= 8:
+                    raise PretagError(f"{name}: `run` block is not indented under its key")
+                if first_line[:indent].strip() or first_line.lstrip(" ").startswith("\t"):
+                    raise PretagError(f"{name}: unsupported `run` block indentation")
                 text = []
-                while index < len(block) and (not block[index].strip() or block[index].startswith("          ")):
-                    text.append(block[index][10:])
+                while index < len(block) and (not block[index].strip() or block[index].startswith(" " * indent)):
+                    text.append(block[index][indent:] if block[index].strip() else "")
                     index += 1
                 step.run = "\n".join(text).rstrip("\n") + "\n"
                 found_run = True
@@ -261,6 +271,10 @@ def read_step(workflow: str, job: str, name: str) -> Step:
                 step.id = _scalar(value)
             elif key == "shell":
                 step.shell = _scalar(value)
+                if step.shell != "bash":
+                    raise PretagError(f"{name}: shell {step.shell!r} cannot be replayed (only `bash`)")
+            elif key == "working-directory":
+                raise PretagError(f"{name}: `working-directory` cannot be replayed from the checkout root")
             elif key == "if":
                 step.condition = _scalar(value)
             index += 1

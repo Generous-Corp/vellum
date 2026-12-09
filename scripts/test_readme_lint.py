@@ -141,9 +141,11 @@ class Tests(unittest.TestCase):
             "[Vellum v0.2.6](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.6)",
             what_ships,
         )
-        self.assertIn(f"`.app` bundles require macOS {app_minimum[0]} or later.", macos_row)
+        self.assertIn(f"CLI-generated `.app` bundles require macOS {app_minimum[0]} or later.", macos_row)
+        self.assertNotIn("The installer and", macos_row)
         guide = (root / "docs/cli/install-artifact.md").read_text(encoding="utf-8")
-        self.assertIn(f"CLI-generated `.app` bundles require macOS {app_minimum[0]} or later.", guide)
+        self.assertIn(f"Current source's CLI-generated `.app` bundles require macOS {app_minimum[0]} or later.", guide)
+        self.assertNotIn("refuses older hosts", guide)
 
     def test_installer_example_uses_the_tagged_cmake_floor(self) -> None:
         root = readme_lint.ROOT

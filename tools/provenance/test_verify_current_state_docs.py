@@ -6,6 +6,7 @@ import importlib.util
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 import unittest
 
@@ -27,13 +28,28 @@ class Tests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/provenance.yml").read_text(
             encoding="utf-8"
         )
-        phase = workflow.index("- name: Resolve the exact authority lifecycle phase")
-        documents = workflow.index("- name: Verify active repository documentation")
-        self.assertGreater(documents, phase)
-        self.assertIn(
-            "if: steps.authority-phase.outputs.phase == 'active'",
-            workflow[documents : documents + 240],
-        )
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import pretag_checks  # noqa: PLC0415
+
+        for text in (
+            workflow,
+            re.sub(
+                r"- name: (Verify active repository documentation)\n",
+                r'- name: "\1"\n',
+                workflow,
+                count=1,
+            ),
+        ):
+            phase = pretag_checks.read_step(
+                text, "provenance-verify", "Resolve the exact authority lifecycle phase"
+            )
+            documents = pretag_checks.read_step(
+                text, "provenance-verify", "Verify active repository documentation"
+            )
+            self.assertGreater(documents.position, phase.position)
+            self.assertEqual(
+                documents.condition, "steps.authority-phase.outputs.phase == 'active'"
+            )
 
     def test_repository_documents_match_active_state(self) -> None:
         verifier.verify_documents(ROOT)

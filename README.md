@@ -24,7 +24,7 @@ This table comes from the [capability manifest](docs/status/capabilities.yaml).
 <!-- docs-sync: capabilities:start -->
 | Platform | Status | What ships | Not yet | CI check |
 | --- | --- | --- | --- | --- |
-| macOS on Apple silicon | shipped | The [Vellum v0.2.6](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.6) SDK archive includes the `vellum` CLI, CMake package, Skia Graphite on Dawn and Metal, `@vellum/ui` runtime, and `.app` packaging. The release also includes separate GPU runtime and `VellumRmlUiNative` archives. The installer and CLI-generated `.app` bundles require macOS 15.0 or later. | Notarized packages: `vellum package` makes an ad-hoc-signed `.app`. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
+| macOS on Apple silicon | shipped | The [Vellum v0.2.6](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.6) SDK archive includes the `vellum` CLI, CMake package, Skia Graphite on Dawn and Metal, `@vellum/ui` runtime, and `.app` packaging. The release also includes separate GPU runtime and `VellumRmlUiNative` archives. Current source's CLI-generated `.app` bundles require macOS 15.0 or later. This table does not claim a host floor for the published installer. | Notarized packages: `vellum package` makes an ad-hoc-signed `.app`. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
 | Browser (WebAssembly) | partial | With web support in the installed SDK, `--target web` builds and packages a static site. `test` requires Chrome. `run` gives local serving instructions. | GPU rendering. Web capture requires an SDK with a web capture backend and a compatible browser. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
 | Windows | in progress | No published SDK. | Renderer, windowing, SDK archive. | [`windows`](.github/workflows/windows.yml) |
 | Linux | in progress | No published SDK. | Renderer, windowing, SDK archive. | [`linux`](.github/workflows/linux.yml) |
@@ -117,6 +117,7 @@ prereleases. It installs the first eligible SDK, then creates and runs an app.
 <!-- readme-exec: id=release-install-create-run profile=clean-release -->
 ```sh
 vellum_install_dir="${VELLUM_INSTALL_DIR:-$HOME/.local}" &&
+case "$vellum_install_dir" in /*) ;; *) vellum_install_dir="$PWD/$vellum_install_dir" ;; esac &&
 (
   export GH_HOST=github.com &&
   releases="$(gh release list --repo Generous-Corp/vellum --exclude-drafts \
@@ -172,7 +173,9 @@ Installation requires a published, immutable SDK release with a
 To choose a release yourself, follow the
 [exact-version install instructions](docs/cli/install-artifact.md#tagged-release-installation).
 
-To link the SDK from your own CMake project:
+To link the SDK from your own CMake project, point `CMAKE_PREFIX_PATH` at
+`lib/vellum/sdk` under the install prefix you chose (`$HOME/.local` by default;
+use the absolute `VELLUM_INSTALL_DIR` if you set one):
 
 ```cmake
 list(APPEND CMAKE_PREFIX_PATH "$ENV{HOME}/.local/lib/vellum/sdk")
