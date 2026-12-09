@@ -24,7 +24,8 @@ CXX = shutil.which("clang++") or shutil.which("c++")
 
 # The platforms the tests below probe. A declared platform missing from this
 # set fails test_every_declared_platform_is_probed instead of going unprobed.
-PROBED_PLATFORMS = {("Linux", "aarch64"), ("Linux", "x86_64"), ("Windows", "AMD64")}
+PROBED_PLATFORMS = {("Linux", "aarch64"), ("Linux", "x86_64"), ("Windows", "AMD64"),
+                    ("Windows", "ARM64")}
 
 
 def declared_non_darwin(record_root: Path | None = None) -> set[tuple[str, str]]:
@@ -175,7 +176,11 @@ class MirrorPlatformTargetTests(unittest.TestCase):
         self.assertIn("vellum-v8", props[("vellum-skia-dawn-provider", "LINK_LIBRARIES")])
 
     def test_windows_generates_win32_host_and_dll_provider(self) -> None:
-        props = self.run_platform("Windows", "AMD64")
+        for processor in ("AMD64", "ARM64"):
+            with self.subTest(processor=processor):
+                self.check_windows_targets(self.run_platform("Windows", processor))
+
+    def check_windows_targets(self, props) -> None:
         for unit in ("view-core", "view-script", "canvas"):
             self.assertEqual(props[(f"vellum-mirror-{unit}", "INSTALL_RPATH")], "")
             self.assertEqual(props[(f"vellum-mirror-{unit}", "OSX_ARCHITECTURES")], "")
