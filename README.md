@@ -6,14 +6,15 @@ Vellum handles layout, drawing, and input, and your app ships without an embedde
 browser.
 [Try it](#getting-started).
 
-Start with audio-free exports from Pulp's [Figma](https://www.figma.com/) plugin.
-For local HTML/CSS/JS or [Claude Design](https://claude.com/product/design)
-React exports, see [Pulp's companion importer](https://github.com/Generous-Corp/pulp/blob/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/guides/importing-designs.md#runnable-html-and-claude-design).
-Its output is for Pulp projects. Vellum's Chromium capture remains unqualified.
+Start with a design that has no audio widgets or audio bindings and export it
+with Pulp's [Figma](https://www.figma.com/) plugin.
+[Pulp's companion importer](https://github.com/Generous-Corp/pulp/blob/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/guides/importing-designs.md#runnable-html-and-claude-design)
+handles local HTML/CSS/JS and [Claude Design](https://claude.com/product/design)
+React exports for Pulp projects. Vellum's Chromium capture remains unqualified.
 [Google Stitch](https://stitch.google.com/), [Pencil](https://www.pen.dev/),
-and [v0](https://v0.app/) exports are experimental. PDF-compatible
-[Illustrator](https://www.adobe.com/products/illustrator.html) `.ai`
-conversion uses Poppler and lacks installed proof. See the
+and [v0](https://v0.app/) exports are experimental. Conversion of PDF-compatible
+[Illustrator](https://www.adobe.com/products/illustrator.html) `.ai` files has
+yet to be verified with the installed SDK. See the
 [import guide](docs/cli/import-reimport.md) for setup and compatibility.
 
 ## Status

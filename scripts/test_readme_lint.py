@@ -62,17 +62,19 @@ class Tests(unittest.TestCase):
                 self.assertIn(link, imports)
                 self.assertEqual(self.readme.count(link), 1)
         for claim in (
-            "audio-free exports from Pulp's [Figma](https://www.figma.com/) plugin.",
-            "For local HTML/CSS/JS or [Claude Design](https://claude.com/product/design) React exports,",
-            "Its output is for Pulp projects.",
+            "no audio widgets or audio bindings and export it with Pulp's [Figma]",
+            "handles local HTML/CSS/JS and [Claude Design](https://claude.com/product/design) "
+            "React exports for Pulp projects.",
             "Vellum's Chromium capture remains unqualified.",
             "PDF-compatible",
-            "conversion uses Poppler and lacks installed proof.",
+            "`.ai` files has yet to be verified with the installed SDK.",
             "exports are experimental.",
         ):
             with self.subTest(claim=claim):
                 self.assertIn(claim, imports)
         guide = (readme_lint.ROOT / "docs/cli/import-reimport.md").read_text(encoding="utf-8")
+        illustrator = readme_lint.section(guide, "Illustrator conversion")
+        self.assertIn("Poppler's", illustrator)
         capture = " ".join(guide.split("## Claude Design and local HTML capture", 1)[1].split())
         self.assertIn("An arbitrary React project has no importer.", capture)
         self.assertIn("until a real browser and native Skia/Dawn output are verified in the same run.", capture)

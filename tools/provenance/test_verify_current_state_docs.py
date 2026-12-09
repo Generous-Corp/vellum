@@ -233,6 +233,49 @@ class Tests(unittest.TestCase):
                 with self.subTest(target=target, label=ascii(label)):
                     self.assertIn(target, verifier.markdown_destinations(f"[{label}]({target})"))
 
+    def test_canonical_links_require_visible_rendered_gfm_labels(self) -> None:
+        image = "graphics/tests/fixtures/images/quadrants.png"
+        cases = (
+            ("~~&#8203;~~", False),
+            ("~~\u200b~~", False),
+            ("~~document~~", True),
+            ("`~~&#8203;~~`", True),
+            ("\u2800", False),
+            ("&#x2800;", False),
+            ("⠁", True),
+            (f"![]({image})", True),
+            (f'<img src="{image}" alt="Guide">', True),
+            (f"<IMG SRC='{image}' />", True),
+            (f"<!-- <img src='{image}'> -->", False),
+            (f"<span title='{image}'></span>", False),
+            ('<img alt="Guide">', False),
+            ('<img src="" alt="Guide">', False),
+            ('<img src="#" alt="Guide">', False),
+            ('<img src="javascript&#58;bad" alt="Guide">', False),
+            ('<img src="data:image/png;base64,AA" alt="Guide">', False),
+            ('<img src="https://&#91;" alt="Guide">', False),
+        )
+        for target in ("docs/ownership.md", "docs/cli/install-artifact.md"):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                self.copy_document_set(root)
+                (root / image).parent.mkdir(parents=True)
+                shutil.copy2(ROOT / image, root / image)
+                readme = root / "README.md"
+                original = readme.read_text(encoding="utf-8")
+                self.assertIn(f"]({target})", original)
+                without_link = original.replace(f"]({target})", "](elsewhere.md)")
+                for label, visible in cases:
+                    with self.subTest(target=target, label=ascii(label)):
+                        readme.write_text(f"{without_link}\n\n[{label}]({target})\n", encoding="utf-8")
+                        if visible:
+                            verifier.verify_documents(root)
+                        else:
+                            with self.assertRaisesRegex(
+                                verifier.VerificationError, f"does not link to {target}"
+                            ):
+                                verifier.verify_documents(root)
+
     def test_coordinate_disagreement_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -7,6 +7,7 @@ import argparse
 import json
 import re
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
 from unicodedata import category
 from urllib.parse import urlsplit
@@ -118,11 +119,31 @@ def active_coordinates(root: Path) -> tuple[str, str]:
 
 
 def visible_text(text: str) -> bool:
-    # Hangul fillers are default-ignorable even though Unicode classifies them as letters.
+    # Hangul fillers and Braille Pattern Blank fall outside the filtered categories.
     return any(
-        category(character)[0] not in "CMZ" and character not in "\u115f\u1160\u3164\uffa0"
+        category(character)[0] not in "CMZ" and character not in "\u115f\u1160\u2800\u3164\uffa0"
         for character in text
     )
+
+
+def visible_image_source(source: str) -> bool:
+    try:
+        parsed = urlsplit(source.strip())
+    except ValueError:
+        return False
+    if parsed.scheme:
+        return parsed.scheme in {"https", "http"} and bool(parsed.netloc)
+    return bool(parsed.path or parsed.netloc)
+
+
+class InlineImage(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.source = ""
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "img":
+            self.source = next((value or "" for name, value in attrs if name == "src"), "")
 
 
 def visible_label(tokens: list[dict]) -> bool:
@@ -132,13 +153,14 @@ def visible_label(tokens: list[dict]) -> bool:
             raw = token.get("raw", "")
             if visible_text(unescape(raw) if kind == "text" else raw):
                 return True
-        if kind == "image":
-            url = token.get("attrs", {}).get("url", "").strip()
-            # Empty sources and executable schemes cannot render a useful image.
-            parsed = urlsplit(url)
-            if (parsed.path or parsed.netloc) and parsed.scheme.lower() in {"", "https", "http"}:
-                if not parsed.scheme or parsed.netloc:
-                    return True
+        if kind == "image" and visible_image_source(token.get("attrs", {}).get("url", "")):
+            return True
+        if kind == "inline_html":
+            # Mistune emits each inline tag or comment as its own token.
+            image = InlineImage()
+            image.feed(token["raw"])
+            if visible_image_source(image.source):
+                return True
         if kind in {"emphasis", "strong", "strikethrough"} and visible_label(token.get("children", [])):
             return True
     return False
@@ -146,7 +168,7 @@ def visible_label(tokens: list[dict]) -> bool:
 
 def markdown_destinations(text: str) -> set[str]:
     # The syntax tree distinguishes links from code, HTML comments and plain text.
-    parse = mistune.create_markdown(renderer="ast", plugins=["table"])
+    parse = mistune.create_markdown(renderer="ast", plugins=["table", "strikethrough"])
     pending = list(parse(text))
     destinations = set()
     while pending:
