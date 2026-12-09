@@ -19,12 +19,13 @@ Start on macOS with a `.pulp.zip` export from Pulp's Figma plugin and an
 installed SDK with macOS app and design import support.
 
 ```sh
-vellum create MyApp --from figma /absolute/path/to/frame.pulp.zip --run
-cd myapp
-vellum test --scenario smoke
-vellum capture --scenario smoke --output artifacts/smoke.png
-vellum capture --matrix tests/capture-matrix.json --montage --output artifacts/montage.png
-vellum package --target macos --output dist
+vellum create MyApp --from figma /absolute/path/to/frame.pulp.zip &&
+  cd myapp &&
+  vellum test --scenario smoke &&
+  vellum capture --scenario smoke --output artifacts/smoke.png &&
+  vellum capture --matrix tests/capture-matrix.json --montage --output artifacts/montage.png &&
+  vellum package --target macos --output dist &&
+  vellum run --no-build
 ```
 
 Creating with `--from` sets up a smoke scenario that waits for the imported

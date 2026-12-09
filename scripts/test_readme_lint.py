@@ -59,8 +59,9 @@ class Tests(unittest.TestCase):
                 self.assertIn(link, imports)
                 self.assertEqual(self.readme.count(link), 1)
         for claim in (
-            "audio-free exports from Pulp's [Figma](https://www.figma.com/) plugin,",
-            "for [Claude Design](https://claude.com/product/design) React exports or local HTML/CSS/JS.",
+            "audio-free exports from Pulp's [Figma](https://www.figma.com/) plugin.",
+            "For local HTML/CSS/JS or [Claude Design](https://claude.com/product/design) React exports,",
+            "Its output is for Pulp projects.",
             "Vellum's Chromium capture remains unqualified.",
             "PDF-compatible",
             "conversion uses Poppler and lacks installed proof.",
@@ -131,6 +132,11 @@ class Tests(unittest.TestCase):
         macos_row = next(
             line for line in self.readme.splitlines()
             if line.startswith("| macOS on Apple silicon | shipped |")
+        )
+        what_ships = macos_row.split("|")[3]
+        self.assertIn(
+            "[Vellum v0.2.6](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.6)",
+            what_ships,
         )
         self.assertIn(f"`.app` bundles require macOS {app_minimum[0]} or later.", macos_row)
         guide = (root / "docs/cli/install-artifact.md").read_text(encoding="utf-8")
@@ -229,7 +235,10 @@ class Tests(unittest.TestCase):
         web_guide = (root / "docs/web/browser-wasm-proof.md").read_text(encoding="utf-8")
         installed = web_guide.split("## Installed application lane\n", 1)[1].split("\n## ", 1)[0]
         self.assertIn("vellum run --target web", installed)
-        self.assertIn("python3 -m http.server", installed)
+        servers = re.findall(r"`(python3 -m http\.server [^`]+)`", installed)
+        self.assertEqual([shlex.split(command) for command in servers], [
+            ["python3", "-m", "http.server", "8000", "--bind", "127.0.0.1", "--directory", "DIR"],
+        ])
 
     def test_repository_readme(self) -> None:
         readme_lint.validate(self.readme)

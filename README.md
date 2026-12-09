@@ -6,10 +6,10 @@ Vellum handles layout, drawing, and input, and your app ships without an embedde
 browser.
 [Try it](#getting-started).
 
-Start with audio-free exports from Pulp's [Figma](https://www.figma.com/) plugin,
-or use [Pulp's companion importer](https://github.com/Generous-Corp/pulp/blob/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/guides/importing-designs.md#runnable-html-and-claude-design)
-for [Claude Design](https://claude.com/product/design) React exports or local
-HTML/CSS/JS. Vellum's Chromium capture remains unqualified.
+Start with audio-free exports from Pulp's [Figma](https://www.figma.com/) plugin.
+For local HTML/CSS/JS or [Claude Design](https://claude.com/product/design)
+React exports, see [Pulp's companion importer](https://github.com/Generous-Corp/pulp/blob/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/guides/importing-designs.md#runnable-html-and-claude-design).
+Its output is for Pulp projects. Vellum's Chromium capture remains unqualified.
 [Google Stitch](https://stitch.google.com/), [Pencil](https://www.pen.dev/),
 and [v0](https://v0.app/) exports are experimental. PDF-compatible
 [Illustrator](https://www.adobe.com/products/illustrator.html) `.ai`
@@ -25,7 +25,7 @@ This table comes from the [capability manifest](docs/status/capabilities.yaml).
 <!-- docs-sync: capabilities:start -->
 | Platform | Status | What ships | Not yet | CI check |
 | --- | --- | --- | --- | --- |
-| macOS on Apple silicon | shipped | SDK archive: `vellum` CLI, CMake package, Skia Graphite on Dawn and Metal, `@vellum/ui` runtime, `.app` packaging. GPU runtime and `VellumRmlUiNative` as separate archives. The installer and CLI-generated `.app` bundles require macOS 15.0 or later. | Notarized packages: `vellum package` makes an ad-hoc-signed `.app`. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
+| macOS on Apple silicon | shipped | The [Vellum v0.2.6](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.6) SDK archive includes the `vellum` CLI, CMake package, Skia Graphite on Dawn and Metal, `@vellum/ui` runtime, and `.app` packaging. The release also includes separate GPU runtime and `VellumRmlUiNative` archives. The installer and CLI-generated `.app` bundles require macOS 15.0 or later. | Notarized packages: `vellum package` makes an ad-hoc-signed `.app`. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
 | Browser (WebAssembly) | partial | With web support in the installed SDK, `--target web` builds and packages a static site. `test` requires Chrome. `run` gives local serving instructions. | GPU rendering. Web capture requires an SDK with a web capture backend and a compatible browser. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
 | Windows | in progress | No published SDK. | Renderer, windowing, SDK archive. | [`windows`](.github/workflows/windows.yml) |
 | Linux | in progress | No published SDK. | Renderer, windowing, SDK archive. | [`linux`](.github/workflows/linux.yml) |

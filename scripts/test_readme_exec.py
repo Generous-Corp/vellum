@@ -4,6 +4,7 @@ import importlib.util, os, subprocess, tempfile, unittest
 import hashlib
 import json
 import re
+import shlex
 import shutil
 import stat
 import sys
@@ -158,6 +159,36 @@ else:
             "HOME": str(root),
             "TMPDIR": str(root),
         }
+
+    def test_figma_walkthrough_leaves_an_existing_project_untouched(self):
+        guide = (r.ROOT / "docs/app-project.md").read_text(encoding="utf-8")
+        walkthrough = guide.split("```sh\n", 1)[1].split("\n```", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            artifact = root / "myapp/artifacts/smoke.png"
+            artifact.parent.mkdir(parents=True)
+            artifact.write_bytes(b"previous capture")
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            cli = shlex.join([sys.executable, "-B", str(r.ROOT / "cli/vellum_cli.py"), "--json"])
+            self.stub(bin_dir / "vellum", f"""#!/bin/sh
+if [ "$1" = create ]; then
+    exec {cli} "$@"
+fi
+printf '%s\n' "$1" >> "$HOME/walkthrough-calls"
+""")
+
+            run = subprocess.run(
+                ["/bin/sh", "-c", walkthrough + '\nstatus=$?\npwd\nexit "$status"'],
+                cwd=root, env=self.stub_env(root), text=True, capture_output=True, timeout=20,
+            )
+            response, working_directory = run.stdout.splitlines()
+            self.assertEqual(json.loads(response)["status"], "destination_not_empty")
+            calls = root / "walkthrough-calls"
+            self.assertEqual(calls.read_text().splitlines() if calls.exists() else [], [])
+            self.assertNotEqual(run.returncode, 0)
+            self.assertEqual(working_directory, str(root))
+            self.assertEqual(artifact.read_bytes(), b"previous capture")
 
     def test_quick_start_installs_after_verification(self):
         releases = [
