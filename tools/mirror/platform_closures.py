@@ -185,6 +185,9 @@ def _load_json(repo: Path, relative: str, what: str) -> Any:
 
 def index(repo: Path) -> dict[str, str]:
     """Platform key -> record path; a missing index lists no platform."""
+    for ancestor in reversed(Path(INDEX).parents):
+        if ancestor != Path(".") and (repo / ancestor).is_symlink():
+            raise RecordError(f"{ancestor.as_posix()}: platform index ancestor must not be a symlink")
     if not (repo / INDEX).exists() and not (repo / INDEX).is_symlink():
         return {}
     document = _load_json(repo, INDEX, "the platform index")

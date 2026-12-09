@@ -2128,6 +2128,37 @@ class PlatformRecordPlanTest(unittest.TestCase):
         (repo / pc.INDEX).unlink()
         self.assertEqual(pc.errors(repo), [entry_error])
 
+    def test_platform_index_refuses_symlinked_ancestors(self) -> None:
+        pc = mp.platform_closures
+        repo = self.fixture.repo
+        root = repo / pc.ROOT
+        self.assertFalse(root.exists())
+        self.assertEqual(pc.index(repo), {})
+        self.assertEqual(pc.errors(repo), [])
+
+        self.write_record()
+        (root / "linux-x64/record.json").unlink()
+        (repo / pc.INDEX).write_text(json.dumps({"schema": pc.INDEX_SCHEMA, "platforms": {}}), encoding="utf-8")
+        self.assertEqual(pc.errors(repo), [])
+
+        target = repo.parent / "relocated"
+        for directory in (root, root.parent, root.parent.parent):
+            relative = directory.relative_to(repo).as_posix()
+            with self.subTest(path=relative):
+                directory.rename(target)
+                directory.symlink_to(target, target_is_directory=True)
+                try:
+                    with self.assertRaisesRegex(pc.RecordError, f"^{relative}: .*symlink$"):
+                        pc.index(repo)
+                    self.assertEqual(pc.errors(repo), [f"{relative}: platform index ancestor must not be a symlink"])
+                finally:
+                    directory.unlink()
+                    target.rename(directory)
+
+        root.rename(target)
+        root.symlink_to(repo / "missing", target_is_directory=True)
+        self.assertEqual(pc.errors(repo), [f"{pc.ROOT}: platform index ancestor must not be a symlink"])
+
     def test_a_closure_source_framework_lacks_must_be_ported_first(self) -> None:
         self.write_record(["core/runtime/src/linux_host.cpp"])
         with self.assertRaises(mp.PlanError) as caught:
