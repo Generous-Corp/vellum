@@ -1705,6 +1705,13 @@ public:
     /// draw_sdf_shape_with_shader. The author source must define shade(PulpChart).
     static std::string compile_sdf_chart_sksl(SDFShape shape, const std::string& sksl);
 
+    /// Validate the bindings and construct the effect without drawing.
+    static std::string validate_sksl_body(const std::string& sksl, const ShaderDrawOptions& options);
+    static std::string validate_sksl_chart(SDFShape shape, const std::string& sksl,
+                                           const SDFStyle& style, const ShaderDrawOptions& options);
+    static std::string validate_sksl_post_effect(const std::string& sksl, float sample_radius,
+                                                 const std::vector<NamedUniform>& uniforms);
+
     /// The smallest draw-rect reach that holds `style`'s feather: 3 sigma for
     /// the glow (1) and outer (3) modes, whose coverage lives outside the
     /// shape, and 0 for every other mode or a zero sigma. Beyond 3 sigma the
