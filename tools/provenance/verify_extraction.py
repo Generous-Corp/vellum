@@ -1929,6 +1929,15 @@ def framework_landed_respell(data: bytes, entries: list[dict], path: str, blob: 
     return full
 
 
+def git_cat_file_batch(root: Path, option: str, requests: bytes) -> subprocess.CompletedProcess[bytes]:
+    # Git can fill stdout before it finishes reading stdin.
+    with tempfile.TemporaryFile() as source:
+        source.write(requests)
+        source.seek(0)
+        return subprocess.run(["git", "-C", str(root), "cat-file", option],
+                              stdin=source, capture_output=True, check=False)
+
+
 def framework_ports_native_errors(root: Path, added: dict[str, dict], pulp_root: Path | None) -> list[str]:
     """A `native` row may not carry Pulp's bytes past the Pulp proof.
 
@@ -1948,8 +1957,7 @@ def framework_ports_native_errors(root: Path, added: dict[str, dict], pulp_root:
     known = {record["git_blob_sha"] for record in records}
     if pulp_root is not None:
         asked = sorted(set(native.values()))
-        batch = subprocess.run(["git", "-C", str(pulp_root), "cat-file", "--batch-check"],
-                               input="".join(f"{blob}\n" for blob in asked).encode(), capture_output=True, check=False)
+        batch = git_cat_file_batch(pulp_root, "--batch-check", "".join(f"{blob}\n" for blob in asked).encode())
         lines = batch.stdout.decode("utf-8", errors="replace").splitlines()
         if batch.returncode != 0 or len(lines) != len(asked):
             return [f"{FRAMEWORK_PORTS}: Pulp checkout {pulp_root} could not be asked for the native rows' blobs"]
@@ -2059,8 +2067,7 @@ def framework_record_texts(root: Path, records: list[dict], paths: set[str]) -> 
                     if row["framework_path"] in paths)
     if not wanted:
         return {}, []
-    batch = subprocess.run(["git", "-C", str(root), "cat-file", "--batch"],
-                           input="".join(f"{blob}\n" for _, blob in wanted).encode(), capture_output=True, check=False)
+    batch = git_cat_file_batch(root, "--batch", "".join(f"{blob}\n" for _, blob in wanted).encode())
     if batch.returncode != 0:
         return {}, [f"{FRAMEWORK_RESPELL}: cannot read the transfer record's blobs"]
     out: dict[str, str] = {}

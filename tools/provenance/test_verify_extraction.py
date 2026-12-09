@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import importlib.util
@@ -9,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -40,6 +42,77 @@ ARTIFACT_SPEC = importlib.util.spec_from_file_location(
 assert ARTIFACT_SPEC and ARTIFACT_SPEC.loader
 verify_sdk_artifact = importlib.util.module_from_spec(ARTIFACT_SPEC)
 ARTIFACT_SPEC.loader.exec_module(verify_sdk_artifact)
+
+
+class FrameworkGitBatchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(temporary) / "repo"
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+
+    def store_blob(self, data: bytes) -> str:
+        return subprocess.run(["git", "-C", str(self.root), "hash-object", "-w", "--stdin"],
+                              input=data, capture_output=True, check=True).stdout.decode("ascii").strip()
+
+    @contextlib.contextmanager
+    def check_git_batch(self, option: str, requests: bytes, expected: bytes):
+        run_git = subprocess.run
+
+        def run_with_file_stdin(command, **kwargs):
+            self.assertEqual(command, ["git", "-C", str(self.root), "cat-file", option])
+            self.assertTrue(kwargs.get("input") is None, "Git requests must use file-backed stdin")
+            source = kwargs["stdin"]
+            self.assertTrue(stat.S_ISREG(os.fstat(source.fileno()).st_mode))
+            self.assertEqual(source.tell(), 0)
+            result = run_git(command, **kwargs, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout == expected, "Git response bytes differ")
+            source.seek(0)
+            self.assertTrue(source.read() == requests, "Git request bytes differ")
+            return result
+
+        with mock.patch.object(subprocess, "run", side_effect=run_with_file_stdin) as run:
+            yield
+        run.assert_called_once()
+        self.assertTrue(run.call_args.kwargs["stdin"].closed)
+
+    def test_transfer_record_batch_preserves_large_requests_and_blob_bodies(self) -> None:
+        bodies = (b"\x00\xff\r\nline\n", b"int value;\n")
+        oids = tuple(self.store_blob(body) for body in bodies)
+        count = 32768
+        records = [
+            {"framework_path": f"framework/{index:05}.cpp", "framework_git_blob_sha": oids[index % 2]}
+            for index in reversed(range(count))
+        ]
+        paths = {row["framework_path"] for row in records}
+        requests = "".join(f"{oid}\n" for oid in oids).encode() * (count // 2)
+        response = b"".join(f"{oid} blob {len(body)}\n".encode() + body + b"\n"
+                            for oid, body in zip(oids, bodies)) * (count // 2)
+        self.assertGreater(len(requests), 1024 * 1024)
+        self.assertGreater(len(response), 1024 * 1024)
+        with self.check_git_batch("--batch", requests, response):
+            texts, errors = verify_extraction.framework_record_texts(self.root, records, paths)
+        self.assertEqual(errors, [])
+        self.assertEqual(texts, {f"framework/{index:05}.cpp": bodies[index % 2].decode("utf-8", errors="replace")
+                                 for index in range(count)})
+
+    def test_native_row_batch_preserves_blob_and_missing_results(self) -> None:
+        known, unknown = b"known bytes\n", b"unknown bytes\n"
+        oid = self.store_blob(known)
+        missing = verify_extraction.git_blob_sha(unknown)
+        vellum = self.root.parent / "vellum"
+        vellum.mkdir()
+        (vellum / "known.cpp").write_bytes(known)
+        (vellum / "unknown.cpp").write_bytes(unknown)
+        added = {path: {"origin": "native"} for path in ("known.cpp", "unknown.cpp")}
+        response = {oid: f"{oid} blob {len(known)}\n", missing: f"{missing} missing\n"}
+        requests = "".join(f"{blob}\n" for blob in sorted(response)).encode()
+        expected = "".join(response[blob] for blob in sorted(response)).encode()
+        with self.check_git_batch("--batch-check", requests, expected):
+            errors = verify_extraction.framework_ports_native_errors(vellum, added, self.root)
+        self.assertEqual(errors, [f"{verify_extraction.FRAMEWORK_PORTS}: known.cpp is added as native, but its "
+                                  f"bytes are a Pulp blob ({oid[:12]}); a row for Pulp content names its Pulp path "
+                                  "and commits"])
 
 
 class VerifyExtractionTests(unittest.TestCase):
