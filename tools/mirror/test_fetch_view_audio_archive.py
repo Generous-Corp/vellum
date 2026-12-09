@@ -184,6 +184,18 @@ class FetchTest(unittest.TestCase):
             self.fetch()
         self.assertEqual(self.urls, [])
 
+    def test_duplicate_descriptor_members_are_refused_before_download(self) -> None:
+        path = self.root / fva.DESCRIPTOR_PATH
+        original = path.read_text()
+        for key, wrong in (("source_sha", "c" * 40), ("sha256", "0" * 64)):
+            with self.subTest(key=key):
+                self.out = self.root / key
+                self.urls.clear()
+                path.write_text(original.replace(f'"{key}":', f'"{key}": "{wrong}", "{key}":', 1))
+                with self.assertRaisesRegex(fva.Unusable, "duplicate JSON member"):
+                    self.fetch()
+                self.assertEqual(self.urls, [])
+
     def test_a_stale_receipt_reference_is_refused(self) -> None:
         self.publish(export_receipt="provenance/mirror/receipts/old.json")
         with self.assertRaisesRegex(fva.Mismatch, "newest is"):

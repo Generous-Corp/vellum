@@ -52,6 +52,7 @@ BUILDER = "https://github.com/danielraffel/skia-builder"
 SHA = re.compile(r"^[0-9a-f]{64}$")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+ADAPTER_SUCCESS = re.compile(r"gpu-runtime artifact consumer: ok \(Dawn [^\s,()]+, compute up\)")
 HERE = Path(__file__).resolve().parent
 
 
@@ -77,8 +78,8 @@ def check_proof(record: dict, *, finalized: bool = False) -> None:
     require(isinstance(record, dict) and set(record) == fields, "gpu-runtime verification fields differ")
     require(record.get("checked_against_source") is True,
             "gpu-runtime verification checked_against_source differs")
-    require(isinstance(record.get("consumer"), str) and bool(record["consumer"].strip()),
-            "gpu-runtime verification has no consumer run")
+    require(isinstance(record.get("consumer"), str) and bool(ADAPTER_SUCCESS.fullmatch(record["consumer"])),
+            "gpu-runtime verification lacks a successful consumer run with an adapter")
     require(type(record.get("files_verified")) is int and record["files_verified"] > 0
             and isinstance(record.get("renderer_lock_sha256"), str)
             and bool(SHA.fullmatch(record["renderer_lock_sha256"])), "gpu-runtime verification has invalid proof fields")

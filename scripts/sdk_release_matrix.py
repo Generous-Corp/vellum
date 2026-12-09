@@ -17,7 +17,10 @@ SUPPORT_ROOT = SCRIPT_DIR / "sterile-support"
 if not SUPPORT_ROOT.is_dir():
     SUPPORT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SUPPORT_ROOT / "tools/mirror"))
-from verify_mirror_inertness import has_complete_plugin_view_host_exports  # noqa: E402
+from verify_mirror_inertness import (  # noqa: E402
+    DEBTS, DEBT_SPELLINGS, LIBRARY_GLOBS, NAME_DEBTS, REFERENCE_DEBTS,
+    SCHEMA as INERTNESS_SCHEMA, has_complete_plugin_view_host_exports,
+)
 
 
 ARCHIVES = ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk")
@@ -138,9 +141,117 @@ def success_checks(value: object, required: set[str]) -> bool:
     return isinstance(value, dict) and set(value) == required and all(v is True for v in value.values())
 
 
+def nonempty_strings(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
+
+
+def positive_count(value: object) -> bool:
+    return type(value) is int and value > 0
+
+
+def check_mirror_evidence(evidence: object) -> None:
+    if not isinstance(evidence, dict) or set(evidence) != {
+        "compile_commands", "depfiles", "package_headers", "view_headers_in_package", "images",
+        "view_audio_floor_symbols",
+    }:
+        raise ValueError("SDK mirror inspection evidence fields differ")
+    if (not all(positive_count(evidence[key]) for key in (
+            "compile_commands", "depfiles", "package_headers", "view_audio_floor_symbols"))
+            or evidence["depfiles"] < evidence["compile_commands"]
+            or type(evidence["view_headers_in_package"]) is not int
+            or not 0 <= evidence["view_headers_in_package"] <= evidence["package_headers"]):
+        raise ValueError("SDK mirror inspection counts are inconsistent")
+    images = evidence["images"]
+    if (not isinstance(images, dict) or len(images) < 2
+            or not all(isinstance(name, str) and name.strip() and Path(name).name == name and positive_count(count)
+                       for name, count in images.items())):
+        raise ValueError("SDK mirror inspection image names or counts are invalid")
+    libraries = {name for name in images if any(Path(name).match(pattern) for pattern in LIBRARY_GLOBS)}
+    if not 0 < len(libraries) < len(images):
+        raise ValueError("SDK mirror inspection must cover the consumer and packaged libraries")
+
+
+def check_mirror_debts(mirror: dict, proof: dict) -> None:
+    includes = mirror["debt_probe_includes"]
+    spellings = {header for headers in DEBT_SPELLINGS.values() for header in headers}
+    evidence = proof["evidence"]
+    if (not nonempty_strings(includes) or includes != sorted(set(includes))
+            or not set(includes) <= spellings or len(includes) > evidence["view_headers_in_package"]):
+        raise ValueError("SDK mirror debt probe includes are invalid")
+    debts = proof["debts"]
+    if not isinstance(debts, dict) or set(debts) != set(DEBTS):
+        raise ValueError("SDK mirror header debt coverage differs")
+    compiled_by = set()
+    for key, debt in debts.items():
+        if not isinstance(debt, dict) or set(debt) != {"header", "header_in_package", "compiled_by"}:
+            raise ValueError(f"SDK mirror header debt fields differ for {key}")
+        shipped = any(header in includes for header in DEBT_SPELLINGS[key])
+        units = debt["compiled_by"]
+        if (debt["header"] != DEBTS[key] or debt["header_in_package"] is not shipped
+                or not nonempty_strings(units) or units != sorted(set(units))
+                or bool(units) is not shipped):
+            raise ValueError(f"SDK mirror header debt coverage is inconsistent for {key}")
+        compiled_by.update(units)
+    if len(compiled_by) > evidence["depfiles"]:
+        raise ValueError("SDK mirror header debts name more translation units than inspected")
+
+    definitions = NAME_DEBTS | REFERENCE_DEBTS
+    debts = proof["name_debts"]
+    if not isinstance(debts, dict) or set(debts) != set(definitions):
+        raise ValueError("SDK mirror symbol debt coverage differs")
+    for key, definition in definitions.items():
+        debt = debts[key]
+        if not isinstance(debt, dict) or set(debt) != set(definition) | {"matched", "symbols"}:
+            raise ValueError(f"SDK mirror symbol debt fields differ for {key}")
+        symbols = debt["symbols"]
+        if (any(debt[field] != expected for field, expected in definition.items())
+                or not nonempty_strings(symbols) or type(debt["matched"]) is not int
+                or debt["matched"] != len(symbols) or (key in REFERENCE_DEBTS and symbols)):
+            raise ValueError(f"SDK mirror symbol debt is inconsistent for {key}")
+        for symbol in symbols:
+            image, _, name = symbol.partition(": ")
+            if image not in evidence["images"] or not re.search(definition["pattern"], name):
+                raise ValueError(f"SDK mirror symbol debt lacks inspection evidence for {key}")
+
+
+def check_mirror(mirror: object) -> None:
+    if not isinstance(mirror, dict) or set(mirror) != {
+        "export_id", "origin_commit", "mirror_sha", "consumer_output", "consumer_ran",
+        "two_providers_refused", "inertness", "debt_probe_includes",
+    }:
+        raise ValueError("SDK mirror receipt fields differ")
+    if (mirror["consumer_ran"] is not True or mirror["two_providers_refused"] is not True
+            or not isinstance(mirror["consumer_output"], str)
+            or not mirror["consumer_output"].startswith("mirror consumer: ok")
+            or not isinstance(mirror["export_id"], str) or not mirror["export_id"].strip()
+            or any(not isinstance(mirror[key], str) or not re.fullmatch(r"[0-9a-f]{40}", mirror[key])
+                   for key in ("origin_commit", "mirror_sha"))):
+        raise ValueError("SDK mirror receipt has incomplete consumer evidence")
+    proof = mirror["inertness"]
+    if not isinstance(proof, dict) or set(proof) != {
+        "schema", "inert", "export_id", "pulp_sha", "mirror_sha", "packaged_units",
+        "debts", "name_debts", "symbol_rule", "checks", "evidence", "findings",
+    }:
+        raise ValueError("SDK mirror inertness proof fields differ")
+    units, findings = proof["packaged_units"], proof["findings"]
+    if (proof["schema"] != INERTNESS_SCHEMA or proof["inert"] is not True
+            or proof["symbol_rule"] != "view_audio_symbol_floor"
+            or not units or not nonempty_strings(units) or units != sorted(units)
+            or not success_checks(proof["checks"], INERT_CHECKS)
+            or not isinstance(findings, dict) or set(findings) != INERT_CHECKS
+            or any(v != [] for k, v in findings.items() if k != "plugin-view-host-exports")
+            or not nonempty_strings(findings["plugin-view-host-exports"])
+            or not has_complete_plugin_view_host_exports(findings["plugin-view-host-exports"])
+            or any(mirror[k] != proof[v] for k, v in (
+                ("export_id", "export_id"), ("origin_commit", "pulp_sha"), ("mirror_sha", "mirror_sha")))):
+        raise ValueError("SDK mirror receipt has incomplete inertness proof")
+    check_mirror_evidence(proof["evidence"])
+    check_mirror_debts(mirror, proof)
+
+
 def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: str, commit: str,
                artifact: dict | None = None) -> None:
-    """The trusted validation and publication paths require the same release proof."""
+    """Check the SDK producer's recorded evidence."""
     if not isinstance(record, dict):
         raise ValueError("SDK receipt is not an object")
     installed = schema == RECEIPTS[1][1]
@@ -170,25 +281,9 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
             artifact.get("claims"), sort_keys=True, allow_nan=False
         ):
             raise ValueError("SDK receipt claims differ from the verified artifact")
-        mirror, rmlui = record.get("mirror"), record.get("rmlui")
-        inert = mirror.get("inertness") if isinstance(mirror, dict) else None
+        check_mirror(record["mirror"])
+        rmlui = record["rmlui"]
         if (record.get("gpu_claims_required") is not True or not success_checks(record.get("checks"), INSTALLED_CHECKS)
-                or not isinstance(mirror, dict) or mirror.get("consumer_ran") is not True
-                or mirror.get("two_providers_refused") is not True or not isinstance(inert, dict)
-                or not isinstance(mirror.get("consumer_output"), str)
-                or not mirror["consumer_output"].startswith("mirror consumer: ok")
-                or not isinstance(mirror.get("export_id"), str) or not mirror["export_id"]
-                or any(not isinstance(mirror.get(k), str) or not re.fullmatch(r"[0-9a-f]{40}", mirror[k])
-                       for k in ("origin_commit", "mirror_sha"))
-                or inert.get("schema") != "vellum.mirror-inertness-proof.v1"
-                or inert.get("inert") is not True or not success_checks(inert.get("checks"), INERT_CHECKS)
-                or not isinstance(inert.get("findings"), dict) or set(inert["findings"]) != INERT_CHECKS
-                or any(v != [] for k, v in inert["findings"].items() if k != "plugin-view-host-exports")
-                or not isinstance(inert["findings"]["plugin-view-host-exports"], list)
-                or any(not isinstance(v, str) or not v for v in inert["findings"]["plugin-view-host-exports"])
-                or not has_complete_plugin_view_host_exports(inert["findings"]["plugin-view-host-exports"])
-                or any(mirror.get(k) != inert.get(v) for k, v in (
-                    ("export_id", "export_id"), ("origin_commit", "pulp_sha"), ("mirror_sha", "mirror_sha")))
                 or not isinstance(rmlui, dict) or rmlui.get("consumer_ran") is not True
                 or rmlui.get("missing_package_refused") is not True
                 or not isinstance(rmlui.get("consumer_output"), str)
@@ -199,16 +294,26 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
         raise ValueError("SDK receipt has incomplete artifact checks")
 
 
+def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str, digest: str) -> None:
+    artifact_name, artifact_schema, _ = RECEIPTS[0]
+    installed_name, installed_schema, _ = RECEIPTS[1]
+    artifact = read_json(trusted / artifact_name)
+    assess_sdk(artifact, artifact_schema, digest, version, platform, commit)
+    installed = read_json(trusted / installed_name)
+    assess_sdk(installed, installed_schema, digest, version, platform, commit, artifact)
+    authority = read_json(trusted / "pulp-view-audio-archive.json")
+    if (authority.get("schema") != "vellum.pulp-view-audio-archive-fetch.v1"
+            or authority.get("source_sha") != installed["mirror"]["origin_commit"]):
+        raise ValueError("SDK mirror origin differs from the authenticated view-audio source")
+
+
 def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     gpu = root / "gpu" / platform
     trusted = trusted_leg(root, platform)
     archive = gpu / archives(version, platform)[0]
     archive_line = checksum_line(archive)
     digest = archive_line.split()[0]
-    artifact = read_json(trusted / RECEIPTS[0][0])
-    for name, schema, key in RECEIPTS:
-        record = read_json(trusted / name)
-        assess_sdk(record, schema, digest, version, platform, commit, artifact)
+    verify_sdk_receipts(trusted, version, platform, commit, digest)
     lines = [archive_line]
     for name in INSTALLERS:
         line = checksum_line(root / "trusted" / name)

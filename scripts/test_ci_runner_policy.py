@@ -2612,7 +2612,7 @@ class RunnerPolicyTests(unittest.TestCase):
         validation = job[journey:]
         self.assertIn('--view-audio-archive "$view_audio"', validation)
         self.assertIn("--require-gpu-claims", validation)
-        self.assertIn("assess_sdk(read_json(root / name)", validation)
+        self.assertIn("verify_sdk_receipts(root,", validation)
         self.assertIn('record.get("gpu_claims_required") is not True',
                       (ROOT / "scripts/sdk_release_matrix.py").read_text())
         self.assertIn('cmp "$view_audio" "$input/pulp-view-audio/libpulp-view-audio.a"', validation)
@@ -3183,7 +3183,10 @@ class ReleaseShapeTests(unittest.TestCase):
             try:
                 receipt = fixture.prefix / "mirror/share/provenance/receipt.json"
                 receipt.write_text(json.dumps({**json.loads(receipt.read_text()), "pulp_sha": "b" * 40, "mirror_sha": "c" * 40}))
-                inertness = fixture.run_verify()
+                headers = fixture.plant_debt_headers()
+                depfile = fixture.build / "main.cpp.o.d"
+                depfile.write_text(depfile.read_text().rstrip() + " " + " ".join(map(str, headers)) + "\n")
+                inertness = fixture.run_verify(floor=fixture.FLOOR)
             finally:
                 fixture.tearDown()
             # Evaluate only the producer's return expression, with synthetic successful inputs.
@@ -3200,7 +3203,8 @@ class ReleaseShapeTests(unittest.TestCase):
                        if key == "sha256" else {"gpu_claims_required": True,
                        "checks": dict.fromkeys((k.value for k in checks.keys), True),
                        "mirror": {"export_id": inertness["export_id"], "origin_commit": "b" * 40, "mirror_sha": "c" * 40,
-                                  "consumer_output": "mirror consumer: ok", "debt_probe_includes": [],
+                                  "consumer_output": "mirror consumer: ok",
+                                  "debt_probe_includes": sorted(str(p.relative_to(p.parents[2])) for p in headers),
                                   "consumer_ran": True, "two_providers_refused": True,
                                   "inertness": inertness},
                        "rmlui": {"consumer_ran": True, "consumer_output": "installed VellumRmlUi soft render ok",
@@ -3211,6 +3215,8 @@ class ReleaseShapeTests(unittest.TestCase):
             if self.receipt_repeat:
                 text = text[:-1] + ', "ok": true}'
             (trusted / name).write_text(text)
+        (trusted / "pulp-view-audio-archive.json").write_text(json.dumps({
+            "schema": "vellum.pulp-view-audio-archive-fetch.v1", "source_sha": "b" * 40}))
         trust = self.trust_text if self.trust_text is not None else json.dumps({
             "schema": "vellum.release-trust.v1", "repository": "Generous-Corp/vellum",
             "tag": "v0.1.10", "source_commit": self.commit, "tag_object_sha": "c" * 40,
@@ -3309,11 +3315,29 @@ class ReleaseShapeTests(unittest.TestCase):
                        (("claims", "authoring", "scenario_v1", "maximum_steps"), 1)])
             if receipt_index == 1:
                 export_path = ("mirror", "inertness", "findings", "plugin-view-host-exports")
-                exports = good["mirror"]["inertness"]["findings"][export_path[-1]]
+                mirror = good["mirror"]
+                proof = mirror["inertness"]
+                exports = proof["findings"][export_path[-1]]
                 self.assertEqual(len(exports), 6)
                 for index in range(len(exports)):
                     remaining = exports[:index] + exports[index + 1:]
                     cases += [(export_path, remaining), (export_path, [*remaining, remaining[0]])]
+                evidence = ("mirror", "inertness", "evidence")
+                cases += [(evidence, None), (evidence + ("compile_commands",), 0),
+                          (evidence + ("compile_commands",), True), (evidence + ("depfiles",), 0),
+                          (evidence + ("images",), {}), (evidence + ("images",), {"consumer": 1, "lib": False}),
+                          (evidence + ("view_headers_in_package",), proof["evidence"]["package_headers"] + 1),
+                          (evidence + ("view_audio_floor_symbols",), False)]
+                debt = ("mirror", "inertness", "debts")
+                cases += [(debt, None), (debt + ("vellum-header-audio-widgets-include", "compiled_by"), []),
+                          (debt + ("vellum-header-audio-widgets-include", "header_in_package"), 1),
+                          (("mirror", "debt_probe_includes"), []),
+                          (("mirror", "inertness", "name_debts"), {}),
+                          (("mirror", "inertness", "packaged_units"), [""]),
+                          (("mirror", "inertness", "symbol_rule"), "unchecked")]
+                wrong_origin = {**mirror, "origin_commit": "d" * 40,
+                                "inertness": {**proof, "pulp_sha": "d" * 40}}
+                cases.append((("mirror",), wrong_origin))
             for keys, bad in cases:
                 with self.subTest(receipt=name, keys=keys, bad=bad):
                     record = json.loads(original); target = record

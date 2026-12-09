@@ -22,11 +22,12 @@ COMMIT = "a" * 40
 NAME = f"vellum-gpu-runtime-{VERSION}-darwin-arm64.tar.gz"
 BYTES = b"gpu-runtime archive bytes"
 DIGEST = hashlib.sha256(BYTES).hexdigest()
+CONSUMER = "gpu-runtime artifact consumer: ok (Dawn abc123, compute up)"
 
 
 def source_record(**overrides):
     record = {"archive": NAME, "sha256": DIGEST, "version": VERSION, "target": "darwin-arm64",
-              "source_commit": COMMIT, "checked_against_source": True, "consumer": "adapter ok",
+              "source_commit": COMMIT, "checked_against_source": True, "consumer": CONSUMER,
               "renderer_lock_sha256": "f" * 64, "files_verified": 40, "package_files_cmake": "4.3.3"}
     record.update(overrides)
     return record
@@ -131,7 +132,9 @@ class Validate(Fixture):
 
     def test_proof_fields_are_required_at_both_consumers(self):
         good = self.run_validate()
-        for key, values in {"consumer": [None, True, 1, {}, " "], "files_verified": [None, True, 0, -1, 1.0],
+        for key, values in {"consumer": [None, True, 1, {}, " ", CONSUMER.replace("compute up", "compute no adapter"),
+                                         "unrelated output"],
+                            "files_verified": [None, True, 0, -1, 1.0],
                             "renderer_lock_sha256": [None, True, "x"], "package_files_cmake": [None, True, "x"], "unknown": [False]}.items():
             for value in values:
                 for phase in ("source", "trusted", "final"):

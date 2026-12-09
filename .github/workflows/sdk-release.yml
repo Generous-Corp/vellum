@@ -254,12 +254,11 @@ jobs:
           import os, sys
           from pathlib import Path
           sys.path.insert(0, "scripts")
-          from sdk_release_matrix import read_json, assess_sdk, RECEIPTS
+          from sdk_release_matrix import read_json, verify_sdk_receipts
           root = Path(os.environ["RUNNER_TEMP"])
           artifact = read_json(root / "trusted-sdk-verification.json")
-          for name, schema, _ in RECEIPTS:
-              assess_sdk(read_json(root / name), schema, artifact["sha256"], os.environ["RELEASE_VERSION"],
-                         os.environ["RELEASE_PLATFORM"], os.environ["SOURCE_COMMIT"], artifact)
+          verify_sdk_receipts(root, os.environ["RELEASE_VERSION"], os.environ["RELEASE_PLATFORM"],
+                              os.environ["SOURCE_COMMIT"], artifact["sha256"])
           PY
 
       - name: Hold the gpu-runtime archive to the release source

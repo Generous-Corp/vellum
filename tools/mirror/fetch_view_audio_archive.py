@@ -91,10 +91,19 @@ class Mismatch(RuntimeError):
     pass
 
 
+def reject_duplicate_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise Unusable(f"duplicate JSON member {key!r}")
+        record[key] = value
+    return record
+
+
 def load_json(path: Path) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_members)
+    except (OSError, ValueError, Unusable) as error:
         raise Unusable(f"cannot read {path}: {error}") from error
 
 
