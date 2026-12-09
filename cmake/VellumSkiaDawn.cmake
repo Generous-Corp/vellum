@@ -93,15 +93,10 @@ endif()
 
 set(VELLUM_HAS_SKIA_DAWN OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_OSX_ARCHITECTURES AND
-   NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+   NOT CMAKE_OSX_ARCHITECTURES MATCHES "^(arm64|x86_64)$")
     message(FATAL_ERROR
-        "Vellum: the locked first GPU artifact supports only macOS arm64; "
+        "Vellum: the macOS GPU build requires one architecture, arm64 or x86_64; "
         "requested CMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
-endif()
-if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_ARCHITECTURES AND
-   NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
-    message(FATAL_ERROR
-        "Vellum: the locked first GPU artifact supports only macOS arm64")
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_OSX_DEPLOYMENT_TARGET AND
    CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS VELLUM_MACOS_DEPLOYMENT_TARGET)
@@ -336,7 +331,10 @@ set_target_properties(vellum-skia-dawn-provider PROPERTIES
     INTERFACE_VELLUM_SKIA_DAWN_PROVIDER vellum-skia-dawn-provider)
 if(APPLE)
     set_target_properties(vellum-skia-dawn-provider PROPERTIES
-        MACOSX_RPATH ON
+        MACOSX_RPATH ON)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set_target_properties(vellum-skia-dawn-provider PROPERTIES
         OSX_ARCHITECTURES arm64)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
@@ -472,6 +470,8 @@ endif()
 
 set(VELLUM_HAS_SKIA_DAWN ON)
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    message(STATUS "Vellum: locked Skia Graphite + Dawn for ${_vellum_platform} found at ${VELLUM_SKIA_DIR}")
+elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     message(STATUS "Vellum: locked Skia Graphite + Dawn for ${_vellum_platform} found at ${VELLUM_SKIA_DIR}")
 else()
     message(STATUS

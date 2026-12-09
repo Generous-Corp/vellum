@@ -266,7 +266,8 @@ GPU_GUARD = (
 # job's guard is the same guard behind !cancelled(): it runs whatever
 # decide concluded.
 GPU_JOB_GUARD = (
-    "    if: ${{ !cancelled() && (" + GPU_GUARD[len("    if: "):] + ") }}"
+    "    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || !inputs.intel_build) && ("
+    + GPU_GUARD[len("    if: "):] + ") }}"
 )
 # A skip carries down the whole needs chain unless a job names its own status
 # check, so sterile-consumer, below decide, names one too: it runs exactly
@@ -1569,6 +1570,8 @@ class RunnerPolicyTests(unittest.TestCase):
                     if variable == "__hosted__":
                         self.assertEqual(line, f"runs-on: {fallback}")
                         continue
+                    if path.name == "gpu-macos.yml" and line == "runs-on: macos-15-intel":
+                        continue  # The standalone Intel dispatch has its own runner-policy test.
                     self.assertIn(f"vars.{variable}", line)
                     self.assertIn(fallback, line)
                     # Public repository: Actions are free on GitHub-hosted
@@ -1953,10 +1956,32 @@ class RunnerPolicyTests(unittest.TestCase):
                     self.assertEqual(evaluate_actions_expression(sterile_expression, context),
                                      evaluate_actions_expression(gpu_expression, context))
 
+    def test_intel_macos_is_a_standalone_advisory_dispatch(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        jobs = workflow_jobs(gpu)
+        intel = jobs["darwin-x64"]
+        for line in (
+            "    if: github.event_name == 'workflow_dispatch' && inputs.intel_build",
+            "    runs-on: macos-15-intel",
+            "    timeout-minutes: 60",
+            "    continue-on-error: true",
+        ):
+            self.assertIn(line, intel.splitlines())
+        self.assertNotIn("    needs:", intel)
+        self.assertNotIn("needs.darwin-x64", gpu)
+        self.assertIn("github.event_name != 'workflow_dispatch' || !inputs.intel_build",
+                      jobs["gpu-macos-arm64"])
+        self.assertRegex(gpu, r"(?m)^      intel_build:\n[^\n]+\n        type: boolean\n        default: false$")
+        build = job_step_blocks(intel)["Build the Intel mirror"]
+        for argument in ("-DCMAKE_OSX_ARCHITECTURES=x86_64", "-DVELLUM_REQUIRE_GPU=ON",
+                         "-DVELLUM_ENABLE_MIRROR=ON", "vellum-gpu", "vellum-mirror-view-core-image"):
+            self.assertIn(argument, build)
+        self.assertIn("lipo -archs", build)
+
     def test_destroyed_group_cancellation_cannot_skip_or_satisfy_a_proof(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
-        self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide",
+        self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "darwin-x64", "decide",
                                         "gpu-macos-arm64", "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
         # check, so neither proof job may depend on the helper. The proof job

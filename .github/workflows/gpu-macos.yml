@@ -3,6 +3,10 @@ name: Locked macOS GPU proof
 on:
   workflow_dispatch:
     inputs:
+      intel_build:
+        description: Run only the advisory Intel macOS mirror build
+        type: boolean
+        default: false
       html_import_repeats:
         description: Extra installed HTML imports to time (measurement runs only)
         required: false
@@ -71,6 +75,70 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  darwin-x64:
+    name: darwin-x64
+    if: github.event_name == 'workflow_dispatch' && inputs.intel_build
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - name: Check out Vellum without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Download and verify the universal Skia and Dawn archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY' > "$RUNNER_TEMP/intel-renderer.txt"
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          from check_renderer_lock import PLATFORM, asset_url, load_lock
+
+          problems = []
+          lock = load_lock(Path.cwd(), problems)
+          if lock is None:
+              sys.exit("\n".join(problems))
+          if lock["builder"]["repository"] != "https://github.com/danielraffel/skia-builder":
+              sys.exit("unexpected Skia builder repository")
+          row = lock["platforms"][PLATFORM]  # Reads gpu-runtime/renderer-lock.json.
+          print(asset_url(lock), row["sha256"])
+          PY
+          read -r url sha256 < "$RUNNER_TEMP/intel-renderer.txt"
+          archive="$RUNNER_TEMP/intel-skia.zip"
+          curl --fail --location --silent --show-error --retry 12 --retry-max-time 180 \
+            --retry-all-errors --continue-at - --output "$archive" "$url"
+          printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c -
+          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
+
+      - name: Build the Intel mirror
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-intel -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DVELLUM_BUILD_TESTS=OFF \
+            -DVELLUM_ENABLE_AUTHORING=OFF \
+            -DVELLUM_REQUIRE_GPU=ON \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
+            -DVELLUM_ENABLE_MIRROR=ON
+          cmake --build build-intel --parallel 2 --target vellum-gpu vellum-mirror-view-core-image
+          for image in build-intel/libvellum-skia-dawn-provider-*.dylib \
+                       build-intel/libvellum-mirror-view-core-*.dylib \
+                       build-intel/graphics/libvellum-gpu.dylib; do
+            archs="$(lipo -archs "$image")"
+            if [ "$archs" != x86_64 ]; then
+              echo "::error::$image has architecture $archs, expected x86_64"
+              exit 1
+            fi
+          done
+
   decide:
     name: decide
     # Off unless the repository variable VELLUM_GPU_PREDECIDE is exactly
@@ -206,7 +274,7 @@ jobs:
     # intentionally skipped while the local selector is enabled.
     # !cancelled(): a failed or skipped decide must never skip this required
     # context, because a skipped required check reads as passing.
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON == '') }}
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || !inputs.intel_build) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON == '') }}
     # With VELLUM_GPU_PREDECIDE `on`, a run decide says will only report a
     # reused or uncovered proof takes decide's runner; it builds nothing, and
     # "Agree with the early decision" and "Refuse to build off a Mac" fail it
