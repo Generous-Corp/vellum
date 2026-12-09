@@ -27,6 +27,7 @@ EXPECTED_RUNNERS = {
     "flake-quarantine.yml": ("__hosted__", "ubuntu-latest"),
     "flake-shadow-judge.yml": ("__hosted__", "ubuntu-latest"),
     "framework-trusted-verify.yml": ("__hosted__", "ubuntu-24.04"),
+    "gpu-macos-intel.yml": ("__hosted__", "macos-15-intel"),
     "gpu-macos.yml": (
         "VELLUM_LOCAL_MACOS_RUNS_ON_JSON",
         '["macos-15"]',
@@ -1586,6 +1587,26 @@ class RunnerPolicyTests(unittest.TestCase):
             body = workflow_jobs(gpu).get(job)
             self.assertIsNotNone(body, f"gpu-macos.yml: {job} is missing")
         assert_gpu_local_runner_policy(gpu)
+
+    def test_intel_qualification_is_dispatch_only_and_fails_closed(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        self.assertRegex(workflow, r"(?m)^on:\n  workflow_dispatch:\n\npermissions:\n  contents: read$")
+        jobs = workflow_jobs(workflow)
+        self.assertEqual(list(jobs), ["darwin-x64"])
+        intel = jobs["darwin-x64"]
+        self.assertNotIn("continue-on-error:", intel)
+        steps = job_step_blocks(intel)
+        self.assertIn("fetch-depth: 0", steps["Check out Vellum"])
+        self.assertIn("persist-credentials: false", steps["Check out Vellum"])
+        self.assertIn("shasum -a 256 -c -", steps["Verify the locked renderer archive"])
+        build = steps["Build and check Intel binaries"]
+        for flag in ("-DCMAKE_OSX_ARCHITECTURES=x86_64", "-DVELLUM_REQUIRE_GPU=ON",
+                     "-DVELLUM_ENABLE_AUTHORING=OFF", "-DVELLUM_ENABLE_MIRROR=ON",
+                     "vellum-mirror-view-core-image", 'test "$archs" = x86_64'):
+            self.assertIn(flag, build)
+        proof = steps["Run Intel GPU and framework checks"]
+        self.assertIn("vellum.provider-exports-in-tree", proof)
+        self.assertIn("--no-tests=error", proof)
 
     def test_gpu_jobs_select_the_merge_group_class_only_when_it_is_set(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")

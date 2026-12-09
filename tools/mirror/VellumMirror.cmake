@@ -574,13 +574,10 @@ endif()
 vellum_mirror_require_packaging()
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set(_vellum_mirror_install_rpath "@loader_path;@loader_path/../../${CMAKE_INSTALL_LIBDIR}")
-    set(_vellum_mirror_macos_architectures arm64)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(_vellum_mirror_install_rpath "\$ORIGIN;\$ORIGIN/../../${CMAKE_INSTALL_LIBDIR}")
-    set(_vellum_mirror_macos_architectures)
 else()
     set(_vellum_mirror_install_rpath "")
-    set(_vellum_mirror_macos_architectures)
 endif()
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     message(STATUS
@@ -652,7 +649,6 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         set_target_properties("${_image}" PROPERTIES
             MACOSX_RPATH ON
-            OSX_ARCHITECTURES ${_vellum_mirror_macos_architectures}
             MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
     endif()
     set(_whole)
@@ -849,7 +845,6 @@ if(_vellum_mirror_darwin AND TARGET pulp-events)
         BUILD_WITH_INSTALL_RPATH ON
         INSTALL_RPATH "${_vellum_mirror_install_rpath}"
         MACOSX_RPATH ON
-        OSX_ARCHITECTURES ${_vellum_mirror_macos_architectures}
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
     target_link_libraries(vellum-mirror-service-discovery
         PUBLIC vellum-mirror-foundation
@@ -888,7 +883,6 @@ foreach(_vellum_mirror_executable IN LISTS VELLUM_MIRROR_EXECUTABLES)
         BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
     if(_vellum_mirror_darwin)
         set_target_properties("${_vellum_mirror_executable}" PROPERTIES
-            OSX_ARCHITECTURES arm64
             MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
     endif()
     target_include_directories("${_vellum_mirror_executable}" PRIVATE

@@ -3,7 +3,8 @@
 # that treat the GPU as optional keep their "no device library" path.
 function(vellum_skia_dawn_platform_key system processor android_abi output)
     cmake_parse_arguments(PARSE_ARGV 4 ARG "QUIET" "" "")
-    if(system STREQUAL "Darwin" AND processor STREQUAL "arm64")
+    if(system STREQUAL "Darwin" AND processor MATCHES "^(arm64|x86_64)$")
+        # The macOS lock row pins a universal archive with both slices.
         set(_key "macos-arm64")
     elseif(system STREQUAL "Linux" AND processor MATCHES "^(x86_64|AMD64)$")
         set(_key "linux-x64")

@@ -4,6 +4,14 @@
 # unit's public include roots, the rendered build info and the pinned CHOC
 # headers, the same set tools/mirror/VellumMirror.cmake installs.
 
+# Set the default before creating targets so the helper and standalone tests
+# use the same slices as the configured macOS build.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(CMAKE_OSX_ARCHITECTURES arm64)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_ARCHITECTURES)
+    set(CMAKE_OSX_ARCHITECTURES "${CMAKE_HOST_SYSTEM_PROCESSOR}")
+endif()
+
 set(_vellum_framework_test_includes
     ${_vellum_mirror_public_includes}
     "${VELLUM_MIRROR_BUILD_INFO_DIR}"
@@ -30,7 +38,6 @@ function(vellum_add_framework_test name)
     set_target_properties("${_target}" PROPERTIES
         CXX_STANDARD 20
         CXX_STANDARD_REQUIRED ON
-        OSX_ARCHITECTURES arm64
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
         BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
     add_test(NAME "vellum.framework.${name}" COMMAND "${_target}" ${_test_ARGS})
@@ -786,7 +793,6 @@ endif()
 set_target_properties(vellum-wgsl-validate PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
 
