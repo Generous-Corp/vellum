@@ -4,6 +4,7 @@ import copy
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import stat
 import os
 from pathlib import Path
 import shutil
@@ -54,6 +55,96 @@ class CacheTest(unittest.TestCase):
             for operation in (noto.read, noto.prepare):
                 with self.assertRaisesRegex(noto.InputError, 'mismatch'):
                     operation(self.deps)
+
+    def populate(self):
+        path = noto.cache_path(self.deps)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(self.data)
+        return path
+
+    def test_descriptor_type_and_size_checked_before_read(self):
+        path = self.populate()
+        actual = path.stat()
+        for mode, size, links in ((stat.S_IFIFO, len(self.data), 1),
+                                  (stat.S_IFREG, len(self.data) + 1, 1),
+                                  (stat.S_IFREG, len(self.data), 2)):
+            metadata = mock.Mock(st_mode=mode, st_size=size, st_nlink=links,
+                                 st_dev=actual.st_dev, st_ino=actual.st_ino)
+            with self.subTest(mode=mode, size=size, links=links), \
+                    mock.patch.object(noto.os, 'fstat', return_value=metadata), \
+                    mock.patch.object(noto.os, 'fdopen') as reader, \
+                    mock.patch.object(Path, 'read_bytes', return_value=self.data):
+                with self.assertRaises(noto.InputError):
+                    noto.read(self.deps)
+                reader.assert_not_called()
+
+    def test_open_flags_and_bounded_read_reject_size_changes(self):
+        path = self.populate()
+        for content in (self.data, self.data[:-1], self.data + b'extra'):
+            stream = mock.MagicMock()
+            stream.__enter__.return_value = stream
+            stream.read.return_value = content[:len(self.data) + 1]
+            real_open = os.open
+            def opened(*args):
+                fd = real_open(*args)
+                self.addCleanup(os.close, fd)
+                return fd
+            with mock.patch.object(noto.os, 'open', side_effect=opened) as opener, \
+                    mock.patch.object(noto.os, 'fdopen', return_value=stream):
+                if content == self.data:
+                    self.assertEqual(noto.read(self.deps), self.data)
+                else:
+                    with self.assertRaisesRegex(noto.InputError, 'size mismatch'):
+                        noto.read(self.deps)
+                stream.read.assert_called_once_with(len(self.data) + 1)
+                flags = opener.call_args.args[1]
+                for flag in ('O_NONBLOCK', 'O_NOFOLLOW'):
+                    if hasattr(os, flag):
+                        self.assertTrue(flags & getattr(os, flag))
+
+    def test_cache_links_refused_without_network(self):
+        path = self.populate()
+        target = self.deps / 'original.ttf'
+        path.rename(target)
+        for kind in ('symlink', 'hardlink', 'dangling'):
+            path.unlink(missing_ok=True)
+            with self.subTest(kind=kind):
+                if kind == 'hardlink':
+                    os.link(target, path)
+                else:
+                    path.symlink_to(target if kind == 'symlink' else self.deps / 'absent')
+                with mock.patch.object(noto, 'download_with_retry') as network:
+                    for operation in (noto.read, noto.prepare):
+                        with self.assertRaises(noto.InputError):
+                            operation(self.deps)
+                    network.assert_not_called()
+                path.unlink()
+
+    def test_same_size_corruption_and_changed_descriptor_refused(self):
+        path = self.populate()
+        path.write_bytes(b'x' * len(self.data))
+        with self.assertRaisesRegex(noto.InputError, 'SHA256 mismatch'):
+            noto.read(self.deps)
+        path.write_bytes(self.data)
+        actual = path.stat()
+        metadata = mock.Mock(st_mode=actual.st_mode, st_nlink=1,
+                             st_dev=actual.st_dev, st_ino=actual.st_ino + 1)
+        with mock.patch.object(noto.os, 'fstat', return_value=metadata), \
+                mock.patch.object(noto.os, 'fdopen') as reader:
+            with self.assertRaises(noto.InputError):
+                noto.read(self.deps)
+            reader.assert_not_called()
+
+    def test_identical_regular_output_only(self):
+        path = self.populate()
+        self.assertTrue(noto.identical_regular(path, self.data))
+        self.assertFalse(noto.identical_regular(path, b'changed'))
+        link = self.deps / 'linked'
+        link.symlink_to(path)
+        self.assertFalse(noto.identical_regular(link, self.data))
+        link.unlink()
+        os.link(path, link)
+        self.assertFalse(noto.identical_regular(link, self.data))
 
     def test_wrong_download_never_published(self):
         with mock.patch.object(noto, 'download_with_retry', side_effect=lambda u, p: p.write_bytes(b'bad')):
@@ -157,6 +248,28 @@ class ReceiptTest(unittest.TestCase):
                         self.assertEqual(hashlib.sha256(actual.read_bytes()).hexdigest(), row['sha256'])
                 out = root / 'linux-x64' / 'noto'
                 cpp = out / (noto.TARGET + '_data_' + noto.VAR + '.cpp')
+                outputs = [cpp, out / (noto.TARGET + '_data.hpp')]
+                inodes = [p.stat().st_ino for p in outputs]
+                noto.generate(REPO, deps, out)
+                self.assertEqual([p.stat().st_ino for p in outputs], inodes)
+                for kind in ('symlink', 'hardlink'):
+                    targets = []
+                    for p in outputs:
+                        target = root / (kind + p.name)
+                        p.rename(target)
+                        targets.append(target)
+                        if kind == 'symlink':
+                            p.symlink_to(target)
+                        else:
+                            os.link(target, p)
+                    noto.generate(REPO, deps, out)
+                    for p, target in zip(outputs, targets):
+                        self.assertFalse(p.is_symlink())
+                        self.assertEqual(p.stat().st_nlink, 1)
+                        self.assertNotEqual(p.stat().st_ino, target.stat().st_ino)
+                        self.assertEqual(p.read_bytes(), target.read_bytes())
+                        target.write_bytes(b'changed linked producer')
+                        self.assertNotEqual(p.read_bytes(), target.read_bytes())
                 cpp.write_bytes(b'corrupt generated output')
                 noto.generate(REPO, deps, out)
                 self.assertEqual(hashlib.sha256(cpp.read_bytes()).hexdigest(), noto.LOCK['source_sha256'])

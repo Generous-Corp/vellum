@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -35,24 +36,56 @@ def cache_path(deps: Path) -> Path:
     return deps / 'noto-color-emoji' / LOCK['sha256'] / 'NotoColorEmoji.ttf'
 
 
+def regular_bytes(path: Path, size: int) -> bytes:
+    # Check the descriptor before reading; O_NONBLOCK also keeps FIFO open bounded.
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+        raise InputError('Noto input must be a regular file with one link')
+    flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    descriptor = os.open(path, flags)
+    try:
+        opened = os.fstat(descriptor)
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino)):
+            raise InputError('Noto input must be a regular file with one link')
+        if opened.st_size != size:
+            raise InputError('Noto input size mismatch')
+        with os.fdopen(descriptor, 'rb') as stream:
+            descriptor = None
+            data = stream.read(size + 1)
+        if len(data) != size:
+            raise InputError('Noto input size mismatch during read')
+        return data
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
 def read(deps: Path) -> bytes:
     try:
-        return checked(cache_path(deps).read_bytes())
+        return checked(regular_bytes(cache_path(deps), LOCK['size']))
     except OSError as error:
         raise InputError('Noto cache missing/unreadable; run tools/mirror/noto_input.py prepare '
                          '--deps-dir <VELLUM_MIRROR_DEPS_DIR> explicitly') from error
 
 
+def identical_regular(path: Path, data: bytes) -> bool:
+    try:
+        return regular_bytes(path, len(data)) == data
+    except (OSError, InputError):
+        return False
+
+
 def prepare(deps: Path) -> Path:
     destination = cache_path(deps)
-    if destination.exists():
+    if destination.exists() or destination.is_symlink():
         read(deps)
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.noto-', dir=destination.parent) as temporary:
         staged = Path(temporary) / destination.name
         download_with_retry(LOCK['url'], staged)
-        checked(staged.read_bytes())
+        checked(regular_bytes(staged, LOCK['size']))
         os.replace(staged, destination)
     return destination
 
@@ -123,7 +156,7 @@ def generate(repo: Path, deps: Path, output: Path) -> None:
             raise InputError('Noto generated header differs from the authenticated closure')
         for staged in (generated, declaration):
             destination = output / staged.name
-            if not destination.is_file() or destination.read_bytes() != staged.read_bytes():
+            if not identical_regular(destination, staged.read_bytes()):
                 os.replace(staged, destination)
 
 

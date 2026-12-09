@@ -18,12 +18,22 @@ directory, then publishes it atomically. A populated cache is verified without
 network access. A corrupt cache is refused; remove the corrupt font file and
 prepare again. Planning never downloads this input.
 
+The shared retry helper follows redirects, including redirects away from HTTPS.
+The declared acquisition URL is the immutable HTTPS raw URL in the lock; every
+accepted download must still match its size and digest. A Noto-only redirect
+policy requires a per-call transport hook in that helper and remains separate
+work. For offline use, place the pinned font at
+`<deps-dir>/noto-color-emoji/<sha256>/NotoColorEmoji.ttf` as a regular file with
+one link, then run preparation to verify it without network access.
+
 Planning checks the platform, source revision, feature, target, namespace,
 logical input and both generated rows. Each generation reads and verifies a
 snapshot before invoking the transferred encoder. Configure and incremental
 builds check both generated digests. Generation publishes checked outputs
-without changing identical files. The installed license contains the supplied
-Google copyright notice and the complete SIL OFL 1.1 text.
+without changing identical regular files. Linked output entries are replaced.
+Cache reads reject links and non-regular files, check descriptor size before a
+bounded read, and verify the resulting snapshot digest. The installed license
+contains the supplied Google copyright notice and the complete SIL OFL 1.1 text.
 
 Run source-only qualification with authenticated export fixtures installed
 outside the checkout. The evidence directory contains each architecture's ZIP
