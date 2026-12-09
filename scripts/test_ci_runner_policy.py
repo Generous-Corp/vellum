@@ -1996,6 +1996,17 @@ class RunnerPolicyTests(unittest.TestCase):
                 self.assertIsNotNone(properties)
                 self.assertNotIn("OSX_ARCHITECTURES", properties[1])
 
+    def test_arm64_only_provider_audits_are_not_registered_for_an_intel_build(self) -> None:
+        # provider_exports.py rejects any link map that is not `# Arch: arm64`.
+        root = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        guard = 'if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")'
+        self.assertIn(guard, root)
+        block = root[root.index(guard):]
+        for name in ("vellum.provider-exports-in-tree", "vellum.provider-public-api",
+                     "vellum.provider-dead-strip"):
+            with self.subTest(name):
+                self.assertLess(block.index(f"add_test(NAME {name}"), block.index("        endif()"))
+
     def test_destroyed_group_cancellation_cannot_skip_or_satisfy_a_proof(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)

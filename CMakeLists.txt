@@ -416,7 +416,9 @@ if(VELLUM_BUILD_TESTS)
                 "$<TARGET_FILE:vellum-dawn-provider-topology-test>"
                 "$<TARGET_FILE:vellum-gpu>"
                 "$<TARGET_FILE:vellum-skia-dawn-provider>")
-        if(APPLE)
+        # These three audits read arm64-only link maps and fixup tables, so an
+        # x86_64 provider (the advisory Intel build) does not register them.
+        if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
             # Every in-tree consumer of the provider (apps, tools and tests)
             # finds each symbol it binds or coalesces exported by the built
             # provider. A coalesced one that is missing would link and load,
