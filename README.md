@@ -173,12 +173,13 @@ Installation requires a published, immutable SDK release with a
 To choose a release yourself, follow the
 [exact-version install instructions](docs/cli/install-artifact.md#tagged-release-installation).
 
-To link the SDK from your own CMake project, point `CMAKE_PREFIX_PATH` at
-`lib/vellum/sdk` under the install prefix you chose (`$HOME/.local` by default;
-use the absolute `VELLUM_INSTALL_DIR` if you set one):
+To link the SDK from your own CMake project, configure with the SDK under the
+install prefix you chose (`$vellum_install_dir` above, `$HOME/.local` by
+default), so CMake cannot fall back to an older SDK at another prefix. Pass
+`-DCMAKE_PREFIX_PATH="$vellum_install_dir/lib/vellum/sdk"` to `cmake -S . -B build`,
+then use the package:
 
 ```cmake
-list(APPEND CMAKE_PREFIX_PATH "$ENV{HOME}/.local/lib/vellum/sdk")
 find_package(Vellum CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE Vellum::Gpu)
 ```

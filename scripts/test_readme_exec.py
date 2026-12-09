@@ -205,8 +205,11 @@ if [ "$1" = create ]; then mkdir -p "$4"; fi
         official = "https://github.com/Generous-Corp/vellum/releases/download"
         for flag, expected in ((official, official), (None, "https://mirror.invalid"),
                                ("https://other.invalid", "https://other.invalid")):
-            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory).resolve()
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as outer:
+                # The fixture lives inside a test-owned outer directory, so the
+                # out-of-fixture negative control can only touch the outer one.
+                root = Path(outer).resolve() / "fixture"
+                root.mkdir()
                 bin_dir = root / "bin"
                 bin_dir.mkdir()
                 # No inherited PATH, credentials or executable download. Only
@@ -246,12 +249,13 @@ if [ "$1" = create ]; then mkdir -p "$4"; fi
                 # write outside this temporary root, even for a known asset.
                 for url, destination in (
                     ("https://unexpected.invalid/v0.1.6/SHA256SUMS", root / "rejected"),
-                    (expected + "/v0.1.6/SHA256SUMS", root.parent / "rejected"),
+                    (expected + "/v0.1.6/SHA256SUMS", root.parent / "outside-fixture-rejected"),
                 ):
                     refused = subprocess.run([str(bin_dir / "curl"), "-q", "--proto", "=https,file",
                         "--proto-redir", "=https,file", "-fsSL", url, "-o", str(destination)],
                         env={"HOME": str(root), "EXPECTED_BASE": expected}, capture_output=True)
                     self.assertNotEqual(refused.returncode, 0)
+                    self.assertFalse(destination.exists())
 
     def test_figma_walkthrough_leaves_an_existing_project_untouched(self):
         guide = (r.ROOT / "docs/app-project.md").read_text(encoding="utf-8")

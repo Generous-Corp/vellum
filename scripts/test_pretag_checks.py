@@ -187,6 +187,9 @@ class ReplayContext(unittest.TestCase):
         text = self.workflow("        run: |\n            cat <<EOF\n            body\n            EOF\n            false\n")
         step = pc.read_step(text, "j", "s")
         self.assertEqual(step.run, "cat <<EOF\nbody\nEOF\nfalse\n")
+        spaced = pc.read_step(self.workflow(
+            "        run: |\n            cat <<EOF\n              \n            EOF\n"), "j", "s")
+        self.assertEqual(spaced.run, "cat <<EOF\n  \nEOF\n")
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / "s.sh"
             script.write_text(step.run)
@@ -294,12 +297,16 @@ class Coverage(unittest.TestCase):
             changed = text.replace("        if: steps.authority-phase.outputs.phase == 'active'\n", guard, 1)
             with self.assertRaisesRegex(pc.PretagError, "condition differ"):
                 pc.validate_replay({**workflows, "provenance.yml": changed})
-        start = text.index("      - name: Test active documentation links\n")
-        end = text.index("      - name:", start + 15)
+        def header(name: str) -> re.Match[str]:
+            found = re.search(rf'^      - name: ["\']?{re.escape(name)}["\']?[ \t]*(?:#.*)?\n', text, re.M)
+            assert found, name
+            return found
+        start = header("Test active documentation links").start()
+        end = text.index("      - name:", header("Test active documentation links").end())
         block = text[start:end]
         changed = text[:start] + text[end:]
-        changed = changed.replace("      - name: Resolve the exact authority lifecycle phase\n",
-                                  block + "      - name: Resolve the exact authority lifecycle phase\n")
+        phase_header = header("Resolve the exact authority lifecycle phase")
+        changed = changed[:phase_header.start()] + block + changed[phase_header.start():]
         with self.assertRaisesRegex(pc.PretagError, "order differ"):
             pc.validate_replay({**workflows, "provenance.yml": changed})
         with tempfile.TemporaryDirectory() as directory:

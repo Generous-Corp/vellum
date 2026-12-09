@@ -250,7 +250,7 @@ def read_step(workflow: str, job: str, name: str) -> Step:
                     raise PretagError(f"{name}: unsupported `run` block indentation")
                 text = []
                 while index < len(block) and (not block[index].strip() or block[index].startswith(" " * indent)):
-                    text.append(block[index][indent:] if block[index].strip() else "")
+                    text.append(block[index][indent:])
                     index += 1
                 step.run = "\n".join(text).rstrip("\n") + "\n"
                 found_run = True
