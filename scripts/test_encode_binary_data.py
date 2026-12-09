@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Check generated asset bytes under Windows text newline translation."""
 
-import importlib.util
 import os
 from pathlib import Path
 import re
+import runpy
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,9 +12,8 @@ import zlib
 
 
 ENCODER = Path(__file__).resolve().parents[1] / 'framework/tools/cmake/scripts/encode_binary_data.py'
-spec = importlib.util.spec_from_file_location('encode_binary_data', ENCODER)
-encoder = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(encoder)
+# Keep bytecode out of the framework transfer inventory.
+encode = runpy.run_path(str(ENCODER), run_name='encode_binary_data')['main']
 PATH_OPEN = Path.open
 
 
@@ -68,7 +67,7 @@ class EncodeBinaryDataTest(unittest.TestCase):
                         if compress:
                             arguments.extend(['--compress', compress])
                         with patch.object(Path, 'open', windows_open):
-                            self.assertEqual(encoder.main(arguments), 0)
+                            self.assertEqual(encode(arguments), 0)
                         actual = output.read_bytes()
                         self.assertEqual(actual, '\n'.join(expected).encode('utf-8'))
                         self.assertNotIn(b'\r', actual)
@@ -77,7 +76,7 @@ class EncodeBinaryDataTest(unittest.TestCase):
                         old_time = 946684800
                         os.utime(output, (old_time, old_time))
                         with patch.object(Path, 'open', windows_open):
-                            self.assertEqual(encoder.main(arguments), 0)
+                            self.assertEqual(encode(arguments), 0)
                         self.assertEqual(output.read_bytes(), actual)
                         self.assertGreater(output.stat().st_mtime, old_time)
 
