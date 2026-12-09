@@ -454,23 +454,21 @@ class PlatformScopeTest(unittest.TestCase):
         self.assertEqual(fp.replay_scoped([adding, self.scoped(["windows-x64"])], set())[3], [])
 
     def test_the_landed_ledger_scopes_only_rows_that_name_a_platform(self) -> None:
-        # A row that names no scope keeps compiling exactly where it did, on
-        # macOS; a source compiles elsewhere only when its adding row says so.
+        # The last adding or scoping row sets the active source's scope.
+        # An adding row without a platform list defaults to macOS.
         repo = HERE.parents[1]
         rows, errors = fp.load(repo)
         self.assertEqual(errors, [])
-        added = {r["framework_path"]: r for r in rows
-                 if r["change"] == "added" and fp.compiled(r["framework_path"])}
+        added, _, scopes, replay_errors = fp.replay_scoped(rows, set())
         self.assertTrue(added, "the landed ledger adds no compiled source; this check sees nothing")
-        _, _, scopes, replay_errors = fp.replay_scoped(rows, set())
         self.assertEqual(replay_errors, [])
-        unscoped = [path for path, r in added.items() if "platforms" not in r]
-        self.assertTrue(unscoped, "no unscoped compiled row; this check sees nothing")
-        self.assertEqual({scopes[path] for path in unscoped}, {frozenset({"macos-arm64"})})
-        for path, r in added.items():
-            if "platforms" in r:
-                self.assertEqual(scopes[path], frozenset(r["platforms"]))
-                self.assertNotIn("macos-arm64", scopes[path], path)
+        active_rows = {r["framework_path"]: r for r in rows
+                       if r["change"] in {"added", "scoped"}
+                       and r["framework_path"] in added and fp.compiled(r["framework_path"])}
+        self.assertTrue(any("platforms" not in r for r in active_rows.values()),
+                        "no unscoped compiled row; this check sees nothing")
+        self.assertEqual(scopes, {path: frozenset(r.get("platforms", ["macos-arm64"]))
+                                  for path, r in active_rows.items()})
 
     def test_scopes_reads_the_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
