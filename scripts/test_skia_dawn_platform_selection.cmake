@@ -327,6 +327,10 @@ endfunction()
 file(WRITE "${_ios}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.25)
 project(ios_provider NONE)
+# NONE avoids compiler and SDK discovery. Supply the shared-linker variables
+# that language initialization would normally provide to the host generator.
+include(CMakeInitializeConfigs)
+cmake_initialize_per_config_variable(CMAKE_SHARED_LINKER_FLAGS "Fixture shared linker flags")
 set(CMAKE_INSTALL_FULL_LIBDIR "${CMAKE_INSTALL_PREFIX}/lib")
 set(CMAKE_INSTALL_INCLUDEDIR include)
 list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
@@ -362,6 +366,14 @@ endif()
 set_target_properties(vellum-skia-dawn-provider PROPERTIES LINKER_LANGUAGE CXX)
 set(CMAKE_LINK_LIBRARY_USING_WHOLE_ARCHIVE "<LINK_ITEM>")
 set(CMAKE_LINK_LIBRARY_USING_WHOLE_ARCHIVE_SUPPORTED TRUE)
+# Visual Studio requires these even though this fixture never compiles or links.
+foreach(_flag IN ITEMS CMAKE_SHARED_LINKER_FLAGS CMAKE_SHARED_LINKER_FLAGS_DEBUG
+        CMAKE_SHARED_LINKER_FLAGS_RELEASE CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL
+        CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO)
+    if(NOT DEFINED ${_flag})
+        message(FATAL_ERROR "Configure-only provider lacks ${_flag}")
+    endif()
+endforeach()
 ]=])
 execute_process(COMMAND "${CMAKE_COMMAND}" -S "${_ios}" -B "${_ios}/build"
     RESULT_VARIABLE _ios_result OUTPUT_VARIABLE _ios_output ERROR_VARIABLE _ios_error)

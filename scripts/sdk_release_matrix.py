@@ -138,7 +138,11 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
             raise ValueError("SDK archive web manifest coverage differs")
         with handle.extractfile(matches[0]) as stream:
             manifest = json.loads(stream.read().decode("utf-8"), object_pairs_hook=reject_duplicates)
-    if {key: evidence[key] for key in evidence if key != "output"} != manifest:
+    # JSON serialization preserves boolean versus numeric values at every depth.
+    staged = {key: evidence[key] for key in evidence if key != "output"}
+    if json.dumps(staged, sort_keys=True, allow_nan=False) != json.dumps(
+        manifest, sort_keys=True, allow_nan=False
+    ):
         raise ValueError("published web payload evidence differs from SDK archive")
     (trusted / "web-payload.json").write_text(
         json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")

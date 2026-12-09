@@ -408,7 +408,8 @@ class PublishStep(unittest.TestCase):
             env = dict(os.environ, RELEASE_MATRIX=release_matrix(*platforms),
                        RUNNER_TEMP=temp, GITHUB_ENV=str(output), GITHUB_REPOSITORY=REPOSITORY,
                        RELEASE_TAG=DRY_TAG, SOURCE_COMMIT=coordinates["source_commit"],
-                       VALIDATED_TAG_OBJECT_SHA=TAG_OBJECT)
+                       VALIDATED_TAG_OBJECT_SHA=TAG_OBJECT, TRIGGER_RUN_ID="41",
+                       TRIGGER_RELEASE_TAG=DRY_TAG, TRIGGER_SOURCE_COMMIT=coordinates["source_commit"])
             load = ["bash", "-eo", "pipefail", "-c",
                     step_script("sdk-release.yml", "Load validated release coordinates")]
             bind = [sys.executable, "-I", "scripts/sdk_release_matrix.py", "bind-trust"]
@@ -563,6 +564,39 @@ class PublishStep(unittest.TestCase):
         self.assertEqual(len(re.findall(rf"--expected-fingerprint \\\n\s+{re.escape(matrix.TRUST_FINGERPRINT)}",
                                         text)), calls)
 
+    def test_the_coordinate_loader_binds_the_triggering_event_before_writing(self) -> None:
+        for tag in ("v0.1.10", DRY_TAG):
+            good = {"schema": "vellum.trusted-release-source.v1", "source_run_id": 41,
+                    "release_tag": tag, "source_commit": "a" * 40, "tag_object_sha": TAG_OBJECT}
+            cases = {"matching": {}, "source_run_id": {"source_run_id": 42},
+                     "release_tag": {"release_tag": tag + "1"},
+                     "source_commit": {"source_commit": "b" * 40}}
+            for name, edits in cases.items():
+                with self.subTest(tag=tag, coordinate=name), tempfile.TemporaryDirectory() as temp:
+                    root = Path(temp)
+                    for platform in ("darwin-arm64", "linux-x64"):
+                        leg = root / "trusted" / f"vellum-trusted-sdk-validation-{platform}"
+                        leg.mkdir(parents=True)
+                        (leg / "trusted-release-source.json").write_text(json.dumps({**good, **edits}))
+                    output = root / "env"
+                    output.write_text("EXISTING=value\n")
+                    env = dict(os.environ, RELEASE_MATRIX=release_matrix("darwin-arm64", "linux-x64"),
+                               RUNNER_TEMP=temp, GITHUB_ENV=str(output), TRIGGER_RUN_ID="41",
+                               TRIGGER_RELEASE_TAG=tag, TRIGGER_SOURCE_COMMIT="a" * 40)
+                    done = subprocess.run(["bash", "-eo", "pipefail", "-c",
+                                           step_script("sdk-release.yml", "Load validated release coordinates")],
+                                          cwd=ROOT, env=env, capture_output=True, text=True)
+                    if edits:
+                        self.assertNotEqual(done.returncode, 0, done.stdout)
+                        self.assertIn(f"{name} differs from triggering workflow run", done.stderr)
+                        self.assertEqual(output.read_text(), "EXISTING=value\n")
+                    else:
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        self.assertIn(f"RELEASE_TAG={tag}\n", output.read_text())
+                        self.assertIn("SOURCE_RUN_ID=41\n", output.read_text())
+                        self.assertIn("DRY_RUN=" + ("true" if tag == DRY_TAG else "false") + "\n",
+                                      output.read_text())
+
     def test_the_coordinate_loader_refuses_malformed_receipts_before_writing_the_environment(self) -> None:
         good = {"schema": "vellum.trusted-release-source.v1", "source_run_id": 41, "release_tag": DRY_TAG,
                 "source_commit": "a" * 40, "tag_object_sha": TAG_OBJECT}
@@ -581,7 +615,8 @@ class PublishStep(unittest.TestCase):
                 (leg / "trusted-release-source.json").write_text(text)
                 output = root / "env"
                 env = dict(os.environ, RELEASE_MATRIX=release_matrix("darwin-arm64"), RUNNER_TEMP=temp,
-                           GITHUB_ENV=str(output))
+                           GITHUB_ENV=str(output), TRIGGER_RUN_ID="41",
+                           TRIGGER_RELEASE_TAG=DRY_TAG, TRIGGER_SOURCE_COMMIT="a" * 40)
                 done = subprocess.run(["bash", "-eo", "pipefail", "-c",
                                        step_script("sdk-release.yml", "Load validated release coordinates")],
                                       cwd=ROOT, env=env, capture_output=True, text=True)

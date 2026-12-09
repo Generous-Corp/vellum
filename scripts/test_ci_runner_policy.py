@@ -902,19 +902,25 @@ def workflow_jobs(text: str) -> dict[str, str]:
 
 
 def assert_privileged_release_coordinate_isolation(text: str) -> None:
-    """Keep workflow_run coordinates out of the privileged finalizer steps."""
+    """Allow event identities only as comparison inputs to the coordinate loader."""
     finalizer = workflow_jobs(text).get("finalize-sdk-release")
     if finalizer is None:
         raise AssertionError("sdk-release.yml: finalize-sdk-release is missing")
     _, marker, steps = finalizer.partition("    steps:\n")
     if not marker:
         raise AssertionError("sdk-release.yml: finalizer steps are missing")
-    for coordinate in (
-        "github.event.workflow_run.id",
-        "github.event.workflow_run.head_branch",
-        "github.event.workflow_run.head_sha",
+    loader = steps.split("      - name: Load validated release coordinates\n", 1)[-1].split(
+        "      - name:", 1)[0]
+    for variable, coordinate in (
+        ("TRIGGER_RUN_ID", "github.event.workflow_run.id"),
+        ("TRIGGER_RELEASE_TAG", "github.event.workflow_run.head_branch"),
+        ("TRIGGER_SOURCE_COMMIT", "github.event.workflow_run.head_sha"),
     ):
-        if coordinate in steps:
+        declaration = f"          {variable}: ${{{{ {coordinate} }}}}\n"
+        environment, marker, _ = loader.partition("        run: |\n")
+        if not marker or declaration not in environment:
+            raise AssertionError(f"coordinate loader lacks trusted event identity: {variable}")
+        if steps.count(coordinate) != 1:
             raise AssertionError(
                 "privileged finalizer steps consume untrusted workflow_run "
                 f"coordinate: {coordinate}"
@@ -1321,6 +1327,53 @@ class RunnerPolicyTests(unittest.TestCase):
             AssertionError, "consume untrusted workflow_run coordinate"
         ):
             assert_privileged_release_coordinate_isolation(mutated)
+
+    def test_coordinate_loader_requires_each_trusted_event_declaration(self) -> None:
+        finalizer = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
+        for coordinate in ("id", "head_branch", "head_sha"):
+            with self.subTest(coordinate=coordinate):
+                mutated = finalizer.replace(
+                    "${{ github.event.workflow_run." + coordinate + " }}", "untrusted-literal")
+                with self.assertRaisesRegex(AssertionError, "lacks trusted event identity"):
+                    assert_privileged_release_coordinate_isolation(mutated)
+
+    def test_windows_workflow_arguments_keep_the_platform_selection_test(self) -> None:
+        workflow = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
+        names = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
+                 "vellum.install-consumer", "gpu-runtime.bootstrap",
+                 "vellum.skia-dawn-platform-selection"] + [f"fixture.{n}" for n in range(14)]
+        tests = [{"name": name, "command": ["cmake", "-P", "fixture.cmake"]} for name in names]
+        tests.append({"name": "fixture.python", "command": ["python3", "fixture.py"]})
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for tool in ("cmake", "ctest"):
+                path = root / tool
+                path.write_text(
+                    "#!/usr/bin/env python3\nimport json, sys\nfrom pathlib import Path\n"
+                    f"root = Path({temp!r})\n"
+                    "if '--show-only=json-v1' in sys.argv:\n"
+                    f"    print({json.dumps({'tests': tests})!r})\n"
+                    "else:\n"
+                    "    (root / (Path(sys.argv[0]).name + '.args')).write_text(json.dumps(sys.argv[1:]))\n")
+                path.chmod(0o755)
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"], RUNNER_TEMP=temp)
+            for arch in ("x64", "ARM64"):
+                configure = run_block(workflow, "Configure").replace("${{ matrix.arch }}", arch)
+                done = subprocess.run(["bash", "-c", configure], env=env, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                args = json.loads((root / "cmake.args").read_text())
+                self.assertEqual(args, ["-S", ".", "-B", "build-windows", "-A", arch,
+                                       "-DVELLUM_BUILD_TESTS=ON", "-DVELLUM_ENABLE_MIRROR=OFF",
+                                       "-DVELLUM_ENABLE_GPU=OFF", "-DVELLUM_BUILD_SMOKE_NATIVE=OFF"])
+            done = subprocess.run(["bash", "-c", run_block(workflow, "Test the C++")],
+                                  env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            args = json.loads((root / "ctest.args").read_text())
+            self.assertEqual(args[:5], ["--test-dir", "build-windows", "-C", "Release", "--output-on-failure"])
+            self.assertIn("--no-tests=error", args)
+            pattern = args[args.index("-R") + 1]
+            self.assertRegex("vellum.skia-dawn-platform-selection", pattern)
+            self.assertNotRegex("fixture.python", pattern)
 
     def test_browser_driving_jobs_provision_the_pinned_browser(self) -> None:
         for filename, job_names in BROWSER_JOBS.items():
@@ -3210,6 +3263,17 @@ class ReleaseShapeTests(unittest.TestCase):
         result = self.run_finalizer()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SDK archive web manifest coverage differs", result.stderr)
+
+    def test_a_boolean_web_file_size_cannot_equal_an_integer(self) -> None:
+        evidence = self.gpu_output / "web-payload.json"
+        value = json.loads(evidence.read_text())
+        self.assertIs(type(value["files"]["index.html"]["size"]), int)
+        value["files"]["index.html"]["size"] = True
+        evidence.write_text(json.dumps(value))
+        result = self.run_finalizer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("published web payload evidence differs from SDK archive", result.stderr)
+        self.assertFalse((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").exists())
 
     def test_a_web_manifest_that_differs_from_the_evidence_is_refused(self) -> None:
         self.rewrite_gpu_archive("web/manifest.json", {**self.manifest, "backend": "other"})

@@ -362,6 +362,10 @@ jobs:
           path: ${{ runner.temp }}/trusted
 
       - name: Load validated release coordinates
+        env:
+          TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
+          TRIGGER_RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
+          TRIGGER_SOURCE_COMMIT: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
@@ -419,6 +423,13 @@ jobs:
                   r"[0-9a-f]{40}", coordinates[name]
               ):
                   raise SystemExit(f"trusted release {name.lower()} is invalid")
+          for field, expected in (
+              ("source_run_id", "TRIGGER_RUN_ID"),
+              ("release_tag", "TRIGGER_RELEASE_TAG"),
+              ("source_commit", "TRIGGER_SOURCE_COMMIT"),
+          ):
+              if str(value[field]) != os.environ[expected]:
+                  raise SystemExit(f"trusted release {field} differs from triggering workflow run")
           with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
               for name, coordinate in coordinates.items():
                   output.write(f"{name}={coordinate}\n")
