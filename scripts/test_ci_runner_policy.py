@@ -3000,6 +3000,8 @@ class ReleaseShapeTests(unittest.TestCase):
         self.gpu_output = self.root / "gpu-output"
         # The digest the validation job verified; None means the source archive's.
         self.verified_sha: str | None = None
+        # Text for both trust records; None means a complete, matching record.
+        self.trust_text: str | None = None
         self.write_gpu_output()
 
     def tearDown(self) -> None:
@@ -3065,8 +3067,12 @@ class ReleaseShapeTests(unittest.TestCase):
         for name, key in (("trusted-sdk-verification", "sha256"),
                           ("trusted-sdk-installed-validation", "artifact_sha256")):
             (trusted / f"{name}.json").write_text(json.dumps({**coordinates, key: verified}))
+        trust = self.trust_text if self.trust_text is not None else json.dumps({
+            "schema": "vellum.release-trust.v1", "repository": "Generous-Corp/vellum",
+            "tag": "v0.1.10", "source_commit": self.commit, "tag_object_sha": "c" * 40,
+            "peeled_commit": self.commit, "tag_object_type": "tag"})
         for path in (runner / "release-trust.json", trusted / "validation-release-trust.json"):
-            path.write_text("{}")
+            path.write_text(trust)
         shutil.copyfile(ROOT / "scripts/sdk_release_matrix.py", self.repo / "scripts/sdk_release_matrix.py")
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
@@ -3083,8 +3089,19 @@ class ReleaseShapeTests(unittest.TestCase):
                  "RUNNER_TEMP": str(runner), "RELEASE_VERSION": self.ARCHIVE.split("-")[2],
                  "RELEASE_MATRIX": '{"include":[{"platform":"darwin-arm64",'
                                    '"source_artifact":"vellum-gpu-macos-arm64-evidence"}]}',
-                 "SOURCE_COMMIT": self.commit, "GPU_OUTPUT": str(self.gpu_output),
+                 "SOURCE_COMMIT": self.commit, "RELEASE_TAG": "v0.1.10",
+                 "VALIDATED_TAG_OBJECT_SHA": "c" * 40, "GPU_OUTPUT": str(self.gpu_output),
                  "GITHUB_REPOSITORY": "Generous-Corp/vellum", "SOURCE_RUN_ID": "1"})
+
+    def test_identical_incomplete_trust_records_are_not_verified_trust(self) -> None:
+        for text in ("{}", '{"platforms": []}', '{"schema": "vellum.release-trust.v1"}'):
+            with self.subTest(text):
+                self.trust_text = text
+                for leftover in ("runner", "bin"):
+                    shutil.rmtree(self.root / leftover, ignore_errors=True)
+                result = self.run_finalizer()
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("release trust", result.stderr)
 
     def test_trusted_checksums_match_the_gpu_run_byte_for_byte(self) -> None:
         source = (self.gpu_output / "SHA256SUMS").read_bytes()

@@ -327,19 +327,31 @@ def tracked_files(root: Path) -> list[str]:
     return sorted(name for name in result.stdout.decode("utf-8").split("\0") if name)
 
 
-def without_bound_renderer_digest(text: str, key: str, lock: dict) -> str:
-    """Exclude only the indexed closure's matching renderer_asset.sha256 field."""
-    try:
-        record = json.loads(text, object_pairs_hook=strict_object)
-    except ValueError:
-        return text
+def without_bound_renderer_digest(root: Path, text: str, key: str, lock: dict,
+                                  problems: list[str]) -> str:
+    """Blank only the indexed closure's own renderer_asset.sha256 value.
+
+    The record must pass the full platform-closure validator (schema, configure
+    identity, export and manifest bindings) and name the lock row's asset, or no
+    digest is excluded. The rest of the text is scanned exactly as written: it is
+    never re-serialized, so JSON escaping cannot move a word boundary.
+    """
     row = lock["platforms"].get(key)
-    if (row and isinstance(record, dict)
-            and record.get("schema") == platform_closures.RECORD_SCHEMA
-            and record.get("platform") == key
-            and record.get("renderer_asset") == {"name": row["asset"], "sha256": row["sha256"]}):
-        del record["renderer_asset"]["sha256"]
-    return json.dumps(record)
+    if not row:
+        return text
+    try:
+        record, _ = platform_closures.load_record(root, key)
+    except platform_closures.RecordError as error:
+        problems.append(str(error))
+        return text
+    if record.get("renderer_asset") != {"name": row["asset"], "sha256": row["sha256"]}:
+        return text
+    field = re.compile(r'("renderer_asset"\s*:\s*\{[^{}]*?"sha256"\s*:\s*")'
+                       + re.escape(row["sha256"]) + '"')
+    match = field.search(text)
+    if match is None:
+        return text
+    return text[:match.end(1)] + "." * len(row["sha256"]) + text[match.end() - 1:]
 
 
 def check_no_other_copies(root: Path, lock: dict, problems: list[str]) -> None:
@@ -366,7 +378,7 @@ def check_no_other_copies(root: Path, lock: dict, problems: list[str]) -> None:
         except (OSError, UnicodeDecodeError):
             continue
         if relative in records and not path.is_symlink():
-            text = without_bound_renderer_digest(text, records[relative], lock)
+            text = without_bound_renderer_digest(root, text, records[relative], lock, problems)
         for digest in sorted(digests_in(text) & digests):
             problems.append(f"{relative}: holds locked digest {digest}; read it from {LOCK}")
 

@@ -18,15 +18,26 @@ INSTALLERS = ("install.sh", "install_core.py")
 LEGACY_PLATFORM = "darwin-arm64"
 
 
+def reject_duplicates(pairs: list[tuple[str, object]]) -> dict:
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("duplicate key in the release matrix")
+    return dict(pairs)
+
+
 def legs(matrix: str) -> list[tuple[str, str]]:
-    value = json.loads(matrix)
-    entries = value["include"]
+    value = json.loads(matrix, object_pairs_hook=reject_duplicates)
+    entries = value.get("include") if isinstance(value, dict) else None
     if set(value) != {"include"} or not isinstance(entries, list) or not entries:
         raise ValueError("expected a nonempty release matrix")
+    if not all(isinstance(entry, dict) and set(entry) == {"platform", "source_artifact"}
+               for entry in entries):
+        raise ValueError("each release matrix entry needs exactly platform and source_artifact")
     result = []
     for entry in entries:
         platform, artifact = entry["platform"], entry["source_artifact"]
-        if (not re.fullmatch(r"[a-z0-9]+-[a-z0-9_]+", platform)
+        if (not isinstance(platform, str) or not isinstance(artifact, str)
+                or not re.fullmatch(r"[a-z0-9]+-[a-z0-9_]+", platform)
                 or not re.fullmatch(r"vellum-gpu-[a-z0-9_-]+-evidence", artifact)):
             raise ValueError("invalid release matrix entry")
         result.append((platform, artifact))
@@ -121,9 +132,26 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
         json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
 
 
+TRUST_SCHEMA = "vellum.release-trust.v1"
+TRUST_BINDINGS = (("repository", "GITHUB_REPOSITORY"), ("tag", "RELEASE_TAG"),
+                  ("source_commit", "SOURCE_COMMIT"), ("tag_object_sha", "VALIDATED_TAG_OBJECT_SHA"))
+
+
+def check_trust(trust: object, source: str) -> None:
+    """Accept only a verifier record bound to this release's repository, tag, commit and tag object."""
+    if not isinstance(trust, dict) or trust.get("schema") != TRUST_SCHEMA:
+        raise ValueError(f"{source} is not a {TRUST_SCHEMA} record")
+    for field, variable in TRUST_BINDINGS:
+        if trust.get(field) != os.environ[variable]:
+            raise ValueError(f"{source} {field} differs from the validated release {variable}")
+    if trust.get("peeled_commit") != trust["source_commit"] or trust.get("tag_object_type") != "tag":
+        raise ValueError(f"{source} does not bind the annotated tag to the source commit")
+
+
 def bind_trust(root: Path, platforms: list[str]) -> None:
     path = root / "release-trust.json"
     trust = read_json(path)
+    check_trust(trust, "release trust")
     for platform in platforms:
         leg_trust = read_json(trusted_leg(root, platform) / "validation-release-trust.json")
         if leg_trust != trust:

@@ -47,6 +47,11 @@ SCHEMA = "gpu-runtime.renderer-platform-evidence.v1"
 PLATFORM_FILE = "cmake/VellumSkiaDawnPlatform.cmake"
 MACOS = "macos-arm64"
 HEX_64 = re.compile(r"[0-9a-f]{64}")
+
+
+def is_digest(value: object) -> bool:
+    """A SHA-256 string; a JSON number of 64 digits is not one."""
+    return isinstance(value, str) and HEX_64.fullmatch(value) is not None
 HEX_40 = re.compile(r"[0-9a-f]{40}")
 ATTESTED = re.compile(r"chrome/m[0-9]+-attested\.[0-9]+")
 BUILD_WORKFLOW = ".github/workflows/build-skia.yml"
@@ -90,7 +95,7 @@ def check_evidence_shape(evidence: object, problems: list[str]) -> dict | None:
             or not HEX_40.fullmatch(builder["commit"]):
         problems.append(f"{label}: builder.commit is not a 40-character commit")
     attestation = evidence.get("attestation")
-    if not isinstance(attestation, dict) or not HEX_64.fullmatch(str(attestation.get("sha256"))):
+    if not isinstance(attestation, dict) or not is_digest(attestation.get("sha256")):
         problems.append(f"{label}: attestation digest is missing or malformed")
     if not isinstance(evidence.get("platforms"), dict):
         problems.append(f"{label}: platforms is not an object")
@@ -106,18 +111,18 @@ def check_evidence_record(key: str, record: object, problems: list[str]) -> None
     if record.get("asset") != PLATFORM_ASSETS.get(key):
         problems.append(f"{label} asset is {record.get('asset')!r}, "
                         f"expected {PLATFORM_ASSETS.get(key)!r}")
-    if not HEX_64.fullmatch(str(record.get("sha256"))):
+    if not is_digest(record.get("sha256")):
         problems.append(f"{label} asset digest is missing or malformed")
     if "attestation" in record:
         attestation = record["attestation"]
         if key not in SEPARATE_ATTESTATION_PLATFORMS:
             problems.append(f"{label} must use the release's shared attestation")
         elif not isinstance(attestation, dict) or set(attestation) != {"sha256"} \
-                or not HEX_64.fullmatch(str(attestation["sha256"])):
+                or not is_digest(attestation["sha256"]):
             problems.append(f"{label} attestation digest is missing or malformed")
     manifest = record.get("legal_manifest")
     stem = str(record.get("asset", "")).removesuffix(".zip")
-    if not isinstance(manifest, dict) or not HEX_64.fullmatch(str(manifest.get("sha256"))) \
+    if not isinstance(manifest, dict) or not is_digest(manifest.get("sha256")) \
             or manifest.get("name") != f"{stem}.legal-manifest.sha256-{manifest.get('sha256')}.json":
         problems.append(f"{label} legal manifest name does not carry its own digest")
     if record.get("configuration") != "Release":
@@ -127,7 +132,7 @@ def check_evidence_record(key: str, record: object, problems: list[str]) -> None
         problems.append(f"{label} archive_root is not a build/ relative path")
     archives = record.get("archives")
     if not isinstance(archives, dict) or not archives or not all(
-            HEX_64.fullmatch(str(value)) for value in archives.values()):
+            is_digest(value) for value in archives.values()):
         problems.append(f"{label} archives are missing or malformed")
 
 
