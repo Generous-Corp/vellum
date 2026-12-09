@@ -1473,10 +1473,18 @@ class VerifyExtractionTests(unittest.TestCase):
             errors, checks = verdict(on_main, blob, pulp_root=None, defer=True)
             self.assertEqual(errors, [])
             self.assertEqual(checks["framework_platform_records_proved"], "deferred: no Pulp checkout")
-            # A record directory the index does not list is refused.
-            (root / "provenance/framework/platforms/wasm32").mkdir()
+            records = verify_extraction.load_platform_closures()
+            platforms = root / records.ROOT
+            staged = platforms / "wasm32"
+            staged.mkdir()
+            shutil.copyfile(platforms / "linux-x64/foundation.json", staged / "foundation.json")
+            errors, checks = verdict(on_main, blob)
+            self.assertEqual(errors, [])
+            self.assertEqual(checks["framework_platform_records"], ["linux-x64"])
+
+            (staged / "record.json").write_text("{}", encoding="utf-8")
             errors, _ = verdict(on_main, blob)
-            self.assertTrue(any("wasm32/ is not listed" in e for e in errors), errors)
+            self.assertEqual(errors, [f"{records.ROOT}/wasm32/ is not listed in {records.INDEX}"])
 
     def test_platform_record_must_match_the_downloaded_pulp_artifact(self) -> None:
         records = verify_extraction.load_platform_closures()
