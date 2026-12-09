@@ -343,5 +343,5 @@ browser. A missing SDK capability can return `capability_unavailable`.
 `--interaction-plan FILE` can supply bounded input actions. Without a plan,
 capture records the initial document. The snapshot retains the original HTML
 bytes, producer fingerprint and dependency receipts. Both routes stay
-unavailable in the support manifest until a real browser and Skia/Dawn
-output are verified in the same run.
+unavailable for Vellum publication in the support manifest until a real browser
+and native Skia/Dawn output are verified in the same run.

@@ -15,7 +15,7 @@ This table comes from the [capability manifest](docs/status/capabilities.yaml).
 | Platform | Status | What ships | Not yet | CI check |
 | --- | --- | --- | --- | --- |
 | macOS on Apple silicon | shipped | SDK archive: `vellum` CLI, CMake package, Skia Graphite on Dawn and Metal, `@vellum/ui` runtime, `.app` packaging. GPU runtime and `VellumRmlUiNative` as separate archives. The installer and CLI-generated `.app` bundles require macOS 15.0 or later. | Notarized packages: `vellum package` makes an ad-hoc-signed `.app`. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
-| Browser (WebAssembly) | partial | With web support in the installed SDK, `--target web` builds, tests, runs and packages a static site. | GPU rendering. Web capture requires an SDK with a web capture backend and a compatible browser. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
+| Browser (WebAssembly) | partial | With web support in the installed SDK, `--target web` builds and packages a static site. `test` requires Chrome. `run` gives local serving instructions. | GPU rendering. Web capture requires an SDK with a web capture backend and a compatible browser. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
 | Windows | in progress | No published SDK. | Renderer, windowing, SDK archive. | [`windows`](.github/workflows/windows.yml) |
 | Linux | in progress | No published SDK. | Renderer, windowing, SDK archive. | [`linux`](.github/workflows/linux.yml) |
 | iOS | in progress | Nothing yet. | Build, simulator, device, package. | none yet |
@@ -28,18 +28,16 @@ checksum. See [application projects](docs/app-project.md) for the pin's scope.
 
 ## What it does
 
-- [Claude Design](https://claude.com/product/design) React exports have a
-  bounded Chromium capture path under development. [Figma](https://www.figma.com/)
-  exports from the Pulp plugin (audio-free JSON or `.pulp.zip`) and canonical
-  DesignIR JSON are supported. Local `.fig` files, [v0](https://v0.app/) TSX and
-  [Pencil](https://www.pen.dev/) `.pen` files are experimental. PDF-compatible
-  [Adobe Illustrator](https://www.adobe.com/products/illustrator.html) `.ai` to
-  SVG conversion needs Poppler and lacks installed proof.
+- [Claude Design](https://claude.com/product/design) React exports are in
+  development. [Figma](https://www.figma.com/) Pulp plugin exports (audio-free
+  JSON or `.pulp.zip`) and canonical DesignIR JSON are supported. Local `.fig`,
+  [v0](https://v0.app/) TSX, [Pencil](https://www.pen.dev/) `.pen` and
   [Google Stitch](https://stitch.google.com/) exports are experimental.
-  Local HTML/CSS/JS shares the bounded Chromium path. Both Chromium import
-  routes remain unavailable pending browser and native GPU proof. General
-  React project import is unavailable. See the [design import guide](docs/cli/import-reimport.md) for
-  feature checks and conversion limits.
+  PDF-compatible [Adobe Illustrator](https://www.adobe.com/products/illustrator.html)
+  `.ai` to SVG conversion needs Poppler and lacks installed proof.
+  Local HTML/CSS/JS and Claude Design capture remain unavailable in Vellum.
+  See the [Vellum import guide](docs/cli/import-reimport.md) and
+  [Pulp’s runnable capture workflow](https://github.com/Generous-Corp/pulp/blob/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/guides/importing-designs.md#runnable-html-and-claude-design).
 - Reimport preserves authored files, reapplies overlays and bindings, and
   reports conflicts before replacing the active generated state.
 - [Capture PNGs](docs/cli/capture.md) and compare the native render to a source
@@ -52,11 +50,9 @@ checksum. See [application projects](docs/app-project.md) for the pin's scope.
   macOS app host runs JavaScriptCore through `Vellum::Authoring`.
   Mirror builds can use [Three.js](assets/threejs/README.md) and opt into
   [V8](DEPENDENCIES.md#optional-v8-provider) via [CMake](CMakeLists.txt).
-- Native rendering uses Skia Graphite on Dawn and Metal on macOS.
-  `PluginViewHost` attaches an editor to a plug-in host window.
-  The opt-in [RmlUi package](rmlui/README.md) can draw through Vellum.
-  Hosts that drive RmlUi with their own renderer use the separate
-  `VellumRmlUiNative` archive.
+- `PluginViewHost` attaches an editor to a plug-in host window.
+  The opt-in [RmlUi packages](rmlui/README.md) cover Vellum rendering and
+  host-owned renderers.
 
 ## Getting started
 
@@ -64,9 +60,6 @@ You need a Mac with Apple silicon on macOS 15.0 or later, Python 3.9 or later,
 and [GitHub CLI](https://cli.github.com/) 2.75 or later, signed in with
 `gh auth login` or given `GH_TOKEN`. The SDK bundles its own Node runtime and
 build tools.
-
-CLI-generated `.app` bundles require macOS 15.0 or later.
-The SDK's CMake libraries target macOS 13.3 or later.
 
 Check the machine:
 
@@ -139,6 +132,7 @@ The host must register a Dawn bootstrap before it creates a GPU surface. See
 
 ### Build from source
 
+CMake libraries built from current source target macOS 13.3 or later.
 The renderer links one pinned Skia Graphite and Dawn build. The macOS archive
 is from release `chrome/m158-attested.2`.
 `skia-build-mac-universal-gpu-release.zip` has SHA-256 `598c45fe77d926925c7bc37c1e5e2e3dddfe08fad26f89fb0c3e3be6788f8cba`.

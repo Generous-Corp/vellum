@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 import re
+import subprocess
 import unittest
 
 
@@ -32,23 +33,28 @@ class Tests(unittest.TestCase):
         features = readme_lint.section(self.readme, "What it does")
         imports = " ".join(features.split("\n- ", 1)[0].split())
         sources = ("Claude Design", "Figma", "v0", "Pencil",
-                   "Adobe Illustrator", "Google Stitch", "Local HTML/CSS/JS")
+                   "Google Stitch", "Adobe Illustrator", "Local HTML/CSS/JS")
         for source in sources:
             self.assertIn(source, imports)
         positions = [imports.index(source) for source in sources]
         self.assertEqual(positions, sorted(positions))
         for claim in (
-            "exports from the Pulp plugin (audio-free JSON or `.pulp.zip`) and canonical DesignIR JSON are supported.",
-            "`.pen` files are experimental.",
+            "Claude Design](https://claude.com/product/design) React exports",
+            "Pulp plugin exports (audio-free JSON or `.pulp.zip`) and canonical DesignIR JSON are supported.",
+            "Local `.fig`, [v0](https://v0.app/) TSX, [Pencil](https://www.pen.dev/) `.pen` and "
+            "[Google Stitch](https://stitch.google.com/) exports are experimental.",
+            "PDF-compatible",
             "SVG conversion needs Poppler and lacks installed proof.",
-            "exports are experimental.",
-            "Both Chromium import routes remain unavailable pending browser and native GPU proof.",
-            "General React project import is unavailable.",
+            "Local HTML/CSS/JS and Claude Design capture remain unavailable in Vellum.",
+            "#runnable-html-and-claude-design)",
+            "(docs/cli/import-reimport.md)",
         ):
             with self.subTest(claim=claim):
                 self.assertIn(claim, imports)
-        self.assertIn("Local `.fig` files,", imports)
-        self.assertIn("(docs/cli/import-reimport.md)", imports)
+        guide = (readme_lint.ROOT / "docs/cli/import-reimport.md").read_text(encoding="utf-8")
+        capture = " ".join(guide.split("## Claude Design and local HTML capture", 1)[1].split())
+        self.assertIn("An arbitrary React project has no importer.", capture)
+        self.assertIn("until a real browser and native Skia/Dawn output are verified in the same run.", capture)
 
     def test_review_summary_scopes_pngs_generated_drift_and_code(self) -> None:
         features = " ".join(readme_lint.section(self.readme, "What it does").split())
@@ -83,19 +89,30 @@ class Tests(unittest.TestCase):
         )
         self.assertEqual(len(app_minimum), 1)
         self.assertEqual(len(library_minimum), 1)
-        app_floor = f"CLI-generated .app bundles require macOS {app_minimum[0]} or later."
-        library_floor = f"The SDK's CMake libraries target macOS {library_minimum[0]} or later."
-        guide = (root / "docs/cli/install-artifact.md").read_text(encoding="utf-8")
-        for document in (self.readme, guide):
-            prose = " ".join(document.replace("`", "").split())
-            with self.subTest(document=document.splitlines()[0]):
-                self.assertIn(app_floor, prose)
-                self.assertIn(library_floor, prose)
+        readme = " ".join(self.readme.replace("`", "").split())
+        self.assertIn(f"CMake libraries built from current source target macOS {library_minimum[0]} or later.",
+                      readme)
         macos_row = next(
             line for line in self.readme.splitlines()
             if line.startswith("| macOS on Apple silicon | shipped |")
         )
         self.assertIn(f"`.app` bundles require macOS {app_minimum[0]} or later.", macos_row)
+        guide = (root / "docs/cli/install-artifact.md").read_text(encoding="utf-8")
+        self.assertIn(f"CLI-generated `.app` bundles require macOS {app_minimum[0]} or later.", guide)
+
+    def test_installer_example_uses_the_tagged_cmake_floor(self) -> None:
+        root = readme_lint.ROOT
+        guide = (root / "docs/cli/install-artifact.md").read_text(encoding="utf-8")
+        tag = re.search(r"^gh release download (v[0-9.]+)", guide, re.M)
+        self.assertIsNotNone(tag)
+        cmake = subprocess.check_output(
+            ["git", "show", f"{tag[1]}:CMakeLists.txt"], cwd=root, text=True,
+        )
+        floors = re.findall(r'^\s*set\(CMAKE_OSX_DEPLOYMENT_TARGET "([0-9.]+)"', cmake, re.M)
+        self.assertEqual(len(floors), 1)
+        prose = " ".join(guide.split())
+        self.assertIn("CMake library deployment targets vary by release.", prose)
+        self.assertIn(f"The `{tag[1]}` SDK in this example targets macOS {floors[0]} or later.", prose)
 
     def test_release_install_docs_require_immutable_sdk_assets(self) -> None:
         guide = (readme_lint.ROOT / "docs/cli/install-artifact.md").read_text(encoding="utf-8")
@@ -124,10 +141,14 @@ class Tests(unittest.TestCase):
         self.assertIn("Native macOS application commands require the pinned renderer", prose)
         self.assertIn("`capabilities.targets`", prose)
         self.assertIn(
-            "A complete WebAssembly payload supports `build`, `run`, `test`, "
-            "`capture`, and `package` for `--target web` without the native renderer.",
+            "A complete WebAssembly payload supports `--target web` without the native renderer.",
             prose,
         )
+        self.assertIn("`build` and `package` produce a static site.", prose)
+        self.assertIn("`test` requires Chrome.", prose)
+        self.assertIn("`run` gives local serving instructions", prose)
+        self.assertIn("`--json` includes the serve command.", prose)
+        self.assertIn("Web capture requires a capture backend and a compatible browser.", prose)
         self.assertNotIn("only import and reimport", prose)
         self.assertIn("With a runnable target in the installed SDK, `vellum create`", prose)
 

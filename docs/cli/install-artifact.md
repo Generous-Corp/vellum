@@ -19,8 +19,9 @@ release was published from either and none will be.
 Installing the application SDK requires an arm64 Mac running macOS 15.0 or
 newer (`install.sh` refuses older hosts) plus Python 3.9 or newer.
 CLI-generated `.app` bundles require macOS 15.0 or later.
-The SDK's CMake libraries target macOS 13.3 or later. Install
-[GitHub CLI 2.75.0 or newer](https://cli.github.com/) and authenticate with
+CMake library deployment targets vary by release.
+The `v0.1.6` SDK in this example targets macOS 15.0 or later.
+Install [GitHub CLI 2.75.0 or newer](https://cli.github.com/) and authenticate with
 `gh auth login`, or provide `GH_TOKEN`/`GITHUB_TOKEN` for unattended use. The
 minimum version provides the immutable-release verification commands required
 by the installer.

@@ -13,7 +13,7 @@
       "id": "browser-wasm",
       "label": "Browser (WebAssembly)",
       "status": "partial",
-      "ships": "With web support in the installed SDK, `--target web` builds, tests, runs and packages a static site.",
+      "ships": "With web support in the installed SDK, `--target web` builds and packages a static site. `test` requires Chrome. `run` gives local serving instructions.",
       "missing": "GPU rendering. Web capture requires an SDK with a web capture backend and a compatible browser.",
       "evidence": ["gpu-macos.yml:gpu-macos-arm64", "gpu-macos.yml:sterile-consumer"]
     },

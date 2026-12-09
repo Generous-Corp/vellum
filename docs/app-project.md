@@ -62,9 +62,11 @@ Backends are found through `VELLUM_SDK_ROOT`, `VELLUM_BACKEND`, or `PATH`.
 Native macOS application commands require the pinned renderer and the native
 app payload. The installed `metadata.json` lists commands per target under
 `capabilities.targets`. A complete WebAssembly payload supports
-`build`, `run`, `test`, `capture`, and `package` for `--target web` without the
-native renderer. Web capture also needs a compatible browser. Import and
-reimport depend on the installed design import backend.
+`--target web` without the native renderer. `build` and `package` produce a
+static site. `test` requires Chrome. `run` gives local serving instructions
+and `--json` includes the serve command. Web capture requires a capture
+backend and a compatible browser. Import and reimport depend on the
+installed design import backend.
 
 ## Layout
 

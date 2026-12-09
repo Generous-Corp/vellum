@@ -200,11 +200,13 @@ class Tests(unittest.TestCase):
 
     def test_browser_commands_and_capture_are_capability_dependent(self) -> None:
         rows = {row["id"]: row for row in docs_sync.load(docs_sync.SOURCE)}
-        self.assertTrue(rows["browser-wasm"]["ships"].startswith(
-            "With web support in the installed SDK,"
-        ))
-        self.assertIn("Web capture requires an SDK with a web capture backend",
-                      rows["browser-wasm"]["missing"])
+        browser = rows["browser-wasm"]
+        self.assertTrue(browser["ships"].startswith("With web support in the installed SDK,"))
+        self.assertIn("`test` requires Chrome", browser["ships"])
+        self.assertIn("`run` gives local serving instructions", browser["ships"])
+        self.assertIn("GPU rendering.", browser["missing"])
+        self.assertIn("Web capture requires an SDK with a web capture backend and a compatible browser.",
+                      browser["missing"])
         guide = (docs_sync.ROOT / "docs/cli/install-artifact.md").read_text()
         self.assertIn("Web capture depends on an SDK that provides a web capture backend", guide)
 
