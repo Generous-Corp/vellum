@@ -379,8 +379,13 @@ jobs:
           import json, os, re, sys
           from pathlib import Path
 
-          value = json.loads(Path(sys.argv[1]).read_text())
-          if set(value) != {
+          def no_repeats(pairs):
+              if len({key for key, _ in pairs}) != len(pairs):
+                  raise SystemExit("trusted release source repeats a member")
+              return dict(pairs)
+
+          value = json.loads(Path(sys.argv[1]).read_text(), object_pairs_hook=no_repeats)
+          if not isinstance(value, dict) or set(value) != {
               "schema", "source_run_id", "release_tag", "source_commit",
               "tag_object_sha",
           }:
@@ -388,7 +393,7 @@ jobs:
           if value["schema"] != "vellum.trusted-release-source.v1":
               raise SystemExit("trusted release source schema differs")
           source_run_id = value["source_run_id"]
-          if not isinstance(source_run_id, int) or source_run_id <= 0:
+          if type(source_run_id) is not int or source_run_id <= 0:
               raise SystemExit("trusted release source run id is invalid")
           release_tag = value["release_tag"]
           release = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)", release_tag) if isinstance(release_tag, str) else None

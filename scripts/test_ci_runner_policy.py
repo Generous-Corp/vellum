@@ -3019,6 +3019,8 @@ class ReleaseShapeTests(unittest.TestCase):
         self.verified_sha: str | None = None
         # Text for both trust records; None means a complete, matching record.
         self.trust_text: str | None = None
+        self.receipt_edits: dict[str, object] = {}
+        self.receipt_repeat = False
         self.write_gpu_output()
 
     def tearDown(self) -> None:
@@ -3081,17 +3083,21 @@ class ReleaseShapeTests(unittest.TestCase):
         verified = self.verified_sha or hashlib.sha256(
             (self.gpu_output / self.ARCHIVE).read_bytes()).hexdigest()
         coordinates = {"artifact": self.ARCHIVE, "target": "darwin-arm64", "source_commit": self.commit}
-        for name, key in (("trusted-sdk-verification", "sha256"),
-                          ("trusted-sdk-installed-validation", "artifact_sha256")):
-            (trusted / f"{name}.json").write_text(json.dumps({**coordinates, key: verified}))
         import sdk_release_matrix as matrix
+        for name, schema, key in matrix.RECEIPTS:
+            record = {"schema": schema, "ok": True, **coordinates, key: verified, **self.receipt_edits}
+            text = json.dumps(record)
+            if self.receipt_repeat:
+                text = text[:-1] + ', "ok": true}'
+            (trusted / name).write_text(text)
         trust = self.trust_text if self.trust_text is not None else json.dumps({
             "schema": "vellum.release-trust.v1", "repository": "Generous-Corp/vellum",
             "tag": "v0.1.10", "source_commit": self.commit, "tag_object_sha": "c" * 40,
             "peeled_commit": self.commit, "tag_object_type": "tag",
-            "trusted_release_signer": {"principal": "release@example.test",
-                                       "ssh_fingerprint": "SHA256:" + "A" * 43,
-                                       "verification": "Good signature"},
+            "trusted_release_signer": {
+                "principal": matrix.TRUST_PRINCIPAL, "ssh_fingerprint": matrix.TRUST_FINGERPRINT,
+                "verification": f'Good "git" signature for {matrix.TRUST_PRINCIPAL} with ED25519 key '
+                                f'{matrix.TRUST_FINGERPRINT}'},
             "github_actions_build_attestation": matrix.TRUST_BUILD_ATTESTATION,
             "github_immutable_release_attestation": matrix.TRUST_IMMUTABLE_ATTESTATION,
             "retained_controls": matrix.TRUST_CONTROLS})
@@ -3126,6 +3132,28 @@ class ReleaseShapeTests(unittest.TestCase):
                 result = self.run_finalizer()
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("release trust", result.stderr)
+
+    def test_a_failed_wrongly_schemed_or_repeated_receipt_is_not_published(self) -> None:
+        for name, edits, repeat in (
+            ("failed receipt", {"ok": False}, False),
+            ("no success field", {"ok": None}, False),
+            ("other schema", {"schema": "vellum.other.v1"}, False),
+            ("repeated member", {}, True),
+        ):
+            with self.subTest(name):
+                self.receipt_edits, self.receipt_repeat = edits, repeat
+                for leftover in ("runner", "bin"):
+                    shutil.rmtree(self.root / leftover, ignore_errors=True)
+                result = self.run_finalizer()
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse((self.runner / "trusted/SHA256SUMS").exists())
+
+    def test_repeated_members_in_the_web_evidence_or_manifest_are_refused(self) -> None:
+        evidence = self.gpu_output / "web-payload.json"
+        evidence.write_text(evidence.read_text()[:-1] + ', "backend": "other"}')
+        result = self.run_finalizer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("duplicate key", result.stderr)
 
     def test_trusted_checksums_match_the_gpu_run_byte_for_byte(self) -> None:
         source = (self.gpu_output / "SHA256SUMS").read_bytes()

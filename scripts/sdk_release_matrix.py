@@ -90,7 +90,18 @@ def write_checksums(root: Path, version: str, platforms: list[str]) -> None:
 
 
 def read_json(path: Path) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))
+    """Read a receipt object, refusing a repeated member that a last-wins read would hide."""
+    value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicates)
+    if not isinstance(value, dict):
+        raise ValueError(f"{path.name} is not a JSON object")
+    return value
+
+
+# The receipts the trusted validation job writes, by file name: the schema each
+# must carry, and the key that holds the archive digest.
+RECEIPTS = (("trusted-sdk-verification.json", "vellum.sdk-artifact-verification.v1", "sha256"),
+            ("trusted-sdk-installed-validation.json", "vellum.installed-sdk-validation.v1",
+             "artifact_sha256"))
 
 
 def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
@@ -99,9 +110,10 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     archive = gpu / archives(version, platform)[0]
     archive_line = checksum_line(archive)
     digest = archive_line.split()[0]
-    for name, key in (("trusted-sdk-verification.json", "sha256"),
-                      ("trusted-sdk-installed-validation.json", "artifact_sha256")):
+    for name, schema, key in RECEIPTS:
         record = read_json(trusted / name)
+        if record.get("schema") != schema or record.get("ok") is not True:
+            raise ValueError(f"{platform} {name} is not a successful {schema} receipt")
         if (record[key], record["target"], record["artifact"], record["source_commit"]) != (
             digest, platform, archive.name, commit
         ):
@@ -125,7 +137,7 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
         if len(matches) != 1 or not matches[0].isfile():
             raise ValueError("SDK archive web manifest coverage differs")
         with handle.extractfile(matches[0]) as stream:
-            manifest = json.load(stream)
+            manifest = json.loads(stream.read().decode("utf-8"), object_pairs_hook=reject_duplicates)
     if {key: evidence[key] for key in evidence if key != "output"} != manifest:
         raise ValueError("published web payload evidence differs from SDK archive")
     (trusted / "web-payload.json").write_text(
@@ -133,6 +145,10 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
 
 
 TRUST_SCHEMA = "vellum.release-trust.v1"
+# The release signer both workflow verifier calls pin with --expected-principal
+# and --expected-fingerprint; test_ci_runner_policy holds the workflow to these.
+TRUST_PRINCIPAL = "vellum-release-ci"
+TRUST_FINGERPRINT = "SHA256:yPC5V994gP+0WBk2haLnDFFr6b4pNRcWIB3GbBv34k8"
 TRUST_BINDINGS = (("repository", "GITHUB_REPOSITORY"), ("tag", "RELEASE_TAG"),
                   ("source_commit", "SOURCE_COMMIT"), ("tag_object_sha", "VALIDATED_TAG_OBJECT_SHA"))
 # The verifier's (scripts/verify_release_tag.py) complete record: every field,
@@ -183,9 +199,13 @@ def check_trust(trust: dict, source: str) -> None:
         raise ValueError(f"{source} does not bind the annotated tag to the source commit")
     signer = trust["trusted_release_signer"]
     if (not isinstance(signer, dict) or set(signer) != {"principal", "ssh_fingerprint", "verification"}
-            or not all(isinstance(value, str) and value for value in signer.values())
-            or not re.fullmatch(r"SHA256:[A-Za-z0-9+/=_-]+", signer["ssh_fingerprint"])):
-        raise ValueError(f"{source} lacks the trusted signer verification evidence")
+            or signer["principal"] != TRUST_PRINCIPAL
+            or signer["ssh_fingerprint"] != TRUST_FINGERPRINT
+            or not isinstance(signer["verification"], str)
+            or not re.search(
+                rf'^Good "git" signature for {re.escape(TRUST_PRINCIPAL)} with \S+ key '
+                rf'{re.escape(TRUST_FINGERPRINT)}$', signer["verification"], re.MULTILINE)):
+        raise ValueError(f"{source} lacks verification by the pinned release signer")
     if (trust["github_actions_build_attestation"] != TRUST_BUILD_ATTESTATION
             or trust["github_immutable_release_attestation"] != TRUST_IMMUTABLE_ATTESTATION
             or trust["retained_controls"] != TRUST_CONTROLS):
