@@ -2049,6 +2049,14 @@ class RunnerPolicyTests(unittest.TestCase):
                 self.assertIsNotNone(properties)
                 self.assertNotIn("OSX_ARCHITECTURES", properties[1])
 
+    def test_rmlui_vellum_renderer_test_inherits_the_selected_architecture(self) -> None:
+        cmake = (ROOT / "rmlui/tests/CMakeLists.txt").read_text(encoding="utf-8")
+        target = "vellum-rmlui-vellum-renderer-test"
+        self.assertRegex(cmake, rf"vellum_rmlui_add_test\({target}\s")
+        properties = re.findall(rf"set_target_properties\({target}\s+PROPERTIES([^)]*)\)", cmake)
+        for block in properties:
+            self.assertNotIn("OSX_ARCHITECTURES", block.split())
+
     def test_arm64_only_provider_audits_are_not_registered_for_an_intel_build(self) -> None:
         # provider_exports.py rejects any link map that is not `# Arch: arm64`.
         root = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
