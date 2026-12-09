@@ -355,7 +355,9 @@ def without_bound_renderer_digest(root: Path, text: str, key: str, lock: dict,
     field = re.compile(r'("renderer_asset"\s*:\s*\{[^{}]*?"sha256"\s*:\s*")'
                        + re.escape(row["sha256"]) + '"')
     matches = list(field.finditer(text))
-    if len(matches) != 1:
+    # One renderer_asset key anywhere in the text, so the span blanked is the
+    # top-level field the loader validated and not a nested object's.
+    if len(matches) != 1 or text.count('"renderer_asset"') != 1:
         return text
     match = matches[0]
     return text[:match.end(1)] + "." * len(row["sha256"]) + text[match.end() - 1:]

@@ -476,6 +476,21 @@ class RendererLockDriftTest(unittest.TestCase):
             '  "renderer_asset": {', 1))
         self.assertEqual(len(self.copies(relative)), 1)
 
+    def test_a_nested_renderer_asset_object_is_not_masked(self) -> None:
+        # The loader validated the top-level field (its digest may be escaped);
+        # a nested object with the same key must not be the span that is erased.
+        from unittest import mock
+        row = self.lock["platforms"][drift.PLATFORM]
+        digest = row["sha256"]
+        asset = {"name": row["asset"], "sha256": digest}
+        text = ('{"renderer_asset": {"name": "%s", "sha256": "\\u0062%s"}, '
+                '"other": {"renderer_asset": {"sha256": "%s"}}}' % (row["asset"], digest[1:], digest))
+        with mock.patch.object(drift.platform_closures, "load_record",
+                               return_value=({"renderer_asset": asset}, [])):
+            masked = drift.without_bound_renderer_digest(
+                self.root, text, drift.PLATFORM, self.lock, [])
+        self.assertEqual(masked, text)
+
     def test_a_duplicate_digest_beside_non_ascii_punctuation_is_still_found(self) -> None:
         # Re-serializing the record escapes the dash to a \\u2014 escape, whose last digit would hide
         # the digest's word boundary; the scan must read the text as written.
