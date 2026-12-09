@@ -237,6 +237,15 @@ class FrameworkGitBatchTests(unittest.TestCase):
                 errors, _ = run(base, introduction, "changed")
                 self.assertFalse([p for p in reads if "outside-receipt" in p], reads)
                 self.assertTrue(errors)
+        # A path that cannot be resolved at all is the same refusal, never an exception.
+        record.write_text(json.dumps({"schema": verify_extraction.FRAMEWORK_TRANSFER_SCHEMA, "records": [],
+                                      "framework_tree": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                                      "export_receipt": "provenance/mirror/receipts/a\x00b.json"}), encoding="utf-8")
+        errors, _ = run(None, False, None)
+        self.assertTrue(any("must name a file under provenance/mirror/receipts/" in e for e in errors), errors)
+        record.write_text(json.dumps({"schema": verify_extraction.FRAMEWORK_TRANSFER_SCHEMA, "records": [],
+                                      "framework_tree": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                                      "export_receipt": "../../../outside-receipt.json"}), encoding="utf-8")
         # An unrejected record may not name a receipt outside provenance/mirror/receipts/ either.
         reads.clear()
         errors, _ = run(None, False, None)
@@ -1067,6 +1076,12 @@ class VerifyExtractionTests(unittest.TestCase):
                                                    "framework_git_blob_sha": verify_extraction.git_blob_sha(data)}
                                                   for p, data in files.items() if p.startswith("framework/")]}),
                           encoding="utf-8")
+        # The trusted lane has no Pulp checkout, so a native row is cleared only by a readable origin ledger.
+        origins = root / verify_extraction.MIRROR_ORIGIN_RECORDS
+        if not origins.exists():
+            origins.parent.mkdir(parents=True, exist_ok=True)
+            origins.write_text(json.dumps({"schema": verify_extraction.MIRROR_ORIGIN_SCHEMA,
+                                           "pulp_repository": "Generous-Corp/pulp", "records": []}), encoding="utf-8")
         self.track(root)
 
     def track(self, root: Path) -> None:

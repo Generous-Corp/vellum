@@ -21,8 +21,8 @@
 # the head (an older rerun, or an unreadable or incomplete run list); the job
 # result reports those. Every write after the first re-checks ownership at
 # publication, so a run that was newest earlier cannot overwrite a newer run's
-# verdict. Runs are serialized per head commit (cancel-in-progress is off), so
-# an older rerun cannot preempt the run that owns the status.
+# verdict. Each run has its own concurrency group, so an older rerun can never
+# cancel the run that owns the status and no run is replaced while queued.
 #
 # The framework-trusted-verify context can be posted by any token with
 # statuses: write, and a ruleset bound to GitHub Actions cannot tell those
@@ -49,9 +49,12 @@ permissions:
   statuses: write
 
 concurrency:
-  # Keyed by the status target (the head commit), not the PR number: pull requests that
-  # share a head SHA write the same status. A queued run never cancels the running one.
-  group: framework-trusted-verify-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+  # One group per run, so Actions never cancels or replaces a run: a concurrency group
+  # keeps only one pending run and cancels the others, and a cancelled run would still
+  # rank as the newest owner of the status. Ordering is the ownership check's job, made
+  # before every write; runs for one head (including pull requests that share it) are
+  # ranked by creation time there.
+  group: framework-trusted-verify-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -154,13 +157,22 @@ jobs:
               return 0
             fi
             [ "$probe" = 0 ] || return 2
-            printf 'Authorization: Bearer %s\n' "$status_token" |
-              curl --fail --silent --show-error --retry 3 --header @- \
-              --header "Accept: application/vnd.github+json" \
-              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/framework-trusted-verify.yml/runs?head_sha=${HEAD_SHA}&per_page=100" \
-              > "$RUNNER_TEMP/framework-trusted-runs.json" || return 2
-            python3 -I "$judge" newest-run \
-              --runs-file "$RUNNER_TEMP/framework-trusted-runs.json" --run-id "$GITHUB_RUN_ID" || guard=$?
+            # Pages of up to 100 runs, until the list is complete (exit 4 asks for the next page).
+            local page=1 pages=()
+            while :; do
+              printf 'Authorization: Bearer %s\n' "$status_token" |
+                curl --fail --silent --show-error --retry 3 --header @- \
+                --header "Accept: application/vnd.github+json" \
+                "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/framework-trusted-verify.yml/runs?head_sha=${HEAD_SHA}&per_page=100&page=${page}" \
+                > "$RUNNER_TEMP/framework-trusted-runs-$page.json" || return 2
+              pages+=(--runs-file "$RUNNER_TEMP/framework-trusted-runs-$page.json")
+              guard=0
+              python3 -I "$judge" newest-run "${pages[@]}" --run-id "$GITHUB_RUN_ID" || guard=$?
+              if [ "$guard" != 4 ]; then
+                break
+              fi
+              page=$((page + 1))
+            done
             return "$guard"
           }
           # Posts only while this run still owns the status.

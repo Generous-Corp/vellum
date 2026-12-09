@@ -2537,7 +2537,11 @@ def verify_framework(root: Path, pulp_root: Path | None, pulp_main_ref: str,
         return errors, checks
     named_receipt = transfer.get("export_receipt")
     receipts_dir = (root / "provenance/mirror/receipts").resolve()
-    if not isinstance(named_receipt, str) or not (root / named_receipt).resolve().is_relative_to(receipts_dir):
+    try:
+        contained = isinstance(named_receipt, str) and (root / named_receipt).resolve().is_relative_to(receipts_dir)
+    except (OSError, ValueError):  # an embedded NUL, or a loop: not a usable path
+        contained = False
+    if not contained:
         errors.append(f"{FRAMEWORK_TRANSFER_RECORD}: export_receipt must name a file under provenance/mirror/receipts/")
         return errors, checks
     try:

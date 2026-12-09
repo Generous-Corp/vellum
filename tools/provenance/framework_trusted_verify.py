@@ -228,7 +228,6 @@ def newest_run_decision(runs: object, own_run_id: object) -> tuple[bool, int]:
     if not isinstance(runs, list) or not runs:
         raise InputError("the run list is empty or not a list")
     ranked = []
-    all_ids: set[int] = set()
     for run in runs:
         if not isinstance(run, dict) or type(run.get("id")) is not int or run["id"] <= 0:
             raise InputError("invalid run ID")
@@ -242,22 +241,14 @@ def newest_run_decision(runs: object, own_run_id: object) -> tuple[bool, int]:
             created = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
         except ValueError as exc:
             raise InputError("invalid run timestamp") from exc
-        conclusion = run.get("conclusion")
-        if conclusion is not None and not isinstance(conclusion, str):
-            raise InputError("invalid run conclusion")
-        all_ids.add(run["id"])
-        # A run the concurrency group cancelled before it started never posts: it cannot own the status.
-        if conclusion != "cancelled":
-            ranked.append((created, run["id"]))
+        ranked.append((created, run["id"]))
     # A run ID names one row; two rows for it with different creation times are ambiguous.
     first_seen: dict[int, dt.datetime] = {}
     for created, run_id in ranked:
         if first_seen.setdefault(run_id, created) != created:
             raise InputError(f"run {run_id} appears with conflicting creation times")
-    if own not in all_ids:
-        raise InputError(f"run {own} is not in the run list")
     if own not in {run_id for _, run_id in ranked}:
-        raise InputError(f"run {own} is recorded as cancelled")
+        raise InputError(f"run {own} is not in the run list")
     owner = max(ranked)[1]
     return owner == own, owner
 
@@ -271,18 +262,35 @@ def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
     return result
 
 
+NEED_MORE_PAGES = 4
+MAX_RUN_PAGES = 10
+
+
 def newest_run_main(argv: list[str]) -> int:
+    """Exit 0: this run may post. 3: a newer run owns the status. 2: unconfirmed. 4: more run-list pages are needed."""
     parser = argparse.ArgumentParser(prog="framework_trusted_verify.py newest-run")
-    parser.add_argument("--runs-file", type=Path, required=True, help="the Actions API run-list JSON for the head")
+    parser.add_argument("--runs-file", type=Path, action="append", required=True,
+                        help="a page of the Actions API run-list JSON for the head (repeat for each page, in order)")
     parser.add_argument("--run-id", required=True)
     args = parser.parse_args(argv)
     try:
-        document = json.loads(args.runs_file.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
-        runs = document.get("workflow_runs") if isinstance(document, dict) else None
-        # A page that reports more runs than it holds may be missing the newest row.
-        total = document.get("total_count") if isinstance(document, dict) else None
-        if type(total) is not int or not isinstance(runs, list) or total != len(runs):
-            raise InputError("the run list is incomplete: total_count does not match the runs returned")
+        runs: list = []
+        total = None
+        for page in args.runs_file:
+            document = json.loads(page.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
+            rows = document.get("workflow_runs") if isinstance(document, dict) else None
+            count = document.get("total_count") if isinstance(document, dict) else None
+            if type(count) is not int or count < 0 or not isinstance(rows, list) or (total is not None and count != total):
+                raise InputError("the run list page is malformed or its total_count changed between pages")
+            total = count
+            runs.extend(rows)
+        # A page set that reports more runs than it holds may be missing the newest row.
+        if len(runs) > total:
+            raise InputError("the run list holds more runs than its total_count")
+        if len(runs) < total:
+            if len(args.runs_file) >= MAX_RUN_PAGES or not rows:
+                raise InputError("the run list is incomplete: total_count does not match the runs returned")
+            return NEED_MORE_PAGES
         may_post, owner = newest_run_decision(runs, args.run_id)
     except (InputError, ValueError, OSError) as exc:
         print(f"framework-trusted-verify: cannot tell whether run {args.run_id} is the newest, posting nothing: {exc}",

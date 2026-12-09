@@ -607,7 +607,7 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         self.assertLess(index["trap"], index["clone"])
         self.assertLess(index["clone"], index["pending"])
         # Nothing posts before the newest-run guard has cleared this run.
-        guard = next(i for i, line in enumerate(lines) if "newest-run \\" in line)
+        guard = next(i for i, line in enumerate(lines) if 'newest-run "${pages[@]}"' in line)
         self.assertLess(guard, index["pending"])
         self.assertRegex(run, r'if \[ "\$guard_cleared" = 1 \]')
         self.assertRegex(run, r"0\) post_owned success ")
@@ -633,13 +633,13 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
                      and not re.match(r"\S+\) post_owned ", line.strip())]
             self.assertEqual(after[0], "finished=1", lines[post])
 
-    def test_runs_are_serialized_per_status_target_and_never_preempt_each_other(self):
+    def test_no_run_can_cancel_or_replace_another(self):
+        # A concurrency group keeps one pending run and cancels the rest, and a cancelled run
+        # would still rank as the newest owner; each run therefore has its own group.
         concurrency = self.text.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
-        self.assertRegex(concurrency, r"cancel-in-progress: false")
+        self.assertIn("cancel-in-progress: false", concurrency)
+        self.assertIn("group: framework-trusted-verify-${{ github.run_id }}", concurrency)
         self.assertNotIn("true", concurrency)
-        # The key is the head commit the status is written to, so two pull requests at one SHA share it.
-        self.assertIn("github.event.pull_request.head.sha", concurrency)
-        self.assertNotIn("pull_request.number", concurrency)
 
     def test_the_status_token_never_reaches_git_or_the_judge(self):
         run = self.runs[0]
@@ -722,7 +722,7 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         for forbidden in ("pip ", "npm ", "make ", "cmake ", "source ", "bash ", " sh ", "./", "pr/", "lfs"):
             self.assertNotIn(forbidden, runs, forbidden)
         interpreters = re.findall(r"python3?\b[^\n]*", runs)
-        self.assertEqual(interpreters, ['python3 -I "$judge" newest-run \\',
+        self.assertEqual(interpreters, ['python3 -I "$judge" newest-run "${pages[@]}" --run-id "$GITHUB_RUN_ID" || guard=$?',
                                          "python3 -I tools/provenance/framework_trusted_verify.py \\"])
         # The judge runs with no token in its environment.
         self.assertIn("timeout 8m env -u GITHUB_TOKEN -u GH_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \\\n"
@@ -1227,18 +1227,6 @@ class NewestRunGuardTests(unittest.TestCase):
                 with self.subTest(text=text), contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(trusted.main(["newest-run", "--runs-file", str(runs), "--run-id", "10"]), 2)
 
-    def test_a_cancelled_run_cannot_own_the_status(self):
-        # A run the concurrency group cancelled while pending never posts, so it must not defer the owner to itself.
-        running = self.run_row(10, "2026-11-13T05:00:00Z")
-        cancelled = dict(self.run_row(11, "2026-11-13T05:05:00Z"), conclusion="cancelled")
-        self.assertEqual(trusted.newest_run_decision([running, cancelled], 10), (True, 10))
-        self.assertEqual(trusted.newest_run_decision([running, dict(cancelled, conclusion=None)], 10), (False, 11))
-        self.assertEqual(trusted.newest_run_decision([running, dict(cancelled, conclusion="failure")], 10), (False, 11))
-        with self.assertRaises(trusted.InputError):
-            trusted.newest_run_decision([running, cancelled], 11)  # a cancelled run is not the owner
-        with self.assertRaises(trusted.InputError):
-            trusted.newest_run_decision([running, dict(cancelled, conclusion=5)], 10)
-
     def test_run_ids_must_be_exact_positive_integers(self):
         stamp = "2026-11-13T05:00:00Z"
         for bad in (True, False, 0, -1, 10.0, 10.9, "10", None, [], {}):
@@ -1290,12 +1278,34 @@ class NewestRunGuardTests(unittest.TestCase):
             runs = Path(temporary, "runs.json")
             runs.write_text(json.dumps({"total_count": 1, "workflow_runs": [row]}), encoding="utf-8")
             self.assertEqual(trusted.main(["newest-run", "--runs-file", str(runs), "--run-id", "10"]), 0)  # control
-            for document in ({"total_count": 2, "workflow_runs": [row]}, {"workflow_runs": [row]},
-                             {"total_count": "1", "workflow_runs": [row]}, {"total_count": True, "workflow_runs": [row]},
-                             {"total_count": 0, "workflow_runs": [row]}):
+            for document in ({"workflow_runs": [row]}, {"total_count": "1", "workflow_runs": [row]},
+                             {"total_count": True, "workflow_runs": [row]}, {"total_count": 0, "workflow_runs": [row]}):
                 runs.write_text(json.dumps(document), encoding="utf-8")
                 with self.subTest(document=document), contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(trusted.main(["newest-run", "--runs-file", str(runs), "--run-id", "10"]), 2)
+            # A page that reports more runs than it holds asks for the next page; it never authorizes a write.
+            runs.write_text(json.dumps({"total_count": 2, "workflow_runs": [row]}), encoding="utf-8")
+            self.assertEqual(trusted.main(["newest-run", "--runs-file", str(runs), "--run-id", "10"]), 4)
+
+    def test_run_lists_spanning_pages_are_ranked_whole(self):
+        old, new = self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(11, "2026-11-13T05:05:00Z")
+        with tempfile.TemporaryDirectory() as temporary:
+            first, second, empty = (Path(temporary, name) for name in ("1.json", "2.json", "3.json"))
+            first.write_text(json.dumps({"total_count": 2, "workflow_runs": [old]}), encoding="utf-8")
+            second.write_text(json.dumps({"total_count": 2, "workflow_runs": [new]}), encoding="utf-8")
+            empty.write_text(json.dumps({"total_count": 2, "workflow_runs": []}), encoding="utf-8")
+            def exit_of(*pages, run_id="10"):
+                args = ["newest-run", "--run-id", run_id]
+                for page in pages:
+                    args += ["--runs-file", str(page)]
+                with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                    return trusted.main(args)
+            self.assertEqual(exit_of(first), 4)
+            self.assertEqual(exit_of(first, second), 3)  # the newer run sits on page two
+            self.assertEqual(exit_of(first, second, run_id="11"), 0)
+            self.assertEqual(exit_of(first, empty), 2)  # a page that ends early cannot complete the list
+            second.write_text(json.dumps({"total_count": 3, "workflow_runs": [new]}), encoding="utf-8")
+            self.assertEqual(exit_of(first, second), 2)  # the total changed between pages
 
 
 class NoLinksOnTheDefaultBranchTests(unittest.TestCase):
