@@ -136,8 +136,11 @@ The host must register a Dawn bootstrap before it creates a GPU surface. See
 
 ### Build from source
 
-The renderer links one pinned Skia Graphite and Dawn build. On a Mac with Apple
-silicon:
+The renderer links one pinned Skia Graphite and Dawn build. The macOS archive
+is from release `chrome/m158-attested.2`.
+`skia-build-mac-universal-gpu-release.zip` has SHA-256 `598c45fe77d926925c7bc37c1e5e2e3dddfe08fad26f89fb0c3e3be6788f8cba`.
+
+On a Mac with Apple silicon:
 
 <!-- readme-exec: id=source-sdk-build manual=source-build-not-release-quick-start -->
 ```sh
