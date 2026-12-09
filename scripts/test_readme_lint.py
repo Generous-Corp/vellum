@@ -209,7 +209,7 @@ class Tests(unittest.TestCase):
         self.assertRegex(versions[0], r"^[0-9]+\.[0-9]+\.[0-9]+$")
         self.assertEqual(versions, [versions[0]] * 2)
         official_base = "https://github.com/Generous-Corp/vellum/releases/download"
-        invocations = re.findall(r'install\.sh"? --version [^\n]* \\\n\s*--release-base-url (\S+)', examples)
+        invocations = re.findall(r'install\.sh"? --version [^\n]* \\\n(?:\s*--install-dir "[^"]+" \\\n)?\s*--release-base-url (\S+)', examples)
         self.assertEqual(invocations, [official_base] * 2)
         for command, count in (("download", 2), ("verify-asset", 3)):
             tags = re.findall(rf"gh release {command} (\S+)", examples)

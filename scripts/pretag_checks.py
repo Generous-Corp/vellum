@@ -29,8 +29,9 @@ checkout and deleted afterwards; it is never pushed.
 The workflows are read with a small reader for their indented block mappings
 and step sequences. A named step can start with any field; its `run` must be
 a `|` block or a plain one-line command, with optional `id`, `shell`, `if` and
-a flat `env` map. An expression it cannot resolve, a step it cannot find or
-a `run` format it cannot read refuses rather than guesses.
+a flat `env` map. Step names must be single-line scalars. Flow mappings and
+scalar continuations are refused. An expression it cannot resolve, a step it
+cannot find or a `run` format it cannot read refuses rather than guesses.
 """
 
 from __future__ import annotations
@@ -149,6 +150,15 @@ def _mapping(line: str, indent: int) -> tuple[str, str] | None:
     return None
 
 
+def _inline_value(value: str, following: list[str], where: str) -> str:
+    """Refuse scalar syntax whose complete value this reader cannot decode."""
+    if value.strip().startswith(("|", ">", "&", "*", "!", "{", "[")):
+        raise PretagError(f"{where}: unsupported scalar representation")
+    if any(line.strip() and not line.lstrip().startswith("#") for line in following):
+        raise PretagError(f"{where}: unsupported scalar continuation")
+    return _scalar(value)
+
+
 def read_step(workflow: str, job: str, name: str) -> Step:
     """The step called `name` in `job`, from a workflow's text."""
     lines = workflow.splitlines()
@@ -175,13 +185,30 @@ def read_step(workflow: str, job: str, name: str) -> Step:
              if re.match(r"      -(?:[ \t]|$)", body[index])]
     matches = []
     for position, head in enumerate(heads):
-        first = body[head][7:].lstrip()
-        fields = [_mapping("        " + first, 8)] if first else []
+        after_dash = body[head][7:]
+        first = after_dash.lstrip()
+        if first and not first.startswith("#") and after_dash != " " + first:
+            raise PretagError(f"{job}: unsupported step mapping indentation")
         stop = heads[position + 1] if position + 1 < len(heads) else len(body)
-        fields.extend(_mapping(body[index], 8) for index in range(head + 1, stop))
-        step_name = next((key_value[1] for key_value in fields
-                          if key_value and key_value[0] == "name"), None)
-        if step_name is not None and _scalar(step_name) == name:
+        block = (["        " + first] if first else []) + body[head + 1:stop]
+        fields = []
+        for index, line in enumerate(block):
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if fields and line.startswith("         "):
+                continue
+            mapping = _mapping(line, 8)
+            if mapping is None or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", mapping[0]):
+                raise PretagError(f"{job}: unsupported step mapping: {line.strip()}")
+            if any(key == mapping[0] for _, key, _ in fields):
+                raise PretagError(f"{job}: duplicate step field {mapping[0]!r}")
+            fields.append((index, *mapping))
+        step_name = None
+        for field_position, (index, key, value) in enumerate(fields):
+            if key == "name":
+                next_index = fields[field_position + 1][0] if field_position + 1 < len(fields) else len(block)
+                step_name = _inline_value(value, block[index + 1:next_index], f"{job} step name")
+        if step_name == name:
             matches.append((position, head))
     if len(matches) > 1:
         raise PretagError(f"{job} has ambiguous step {name!r}")
@@ -196,6 +223,8 @@ def read_step(workflow: str, job: str, name: str) -> Step:
             line = block[index]
             mapping = _mapping(line, 8)
             if mapping is None:
+                if line.strip() and not line.lstrip().startswith("#"):
+                    raise PretagError(f"{name}: unsupported scalar continuation: {line.strip()}")
                 index += 1
                 continue
             key, value = mapping

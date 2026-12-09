@@ -296,8 +296,10 @@ printf '%s\n' "$1" >> "$HOME/walkthrough-calls"
                 run, installer_args, calls = self.run_quick_start(releases=releases, shell=shell)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertEqual(installer_args, ["https://mirror.invalid", "--version", "2.0.0",
+                                                  "--install-dir", mock.ANY,
                                                   "--release-base-url",
                                                   "https://github.com/Generous-Corp/vellum/releases/download"])
+                self.assertTrue(installer_args[4].endswith("/.local"))
                 self.assertIn("release download v2.0.0", calls)
                 self.assertIn("release verify-asset v2.0.0", calls)
 
@@ -325,6 +327,67 @@ printf '%s\n' "$1" >> "$HOME/walkthrough-calls"
         tagged = guide.split("## Tagged-release installation", 1)[1]
         recipes = re.findall(r"^```sh\n(.*?)^```", tagged, re.MULTILINE | re.DOTALL)
         return recipes[:2]
+
+    def test_convenience_recipes_launch_from_the_verified_install_prefix(self):
+        readme = next(b["command"] for b in r.parse(r.README)
+                      if b["id"] == "release-install-create-run")
+        for recipe in (readme, self.guide_install_recipes()[0]):
+            for prefix in (None, "", "custom SDK"):
+                for shell in (["/bin/sh"], ["bash", "-euo", "pipefail"]):
+                    with self.subTest(recipe=recipe, prefix=prefix, shell=shell), tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        selected = root / (prefix or ".local")
+                        (root / "bin").mkdir()
+                        stale = root / ".local/bin/vellum"
+                        stale.parent.mkdir(parents=True)
+                        self.stub(stale, "#!/bin/sh\nexit 41\n")
+                        self.stub(root / "launcher", """#!/bin/sh
+printf '%s\\n' "$0" >> "$HOME/launched"
+if [ "$1" = create ]; then mkdir -p "$4"; fi
+""")
+                        (root / "installer").write_text("""test -f "$HOME/verified" || exit 42
+printf '%s\\n' "$@" > "$HOME/installer-args"
+prefix=${VELLUM_INSTALL_DIR:-$HOME/.local}
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --install-dir) prefix=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+mkdir -p "$prefix/bin" && cp "$HOME/launcher" "$prefix/bin/vellum"
+""")
+                        self.stub(root / "bin/gh", f"""#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+root = Path(os.environ["HOME"])
+args = sys.argv[1:]
+if args[:2] == ["release", "list"]:
+    print(json.dumps([{{"tagName": "v0.1.6"}}]))
+elif args[0] == "api":
+    print(json.dumps({{"immutable": True, "assets": [{{"name": name, "state": "uploaded"}}
+          for name in ("install.sh", "install_core.py", "SHA256SUMS", "vellum-sdk-0.1.6-darwin-arm64.tar.gz")]}}))
+elif args[:2] == ["release", "download"]:
+    shutil.copyfile(root / "installer", Path(args[args.index("--dir") + 1]) / "install.sh")
+elif args[:2] == ["release", "verify-asset"]:
+    (root / "verified").touch()
+else:
+    sys.exit(43)
+""")
+                        env = self.stub_env(root)
+                        if prefix is not None:
+                            env["VELLUM_INSTALL_DIR"] = str(selected) if prefix else ""
+                        run = subprocess.run([*shell, "-c", recipe], cwd=root, env=env,
+                                             capture_output=True, text=True, timeout=20)
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                        args = (root / "installer-args").read_text().splitlines()
+                        self.assertIn("--install-dir", args)
+                        self.assertEqual(args[args.index("--install-dir") + 1], str(selected))
+                        launched = (root / "launched").read_text().splitlines()
+                        self.assertEqual(len(launched), 3 if recipe == readme else 2)
+                        self.assertEqual(set(launched), {str(selected / "bin/vellum")})
 
     def test_guide_install_recipes_stop_at_failed_mktemp(self):
         recipes = self.guide_install_recipes()
@@ -415,7 +478,9 @@ esac
                 self.assertFalse(installer_args.exists())
             else:
                 self.assertEqual(installer_args.read_text().splitlines(), [
-                    "--version", "0.1.6", "--release-base-url",
+                    "--version", "0.1.6",
+                    *(["--install-dir", str(root / ".local")] if convenience else []),
+                    "--release-base-url",
                     "https://github.com/Generous-Corp/vellum/releases/download",
                 ])
 

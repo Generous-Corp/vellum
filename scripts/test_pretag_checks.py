@@ -332,13 +332,46 @@ class Reader(unittest.TestCase):
         for check in pc.CHECKS:
             with self.subTest(check.step):
                 document = yaml.safe_load((pc.ROOT / ".github/workflows" / check.workflow).read_text())
-                expected = next(step for step in document["jobs"][check.job]["steps"]
-                                if step.get("name") == check.step)
+                position, expected = next((index, step) for index, step in
+                                          enumerate(document["jobs"][check.job]["steps"])
+                                          if step.get("name") == check.step)
                 step = pc.read_step((pc.ROOT / ".github/workflows" / check.workflow).read_text(),
                                     check.job, check.step)
                 self.assertEqual(step.run, expected["run"])
                 self.assertEqual(step.env, {key: str(value) for key, value in (expected.get("env") or {}).items()})
                 self.assertEqual(step.id, expected.get("id"))
+                self.assertEqual(step.position, position)
+                self.assertEqual(step.shell, expected.get("shell"))
+                self.assertEqual(step.condition, expected.get("if"))
+
+    def test_replay_refuses_a_continued_plain_command(self) -> None:
+        workflows = self.real_workflows()
+        text = workflows["provenance.yml"]
+        original = '        run: |\n          "$RUNNER_TEMP/docs-venv/bin/python3" -I tools/provenance/verify_current_state_docs.py\n'
+        self.assertEqual(text.count(original), 1)
+        for separator in ("\n", "\n\n", "\n          \n"):
+            changed = text.replace(original, '        run: command' + separator +
+                                   '          "$RUNNER_TEMP/docs-venv/bin/python3" -I tools/provenance/verify_current_state_docs.py\n')
+            with self.subTest(separator=separator), self.assertRaises(pc.PretagError):
+                pc.validate_replay({**workflows, "provenance.yml": changed})
+
+    def test_replay_refuses_unsupported_step_name_representations(self) -> None:
+        workflows = self.real_workflows()
+        text = workflows["provenance.yml"]
+        marker = "  observatory-verify:"
+        self.assertEqual(text.count(marker), 1)
+        name = "Verify active repository documentation"
+        for duplicate in (
+            f'      - {{name: "{name}", run: echo duplicate}}\n',
+            f'      - {{id: duplicate, name: "{name}", run: echo duplicate}}\n',
+            "      - name: >-\n          Verify active repository\n          documentation\n        run: echo duplicate\n",
+            f"      - id: duplicate\n        name: >-\n          {name}\n        run: echo duplicate\n",
+            "      - name: Verify active repository\n          documentation\n        run: echo duplicate\n",
+            f"      - # Step mapping follows.\n          name: {name}\n          run: echo duplicate\n",
+            f"      -   id: duplicate\n          name: {name}\n          run: echo duplicate\n",
+        ):
+            with self.subTest(duplicate=duplicate), self.assertRaises(pc.PretagError):
+                pc.validate_replay({**workflows, "provenance.yml": text.replace(marker, duplicate + marker)})
 
     def test_an_unknown_step_job_or_expression_refuses(self) -> None:
         text = (pc.ROOT / ".github/workflows/provenance.yml").read_text()

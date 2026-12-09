@@ -116,6 +116,7 @@ prereleases. It installs the first eligible SDK, then creates and runs an app.
 
 <!-- readme-exec: id=release-install-create-run profile=clean-release -->
 ```sh
+vellum_install_dir="${VELLUM_INSTALL_DIR:-$HOME/.local}" &&
 (
   export GH_HOST=github.com &&
   releases="$(gh release list --repo Generous-Corp/vellum --exclude-drafts \
@@ -151,9 +152,10 @@ RELEASES
   gh release verify-asset "$tag" "$bootstrap_dir/install.sh" \
     --repo Generous-Corp/vellum &&
   sh "$bootstrap_dir/install.sh" --version "${tag#v}" \
+    --install-dir "$vellum_install_dir" \
     --release-base-url https://github.com/Generous-Corp/vellum/releases/download
 ) &&
-export PATH="$HOME/.local/bin:$PATH" &&
+export PATH="$vellum_install_dir/bin:$PATH" &&
 (
   vellum --json doctor --require-target macos &&
   app_dir="$(mktemp -d)/vellum-hello" &&

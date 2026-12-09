@@ -37,6 +37,7 @@ Each step runs only if the one before it succeeded, so a failed verification
 never reaches `sh`:
 
 ```sh
+vellum_install_dir="${VELLUM_INSTALL_DIR:-$HOME/.local}" &&
 (
   export GH_HOST=github.com &&
   bootstrap_dir="$(mktemp -d)" &&
@@ -47,9 +48,10 @@ never reaches `sh`:
   gh release verify-asset v0.1.6 "$bootstrap_dir/install.sh" \
     --repo Generous-Corp/vellum &&
   sh "$bootstrap_dir/install.sh" --version 0.1.6 \
+    --install-dir "$vellum_install_dir" \
     --release-base-url https://github.com/Generous-Corp/vellum/releases/download
 ) &&
-export PATH="$HOME/.local/bin:$PATH" &&
+export PATH="$vellum_install_dir/bin:$PATH" &&
 (
   app_dir="$(mktemp -d)/vellum-hello" &&
   vellum create "Vellum Hello" --directory "$app_dir" &&
