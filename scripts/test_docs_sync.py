@@ -123,7 +123,8 @@ class Tests(unittest.TestCase):
                 """---
 on: push
 'jobs': {
-  'normal': {runs-on: ubuntu-latest, steps: [{uses: actions/checkout@v4}]},
+  'normal': {runs-on: &runner ubuntu-latest, steps: &steps [{uses: actions/checkout@v4}]},
+  "aliased": {runs-on: *runner, steps: *steps},
   "reusable": {uses: ./.github/workflows/shared.yml},
   "remote": {uses: owner/repo/.github/workflows/shared.yaml@refs/heads/main},
   "expression": {runs-on: "${{ fromJSON(vars.RUNNER_JSON) }}", steps: [{run: echo ok}]},
@@ -139,7 +140,7 @@ on: push
             )
             row = self.row("shipped", [
                 f"fixture.yml:{name}" for name in (
-                    "normal", "reusable", "remote", "expression", "sequence",
+                    "normal", "aliased", "reusable", "remote", "expression", "sequence",
                     "mapping", "group-only", "labels-only",
                 )
             ])
@@ -165,6 +166,10 @@ on: push
             "empty runner labels": f"jobs: {{fixture: {{runs-on: {{labels: []}}, {steps}}}}}\n",
             "null runner group": f"jobs: {{fixture: {{runs-on: {{group: null}}, {steps}}}}}\n",
             "duplicate runner field": f"jobs: {{fixture: {{runs-on: {{group: first, group: second}}, {steps}}}}}\n",
+            "duplicate anchored runner field": (
+                "env: {anchor: &runner {group: first, group: second}}\n"
+                f"jobs: {{fixture: {{runs-on: *runner, {steps}}}}}\n"
+            ),
             "malformed reusable reference": "jobs: {fixture: {uses: invalid}}\n",
             "remote workflow without ref": "jobs: {fixture: {uses: owner/repo/.github/workflows/shared.yml}}\n",
             "local workflow with ref": "jobs: {fixture: {uses: ./.github/workflows/shared.yml@main}}\n",

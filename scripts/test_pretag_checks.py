@@ -133,6 +133,7 @@ class Fixture(unittest.TestCase):
             "echo phase=active", "echo phase=tagged-pending")
         (self.root / ".github/workflows/provenance.yml").write_text(text)
         self.assertEqual(runner.main(), 0)
+        self.assertNotIn("Test active documentation links", self.ran())
         self.assertNotIn("Verify active repository documentation", self.ran())
 
     def test_approved_selector_cli_exports_both_audited_inputs(self) -> None:
@@ -189,6 +190,19 @@ class CheckRunsCommit(unittest.TestCase):
 
 
 class Coverage(unittest.TestCase):
+    def test_active_docs_replay_prepares_its_interpreter_before_verification(self) -> None:
+        provenance_checks = [check for check in pc.CHECKS
+                             if (check.workflow, check.job) == ("provenance.yml", "provenance-verify")]
+        steps = [check.step for check in provenance_checks]
+        prepare = "Test active documentation links"
+        verify = "Verify active repository documentation"
+        self.assertIn(prepare, steps)
+        self.assertLess(steps.index(prepare), steps.index(verify))
+        self.assertIn(provenance_checks[steps.index(prepare)].when,
+                      (None, provenance_checks[steps.index(verify)].when))
+        workflow = (pc.ROOT / ".github/workflows/provenance.yml").read_text()
+        self.assertLess(workflow.index(f"- name: {prepare}"), workflow.index(f"- name: {verify}"))
+
     def test_every_tag_only_content_check_is_listed(self) -> None:
         # Each of these can refuse a v* tag on the tagged commit's content and
         # runs only on the tag; dropping one reopens the v0.1.9 failure.

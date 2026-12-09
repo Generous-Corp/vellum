@@ -82,7 +82,7 @@ class Tests(unittest.TestCase):
             self.assertIn('"manualBlockCount": 1',evidence)
             self.assertIn('"requires-user-supplied-export"',evidence)
     def run_quick_start(self, *, releases, shell, verify_ok=True, lookup_ok=True, mktemp_ok=True):
-        """Exercise the actual README block using a credential-free release list."""
+        """Exercise the actual README block with stubbed release metadata and downloads."""
         block = next(b for b in r.parse(r.README) if b["id"] == "release-install-create-run")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -97,13 +97,13 @@ from pathlib import Path
 import sys
 
 args = sys.argv[1:]
+releases = json.loads(Path("releases.json").read_text())
 with Path("gh-calls").open("a") as log:
     log.write(" ".join(args) + "\\n")
 if args[:2] == ["release", "list"]:
     if not {lookup_ok!r}:
         print("v1.2.3" if "--jq" in args else json.dumps([{{"tagName": "v1.2.3"}}]))
         sys.exit(2)
-    releases = json.loads(Path("releases.json").read_text())
     if "--exclude-drafts" in args:
         releases = [item for item in releases if not item.get("isDraft")]
     if "--exclude-pre-releases" in args:
@@ -115,9 +115,19 @@ if args[:2] == ["release", "list"]:
         print(tags[0]["tagName"] if tags else "")
     else:
         print(json.dumps(tags))
+elif args[0] == "api":
+    assert args[1:3] == ["--hostname", "github.com"]
+    tag = args[3].removeprefix("repos/Generous-Corp/vellum/releases/tags/")
+    release = next(item for item in releases if item["tagName"] == tag)
+    names = release.get("assetNames", ["install.sh", "install_core.py", "SHA256SUMS",
+                                       f"vellum-sdk-{{tag[1:]}}-darwin-arm64.tar.gz"])
+    print(json.dumps({{"immutable": release.get("immutable", True),
+                      "assets": [{{"name": name, "state": "uploaded"}} for name in names]}}))
+    sys.exit(release.get("metadataExit", 0))
 elif args[:2] == ["release", "download"]:
     directory = Path(args[args.index("--dir") + 1])
-    (directory / "install.sh").write_text("touch installer-ran\\n")
+    (directory / "install.sh").write_text(
+        'touch installer-ran\\nprintf "%s\\\\n" "$VELLUM_RELEASE_BASE_URL" "$@" > installer-args\\n')
 elif args[:2] == ["release", "verify-asset"]:
     sys.exit({0 if verify_ok else 1})
 else:
@@ -130,9 +140,11 @@ else:
             args = ["bash", "-euo", "pipefail"] if shell == "exec" else ["bash"]
             run = subprocess.run(
                 [*args, "-c", block["command"]], cwd=root,
-                env=self.stub_env(root), capture_output=True, text=True,
+                env={**self.stub_env(root), "VELLUM_RELEASE_BASE_URL": "https://mirror.invalid"},
+                capture_output=True, text=True,
             )
-            return run, marker.exists(), calls.read_text()
+            installer_args = (root / "installer-args").read_text().splitlines() if marker.exists() else []
+            return run, installer_args, calls.read_text()
 
     @staticmethod
     def stub(path, content):
@@ -157,9 +169,11 @@ else:
         ]
         for shell in ("exec", "interactive"):
             with self.subTest(shell=shell):
-                run, ran, calls = self.run_quick_start(releases=releases, shell=shell)
+                run, installer_args, calls = self.run_quick_start(releases=releases, shell=shell)
                 self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertTrue(ran)
+                self.assertEqual(installer_args, ["https://mirror.invalid", "--version", "2.0.0",
+                                                  "--release-base-url",
+                                                  "https://github.com/Generous-Corp/vellum/releases/download"])
                 self.assertIn("release download v2.0.0", calls)
                 self.assertIn("release verify-asset v2.0.0", calls)
 
@@ -169,6 +183,8 @@ else:
             {"tagName": "v3.0.0", "isPrerelease": True},
             {"tagName": "authority/v2.1.0"},
             {"tagName": "publish-rehearsal/v2.1.0"},
+            {"tagName": "v2.1.0", "assetNames": []},
+            {"tagName": "v2.0.1", "immutable": False},
             {"tagName": "v2.0.0", "isLatest": False},
             {"tagName": "v1.9.0", "isLatest": True},
         ]
@@ -177,11 +193,24 @@ else:
                 run, ran, calls = self.run_quick_start(releases=releases, shell=shell)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertTrue(ran)
-                release_calls = calls.splitlines()[1:]
+                release_calls = [call for call in calls.splitlines()[1:] if call.startswith("release ")]
                 self.assertEqual([call.split()[:3] for call in release_calls], [
                     ["release", "download", "v2.0.0"],
                     ["release", "verify-asset", "v2.0.0"],
                 ])
+                self.assertIn("/releases/tags/v2.1.0", calls)
+                self.assertIn("/releases/tags/v2.0.0", calls)
+
+    def test_quick_start_refuses_failed_asset_metadata(self):
+        releases = [{"tagName": "v2.1.0", "metadataExit": 1}, {"tagName": "v2.0.0"}]
+        for shell in ("exec", "interactive"):
+            with self.subTest(shell=shell):
+                run, ran, calls = self.run_quick_start(releases=releases, shell=shell)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertFalse(ran)
+                self.assertIn("/releases/tags/v2.1.0", calls)
+                self.assertNotIn("v2.0.0", calls)
+                self.assertNotIn("release download", calls)
 
     def test_quick_start_bounds_the_release_search(self):
         releases = [{"tagName": f"authority/v2.0.{patch}"} for patch in range(100)]
@@ -195,11 +224,12 @@ else:
     def test_failed_verification_never_runs_the_installer(self):
         for shell in ("exec", "interactive"):
             with self.subTest(shell=shell):
-                run, ran, _ = self.run_quick_start(
+                run, ran, calls = self.run_quick_start(
                     releases=[{"tagName": "v1.2.3"}], verify_ok=False, shell=shell,
                 )
                 self.assertNotEqual(run.returncode, 0)
                 self.assertFalse(ran)
+                self.assertIn("release verify-asset v1.2.3", calls)
 
     def test_missing_tag_downloads_nothing(self):
         for shell in ("exec", "interactive"):

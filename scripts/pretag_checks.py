@@ -71,6 +71,8 @@ CHECKS = (
     Check("provenance.yml", "provenance-verify", "Resolve exact-boundary and signed-tag promotion evidence"),
     Check("provenance.yml", "provenance-verify", "Test authority protocol and negative controls"),
     Check("provenance.yml", "provenance-verify", "Resolve the exact authority lifecycle phase"),
+    Check("provenance.yml", "provenance-verify", "Test active documentation links",
+          when=("steps.authority-phase.outputs.phase", "active")),
     Check("provenance.yml", "provenance-verify", "Verify active repository documentation",
           when=("steps.authority-phase.outputs.phase", "active")),
     Check("provenance.yml", "observatory-verify", "Resolve the committed Pulp observatory cursor"),

@@ -87,6 +87,15 @@ def workflow_jobs(root: Path, workflow: str) -> set[str]:
       root = documents.first.root
       abort "expected a workflow mapping" unless root.is_a?(Psych::Nodes::Mapping)
       mappings = root.grep(Psych::Nodes::Mapping).to_h { |node| [node, mapping_entries(node)] }
+      anchors = {}
+      alias_targets = {}
+      root.each do |node|
+        if node.is_a?(Psych::Nodes::Alias)
+          alias_targets[node] = anchors.fetch(node.anchor, node)
+        elsif node.respond_to?(:anchor) && node.anchor
+          anchors[node.anchor] = node
+        end
+      end
       jobs = mappings[mappings.fetch(root)["jobs"]]
       abort "expected a jobs mapping" unless jobs
       jobs.each do |id, node|
@@ -97,8 +106,9 @@ def workflow_jobs(root: Path, workflow: str) -> set[str]:
           abort "expected job #{id.inspect} to declare exactly one of runs-on or uses"
         end
         if job.key?("runs-on")
-          abort "invalid runs-on declaration in job #{id.inspect}" unless runner_declaration?(job["runs-on"])
-          steps = job["steps"]
+          runner = alias_targets.fetch(job["runs-on"], job["runs-on"])
+          abort "invalid runs-on declaration in job #{id.inspect}" unless runner_declaration?(runner)
+          steps = alias_targets.fetch(job["steps"], job["steps"])
           unless steps.is_a?(Psych::Nodes::Sequence) && !steps.children.empty?
             abort "expected a nonempty steps sequence in job #{id.inspect}"
           end

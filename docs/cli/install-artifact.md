@@ -43,7 +43,8 @@ gh release download v0.1.6 \
   --dir "$bootstrap_dir" &&
   gh release verify-asset v0.1.6 "$bootstrap_dir/install.sh" \
     --repo Generous-Corp/vellum &&
-  sh "$bootstrap_dir/install.sh" --version 0.1.6 &&
+  sh "$bootstrap_dir/install.sh" --version 0.1.6 \
+    --release-base-url https://github.com/Generous-Corp/vellum/releases/download &&
   export PATH="$HOME/.local/bin:$PATH" &&
   app_dir="$(mktemp -d)/vellum-hello" &&
   vellum create "Vellum Hello" --directory "$app_dir" &&
@@ -52,8 +53,9 @@ gh release download v0.1.6 \
 ```
 
 The README quick start scans up to 100 recent releases, excludes drafts
-and prereleases, and takes the first `vMAJOR.MINOR.PATCH` tag. SDK releases
-are published without GitHub's latest marker. The bootstrap installs to
+and prereleases, and takes the first immutable `vMAJOR.MINOR.PATCH` release
+with all required assets. SDK releases are published without GitHub's
+latest marker. The bootstrap installs to
 `~/.local` by default.
 
 The convenience path verifies the initial bootstrap against GitHub's
@@ -96,7 +98,8 @@ bootstrap_dir="$(mktemp -d)"
   shasum -a 256 -c bootstrap.sha256
 )
 verified=$?
-test "$verified" -eq 0 && sh "$bootstrap_dir/install.sh" --version 0.1.6
+test "$verified" -eq 0 && sh "$bootstrap_dir/install.sh" --version 0.1.6 \
+  --release-base-url https://github.com/Generous-Corp/vellum/releases/download
 ```
 
 Do not replace either flow with `curl | sh`: anonymous `curl` does not perform

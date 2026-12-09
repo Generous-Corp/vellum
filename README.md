@@ -115,15 +115,25 @@ runs only if the one before it succeeded:
 ```sh
 releases="$(gh release list --repo Generous-Corp/vellum --exclude-drafts \
   --exclude-pre-releases --limit 100 --json tagName)" &&
-  tag="$(python3 -c '
-import json, re, sys
+  tag="$(python3 -I -c '
+import json, re, subprocess, sys
 
-tags = (release["tagName"] for release in json.load(sys.stdin))
-sdk_version = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
-tag = next((tag for tag in tags if sdk_version.fullmatch(tag)), None)
-if tag is None:
+for candidate in json.load(sys.stdin):
+    tag = candidate["tagName"]
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        continue
+    release = json.loads(subprocess.check_output([
+        "gh", "api", "--hostname", "github.com",
+        f"repos/Generous-Corp/vellum/releases/tags/{tag}",
+    ]))
+    required = {"install.sh", "install_core.py", "SHA256SUMS",
+                f"vellum-sdk-{tag[1:]}-darwin-arm64.tar.gz"}
+    assets = {asset["name"] for asset in release["assets"] if asset["state"] == "uploaded"}
+    if release["immutable"] is True and required <= assets:
+        print(tag)
+        break
+else:
     sys.exit("No stable Vellum SDK tag found in the release list.")
-print(tag)
 ' <<RELEASES
 $releases
 RELEASES
@@ -135,7 +145,8 @@ RELEASES
     --dir "$bootstrap_dir" &&
   gh release verify-asset "$tag" "$bootstrap_dir/install.sh" \
     --repo Generous-Corp/vellum &&
-  sh "$bootstrap_dir/install.sh" --version "${tag#v}" &&
+  sh "$bootstrap_dir/install.sh" --version "${tag#v}" \
+    --release-base-url https://github.com/Generous-Corp/vellum/releases/download &&
   export PATH="$HOME/.local/bin:$PATH" &&
   vellum --json doctor --require-target macos &&
   app_dir="$(mktemp -d)/vellum-hello" &&
