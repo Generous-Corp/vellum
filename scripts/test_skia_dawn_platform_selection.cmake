@@ -71,6 +71,25 @@ set(_work "${WORK_DIR}/skia-dawn-selection")
 file(REMOVE_RECURSE "${_work}")
 file(MAKE_DIRECTORY "${_work}")
 
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    function(assert_framework_test_arch case system host configured expected)
+        execute_process(COMMAND "${CMAKE_COMMAND}" -G "Unix Makefiles"
+            -S "${CMAKE_CURRENT_LIST_DIR}/framework_test_architecture"
+            -B "${_work}/framework-tests-${case}"
+            "-DTEST_SYSTEM=${system}" "-DTEST_HOST=${host}"
+            "-DTEST_ARCH=${configured}" "-DEXPECTED_ARCH=${expected}"
+            RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+        if(NOT result STREQUAL "0")
+            message(FATAL_ERROR "framework test architecture for ${case} failed:\n${output}${error}")
+        endif()
+    endfunction()
+
+    assert_framework_test_arch(intel Darwin arm64 x86_64 x86_64)
+    assert_framework_test_arch(intel-host Darwin x86_64 "" x86_64)
+    assert_framework_test_arch(universal Darwin arm64 "arm64;x86_64" "arm64;x86_64")
+    assert_framework_test_arch(ios iOS x86_64 x86_64 arm64)
+endif()
+
 # _lock(<out-path> KEY k [RELEASE r|NONE] [MILESTONE m] [SUFFIX .a|.lib]
 #       [SHA hex] [ASSET name] [ROOT path] [DAWN hex] [LIBRARY_DIGEST hex])
 function(_lock path)
