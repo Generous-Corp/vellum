@@ -54,6 +54,20 @@ class RowsAgainstEvidenceTest(unittest.TestCase):
         self.commit = self.evidence["builder"]["commit"]
         self.install()
 
+    def test_live_registry_retains_the_existing_renderer_rows(self) -> None:
+        # Exercise the committed files, independent of fixtures with iOS inputs.
+        expected = {"linux-x64", "linux-arm64", "windows-x64", "windows-arm64",
+                    "android-arm64-v8a", "android-x86_64"}
+        self.assertEqual(set(evidence.PLATFORM_ASSETS), expected)
+        self.assertEqual(evidence.platform_keys(ROOT), expected | {"macos-arm64"})
+        pinned = json.loads((ROOT / evidence.EVIDENCE).read_text())
+        self.assertEqual(set(pinned["platforms"]), expected)
+        for key, record in pinned["platforms"].items():
+            with self.subTest(key=key):
+                self.assertNotIn("attestation", record)
+        lock = json.loads((ROOT / drift.LOCK).read_text())
+        self.assertEqual(set(lock["platforms"]), expected | {"macos-arm64"})
+
     # -- helpers ---------------------------------------------------------
     def corrected(self) -> dict:
         rows = copy.deepcopy(self.rows)
@@ -364,6 +378,22 @@ class DeriveTest(unittest.TestCase):
             f"lib{lib}.a": hashlib.sha256(f"{root}{lib}".encode()).hexdigest()
             for lib in ("skia", "dawn_combined")
         })
+
+    def test_non_ios_rows_must_share_one_attestation(self) -> None:
+        fake = FakeRelease()
+        changed = fake.statement()
+        changed["predicate"]["runDetails"] = {"metadata": {"invocationId": "linux"}}
+        fake.set_statement(changed, only="linux-x64")
+        with self.assertRaisesRegex(evidence.DeriveError, "one shared attestation"):
+            self.derive(fake)
+
+    def test_a_non_ios_record_cannot_declare_a_separate_attestation(self) -> None:
+        record = self.derive(FakeRelease())["platforms"]["linux-x64"]
+        record["attestation"] = {"sha256": "a" * 64}
+        problems = []
+        evidence.check_evidence_record("linux-x64", record, problems)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("must use the release's shared attestation", problems[0])
 
     def test_a_manifest_whose_bytes_do_not_match_its_digest_is_refused(self) -> None:
         fake = FakeRelease()

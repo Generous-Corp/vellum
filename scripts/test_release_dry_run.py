@@ -566,7 +566,26 @@ class Gate(unittest.TestCase):
         return dry.gate(history.root, "push", before, after, runs or self.runs())
 
     def test_a_push_runs_a_dry_run_only_when_it_changes_a_release_path_file(self) -> None:
-        for path in dry.RELEASE_PATHS:
+        for path in (
+            ".github/workflows/gpu-macos.yml",
+            ".github/workflows/provenance.yml",
+            ".github/workflows/release-tag.yml",
+            ".github/workflows/sdk-release.yml",
+            "scripts/check_release_policy.py",
+            "scripts/collect_release_tag_rulesets.py",
+            "scripts/pretag_checks.py",
+            "scripts/release_dry_run.py",
+            "scripts/release_request.py",
+            "scripts/sdk_release_matrix.py",
+            "scripts/select_exact_provenance_run.py",
+            "scripts/select_release.py",
+            "scripts/verify_exact_provenance_artifact.py",
+            "scripts/verify_immutable_release_preflight.py",
+            "scripts/verify_release_assets.py",
+            "scripts/verify_release_tag.py",
+            "scripts/verify_release_tag_ruleset.py",
+            "scripts/version_at_land.py",
+        ):
             with self.subTest(path=path):
                 self.assertEqual(self.push({path: "x\n"})[0], True)
         for files in ({"docs/x.md": "x\n"}, {"scripts/release_cadence.py": "x\n"},

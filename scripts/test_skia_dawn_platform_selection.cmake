@@ -20,35 +20,10 @@ assert_platform("Windows" "ARM64" "" "windows-arm64")
 assert_platform("Android" "aarch64" "arm64-v8a" "android-arm64-v8a")
 assert_platform("Android" "x86_64" "x86_64" "android-x86_64")
 
-set(CMAKE_OSX_SYSROOT "iphoneos")
-assert_platform("iOS" "arm64" "" "ios-device-arm64")
-set(CMAKE_OSX_SYSROOT "/Xcode/SDKs/iPhoneSimulator27.0.sdk")
-assert_platform("iOS" "arm64" "" "ios-simulator-arm64")
-set(CMAKE_OSX_ARCHITECTURES arm64)
-assert_platform("iOS" "" "" "ios-simulator-arm64")
-unset(CMAKE_OSX_ARCHITECTURES)
-vellum_skia_dawn_platform_key("iOS" "x86_64" "" _quiet_key QUIET)
-if(_quiet_key)
-    message(FATAL_ERROR "The arm64 simulator pin cannot serve x86_64")
-endif()
-set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64")
-vellum_skia_dawn_platform_key("iOS" "arm64" "" _quiet_key QUIET)
-if(_quiet_key)
-    message(FATAL_ERROR "The arm64 simulator pin cannot serve a universal target")
-endif()
-unset(CMAKE_OSX_ARCHITECTURES)
-foreach(CMAKE_OSX_SYSROOT IN ITEMS "" "macosx" "/SDKs/iPhoneOS27..0.sdk" "iphonesimulator-other")
-    vellum_skia_dawn_platform_key("iOS" "arm64" "" _quiet_key QUIET)
-    if(_quiet_key)
-        message(FATAL_ERROR "Unexpected iOS SDK accepted: ${CMAKE_OSX_SYSROOT}")
-    endif()
-endforeach()
-unset(CMAKE_OSX_SYSROOT)
-
 # QUIET: an unlisted platform yields an empty key instead of an error, so an
 # optional-GPU configure on it still succeeds.
 foreach(_quiet_case IN ITEMS "Linux|riscv64|" "Linux|armv7l|" "Windows|x86|"
-        "FreeBSD|amd64|")
+        "FreeBSD|amd64|" "iOS|arm64|")
     string(REPLACE "|" ";" _quiet_args "${_quiet_case}")
     list(GET _quiet_args 0 _s)
     list(GET _quiet_args 1 _p)
@@ -240,7 +215,7 @@ endif()
 # one reads back whole: an attested release URL, an archive root and the library
 # digests the Dawn check needs.
 foreach(_platform IN ITEMS macos-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64
-        android-arm64-v8a android-x86_64 ios-device-arm64 ios-simulator-arm64)
+        android-arm64-v8a android-x86_64)
     gpu_runtime_renderer_lock_has_platform(${_platform} _has_repo)
     if(NOT _has_repo)
         message(FATAL_ERROR "the repository lock has no ${_platform} row")
@@ -326,8 +301,13 @@ set(_ios "${_work}/ios-provider")
 file(MAKE_DIRECTORY "${_ios}/cmake" "${_ios}/gpu-runtime")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/../gpu-runtime/cmake" DESTINATION "${_ios}/gpu-runtime")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/../cmake/VellumSkiaDawn.cmake"
-    "${CMAKE_CURRENT_LIST_DIR}/../cmake/VellumSkiaDawnPlatform.cmake"
     "${CMAKE_CURRENT_LIST_DIR}/../cmake/skia_dawn_provider.exports" DESTINATION "${_ios}/cmake")
+# Inject the deferred iOS row to test the provider without declaring it in the live selector.
+file(WRITE "${_ios}/cmake/VellumSkiaDawnPlatform.cmake" [=[
+function(vellum_skia_dawn_platform_key system processor android_abi output)
+    set(${output} ios-simulator-arm64 PARENT_SCOPE)
+endfunction()
+]=])
 set(_ios_key ios-simulator-arm64)
 set(_ios_root build/ios-gpu/lib/Release/simulator-arm64)
 _lock("${_ios}/gpu-runtime/renderer-lock.json" KEY "${_ios_key}" ROOT "${_ios_root}"

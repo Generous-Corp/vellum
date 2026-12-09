@@ -38,7 +38,6 @@ import json
 import re
 import sys
 import urllib.request
-from collections import Counter
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -54,8 +53,6 @@ BUILD_WORKFLOW = ".github/workflows/build-skia.yml"
 # The skia-builder asset each lock key is published as. A row naming another
 # platform's asset (swapped rows) differs from this table.
 PLATFORM_ASSETS = {
-    "ios-device-arm64": "skia-build-ios-device-arm64-gpu-release.zip",
-    "ios-simulator-arm64": "skia-build-ios-simulator-arm64-x86_64-gpu-release.zip",
     "linux-x64": "skia-build-linux-x64-gpu-release.zip",
     "linux-arm64": "skia-build-linux-arm64-gpu-release.zip",
     "windows-x64": "skia-build-win-x64-gpu-release.zip",
@@ -63,6 +60,9 @@ PLATFORM_ASSETS = {
     "android-arm64-v8a": "skia-build-android-arm64-v8a-gpu-release.zip",
     "android-x86_64": "skia-build-android-x86_64-gpu-release.zip",
 }
+
+# A release may carry a separate iOS statement. All other platforms share one.
+SEPARATE_ATTESTATION_PLATFORMS = frozenset({"ios-device-arm64", "ios-simulator-arm64"})
 
 
 def platform_keys(root: Path) -> set[str]:
@@ -110,7 +110,10 @@ def check_evidence_record(key: str, record: object, problems: list[str]) -> None
         problems.append(f"{label} asset digest is missing or malformed")
     if "attestation" in record:
         attestation = record["attestation"]
-        if not isinstance(attestation, dict) or not HEX_64.fullmatch(str(attestation.get("sha256"))):
+        if key not in SEPARATE_ATTESTATION_PLATFORMS:
+            problems.append(f"{label} must use the release's shared attestation")
+        elif not isinstance(attestation, dict) or set(attestation) != {"sha256"} \
+                or not HEX_64.fullmatch(str(attestation["sha256"])):
             problems.append(f"{label} attestation digest is missing or malformed")
     manifest = record.get("legal_manifest")
     stem = str(record.get("asset", "")).removesuffix(".zip")
@@ -311,9 +314,10 @@ def derive(repository: str, release: str, fetcher: Fetcher,
         }
     if len(builder_commits) != 1:
         raise DeriveError(f"the release's statements name different builder commits: {builder_commits}")
-    # Releases can publish separate statements for groups of assets. Keep the
-    # most common digest at the top level and record each exception on its row.
-    attestation_digest = Counter(attestations.values()).most_common(1)[0][0]
+    common = {digest for key, digest in attestations.items() if key not in SEPARATE_ATTESTATION_PLATFORMS}
+    if len(common) != 1:
+        raise DeriveError("the release must have one shared attestation for its non-iOS platforms")
+    (attestation_digest,) = common
     for key, digest in attestations.items():
         if digest != attestation_digest:
             platforms[key]["attestation"] = {"sha256": digest}

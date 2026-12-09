@@ -75,7 +75,7 @@ def write_checksums(root: Path, version: str, platforms: list[str]) -> None:
     for platform in platforms:
         sdk, _, _ = archives(version, platform)
         lines.append(checksum_line(root / "gpu" / platform / sdk))
-    (root / "trusted/SHA256SUMS").write_text("".join(sorted(lines)), encoding="utf-8")
+    (root / "trusted/SHA256SUMS").write_bytes("".join(sorted(lines)).encode("ascii"))
 
 
 def read_json(path: Path) -> dict:
@@ -101,7 +101,7 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
         if checksum_line(gpu / name) != line:
             raise ValueError(f"{platform} source installer differs: {name}")
         lines.append(line)
-    if (gpu / "SHA256SUMS").read_text(encoding="utf-8") != "".join(sorted(lines)):
+    if (gpu / "SHA256SUMS").read_bytes() != "".join(sorted(lines)).encode("ascii"):
         raise ValueError(f"{platform} source checksums differ")
 
     evidence = read_json(gpu / "web-payload.json")

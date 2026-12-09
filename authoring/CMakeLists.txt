@@ -64,7 +64,6 @@ if(VELLUM_BUILD_TESTS)
         target_link_libraries(vellum-token-theme-gpu-test PRIVATE
             Vellum::Authoring vellum-scene-capture-harness)
         set_target_properties(vellum-token-theme-gpu-test PROPERTIES
-            OSX_ARCHITECTURES arm64
             MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
             BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
         add_test(NAME vellum.gpu.token-theme

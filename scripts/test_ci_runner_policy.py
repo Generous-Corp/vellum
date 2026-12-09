@@ -27,6 +27,7 @@ EXPECTED_RUNNERS = {
     "flake-quarantine.yml": ("__hosted__", "ubuntu-latest"),
     "flake-shadow-judge.yml": ("__hosted__", "ubuntu-latest"),
     "framework-trusted-verify.yml": ("__hosted__", "ubuntu-24.04"),
+    "gpu-macos-intel.yml": ("__hosted__", "macos-15-intel"),
     "gpu-macos.yml": (
         "VELLUM_LOCAL_MACOS_RUNS_ON_JSON",
         '["macos-15"]',
@@ -266,7 +267,7 @@ GPU_GUARD = (
 # job's guard is the same guard behind !cancelled(): it runs whatever
 # decide concluded.
 GPU_JOB_GUARD = (
-    "    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || !inputs.intel_build) && ("
+    "    if: ${{ !cancelled() && ("
     + GPU_GUARD[len("    if: "):] + ") }}"
 )
 # A skip carries down the whole needs chain unless a job names its own status
@@ -1570,8 +1571,6 @@ class RunnerPolicyTests(unittest.TestCase):
                     if variable == "__hosted__":
                         self.assertEqual(line, f"runs-on: {fallback}")
                         continue
-                    if path.name == "gpu-macos.yml" and line == "runs-on: macos-15-intel":
-                        continue  # The standalone Intel dispatch has its own runner-policy test.
                     self.assertIn(f"vars.{variable}", line)
                     self.assertIn(fallback, line)
                     # Public repository: Actions are free on GitHub-hosted
@@ -1958,20 +1957,21 @@ class RunnerPolicyTests(unittest.TestCase):
 
     def test_intel_macos_is_a_standalone_advisory_dispatch(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
-        jobs = workflow_jobs(gpu)
+        advisory = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        self.assertRegex(advisory, r"(?m)^on:\n  workflow_dispatch:\n\npermissions:$")
+        jobs = workflow_jobs(advisory)
+        self.assertEqual(set(jobs), {"darwin-x64"})
         intel = jobs["darwin-x64"]
-        for line in (
-            "    if: github.event_name == 'workflow_dispatch' && inputs.intel_build",
-            "    runs-on: macos-15-intel",
-            "    timeout-minutes: 60",
-            "    continue-on-error: true",
-        ):
+        for line in ("    name: darwin-x64", "    runs-on: macos-15-intel",
+                     "    timeout-minutes: 60", "    continue-on-error: true"):
             self.assertIn(line, intel.splitlines())
         self.assertNotIn("    needs:", intel)
-        self.assertNotIn("needs.darwin-x64", gpu)
-        self.assertIn("github.event_name != 'workflow_dispatch' || !inputs.intel_build",
-                      jobs["gpu-macos-arm64"])
-        self.assertRegex(gpu, r"(?m)^      intel_build:\n[^\n]+\n        type: boolean\n        default: false$")
+        self.assertNotIn("    if:", intel)
+        for context in ("gpu-macos-arm64", "sterile-consumer"):
+            self.assertNotIn(context, advisory)
+            self.assertIn(context, workflow_jobs(gpu))
+        self.assertNotIn("darwin-x64", gpu)
+        self.assertNotIn("intel_build", gpu)
         # The mirror packager proves each unit's pinned commit is in history, so
         # a shallow checkout cannot package the Intel mirror.
         self.assertIn("fetch-depth: 0",
@@ -1982,10 +1982,24 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertIn(argument, build)
         self.assertIn("lipo -archs", build)
 
+    def test_intel_gpu_build_checks_both_default_link_consumers(self) -> None:
+        advisory = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        build = job_step_blocks(workflow_jobs(advisory)["darwin-x64"])["Build the Intel mirror"]
+        self.assertIn("-DVELLUM_BUILD_TESTS=ON", build)
+        root = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        for target in ("vellum-dawn-provider-topology-test", "vellum-legacy-config-caller-test"):
+            with self.subTest(target=target):
+                self.assertRegex(build, rf"--target[^;]+\b{target}\b")
+                self.assertIn(f"build-intel/{target}", build)
+                self.assertRegex(root, rf"target_link_libraries\({target} PRIVATE\s+Vellum::Gpu")
+                properties = re.search(rf"set_target_properties\({target} PROPERTIES([^)]*)\)", root)
+                self.assertIsNotNone(properties)
+                self.assertNotIn("OSX_ARCHITECTURES", properties[1])
+
     def test_destroyed_group_cancellation_cannot_skip_or_satisfy_a_proof(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
-        self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "darwin-x64", "decide",
+        self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide",
                                         "gpu-macos-arm64", "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
         # check, so neither proof job may depend on the helper. The proof job
@@ -3073,17 +3087,25 @@ class ReleaseShapeTests(unittest.TestCase):
                  "GITHUB_REPOSITORY": "Generous-Corp/vellum", "SOURCE_RUN_ID": "1"})
 
     def test_trusted_checksums_match_the_gpu_run_byte_for_byte(self) -> None:
-        source = (self.gpu_output / "SHA256SUMS").read_text()
+        source = (self.gpu_output / "SHA256SUMS").read_bytes()
         # The GPU run covers the archive and both installer files.
         self.assertEqual(
-            sorted(line.split("  ", 1)[1] for line in source.splitlines()),
+            sorted(line.split("  ", 1)[1] for line in source.decode("ascii").splitlines()),
             sorted([self.ARCHIVE, "install.sh", "install_core.py"]))
         result = self.run_finalizer()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((self.runner / "trusted/SHA256SUMS").read_text(), source)
+        self.assertEqual((self.runner / "trusted/SHA256SUMS").read_bytes(), source)
         self.assertEqual(
             json.loads((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").read_text()),
             {**self.manifest, "output": "/runner/web-payload"})
+
+    def test_source_checksums_with_crlf_are_refused(self) -> None:
+        sums = self.gpu_output / "SHA256SUMS"
+        sums.write_bytes(sums.read_bytes().replace(b"\n", b"\r\n"))
+        result = self.run_finalizer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("darwin-arm64 source checksums differ", result.stderr)
+        self.assertFalse((self.runner / "trusted/SHA256SUMS").exists())
 
     def test_an_archive_other_than_the_verified_one_is_refused(self) -> None:
         # The source artifact is self-consistent, but its archive is not the

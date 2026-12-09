@@ -387,24 +387,52 @@ class RendererLockDriftTest(unittest.TestCase):
         closure.write_text(json.dumps({"skia": self.platform["sha256"]}), encoding="utf-8")
         self.assertEqual(drift.check(self.root), [])
 
-    def write_platform_record(self, key: str, digest: str) -> None:
-        record = self.root / "provenance/framework/platforms" / key / "record.json"
+    def write_platform_record(self, *, indexed=True, **overrides) -> str:
+        key = "linux-arm64"
+        row = self.lock["platforms"][key]
+        relative = f"provenance/framework/platforms/{key}/record.json"
+        record = self.root / relative
         record.parent.mkdir(parents=True, exist_ok=True)
-        record.write_text(json.dumps({"renderer_asset": {"sha256": digest}}), encoding="utf-8")
+        record.write_text(json.dumps({
+            "schema": "vellum.framework-platform-closure.v1",
+            "platform": key,
+            "renderer_asset": {"name": row["asset"], "sha256": row["sha256"]},
+            **overrides,
+        }), encoding="utf-8")
+        if indexed:
+            (record.parent.parent / "index.json").write_text(json.dumps({
+                "schema": "vellum.framework-platform-index.v1",
+                "platforms": {key: relative},
+            }), encoding="utf-8")
+        return relative
 
-    def test_a_platform_record_may_hold_its_own_rows_digest(self) -> None:
-        self.write_platform_record("linux-arm64", self.lock["platforms"]["linux-arm64"]["sha256"])
+    def test_an_indexed_closure_may_hold_its_renderer_asset_digest(self) -> None:
+        self.write_platform_record()
         self.assertEqual(drift.check(self.root), [])
 
-    def test_a_platform_record_holding_another_rows_digest_is_drift(self) -> None:
-        digest = self.lock["platforms"]["windows-x64"]["archives"]["skia.lib"]
-        self.write_platform_record("linux-arm64", digest)
-        self.assert_drift(f"provenance/framework/platforms/linux-arm64/record.json: holds "
-                          f"locked digest {digest} outside its own row")
+    def test_an_unindexed_closure_cannot_copy_its_renderer_asset_digest(self) -> None:
+        relative = self.write_platform_record(indexed=False)
+        self.assert_drift(f"{relative}: holds locked digest")
 
-    def test_a_platform_record_for_an_unlocked_row_holding_a_lock_digest_is_drift(self) -> None:
-        self.write_platform_record("no-such-row", self.platform["sha256"])
-        self.assert_drift("holds locked digest")
+    def test_a_closure_with_the_wrong_schema_or_platform_cannot_copy_the_digest(self) -> None:
+        for overrides in ({"schema": "unknown"}, {"platform": "linux-x64"}):
+            with self.subTest(overrides=overrides):
+                relative = self.write_platform_record(**overrides)
+                self.assert_drift(f"{relative}: holds locked digest")
+
+    def test_a_closure_must_bind_its_locked_renderer_asset_name_and_digest(self) -> None:
+        row = self.lock["platforms"]["linux-arm64"]
+        other = self.lock["platforms"]["windows-x64"]
+        for name, digest in (("unrelated.zip", row["sha256"]), (row["asset"], other["sha256"]),
+                             (row["asset"], row["archives"]["libskia.a"])):
+            with self.subTest(name=name, digest=digest):
+                relative = self.write_platform_record(renderer_asset={"name": name, "sha256": digest})
+                self.assert_drift(f"{relative}: holds locked digest {digest}")
+
+    def test_an_indexed_closure_cannot_repeat_its_renderer_digest_in_another_field(self) -> None:
+        digest = self.lock["platforms"]["linux-arm64"]["sha256"]
+        relative = self.write_platform_record(export={"artifact_sha256": digest})
+        self.assert_drift(f"{relative}: holds locked digest {digest}")
 
     def test_a_malformed_lock_is_refused(self) -> None:
         self.edit_json(drift.LOCK, lambda lock: lock["platforms"][drift.PLATFORM]
