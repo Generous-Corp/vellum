@@ -1431,6 +1431,38 @@ class VerifyExtractionTests(unittest.TestCase):
             self.assertNotEqual(checks.get("framework_platform_exports"),
                                 {"linux-x64": f"unchanged since {landed}"})
 
+    def test_first_platform_registration_requires_export_proof_after_staging(self) -> None:
+        self.hide_ci_git_base()
+        self.platform_github(token=True)
+        records = verify_extraction.load_platform_closures()
+        with tempfile.TemporaryDirectory() as temporary:
+            root, pulp = Path(temporary) / "vellum", Path(temporary) / "pulp"
+            root.mkdir()
+            pulp.mkdir()
+            sha, blob = self.platform_pulp(pulp)
+            self.write_platform_record(root, sha, blob)
+            (root / records.INDEX).unlink()
+            (root / records.ROOT / "linux-x64/record.json").unlink()
+            os.environ["VELLUM_GIT_BASE"] = self.git_commit_all(root, "Stage the closure manifest")
+
+            def verdict():
+                return verify_extraction.framework_platform_errors(root, pulp, "origin/main", defer_identity=False)
+
+            errors, checks = verdict()
+            self.assertEqual(errors, [])
+            self.assertEqual(checks["framework_platform_records"], [])
+
+            with self.write_platform_export(root, sha, blob, claimed_sha256="a" * 64):
+                errors, checks = verdict()
+                verify_extraction.gh_download.assert_called_once()
+            self.assertTrue(any("downloaded Pulp artifact digest differs" in e for e in errors), errors)
+            self.assertIs(checks["framework_platform_records_proved"], False)
+
+            with self.write_platform_export(root, sha, blob):
+                errors, checks = verdict()
+            self.assertEqual(errors, [])
+            self.assertEqual(checks["framework_platform_exports"], {"linux-x64": "proved"})
+
     def test_a_platform_record_names_pulps_exporter_at_a_commit_on_main(self) -> None:
         self.hide_ci_git_base()
         with tempfile.TemporaryDirectory() as temporary:

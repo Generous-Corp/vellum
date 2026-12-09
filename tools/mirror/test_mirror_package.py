@@ -2097,6 +2097,37 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.assertEqual(pc.errors(repo), [])
         self.plan("linux-x64")
 
+    def test_staged_platform_paths_must_not_be_symlinks(self) -> None:
+        pc = mp.platform_closures
+        repo = self.fixture.repo
+        self.write_record()
+        platform = repo / pc.ROOT / "linux-x64"
+        manifest = platform / "foundation.json"
+        (repo / pc.INDEX).unlink()
+        (platform / "record.json").unlink()
+        self.assertEqual(pc.errors(repo), [])
+
+        target = repo / "foundation.json"
+        manifest.rename(target)
+        manifest.symlink_to(target)
+        self.assertEqual(pc.errors(repo), [f"{pc.ROOT}/linux-x64/foundation.json: staged path must not be a symlink"])
+        manifest.unlink()
+        platform.rmdir()
+
+        platform.symlink_to(repo / "missing", target_is_directory=True)
+        entry_error = f"{pc.ROOT}/linux-x64: platform entry must not be a symlink"
+        self.assertEqual(pc.errors(repo), [entry_error])
+        platform.unlink()
+
+        self.write_record()
+        target_directory = repo / "linux-x64"
+        platform.rename(target_directory)
+        platform.symlink_to(target_directory, target_is_directory=True)
+        with self.assertRaisesRegex(pc.RecordError, "platform entry must not be a symlink"):
+            pc.load_record(repo, "linux-x64")
+        (repo / pc.INDEX).unlink()
+        self.assertEqual(pc.errors(repo), [entry_error])
+
     def test_a_closure_source_framework_lacks_must_be_ported_first(self) -> None:
         self.write_record(["core/runtime/src/linux_host.cpp"])
         with self.assertRaises(mp.PlanError) as caught:

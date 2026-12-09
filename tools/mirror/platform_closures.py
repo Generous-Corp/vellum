@@ -367,6 +367,9 @@ def load_record(repo: Path, key: str) -> tuple[dict[str, Any], list[tuple[str, d
     listed = index(repo)
     if key not in listed:
         raise RecordError(f"no verified closure for platform {key}: {INDEX} lists no record for it")
+    directory = f"{ROOT}/{key}"
+    if (repo / directory).is_symlink():
+        raise RecordError(f"{directory}: platform entry must not be a symlink")
     relative = listed[key]
     record = _load_json(repo, relative, "the platform record")
     where = relative
@@ -463,8 +466,19 @@ def load_record(repo: Path, key: str) -> tuple[dict[str, Any], list[tuple[str, d
     return record, closures
 
 
+def _staged_symlink(directory: Path) -> Path | None:
+    pending = [directory]
+    while pending:
+        for path in sorted(pending.pop().iterdir()):
+            if path.is_symlink():
+                return path
+            if path.is_dir():
+                pending.append(path)
+    return None
+
+
 def errors(repo: Path) -> list[str]:
-    """Every problem with the index and the records it lists; empty when all pass or none exist."""
+    """Problems with the platform index, its records, or unindexed staging paths."""
     try:
         listed = index(repo)
     except RecordError as error:
@@ -479,10 +493,17 @@ def errors(repo: Path) -> list[str]:
     root = repo / ROOT
     if root.is_dir():
         for child in sorted(root.iterdir()):
-            if child.is_dir() and child.name not in listed:
+            if child.name in listed:
+                continue
+            if child.is_symlink():
+                found.append(f"{ROOT}/{child.name}: platform entry must not be a symlink")
+            elif child.is_dir():
                 record = child / "record.json"
                 if child.name in IDENTITIES and child.name != RECEIPT_PLATFORM \
-                        and not child.is_symlink() and not record.exists() and not record.is_symlink():
+                        and not record.is_symlink() and not record.exists():
+                    link = _staged_symlink(child)
+                    if link is not None:
+                        found.append(f"{link.relative_to(repo)}: staged path must not be a symlink")
                     continue
                 found.append(f"{ROOT}/{child.name}/ is not listed in {INDEX}")
     return found
