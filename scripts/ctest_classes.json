@@ -107,6 +107,7 @@
       "vellum.framework.plugin-view-host-key-ownership",
       "vellum.framework.plugin-view-host-modifier-keys",
       "vellum.framework.plugin-view-host-native-child",
+      "vellum.framework.plugin-view-host-prewarm",
       "vellum.framework.plugin-view-host-stationary-hover",
       "vellum.framework.plugin-view-host-text-input-frameworks",
       "vellum.framework.plugin-view-host-wheel",
