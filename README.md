@@ -15,13 +15,13 @@ The source on `main` is version 0.2.6. Published SDKs are on the
 below is generated from [`docs/status/capabilities.yaml`](docs/status/capabilities.yaml).
 "Shipped" identifies a published SDK. "Partial" identifies a target whose
 commands depend on the installed SDK's capabilities. The CI column links to
-related workflow jobs. "In progress" means work is under way, whether or not
-CI covers it yet. "Planned" means not started.
+job declarations in the workflow files. "In progress" means work is under way,
+whether or not CI covers it yet. "Planned" means not started.
 
 <!-- docs-sync: capabilities:start -->
 | Platform | Status | What ships | Not yet | CI check |
 | --- | --- | --- | --- | --- |
-| macOS 13.3+ on Apple silicon | shipped | SDK archive: `vellum` CLI, CMake package, Skia Graphite on Dawn and Metal, `@vellum/ui` runtime, `.app` packaging. GPU runtime and `VellumRmlUiNative` as separate archives. The installer needs a macOS 15+ host. | Notarized packages: `vellum package` makes an ad-hoc-signed `.app`. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
+| macOS on Apple silicon | shipped | SDK archive: `vellum` CLI, CMake package, Skia Graphite on Dawn and Metal, `@vellum/ui` runtime, `.app` packaging. GPU runtime and `VellumRmlUiNative` as separate archives. The installer and CLI-generated `.app` bundles require macOS 15.0 or later. | Notarized packages: `vellum package` makes an ad-hoc-signed `.app`. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
 | Browser (WebAssembly) | partial | With web support in the installed SDK, `--target web` builds, tests, runs and packages a static site. | GPU rendering. Web capture requires an SDK with a web capture backend and a compatible browser. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
 | Windows | in progress | No published SDK. | Renderer, windowing, SDK archive. | [`windows`](.github/workflows/windows.yml) |
 | Linux | in progress | No published SDK. | Renderer, windowing, SDK archive. | [`linux`](.github/workflows/linux.yml) |
@@ -66,11 +66,13 @@ for browser target availability.
 
 ## Getting started
 
-You need a Mac with Apple silicon on macOS 15 or later (the apps you build run
-on macOS 13.3 or later), Python 3.9 or later, and
-[GitHub CLI](https://cli.github.com/) 2.75 or later, signed in with
+You need a Mac with Apple silicon on macOS 15.0 or later, Python 3.9 or later,
+and [GitHub CLI](https://cli.github.com/) 2.75 or later, signed in with
 `gh auth login` or given `GH_TOKEN`. The SDK bundles its own Node runtime and
 build tools.
+
+CLI-generated `.app` bundles require macOS 15.0 or later.
+The SDK's CMake libraries target macOS 13.3 or later.
 
 Check the machine:
 
@@ -122,12 +124,14 @@ RELEASES
   vellum run --no-build
 ```
 
-SDK releases are published without GitHub's "latest" marker. The block scans
-up to 100 releases in newest-first order, excluding drafts and prereleases,
-and takes the first `vMAJOR.MINOR.PATCH` tag. The bootstrap
-script runs only after it passes GitHub's immutable-release attestation, and it
-checks the SDK archive against the release's `SHA256SUMS` before installing
-into `~/.local`. `vellum create` builds the app
+Installation requires a published, immutable SDK release with a
+`vMAJOR.MINOR.PATCH` tag and the required assets (`install.sh`, `install_core.py`,
+`SHA256SUMS`, and the target SDK archive). SDK releases are published without
+GitHub's "latest" marker. The block scans up to 100 releases in newest-first
+order, excluding drafts and prereleases, and selects the first tag of that
+form. The bootstrap script runs only after it passes GitHub's immutable-release
+verification. It checks the SDK archive against the release's `SHA256SUMS`
+before installing into `~/.local`. `vellum create` builds the app
 and runs a smoke scenario before `vellum run` opens it.
 [Application projects](docs/app-project.md) describes the project layout and
 commands. [SDK artifact and installer contract](docs/cli/install-artifact.md)

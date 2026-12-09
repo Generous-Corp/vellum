@@ -35,10 +35,13 @@ vellum package --target macos --output dist
 `vellum dev --target macos` watches the project, rebuilds and reloads until
 you stop it, so run it in its own terminal. See [Development loop](cli/dev.md).
 
-`vellum create` scaffolds, builds, and runs a finite smoke scenario, and fails
-if any step fails. Pass `--run` to launch the app after that. The packaged host
-must report Skia Graphite over Dawn on Metal, no fallback, semantic interaction
-routing, and non-blank output. The macOS package is an ad-hoc-signed `.app`.
+With a runnable target in the installed SDK, `vellum create` scaffolds, builds,
+and runs a finite smoke scenario. It uses macOS when both macOS and web are
+available. Pass `--run` to launch after validation. Without a runnable target,
+plain `vellum create` scaffolds the project and reports validation as unavailable.
+The macOS host must report Skia Graphite over Dawn on Metal, semantic interaction
+routing, and non-blank output without fallback. The macOS package is an
+ad-hoc-signed `.app`.
 
 To start from a Pulp Figma-plugin export:
 
@@ -55,8 +58,13 @@ evidence. The accepted source formats are listed in
 repairs project-local SDK material that can be changed safely and gives one
 instruction for OS-owned or licensed prerequisites.
 
-Backends are found through `VELLUM_SDK_ROOT`, `VELLUM_BACKEND`, or `PATH`. An
-SDK built without the pinned renderer offers only import and reimport.
+Backends are found through `VELLUM_SDK_ROOT`, `VELLUM_BACKEND`, or `PATH`.
+Native macOS application commands require the pinned renderer and the native
+app payload. The installed `metadata.json` lists commands per target under
+`capabilities.targets`. A complete WebAssembly payload supports
+`build`, `run`, `test`, `capture`, and `package` for `--target web` without the
+native renderer. Web capture also needs a compatible browser. Import and
+reimport depend on the installed design import backend.
 
 ## Layout
 

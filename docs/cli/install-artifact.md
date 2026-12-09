@@ -2,10 +2,13 @@
 
 The repository builds a reproducible local artifact, and the installer supports
 local development, verified local archive, and an exact-version release mode.
-The commands below use the published, immutable `v0.1.6` release of
-`Generous-Corp/vellum` as an example; substitute any tag from the
-[releases page](https://github.com/Generous-Corp/vellum/releases), where the
-newest is listed first. The source tree identifies as `0.2.6`.
+The commands below use the published, immutable `v0.1.6` SDK release as an
+example. Choose another published, immutable SDK release from the
+[releases page](https://github.com/Generous-Corp/vellum/releases) with a
+`vMAJOR.MINOR.PATCH` tag and the required assets (`install.sh`, `install_core.py`,
+`SHA256SUMS`, and the target SDK archive). Use the full tag for `gh release`
+and the same version without the `v` for `install.sh --version`. The source
+tree identifies as `0.2.6`.
 The name `v0.1.7` is retired and is never reused; [`provenance/retired-release-tags.json`](../../provenance/retired-release-tags.json)
 records why, and `scripts/verify_release_tag.py` refuses any retired tag.
 `v0.1.8` and `v0.1.9` are retired too: their tags stay in place, frozen, but no
@@ -14,12 +17,13 @@ release was published from either and none will be.
 ## Tagged-release installation
 
 Installing the application SDK requires an arm64 Mac running macOS 15.0 or
-newer (`install.sh` refuses older hosts) plus Python 3.9 or newer. Applications
-built with it target macOS 13.3 or newer. Install
+newer (`install.sh` refuses older hosts) plus Python 3.9 or newer.
+CLI-generated `.app` bundles require macOS 15.0 or later.
+The SDK's CMake libraries target macOS 13.3 or later. Install
 [GitHub CLI 2.75.0 or newer](https://cli.github.com/) and authenticate with
 `gh auth login`, or provide `GH_TOKEN`/`GITHUB_TOKEN` for unattended use. The
 minimum version provides the immutable-release verification commands required
-by the installer. The fastest authenticated path is:
+by the installer.
 
 Verified archive and release installation is currently exposed only through
 `install.sh` on the supported macOS target. `install.ps1` supports explicit

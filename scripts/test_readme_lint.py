@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import re
 import unittest
 
 
@@ -40,6 +41,65 @@ class Tests(unittest.TestCase):
         self.assertIn("JavaScriptCore", scripted_ui)
         self.assertNotIn("QuickJS", features)
         self.assertNotIn("V8", features)
+
+    def test_documented_macos_floors_match_the_app_and_library_sources(self) -> None:
+        root = readme_lint.ROOT
+        backend = (root / "cli/vellum_native_backend.py").read_text(encoding="utf-8")
+        cmake = (root / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn('"LSMinimumSystemVersion": MACOS_MINIMUM_VERSION', backend)
+        app_minimum = re.findall(r'^MACOS_MINIMUM_VERSION = "([0-9.]+)"$', backend, re.M)
+        library_minimum = re.findall(
+            r'^set\(VELLUM_MACOS_DEPLOYMENT_TARGET "([0-9.]+)"\)$', cmake, re.M,
+        )
+        self.assertEqual(len(app_minimum), 1)
+        self.assertEqual(len(library_minimum), 1)
+        app_floor = f"CLI-generated .app bundles require macOS {app_minimum[0]} or later."
+        library_floor = f"The SDK's CMake libraries target macOS {library_minimum[0]} or later."
+        guide = (root / "docs/cli/install-artifact.md").read_text(encoding="utf-8")
+        for document in (self.readme, guide):
+            prose = " ".join(document.replace("`", "").split())
+            with self.subTest(document=document.splitlines()[0]):
+                self.assertIn(app_floor, prose)
+                self.assertIn(library_floor, prose)
+        macos_row = next(
+            line for line in self.readme.splitlines()
+            if line.startswith("| macOS on Apple silicon | shipped |")
+        )
+        self.assertIn(f"`.app` bundles require macOS {app_minimum[0]} or later.", macos_row)
+
+    def test_release_install_docs_require_immutable_sdk_assets(self) -> None:
+        guide = (readme_lint.ROOT / "docs/cli/install-artifact.md").read_text(encoding="utf-8")
+        for document in (self.readme, guide):
+            prose = " ".join(document.split())
+            with self.subTest(document=document.splitlines()[0]):
+                self.assertIn("published, immutable SDK release", prose)
+                self.assertIn(
+                    "`vMAJOR.MINOR.PATCH` tag and the required assets (`install.sh`, "
+                    "`install_core.py`, `SHA256SUMS`, and the target SDK archive)",
+                    prose,
+                )
+                self.assertNotIn("any tag", prose)
+        examples = guide.split("## Tagged-release installation", 1)[1].split("\n## ", 1)[0]
+        versions = re.findall(r"install\.sh\" --version (\S+)", examples)
+        self.assertEqual(len(versions), 2)
+        self.assertRegex(versions[0], r"^[0-9]+\.[0-9]+\.[0-9]+$")
+        self.assertEqual(versions, [versions[0]] * 2)
+        for command, count in (("download", 2), ("verify-asset", 3)):
+            tags = re.findall(rf"gh release {command} (\S+)", examples)
+            self.assertEqual(tags, [f"v{versions[0]}"] * count)
+
+    def test_app_guide_scopes_the_renderer_requirement_to_macos(self) -> None:
+        guide = (readme_lint.ROOT / "docs/app-project.md").read_text(encoding="utf-8")
+        prose = " ".join(guide.split())
+        self.assertIn("Native macOS application commands require the pinned renderer", prose)
+        self.assertIn("`capabilities.targets`", prose)
+        self.assertIn(
+            "A complete WebAssembly payload supports `build`, `run`, `test`, "
+            "`capture`, and `package` for `--target web` without the native renderer.",
+            prose,
+        )
+        self.assertNotIn("only import and reimport", prose)
+        self.assertIn("With a runnable target in the installed SDK, `vellum create`", prose)
 
     def test_repository_readme(self) -> None:
         readme_lint.validate(self.readme)

@@ -25,7 +25,7 @@ STATUSES = {"shipped", "partial", "in progress", "planned"}
 NEEDS_EVIDENCE = {"shipped", "partial"}
 # A planned row has no work, so it has no check.
 NO_EVIDENCE = {"planned"}
-# Evidence is `<workflow file>:<job id>`, checked against the workflow.
+# Evidence names a declared job. The workflow-lint check covers Actions semantics.
 EVIDENCE = re.compile(r"(?P<workflow>[a-z0-9-]+\.yml):(?P<job>[A-Za-z0-9_-]+)\Z")
 CELL_FORBIDDEN = re.compile(r"[|\r\n]")
 START = "<!-- docs-sync: capabilities:start -->"
@@ -44,11 +44,41 @@ def workflow_jobs(root: Path, workflow: str) -> set[str]:
         raise Error(f"evidence workflow {workflow} cannot be read: {error}") from error
     # Psych's syntax tree preserves duplicate keys for validation before lookup.
     parser = r"""
+      STRING_TAG = "tag:yaml.org,2002:str"
+      SCANNER = Psych::ScalarScanner.new(Psych::ClassLoader::Restricted.new([], []))
+      WORKFLOW_PATH = %r{\.github/workflows/[^/\s@]+\.ya?ml}
+      REUSABLE = %r{\A(?:\./#{WORKFLOW_PATH}|[\w.-]+/[\w.-]+/#{WORKFLOW_PATH}@[^\s@]+)\z}
+
       def mapping_entries(node)
         node.children.each_slice(2).each_with_object({}) do |(key, value), entries|
           abort "expected a scalar mapping key at line #{key.start_line + 1}" unless key.scalar?
           abort "duplicate key #{key.value.inspect} at line #{key.start_line + 1}" if entries.key?(key.value)
           entries[key.value] = value
+        end
+      end
+
+      def nonempty_string?(node)
+        return false unless node.is_a?(Psych::Nodes::Scalar) && !node.value.strip.empty?
+        return node.tag == STRING_TAG if node.tag
+        !node.plain || SCANNER.tokenize(node.value).is_a?(String)
+      rescue Psych::DisallowedClass
+        false
+      end
+
+      def runner_labels?(node)
+        return nonempty_string?(node) unless node.is_a?(Psych::Nodes::Sequence)
+        !node.children.empty? && node.children.all? { |label| nonempty_string?(label) }
+      end
+
+      def runner_declaration?(node)
+        return runner_labels?(node) unless node.is_a?(Psych::Nodes::Mapping)
+        entries = mapping_entries(node)
+        !entries.empty? && entries.all? do |key, value|
+          case key
+          when "group" then nonempty_string?(value)
+          when "labels" then runner_labels?(value)
+          else false
+          end
         end
       end
 
@@ -63,7 +93,17 @@ def workflow_jobs(root: Path, workflow: str) -> set[str]:
         abort "invalid job id #{id.inspect}" unless id.match?(/\A[A-Za-z_][A-Za-z0-9_-]*\z/)
         job = mappings[node]
         abort "expected job #{id.inspect} to be a mapping" unless job
-        abort "expected job #{id.inspect} to declare runs-on or uses" unless job.key?("runs-on") || job.key?("uses")
+        unless job.key?("runs-on") ^ job.key?("uses")
+          abort "expected job #{id.inspect} to declare exactly one of runs-on or uses"
+        end
+        if job.key?("runs-on")
+          abort "invalid runs-on declaration in job #{id.inspect}" unless runner_declaration?(job["runs-on"])
+        else
+          reference = job["uses"]
+          unless nonempty_string?(reference) && REUSABLE.match?(reference.value)
+            abort "invalid reusable workflow reference in job #{id.inspect}"
+          end
+        end
       end
       puts JSON.generate(jobs.keys)
     """

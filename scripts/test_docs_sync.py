@@ -28,8 +28,8 @@ class Tests(unittest.TestCase):
     def test_stale_generated_table_is_detected(self) -> None:
         current = docs_sync.README.read_text(encoding="utf-8")
         stale = current.replace(
-            "| macOS 13.3+ on Apple silicon | shipped |",
-            "| macOS 13.3+ on Apple silicon | planned |",
+            "| macOS on Apple silicon | shipped |",
+            "| macOS on Apple silicon | planned |",
             1,
         )
         self.assertNotEqual(
@@ -42,7 +42,7 @@ class Tests(unittest.TestCase):
 
     def test_stale_control_targets_the_generated_table(self) -> None:
         current = docs_sync.README.read_text(encoding="utf-8")
-        self.assertIn("| macOS 13.3+ on Apple silicon | shipped |", current)
+        self.assertIn("| macOS on Apple silicon | shipped |", current)
 
     def write_rows(self, directory: str, rows: list[dict]) -> Path:
         path = Path(directory) / "status.yaml"
@@ -106,7 +106,7 @@ class Tests(unittest.TestCase):
                     row = self.row("shipped", ["fixture.yml:second"])
                     self.assertEqual(docs_sync.load(self.write_rows(directory, [row]), root), [row])
 
-    def test_workflow_jobs_accept_quoted_flow_and_reusable_jobs(self) -> None:
+    def test_workflow_jobs_accept_runner_and_reusable_declarations(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             workflows = root / docs_sync.WORKFLOWS
@@ -114,11 +114,22 @@ class Tests(unittest.TestCase):
             (workflows / "fixture.yml").write_text(
                 "---\n"
                 "'jobs': {'normal': {runs-on: ubuntu-latest, steps: [{run: echo ok}]}, "
-                '"reusable": {uses: ./.github/workflows/shared.yml}} # jobs\n'
+                '"reusable": {uses: ./.github/workflows/shared.yml}, '
+                '"remote": {uses: owner/repo/.github/workflows/shared.yaml@refs/heads/main}, '
+                '"expression": {runs-on: "${{ fromJSON(matrix.runner) }}"}, '
+                '"sequence": {runs-on: [self-hosted, "${{ matrix.arch }}"]}, '
+                '"mapping": {runs-on: {group: gpu, labels: [self-hosted, macOS]}}, '
+                '"group-only": {runs-on: {group: "${{ inputs.group }}"}}, '
+                '"labels-only": {runs-on: {labels: "${{ inputs.labels }}"}}} # jobs\n'
                 "...\n",
                 encoding="utf-8",
             )
-            row = self.row("shipped", ["fixture.yml:normal", "fixture.yml:reusable"])
+            row = self.row("shipped", [
+                f"fixture.yml:{name}" for name in (
+                    "normal", "reusable", "remote", "expression", "sequence",
+                    "mapping", "group-only", "labels-only",
+                )
+            ])
             self.assertEqual(docs_sync.load(self.write_rows(directory, [row]), root), [row])
 
     def test_workflow_evidence_rejects_invalid_jobs_and_documents(self) -> None:
@@ -130,6 +141,19 @@ class Tests(unittest.TestCase):
             "sequence job": "jobs: {fixture: [runner]}\n",
             "empty job mapping": "jobs: {fixture: {}}\n",
             "non-job mapping": "jobs: {fixture: {name: label only}}\n",
+            "null runner": "jobs: {fixture: {runs-on: null}}\n",
+            "omitted runner": "jobs:\n  fixture:\n    runs-on:\n",
+            "boolean runner": "jobs: {fixture: {runs-on: true}}\n",
+            "empty runner": "jobs: {fixture: {runs-on: ''}}\n",
+            "null runner label": "jobs: {fixture: {runs-on: [self-hosted, null]}}\n",
+            "wrong runner mapping": "jobs: {fixture: {runs-on: {runner: ubuntu-latest}}}\n",
+            "empty runner labels": "jobs: {fixture: {runs-on: {labels: []}}}\n",
+            "null runner group": "jobs: {fixture: {runs-on: {group: null}}}\n",
+            "duplicate runner field": "jobs: {fixture: {runs-on: {group: first, group: second}}}\n",
+            "malformed reusable reference": "jobs: {fixture: {uses: invalid}}\n",
+            "remote workflow without ref": "jobs: {fixture: {uses: owner/repo/.github/workflows/shared.yml}}\n",
+            "local workflow with ref": "jobs: {fixture: {uses: ./.github/workflows/shared.yml@main}}\n",
+            "both job kinds": "jobs: {fixture: {runs-on: ubuntu-latest, uses: ./.github/workflows/shared.yml}}\n",
             "invalid job id": "jobs: {fixture: {runs-on: ubuntu-latest}, "
                 "9invalid: {runs-on: ubuntu-latest}}\n",
             "non-scalar job id": "jobs: {[fixture]: {runs-on: ubuntu-latest}, "

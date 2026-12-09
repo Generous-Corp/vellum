@@ -3,9 +3,9 @@
   "rows": [
     {
       "id": "macos-arm64",
-      "label": "macOS 13.3+ on Apple silicon",
+      "label": "macOS on Apple silicon",
       "status": "shipped",
-      "ships": "SDK archive: `vellum` CLI, CMake package, Skia Graphite on Dawn and Metal, `@vellum/ui` runtime, `.app` packaging. GPU runtime and `VellumRmlUiNative` as separate archives. The installer needs a macOS 15+ host.",
+      "ships": "SDK archive: `vellum` CLI, CMake package, Skia Graphite on Dawn and Metal, `@vellum/ui` runtime, `.app` packaging. GPU runtime and `VellumRmlUiNative` as separate archives. The installer and CLI-generated `.app` bundles require macOS 15.0 or later.",
       "missing": "Notarized packages: `vellum package` makes an ad-hoc-signed `.app`.",
       "evidence": ["gpu-macos.yml:gpu-macos-arm64", "gpu-macos.yml:sterile-consumer"]
     },
