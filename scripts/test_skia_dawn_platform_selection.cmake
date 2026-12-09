@@ -90,6 +90,28 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
     assert_framework_test_arch(ios iOS x86_64 x86_64 arm64)
 endif()
 
+# A target pinned to arm64 cannot link the x86_64 slices an Intel configure
+# builds, so only the configured CMAKE_OSX_ARCHITECTURES may pick the slice.
+# The iOS consumer package is the one place that fixes its own architecture.
+get_filename_component(_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+file(GLOB_RECURSE _cmake_lists RELATIVE "${_root}" "${_root}/CMakeLists.txt" "${_root}/*/CMakeLists.txt")
+set(_pinned "")
+foreach(_file IN LISTS _cmake_lists)
+    if(_file MATCHES "^(build[^/]*|scripts|external|framework/external|tools/mirror/consumer)/")
+        continue()
+    endif()
+    file(STRINGS "${_root}/${_file}" _pins REGEX "^[ \t]*OSX_ARCHITECTURES[ \t]+arm64[ \t]*$")
+    if(_pins)
+        list(APPEND _pinned "${_file}")
+    endif()
+endforeach()
+if(NOT _cmake_lists)
+    message(FATAL_ERROR "the architecture-pin scan found no CMakeLists.txt files")
+endif()
+if(_pinned)
+    message(FATAL_ERROR "targets pinned to OSX_ARCHITECTURES arm64: ${_pinned}")
+endif()
+
 # _lock(<out-path> KEY k [RELEASE r|NONE] [MILESTONE m] [SUFFIX .a|.lib]
 #       [SHA hex] [ASSET name] [ROOT path] [DAWN hex] [LIBRARY_DIGEST hex])
 function(_lock path)

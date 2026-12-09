@@ -15,7 +15,6 @@ target_compile_features(vellum-design-debug PRIVATE cxx_std_20)
 target_include_directories(vellum-design-debug PRIVATE ${_vellum_design_debug_includes})
 target_link_libraries(vellum-design-debug PRIVATE Vellum::MirrorView_script)
 set_target_properties(vellum-design-debug PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     INSTALL_RPATH "@loader_path/../mirror/${CMAKE_INSTALL_LIBDIR};@loader_path/../${CMAKE_INSTALL_LIBDIR}")
 install(TARGETS vellum-design-debug RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -31,7 +30,6 @@ if(VELLUM_BUILD_TESTS)
     set_target_properties(vellum-design-debug-contracts-test PROPERTIES
         CXX_STANDARD 20
         CXX_STANDARD_REQUIRED ON
-        OSX_ARCHITECTURES arm64
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
         BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
     add_test(NAME vellum.design-debug-contracts COMMAND vellum-design-debug-contracts-test)

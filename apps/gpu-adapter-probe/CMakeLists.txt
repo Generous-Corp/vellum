@@ -5,7 +5,6 @@ target_compile_features(vellum-gpu-adapter-probe-rules PUBLIC cxx_std_20)
 target_include_directories(vellum-gpu-adapter-probe-rules PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(vellum-gpu-adapter-probe-rules PUBLIC Vellum::Gpu)
 set_target_properties(vellum-gpu-adapter-probe-rules PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
 
 add_executable(vellum-gpu-adapter-probe main.cpp)
@@ -15,7 +14,6 @@ target_link_libraries(vellum-gpu-adapter-probe PRIVATE
     Vellum::Gpu
     Vellum::DawnHeaders)
 set_target_properties(vellum-gpu-adapter-probe PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>"
     INSTALL_RPATH "@executable_path/../lib;@executable_path/../Frameworks")

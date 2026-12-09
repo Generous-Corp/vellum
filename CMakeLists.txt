@@ -406,7 +406,6 @@ if(VELLUM_BUILD_TESTS)
         target_link_libraries(vellum-dawn-provider-topology-test PRIVATE
             Vellum::Gpu Vellum::DawnHeaders)
         set_target_properties(vellum-dawn-provider-topology-test PROPERTIES
-            OSX_ARCHITECTURES arm64
             MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
             BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
         add_test(NAME vellum.dawn-provider-bootstrap
@@ -460,7 +459,6 @@ if(VELLUM_BUILD_TESTS)
             "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/legacy_include")
         target_link_libraries(vellum-legacy-config-caller-test PRIVATE Vellum::Gpu)
         set_target_properties(vellum-legacy-config-caller-test PROPERTIES
-            OSX_ARCHITECTURES arm64
             MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
             BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
         add_test(NAME vellum.legacy-config-caller
@@ -933,7 +931,6 @@ if(VELLUM_BUILD_TESTS)
         if(_vellum_js_bytecode_generator AND TARGET "${_vellum_js_bytecode_generator}")
             set_target_properties("${_vellum_js_bytecode_generator}" PROPERTIES
                 CXX_STANDARD 20
-                OSX_ARCHITECTURES arm64
                 MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
             if(TARGET vellum-skia-dawn-provider)
                 set_target_properties("${_vellum_js_bytecode_generator}" PROPERTIES
