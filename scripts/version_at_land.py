@@ -362,7 +362,16 @@ def version_landing(root: Path, commit: str) -> str:
             raise VersionError(f"git's answers break first-parent continuity at {chain[index]}")
     # An independent reading of which first-parent commits changed the file binds each
     # equal/unequal pair to its commit: two rows that agree on the wrong object cannot hide a bump.
-    changed = set(git(root, "rev-list", "--first-parent", "--full-history", commit, "--", CMAKELISTS).split())
+    # Compared by blob ID, so a mode-only change to the file is not a change.
+    changed: set[str] = set()
+    current = ""
+    for line in git(root, "log", "--first-parent", "--diff-merges=first-parent", "--root", "--no-renames", "--raw",
+                    "--no-abbrev", "--format=commit %H", commit, "--", CMAKELISTS).splitlines():
+        if line.startswith("commit "):
+            current = line.split()[1]
+        elif match := re.fullmatch(r":\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) [A-Z]\t" + re.escape(CMAKELISTS), line):
+            if match[1] != match[2]:
+                changed.add(current)
     for index, entry in enumerate(chain):
         mine, parent = objects[2 * index], objects[2 * index + 1]
         if mine is None:

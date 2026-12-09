@@ -292,6 +292,15 @@ class VersionLanding(unittest.TestCase):
             self.assertEqual(val.version_landing(repo.root, tip), landing)
         self.assertEqual(sum(call.args[0] == batch for call in run.call_args_list), 1)
 
+    def test_a_mode_only_change_after_the_bump_still_finds_the_bump(self) -> None:
+        repo = Repo(self)
+        landing = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        os.chmod(repo.root / "CMakeLists.txt", 0o755)
+        repo.git("add", "-A")
+        repo.git("commit", "-q", "-m", "build: mark CMakeLists executable")
+        tip = repo.git("rev-parse", "HEAD")
+        self.assertEqual(val.version_landing(repo.root, tip), landing)
+
     def test_inconsistent_batch_cannot_select_an_older_bump(self) -> None:
         repo = Repo(self)
         older = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
