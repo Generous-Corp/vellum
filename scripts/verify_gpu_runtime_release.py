@@ -64,6 +64,12 @@ def require(condition: bool, message: str) -> None:
         raise ReleaseError(message)
 
 
+def reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    record = dict(pairs)
+    require(len(record) == len(pairs), "duplicate JSON key in the validated gpu-runtime record")
+    return record
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -195,11 +201,12 @@ def finalize(gpu_dir: Path, record_path: Path, version: str, source_commit: str,
     """Bind the archive the finalizer publishes to the validated record, and write
     the published checksum from those bytes."""
     require(platform == TARGET, f"gpu-runtime release finalization is unqualified for {platform}")
-    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record = json.loads(record_path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
     name = archive_name(version, platform)
-    for key, expected in (("schema", SCHEMA), ("ok", True), ("archive", name), ("version", version),
-                          ("target", platform), ("source_commit", source_commit), ("checked_against_source", True),
-                          ("gpu_adapter_required", True), ("device_api_closure", "ok")):
+    for key in ("ok", "checked_against_source", "gpu_adapter_required"):
+        require(record.get(key) is True, f"the validated gpu-runtime record {key} differs")
+    for key, expected in (("schema", SCHEMA), ("archive", name), ("version", version),
+                          ("target", platform), ("source_commit", source_commit), ("device_api_closure", "ok")):
         require(record.get(key) == expected, f"the validated gpu-runtime record {key} differs")
     archive = gpu_dir / name
     require(archive.is_file() and not archive.is_symlink(), f"the release-shaped artifact has no {name}")

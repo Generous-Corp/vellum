@@ -252,10 +252,24 @@ class Finalize(Fixture):
             release.finalize(self.gpu, record, VERSION, COMMIT, self.root / "out")
 
     def test_a_record_for_another_release_or_without_its_checks_is_refused(self):
+        out = self.root / "out"
         for key, value in (("version", "0.1.10"), ("source_commit", "b" * 40), ("ok", False),
-                           ("gpu_adapter_required", False), ("device_api_closure", "skipped"), ("schema", "x")):
-            with self.subTest(key=key), self.assertRaises(release.ReleaseError):
-                release.finalize(self.gpu, self.record(**{key: value}), VERSION, COMMIT, self.root / "out")
+                           ("gpu_adapter_required", False), ("device_api_closure", "skipped"), ("schema", "x"),
+                           ("ok", 1.0), ("checked_against_source", 1.0), ("gpu_adapter_required", 1.0)):
+            with self.subTest(key=key, value=value):
+                with self.assertRaisesRegex(release.ReleaseError, f"{key} differs"):
+                    release.finalize(self.gpu, self.record(**{key: value}), VERSION, COMMIT, out)
+                self.assertFalse(out.exists())
+
+    def test_a_record_with_duplicate_members_is_refused(self):
+        out = self.root / "out"
+        for member in ('"ok": false', '"target": "linux-x64"'):
+            with self.subTest(member=member):
+                record = self.record()
+                record.write_text("{" + member + ", " + record.read_text()[1:])
+                with self.assertRaisesRegex(release.ReleaseError, "duplicate JSON key"):
+                    release.finalize(self.gpu, record, VERSION, COMMIT, out)
+                self.assertFalse(out.exists())
 
 
 class Workflow(unittest.TestCase):
