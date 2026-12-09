@@ -3300,6 +3300,8 @@ class ReleaseShapeTests(unittest.TestCase):
                        (("mirror", "inertness", "findings", "plugin-view-host-exports"), []),
                        (("checks", "unknown"), True), (("mirror", "origin_commit"), "d" * 40),
                        (("mirror", "inertness", "schema"), "other"), (("mirror",), []), (("rmlui",), []),
+                       (("mirror", "consumer_output"), "failed"), (("rmlui", "consumer_output"), "failed"),
+                       (("mirror", "export_id"), None), (("mirror", "mirror_sha"), None),
                        (("claims", "authoring", "scenario_v1", "maximum_steps"), 1)])
             for keys, bad in cases:
                 with self.subTest(receipt=name, keys=keys, bad=bad):

@@ -168,6 +168,11 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
         if (record.get("gpu_claims_required") is not True or not success_checks(record.get("checks"), INSTALLED_CHECKS)
                 or not isinstance(mirror, dict) or mirror.get("consumer_ran") is not True
                 or mirror.get("two_providers_refused") is not True or not isinstance(inert, dict)
+                or not isinstance(mirror.get("consumer_output"), str)
+                or not mirror["consumer_output"].startswith("mirror consumer: ok")
+                or not isinstance(mirror.get("export_id"), str) or not mirror["export_id"]
+                or any(not isinstance(mirror.get(k), str) or not re.fullmatch(r"[0-9a-f]{40}", mirror[k])
+                       for k in ("origin_commit", "mirror_sha"))
                 or inert.get("schema") != "vellum.mirror-inertness-proof.v1"
                 or inert.get("inert") is not True or not success_checks(inert.get("checks"), INERT_CHECKS)
                 or not isinstance(inert.get("findings"), dict) or set(inert["findings"]) != INERT_CHECKS
@@ -178,7 +183,9 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
                 or any(mirror.get(k) != inert.get(v) for k, v in (
                     ("export_id", "export_id"), ("origin_commit", "pulp_sha"), ("mirror_sha", "mirror_sha")))
                 or not isinstance(rmlui, dict) or rmlui.get("consumer_ran") is not True
-                or rmlui.get("missing_package_refused") is not True):
+                or rmlui.get("missing_package_refused") is not True
+                or not isinstance(rmlui.get("consumer_output"), str)
+                or not rmlui["consumer_output"].startswith("installed VellumRmlUi soft render ok")):
             raise ValueError("SDK receipt has incomplete installed checks")
     elif (record.get("contamination_free") is not True or record.get("contamination_findings") != []
           or type(record.get("file_count")) is not int or record["file_count"] <= 0):
