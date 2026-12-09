@@ -52,6 +52,34 @@ std::string validate_chart(const View& view, const std::string& sksl, float char
     return ShaderCanvas::validate_sksl_chart(*shape, sksl, style, options);
 }
 
+std::shared_ptr<ShaderCanvas::ShaderDataTexture> neutral_scope(
+    const std::string& name, float neutral) {
+    auto data = std::make_shared<ShaderCanvas::ShaderDataTexture>();
+    data->name = name;
+    data->neutral = neutral;
+    data->samples.push_back(neutral);
+    data->count = 1;
+    return data;
+}
+
+bool can_bind_scope(WidgetBridge& bridge, std::string_view error,
+                    ShaderCanvas::ShaderDrawOptions options, const auto& validate) {
+    if (!error.starts_with("Missing or incompatible runtime shader child")) return false;
+    bool found = false;
+    bridge.visit_value_channels([&](ValueChannelSet* channels) {
+        if (!channels) return;
+        for (const auto& info : channels->infos()) {
+            if (info.shape != ValueChannelShape::vector) continue;
+            options.data_texture = neutral_scope(info.name, info.neutral);
+            if (validate(options).empty()) {
+                found = true;
+                return;
+            }
+        }
+    });
+    return found;
+}
+
 std::string validate_installed_shaders(const View& view, const CustomShaderHost& host,
                                        const ShaderCanvas::ShaderDrawOptions& options) {
     if (host.has_custom_shader()) {
@@ -370,6 +398,16 @@ std::string parse_chart_preset_options(const choc::value::ValueView& value,
 
 } // namespace
 
+std::string WidgetBridge::shader_reload_failure() {
+    if (!shader_reload_error_.empty()) return shader_reload_error_;
+    for (const auto& [id, pending] : pending_scope_shaders_) {
+        if (const auto* v = widget(id);
+            v && pending.instance_id == v->import_binding_instance_id())
+            return "Shader for widget '" + id + "' requires a scope binding";
+    }
+    return {};
+}
+
 void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
     BridgeApiContext api{self.engine_};
 
@@ -387,10 +425,25 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         return shader_result(false, error);
     };
 
+    const auto pending_for = [&self](const std::string& id, const View& v)
+        -> WidgetBridge::PendingScopeShaders& {
+        auto& pending = self.pending_scope_shaders_[id];
+        if (pending.instance_id != v.import_binding_instance_id())
+            pending = {.instance_id = v.import_binding_instance_id()};
+        return pending;
+    };
+    const auto clear_pending = [&self](const std::string& id, bool body) {
+        auto it = self.pending_scope_shaders_.find(id);
+        if (it == self.pending_scope_shaders_.end()) return;
+        (body ? it->second.body : it->second.chart).clear();
+        if (it->second.body.empty() && it->second.chart.empty())
+            self.pending_scope_shaders_.erase(it);
+    };
+
     // setWidgetShader(id, skslCode) -> {success: bool, error: string}
     //
     // Compile and construct the candidate before changing the live widget.
-    register_bridge_function(api, "setWidgetShader", [&self, reject](choc::javascript::ArgumentList args) {
+    register_bridge_function(api, "setWidgetShader", [&self, reject, pending_for, clear_pending](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto sksl = args.get<std::string>(1, "");
         const bool has_options = args.numArgs >= 3 && args[2] != nullptr;
@@ -454,11 +507,21 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         auto options = shader_options(*host);
         options.geometry = geometry;
         options.reach = reach;
-        auto error = ShaderCanvas::validate_sksl_body(sksl, options);
-        if (error.empty() && !host->chart_shader().empty())
-            error = validate_chart(*v, host->chart_shader(), host->chart_reach(), options);
-        if (!error.empty()) return reject(error);
-
+        const auto validate = [&](const auto& candidate_options) {
+            auto error = ShaderCanvas::validate_sksl_body(sksl, candidate_options);
+            if (error.empty() && !host->chart_shader().empty())
+                error = validate_chart(*v, host->chart_shader(), host->chart_reach(), candidate_options);
+            return error;
+        };
+        if (auto error = validate(options); !error.empty()) {
+            if (!can_bind_scope(self, error, options, validate)) return reject(error);
+            auto& pending = pending_for(id, *v);
+            pending.body = std::move(sksl);
+            pending.geometry = std::move(geometry);
+            pending.reach = reach;
+            return shader_result(true, "");
+        }
+        clear_pending(id, true);
         host->set_custom_shader(std::move(sksl));
         host->set_shader_geometry(std::move(geometry));
         host->set_shader_reach(reach);
@@ -496,14 +559,22 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         return shader_result(true, "");
     });
 
-    register_bridge_function(api, "setWidgetShaderChart", [&self, reject](choc::javascript::ArgumentList args) {
+    register_bridge_function(api, "setWidgetShaderChart", [&self, reject, pending_for, clear_pending](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto sksl = args.get<std::string>(1, "");
         auto* v = self.widget(id);
         auto* host = v ? dynamic_cast<CustomShaderHost*>(v) : nullptr;
         if (!host) return reject(v ? "Widget does not support custom shaders" : "No widget with id '" + id + "'");
-        auto error = validate_chart(*v, sksl, 0.0f, shader_options(*host));
-        if (!error.empty()) return reject(error);
+        const auto options = shader_options(*host);
+        const auto validate = [&](const auto& candidate_options) {
+            return validate_chart(*v, sksl, 0.0f, candidate_options);
+        };
+        if (auto error = validate(options); !error.empty()) {
+            if (!can_bind_scope(self, error, options, validate)) return reject(error);
+            pending_for(id, *v).chart = std::move(sksl);
+            return shader_result(true, "");
+        }
+        clear_pending(id, false);
         host->set_chart_shader(std::move(sksl));
         self.request_repaint();
         return shader_result(true, "");
@@ -581,7 +652,7 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         auto source = args.get<std::string>(2, "");
         const auto fail = [&](BindingOutcome outcome, const std::string& message) {
             self.record_binding_attempt(id, source, BindingTarget::uniform, outcome);
-            return shader_result(false, message);
+            return reject(message);
         };
         auto* v = self.widget(id);
         auto* host = v ? dynamic_cast<CustomShaderHost*>(v) : nullptr;
@@ -597,7 +668,6 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         const bool is_channel = source.size() > prefix.size() && source.compare(0, prefix.size(), prefix) == 0;
         const std::string channel_name = is_channel ? source.substr(prefix.size()) : std::string{};
         bool found = false;
-        float neutral = 0.0f;
         self.visit_value_channels([&](ValueChannelSet* channels) {
             if (!is_channel) return;
             if (!channels) return;
@@ -606,7 +676,6 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
                 if (info.shape != ValueChannelShape::scalar &&
                     info.shape != ValueChannelShape::meter) return;
                 found = true;
-                neutral = info.neutral;
                 return;
             }
         });
@@ -626,7 +695,7 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         if (auto error = validate_installed_shaders(*v, *host, options); !error.empty())
             return reject(error);
         if (!self.add_shader_uniform_binding(id, uniform_name, source, transform))
-            return shader_result(false, "Shader uniform binding was rejected");
+            return reject("Shader uniform binding was rejected");
         self.request_repaint();
         return shader_result(true, "");
     });
@@ -637,13 +706,13 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         const auto source = args.get<std::string>(2, "");
         auto* view = self.widget(id);
         auto* host = view ? dynamic_cast<CustomShaderHost*>(view) : nullptr;
-        if (!host) return shader_result(false, view ? "Widget does not support custom shaders" : "No widget with id '" + id + "'");
-        if (uniform_name.empty()) return shader_result(false, "Uniform name must not be empty");
+        if (!host) return reject(view ? "Widget does not support custom shaders" : "No widget with id '" + id + "'");
+        if (uniform_name.empty()) return reject("Uniform name must not be empty");
         if (!host->custom_shader().empty() &&
             !canvas::Canvas::sksl_declares_uniform(host->custom_shader(), uniform_name)) {
             self.record_binding_attempt(id, source, BindingTarget::uniform,
                                         BindingOutcome::undeclared_uniform);
-            return shader_result(false, "Shader does not declare uniform '" + uniform_name + "'");
+            return reject("Shader does not declare uniform '" + uniform_name + "'");
         }
         const choc::value::Value* transform =
             args.numArgs >= 4 && args[3] != nullptr ? args[3] : nullptr;
@@ -652,7 +721,7 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         if (auto error = validate_installed_shaders(*view, *host, options); !error.empty())
             return reject(error);
         if (!self.add_shader_uniform_binding(id, uniform_name, source, transform))
-            return shader_result(false, "Shader uniform binding was rejected");
+            return reject("Shader uniform binding was rejected");
         self.request_repaint();
         return shader_result(true, "");
     });
@@ -695,16 +764,39 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         CustomShaderHost::ShaderScopeBinding binding;
         binding.channel_name = std::string(channel_name);
         binding.neutral = neutral;
-        auto data = std::make_shared<ShaderCanvas::ShaderDataTexture>();
-        data->name = binding.channel_name;
-        data->neutral = neutral;
-        data->samples.push_back(neutral);
-        data->count = 1;
-        binding.data = std::move(data);
+        binding.data = neutral_scope(binding.channel_name, neutral);
         auto options = shader_options(*host);
         options.data_texture = binding.data;
-        if (auto error = validate_installed_shaders(*v, *host, options); !error.empty())
+        auto it = self.pending_scope_shaders_.find(id);
+        if (it != self.pending_scope_shaders_.end() &&
+            it->second.instance_id == v->import_binding_instance_id()) {
+            auto& pending = it->second;
+            if (!pending.body.empty()) {
+                options.geometry = pending.geometry;
+                options.reach = pending.reach;
+            }
+            const auto& body = pending.body.empty() ? host->custom_shader() : pending.body;
+            const auto& chart = pending.chart.empty() ? host->chart_shader() : pending.chart;
+            if (!body.empty()) {
+                if (auto error = ShaderCanvas::validate_sksl_body(body, options); !error.empty())
+                    return reject(error);
+            }
+            if (!chart.empty()) {
+                const auto reach = pending.chart.empty() ? host->chart_reach() : 0.0f;
+                if (auto error = validate_chart(*v, chart, reach, options); !error.empty())
+                    return reject(error);
+            }
+            if (!pending.body.empty()) {
+                host->set_custom_shader(std::move(pending.body));
+                host->set_shader_geometry(std::move(pending.geometry));
+                host->set_shader_reach(pending.reach);
+            }
+            if (!pending.chart.empty())
+                host->set_chart_shader(std::move(pending.chart));
+            self.pending_scope_shaders_.erase(it);
+        } else if (auto error = validate_installed_shaders(*v, *host, options); !error.empty()) {
             return reject(error);
+        }
         host->set_shader_scope_binding(std::move(binding));
         self.request_repaint();
         return shader_result(true, "");
@@ -809,7 +901,7 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
     // setWidgetShaderChart would install its source, together with the reach
     // the preset needs (a glow's halo), which pads only the chart draw.
     register_bridge_function(
-        api, "setWidgetShaderChartPreset", [&self, reject](choc::javascript::ArgumentList args) {
+        api, "setWidgetShaderChartPreset", [&self, reject, clear_pending](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto* v = self.widget(id);
             auto* host = v ? dynamic_cast<CustomShaderHost*>(v) : nullptr;
@@ -832,6 +924,7 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
             auto error = validate_chart(*v, preset.sksl, preset.reach, shader_options(*host));
             if (!error.empty())
                 return reject(error);
+            clear_pending(id, false);
             host->set_chart_shader(std::move(preset.sksl), preset.reach);
             self.request_repaint();
             return shader_result(true, "");
@@ -850,6 +943,7 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
             return shader_result(
                 false, "Widget '" + id + "' does not support custom shaders");
 
+        self.pending_scope_shaders_.erase(id);
         host->clear_custom_shader();
         host->set_chart_shader({});
         host->set_shader_geometry(std::nullopt);
