@@ -26,7 +26,8 @@ DIGEST = hashlib.sha256(BYTES).hexdigest()
 
 def source_record(**overrides):
     record = {"archive": NAME, "sha256": DIGEST, "version": VERSION, "target": "darwin-arm64",
-              "source_commit": COMMIT, "checked_against_source": True, "consumer": "adapter ok"}
+              "source_commit": COMMIT, "checked_against_source": True, "consumer": "adapter ok",
+              "renderer_lock_sha256": "f" * 64, "files_verified": 40, "package_files_cmake": "4.3.3"}
     record.update(overrides)
     return record
 
@@ -103,18 +104,53 @@ class Validate(Fixture):
 
     def test_the_source_runs_own_record_must_agree(self):
         for key, value in (("sha256", "0" * 64), ("version", "0.1.10"), ("source_commit", "b" * 40),
-                           ("checked_against_source", False), ("consumer", "")):
+                           ("checked_against_source", False), ("checked_against_source", 1), ("checked_against_source", 1.0), ("consumer", "")):
             with self.subTest(key=key):
+                self.calls.clear()
                 (self.gpu / release.SOURCE_RECORD).write_text(json.dumps(source_record(**{key: value})))
                 with self.assertRaises(release.ReleaseError):
                     self.run_validate()
+                self.assertEqual(self.calls, [])
+
+    def test_source_duplicate_members_refuse_before_fetch(self):
+        valid = json.dumps(source_record())
+        for key in source_record():
+            with self.subTest(key=key):
+                self.calls.clear()
+                (self.gpu / release.SOURCE_RECORD).write_text(valid[:-1] + ", " + json.dumps(key) + ": " + json.dumps(source_record()[key]) + "}")
+                with self.assertRaisesRegex(release.ReleaseError, "duplicate JSON key"):
+                    self.run_validate()
+                self.assertEqual(self.calls, [])
 
     def test_the_trusted_verification_must_agree_and_run_the_consumer(self):
         for key, value in (("sha256", "0" * 64), ("source_commit", "b" * 40), ("checked_against_source", False),
-                           ("consumer", ""), ("target", "linux-x64")):
+                           ("checked_against_source", 1), ("checked_against_source", 1.0), ("consumer", ""), ("target", "linux-x64")):
             with self.subTest(key=key):
-                with self.assertRaisesRegex(release.ReleaseError, "trusted gpu-runtime verification"):
+                with self.assertRaisesRegex(release.ReleaseError, "gpu-runtime verification"):
                     self.run_validate(verify=self.verify(**{key: value}))
+
+    def test_proof_fields_are_required_at_both_consumers(self):
+        good = self.run_validate()
+        for key, values in {"consumer": [None, True, 1, {}, " "], "files_verified": [None, True, 0, -1, 1.0],
+                            "renderer_lock_sha256": [None, True, "x"], "package_files_cmake": [None, True, "x"], "unknown": [False]}.items():
+            for value in values:
+                for phase in ("source", "trusted", "final"):
+                    with self.subTest(key=key, value=value, phase=phase):
+                        self.calls.clear()
+                        (self.gpu / release.SOURCE_RECORD).write_text(json.dumps(source_record()))
+                        if phase == "source":
+                            (self.gpu / release.SOURCE_RECORD).write_text(json.dumps(source_record(**{key: value})))
+                        record = self.root / "record.json"; out = self.root / "out"
+                        out.unlink(missing_ok=True)
+                        record.write_text(json.dumps({**good, key: value}))
+                        with self.assertRaises(release.ReleaseError):
+                            if phase == "final":
+                                release.finalize(self.gpu, record, VERSION, COMMIT, out)
+                            else:
+                                self.run_validate(verify=self.verify(**({key: value} if phase == "trusted" else {})))
+                        self.assertFalse(out.exists())
+                        if phase == "source":
+                            self.assertEqual(self.calls, [])
 
     def test_a_verifier_failure_is_never_a_pass(self):
         def broken(archive, source_root, renderer):
@@ -156,6 +192,12 @@ class Renderer(unittest.TestCase):
                     {"asset": "--output=/etc/x"}, {"sha256": "nope"}):
             with self.subTest(bad=bad), self.assertRaises(release.ReleaseError):
                 release.renderer_asset(self.lock(**bad))
+
+    def test_renderer_duplicate_members_refuse(self):
+        path = self.lock()
+        path.write_text(path.read_text().replace('"asset":', '"asset": "other.zip", "asset":'))
+        with self.assertRaisesRegex(release.ReleaseError, "duplicate JSON key"):
+            release.renderer_asset(path)
 
     def test_the_macos_rows_own_release_forms_the_url(self):
         url, _, _ = release.renderer_asset(self.lock(release="chrome/m147-attested.2"))

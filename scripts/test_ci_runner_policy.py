@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib.util
 import io
@@ -2611,8 +2612,32 @@ class RunnerPolicyTests(unittest.TestCase):
         validation = job[journey:]
         self.assertIn('--view-audio-archive "$view_audio"', validation)
         self.assertIn("--require-gpu-claims", validation)
-        self.assertIn('"gpu_claims_required": True', validation)
+        self.assertIn("assess_sdk(read_json(root / name)", validation)
+        self.assertIn('record.get("gpu_claims_required") is not True',
+                      (ROOT / "scripts/sdk_release_matrix.py").read_text())
         self.assertIn('cmp "$view_audio" "$input/pulp-view-audio/libpulp-view-audio.a"', validation)
+
+    def test_shared_proof_readers_refuse_repeated_members(self) -> None:
+        workflow = (WORKFLOWS / "sdk-release.yml").read_text()
+        readers = [code for code in re.findall(r"python3 -c '([^']+)'", workflow)
+                   if '"archive_sha256"' in code or '"receipts"' in code]
+        self.assertEqual(len(readers), 3)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "proof.json"
+            for code in readers:
+                key, value = (("receipts", ["provenance/mirror/receipts/exact.json"]) if '"receipts"' in code
+                              else ("archive_sha256", "a" * 64))
+                for repeat in (False, True):
+                    with self.subTest(reader=code, repeat=repeat):
+                        path.write_text(json.dumps({key: value})[:-1] +
+                                        (", " + json.dumps(key) + ": " + json.dumps(value) if repeat else "") + "}")
+                        done = subprocess.run([sys.executable, "-c", code, str(path)], cwd=ROOT,
+                                              capture_output=True, text=True)
+                        self.assertEqual(done.returncode == 0, not repeat, done.stderr)
+                        if repeat:
+                            self.assertIn("duplicate key", done.stderr)
+                        else:
+                            self.assertEqual(done.stdout.strip(), value[-1] if isinstance(value, list) else value)
 
     def test_release_names_follow_the_validated_tag(self) -> None:
         release = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
@@ -3148,7 +3173,40 @@ class ReleaseShapeTests(unittest.TestCase):
                        "cli_version": self.ARCHIVE.split("-")[2]}
         import sdk_release_matrix as matrix
         for name, schema, key in matrix.RECEIPTS:
-            record = {"schema": schema, "ok": True, **coordinates, key: verified, **self.receipt_edits}
+            # Check names come from the committed producer, independently of the binder's policy.
+            producer = ast.parse((ROOT / "scripts/validate_installed_sdk.py").read_text())
+            checks = next(n.value for n in ast.walk(producer) if isinstance(n, ast.Assign)
+                          and any(isinstance(t, ast.Name) and t.id == "checks" for t in n.targets))
+            spec = importlib.util.spec_from_file_location("mirror_fixture", ROOT / "tools/mirror/test_verify_mirror_inertness.py")
+            fixture_module = importlib.util.module_from_spec(spec); spec.loader.exec_module(fixture_module)
+            fixture = fixture_module.VerifyTest(); fixture.setUp()
+            try:
+                receipt = fixture.prefix / "mirror/share/provenance/receipt.json"
+                receipt.write_text(json.dumps({**json.loads(receipt.read_text()), "pulp_sha": "b" * 40, "mirror_sha": "c" * 40}))
+                inertness = fixture.run_verify()
+            finally:
+                fixture.tearDown()
+            # Evaluate only the producer's return expression, with synthetic successful inputs.
+            cap_tree = ast.parse((ROOT / "scripts/build_sdk_artifact.py").read_text())
+            cap_return = next(n.value for n in ast.walk(cap_tree) if isinstance(n, ast.Return)
+                              and isinstance(n.value, ast.Dict) and any(isinstance(k, ast.Constant)
+                              and k.value == "gpu_renderer" for k in n.value.keys))
+            inputs = dict.fromkeys((n.id for n in ast.walk(cap_return) if isinstance(n, ast.Name)), True)
+            inputs.update(payload=self.repo / "scripts", NATIVE_COMMANDS=("build", "run", "test", "capture", "package"),
+                          WEB_COMMANDS=("build", "run", "test", "capture", "package"),
+                          commands=dict.fromkeys(("build", "run", "test", "capture", "package", "import", "reimport"), True))
+            claims = eval(compile(ast.Expression(cap_return), "build_sdk_artifact.py return fixture", "eval"), inputs)
+            details = ({"file_count": 3, "contamination_free": True, "contamination_findings": []}
+                       if key == "sha256" else {"gpu_claims_required": True,
+                       "checks": dict.fromkeys((k.value for k in checks.keys), True),
+                       "mirror": {"export_id": inertness["export_id"], "origin_commit": "b" * 40, "mirror_sha": "c" * 40,
+                                  "consumer_output": "mirror consumer: ok", "debt_probe_includes": [],
+                                  "consumer_ran": True, "two_providers_refused": True,
+                                  "inertness": inertness},
+                       "rmlui": {"consumer_ran": True, "consumer_output": "installed VellumRmlUi soft render ok",
+                                 "missing_package_refused": True}})
+            record = {"schema": schema, "ok": True, **coordinates, key: verified,
+                      "source_tree_clean": True, "claims": claims, **details, **self.receipt_edits}
             text = json.dumps(record)
             if self.receipt_repeat:
                 text = text[:-1] + ', "ok": true}'
@@ -3205,6 +3263,67 @@ class ReleaseShapeTests(unittest.TestCase):
                             matrix.verify_sdk(self.runner, self.ARCHIVE.split("-")[2], "darwin-arm64", self.commit)
                     finally:
                         path.write_text(original)
+
+    def test_receipt_success_requires_the_producer_checks_and_release_claims(self) -> None:
+        import sdk_release_matrix as matrix
+        self.assertEqual(self.run_finalizer().returncode, 0)
+        trusted = matrix.trusted_leg(self.runner, "darwin-arm64")
+        body = run_block((WORKFLOWS / "sdk-release.yml").read_text(),
+                         "Rebuild trusted controls and run the complete installed journey")
+        assessments = re.findall(r"python3 - <<'PY'\n(.*?)\nPY", body, re.S)
+        env = dict(os.environ, RUNNER_TEMP=str(trusted), RELEASE_VERSION="9.8.7", RELEASE_PLATFORM="darwin-arm64",
+                   RELEASE_ARCHIVE=self.ARCHIVE, SOURCE_COMMIT=self.commit)
+        from unittest import mock
+        def assess(index):
+            with mock.patch.dict(os.environ, env):
+                exec(compile(assessments[index], "trusted workflow assessment", "exec"), {})
+        self.assertEqual(len(assessments), 2)
+        for index in range(2):
+            assess(index)
+        for receipt_index, (name, _, _) in enumerate(matrix.RECEIPTS):
+            path = matrix.trusted_leg(self.runner, "darwin-arm64") / name
+            original = path.read_text()
+            good = json.loads(original)
+            paths = [("ok",), ("source_tree_clean",), ("claims", "gpu_renderer")]
+            paths += [("claims", "targets", "macos", "commands", k) for k in good["claims"]["targets"]["macos"]["commands"]]
+            paths += ([("contamination_free",)] if "file_count" in good else
+                      [("gpu_claims_required",), *(("checks", k) for k in good["checks"]),
+                       ("mirror", "consumer_ran"), ("mirror", "two_providers_refused"),
+                       ("mirror", "inertness", "inert"),
+                       *(("mirror", "inertness", "checks", k) for k in good["mirror"]["inertness"]["checks"]), ("rmlui", "consumer_ran"), ("rmlui", "missing_package_refused")])
+            cases = [(keys, bad) for keys in paths for bad in (None, False, 1, 1.0, "true")]
+            cases += [(("claims", *keys), bad) for keys in ((), ("targets",), ("targets", "macos"),
+                       ("targets", "macos", "commands")) for bad in (None, False, [], "claims")]
+            cases += ([(("file_count",), bad) for bad in (None, True, 0, -1, 1.0)] +
+                      [(("contamination_findings",), ["failure"])] if "file_count" in good else
+                      [(("mirror", "inertness", "findings", "no-audio-headers"), ["failure"]),
+                       (("mirror", "inertness", "findings", "plugin-view-host-exports"), []),
+                       (("checks", "unknown"), True), (("mirror", "origin_commit"), "d" * 40),
+                       (("mirror", "inertness", "schema"), "other"), (("mirror",), []), (("rmlui",), []),
+                       (("claims", "authoring", "scenario_v1", "maximum_steps"), 1)])
+            for keys, bad in cases:
+                with self.subTest(receipt=name, keys=keys, bad=bad):
+                    record = json.loads(original); target = record
+                    for key in keys[:-1]:
+                        target = target[key]
+                    if bad is None:
+                        del target[keys[-1]]
+                    else:
+                        target[keys[-1]] = bad
+                    path.write_text(json.dumps(record))
+                    with self.subTest(phase="finalizer"), self.assertRaises(ValueError):
+                        matrix.verify_sdk(self.runner, "9.8.7", "darwin-arm64", self.commit)
+                    for index in range(receipt_index, 2):
+                        with self.subTest(phase=f"validation-{index}"), self.assertRaises((ValueError, SystemExit)):
+                            assess(index)
+            for duplicate_index, bad in enumerate((original[:-1] + ', "ok": true}', original.replace('"gpu_renderer": true', '"gpu_renderer": false, "gpu_renderer": true'))):
+                path.write_text(bad)
+                with self.subTest(phase="finalizer", duplicate=duplicate_index), self.assertRaises(ValueError):
+                    matrix.verify_sdk(self.runner, "9.8.7", "darwin-arm64", self.commit)
+                for index in range(receipt_index, 2):
+                    with self.subTest(phase=f"validation-{index}", duplicate=duplicate_index), self.assertRaises((ValueError, SystemExit)):
+                        assess(index)
+            path.write_text(original)
 
     def test_identical_incomplete_trust_records_are_not_verified_trust(self) -> None:
         for text in ("{}", '{"platforms": []}', '{"schema": "vellum.release-trust.v1"}'):

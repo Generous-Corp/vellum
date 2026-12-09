@@ -210,6 +210,8 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
         valid = receipt.read_text(encoding="utf-8")
         fields = json.loads(valid)
         for member, bad_record in (
+            *(("files", json.dumps({k: v for k, v in fields.items() if k != "files"} | edits))
+              for edits in ({}, *({"files": v} for v in (None, False, True, 0, -1, 1.0, "1")))),
             ("target", json.dumps({**fields, "target": "darwin-x64"})),
             ("version", json.dumps({**fields, "version": "0.2.1"})),
             ("duplicate JSON key", '{"target": "darwin-x64", ' + valid[1:]),

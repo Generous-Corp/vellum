@@ -234,6 +234,10 @@ def bind(archive: Path, record_path: Path, source_commit: str) -> str:
         record = json.loads(record_path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
     except (OSError, json.JSONDecodeError) as error:
         raise VerificationError(f"cannot read the verification record: {error}") from error
+    require(isinstance(record, dict) and type(record.get("files")) is int and record["files"] > 0,
+            "the record files count is not a positive integer")
+    require(set(record) == {"schema", "archive", "sha256", "version", "target", "source_commit", "files"},
+            "the record fields differ from the verifier")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     require(record.get("schema") == RECORD_SCHEMA, "the record is not an RmlUi SDK verification record")
     require(record.get("archive") == archive.name, f"the record names {record.get('archive')}, not {archive.name}")

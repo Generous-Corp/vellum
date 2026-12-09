@@ -104,22 +104,97 @@ RECEIPTS = (("trusted-sdk-verification.json", "vellum.sdk-artifact-verification.
              "artifact_sha256"))
 
 
+# Matched to validate_installed_sdk.py's emitted checks; the fixture reads that producer independently.
+INSTALLED_CHECKS = set("""checksum_and_payload_manifest runner_has_no_framework_checkout artifact_contamination_scan
+clean_prefix_install transactional_exact_reinstall transactional_install_verification
+transactional_uninstall_preserves_unrelated installed_artifact_identity installed_cli_identity
+installed_tree_contamination_scan relocatable_cmake_package gpu_authoring_ui_payload native_backend_payload
+installed_diagnose_gpu custom_component_abi installed_mirror_units installed_mirror_consumer
+installed_mirror_phase6_debts_inert installed_mirror_single_skia_provider installed_rmlui_consumer
+installed_rmlui_missing_package_refused sterile_consumer_configure sterile_consumer_build
+sterile_consumer_test project_created_by_installed_cli installed_blank_template_selected
+project_lock_matches_sdk project_lock_pins_artifact_sha installed_cli_doctor installed_cli_import
+installed_cli_reimport active_reimport_revision authored_behavior_survives_reimport
+installed_cli_pulp_zip_create_from installed_imported_template_selected installed_pulp_zip_snapshot
+native_capability_claim_consistent installed_native_build installed_native_finite_run
+installed_native_scenario installed_phase3_unchanged_scenario installed_imported_design_bundle
+installed_native_capture installed_native_montage installed_native_package web_backend_payload
+installed_web_build installed_web_real_chrome_scenario installed_web_run_instructions
+installed_web_reproducible_package installed_web_exact_wasm installed_sdk_local_node
+installed_web_same_source_imported_behavior installed_phase3_browser_scenario installed_custom_cpp_component
+installed_cpp_component_template_selected""".split())
+INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
+name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())
+
+
+def success_checks(value: object, required: set[str]) -> bool:
+    return isinstance(value, dict) and set(value) == required and all(v is True for v in value.values())
+
+
+def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: str, commit: str,
+               artifact: dict | None = None) -> None:
+    """The trusted validation and publication paths require the same release proof."""
+    if not isinstance(record, dict):
+        raise ValueError("SDK receipt is not an object")
+    installed = schema == RECEIPTS[1][1]
+    key = "artifact_sha256" if installed else "sha256"
+    expected = {"schema": schema, "ok": True, "source_tree_clean": True, key: digest,
+                "artifact": archives(version, platform)[0], "target": platform, "source_commit": commit,
+                "framework_version": version, "cli_version": version}
+    fields = set(expected) | {"claims"} | ({"gpu_claims_required", "checks", "mirror", "rmlui"} if installed else
+                                         {"file_count", "contamination_free", "contamination_findings"})
+    if set(record) != fields:
+        raise ValueError("SDK receipt fields differ from the producer")
+    if record.get("framework_version") != version or record.get("cli_version") != version:
+        raise ValueError("SDK receipt version differs from the release")
+    if any(type(record.get(k)) is not type(v) or record[k] != v for k, v in expected.items()):
+        raise ValueError("SDK receipt differs from the release")
+    claims = record.get("claims")
+    commands = claims
+    for member in ("targets", "macos", "commands"):
+        commands = commands.get(member, {}) if isinstance(commands, dict) else {}
+    commands = commands if isinstance(commands, dict) else {}
+    if platform != LEGACY_PLATFORM or not isinstance(claims, dict) or claims.get("gpu_renderer") is not True or any(
+        commands.get(k) is not True for k in ("build", "run", "test", "capture", "package")
+    ):
+        raise ValueError("SDK receipt lacks the required target profile")
+    if installed:
+        if artifact is None or json.dumps(claims, sort_keys=True, allow_nan=False) != json.dumps(
+            artifact.get("claims"), sort_keys=True, allow_nan=False
+        ):
+            raise ValueError("SDK receipt claims differ from the verified artifact")
+        mirror, rmlui = record.get("mirror"), record.get("rmlui")
+        inert = mirror.get("inertness") if isinstance(mirror, dict) else None
+        if (record.get("gpu_claims_required") is not True or not success_checks(record.get("checks"), INSTALLED_CHECKS)
+                or not isinstance(mirror, dict) or mirror.get("consumer_ran") is not True
+                or mirror.get("two_providers_refused") is not True or not isinstance(inert, dict)
+                or inert.get("schema") != "vellum.mirror-inertness-proof.v1"
+                or inert.get("inert") is not True or not success_checks(inert.get("checks"), INERT_CHECKS)
+                or not isinstance(inert.get("findings"), dict) or set(inert["findings"]) != INERT_CHECKS
+                or any(v != [] for k, v in inert["findings"].items() if k != "plugin-view-host-exports")
+                or not isinstance(inert["findings"]["plugin-view-host-exports"], list)
+                or not inert["findings"]["plugin-view-host-exports"]
+                or any(not isinstance(v, str) or not v for v in inert["findings"]["plugin-view-host-exports"])
+                or any(mirror.get(k) != inert.get(v) for k, v in (
+                    ("export_id", "export_id"), ("origin_commit", "pulp_sha"), ("mirror_sha", "mirror_sha")))
+                or not isinstance(rmlui, dict) or rmlui.get("consumer_ran") is not True
+                or rmlui.get("missing_package_refused") is not True):
+            raise ValueError("SDK receipt has incomplete installed checks")
+    elif (record.get("contamination_free") is not True or record.get("contamination_findings") != []
+          or type(record.get("file_count")) is not int or record["file_count"] <= 0):
+        raise ValueError("SDK receipt has incomplete artifact checks")
+
+
 def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     gpu = root / "gpu" / platform
     trusted = trusted_leg(root, platform)
     archive = gpu / archives(version, platform)[0]
     archive_line = checksum_line(archive)
     digest = archive_line.split()[0]
+    artifact = read_json(trusted / RECEIPTS[0][0])
     for name, schema, key in RECEIPTS:
         record = read_json(trusted / name)
-        if record.get("schema") != schema or record.get("ok") is not True:
-            raise ValueError(f"{platform} {name} is not a successful {schema} receipt")
-        if record.get("framework_version") != version or record.get("cli_version") != version:
-            raise ValueError(f"{platform} {name} version differs from the release")
-        if (record[key], record["target"], record["artifact"], record["source_commit"]) != (
-            digest, platform, archive.name, commit
-        ):
-            raise ValueError(f"{platform} archive differs from {name}")
+        assess_sdk(record, schema, digest, version, platform, commit, artifact)
     lines = [archive_line]
     for name in INSTALLERS:
         line = checksum_line(root / "trusted" / name)
@@ -186,13 +261,7 @@ TRUST_CONTROLS = [
 ]
 
 
-def read_trust(path: Path) -> dict:
-    """Read a verifier record, refusing a repeated key that a last-wins read would hide."""
-    value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicates)
-    if not isinstance(value, dict):
-        raise ValueError(f"{path.name} is not a JSON object")
-    return value
-
+read_trust = read_json
 
 def check_trust(trust: dict, source: str) -> None:
     """Accept only the verifier's complete record, bound to this release's coordinates."""

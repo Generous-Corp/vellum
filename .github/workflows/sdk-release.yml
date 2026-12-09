@@ -173,7 +173,7 @@ jobs:
             > "$pin_root/provenance/mirror/pulp-view-audio-archive.json"
           git show "$SOURCE_COMMIT:provenance/mirror/receipts/index.json" \
             > "$pin_root/provenance/mirror/receipts/index.json"
-          receipt="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["receipts"][-1])' \
+          receipt="$(python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["receipts"][-1])' \
             "$pin_root/provenance/mirror/receipts/index.json")"
           [[ "$receipt" =~ ^provenance/mirror/receipts/[A-Za-z0-9._-]+\.json$ ]] || { echo "::error::receipt has an unexpected form"; exit 1; }
           git show "$SOURCE_COMMIT:$receipt" > "$pin_root/$receipt"
@@ -205,24 +205,14 @@ jobs:
             --checksums "$input/SHA256SUMS" --json \
             > "$RUNNER_TEMP/trusted-sdk-verification.json"
           python3 - <<'PY'
-          import json, os
+          import os, sys
           from pathlib import Path
-          value = json.loads(Path(os.environ["RUNNER_TEMP"]).joinpath(
-              "trusted-sdk-verification.json").read_text())
-          expected = {
-              "schema": "vellum.sdk-artifact-verification.v1",
-              "ok": True,
-              "artifact": os.environ["RELEASE_ARCHIVE"],
-              "framework_version": os.environ["RELEASE_VERSION"],
-              "cli_version": os.environ["RELEASE_VERSION"],
-              "source_commit": os.environ["SOURCE_COMMIT"],
-              "source_tree_clean": True,
-              "target": os.environ["RELEASE_PLATFORM"],
-              "contamination_free": True,
-          }
-          for key, expected_value in expected.items():
-              if value.get(key) != expected_value:
-                  raise SystemExit(f"trusted SDK {key} differs: {value.get(key)!r}")
+          sys.path.insert(0, "scripts")
+          from sdk_release_matrix import read_json, assess_sdk, RECEIPTS
+          root = Path(os.environ["RUNNER_TEMP"])
+          value = read_json(root / "trusted-sdk-verification.json")
+          assess_sdk(value, RECEIPTS[0][1], value["sha256"], os.environ["RELEASE_VERSION"],
+                     os.environ["RELEASE_PLATFORM"], os.environ["SOURCE_COMMIT"])
           PY
           python3 scripts/build_sterile_acceptance_bundle.py \
             --output "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz" --json \
@@ -240,11 +230,11 @@ jobs:
           view_audio="$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a"
           test "$VELLUM_VIEW_AUDIO_ARCHIVE" = "$view_audio"
           view_audio_expected="$(
-            python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive_sha256"])' \
+            python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["archive_sha256"])' \
               "$RUNNER_TEMP/pulp-view-audio-archive.json"
           )"
           view_audio_source="$(
-            python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive_sha256"])' \
+            python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["archive_sha256"])' \
               "$input/pulp-view-audio-archive.json"
           )"
           test "$(shasum -a 256 "$view_audio" | awk '{print $1}')" = "$view_audio_expected"
@@ -261,30 +251,15 @@ jobs:
             --output "$RUNNER_TEMP/trusted-sdk-installed-validation.json" \
             --json > "$RUNNER_TEMP/trusted-sdk-installed-validation.stdout.json"
           python3 - <<'PY'
-          import json, os
+          import os, sys
           from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from sdk_release_matrix import read_json, assess_sdk, RECEIPTS
           root = Path(os.environ["RUNNER_TEMP"])
-          value = json.loads((root / "trusted-sdk-installed-validation.json").read_text())
-          artifact = json.loads((root / "trusted-sdk-verification.json").read_text())
-          expected = {
-              "schema": "vellum.installed-sdk-validation.v1",
-              "ok": True,
-              "artifact": artifact["artifact"],
-              "artifact_sha256": artifact["sha256"],
-              "framework_version": artifact["framework_version"],
-              "cli_version": artifact["cli_version"],
-              "source_commit": artifact["source_commit"],
-              "source_tree_clean": True,
-              "target": artifact["target"],
-              "gpu_claims_required": True,
-          }
-          for key, expected_value in expected.items():
-              if value.get(key) != expected_value:
-                  raise SystemExit(f"trusted installed SDK {key} differs")
-          if not value.get("checks") or not all(value["checks"].values()):
-              raise SystemExit("trusted installed SDK checks are incomplete")
-          if not value.get("mirror") or value["mirror"]["inertness"].get("inert") is not True:
-              raise SystemExit("trusted installed SDK has no mirror inertness proof")
+          artifact = read_json(root / "trusted-sdk-verification.json")
+          for name, schema, _ in RECEIPTS:
+              assess_sdk(read_json(root / name), schema, artifact["sha256"], os.environ["RELEASE_VERSION"],
+                         os.environ["RELEASE_PLATFORM"], os.environ["SOURCE_COMMIT"], artifact)
           PY
 
       - name: Hold the gpu-runtime archive to the release source
@@ -821,7 +796,7 @@ jobs:
           elif [ "$select_status" -ne 0 ]; then
             exit "$select_status"
           fi
-          release_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$RUNNER_TEMP/release.json")"
+          release_id="$(python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["id"])' "$RUNNER_TEMP/release.json")"
           replace_asset() {
             local name="$1" path="$2" existing_id
             gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$RUNNER_TEMP/release.json"
