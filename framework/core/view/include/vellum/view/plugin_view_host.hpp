@@ -13,16 +13,51 @@
 
 #include <vellum/platform/gpu_fwd.hpp>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
+namespace vellum::platform {
+class MainThreadScope;
+}
+
 namespace vellum::view {
 
 class NativeViewHost;
 class PluginViewHost;
+
+#if defined(__APPLE__) && TARGET_OS_OSX
+/// Start macOS text prewarm after the plug-in image has loaded. If supplied,
+/// the plug-in's main-thread scope also queues the AppKit work. The scope
+/// must remain valid through this call and be torn down before image unload.
+/// Call again with a scope if it was unavailable at the first request.
+void prewarm_plugin_editor(platform::MainThreadScope* main_scope = nullptr);
+
+/// Join text prewarm and close the load-time scheduling window. Call before
+/// constructing an editor root that uses text resources. Host creation also
+/// joins before painting. Call at plug-in teardown even if no editor opened.
+void wait_for_plugin_editor_prewarm();
+#endif
 
 namespace detail {
 /// Observer list behind PluginViewHost::observe_gpu_surface(). Held by
 /// shared_ptr in the host and weak_ptr in each subscription, so neither
 /// destruction order is a use-after-free.
 class GpuSurfaceObserverRegistry;
+
+#if defined(__APPLE__) && TARGET_OS_OSX
+struct PluginEditorPrewarmCounters {
+    std::uint64_t text_warms;
+    std::uint64_t host_classes;
+    std::uint64_t accessibility_installs;
+    std::uint64_t cpu_layer_stores;
+    std::uint64_t font_managers;
+    std::uint64_t bundled_typeface_caches;
+    std::uint64_t unicode_initializations;
+    std::uint64_t paragraph_builds;
+};
+PluginEditorPrewarmCounters plugin_editor_prewarm_counters() noexcept;
+#endif
 
 struct GpuSurfaceLeaseState {
     std::atomic<render::GpuSurface*> surface{nullptr};
