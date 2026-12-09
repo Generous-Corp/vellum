@@ -14,6 +14,9 @@
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/ui_components.hpp>
+#ifdef _WIN32
+#include "../platform/win/accessibility_win_internal.hpp"
+#endif
 #ifdef PULP_HAS_SKIA
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColorType.h"
@@ -113,12 +116,17 @@ class SdlWindowHostImpl : public SdlWindowHost {
         if (!renderer_) {
             std::cerr << "[pulp] SDL_CreateRenderer failed: " << SDL_GetError() << "\n";
         }
+#ifdef _WIN32
+        install_uia_window_subclass(root_, static_cast<HWND>(native_content_view_handle()),
+                                    accessibility_);
+#endif
     }
 
     ~SdlWindowHostImpl() {
         *alive_ = false;
-        // Before SDL and the window go: the provider walks this root.
+#ifndef _WIN32
         accessibility_.release();
+#endif
         root_.set_frame_clock(nullptr);
         shutdown_dispatcher();
 #ifdef PULP_HAS_SKIA
@@ -190,15 +198,11 @@ class SdlWindowHostImpl : public SdlWindowHost {
         SDL_StartTextInput(window_);
         register_dispatcher();
 
-        // Attach the OS-native accessibility provider for this root. On Linux
-        // this exports the AT-SPI accessible tree over D-Bus; the provider's
-        // inbound method calls must be pumped each loop iteration (see
-        // accessibility_pump below) or a connected screen reader hangs. On
-        // platforms with a callback-driven provider (none route through the SDL
-        // host today) init_accessibility / accessibility_pump are honest no-ops.
-        // The handle is sentinel-or-null when no a11y bus is reachable; pump and
-        // shutdown both tolerate that.
+#ifndef _WIN32
+        // Linux exports the accessible tree over D-Bus for the event loop,
+        // which pumps the provider each iteration.
         accessibility_ = AccessibilityRegistration(init_accessibility(root_, nullptr));
+#endif
 
         bool running = true;
         needs_repaint_ = true;
@@ -388,7 +392,9 @@ class SdlWindowHostImpl : public SdlWindowHost {
 
         if (!cancel_pointer(/*buttons_lost=*/true)) return;
         SDL_StopTextInput(window_);
+#ifndef _WIN32
         accessibility_.release();
+#endif
         shutdown_dispatcher();
         if (close_callback_) close_callback_();
     }
@@ -450,11 +456,8 @@ private:
     // Measured-dt source for the loop (SDL_GetPerformanceCounter).
     HostFramePump frame_pump_;
 
-    // OS-accessibility provider (Linux AT-SPI today): created after the window
-    // is shown and pumped each iteration. Shut down exactly once, at the end
-    // of a normal event loop or when this host is destroyed, including by a
-    // callback that leaves the loop early. Null / sentinel when no provider
-    // attaches (honest-fail), which pump and shutdown both tolerate.
+    // Windows binds the provider to the HWND lifetime. Linux pumps its
+    // provider for the event loop and also releases it on early destruction.
     AccessibilityRegistration accessibility_;
 
     // Files accumulated across an in-flight native drag-drop sequence
