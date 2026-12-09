@@ -26,6 +26,11 @@ using namespace vellum::view;
 
 namespace {
 
+// The framework refuses to publish UIA providers from a non-STA window thread
+// and never initializes COM on the host's thread, so the test's main thread
+// (the window thread here) owns its STA, like a real host application.
+const HRESULT test_main_thread_sta = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
 class UiaDisconnectProbe {
 public:
     UiaDisconnectProbe() {

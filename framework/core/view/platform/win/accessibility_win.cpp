@@ -522,18 +522,14 @@ namespace {
 // UseComThreading only serializes provider callbacks onto the window thread
 // when that thread lives in an STA. In an MTA (or the neutral apartment) UIA
 // calls the providers on arbitrary RPC threads, racing the View tree and the
-// per-session operation counter. Establish an STA on a thread with no
-// apartment yet (the usual UI-thread default, deliberately left initialized for
-// the thread's lifetime) and refuse to publish providers on anything but an STA.
+// per-session operation counter. Verify the apartment and fail closed: the
+// window thread belongs to the embedding application, so this code never
+// initializes COM on it (that would leak a reference or force RPC_E_CHANGED_MODE
+// on the host). The host must create the window on an STA thread.
 bool current_thread_is_sta() {
     APTTYPE type = APTTYPE_CURRENT;
     APTTYPEQUALIFIER qualifier = APTTYPEQUALIFIER_NONE;
-    HRESULT hr = CoGetApartmentType(&type, &qualifier);
-    if (hr == CO_E_NOTINITIALIZED) {
-        hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        if (FAILED(hr)) return false;
-        hr = CoGetApartmentType(&type, &qualifier);
-    }
+    const HRESULT hr = CoGetApartmentType(&type, &qualifier);
     return SUCCEEDED(hr) && (type == APTTYPE_STA || type == APTTYPE_MAINSTA);
 }
 
