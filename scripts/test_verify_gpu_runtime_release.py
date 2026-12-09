@@ -51,13 +51,14 @@ class Fixture(unittest.TestCase):
                     "package_files_cmake": "4.3.3", **overrides}
         return fn
 
-    def run_validate(self, verify=None, closure=None, head=COMMIT, version=VERSION, commit=COMMIT):
+    def run_validate(self, verify=None, closure=None, head=COMMIT, version=VERSION, commit=COMMIT,
+                     platform="darwin-arm64"):
         def fetch(lock, directory):
             self.calls.append(("fetch", lock))
             path = directory / "renderer.zip"
             path.write_bytes(b"renderer")
             return path
-        return release.validate(self.gpu, self.source, version, commit, verify_fn=verify or self.verify(),
+        return release.validate(self.gpu, self.source, version, commit, platform=platform, verify_fn=verify or self.verify(),
                                 closure_fn=closure or (lambda include: []), fetch_fn=fetch,
                                 head_fn=lambda root: head)
 
@@ -205,6 +206,23 @@ class Finalize(Fixture):
         self.assertEqual(release.finalize(self.gpu, self.record(), VERSION, COMMIT, out), DIGEST)
         self.assertEqual(out.read_text(), f"{DIGEST}  {NAME}\n")
 
+    def test_validation_and_finalization_bind_the_selected_platform(self):
+        platform = "linux-x64"
+        archive = f"vellum-gpu-runtime-{VERSION}-{platform}.tar.gz"
+        (self.gpu / NAME).rename(self.gpu / archive)
+        (self.gpu / release.CHECKSUM_NAME).write_text(f"{DIGEST}  {archive}\n")
+        fields = {"archive": archive, "target": platform}
+        (self.gpu / release.SOURCE_RECORD).write_text(json.dumps(source_record(**fields)))
+        record = self.run_validate(platform=platform, verify=self.verify(**fields))
+        self.assertEqual((record["archive"], record["target"]), (archive, platform))
+        path = self.root / "record.json"
+        path.write_text(json.dumps(record))
+        out = self.root / "out"
+        self.assertEqual(release.finalize(self.gpu, path, VERSION, COMMIT, out, platform=platform), DIGEST)
+        self.assertEqual(out.read_text(), f"{DIGEST}  {archive}\n")
+        with self.assertRaises(release.ReleaseError):
+            release.finalize(self.gpu, path, VERSION, COMMIT, out)
+
     def test_an_archive_other_than_the_validated_one_is_refused(self):
         record = self.record()
         (self.gpu / NAME).write_bytes(b"swapped after validation")
@@ -230,10 +248,9 @@ class Workflow(unittest.TestCase):
 
     def test_the_finalizer_binds_and_publishes_all_three(self):
         self.assertIn("python3 -I scripts/verify_gpu_runtime_release.py finalize", self.text)
-        for asset in ('"$GPU_RUNTIME_ARCHIVE=$RUNNER_TEMP/gpu/$GPU_RUNTIME_ARCHIVE"',
-                      '"vellum-gpu-runtime.sha256=$RUNNER_TEMP/trusted/vellum-gpu-runtime.sha256"',
-                      '"gpu-runtime-verification.json=$RUNNER_TEMP/trusted/trusted-gpu-runtime-verification.json"'):
-            self.assertIn(asset, self.text)
+        self.assertIn('--platform "$platform"', self.text)
+        self.assertIn('--output "$trusted/vellum-gpu-runtime.sha256"', self.text)
+        self.assertIn("python3 -I scripts/sdk_release_matrix.py assets", self.text)
 
 
 if __name__ == "__main__":
