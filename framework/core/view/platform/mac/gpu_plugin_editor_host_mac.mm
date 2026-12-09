@@ -16,7 +16,13 @@
 #include <vellum/runtime/log.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
+// bundled_fonts.hpp holds sk_sp<SkTypeface> by value, so its destructor needs
+// the complete type.
+#include "include/core/SkTypeface.h"
+#include <vellum/canvas/bundled_fonts.hpp>
 #include <vellum/canvas/canvas.hpp>
+#include <vellum/canvas/resource_counters.hpp>
+#include <vellum/platform/main_thread.hpp>
 #include <vellum/canvas/skia_canvas.hpp>
 #include <vellum/view/widgets.hpp>
 #include <vellum/render/frame_trace_adapter.hpp>
@@ -46,6 +52,8 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 // Provided by the accessibility units compiled into this image: the window-host
@@ -112,9 +120,8 @@ NSArray* editor_accessibility_children(VellumMirrorView* host) {
     return children;
 }
 
-// CPU and Metal hosts share the same accessibility tree. The methods are added
-// to their common view class once, when the first view is created, so loading
-// the image initializes no AppKit class.
+// CPU and Metal hosts share the accessibility methods installed on their
+// common view class on the main thread.
 void add_method(Class cls, SEL selector, const char* return_type, id block) {
     char types[8];
     std::snprintf(types, sizeof types, "%s@:", return_type);
@@ -127,6 +134,11 @@ void add_method(Class cls, SEL selector, const char* return_type, id block) {
 // release the view's last owner; the method then returns through a view that
 // must still exist.
 namespace {
+std::atomic<std::uint64_t> text_warms{0};
+std::atomic<std::uint64_t> host_classes{0};
+std::atomic<std::uint64_t> accessibility_installs{0};
+std::atomic<std::uint64_t> cpu_layer_stores{0};
+
 struct ScopedKeepAlive {
 #if __has_feature(objc_arc)
     explicit ScopedKeepAlive(id object) : object_(object) {}
@@ -150,7 +162,11 @@ struct ScopedKeepAlive {
 // synchronized: it is used on the main thread only, like every paint.
 const std::shared_ptr<canvas::SkiaCanvas::RetainedLayerStore>& cpu_retained_layers() {
     assert([NSThread isMainThread]);
-    static const auto store = canvas::SkiaCanvas::create_retained_layer_store();
+    static const auto store = [] {
+        auto layers = canvas::SkiaCanvas::create_retained_layer_store();
+        cpu_layer_stores.fetch_add(1, std::memory_order_relaxed);
+        return layers;
+    }();
     return store;
 }
 } // namespace
@@ -1959,6 +1975,7 @@ Class make_host_class(const char* name, bool shares_keyboard) {
                      });
     if (shares_keyboard) install_key_ownership(x);
     objc_registerClassPair(x);
+    host_classes.fetch_add(1, std::memory_order_relaxed);
     return x;
 }
 
@@ -1966,6 +1983,42 @@ Class host_class(bool shares_keyboard) {
     static Class shared = make_host_class("VellumPluginViewHost", true);
     static Class owned = make_host_class("VellumOwnedKeyboardViewHost", false);
     return shares_keyboard ? shared : owned;
+}
+
+void warm_editor_text() {
+    @autoreleasepool {
+        // The raster draw exercises paragraph shaping and glyph rasterization
+        // without a window, a GPU device or access to the editor's view tree.
+        if (canvas::bundled_typefaces_snapshot().empty()) return;
+        auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(160, 24));
+        if (!surface) return;
+        canvas::SkiaCanvas context(surface->getCanvas());
+        context.set_font("JetBrains Mono", 12);
+        context.fill_text("Level 0123456789", 1, 17);
+        text_warms.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+struct EditorPrewarm {
+    std::mutex mutex;
+    std::thread worker;
+    bool sealed = false;
+    bool main_posted = false;
+
+    ~EditorPrewarm() {
+        if (worker.joinable()) worker.join();
+    }
+};
+
+EditorPrewarm& editor_prewarm() {
+    static EditorPrewarm state;
+    return state;
+}
+
+void warm_editor_main_thread() {
+    (void)host_class(true);
+    install_view_accessibility_once();
+    (void)cpu_retained_layers();
 }
 }
 
@@ -1993,11 +2046,53 @@ bool plugin_editor_frame_link_binding(PluginViewHost& host, std::uint32_t& displ
 
 void install_view_accessibility_once() {
     static std::once_flag once;
-    std::call_once(once, install_view_accessibility);
+    std::call_once(once, [] {
+        install_view_accessibility();
+        accessibility_installs.fetch_add(1, std::memory_order_relaxed);
+    });
 }
 
 std::unique_ptr<PluginViewHost> make_platform_plugin_view_host(View& root, const PluginViewHost::Options& o) {
     return std::make_unique<MacPluginViewHost>(root,o);
 }
+
+PluginEditorPrewarmCounters plugin_editor_prewarm_counters() noexcept {
+    constexpr auto relaxed = std::memory_order_relaxed;
+    const auto canvas_counts = canvas::resource_counters();
+    return {text_warms.load(relaxed), host_classes.load(relaxed),
+            accessibility_installs.load(relaxed), cpu_layer_stores.load(relaxed),
+            canvas_counts.platform_font_managers, canvas_counts.bundled_typeface_caches,
+            canvas_counts.text_unicode_initializations, canvas_counts.paragraph_builds};
+}
 } // namespace vellum::view::detail
+
+namespace vellum::view {
+void prewarm_plugin_editor(platform::MainThreadScope* main_scope) {
+    auto& state = detail::editor_prewarm();
+    std::lock_guard lock(state.mutex);
+    if (state.sealed) return;
+    if (!state.worker.joinable()) {
+        try {
+            state.worker = std::thread([] {
+                try {
+                    detail::warm_editor_text();
+                } catch (...) {
+                    // The ordinary text paths still initialize on demand.
+                }
+            });
+        } catch (const std::system_error&) {
+            // Opening an editor still works when a worker could not start.
+        }
+    }
+    if (main_scope && !state.main_posted)
+        state.main_posted = main_scope->post(detail::warm_editor_main_thread);
+}
+
+void wait_for_plugin_editor_prewarm() {
+    auto& state = detail::editor_prewarm();
+    std::lock_guard lock(state.mutex);
+    state.sealed = true;
+    if (state.worker.joinable()) state.worker.join();
+}
+} // namespace vellum::view
 
