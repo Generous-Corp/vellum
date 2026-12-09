@@ -1254,8 +1254,12 @@ class RunnerPolicyTests(unittest.TestCase):
                 self.assertEqual(re.findall(r"^\s+ref: (.+)$", step, re.M),
                                  ["${{ github.sha }}"])
                 self.assertIn("persist-credentials: false", step)
-                self.assertIn("overwrite: ${{ github.run_attempt > 1 }}",
-                              named_step_body(body, upload))
+                retention = named_step_body(body, upload)
+                if job == "validate-sdk-artifacts":
+                    self.assertIn("overwrite: ${{ github.run_attempt > 1 }}", retention)
+                else:
+                    self.assertNotIn("overwrite:", retention)
+                    self.assertIn("format('-attempt-{0}', github.run_attempt)", retention)
         self.assertIn("permission-administration: write", finalizer)
         self.assertIn("permission-contents: write", finalizer)
         self.assertIn("needs: [release-platforms, validate-sdk-artifacts]", finalizer)
