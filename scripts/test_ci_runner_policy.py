@@ -3155,6 +3155,27 @@ class ReleaseShapeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("duplicate key", result.stderr)
 
+    def test_a_repeated_member_in_the_archived_manifest_is_refused(self) -> None:
+        # The repeated values agree, so only the parser can tell it from a clean manifest.
+        text = json.dumps(self.manifest)
+        data = (text[:-1] + ', ' + text[1:text.index(",")]  + "}").encode()
+        with tarfile.open(self.gpu_output / self.ARCHIVE, "w:gz") as archive:
+            for directory in ("sdk", "web"):
+                info = tarfile.TarInfo(directory)
+                info.type = tarfile.DIRTYPE
+                archive.addfile(info)
+            info = tarfile.TarInfo("web/manifest.json")
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+        digest = hashlib.sha256((self.gpu_output / self.ARCHIVE).read_bytes()).hexdigest()
+        sums = self.gpu_output / "SHA256SUMS"
+        sums.write_text("\n".join(sorted(
+            f"{digest}  {self.ARCHIVE}" if line.endswith(f"  {self.ARCHIVE}") else line
+            for line in sums.read_text().splitlines())) + "\n")
+        result = self.run_finalizer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("duplicate key", result.stderr)
+
     def test_trusted_checksums_match_the_gpu_run_byte_for_byte(self) -> None:
         source = (self.gpu_output / "SHA256SUMS").read_bytes()
         # The GPU run covers the archive and both installer files.

@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -514,6 +515,45 @@ class PublishStep(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(json.loads((Path(temp) / "release-trust.json").read_text())["platforms"],
                              ["darwin-arm64", "linux-x64"])
+
+    def test_the_binder_accepts_what_the_verifier_writes_for_the_pinned_signer(self) -> None:
+        # The producer-consumer contract: a record emitted by verify_release_tag.py
+        # for a really signed annotated tag passes the binder, which pins the signer.
+        if not all(shutil.which(tool) for tool in ("git", "ssh-keygen")):
+            self.skipTest("git and ssh-keygen are required")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo = root / "repo"
+            repo.mkdir()
+            key = root / "key"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "x", "-f", str(key)],
+                           check=True, capture_output=True)
+            fingerprint = subprocess.run(["ssh-keygen", "-lf", str(key) + ".pub"], check=True,
+                                         capture_output=True, text=True).stdout.split()[1]
+            signers = root / "release-signers.allowed_signers"
+            signers.write_text(f"{matrix.TRUST_PRINCIPAL} {(root / 'key.pub').read_text()}")
+            git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                   "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "c"], check=True)
+            commit = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True,
+                                    text=True).stdout.strip()
+            subprocess.run([*git, "-c", "gpg.format=ssh", "-c", f"user.signingkey={key}",
+                            "tag", "-s", "-m", "release", DRY_TAG], check=True, capture_output=True)
+            tag_object = subprocess.run([*git, "rev-parse", DRY_TAG], check=True, capture_output=True,
+                                        text=True).stdout.strip()
+            record = vrt.verify(repo=repo, repository=REPOSITORY, tag_name=DRY_TAG,
+                                tag_object_sha=tag_object, source_commit=commit, allowed_signers=signers,
+                                expected_principal=matrix.TRUST_PRINCIPAL, expected_fingerprint=fingerprint)
+            env = {"GITHUB_REPOSITORY": REPOSITORY, "RELEASE_TAG": DRY_TAG, "SOURCE_COMMIT": commit,
+                   "VALIDATED_TAG_OBJECT_SHA": tag_object}
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(matrix, "TRUST_FINGERPRINT", fingerprint):
+                matrix.check_trust(record, "verifier record")
+                # The same real record fails once the pinned key differs from the signer's.
+                with mock.patch.object(matrix, "TRUST_FINGERPRINT", "SHA256:" + "A" * 43):
+                    with self.assertRaises(ValueError):
+                        matrix.check_trust(record, "verifier record")
 
     def test_the_binder_pins_the_signer_both_workflow_verifier_calls_pin(self) -> None:
         text = (WORKFLOWS / "sdk-release.yml").read_text()
