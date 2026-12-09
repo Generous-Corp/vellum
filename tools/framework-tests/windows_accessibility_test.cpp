@@ -129,6 +129,24 @@ FRAMEWORK_TEST(windows_sdl_host_publishes_and_disconnects_uia) {
     probe.check_provider_is_retired();
 }
 
+FRAMEWORK_TEST(windows_provider_is_not_published_from_an_mta_thread) {
+    // ProviderOptions_UseComThreading only serializes callbacks onto the window
+    // thread for an STA owner; an MTA owner must not publish providers.
+    bool published = true;
+    std::thread mta([&] {
+        const auto com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        CHECK(SUCCEEDED(com));
+        if (FAILED(com)) return;
+        View root;
+        AccessibilityRegistration provider(init_accessibility(root, nullptr));
+        published = provider.get() != nullptr;
+        provider.release();
+        CoUninitialize();
+    });
+    mta.join();
+    CHECK(!published);
+}
+
 FRAMEWORK_TEST(windows_provider_accepts_notifications_and_retires_the_tree) {
     View root;
     auto child = std::make_unique<View>();

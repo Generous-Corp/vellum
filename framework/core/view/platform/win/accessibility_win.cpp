@@ -517,11 +517,38 @@ void raise_uia_accessibility_event(void* handle, View& target,
 
 // ── Lifecycle ────────────────────────────────────────────────────────────
 
+namespace {
+
+// UseComThreading only serializes provider callbacks onto the window thread
+// when that thread lives in an STA. In an MTA (or the neutral apartment) UIA
+// calls the providers on arbitrary RPC threads, racing the View tree and the
+// per-session operation counter. Establish an STA on a thread with no
+// apartment yet (the usual UI-thread default, deliberately left initialized for
+// the thread's lifetime) and refuse to publish providers on anything but an STA.
+bool current_thread_is_sta() {
+    APTTYPE type = APTTYPE_CURRENT;
+    APTTYPEQUALIFIER qualifier = APTTYPEQUALIFIER_NONE;
+    HRESULT hr = CoGetApartmentType(&type, &qualifier);
+    if (hr == CO_E_NOTINITIALIZED) {
+        hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        if (FAILED(hr)) return false;
+        hr = CoGetApartmentType(&type, &qualifier);
+    }
+    return SUCCEEDED(hr) && (type == APTTYPE_STA || type == APTTYPE_MAINSTA);
+}
+
+} // namespace
+
 void* init_accessibility(View& root, void* hwnd) {
     return init_uia_accessibility(root, static_cast<HWND>(hwnd), {});
 }
 
 void* init_uia_accessibility(View& root, HWND hwnd, UiaTransformSource transform) {
+    if (!current_thread_is_sta()) {
+        runtime::log_error(
+            "Windows UIA: provider not published; the window thread is not in an STA");
+        return nullptr;
+    }
     auto* session = new UiaSession{};
     session->hwnd = hwnd;
     session->transform = std::move(transform);
@@ -705,6 +732,7 @@ void install_uia_window_subclass(View& root, HWND hwnd,
                                  UiaTransformSource transform) {
     if (!hwnd) return;
     registration = AccessibilityRegistration(init_uia_accessibility(root, hwnd, std::move(transform)));
+    if (!registration.get()) return;
     if (!SetWindowSubclass(hwnd, uia_window_subclass, uia_subclass_id,
                            reinterpret_cast<DWORD_PTR>(&registration))) {
         registration.release();
