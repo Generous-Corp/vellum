@@ -415,6 +415,68 @@ class Reader(unittest.TestCase):
         with self.assertRaisesRegex(pc.PretagError, "ambiguous step"):
             pc.read_step(workflow, "j", "one")
 
+    def real_workflows(self) -> dict[str, str]:
+        return {name: (pc.ROOT / ".github/workflows" / name).read_text()
+                for name in {check.workflow for check in pc.CHECKS}}
+
+    def test_replay_rejects_verification_moved_to_a_quoted_neighboring_job(self) -> None:
+        workflows = self.real_workflows()
+        pc.validate_replay(workflows)
+        text = workflows["provenance.yml"]
+        marker = "      - name: Verify active repository documentation\n"
+        self.assertEqual(text.count(marker), 1)
+        for quote in ("'", '"'):
+            changed = text.replace(marker, f"  {quote}neighbor{quote}:\n    steps:\n" + marker)
+            with self.subTest(quote=quote), self.assertRaisesRegex(pc.PretagError, "has no step"):
+                pc.validate_replay({**workflows, "provenance.yml": changed})
+
+    def test_replay_keeps_intervening_unnamed_and_id_first_steps_separate(self) -> None:
+        workflows = self.real_workflows()
+        text = workflows["provenance.yml"]
+        name = "Verify active repository documentation"
+        expected = pc.read_step(text, "provenance-verify", name)
+        marker = "      - name: Verify authority-start control plane\n"
+        self.assertEqual(text.count(marker), 1)
+        for head in ("      - run: echo unrelated\n",
+                     "      - id: unrelated\n        run: echo unrelated\n",
+                     "      - uses: actions/checkout@v4\n",
+                     "      - id: unrelated\n        name: unrelated\n        run: echo unrelated\n"):
+            changed = text.replace(marker, head + marker)
+            with self.subTest(head=head):
+                pc.validate_replay({**workflows, "provenance.yml": changed})
+                self.assertEqual(pc.read_step(changed, "provenance-verify", name), expected)
+                later = pc.read_step(changed.replace(
+                    marker, "      - name: later\n        run: echo later\n" + marker),
+                    "provenance-verify", "later")
+                self.assertEqual(later.position, expected.position + 2)
+
+    def test_replay_rejects_duplicate_names_after_an_id_first_step(self) -> None:
+        workflows = self.real_workflows()
+        text = workflows["provenance.yml"]
+        marker = "  observatory-verify:"
+        self.assertEqual(text.count(marker), 1)
+        duplicate = ("      - id: duplicate\n"
+                     "        name: Verify active repository documentation\n"
+                     "        if: steps.authority-phase.outputs.phase == 'active'\n"
+                     "        run: echo duplicate\n")
+        with self.assertRaisesRegex(pc.PretagError, "ambiguous step"):
+            pc.validate_replay({**workflows, "provenance.yml": text.replace(marker, duplicate + marker)})
+
+    def test_reader_keeps_first_fields_in_id_and_run_first_steps(self) -> None:
+        workflow = """jobs:
+  "j":
+    steps:
+      - id: selected
+        name: one
+        run: echo one
+      - run: echo two
+        name: two
+"""
+        self.assertEqual(pc.read_step(workflow, "j", "one").id, "selected")
+        self.assertEqual(pc.read_step(workflow, "j", "one").position, 0)
+        self.assertEqual(pc.read_step(workflow, "j", "two").run, "echo two")
+        self.assertEqual(pc.read_step(workflow, "j", "two").position, 1)
+
     def test_a_malformed_tag_or_commit_refuses(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             for tag, commit in (("0.1.10", COMMIT), ("v0.1.10", "abc")):

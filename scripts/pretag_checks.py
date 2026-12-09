@@ -26,10 +26,11 @@ promotion evidence step reads the tag message, so a local tag carrying the
 attestation release_request.py builds is signed with a throwaway key in this
 checkout and deleted afterwards; it is never pushed.
 
-The workflows are read with a small reader for the one shape these steps use
-(a `- name:` step whose `run` is a `|` block or a plain one-line command,
-with optional `id`, `shell`, `if` and a flat `env` map). An expression it cannot resolve, a step it cannot find or a
-`run` that is not a block refuses rather than guesses.
+The workflows are read with a small reader for their indented block mappings
+and step sequences. A named step can start with any field; its `run` must be
+a `|` block or a plain one-line command, with optional `id`, `shell`, `if` and
+a flat `env` map. An expression it cannot resolve, a step it cannot find or
+a `run` format it cannot read refuses rather than guesses.
 """
 
 from __future__ import annotations
@@ -123,36 +124,81 @@ def _scalar(text: str) -> str:
     return re.split(r"\s+#", text, maxsplit=1)[0].rstrip()
 
 
+def _mapping(line: str, indent: int) -> tuple[str, str] | None:
+    """Return a mapping key and value for a line at exactly ``indent`` spaces."""
+    if len(line) - len(line.lstrip(" ")) != indent:
+        return None
+    text = line[indent:]
+    if not text or text.startswith("#") or text.startswith("-"):
+        return None
+    quote: str | None = None
+    escaped = False
+    for index, character in enumerate(text):
+        if quote:
+            if quote == '"' and escaped:
+                escaped = False
+            elif quote == '"' and character == "\\":
+                escaped = True
+            elif character == quote:
+                quote = None
+            continue
+        if character in "'\"":
+            quote = character
+        elif character == ":":
+            return _scalar(text[:index]), text[index + 1:]
+    return None
+
+
 def read_step(workflow: str, job: str, name: str) -> Step:
     """The step called `name` in `job`, from a workflow's text."""
     lines = workflow.splitlines()
     try:
         jobs = next(index for index, line in enumerate(lines)
-                    if re.fullmatch(r"jobs:[ \t]*(?:#.*)?", line))
-        job_header = re.compile(rf"  {re.escape(job)}:[ \t]*(?:#.*)?")
-        start = next(index for index in range(jobs + 1, len(lines)) if job_header.fullmatch(lines[index]))
+                    if (_mapping(line, 0) or ("", ""))[0] == "jobs")
+        jobs_end = next((index for index in range(jobs + 1, len(lines))
+                         if _mapping(lines[index], 0) is not None), len(lines))
+        start = next(index for index in range(jobs + 1, jobs_end)
+                     if (_mapping(lines[index], 2) or ("", ""))[0] == job)
     except StopIteration as error:
         raise PretagError(f"job {job} not found") from error
-    end = next((index for index in range(start + 1, len(lines))
-                if re.match(r"  [A-Za-z0-9_-]+:", lines[index])), len(lines))
+    end = next((index for index in range(start + 1, jobs_end)
+                if _mapping(lines[index], 2) is not None), jobs_end)
     body = lines[start:end]
-    heads = [index for index, line in enumerate(body) if re.match(r"      - name:", line)]
-    matches = [(position, head) for position, head in enumerate(heads)
-               if _scalar(body[head].split(":", 1)[1]) == name]
+    steps = next((index for index, line in enumerate(body)
+                  if _mapping(line, 4) and _mapping(line, 4)[0] == "steps"), None)
+    if steps is None:
+        raise PretagError(f"{job} has no steps")
+    steps_end = next((index for index in range(steps + 1, len(body))
+                      if _mapping(body[index], 4) is not None), len(body))
+    body = body[:steps_end]
+    heads = [index for index in range(steps + 1, len(body))
+             if re.match(r"      -(?:[ \t]|$)", body[index])]
+    matches = []
+    for position, head in enumerate(heads):
+        first = body[head][7:].lstrip()
+        fields = [_mapping("        " + first, 8)] if first else []
+        stop = heads[position + 1] if position + 1 < len(heads) else len(body)
+        fields.extend(_mapping(body[index], 8) for index in range(head + 1, stop))
+        step_name = next((key_value[1] for key_value in fields
+                          if key_value and key_value[0] == "name"), None)
+        if step_name is not None and _scalar(step_name) == name:
+            matches.append((position, head))
     if len(matches) > 1:
         raise PretagError(f"{job} has ambiguous step {name!r}")
     for position, head in matches:
         block = body[head:heads[position + 1] if position + 1 < len(heads) else len(body)]
+        first = block[0][7:].lstrip()
+        block = (["        " + first] if first else []) + block[1:]
         step = Step(name=name, run="", position=position)
-        index = 1
+        index = 0
         found_run = False
         while index < len(block):
             line = block[index]
-            match = re.match(r"        ([a-z-]+):(.*)$", line)
-            if not match:
+            mapping = _mapping(line, 8)
+            if mapping is None:
                 index += 1
                 continue
-            key, value = match.group(1), match.group(2)
+            key, value = mapping
             if key == "run":
                 if re.fullmatch(r" [A-Za-z0-9_][A-Za-z0-9_./ =-]*", value.rstrip()):
                     # A one-line plain scalar such as `run: python3 tools/x.py`.
