@@ -471,6 +471,8 @@ endif()
 set(VELLUM_HAS_SKIA_DAWN ON)
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     message(STATUS "Vellum: locked Skia Graphite + Dawn for ${_vellum_platform} found at ${VELLUM_SKIA_DIR}")
+elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    message(STATUS "Vellum: locked Skia Graphite + Dawn for ${_vellum_platform} found at ${VELLUM_SKIA_DIR}")
 else()
     message(STATUS
         "Vellum: locked Skia Graphite + Dawn found at ${VELLUM_SKIA_DIR} "
