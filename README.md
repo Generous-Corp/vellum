@@ -2,8 +2,17 @@
 
 Vellum is for developers turning design prototypes into native apps and
 plug-in editors. Import a design, wire up your app logic, and ship a UI that
-runs without an embedded browser. The separate [web target](docs/web/browser-wasm-proof.md)
-uses WebAssembly and Canvas2D when the installed SDK includes web support.
+runs without an embedded browser.
+
+Start with audio-free exports from Pulp's [Figma](https://www.figma.com/) plugin.
+[Claude Design](https://claude.com/product/design) (React) and HTML/CSS/JS use
+[Pulp's importer](https://github.com/Generous-Corp/pulp/blob/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/guides/importing-designs.md#runnable-html-and-claude-design).
+Vellum's Chromium capture remains unqualified.
+[Google Stitch](https://stitch.google.com/), [Pencil](https://www.pen.dev/),
+and [v0](https://v0.app/) exports are experimental. PDF-compatible
+[Illustrator](https://www.adobe.com/products/illustrator.html) `.ai`
+conversion uses Poppler and lacks installed proof. See the
+[import guide](docs/cli/import-reimport.md) for setup and compatibility.
 
 ## Status
 
@@ -26,18 +35,11 @@ This table comes from the [capability manifest](docs/status/capabilities.yaml).
 A project's `framework.lock` pins the SDK version, source commit, target and
 checksum. See [application projects](docs/app-project.md) for the pin's scope.
 
+The separate [web target](docs/web/browser-wasm-proof.md) uses WebAssembly and
+Canvas2D when the installed SDK includes web support.
+
 ## What it does
 
-- [Claude Design](https://claude.com/product/design) React exports are in
-  development. [Figma](https://www.figma.com/) Pulp plugin exports (audio-free
-  JSON or `.pulp.zip`) and canonical DesignIR JSON are supported. Local `.fig`,
-  [v0](https://v0.app/) TSX, [Pencil](https://www.pen.dev/) `.pen` and
-  [Google Stitch](https://stitch.google.com/) exports are experimental.
-  PDF-compatible [Adobe Illustrator](https://www.adobe.com/products/illustrator.html)
-  `.ai` to SVG conversion needs Poppler and lacks installed proof.
-  Local HTML/CSS/JS and Claude Design capture remain unavailable in Vellum.
-  See the [Vellum import guide](docs/cli/import-reimport.md) and
-  [Pulp’s runnable capture workflow](https://github.com/Generous-Corp/pulp/blob/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/guides/importing-designs.md#runnable-html-and-claude-design).
 - Reimport preserves authored files, reapplies overlays and bindings, and
   reports conflicts before replacing the active generated state.
 - [Capture PNGs](docs/cli/capture.md) and compare the native render to a source

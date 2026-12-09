@@ -29,25 +29,35 @@ class Tests(unittest.TestCase):
             with self.subTest(claim=claim):
                 self.assertNotIn(claim, self.readme)
 
-    def test_import_summary_names_sources_in_order_and_scopes_availability(self) -> None:
-        features = readme_lint.section(self.readme, "What it does")
-        imports = " ".join(features.split("\n- ", 1)[0].split())
-        sources = ("Claude Design", "Figma", "v0", "Pencil",
-                   "Google Stitch", "Adobe Illustrator", "Local HTML/CSS/JS")
-        for source in sources:
-            self.assertIn(source, imports)
-        positions = [imports.index(source) for source in sources]
-        self.assertEqual(positions, sorted(positions))
-        for claim in (
-            "Claude Design](https://claude.com/product/design) React exports",
-            "Pulp plugin exports (audio-free JSON or `.pulp.zip`) and canonical DesignIR JSON are supported.",
-            "Local `.fig`, [v0](https://v0.app/) TSX, [Pencil](https://www.pen.dev/) `.pen` and "
-            "[Google Stitch](https://stitch.google.com/) exports are experimental.",
-            "PDF-compatible",
-            "SVG conversion needs Poppler and lacks installed proof.",
-            "Local HTML/CSS/JS and Claude Design capture remain unavailable in Vellum.",
+    def test_import_summary_precedes_status_and_scopes_availability(self) -> None:
+        opening = self.readme.split("\n## Status\n", 1)[0].split("\n\n", 1)[1].strip()
+        paragraphs = opening.split("\n\n")
+        self.assertEqual(len(paragraphs), 2)
+        audience, imports = (" ".join(paragraph.split()) for paragraph in paragraphs)
+        for phrase in ("developers", "native apps and plug-in editors", "without an embedded browser"):
+            self.assertIn(phrase, audience)
+        for link in (
+            "[Figma](https://www.figma.com/)",
+            "[Claude Design](https://claude.com/product/design)",
+            "[Illustrator](https://www.adobe.com/products/illustrator.html)",
+            "[Google Stitch](https://stitch.google.com/)",
+            "[Pencil](https://www.pen.dev/)",
+            "[v0](https://v0.app/)",
+            "[Pulp's importer](https://github.com/Generous-Corp/pulp/blob/"
+            "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/guides/importing-designs.md"
             "#runnable-html-and-claude-design)",
-            "(docs/cli/import-reimport.md)",
+            "[import guide](docs/cli/import-reimport.md)",
+        ):
+            with self.subTest(link=link):
+                self.assertIn(link, imports)
+                self.assertEqual(self.readme.count(link), 1)
+        for claim in (
+            "audio-free exports from Pulp's [Figma](https://www.figma.com/) plugin.",
+            "(React) and HTML/CSS/JS use [Pulp's importer]",
+            "Vellum's Chromium capture remains unqualified.",
+            "PDF-compatible",
+            "conversion uses Poppler and lacks installed proof.",
+            "exports are experimental.",
         ):
             with self.subTest(claim=claim):
                 self.assertIn(claim, imports)
