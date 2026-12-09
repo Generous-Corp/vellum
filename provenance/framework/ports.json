@@ -1344,9 +1344,10 @@
       "framework_blob": null,
       "platforms": [
         "macos-arm64",
-        "linux-arm64"
+        "linux-arm64",
+        "linux-x64"
       ],
-      "reason": "Compile this source for the Linux arm64 pulp-platform target."
+      "reason": "Source scope for pulp-platform on Linux x64 and arm64."
     },
     {
       "framework_path": "framework/core/platform/src/open_url.cpp",
@@ -1360,9 +1361,10 @@
       "framework_blob": null,
       "platforms": [
         "macos-arm64",
-        "linux-arm64"
+        "linux-arm64",
+        "linux-x64"
       ],
-      "reason": "Compile this source for the Linux arm64 pulp-platform target."
+      "reason": "Source scope for pulp-platform on Linux x64 and arm64."
     },
     {
       "framework_path": "framework/core/platform/src/platform_dialogs_stub.cpp",
@@ -1374,9 +1376,10 @@
       "framework_blob": null,
       "platforms": [
         "macos-arm64",
-        "linux-arm64"
+        "linux-arm64",
+        "linux-x64"
       ],
-      "reason": "Compile this source for the Linux arm64 pulp-platform target."
+      "reason": "Source scope for pulp-platform on Linux x64 and arm64."
     },
     {
       "framework_path": "framework/core/render/src/gpu_capabilities.cpp",
@@ -1391,9 +1394,10 @@
       "framework_blob": null,
       "platforms": [
         "macos-arm64",
-        "linux-arm64"
+        "linux-arm64",
+        "linux-x64"
       ],
-      "reason": "Compile this source for the Linux arm64 pulp-render target."
+      "reason": "Source scope for pulp-render on Linux x64 and arm64."
     },
     {
       "framework_path": "framework/core/render/src/wgsl_compile.cpp",
@@ -1408,9 +1412,10 @@
       "framework_blob": null,
       "platforms": [
         "macos-arm64",
-        "linux-arm64"
+        "linux-arm64",
+        "linux-x64"
       ],
-      "reason": "Compile this source for the Linux arm64 pulp-render target."
+      "reason": "Source scope for pulp-render on Linux x64 and arm64."
     },
     {
       "framework_path": "framework/core/render/src/wgsl_diagnostics.cpp",
@@ -1424,9 +1429,10 @@
       "framework_blob": null,
       "platforms": [
         "macos-arm64",
-        "linux-arm64"
+        "linux-arm64",
+        "linux-x64"
       ],
-      "reason": "Compile this source for the Linux arm64 pulp-render target."
+      "reason": "Source scope for pulp-render on Linux x64 and arm64."
     }
   ]
 }
