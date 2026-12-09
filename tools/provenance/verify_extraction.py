@@ -1965,13 +1965,13 @@ def framework_ports_native_errors(root: Path, added: dict[str, dict], pulp_root:
         for blob, line in zip(asked, lines[:-1]):
             if line == f"{blob} missing".encode("ascii"):
                 # One batch row is not proof of absence: ask the object store again, on its own.
-                # `cat-file -e` exits 0 for a present object and 1 for an absent one; anything
-                # else is indeterminate and fails closed.
+                # `cat-file -e` exits 0 for a present object and 1, silently, for an absent one;
+                # anything else, including output on either stream, is indeterminate and fails closed.
                 probe = subprocess.run(["git", "-C", str(pulp_root), "cat-file", "-e", blob],
                                        capture_output=True, check=False)
                 if probe.returncode == 0:
                     known.add(blob)
-                elif probe.returncode != 1 or probe.stderr.strip():
+                elif probe.returncode != 1 or probe.stderr.strip() or probe.stdout.strip():
                     return failure
                 continue
             match = re.fullmatch(rb"([0-9a-f]{40}) (blob|tree|commit|tag) (0|[1-9][0-9]*)", line)

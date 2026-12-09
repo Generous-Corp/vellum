@@ -554,6 +554,29 @@ class Repository(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_apply_refuses_a_surface_behind_a_linked_directory(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        top = Path(temporary.name)
+        root, outside = top / "checkout", top / "outside"
+        outside.mkdir()
+        sums = (ROOT / val.INSTALLER_SUMS).read_text().split()
+        needed = {*val.VERSION_SURFACES, val.INSTALLER_SUMS, "scripts/install_core.py",
+                  *(f"scripts/{name}" for name in sums[1::2])}
+        parent = Path(val.INSTALLER_SUMS).parts[0]
+        self.assertGreater(len(Path(val.INSTALLER_SUMS).parts), 1)  # control: the sums sit behind a directory
+        for relative in needed:
+            target = (outside if relative.split("/")[0] == parent else root) / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, target)
+        root.mkdir(exist_ok=True)
+        os.symlink(outside / parent, root / parent)
+        before = {path: path.read_bytes() for path in outside.rglob("*") if path.is_file()}
+        current = val.parse_version(val.project_version((ROOT / "CMakeLists.txt").read_text()))
+        with self.assertRaisesRegex(val.VersionError, "symbolic link"):
+            val.apply(root, val.render(val.bumped(current, "patch")))
+        self.assertEqual(before, {path: path.read_bytes() for path in outside.rglob("*") if path.is_file()})
+
 
 class Workflow(unittest.TestCase):
     """version-at-land.yml plans with no write token and pushes with one, in separate jobs."""
@@ -847,6 +870,22 @@ class VerifyBump(unittest.TestCase):
             val.blob(root, head, "CMakeLists.txt")
         with self.assertRaisesRegex(val.VersionError, "symbolic link"):
             val.apply(root, "0.1.11")
+
+    def test_a_symlinked_cmakelists_is_refused_by_history_and_plan(self) -> None:
+        # The first-parent history and the plan must apply the same regular-file
+        # rule as the direct reader, or a link's text could stand for a declaration.
+        root = self.repo.root
+        self.repo.git("checkout", "-q", "--detach", self.repo.main)
+        (root / "CMakeLists.txt").rename(root / "real.cmake")
+        os.symlink("real.cmake", root / "CMakeLists.txt")
+        self.repo.git("add", "-A")
+        self.repo.git("commit", "-qm", "link a surface")
+        head = self.repo.git("rev-parse", "HEAD")
+        chain = self.repo.git("rev-list", "--first-parent", head).split()
+        with self.assertRaisesRegex(val.VersionError, "invalid path history row"):
+            val.first_parent_blobs(root, head, chain)
+        with self.assertRaisesRegex(val.VersionError, "not a regular file blob"):
+            val.plan(root, head, {}, NO_RETIRED)
 
     def test_a_direct_commit_is_refused(self) -> None:
         self.repo.git("checkout", "-q", "--detach", self.repo.main)

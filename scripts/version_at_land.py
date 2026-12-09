@@ -348,11 +348,12 @@ def first_parent_blobs(root: Path, commit: str, chain: list[str]) -> dict[str, s
             changed = False
             continue
         row = re.fullmatch(
-            rf":[0-7]{{6}} [0-7]{{6}} ({OBJECT_ID}) ({OBJECT_ID}) [AMDT]\t{re.escape(CMAKELISTS)}", line
+            rf":(000000|100644|100755) (000000|100644|100755) ({OBJECT_ID}) ({OBJECT_ID}) [AMD]\t{re.escape(CMAKELISTS)}",
+            line,
         )
         if current is None or changed or row is None:
             raise VersionError("git returned an invalid path history row")
-        old, new = (None if set(value) == {"0"} else value for value in row.groups())
+        old, new = (None if set(value) == {"0"} else value for value in row.groups()[2:])
         if old != previous:
             raise VersionError("git path history has an inconsistent parent blob")
         previous = new
@@ -501,7 +502,7 @@ def plan(root: Path, commit: str, tags: dict[str, str], retired_tags: Any) -> Pl
     change landed ahead of it, or a change with a higher level landed after
     it) counts as used, and the next sufficient version is proposed past it.
     """
-    current = project_version(git(root, "show", f"{commit}:{CMAKELISTS}"))
+    current = project_version(regular_text(root, commit, CMAKELISTS))
     highest = highest_known(tags, retired_tags)
     floor = None
     passed_over = ""
@@ -593,8 +594,13 @@ def apply(root: Path, new: str) -> list[str]:
     """Rewrite every version surface from the current version to `new`; the files written."""
     def read(relative: str) -> bytes | None:
         path = root / relative
-        if path.is_symlink():
-            raise VersionError(f"{relative} is a symbolic link; only regular files are rewritten")
+        # A link anywhere on the path, not only at the leaf, would send the read
+        # and the write outside the checkout's own files.
+        walked = root
+        for part in Path(relative).parts:
+            walked = walked / part
+            if walked.is_symlink():
+                raise VersionError(f"{relative} passes through a symbolic link; only regular files are rewritten")
         return path.read_bytes() if path.is_file() else None
 
     written = rewrite(read, new)
@@ -630,6 +636,14 @@ def blob(root: Path, commit: str, path: str) -> bytes | None:
     if not separator or name != path or match is None:
         raise VersionError(f"{commit}:{path} is not a regular file blob")
     return read_blob(root, match[2])
+
+
+def regular_text(root: Path, commit: str, path: str) -> str:
+    """The text of a regular file at `commit`; a missing path or a link is an error."""
+    data = blob(root, commit, path)
+    if data is None:
+        raise VersionError(f"{commit}:{path} does not exist")
+    return data.decode("utf-8", "replace")
 
 
 def bot_structure_problem(root: Path, landing: str) -> str | None:
@@ -668,7 +682,7 @@ def verify_bump(root: Path, landing: str, tags: dict[str, str], retired_tags: An
     if problem:
         return problem
     base, head = git(root, "rev-list", "--parents", "-n", "1", landing).split()[1:]
-    version = project_version(git(root, "show", f"{landing}:{CMAKELISTS}"))
+    version = project_version(regular_text(root, landing, CMAKELISTS))
     # The bump is judged against the main it was planned from (its own
     # parent), so a change that lands ahead of it in the queue does not make
     # it unreleasable; the byte check below still compares the merged tree.

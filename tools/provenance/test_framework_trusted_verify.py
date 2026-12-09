@@ -1211,6 +1211,22 @@ class NewestRunGuardTests(unittest.TestCase):
             with self.subTest(runs=bad), self.assertRaises(trusted.InputError):
                 trusted.newest_run_decision(bad, 10)
 
+    def test_a_run_list_with_a_repeated_object_key_authorizes_no_post(self):
+        # A repeated `workflow_runs` key would let the last array hide the newest run.
+        newest = json.dumps([self.run_row(11, "2026-11-13T05:05:00Z")])
+        older = json.dumps([self.run_row(10, "2026-11-13T05:00:00Z")])
+        for label, text in {"top level": f'{{"workflow_runs": {newest}, "workflow_runs": {older}}}',
+                            "inside a run": '{"workflow_runs": [{"id": 10, "id": 11, "created_at": "2026-11-13T05:00:00Z"}]}'
+                            }.items():
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "runs.json"
+                path.write_text(text, encoding="utf-8")
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    code = trusted.main(["newest-run", "--runs-file", str(path), "--run-id", "10"])
+                self.assertEqual(code, 2)
+                self.assertIn("repeats an object key", err.getvalue())
+
     def test_a_malformed_run_list_authorizes_no_status_write(self):
         valid = "2026-11-13T05:00:00Z"
         cases = {

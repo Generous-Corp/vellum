@@ -229,6 +229,29 @@ class FrameworkGitBatchTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("could not be asked", errors[0])
 
+    def test_native_row_absence_probe_with_output_is_indeterminate(self) -> None:
+        body = b"unknown bytes\n"
+        oid = verify_extraction.git_blob_sha(body)
+        vellum = self.root.parent / "vellum"
+        vellum.mkdir()
+        (vellum / "n.cpp").write_bytes(body)
+        added = {"n.cpp": {"origin": "native"}}
+        run_git = subprocess.run
+        for stream in ("stdout", "stderr"):
+            def respond(command, **kwargs):
+                if command[-2:] == ["cat-file", "--batch-check"]:
+                    return subprocess.CompletedProcess(command, 0, f"{oid} missing\n".encode(), b"")
+                if "-e" in command:
+                    noise = b"unexpected"
+                    return subprocess.CompletedProcess(command, 1, noise if stream == "stdout" else b"",
+                                                       noise if stream == "stderr" else b"")
+                return run_git(command, **kwargs)
+
+            with self.subTest(stream=stream), mock.patch.object(subprocess, "run", side_effect=respond):
+                errors = verify_extraction.framework_ports_native_errors(vellum, added, self.root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("could not be asked", errors[0])
+
 
 class VerifyExtractionTests(unittest.TestCase):
     def test_authority_phase_is_cross_bound_to_active_lock(self) -> None:

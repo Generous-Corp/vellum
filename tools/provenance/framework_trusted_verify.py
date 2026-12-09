@@ -264,13 +264,21 @@ def newest_run_decision(runs: object, own_run_id: object) -> tuple[bool, int]:
     return owner == own, owner
 
 
+def no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """A JSON object whose keys are all distinct: a repeated key hides one of its values."""
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise InputError("the run list repeats an object key")
+    return dict(pairs)
+
+
 def newest_run_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="framework_trusted_verify.py newest-run")
     parser.add_argument("--runs-file", type=Path, required=True, help="the Actions API run-list JSON for the head")
     parser.add_argument("--run-id", required=True)
     args = parser.parse_args(argv)
     try:
-        document = json.loads(args.runs_file.read_text(encoding="utf-8"))
+        document = json.loads(args.runs_file.read_text(encoding="utf-8"), object_pairs_hook=no_duplicate_keys)
         runs = document.get("workflow_runs") if isinstance(document, dict) else None
         may_post, owner = newest_run_decision(runs, args.run_id)
     except (InputError, ValueError, OSError) as exc:
