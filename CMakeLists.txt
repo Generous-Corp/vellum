@@ -122,10 +122,15 @@ if(VELLUM_ENABLE_GRAPHICS)
     # damage paths. A configure that builds the GPU backend with tests on but
     # registers none of them would otherwise pass every lane silently.
     if(VELLUM_BUILD_TESTS AND TARGET vellum-gpu)
-        foreach(_vellum_graphics_test IN ITEMS
+        set(_vellum_graphics_tests
                 vellum-layer-cache-gpu-test vellum-render-cache-gpu-test
                 vellum-device-recovery-gpu-test vellum-partial-present-test
-                vellum-scene-capture-harness-test vellum-frame-debug-test)
+                vellum-scene-capture-harness-test)
+        if(APPLE)
+            # Objective-C++ against QuartzCore; graphics/tests defines it only on Apple.
+            list(APPEND _vellum_graphics_tests vellum-frame-debug-test)
+        endif()
+        foreach(_vellum_graphics_test IN LISTS _vellum_graphics_tests)
             if(NOT TARGET ${_vellum_graphics_test})
                 message(FATAL_ERROR
                     "Vellum: VELLUM_BUILD_TESTS is on and the GPU backend is built, "

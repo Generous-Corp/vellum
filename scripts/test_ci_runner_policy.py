@@ -1390,6 +1390,51 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertNotEqual(read_lock(drop_release).returncode, 0)
         self.assertNotEqual(read_lock(bare_milestone).returncode, 0)
 
+    def test_linux_gpu_tests_configure_registers_no_apple_only_targets(self) -> None:
+        # The Linux lane turns on graphics, GPU and tests, so every target
+        # graphics/tests registers is configured there. Objective-C++ sources
+        # and Apple frameworks only build on Apple, and the top-level check
+        # that the GPU tests exist must not demand an Apple-only one off Apple.
+        def apple_guarded_calls(text: str) -> list[tuple[str, str, bool]]:
+            calls: list[tuple[str, str, bool]] = []
+            stack: list[bool] = []
+            for match in re.finditer(r"(?im)^[ \t]*(\w+)\s*\(([^)]*)\)", text):
+                command, args = match.group(1).lower(), match.group(2)
+                if command == "if":
+                    stack.append(bool(re.search(r"(?<!NOT )\bAPPLE\b", args)))
+                elif command in ("else", "elseif"):
+                    stack[-1] = False
+                elif command == "endif":
+                    stack.pop()
+                else:
+                    calls.append((command, args, any(stack)))
+            self.assertEqual(stack, [], "unbalanced if/endif")
+            return calls
+
+        tests = apple_guarded_calls(
+            (ROOT / "graphics/tests/CMakeLists.txt").read_text(encoding="utf-8"))
+        apple_only: set[str] = set()
+        for command, args, guarded in tests:
+            if command == "add_executable" and (
+                    re.search(r"\.mm\b", args) or "-framework" in args):
+                apple_only.add(args.split()[0])
+                self.assertTrue(guarded, f"{args.split()[0]} must be inside if(APPLE)")
+            if command == "target_link_libraries" and "-framework" in args:
+                self.assertTrue(guarded, f"{args.split()[0]} links a framework off Apple")
+        self.assertIn("vellum-partial-present-bench", apple_only)
+        self.assertIn("vellum-frame-debug-test", apple_only)
+        for command, args, guarded in tests:
+            if command == "add_test" and set(args.split()) & apple_only:
+                self.assertTrue(guarded, f"{args} runs an Apple-only target off Apple")
+
+        top = apple_guarded_calls((ROOT / "CMakeLists.txt").read_text(encoding="utf-8"))
+        required = [(args, guarded) for command, args, guarded in top
+                    if command in ("set", "list") and "_vellum_graphics_tests" in args]
+        self.assertTrue(required, "top-level GPU test presence check not found")
+        for args, guarded in required:
+            for target in apple_only & set(args.split()):
+                self.assertTrue(guarded, f"top level requires {target} off Apple")
+
     def test_locked_gpu_archive_download_is_resumable_and_hash_gated(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         self.assertIn("--retry 12 --retry-max-time 180 --retry-all-errors", gpu)
