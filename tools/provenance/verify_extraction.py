@@ -1971,7 +1971,7 @@ def framework_ports_native_errors(root: Path, added: dict[str, dict], pulp_root:
                                        capture_output=True, check=False)
                 if probe.returncode == 0:
                     known.add(blob)
-                elif probe.returncode != 1 or probe.stderr.strip() or probe.stdout.strip():
+                elif probe.returncode != 1 or probe.stderr or probe.stdout:
                     return failure
                 continue
             match = re.fullmatch(rb"([0-9a-f]{40}) (blob|tree|commit|tag) (0|[1-9][0-9]*)", line)

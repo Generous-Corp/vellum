@@ -237,17 +237,17 @@ class FrameworkGitBatchTests(unittest.TestCase):
         (vellum / "n.cpp").write_bytes(body)
         added = {"n.cpp": {"origin": "native"}}
         run_git = subprocess.run
-        for stream in ("stdout", "stderr"):
+        for stream, noise in (("stdout", b"unexpected"), ("stderr", b"unexpected"),
+                              ("stdout", b"\n"), ("stderr", b" \n")):
             def respond(command, **kwargs):
                 if command[-2:] == ["cat-file", "--batch-check"]:
                     return subprocess.CompletedProcess(command, 0, f"{oid} missing\n".encode(), b"")
                 if "-e" in command:
-                    noise = b"unexpected"
                     return subprocess.CompletedProcess(command, 1, noise if stream == "stdout" else b"",
                                                        noise if stream == "stderr" else b"")
                 return run_git(command, **kwargs)
 
-            with self.subTest(stream=stream), mock.patch.object(subprocess, "run", side_effect=respond):
+            with self.subTest(stream=stream, noise=noise), mock.patch.object(subprocess, "run", side_effect=respond):
                 errors = verify_extraction.framework_ports_native_errors(vellum, added, self.root)
             self.assertEqual(len(errors), 1)
             self.assertIn("could not be asked", errors[0])
