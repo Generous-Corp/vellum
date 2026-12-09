@@ -981,5 +981,101 @@ class AppKeyEnvironment(unittest.TestCase):
         self.assertBad(workflow(f"  bad:\n    runs-on: x\n    steps:\n      - if: {literal} != ''\n        run: echo\n"))
 
 
+def pull_request_workflows_granting_statuses(directory: Path) -> list[str]:
+    """Find PR jobs that can write statuses, including repository defaults.
+
+    An omitted permission block can inherit a repository's write default.
+    Explicit job permissions replace workflow permissions, not merge with them.
+    """
+    if yaml is None:
+        raise WorkflowError("PyYAML is required")
+
+    def grants(node) -> bool:
+        if node is None:
+            return True
+        if isinstance(node, yaml.ScalarNode):
+            if node.value not in ("read-all", "write-all"):
+                raise WorkflowError("invalid permissions scalar")
+            return node.value == "write-all"
+        permissions = mapping(node, "permissions")
+        for value in permissions.values():
+            if not isinstance(value, yaml.ScalarNode) or value.value not in ("read", "write", "none"):
+                raise WorkflowError("invalid permission level")
+        return "statuses" in permissions and permissions["statuses"].value == "write"
+
+    found = []
+    for path in sorted(p for p in directory.iterdir() if p.suffix in (".yml", ".yaml")):
+        root = mapping(yaml.compose(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader), "workflow")
+        on = root.get("on")
+        if isinstance(on, yaml.ScalarNode):
+            events = [on.value]
+        elif isinstance(on, yaml.SequenceNode):
+            if not all(isinstance(event, yaml.ScalarNode) for event in on.value):
+                raise WorkflowError("invalid trigger list")
+            events = [event.value for event in on.value]
+        else:
+            events = mapping(on, "on")
+        if "pull_request" not in events:
+            continue
+        inherited = grants(root.get("permissions"))
+        jobs = mapping(root["jobs"], "jobs") if "jobs" in root else {}
+        effective = []
+        for name, node in jobs.items():
+            job = mapping(node, f"job {name}")
+            effective.append(grants(job["permissions"]) if "permissions" in job else inherited)
+        if (any(effective) if jobs else inherited):
+            found.append(path.name)
+    return found
+
+
+class PullRequestStatusPermissions(unittest.TestCase):
+    def test_no_pull_request_workflow_may_write_statuses(self):
+        self.assertEqual(pull_request_workflows_granting_statuses(WORKFLOWS), [])
+
+    def test_status_lint_rejects_parsed_grants_and_inherited_defaults(self):
+        triggers = ("on: pull_request", "'on': [push, pull_request]",
+                    "on: {pull_request: {types: [opened]}}", "on:\n  pull_request:\n    types: [opened]")
+        grants = ("permissions: {statuses: write}", "permissions: write-all",
+                  "permissions:\n  statuses: write", "",
+                  "permissions: read-all\njobs: {a: {permissions: {statuses: write}}}",
+                  "permissions: {}\njobs: {a: {permissions: write-all}}",
+                  "permissions: write-all\njobs: {a: {runs-on: ubuntu-latest}}",
+                  "jobs: {a: {runs-on: ubuntu-latest}}")
+        for suffix in ("yml", "yaml"):
+            for trigger in triggers:
+                for grant in grants:
+                    with self.subTest(suffix=suffix, trigger=trigger, grant=grant), tempfile.TemporaryDirectory() as tmp:
+                        name = f"w.{suffix}"
+                        Path(tmp, name).write_text(trigger + "\n" + grant + "\n")
+                        self.assertEqual(pull_request_workflows_granting_statuses(Path(tmp)), [name])
+
+    def test_status_lint_allows_explicit_read_permissions_and_trusted_events(self):
+        forms = ("on:\n  pull_request:\n\npermissions:\n  statuses: write\njobs:\n  a:\n    permissions: read-all",
+                 "on: pull_request_target\npermissions: write-all",
+                 "on: [push, merge_group]\npermissions: {statuses: write}",
+                 "on: pull_request\npermissions: read-all",
+                 "on: pull_request\npermissions: {}",
+                 "on: pull_request\npermissions: {contents: write}",
+                 "on: pull_request\npermissions: {statuses: none}",
+                 "on: pull_request\npermissions: {statuses: read}",
+                 "on: pull_request\npermissions: write-all\njobs: {a: {permissions: {}}}",
+                 "on: pull_request\njobs: {a: {permissions: read-all}}",
+                 "on: pull_request\npermissions: {}\njobs: {a: {steps: [{run: 'echo statuses: write'}]}}")
+        for suffix in ("yml", "yaml"):
+            for text in forms:
+                with self.subTest(suffix=suffix, text=text), tempfile.TemporaryDirectory() as tmp:
+                    Path(tmp, f"w.{suffix}").write_text(text + "\n")
+                    self.assertEqual(pull_request_workflows_granting_statuses(Path(tmp)), [])
+
+    def test_status_lint_rejects_ambiguous_permissions(self):
+        for text in ("on: pull_request\npermissions: {statuses: write, statuses: read}",
+                     "on: pull_request\npermissions: invalid",
+                     "on: pull_request\npermissions: {statuses: invalid}"):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "w.yml").write_text(text + "\n")
+                with self.assertRaises(WorkflowError):
+                    pull_request_workflows_granting_statuses(Path(tmp))
+
+
 if __name__ == "__main__":
     unittest.main()

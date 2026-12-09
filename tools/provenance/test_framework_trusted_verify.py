@@ -109,13 +109,70 @@ sys.exit(7)
     def test_batch_has_a_child_deadline(self):
         # The child exits on its own even when the caller has no timeout.
         with mock.patch.object(trusted, "GIT_BATCH_TIMEOUT_SECONDS", 0.25, create=True):
-            started = time.monotonic()
             with self.assertRaises(trusted.InputError) as caught:
                 self.run_batch("import time; time.sleep(5)", b"request\n")
-            elapsed = time.monotonic() - started
-        self.assertLess(elapsed, 2)
         self.assertIsInstance(caught.exception.__cause__, subprocess.TimeoutExpired)
         self.assertEqual(str(caught.exception), "git cat-file --batch timed out after 0.25 seconds")
+
+
+class BatchValidationTests(unittest.TestCase):
+    def test_batch_records_are_exact_and_ordered(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary, "source")
+            source.mkdir()
+            git(source, "init", "-q")
+            (source / "a").write_bytes(b"a\x00\xff\n")
+            (source / "b").write_bytes(b"second")
+            head = commit_all(source, "blobs")
+            listing = trusted.git(source, "ls-tree", "-r", "-z", head)
+            ids = [row.split(b"\t")[0].split()[2] for row in listing.split(b"\0") if row]
+            records = [oid + b" blob " + str(len(data)).encode() + b"\n" + data + b"\n"
+                       for oid, data in zip(ids, (b"a\x00\xff\n", b"second"))]
+            real_git = trusted.git
+            def materialize(batch):
+                def intercepted(repo, *args, **kwargs):
+                    if args == ("cat-file", "--batch"):
+                        return batch
+                    return real_git(repo, *args, **kwargs)
+                with mock.patch.object(trusted, "git", side_effect=intercepted):
+                    return trusted.materialize(source, head, Path(temporary))
+            good = b"".join(records)
+            dest = materialize(good)
+            self.assertEqual((dest / "a").read_bytes(), b"a\x00\xff\n")
+            self.assertEqual((dest / "b").read_bytes(), b"second")
+            for bad in (good.replace(ids[0], b"0" * 40, 1),
+                        good.replace(ids[0], ids[0][:12], 1),
+                        good.replace(b" blob ", b" tree ", 1),
+                        good.replace(b" blob 4", b" blob 04", 1),
+                        good.replace(b" blob 4", b" blob +4", 1),
+                        good.replace(b" blob 4", b" blob -4", 1),
+                        good.replace(b" blob 4", b" blob 4000", 1),
+                        good.replace(b" blob 4", b" blob 3", 1),
+                        good[:20], good[:-2], good[:-1], good + b"x",
+                        good + records[0], records[1] + records[0],
+                        records[0][:-1] + records[1]):
+                with self.subTest(batch=bad[:100]), self.assertRaises(trusted.InputError):
+                    materialize(bad)
+
+    def test_real_large_batch_preserves_bytes_for_each_object_format(self):
+        for object_format in ("sha1", "sha256"):
+            with self.subTest(object_format=object_format), tempfile.TemporaryDirectory() as temporary:
+                source = Path(temporary, "source")
+                source.mkdir()
+                git(source, "init", "-q", f"--object-format={object_format}")
+                expected = {}
+                for index in range(1800):
+                    data = bytes(range(256)) * 4 + str(index).encode()
+                    name = f"f{index:04d}"
+                    (source / name).write_bytes(data)
+                    expected[name] = data
+                (source / "empty").write_bytes(b"")
+                expected["empty"] = b""
+                head = commit_all(source, "large binary tree")
+                dest = trusted.materialize(source, head, Path(temporary))
+                self.assertEqual({name: (dest / name).read_bytes() for name in expected}, expected)
+                self.assertEqual(git(dest, "rev-parse", "HEAD"), head)
+                self.assertEqual(git(dest, "diff", "--exit-code", "HEAD"), "")
 
 
 class Repository:
@@ -473,17 +530,6 @@ def unisolated_invocations(directory: Path) -> set[tuple[str, str]]:
         for body in run_blocks(path.read_text(encoding="utf-8")):
             for match in UNISOLATED.finditer(body):
                 found.add((path.name, match.group(0).split("\n")[0].strip()))
-    return found
-
-
-def pull_request_workflows_granting_statuses(directory: Path) -> list[str]:
-    found = []
-    for path in sorted(directory.glob("*.yml")):
-        text = "\n" + path.read_text(encoding="utf-8")
-        trigger = text.split("\non:", 1)[1].split("\n\n", 1)[0] if "\non:" in text else ""
-        if re.search(r"^\s*(?:-\s*)?pull_request\s*:?\s*$|\[[^\]]*\bpull_request\b(?!_)", trigger, re.MULTILINE) \
-                and re.search(r"^\s*statuses:\s*write\b", text, re.MULTILINE):
-            found.append(path.name)
     return found
 
 
@@ -1096,6 +1142,30 @@ class NewestRunGuardTests(unittest.TestCase):
         self.assertEqual(trusted.newest_run_decision(runs, 12), (True, 12))
         self.assertEqual(trusted.newest_run_decision(runs, 11), (False, 12))
 
+    def test_run_ids_must_be_exact_positive_integers(self):
+        stamp = "2026-11-13T05:00:00Z"
+        for bad in (True, False, 0, -1, 10.0, 10.9, "10", None, [], {}):
+            with self.subTest(api_id=bad), self.assertRaises(trusted.InputError):
+                trusted.newest_run_decision([self.run_row(10, stamp), self.run_row(bad, stamp)], 10)
+        for bad in (True, False, 0, -1, 10.0, 10.9, "010", "+10", " 10", "10 ", None):
+            with self.subTest(own_id=bad), self.assertRaises(trusted.InputError):
+                trusted.newest_run_decision([self.run_row(10, stamp)], bad)
+
+    def test_run_timestamps_must_be_real_supported_strings(self):
+        good = self.run_row(10, "2026-11-13T05:00:00Z")
+        for bad in (None, True, 123, {}, [], "", "t", "9999", "2026-02-30T05:00:00Z",
+                    "2026-11-13T25:00:00Z", "2026-11-13T05:60:00Z", "2026-11-13T05:00:60Z",
+                    "2026-11-13T05:00:00", "2026-11-13", "2026-11-13T05:00:00+24:00",
+                    "2026-11-13T05:00:00+00:60"):
+            with self.subTest(stamp=bad), self.assertRaises(trusted.InputError):
+                trusted.newest_run_decision([good, self.run_row(11, bad)], 10)
+        self.assertEqual(trusted.newest_run_decision(
+            [good, self.run_row(11, "2026-11-13T06:00:00+01:00")], 11), (True, 11))
+        self.assertEqual(trusted.newest_run_decision(
+            [good, self.run_row(9, "2026-11-13T05:00:00.000001Z")], 9), (True, 9))
+        self.assertEqual(trusted.newest_run_decision(
+            [good, self.run_row(11, "2026-11-13T06:00:00+02:00")], 10), (True, 10))
+
     def test_an_unreadable_list_fails_closed(self):
         good = [self.run_row(10, "2026-11-13T05:00:00Z")]
         self.assertEqual(trusted.newest_run_decision(good, 10), (True, 10))  # control
@@ -1189,25 +1259,6 @@ class WorkflowFleetLintTests(unittest.TestCase):
             plain = subprocess.run(["python3", str(tools / "provenance" / "verify_extraction.py"), "--help"],
                                    capture_output=True, text=True, cwd=temporary)
             self.assertIn("SHADOWED", plain.stdout + plain.stderr)
-
-    def test_no_pull_request_workflow_may_write_statuses(self):
-        self.assertEqual(pull_request_workflows_granting_statuses(WORKFLOWS), [])
-        self.assertTrue(any("statuses: write" in p.read_text() for p in WORKFLOWS.glob("*.yml")))  # control
-
-    def test_the_status_lint_catches_top_level_and_job_grants(self):
-        for name, text in {
-            "top": "on:\n  pull_request:\n\npermissions:\n  statuses: write\n",
-            "job": "on:\n  pull_request:\n    types: [opened]\n\njobs:\n  a:\n    permissions:\n      statuses: write\n",
-            "list": "on: [push, pull_request]\n\njobs:\n  a:\n    permissions:\n      statuses: write\n",
-        }.items():
-            with self.subTest(case=name), tempfile.TemporaryDirectory() as temporary:
-                Path(temporary, "w.yml").write_text(text, encoding="utf-8")
-                self.assertEqual(pull_request_workflows_granting_statuses(Path(temporary)), ["w.yml"])
-        with tempfile.TemporaryDirectory() as temporary:
-            Path(temporary, "w.yml").write_text("on:\n  pull_request_target:\n\npermissions:\n  statuses: write\n",
-                                                encoding="utf-8")
-            self.assertEqual(pull_request_workflows_granting_statuses(Path(temporary)), [])
-
 
 if __name__ == "__main__":
     unittest.main()

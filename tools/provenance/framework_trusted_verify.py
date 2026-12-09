@@ -29,9 +29,11 @@ status (post nothing), 2 the run list could not be read (post nothing).
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -128,7 +130,10 @@ def materialize(source: Path, head: str, dest_parent: Path) -> Path:
     clash = sorted(directories & seen)
     if clash:
         raise InputError(f"the tree lists {clash[0]!r} as both a file and a directory")
-    git(dest, "init", "-q")
+    object_format = git(source, "rev-parse", "--show-object-format").decode().strip()
+    if object_format not in ("sha1", "sha256"):
+        raise InputError("unsupported Git object format")
+    git(dest, "init", "-q", f"--object-format={object_format}")
     alternates = dest / ".git/objects/info/alternates"
     alternates.write_text(str(common / "objects") + "\n", encoding="utf-8")
     git(dest, "update-ref", "--no-deref", "HEAD", head)
@@ -136,11 +141,24 @@ def materialize(source: Path, head: str, dest_parent: Path) -> Path:
     batch = git(source, "cat-file", "--batch", data="".join(f"{sha}\n" for _, sha, _ in entries).encode())
     offset = 0
     for mode, sha, parts in entries:
-        header_end = batch.index(b"\n", offset)
-        _, kind, size = batch[offset:header_end].decode().split()
+        header_end = batch.find(b"\n", offset)
+        header = batch[offset:header_end] if header_end >= 0 else b""
+        expected_length = 40 if object_format == "sha1" else 64
+        if not re.fullmatch(rf"[0-9a-f]{{{expected_length}}}", sha):
+            raise InputError("the tree has an invalid full object ID")
+        match = re.fullmatch(re.escape(sha.encode()) + rb" blob (0|[1-9][0-9]*)", header)
+        if match is None:
+            raise InputError(f"invalid batch header for {sha}")
         start = header_end + 1
-        content = batch[start:start + int(size)]
-        offset = start + int(size) + 1
+        try:
+            size = int(match[1])
+        except ValueError as exc:
+            raise InputError("invalid batch payload length") from exc
+        end = start + size
+        if end >= len(batch) or batch[end:end + 1] != b"\n":
+            raise InputError(f"truncated batch payload or missing delimiter for {sha}")
+        content = batch[start:end]
+        offset = end + 1
         directory = dest
         for part in parts[:-1]:
             directory = directory / part
@@ -156,6 +174,8 @@ def materialize(source: Path, head: str, dest_parent: Path) -> Path:
         fd = os.open(target, flags, 0o755 if mode == "100755" else 0o644)
         with os.fdopen(fd, "wb") as handle:
             handle.write(content)
+    if offset != len(batch):
+        raise InputError("unexpected trailing batch data")
     return dest
 
 
@@ -190,15 +210,32 @@ def newest_run_decision(runs: object, own_run_id: object) -> tuple[bool, int]:
     broken by the higher run id. Raises InputError when the list cannot be
     trusted: malformed, or not containing this run, so callers fail closed.
     """
-    try:
-        own = int(own_run_id)
-        if not isinstance(runs, list) or not runs:
-            raise InputError("the run list is empty or not a list")
-        ranked = [(str(run["created_at"]), int(run["id"])) for run in runs]
-    except InputError:
-        raise
-    except (TypeError, ValueError, KeyError) as exc:
-        raise InputError(f"the run list is unreadable: {exc!r}") from exc
+    # CLI arguments are canonical decimal strings; API IDs must be JSON integers.
+    if isinstance(own_run_id, str) and re.fullmatch(r"[1-9][0-9]*", own_run_id):
+        try:
+            own_run_id = int(own_run_id)
+        except ValueError as exc:
+            raise InputError("invalid own run ID") from exc
+    if type(own_run_id) is not int or own_run_id <= 0:
+        raise InputError("invalid own run ID")
+    own = own_run_id
+    if not isinstance(runs, list) or not runs:
+        raise InputError("the run list is empty or not a list")
+    ranked = []
+    for run in runs:
+        if not isinstance(run, dict) or type(run.get("id")) is not int or run["id"] <= 0:
+            raise InputError("invalid run ID")
+        stamp = run.get("created_at")
+        # Actions returns UTC seconds. Also accept RFC 3339 fractions and offsets.
+        if not isinstance(stamp, str) or not re.fullmatch(
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+                r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", stamp):
+            raise InputError("invalid run timestamp")
+        try:
+            created = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise InputError("invalid run timestamp") from exc
+        ranked.append((created, run["id"]))
     if own not in {run_id for _, run_id in ranked}:
         raise InputError(f"run {own} is not in the run list")
     owner = max(ranked)[1]
