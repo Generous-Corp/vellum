@@ -285,6 +285,10 @@ def newest_run_main(argv: list[str]) -> int:
             total = count
             runs.extend(rows)
         # A page set that reports more runs than it holds may be missing the newest row.
+        ids = [run.get("id") for run in runs if isinstance(run, dict)]
+        if len(set(map(repr, ids))) != len(runs):
+            # Overlapping pages or a repeated row could satisfy the count while a distinct run is missing.
+            raise InputError("the run list repeats a run or holds a malformed row")
         if len(runs) > total:
             raise InputError("the run list holds more runs than its total_count")
         if len(runs) < total:

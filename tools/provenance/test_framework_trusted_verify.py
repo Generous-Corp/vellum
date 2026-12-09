@@ -1306,6 +1306,8 @@ class NewestRunGuardTests(unittest.TestCase):
             self.assertEqual(exit_of(first, empty), 2)  # a page that ends early cannot complete the list
             second.write_text(json.dumps({"total_count": 3, "workflow_runs": [new]}), encoding="utf-8")
             self.assertEqual(exit_of(first, second), 2)  # the total changed between pages
+            second.write_text(json.dumps({"total_count": 2, "workflow_runs": [old]}), encoding="utf-8")
+            self.assertEqual(exit_of(first, second), 2)  # overlapping pages repeat a run and hide the missing one
 
 
 class NoLinksOnTheDefaultBranchTests(unittest.TestCase):
