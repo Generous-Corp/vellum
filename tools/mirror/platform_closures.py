@@ -365,6 +365,38 @@ def _hex(pattern: re.Pattern[str], value: Any) -> bool:
     """
     return isinstance(value, str) and pattern.match(value) is not None
 
+
+def _check_identity(at: str, key: str, identity: Any) -> None:
+    if not isinstance(identity, dict):
+        raise RecordError(f"{at}: configure identity must be an object")
+    system, processor = IDENTITIES[key]
+    if (identity.get("system"), identity.get("processor")) != (system, processor):
+        raise RecordError(f"{at}: {key} is built for {system} {processor}, but the configure identity is "
+                          f"{identity.get('system')} {identity.get('processor')}")
+    if identity.get("build_type") != "Release" or identity.get("skia") is not True or identity.get("gpu") is not True:
+        raise RecordError(f"{at}: configure identity must describe the Release GPU Skia build")
+
+
+def _load_closure(repo: Path, manifest: str, key: str, name: str) -> dict[str, Any]:
+    closure = _load_json(repo, manifest, "the closure manifest")
+    if not isinstance(closure, dict) or closure.get("schema") not in CLOSURE_SCHEMAS:
+        raise RecordError(f"{manifest}: is not a {' or '.join(CLOSURE_SCHEMAS)} manifest")
+    # Older exports carry the unit name only in the filename.
+    if "unit" in closure and closure["unit"] != name:
+        raise RecordError(f"{manifest}: unit must be {name!r}, got {closure['unit']!r}")
+    configure = closure.get("configure")
+    if not isinstance(configure, dict):
+        raise RecordError(f"{manifest}: configure must be an object")
+    _check_identity(manifest, key, configure.get("identity"))
+    options = configure.get("options")
+    if not isinstance(options, dict):
+        raise RecordError(f"{manifest}: configure options must be an object")
+    _check_options_platform(manifest, key, options)
+    _check_options_claims(manifest, options)
+    _check_graph_shape(manifest, closure, key)
+    return closure
+
+
 def load_record(repo: Path, key: str) -> tuple[dict[str, Any], list[tuple[str, dict[str, Any]]]]:
     """(record, [(unit, closure)]) for a platform the index lists, every pin checked."""
     listed = index(repo)
@@ -414,15 +446,10 @@ def load_record(repo: Path, key: str) -> tuple[dict[str, Any], list[tuple[str, d
         raise RecordError(f"{where}: renderer_asset names the locked asset and its sha256")
     configure = record["configure"]
     if not isinstance(configure, dict) or set(configure) != {"identity", "options_sha256"} \
-            or not isinstance(configure["identity"], dict) or not _hex(SHA256, configure["options_sha256"]):
+            or not _hex(SHA256, configure["options_sha256"]):
         raise RecordError(f"{where}: configure carries the identity and the options digest")
     identity = configure["identity"]
-    system, processor = IDENTITIES[key]
-    if (identity.get("system"), identity.get("processor")) != (system, processor):
-        raise RecordError(f"{where}: {key} is built for {system} {processor}, but the record's configure is "
-                          f"{identity.get('system')} {identity.get('processor')}")
-    if identity.get("build_type") != "Release" or identity.get("skia") is not True or identity.get("gpu") is not True:
-        raise RecordError(f"{where}: a platform record describes the Release GPU Skia build")
+    _check_identity(where, key, identity)
     units = record["units"]
     if not isinstance(units, list) or not units:
         raise RecordError(f"{where}: units must list one or more closure manifests")
@@ -444,20 +471,12 @@ def load_record(repo: Path, key: str) -> tuple[dict[str, Any], list[tuple[str, d
             raise RecordError(f"{at}: {manifest} is missing")
         if sha256_file(path) != unit["closure_sha256"]:
             raise RecordError(f"{at}: {manifest} does not match the record's digest")
-        closure = _load_json(repo, manifest, "the closure manifest")
-        if not isinstance(closure, dict) or closure.get("schema") not in CLOSURE_SCHEMAS:
-            raise RecordError(f"{at}: {manifest} is not a {' or '.join(CLOSURE_SCHEMAS)} manifest")
-        recorded = closure.get("configure") or {}
-        if not isinstance(recorded, dict):
-            raise RecordError(f"{at}: {manifest} configure must be an object")
-        if recorded.get("identity") != identity:
+        closure = _load_closure(repo, manifest, key, name)
+        recorded = closure["configure"]
+        if recorded["identity"] != identity:
             raise RecordError(f"{at}: {manifest} was exported under another configure identity than the record's")
-        options = recorded.get("options")
-        if not isinstance(options, dict) or options_sha256(options) != configure["options_sha256"]:
+        if options_sha256(recorded["options"]) != configure["options_sha256"]:
             raise RecordError(f"{at}: {manifest}'s configure options do not match the record's digest")
-        _check_options_platform(at, key, options)
-        _check_options_claims(at, options)
-        _check_graph_shape(f"{at}: {manifest}", closure, key)
         for target in closure.get("targets", []):
             for row in target.get("external_link_inputs", []):
                 if row.get("dependency") == "skia" and row.get("asset_sha256") != asset["sha256"]:
@@ -469,15 +488,20 @@ def load_record(repo: Path, key: str) -> tuple[dict[str, Any], list[tuple[str, d
     return record, closures
 
 
-def _staged_symlink(directory: Path) -> Path | None:
-    pending = [directory]
-    while pending:
-        for path in sorted(pending.pop().iterdir()):
-            if path.is_symlink():
-                return path
-            if path.is_dir():
-                pending.append(path)
-    return None
+def _staging_errors(repo: Path, directory: Path) -> list[str]:
+    found = []
+    for path in sorted(directory.iterdir()):
+        manifest = path.relative_to(repo).as_posix()
+        if path.is_symlink():
+            found.append(f"{manifest}: staged path must not be a symlink")
+        elif path.suffix != ".json" or not UNIT_NAME.fullmatch(path.stem):
+            found.append(f"{manifest}: staged path must be named <unit>.json")
+        else:
+            try:
+                _load_closure(repo, manifest, directory.name, path.stem)
+            except RecordError as error:
+                found.append(str(error))
+    return found
 
 
 def errors(repo: Path) -> list[str]:
@@ -504,9 +528,7 @@ def errors(repo: Path) -> list[str]:
                 record = child / "record.json"
                 if child.name in IDENTITIES and child.name != RECEIPT_PLATFORM \
                         and not record.is_symlink() and not record.exists():
-                    link = _staged_symlink(child)
-                    if link is not None:
-                        found.append(f"{link.relative_to(repo).as_posix()}: staged path must not be a symlink")
+                    found.extend(_staging_errors(repo, child))
                     continue
                 found.append(f"{ROOT}/{child.name}/ is not listed in {INDEX}")
     return found

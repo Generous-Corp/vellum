@@ -1152,23 +1152,33 @@ class VerifyExtractionTests(unittest.TestCase):
             errors, _ = self.ports_verdict(root, pulp_root=pulp, defer=False)
             self.assertEqual(sum(f"is not a commit on Pulp origin/main" in e for e in errors), 2, errors)
 
-    def write_platform_record(self, root: Path, pulp_sha: str, blob: str) -> None:
+    def write_platform_manifest(self, root: Path, key: str) -> dict:
         records = verify_extraction.load_platform_closures()
-        options = {"CMAKE_SYSTEM_NAME": "Linux", "CMAKE_SYSTEM_PROCESSOR": "x86_64", "CMAKE_BUILD_TYPE": "Release",
+        system, processor = records.IDENTITIES[key]
+        options = {"CMAKE_SYSTEM_NAME": system, "CMAKE_SYSTEM_PROCESSOR": processor, "CMAKE_BUILD_TYPE": "Release",
                    "PULP_ENABLE_GPU": "ON", "PULP_HAS_SKIA": "ON", "PULP_TEXT_SHAPING": "ON"}
         identity = {"gpu": True, "skia": True, "text_shaping": True, "build_type": "Release",
-                    "system": "Linux", "processor": "x86_64"}
-        base = root / records.ROOT / "linux-x64"
+                    "system": system, "processor": processor}
+        base = root / records.ROOT / key
         base.mkdir(parents=True, exist_ok=True)
+        configure = {"options": options, "identity": identity}
         (base / "foundation.json").write_text(json.dumps({
-            "schema": "pulp.vellum.closure.v1", "configure": {"options": options, "identity": identity},
-            "targets": []}), encoding="utf-8")
+            "schema": "pulp.vellum.closure.v1", "unit": "foundation", "configure": configure,
+            "targets": [{"name": "pulp-runtime", "type": "STATIC_LIBRARY",
+                         "sources": ["core/runtime/src/analytics.cpp"]}]}), encoding="utf-8")
+        return configure
+
+    def write_platform_record(self, root: Path, pulp_sha: str, blob: str) -> None:
+        records = verify_extraction.load_platform_closures()
+        configure = self.write_platform_manifest(root, "linux-x64")
+        base = root / records.ROOT / "linux-x64"
         units = [{"name": "foundation", "closure_manifest": f"{records.ROOT}/linux-x64/foundation.json",
                   "closure_sha256": records.sha256_file(base / "foundation.json")}]
         (base / "record.json").write_text(json.dumps({
             "schema": records.RECORD_SCHEMA, "platform": "linux-x64", "pulp_repository": "Generous-Corp/pulp",
             "pulp_sha": pulp_sha, "tool": {"path": records.EXPORTER, "pulp_blob": blob},
-            "configure": {"identity": identity, "options_sha256": records.options_sha256(options)},
+            "configure": {"identity": configure["identity"],
+                          "options_sha256": records.options_sha256(configure["options"])},
             "export": {"run_url": "https://github.com/Generous-Corp/pulp/actions/runs/123456789",
                        "artifact_sha256": "e" * 64,
                        "manifest_sha256": records.manifest_binding_sha256("e" * 64, units)},
@@ -1507,9 +1517,8 @@ class VerifyExtractionTests(unittest.TestCase):
             self.assertEqual(checks["framework_platform_records_proved"], "deferred: no Pulp checkout")
             records = verify_extraction.load_platform_closures()
             platforms = root / records.ROOT
+            self.write_platform_manifest(root, "wasm32")
             staged = platforms / "wasm32"
-            staged.mkdir()
-            shutil.copyfile(platforms / "linux-x64/foundation.json", staged / "foundation.json")
             errors, checks = verdict(on_main, blob)
             self.assertEqual(errors, [])
             self.assertEqual(checks["framework_platform_records"], ["linux-x64"])

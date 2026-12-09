@@ -1975,6 +1975,8 @@ class PlatformRecordPlanTest(unittest.TestCase):
         (root / "foundation.json").write_text(json.dumps(closure), encoding="utf-8")
         record = json.loads((root / "record.json").read_text())
         record["units"][0]["closure_sha256"] = mp.sha256_file(root / "foundation.json")
+        record["export"]["manifest_sha256"] = mp.platform_closures.manifest_binding_sha256(
+            record["export"]["artifact_sha256"], record["units"])
         if "options" in closure.get("configure", {}) if isinstance(closure.get("configure"), dict) else False:
             record["configure"]["options_sha256"] = mp.platform_closures.options_sha256(closure["configure"]["options"])
         (root / "record.json").write_text(json.dumps(record), encoding="utf-8")
@@ -2085,17 +2087,111 @@ class PlatformRecordPlanTest(unittest.TestCase):
         record_bytes = record.read_bytes()
         index.unlink()
 
-        self.assertTrue(pc.errors(repo))
+        self.assertEqual(pc.errors(repo), [f"{pc.ROOT}/linux-x64/ is not listed in {pc.INDEX}"])
         record.unlink()
+        self.assertEqual(pc.errors(repo), [])
+        manifest = record.with_name("foundation.json")
+        legacy = manifest.read_bytes()
+        closure = json.loads(legacy)
+        manifest.write_text(json.dumps(dict(closure, unit="foundation")), encoding="utf-8")
         self.assertEqual(pc.errors(repo), [])
         with self.assertRaisesRegex(mp.PlanError, "lists no record for it"):
             self.plan("linux-x64")
+        manifest.write_bytes(legacy)
 
         index.write_bytes(index_bytes)
         self.assertTrue(pc.errors(repo))
         record.write_bytes(record_bytes)
         self.assertEqual(pc.errors(repo), [])
         self.plan("linux-x64")
+
+    def stage_manifest(self) -> Path:
+        pc = mp.platform_closures
+        self.write_record()
+        repo = self.fixture.repo
+        (repo / pc.INDEX).unlink()
+        platform = repo / pc.ROOT / "linux-x64"
+        (platform / "record.json").unlink()
+        self.assertEqual(pc.errors(repo), [])
+        return platform / "foundation.json"
+
+    def test_staging_refuses_unrelated_files_and_noncanonical_filenames(self) -> None:
+        manifest = self.stage_manifest()
+        for filename, data, fragment in (
+            ("README.md", b"Platform notes", "staged path must be"),
+            ("View-Core.json", manifest.read_bytes(), "staged path must be"),
+            ("export.json", b'{"platform":"linux-x64","pulp_sha":"abc"}', "is not a pulp.vellum.closure.v1"),
+        ):
+            with self.subTest(filename=filename):
+                unrelated = manifest.with_name(filename)
+                unrelated.write_bytes(data)
+                try:
+                    errors = mp.platform_closures.errors(self.fixture.repo)
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn(filename, errors[0])
+                    self.assertIn(fragment, errors[0])
+                finally:
+                    unrelated.unlink()
+
+    def test_staging_refuses_nested_manifests(self) -> None:
+        manifest = self.stage_manifest()
+        nested = manifest.with_name("view-core.json")
+        nested.mkdir()
+        (nested / manifest.name).write_bytes(manifest.read_bytes())
+        errors = mp.platform_closures.errors(self.fixture.repo)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("view-core.json: the closure manifest is missing or not a regular file", errors[0])
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires named pipes")
+    def test_staging_refuses_nonregular_manifest_files(self) -> None:
+        manifest = self.stage_manifest()
+        manifest.unlink()
+        os.mkfifo(manifest)
+        errors = mp.platform_closures.errors(self.fixture.repo)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("foundation.json: the closure manifest is missing or not a regular file", errors[0])
+
+    def test_staging_refuses_malformed_manifests(self) -> None:
+        manifest = self.stage_manifest()
+        closure = json.loads(manifest.read_bytes())
+        configure = closure["configure"]
+        wrong_options = dict(configure["options"], CMAKE_SYSTEM_PROCESSOR="aarch64")
+        for data, fragment in (
+            ("{", "unreadable"),
+            ("[]", "is not a pulp.vellum.closure.v1"),
+            (json.dumps(dict(closure, schema="pulp.vellum.closure.v2")), "is not a pulp.vellum.closure.v1"),
+            (json.dumps(dict(closure, configure=[])), "configure must be an object"),
+            (json.dumps(dict(closure, configure={"identity": configure["identity"]})),
+             "configure options must be an object"),
+            (json.dumps(dict(closure, configure=dict(configure, identity={}))), "is built for Linux x86_64"),
+            (json.dumps(dict(closure, configure=dict(configure, options=wrong_options))), "but linux-x64 is x86_64"),
+            (json.dumps(dict(closure, targets=[dict(closure["targets"][0], sources=["../escape.cpp"])])),
+             "sources must be a list of strings with safe relative paths"),
+            (json.dumps(dict(closure, targets={"name": "pulp-runtime"})), "targets must be a list"),
+        ):
+            with self.subTest(fragment=fragment):
+                manifest.write_text(data, encoding="utf-8")
+                errors = mp.platform_closures.errors(self.fixture.repo)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(manifest.name, errors[0])
+                self.assertIn(fragment, errors[0])
+
+    def test_manifest_unit_must_match_filename_when_present(self) -> None:
+        manifest = self.stage_manifest()
+        closure = json.loads(manifest.read_bytes())
+        for unit in ("view-core", None):
+            with self.subTest(unit=unit):
+                manifest.write_text(json.dumps(dict(closure, unit=unit)), encoding="utf-8")
+                errors = mp.platform_closures.errors(self.fixture.repo)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("unit must be 'foundation'", errors[0])
+
+    def test_indexed_manifest_unit_must_match_filename_when_present(self) -> None:
+        self.rewrite_closure(lambda closure: closure.update(unit="foundation"))
+        self.plan("linux-x64")
+        self.rewrite_closure(lambda closure: closure.update(unit="view-core"))
+        with self.assertRaisesRegex(mp.PlanError, "unit must be 'foundation'"):
+            self.plan("linux-x64")
 
     def test_staged_platform_paths_must_not_be_symlinks(self) -> None:
         pc = mp.platform_closures
