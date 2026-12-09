@@ -163,8 +163,9 @@ Pass the verified pinned Skia archive explicitly to compose the installed
 esbuild/TypeScript dependencies:
 
 ```sh
+skia_archive="$(python3 scripts/fetch_pinned_renderer.py)" &&
 python3 scripts/build_sdk_artifact.py \
-  --skia-archive /tmp/vellum-skia-m158.zip \
+  --skia-archive "$skia_archive" \
   --node-binary "$(command -v node)" \
   --node-license /path/to/node-distribution/LICENSE \
   --node-provenance /path/to/node-provenance.json \
@@ -179,7 +180,9 @@ version or bytes do not match this record. Verification independently requires
 the executable, license, and record as one indivisible payload and recomputes
 the executable and license hashes.
 
-Web capture uses the same explicit provenance boundary. A pinned browser is
+Web capture depends on an SDK that provides a web capture backend and on a
+compatible Chrome installation. The capture proof provisions both; its browser
+setup does not add capture to a published SDK. A pinned browser is
 not trusted merely because its path exists: the proof lane records its
 four-part version and executable SHA-256 in
 `vellum.browser-runtime-provenance.v1`, names the immutable

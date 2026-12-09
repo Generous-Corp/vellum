@@ -15,7 +15,8 @@ prints one `vellum.cli.result.v1` object; see [the CLI contract](cli/contract.md
 | `vellum test`, `vellum capture` | Run finite scenarios and keep visual evidence |
 | `vellum package` | Produce the target's current package format |
 
-A typical session:
+A typical session. Supply your own design exports as
+`revision-a.source.json` and `revision-b.source.json` for import and reimport.
 
 ```sh
 vellum create MyApp

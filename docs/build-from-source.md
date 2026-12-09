@@ -9,21 +9,22 @@ newer, Python 3.9 or newer, and a Node binary to bundle into the SDK.
 
 ## Pinned renderer
 
-The GPU backend links one exact Skia Graphite and Dawn build. The archive URL
-and its SHA-256 are in the README's "Build from source" section and in
-[`DEPENDENCIES.md`](../DEPENDENCIES.md); the authoritative record is
-[`provenance/third-party-lock.json`](../provenance/third-party-lock.json).
-Download it and check the digest before configuring. The commands below assume
-it is saved as `/tmp/vellum-skia.zip`.
+The GPU backend links one exact Skia Graphite and Dawn build. Run the commands
+below from the repository root. The download helper reads the archive URL and
+SHA-256 from [the dependency lock](../provenance/third-party-lock.json), uses a
+private temporary directory and prints the archive path only after verification.
+Keep the archive directory while you use the configured build, since CMake
+may reconfigure. Remove it when you no longer need that build.
 
 ## Build and test
 
 ```sh
+skia_archive="$(python3 scripts/fetch_pinned_renderer.py)" &&
 cmake -S . -B build-gpu \
   -DCMAKE_BUILD_TYPE=Release \
   -DVELLUM_REQUIRE_GPU=ON \
-  -DVELLUM_SKIA_ARCHIVE=/tmp/vellum-skia.zip
-cmake --build build-gpu --parallel 8
+  -DVELLUM_SKIA_ARCHIVE="$skia_archive" &&
+cmake --build build-gpu --parallel 8 &&
 ctest --test-dir build-gpu --output-on-failure
 ```
 
@@ -39,15 +40,16 @@ an integration test checks this. Replace `<version>` with the version in
 `CMakeLists.txt`.
 
 ```sh
+skia_archive="$(python3 scripts/fetch_pinned_renderer.py)" &&
 python3 scripts/build_sdk_artifact.py \
-  --skia-archive /tmp/vellum-skia.zip \
+  --skia-archive "$skia_archive" \
   --node-binary "$(command -v node)" \
   --node-license /path/to/node-distribution/LICENSE \
   --node-provenance /path/to/node-provenance.json \
-  --output-dir dist --json
+  --output-dir dist --json &&
 python3 scripts/verify_sdk_artifact.py \
   --archive dist/vellum-sdk-<version>-darwin-arm64.tar.gz \
-  --checksums dist/SHA256SUMS --json
+  --checksums dist/SHA256SUMS --json &&
 ./scripts/install.sh \
   --archive dist/vellum-sdk-<version>-darwin-arm64.tar.gz \
   --checksums dist/SHA256SUMS

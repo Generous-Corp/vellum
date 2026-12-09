@@ -87,6 +87,50 @@ class Tests(unittest.TestCase):
                 with self.assertRaises(docs_sync.Error):
                     self.load_row(self.row("shipped", [evidence]))
 
+    def test_workflow_jobs_accept_yaml_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflows = root / docs_sync.WORKFLOWS
+            workflows.mkdir(parents=True)
+            for jobs_key in ("jobs:", "jobs: # top-level mapping"):
+                with self.subTest(jobs_key=jobs_key):
+                    (workflows / "fixture.yml").write_text(
+                        f"{jobs_key}\n"
+                        "  first:\n"
+                        "    runs-on: ubuntu-latest\n"
+                        "# a comment between job declarations\n"
+                        "  second: # job comment\n"
+                        "    runs-on: ubuntu-latest\n",
+                        encoding="utf-8",
+                    )
+                    row = self.row("shipped", ["fixture.yml:second"])
+                    self.assertEqual(docs_sync.load(self.write_rows(directory, [row]), root), [row])
+
+    def test_platform_rows_keep_ci_claims_at_job_scope(self) -> None:
+        rows = {row["id"]: row for row in docs_sync.load(docs_sync.SOURCE)}
+        self.assertEqual(rows["macos-arm64"]["status"], "shipped")
+        for target in ("windows", "linux", "ios", "macos-x86-64", "android"):
+            with self.subTest(target=target):
+                self.assertEqual(rows[target]["status"], "in progress")
+        for target, job in (
+            ("windows", "windows.yml:windows"),
+            ("linux", "linux.yml:linux"),
+            ("android", "android.yml:android-framework-arm64"),
+        ):
+            with self.subTest(target=target):
+                self.assertEqual(rows[target]["ships"], "No published SDK.")
+                self.assertEqual(rows[target]["evidence"], [job])
+
+    def test_browser_commands_and_capture_are_capability_dependent(self) -> None:
+        rows = {row["id"]: row for row in docs_sync.load(docs_sync.SOURCE)}
+        self.assertTrue(rows["browser-wasm"]["ships"].startswith(
+            "With web support in the installed SDK,"
+        ))
+        self.assertIn("Web capture requires an SDK with a web capture backend",
+                      rows["browser-wasm"]["missing"])
+        guide = (docs_sync.ROOT / "docs/cli/install-artifact.md").read_text()
+        self.assertIn("Web capture depends on an SDK that provides a web capture backend", guide)
+
     def test_check_renders_as_a_link_to_its_workflow(self) -> None:
         rows = self.load_row(self.row("shipped", ["linux.yml:linux"]))
         self.assertIn("[`linux`](.github/workflows/linux.yml)", docs_sync.render(rows))

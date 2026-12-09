@@ -7,6 +7,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 from typing import Any
 
@@ -16,7 +17,7 @@ SOURCE = ROOT / "docs/status/capabilities.yaml"
 README = ROOT / "README.md"
 SCHEMA = "vellum.docs-status.v2"
 WORKFLOWS = Path(".github/workflows")
-# shipped: in a published SDK. partial: in a published SDK with a named gap.
+# shipped: a published SDK. partial: depends on the installed SDK's capabilities.
 # in progress: work is under way, whether or not CI builds it yet.
 # planned: not started.
 STATUSES = {"shipped", "partial", "in progress", "planned"}
@@ -41,10 +42,32 @@ def workflow_jobs(root: Path, workflow: str) -> set[str]:
         text = (root / WORKFLOWS / workflow).read_text(encoding="utf-8")
     except OSError as error:
         raise Error(f"evidence workflow {workflow} cannot be read: {error}") from error
-    jobs = re.search(r"^jobs:\s*$\n(.*?)(?=^\S|\Z)", text, flags=re.MULTILINE | re.DOTALL)
-    if jobs is None:
-        raise Error(f"evidence workflow {workflow} has no jobs")
-    return set(re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", jobs.group(1), flags=re.MULTILINE))
+    # Ruby's bundled Psych reads the actual mapping on the macOS and Linux runners.
+    parser = """
+      document = YAML.parse(STDIN.read)
+      root = document.root if document
+      abort "expected a workflow mapping" unless root.is_a?(Psych::Nodes::Mapping)
+      jobs = root.children.each_slice(2).find do |key, _|
+        key.is_a?(Psych::Nodes::Scalar) && key.value == "jobs"
+      end
+      mapping = jobs&.last
+      abort "expected a jobs mapping" unless mapping.is_a?(Psych::Nodes::Mapping)
+      keys = mapping.children.each_slice(2).map do |key, _|
+        key.value if key.is_a?(Psych::Nodes::Scalar)
+      end
+      puts JSON.generate(keys.compact)
+    """
+    try:
+        result = subprocess.run(
+            ["ruby", "-ryaml", "-rjson", "-e", parser], input=text,
+            capture_output=True, text=True, check=True,
+        )
+    except OSError as error:
+        raise Error(f"cannot run the Ruby YAML parser for {workflow}: {error}") from error
+    except subprocess.CalledProcessError as error:
+        raise Error(f"cannot read jobs in {workflow}: {error.stderr.strip()}") from error
+    return {key for key in json.loads(result.stdout) if isinstance(key, str)}
+
 
 
 def load(path: Path, root: Path = ROOT) -> list[dict[str, Any]]:

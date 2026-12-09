@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 import importlib.util, os, subprocess, tempfile, unittest
+import hashlib
+import json
+import re
+import shutil
+import stat
+import sys
 from pathlib import Path
 from unittest import mock
 P=Path(__file__).with_name("readme_exec.py"); S=importlib.util.spec_from_file_location("r",P)
@@ -75,49 +81,197 @@ class Tests(unittest.TestCase):
             evidence=(path/"timings.json").read_text()
             self.assertIn('"manualBlockCount": 1',evidence)
             self.assertIn('"requires-user-supplied-export"',evidence)
-    def run_quick_start(self, *, tag, verify_ok, shell):
-        """Run the README install block against a stub gh and vellum.
+    def run_quick_start(self, *, releases, shell, verify_ok=True, lookup_ok=True, mktemp_ok=True):
+        """Exercise the actual README block using a credential-free release list."""
+        block = next(b for b in r.parse(r.README) if b["id"] == "release-install-create-run")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            marker = root / "installer-ran"
+            calls = root / "gh-calls"
+            (root / "releases.json").write_text(json.dumps(releases))
+            self.stub(bin_dir / "gh", f"""#!{sys.executable}
+import json
+from pathlib import Path
+import sys
 
-        The stub download writes an install.sh that records that it ran.
-        """
-        block=next(b for b in r.parse(r.README) if b["id"]=="release-install-create-run")
-        with tempfile.TemporaryDirectory() as d:
-            root=Path(d); bin_dir=root/"bin"; bin_dir.mkdir(); marker=root/"installer-ran"
-            calls=root/"gh-calls"
-            (bin_dir/"gh").write_text(
-                "#!/bin/sh\n"
-                f"echo \"$*\" >> '{calls}'\n"
-                "case \"$1 $2\" in\n"
-                f"  'release list') printf '%s\\n' '{tag}' ;;\n"
-                "  'release download')\n"
-                "    while [ $# -gt 0 ]; do [ \"$1\" = --dir ] && dir=$2; shift; done\n"
-                f"    printf 'touch %s\\n' '{marker}' > \"$dir/install.sh\" ;;\n"
-                f"  'release verify-asset') exit {0 if verify_ok else 1} ;;\n"
-                "  *) exit 2 ;;\n"
-                "esac\n")
-            (bin_dir/"vellum").write_text(
-                "#!/bin/sh\n[ \"$1\" = create ] && mkdir -p \"$4\"\nexit 0\n")
-            for name in ("gh","vellum"): (bin_dir/name).chmod(0o755)
-            env={"PATH":f"{bin_dir}:/usr/bin:/bin","HOME":str(root),"TMPDIR":str(root)}
-            args=["bash","-euo","pipefail","-c",block["command"]] if shell=="exec" else ["bash","-c",block["command"]]
-            run=subprocess.run(args,cwd=root,env=env,capture_output=True,text=True)
-            return run.returncode, marker.exists(), calls.read_text() if calls.exists() else ""
+args = sys.argv[1:]
+with Path("gh-calls").open("a") as log:
+    log.write(" ".join(args) + "\\n")
+if args[:2] == ["release", "list"]:
+    if not {lookup_ok!r}:
+        print("v1.2.3")
+        sys.exit(2)
+    releases = json.loads(Path("releases.json").read_text())
+    if "--exclude-drafts" in args:
+        releases = [item for item in releases if not item.get("isDraft")]
+    if "--exclude-pre-releases" in args:
+        releases = [item for item in releases if not item.get("isPrerelease")]
+    limit = int(args[args.index("--limit") + 1])
+    assert args[args.index("--jq") + 1] == ".[0].tagName"
+    print(releases[:limit][0]["tagName"] if releases else "")
+elif args[:2] == ["release", "download"]:
+    directory = Path(args[args.index("--dir") + 1])
+    (directory / "install.sh").write_text("touch installer-ran\\n")
+elif args[:2] == ["release", "verify-asset"]:
+    sys.exit({0 if verify_ok else 1})
+else:
+    sys.exit(2)
+""")
+            self.stub(bin_dir / "vellum",
+                      '#!/bin/sh\n[ "$1" = create ] && mkdir -p "$4"\nexit 0\n')
+            if not mktemp_ok:
+                self.stub(bin_dir / "mktemp", "#!/bin/sh\nexit 3\n")
+            args = ["bash", "-euo", "pipefail"] if shell == "exec" else ["bash"]
+            run = subprocess.run(
+                [*args, "-c", block["command"]], cwd=root,
+                env=self.stub_env(root), capture_output=True, text=True,
+            )
+            return run, marker.exists(), calls.read_text()
+
+    @staticmethod
+    def stub(path, content):
+        path.write_text(content)
+        path.chmod(0o755)
+
+    @staticmethod
+    def stub_env(root):
+        return {
+            "PATH": f"{root / 'bin'}:{Path(sys.executable).parent}:/usr/bin:/bin",
+            "HOME": str(root),
+            "TMPDIR": str(root),
+        }
+
     def test_quick_start_installs_after_verification(self):
-        for shell in ("exec","interactive"):
+        releases = [
+            {"tagName": "v3.0.0", "isDraft": True},
+            {"tagName": "v2.1.0-rc.1", "isPrerelease": True},
+            {"tagName": "v2.0.0", "isLatest": False},
+            {"tagName": "v1.9.0", "isLatest": True},
+        ]
+        for shell in ("exec", "interactive"):
             with self.subTest(shell=shell):
-                code,ran,calls=self.run_quick_start(tag="v9.9.9",verify_ok=True,shell=shell)
-                self.assertEqual(code,0); self.assertTrue(ran)
-                self.assertIn("release list --repo Generous-Corp/vellum --exclude-drafts",calls)
-                self.assertIn("release download v9.9.9",calls)
+                run, ran, calls = self.run_quick_start(releases=releases, shell=shell)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertTrue(ran)
+                self.assertIn("release download v2.0.0", calls)
+                self.assertIn("release verify-asset v2.0.0", calls)
+
     def test_failed_verification_never_runs_the_installer(self):
-        for shell in ("exec","interactive"):
+        for shell in ("exec", "interactive"):
             with self.subTest(shell=shell):
-                code,ran,_=self.run_quick_start(tag="v9.9.9",verify_ok=False,shell=shell)
-                self.assertNotEqual(code,0); self.assertFalse(ran)
+                run, ran, _ = self.run_quick_start(
+                    releases=[{"tagName": "v1.2.3"}], verify_ok=False, shell=shell,
+                )
+                self.assertNotEqual(run.returncode, 0)
+                self.assertFalse(ran)
+
     def test_missing_tag_downloads_nothing(self):
-        for shell in ("exec","interactive"):
-            with self.subTest(shell=shell):
-                code,ran,calls=self.run_quick_start(tag="",verify_ok=True,shell=shell)
-                self.assertNotEqual(code,0); self.assertFalse(ran)
-                self.assertNotIn("release download",calls)
-if __name__=="__main__": unittest.main(verbosity=2)
+        for shell in ("exec", "interactive"):
+            for options in (
+                {"releases": []},
+                {"releases": [{"tagName": "v1.2.3-rc.1"}]},
+                {"releases": [{"tagName": "not-a-version"}]},
+                {"releases": [{"tagName": "v1.2.3"}], "lookup_ok": False},
+                {"releases": [{"tagName": "v1.2.3"}], "mktemp_ok": False},
+            ):
+                with self.subTest(shell=shell, options=options):
+                    run, ran, calls = self.run_quick_start(shell=shell, **options)
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertFalse(ran)
+                    self.assertNotIn("release download", calls)
+
+    @staticmethod
+    def source_recipes():
+        blocks = r.parse(r.README)
+        yield "README configure", next(b["command"] for b in blocks if b["id"] == "source-sdk-build")
+        for path in ("docs/build-from-source.md", "docs/cli/install-artifact.md"):
+            document = (r.ROOT / path).read_text()
+            for block in re.findall(r"^```sh\n(.*?)^```", document, re.MULTILINE | re.DOTALL):
+                if "cmake -S" in block:
+                    yield f"{path} configure", block
+                if "scripts/build_sdk_artifact.py" in block and "--skia-archive" in block:
+                    yield f"{path} artifact", block.replace("<version>", "1.2.3")
+
+    def run_source_recipe(self, command, *, archive_bytes):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for relative in ("bin", "provenance", "scripts"):
+                (root / relative).mkdir()
+            (root / "archive-fixture").write_bytes(archive_bytes)
+            shutil.copy2(r.ROOT / "scripts/fetch_pinned_renderer.py", root / "scripts")
+            lock = json.loads((r.ROOT / "provenance/third-party-lock.json").read_text())
+            artifact = lock["runtime_toolchain_dependencies"]["renderer"]["artifact"]
+            artifact["sha256"] = hashlib.sha256(b"renderer fixture").hexdigest()
+            (root / "provenance/third-party-lock.json").write_text(json.dumps(lock))
+            self.stub(root / "bin/curl", f"""#!{sys.executable}
+from pathlib import Path
+import shutil
+import sys
+
+args = sys.argv[1:]
+output = Path(args[args.index("-o") + 1])
+assert Path.cwd() in output.resolve().parents
+assert {artifact["url"]!r} in args
+shutil.copyfile("archive-fixture", output)
+Path("downloaded").write_text(str(output))
+""")
+            consumer = f"""#!{sys.executable}
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+if args[0] == "--build":
+    sys.exit(0)
+candidate = Path(args[args.index("--skia-archive") + 1] if "--skia-archive" in args
+                 else next(arg.split("=", 1)[1] for arg in args
+                           if arg.startswith("-DVELLUM_SKIA_ARCHIVE=")))
+Path("consumed").write_text(str(candidate))
+"""
+            self.stub(root / "bin/cmake", consumer)
+            self.stub(root / "scripts/build_sdk_artifact.py", consumer)
+            self.stub(root / "bin/ctest", "#!/bin/sh\nexit 0\n")
+            self.stub(root / "scripts/verify_sdk_artifact.py", "# no live artifact in this test\n")
+            self.stub(root / "scripts/install.sh", "#!/bin/sh\nexit 0\n")
+            run = subprocess.run(
+                ["bash", "-c", command], cwd=root, env=self.stub_env(root),
+                capture_output=True, text=True,
+            )
+            downloaded, consumed = root / "downloaded", root / "consumed"
+            if not downloaded.exists():
+                return run, consumed.exists(), None, None
+            archive = Path(downloaded.read_text())
+            mode = stat.S_IMODE(archive.parent.stat().st_mode) if archive.parent.exists() else None
+            same_archive = consumed.exists() and Path(consumed.read_text()) == archive
+            return run, consumed.exists(), mode, same_archive
+
+    def test_renderer_recipes_gate_each_consumer_on_the_archive_digest(self):
+        recipes = dict(self.source_recipes())
+        self.assertEqual(set(recipes), {
+            "README configure",
+            "docs/build-from-source.md configure",
+            "docs/build-from-source.md artifact",
+            "docs/cli/install-artifact.md artifact",
+        })
+        for name, command in recipes.items():
+            with self.subTest(recipe=name):
+                run, consumed, _, _ = self.run_source_recipe(command, archive_bytes=b"wrong bytes")
+                self.assertIn("pinned Skia/Dawn archive digest mismatch", run.stderr)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertFalse(consumed)
+
+    def test_renderer_recipes_use_the_verified_archive_in_a_private_directory(self):
+        for name, command in self.source_recipes():
+            with self.subTest(recipe=name):
+                run, consumed, mode, same_archive = self.run_source_recipe(
+                    command, archive_bytes=b"renderer fixture",
+                )
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertTrue(consumed)
+                self.assertEqual(mode, 0o700)
+                self.assertTrue(same_archive)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

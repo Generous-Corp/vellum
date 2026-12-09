@@ -6,28 +6,28 @@ and languages (TypeScript, JavaScript or JSX, a subset of DOM and CSS, or a
 Figma design imported through the CLI), which designers and coding agents
 already work in, and Vellum renders it natively on the GPU, so a plug-in
 inside a DAW does not embed a browser. It pairs with the
-[Pulp](https://github.com/Generous-Corp/pulp) audio framework and is Pulp's
-default UI on macOS with Apple silicon.
+[Pulp](https://github.com/Generous-Corp/pulp) audio framework.
 
 ## Status
 
 The source on `main` is version 0.2.6. Published SDKs are on the
 [releases page](https://github.com/Generous-Corp/vellum/releases). The table
 below is generated from [`docs/status/capabilities.yaml`](docs/status/capabilities.yaml).
-"Shipped" and "partial" are in a published SDK and name the CI job that checks
-them. "In progress" means work is under way, whether or not CI builds it yet.
-"Planned" means not started.
+"Shipped" identifies a published SDK. "Partial" identifies a target whose
+commands depend on the installed SDK's capabilities. The CI column links to
+related workflow jobs. "In progress" means work is under way, whether or not
+CI covers it yet. "Planned" means not started.
 
 <!-- docs-sync: capabilities:start -->
 | Platform | Status | What ships | Not yet | CI check |
 | --- | --- | --- | --- | --- |
 | macOS 13.3+ on Apple silicon | shipped | SDK archive: `vellum` CLI, CMake package, Skia Graphite on Dawn and Metal, `@vellum/ui` runtime, `.app` packaging. GPU runtime and `VellumRmlUiNative` as separate archives. The installer needs a macOS 15+ host. | Notarized packages: `vellum package` makes an ad-hoc-signed `.app`. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
-| Browser (WebAssembly) | partial | The C++ runtime compiled to Wasm, driven by browser JavaScript, inside the macOS SDK. `--target web` builds, tests, runs and packages a static site. | GPU rendering (it draws through Canvas2D) and `vellum capture`. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
-| Windows (x64, ARM64) | in progress | Nothing yet. CI builds and tests the core C++ libraries with MSVC, without the renderer. | Renderer, windowing, SDK archive. | [`windows`](.github/workflows/windows.yml) |
-| Linux | in progress | Nothing yet. CI builds and tests the core C++ libraries, without the renderer or the script host. | Renderer, windowing, SDK archive. | [`linux`](.github/workflows/linux.yml) |
+| Browser (WebAssembly) | partial | With web support in the installed SDK, `--target web` builds, tests, runs and packages a static site. | GPU rendering. Web capture requires an SDK with a web capture backend and a compatible browser. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
+| Windows | in progress | No published SDK. | Renderer, windowing, SDK archive. | [`windows`](.github/workflows/windows.yml) |
+| Linux | in progress | No published SDK. | Renderer, windowing, SDK archive. | [`linux`](.github/workflows/linux.yml) |
 | iOS | in progress | Nothing yet. | Build, simulator, device, package. | none yet |
-| macOS on Intel | in progress | Nothing yet. Pulp builds without Vellum on Intel Macs. | An x86_64 or universal SDK archive. | none yet |
-| Android | in progress | Nothing yet. CI compiles the framework for arm64-v8a with the NDK and checks the objects. | Window, GPU surface, input, packaged app. | [`android-framework-arm64`](.github/workflows/android.yml) |
+| macOS on Intel | in progress | No published SDK. | An x86_64 or universal SDK archive. | none yet |
+| Android | in progress | No published SDK. | Window, GPU surface, input, packaged app. | [`android-framework-arm64`](.github/workflows/android.yml) |
 <!-- docs-sync: capabilities:end -->
 
 A project pins one exact SDK (version, source commit, target and checksum) in
@@ -37,8 +37,8 @@ between releases.
 
 ## What it does
 
-Everything below ships in the macOS Apple silicon SDK. Other platforms have
-none of it yet, except where noted.
+The macOS Apple silicon SDK is the published native SDK. See the status table
+for browser target availability.
 
 - GPU rendering with Skia Graphite on Dawn, on Metal.
 - Text shaping with SkParagraph: attributed text runs, bidirectional text,
@@ -50,17 +50,16 @@ none of it yet, except where noted.
 - A [web-compat layer](docs/web-compat-sdk.md) that gives scripted UIs a
   subset of DOM and CSS.
 - [Design import](docs/cli/import-reimport.md) from Pulp Figma-plugin
-  exports, local `.fig` files and DesignIR JSON. Reimport keeps generated files apart from your code. SVG
-  becomes vector assets.
+  exports and DesignIR JSON. Reimport keeps generated files apart from your
+  code. SVG becomes vector assets.
 - Text input with caret, selection and IME composition.
 - Accessibility through NSAccessibility, including text.
 - Plug-in editor hosting: `PluginViewHost` places a GPU editor in a plug-in
-  host's window. Pulp's format adapters open their editors through it (see
-  Pulp's [`view_bridge.cpp`](https://github.com/Generous-Corp/pulp/blob/main/core/format/src/view_bridge.cpp)).
-- Scenario tests with `vellum test`, also on the browser target, and offscreen
-  PNG capture with `vellum capture`.
-- A browser target: the C++ runtime compiled to WebAssembly, drawn through
-  Canvas2D.
+  host's window.
+- macOS scenario tests with `vellum test` and offscreen PNG capture with
+  `vellum capture`.
+- The browser target draws the WebAssembly runtime through Canvas2D when the
+  installed SDK advertises web support.
 - [RmlUi](rmlui/README.md) documents drawn in a Vellum editor
   (`VellumRmlUi`). The RmlUi entry point for hosts with their own renderer
   (`VellumRmlUiNative`) is a separate archive.
@@ -93,9 +92,9 @@ runs only if the one before it succeeded:
 <!-- readme-exec: id=release-install-create-run profile=clean-release -->
 ```sh
 tag="$(gh release list --repo Generous-Corp/vellum --exclude-drafts \
-  --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')"
-bootstrap_dir="$(mktemp -d)"
-test -n "$tag" &&
+  --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName')" &&
+  python3 -c 'import re, sys; sys.exit(not re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+", sys.argv[1]))' "$tag" &&
+  bootstrap_dir="$(mktemp -d)" &&
   gh release download "$tag" \
     --repo Generous-Corp/vellum \
     --pattern install.sh \
@@ -112,7 +111,8 @@ test -n "$tag" &&
 ```
 
 Releases are published without GitHub's "latest" marker, so the block takes
-the most recent published, non-prerelease release from the list. The bootstrap
+the first stable release from GitHub's newest-first list and requires a
+`vMAJOR.MINOR.PATCH` tag. The bootstrap
 script runs only after it passes GitHub's immutable-release attestation, and it
 checks the SDK archive against the release's `SHA256SUMS` before installing
 into `~/.local`. `vellum create` builds the app
@@ -141,22 +141,18 @@ silicon:
 
 <!-- readme-exec: id=source-sdk-build manual=source-build-not-release-quick-start -->
 ```sh
-curl -fL \
-  https://github.com/danielraffel/skia-builder/releases/download/chrome/m158-attested.2/skia-build-mac-universal-gpu-release.zip \
-  -o /tmp/vellum-skia.zip &&
-  printf '%s  %s\n' \
-    598c45fe77d926925c7bc37c1e5e2e3dddfe08fad26f89fb0c3e3be6788f8cba \
-    /tmp/vellum-skia.zip | shasum -a 256 -c - &&
+skia_archive="$(python3 scripts/fetch_pinned_renderer.py)" &&
   cmake -S . -B build-gpu \
     -DCMAKE_BUILD_TYPE=Release \
     -DVELLUM_REQUIRE_GPU=ON \
-    -DVELLUM_SKIA_ARCHIVE=/tmp/vellum-skia.zip &&
+    -DVELLUM_SKIA_ARCHIVE="$skia_archive" &&
   cmake --build build-gpu --parallel 8 &&
   ctest --test-dir build-gpu --output-on-failure
 ```
 
 [Build from source](docs/build-from-source.md) covers SDK artifacts,
-development installs and the installed C++ surface.
+development installs and the installed C++ surface. Keep the private archive
+directory while you use the configured build, since CMake may reconfigure.
 
 ## Vellum and Pulp
 
@@ -165,15 +161,8 @@ rendering, layout, design import, scripting, the app shell, the testkit and
 capture tools, and the `vellum` CLI. Pulp owns audio, MIDI, DSP, plug-in
 formats, plug-in hosting, audio widgets and audio DesignIR extensions.
 
-Pulp pins one Vellum release in its
-[`pulp.lock`](https://github.com/Generous-Corp/pulp/blob/main/pulp.lock). On
-macOS with Apple silicon, Pulp's
-[`setup.sh`](https://github.com/Generous-Corp/pulp/blob/main/setup.sh) defaults
-to `PULP_UI=vellum` and stages that SDK, and Pulp's configure finds or fetches
-it ([`PulpVellumResolve.cmake`](https://github.com/Generous-Corp/pulp/blob/main/tools/cmake/PulpVellumResolve.cmake)).
-On other platforms Pulp builds without Vellum for now, and `PULP_UI=none`
-builds without a UI anywhere. The exact split is in
-[`provenance/ownership-map.yaml`](provenance/ownership-map.yaml).
+See the [ownership map](provenance/ownership-map.yaml) for the documented
+integration boundary.
 
 ## Documentation
 

@@ -19,6 +19,19 @@ class Tests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.readme = readme_lint.README.read_text(encoding="utf-8")
 
+    def test_pulp_claims_stay_within_the_documented_integration_boundary(self) -> None:
+        self.assertIn("integration boundary.", self.readme)
+        self.assertIn("PluginViewHost", self.readme)
+        for claim in ("default UI", "PULP_UI", "stages that SDK", "configure finds or fetches",
+                      "format adapters", "Pulp builds without Vellum", "/pulp/blob/main/"):
+            with self.subTest(claim=claim):
+                self.assertNotIn(claim, self.readme)
+
+    def test_published_sdk_feature_list_omits_local_fig_import(self) -> None:
+        features = self.readme.split("## What it does", 1)[1].split("## Getting started", 1)[0]
+        self.assertIn("exports and DesignIR JSON", features)
+        self.assertNotIn(".fig", features)
+
     def test_repository_readme(self) -> None:
         readme_lint.validate(self.readme)
 

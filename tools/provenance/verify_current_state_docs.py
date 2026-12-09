@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 import sys
 
+import mistune
+
 
 ROOT = Path(__file__).resolve().parents[2]
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -46,7 +48,6 @@ ACTIVE_REQUIRED = {
 # The README links to the documents that carry the authority and release-tag
 # claims. A path only in prose, or only in a link's label, does not count.
 README_LINKS = ("docs/ownership.md", "docs/cli/install-artifact.md")
-MARKDOWN_LINK = re.compile(r"\]\(([^)\s]+)\)")
 ACTIVE_FORBIDDEN = (
     "authority handoff is prepared, not activated",
     "No authority-transfer handshake is active",
@@ -113,6 +114,21 @@ def active_coordinates(root: Path) -> tuple[str, str]:
     return record, pulp
 
 
+def markdown_destinations(text: str) -> set[str]:
+    # The syntax tree distinguishes links from code, HTML comments and plain text.
+    parse = mistune.create_markdown(renderer="ast", plugins=["table"])
+    pending = list(parse(text))
+    destinations = set()
+    while pending:
+        token = pending.pop()
+        if token["type"] == "link":
+            destinations.add(token["attrs"]["url"].split("#", 1)[0])
+        if token["type"] == "image":
+            continue
+        pending.extend(token.get("children", []))
+    return destinations
+
+
 def verify_documents(root: Path) -> None:
     record, pulp = active_coordinates(root)
     documents: dict[str, str] = {}
@@ -141,9 +157,7 @@ def verify_documents(root: Path) -> None:
                 raise VerificationError(
                     f"{relative} is missing active-state claim: {phrase!r}"
                 )
-    destinations = {
-        target.split("#", 1)[0] for target in MARKDOWN_LINK.findall(documents["README.md"])
-    }
+    destinations = markdown_destinations(documents["README.md"])
     for target in README_LINKS:
         if target not in destinations:
             raise VerificationError(f"README.md does not link to {target}")

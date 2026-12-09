@@ -171,6 +171,35 @@ class Tests(unittest.TestCase):
                     ):
                         verifier.verify_documents(root)
 
+    def test_readme_ignores_canonical_destinations_in_non_link_markup(self) -> None:
+        for target in ("docs/ownership.md", "docs/cli/install-artifact.md"):
+            link = f"[canonical document]({target})"
+            for hidden in (
+                f"<!--\n{link}\n-->",
+                f"Comment <!-- {link} -->",
+                f"```md\n{link}\n```",
+                f"~~~md\n{link}\n~~~",
+                f"    {link}",
+                f"`{link}`",
+                f"\\{link}",
+                f"![canonical document]({target})",
+                f"![alt text {link}](image.png)",
+            ):
+                with self.subTest(target=target, hidden=hidden), \
+                        tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    self.copy_document_set(root)
+                    verifier.verify_documents(root)
+                    readme = root / "README.md"
+                    text = readme.read_text(encoding="utf-8")
+                    self.assertIn(f"]({target})", text)
+                    readme.write_text(text.replace(f"]({target})", "](elsewhere.md)")
+                                      + f"\n\n{hidden}\n", encoding="utf-8")
+                    with self.assertRaisesRegex(
+                        verifier.VerificationError, f"does not link to {target}"
+                    ):
+                        verifier.verify_documents(root)
+
     def test_coordinate_disagreement_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
