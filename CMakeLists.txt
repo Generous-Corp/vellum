@@ -150,7 +150,7 @@ if(APPLE AND VELLUM_ENABLE_GRAPHICS AND VELLUM_ENABLE_AUTHORING)
 endif()
 
 if(VELLUM_BUILD_SMOKE_NATIVE)
-    if(APPLE AND VELLUM_ENABLE_GRAPHICS)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GRAPHICS)
         add_subdirectory(apps/smoke-native)
     else()
         message(STATUS
@@ -158,7 +158,8 @@ if(VELLUM_BUILD_SMOKE_NATIVE)
     endif()
 endif()
 
-if(APPLE AND TARGET vellum-gpu)
+# These apps are macOS programs: they use AppKit and the macOS bundle layout.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-gpu)
     if(TARGET vellum-authoring)
         add_subdirectory(apps/app-host)
     endif()

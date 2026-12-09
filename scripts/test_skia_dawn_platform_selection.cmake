@@ -423,3 +423,31 @@ execute_process(
 if(_unknown_result EQUAL 0 OR NOT _unknown_error MATCHES "unsupported GPU platform")
     message(FATAL_ERROR "unknown platform was accepted: ${_unknown_error}")
 endif()
+
+# An iOS configure builds gpu-runtime-device, which carries its link
+# frameworks to every consumer; AppKit does not exist there, so the UI
+# framework must be chosen per system rather than named literally.
+get_filename_component(_ios_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+file(READ "${_ios_root}/gpu-runtime/CMakeLists.txt" _gpu_runtime_cmake)
+if(NOT _gpu_runtime_cmake MATCHES "UIKit")
+    message(FATAL_ERROR "gpu-runtime/CMakeLists.txt does not choose UIKit for iOS")
+endif()
+if(_gpu_runtime_cmake MATCHES "PRIVATE[^)]*\"-framework Cocoa\"")
+    message(FATAL_ERROR "gpu-runtime/CMakeLists.txt links Cocoa without an iOS alternative")
+endif()
+# The macOS-only apps must be added for Darwin, not for every Apple system.
+file(READ "${_ios_root}/CMakeLists.txt" _top_cmake)
+foreach(_app IN ITEMS apps/gpu-native apps/smoke-native)
+    string(FIND "${_top_cmake}" "add_subdirectory(${_app})" _at)
+    if(_at LESS 0)
+        message(FATAL_ERROR "${_app} is no longer added by CMakeLists.txt")
+    endif()
+    math(EXPR _from "${_at} - 260")
+    if(_from LESS 0)
+        set(_from 0)
+    endif()
+    string(SUBSTRING "${_top_cmake}" ${_from} 260 _window)
+    if(NOT _window MATCHES "CMAKE_SYSTEM_NAME STREQUAL \"Darwin\"")
+        message(FATAL_ERROR "${_app} is not guarded by Darwin, so an iOS configure builds it")
+    endif()
+endforeach()
