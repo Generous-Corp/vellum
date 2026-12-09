@@ -1350,6 +1350,19 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn('-DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE"', job)
         self.assertIn("xvfb-run -a dbus-run-session -- ctest", job)
         self.assertIn("-L linux-host --no-tests=error", job)
+        # -lvulkan needs the development link input, and a skipped (exit 77)
+        # X11 or AT-SPI host test must fail the step rather than pass it.
+        self.assertRegex(job, r"\blibvulkan-dev\b")
+        hosts = job.split("- name: Test Linux hosts", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("| tee build-linux/linux-host-ctest.log", hosts)
+        self.assertIn("set -euo pipefail", hosts)
+        guard = re.search(r"grep -Eq '([^']+)' build-linux/linux-host-ctest\.log", hosts)
+        self.assertIsNotNone(guard, "the host step must refuse skipped tests")
+        skipped = ("  2/3 Test  #2: vellum.view.x11-host ......***Skipped   0.01 sec\n"
+                   "The following tests did not run:\n")
+        self.assertRegex(skipped, guard.group(1))
+        self.assertNotRegex("  1/3 Test  #1: vellum.view.x11-host ...   Passed    0.02 sec\n",
+                            guard.group(1))
         triggers = linux.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
         self.assertIn("\n  workflow_dispatch:", triggers)
         self.assertNotIn("\n  merge_group:", triggers)

@@ -1339,7 +1339,7 @@ def prepare_dependencies(deps: dict[str, dict[str, Any]], deps_dir: Path, skia_d
                         f"for archive {skia_asset_sha256}")
             root = skia_dir
         else:
-            root = deps_dir / f"{name}-{entry['pin']}"
+            root = dependency_checkout_dir(deps_dir, name, entry)
             patch_names = [*recipe.get("patches", []), *recipe.get("post_patches", [])]
             patched_paths = {PATCHED_PATHS[patch] for patch in patch_names}
             if name == "choc":
@@ -1375,6 +1375,25 @@ def prepare_dependencies(deps: dict[str, dict[str, Any]], deps_dir: Path, skia_d
             apply_patch(name, patch, root)
         roots[name] = root
     return roots
+
+
+def dependency_checkout_dir(deps_dir: Path, name: str, entry: dict[str, Any]) -> Path:
+    """The checkout one closure entry verifies against.
+
+    Closures for different platforms can pin different bytes for the CHOC
+    headers the planner edits at the same commit. A shared deps dir must not
+    hand one configure a tree another configure restored or re-edited after
+    it was verified, so those pinned digests are part of the CHOC path.
+    """
+    base = deps_dir / f"{name}-{entry['pin']}"
+    if name != "choc":
+        return base
+    edited = sorted((relative, digest) for relative, digest in entry["files"].items()
+                    if relative in CHOC_CLOSURE_EDITS)
+    if not edited:
+        return base
+    identity = hashlib.sha256(json.dumps(edited).encode("utf-8")).hexdigest()[:16]
+    return deps_dir / f"{name}-{entry['pin']}-{identity}"
 
 
 def check_skia_link(row: dict[str, Any], target: str, skia_asset_sha256: str | None,

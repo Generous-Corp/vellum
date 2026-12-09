@@ -84,7 +84,7 @@ jobs:
           test "$(uname -m)" = x86_64
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            dbus-x11 libglib2.0-dev libvulkan1 libx11-dev libxcursor-dev libxi-dev \
+            dbus-x11 libglib2.0-dev libvulkan1 libvulkan-dev libx11-dev libxcursor-dev libxi-dev \
             libxrandr-dev libxtst-dev mesa-vulkan-drivers ninja-build xauth xvfb
 
       - name: Download and verify the locked Skia and Dawn archive
@@ -147,5 +147,13 @@ jobs:
       - name: Test Linux hosts
         run: |
           set -euo pipefail
+          # A host test that exits 77 (no display, XTest or session bus) is a
+          # CTest skip, which would pass this step without exercising X11 or
+          # AT-SPI. Every selected test must actually pass.
           xvfb-run -a dbus-run-session -- ctest --test-dir build-linux \
-            -L linux-host --no-tests=error --output-on-failure
+            -L linux-host --no-tests=error --output-on-failure \
+            | tee build-linux/linux-host-ctest.log
+          if grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' build-linux/linux-host-ctest.log; then
+            echo "::error::a Linux host test was skipped; this lane requires each to pass" >&2
+            exit 1
+          fi

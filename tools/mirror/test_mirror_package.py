@@ -1316,6 +1316,29 @@ class CachedCheckoutTest(unittest.TestCase):
 
 
 
+class ChocCheckoutIdentityTest(unittest.TestCase):
+    """Closures pinning different bytes for an edited CHOC header get distinct trees."""
+
+    def entry(self, header_digest: str) -> dict:
+        return {"pin": "c" * 40, "files": {mp.CHOC_QUICKJS_HEADER: header_digest,
+                                           "choc/text/choc_UTF8.h": "1" * 64}}
+
+    def test_distinct_edited_header_pins_use_distinct_checkouts(self) -> None:
+        deps = Path("/deps")
+        darwin = mp.dependency_checkout_dir(deps, "choc", self.entry("a" * 64))
+        linux = mp.dependency_checkout_dir(deps, "choc", self.entry("b" * 64))
+        self.assertNotEqual(darwin, linux)
+        self.assertEqual(darwin, mp.dependency_checkout_dir(deps, "choc", self.entry("a" * 64)))
+        self.assertTrue(darwin.name.startswith(f"choc-{'c' * 40}-"))
+
+    def test_unedited_choc_and_other_dependencies_keep_the_pin_path(self) -> None:
+        deps = Path("/deps")
+        plain = {"pin": "d" * 40, "files": {"choc/text/choc_UTF8.h": "1" * 64}}
+        self.assertEqual(mp.dependency_checkout_dir(deps, "choc", plain), deps / f"choc-{'d' * 40}")
+        other = self.entry("a" * 64)
+        self.assertEqual(mp.dependency_checkout_dir(deps, "yoga", other), deps / f"yoga-{'c' * 40}")
+
+
 class FrameworkTransferTest(unittest.TestCase):
     """The packaged units read from framework/ once the 8b transfer is recorded."""
 
