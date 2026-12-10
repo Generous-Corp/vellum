@@ -7,6 +7,9 @@ ARCHITECTURES = {"arm64", "x86_64"}
 DYLD_HEADER = re.compile(r"^\S.* \[([^\]]+)\]:$")
 MAP_RECORD = re.compile(r"^(0x[0-9A-Fa-f]+|<<dead>> ?)\t0x[0-9A-Fa-f]+\t\[ *(\d+)\] (\S.*)$")
 EXPORT_ROW = re.compile(r"^\s+(0x[0-9A-Fa-f]+)\s+(\S+)(?:\s+\[[^\]]*\])*$")
+# Clang links each slice of a universal image to a temporary
+# <stem>-<arch>[-<random>].out before lipo combines them.
+SLICE_OUTPUT = re.compile(r"^(?P<stem>.+)-(?P<arch>arm64|x86_64)(?:-[A-Za-z0-9]+)?\.out$")
 REEXPORT_ROW = re.compile(r"^\s+\[re-export\]\s+(\S+).*$")
 
 
@@ -56,23 +59,47 @@ def map_header(path, path_line, arch_line):
     return path_line[8:].strip(), arch
 
 
+def slice_output(output):
+    """(directory, stem, arch) of a universal link's temporary slice output."""
+    match = SLICE_OUTPUT.fullmatch(Path(output).name)
+    if not match:
+        raise InspectionError(f"{output}: not a temporary slice output of a universal link")
+    return str(Path(output).parent), match["stem"], match["arch"]
+
+
 def maps_by_arch(paths, expected):
     found = {}
+    outputs = {}
     for path in paths:
         with Path(path).open("rb") as handle:
             lines = [handle.readline().decode("utf-8", errors="replace").rstrip("\n") for _ in range(2)]
-        _, arch = map_header(path, *lines)
+        output, arch = map_header(path, *lines)
         if arch in found:
             raise InspectionError(f"{path}: duplicate {arch} link map")
         found[arch] = path
+        outputs[arch] = output
     if set(found) != set(expected):
         raise InspectionError(f"link maps: expected {sorted(expected)}, found {sorted(found)}")
+    if len(found) > 1:
+        # The slice maps must come from one link: each names its own slice's
+        # temporary output, and those share a directory and stem. Maps of
+        # different images that happen to export the same names do not.
+        identities = {}
+        for arch, output in outputs.items():
+            directory, stem, named = slice_output(output)
+            if named != arch:
+                raise InspectionError(f"{found[arch]}: {arch} map names the {named} slice output {output}")
+            identities[arch] = (directory, stem)
+        if len(set(identities.values())) != 1:
+            raise InspectionError("link maps: the slices were not written by one link: "
+                                  + ", ".join(f"{arch} {outputs[arch]}" for arch in sorted(outputs)))
     return found
 
 
 def match_map(path, output, image, arch, universal, exports, kept):
     # Clang links universal slices to temporary *-<arch>.out files before lipo.
-    if Path(output).name != Path(image).name and not (universal and output.endswith(f"-{arch}.out")):
+    named = SLICE_OUTPUT.fullmatch(Path(output).name)
+    if Path(output).name != Path(image).name and not (universal and named and named["arch"] == arch):
         raise InspectionError(f"{path}: map of {Path(output).name}, not of {Path(image).name}")
     if not exports:
         raise InspectionError(f"{image}: {arch} exports nothing")

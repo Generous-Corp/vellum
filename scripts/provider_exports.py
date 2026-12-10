@@ -284,25 +284,38 @@ def links_provider(path: Path) -> bool:
 _OTOOL_LIBRARY = re.compile(r"^\t(\S.*?) \(compatibility version [^)]*\)$")
 
 
+_OTOOL_SLICE = re.compile(r"^\S.*?(?: \(architecture ([^)]+)\))?:$")
+
+
 def linked_libraries(path: Path) -> list[str]:
     """The install names a Mach-O file loads, from `otool -L`. Output that is
-    not one or more slice headers each followed by its library lines, or that
-    names no library at all, is an InspectionError: a blank or unrecognised
-    listing is not proof the file does not link the provider."""
+    not one slice header per architecture `lipo` reports, each followed by at
+    least one library line, is an InspectionError: a missing or empty slice
+    listing is not proof that slice does not link the provider, and another
+    slice's rows must not stand in for it."""
+    archs = architectures(run, path)
     libraries: list[str] = []
-    slice_open = False
+    slices: list[tuple[str | None, int]] = []
     for line in run(["otool", "-arch", "all", "-L", str(path)]).splitlines():
         if not line.strip():
             continue
         match = _OTOOL_LIBRARY.match(line)
-        if match and slice_open:
+        header = None if line.startswith("\t") else _OTOOL_SLICE.match(line)
+        if match and slices:
             libraries.append(match.group(1))
-        elif not line.startswith("\t") and line.endswith(":"):
-            slice_open = True
+            slices[-1] = (slices[-1][0], slices[-1][1] + 1)
+        elif header:
+            slices.append((header.group(1), 0))
         else:
             raise InspectionError(f"{path}: unrecognised otool -L line: {line.strip()[:200]}")
-    if not libraries:
-        raise InspectionError(f"{path}: otool -L listed no libraries")
+    listed = [name for name, _ in slices]
+    if len(archs) > 1:
+        if sorted(name or "" for name in listed) != sorted(archs):
+            raise InspectionError(f"{path}: otool -L listed slices {listed}, expected {sorted(archs)}")
+    elif len(slices) != 1:
+        raise InspectionError(f"{path}: otool -L listed {len(slices)} slices for one architecture")
+    if any(count == 0 for _, count in slices):
+        raise InspectionError(f"{path}: otool -L listed no libraries for a slice")
     return libraries
 
 

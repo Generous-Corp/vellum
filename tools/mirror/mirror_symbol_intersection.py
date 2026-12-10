@@ -184,8 +184,16 @@ def demangle(names: set[str]) -> set[str]:
     if not names:
         return set()
     ordered = sorted(names)
-    out = subprocess.run(["c++filt", "-_"], input="\n".join(ordered), capture_output=True, text=True, errors="replace").stdout
-    return set(out.splitlines())
+    result = subprocess.run(["c++filt", "-_"], input="\n".join(ordered), capture_output=True, text=True,
+                            errors="replace")
+    # A failed demangle must not shrink the set: the colliding names could be
+    # the ones lost while healthy inputs keep both sides non-empty.
+    if result.returncode:
+        raise InspectionError(f"c++filt failed: {result.stderr.strip()[:400]}")
+    demangled = result.stdout.splitlines()
+    if len(demangled) != len(ordered):
+        raise InspectionError(f"c++filt returned {len(demangled)} names for {len(ordered)} symbols")
+    return set(demangled)
 
 
 def main() -> int:
@@ -198,7 +206,8 @@ def main() -> int:
     parser.add_argument("--mirror-image", help="one image holding the mirror's units with other code")
     parser.add_argument("--mirror-map", action="append", help="that image's link map (one per architecture)")
     parser.add_argument("--mirror-map-dir",
-                        help="or a directory holding it: the one map written for the image is used")
+                        help="or a directory holding it: the one map written for the image is used "
+                             "(one map only, so a universal image needs one --mirror-map per architecture)")
     parser.add_argument("--mirror-inputs", default=r"(^|/)libpulp-[^/]*\.a\(",
                         help="regex over the map's input files that marks mirror code")
     parser.add_argument("--native", nargs="+", required=True)

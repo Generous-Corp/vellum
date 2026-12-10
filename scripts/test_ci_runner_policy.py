@@ -1588,25 +1588,84 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertIsNotNone(body, f"gpu-macos.yml: {job} is missing")
         assert_gpu_local_runner_policy(gpu)
 
+    INTEL_STEPS = ("Check out Vellum", "Verify the locked renderer archive",
+                   "Build and check Intel binaries", "Run Intel GPU and framework checks")
+
+    @classmethod
+    def intel_workflow_problems(cls, workflow: str) -> list[str]:
+        """Why the Intel qualification workflow could pass without proving
+        anything: a skipped job or step, an ignored failure, or a missing
+        command."""
+        problems = []
+        if not re.search(r"(?m)^on:\n  workflow_dispatch:\n\npermissions:\n  contents: read$", workflow):
+            problems.append("not dispatch-only with read permissions")
+        jobs = workflow_jobs(workflow)
+        if list(jobs) != ["darwin-x64"]:
+            return problems + [f"jobs are {list(jobs)}"]
+        intel = jobs["darwin-x64"]
+        header, _, _ = intel.partition("\n    steps:\n")
+        steps = job_step_blocks(intel)
+        # A job or step condition, however written, can skip a required step
+        # and leave the dispatch green; the same goes for ignored failures.
+        if re.search(r"(?m)^    if:", header):
+            problems.append("the job has an if: condition")
+        for key in ("continue-on-error:", "needs:", "strategy:"):
+            if key in header:
+                problems.append(f"the job sets {key}")
+        for name in cls.INTEL_STEPS:
+            block = steps.get(name)
+            if block is None:
+                problems.append(f"step {name!r} is missing")
+                continue
+            if re.search(r"(?m)^        if:", block):
+                problems.append(f"step {name!r} has an if: condition")
+            if "continue-on-error" in block:
+                problems.append(f"step {name!r} sets continue-on-error")
+        if set(steps) - set(cls.INTEL_STEPS):
+            problems.append(f"unexpected steps {sorted(set(steps) - set(cls.INTEL_STEPS))}")
+        if problems:
+            return problems
+        required = {
+            "Check out Vellum": ("fetch-depth: 0", "persist-credentials: false"),
+            "Verify the locked renderer archive": ("shasum -a 256 -c -", "set -euo pipefail"),
+            "Build and check Intel binaries": (
+                "-DCMAKE_OSX_ARCHITECTURES=x86_64", "-DVELLUM_REQUIRE_GPU=ON",
+                "-DVELLUM_ENABLE_AUTHORING=OFF", "-DVELLUM_ENABLE_MIRROR=ON",
+                "vellum-mirror-view-core-image", 'test "$archs" = x86_64', "set -euo pipefail"),
+            "Run Intel GPU and framework checks": (
+                "vellum.provider-exports-in-tree", "--no-tests=error", "set -euo pipefail"),
+        }
+        for name, needles in required.items():
+            problems += [f"step {name!r} lacks {needle!r}" for needle in needles if needle not in steps[name]]
+        return problems
+
     def test_intel_qualification_is_dispatch_only_and_fails_closed(self) -> None:
         workflow = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
-        self.assertRegex(workflow, r"(?m)^on:\n  workflow_dispatch:\n\npermissions:\n  contents: read$")
-        jobs = workflow_jobs(workflow)
-        self.assertEqual(list(jobs), ["darwin-x64"])
-        intel = jobs["darwin-x64"]
-        self.assertNotIn("continue-on-error:", intel)
-        steps = job_step_blocks(intel)
-        self.assertIn("fetch-depth: 0", steps["Check out Vellum"])
-        self.assertIn("persist-credentials: false", steps["Check out Vellum"])
-        self.assertIn("shasum -a 256 -c -", steps["Verify the locked renderer archive"])
-        build = steps["Build and check Intel binaries"]
-        for flag in ("-DCMAKE_OSX_ARCHITECTURES=x86_64", "-DVELLUM_REQUIRE_GPU=ON",
-                     "-DVELLUM_ENABLE_AUTHORING=OFF", "-DVELLUM_ENABLE_MIRROR=ON",
-                     "vellum-mirror-view-core-image", 'test "$archs" = x86_64'):
-            self.assertIn(flag, build)
-        proof = steps["Run Intel GPU and framework checks"]
-        self.assertIn("vellum.provider-exports-in-tree", proof)
-        self.assertIn("--no-tests=error", proof)
+        self.assertEqual(self.intel_workflow_problems(workflow), [])
+
+    def test_the_intel_check_rejects_a_workflow_that_skips_a_required_step(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        # Negative control: each required step disabled in turn, in each way.
+        for name in self.INTEL_STEPS:
+            for condition in ("if: false", "if: ${{ always() && false }}", "if: github.ref == 'refs/heads/none'"):
+                with self.subTest(step=name, condition=condition):
+                    mutated = workflow.replace(f"      - name: {name}\n",
+                                               f"      - name: {name}\n        {condition}\n", 1)
+                    self.assertNotEqual(mutated, workflow)
+                    self.assertTrue(self.intel_workflow_problems(mutated), mutated)
+            with self.subTest(step=name, continue_on_error=True):
+                mutated = workflow.replace(f"      - name: {name}\n",
+                                           f"      - name: {name}\n        continue-on-error: true\n", 1)
+                self.assertTrue(self.intel_workflow_problems(mutated))
+        for header in ("    if: false\n", "    continue-on-error: true\n"):
+            with self.subTest(job=header):
+                mutated = workflow.replace("    timeout-minutes: 60\n", f"    timeout-minutes: 60\n{header}", 1)
+                self.assertTrue(self.intel_workflow_problems(mutated))
+        # Control: the unmodified workflow is accepted, and a step removed is not.
+        self.assertEqual(self.intel_workflow_problems(workflow), [])
+        removed = workflow.replace("      - name: Run Intel GPU and framework checks\n",
+                                   "      - name: Run something else\n", 1)
+        self.assertTrue(self.intel_workflow_problems(removed))
 
     def test_gpu_jobs_select_the_merge_group_class_only_when_it_is_set(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")

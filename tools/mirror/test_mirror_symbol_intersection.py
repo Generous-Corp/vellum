@@ -154,9 +154,9 @@ class SymbolIntersectionTest(unittest.TestCase):
     def test_an_image_side_takes_part_in_the_gate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             arm_map = Path(tmp) / "arm.map"
-            arm_map.write_text(self.MAP.replace("libprovider.dylib", "/tmp/provider-arm64.out"))
+            arm_map.write_text(self.MAP.replace("libprovider.dylib", "/tmp/ld/provider-arm64.out"))
             intel_map = Path(tmp) / "intel.map"
-            intel_map.write_text(self.INTEL_MAP.replace("libprovider.dylib", "/tmp/provider-x86_64.out"))
+            intel_map.write_text(self.INTEL_MAP.replace("libprovider.dylib", "/tmp/ld/provider-x86_64.out"))
             argv = ["mirror_symbol_intersection.py", "--old", "pulp", "--new", "vellum", "--namespace", "vellum::runtime",
                     "--mirror-image", "libprovider.dylib", "--native", "native.a", "--mirror-map", str(arm_map)]
             mirror = "__ZN6vellum7runtime3logEi"
@@ -181,6 +181,35 @@ class SymbolIntersectionTest(unittest.TestCase):
                     self.assertEqual(si.main(), 3)
                 with mock.patch.object(sys, "argv", argv + ["--mirror-map", str(intel_map)]):
                     self.assertEqual(si.main(), 1)
+
+    def test_a_failed_demangle_is_an_error_even_beside_healthy_inputs(self) -> None:
+        ok = {"mirror.dylib": {"vellum::runtime::log(int)"}, "other.a": {"vellum::runtime::log(int)"},
+              "native.a": {"vellum::runtime::log(int)"}}
+        calls = []
+
+        def filt(command, input, **kwargs):
+            calls.append(input)
+            # The mirror input's demangle fails; the native one is healthy.
+            if "mirror" in input or input == "mirror.dylib":
+                return mock.Mock(stdout="", stderr="boom", returncode=1)
+            return mock.Mock(stdout=input, stderr="", returncode=0)
+
+        names = {"mirror.dylib": {"mirror"}, "native.a": {"vellum::runtime::Kernel::run()"}}
+        argv = ["mirror_symbol_intersection.py", "--old", "pulp", "--new", "vellum", "--namespace",
+                "vellum::runtime", "--mirror", "mirror.dylib", "--native", "native.a"]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(si, "defined_symbols", lambda a, arch: names[a]), \
+                mock.patch.object(si.subprocess, "run", side_effect=filt), \
+                mock.patch.object(si, "private_externs", return_value=0), \
+                mock.patch.object(si, "objc_classes", lambda a, arch: set()), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(si.main(), 3)
+        self.assertIn("c++filt failed", err.getvalue())
+        with mock.patch.object(si.subprocess, "run", return_value=mock.Mock(stdout="", stderr="", returncode=0)):
+            with self.assertRaisesRegex(si.InspectionError, "returned 0 names for 1"):
+                si.demangle({"_x"})
+        with mock.patch.object(si.subprocess, "run", return_value=mock.Mock(stdout="a\nb\n", stderr="", returncode=0)):
+            self.assertEqual(si.demangle({"_x", "_y"}), {"a", "b"})
 
     def test_the_defined_symbol_reader_keeps_only_definitions(self) -> None:
         nm = "__ZN6vellum7runtime3logEi T 10 4\n__ZN6vellum7runtime6KernelC1Ev U\n_local t 0 0\n"

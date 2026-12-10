@@ -16,6 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import provider_exports as pe  # noqa: E402
+from macho_proof import InspectionError, maps_by_arch, match_map  # noqa: E402
 
 VIEW = "__ZN6vellum4view4View8hit_testENS0_5PointE"
 GUARD = "__ZGVZN6vellum7runtime8registryEvE8instance"
@@ -287,11 +288,11 @@ class InspectionTests(unittest.TestCase):
                 with self.assertRaises(pe.InspectionError):
                     pe.links_provider(path)
 
-    def otool(self, output: str) -> bool:
+    def otool(self, output: str, archs: str = "arm64") -> bool:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "consumer"
             path.write_bytes(macho())
-            with mock.patch.object(pe, "run", return_value=output):
+            with mock.patch.object(pe, "run", side_effect=lambda cmd: archs if cmd[1] == "lipo" else output):
                 return pe.links_provider(path)
 
     def test_otool_listings_are_read_per_library(self) -> None:
@@ -303,6 +304,30 @@ class InspectionTests(unittest.TestCase):
         self.assertTrue(self.otool("c (architecture arm64):\n" + system + provider))
         # The prefix in the inspected file's own path is not a dependency.
         self.assertFalse(self.otool("/b/libvellum-skia-dawn-provider-x/consumer:\n" + system))
+
+    def test_every_slice_of_a_universal_consumer_must_be_listed(self) -> None:
+        system = "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n"
+        provider = ("\t@rpath/libvellum-skia-dawn-provider-0123456789ab.dylib "
+                    "(compatibility version 0.0.0, current version 0.0.0)\n")
+        both = "arm64 x86_64"
+        listing = lambda arm, intel: (f"c (architecture arm64):\n{arm}c (architecture x86_64):\n{intel}")
+        # A consumer that binds the provider in only one slice is found.
+        self.assertTrue(self.otool(listing(system, system + provider), both))
+        self.assertTrue(self.otool(listing(system + provider, system), both))
+        self.assertFalse(self.otool(listing(system, system), both))
+        # A missing slice, a slice header with no rows, a repeated or unexpected
+        # slice must not be masked by another slice's rows.
+        for output in ("c (architecture arm64):\n" + system + provider,
+                       listing(system + provider, ""),
+                       listing("", system + provider),
+                       "c (architecture arm64):\n" + system + "c (architecture arm64):\n" + system + provider,
+                       "c (architecture arm64):\n" + system + "c (architecture arm64e):\n" + system + provider,
+                       "c:\n" + system + provider):
+            with self.assertRaises(pe.InspectionError, msg=repr(output)):
+                self.otool(output, both)
+        # A thin file with a second slice's listing is not what lipo reported.
+        with self.assertRaises(pe.InspectionError):
+            self.otool(listing(system, system + provider), "arm64")
 
     def test_a_blank_or_unrecognised_otool_listing_is_an_error(self) -> None:
         system = "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n"
@@ -319,9 +344,72 @@ class InspectionTests(unittest.TestCase):
                 (Path(tmp) / name).write_bytes(macho())
             healthy = "a:\n\t@rpath/libvellum-skia-dawn-provider-0123456789ab.dylib " \
                       "(compatibility version 0.0.0, current version 0.0.0)\n"
-            with mock.patch.object(pe, "run", side_effect=[healthy, ""]):
+            outputs = iter([healthy, ""])
+            with mock.patch.object(pe, "run", side_effect=lambda cmd: "arm64" if cmd[1] == "lipo" else next(outputs)):
                 with self.assertRaises(pe.InspectionError):
                     pe.consumers([Path(tmp)])
+
+
+class UniversalSliceCommandTests(unittest.TestCase):
+    """collect, public and prune over a two-slice provider: a symbol the
+    provider defines strong in one slice and not in the other is still owed
+    in the other slice, and `prune` may drop only what every slice defines
+    strong."""
+    ONLY_ARM = "__ZN6vellum4view9arm_onlyEv"
+    BOTH = "__ZN6vellum4view4bothEv"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.strong = {"arm64": pe.Definitions({self.ONLY_ARM, self.BOTH}),
+                       "x86_64": pe.Definitions({self.BOTH})}
+        self.consumer = self.root / "consumer"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def slices(self, provider, link_maps, binaries=()):
+        for arch in ("arm64", "x86_64"):
+            yield arch, self.root / f"{arch}.map", list(binaries), True
+
+    def patched(self):
+        class Stack(contextlib.ExitStack):
+            pass
+        stack = Stack()
+        stack.enter_context(mock.patch.object(pe, "build_slices", self.slices))
+        stack.enter_context(mock.patch.object(
+            pe, "map_definitions", lambda link_map, provider, arch, universal=False: self.strong[arch]))
+        stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+        return stack
+
+    def test_collect_unions_what_each_slice_still_needs(self) -> None:
+        out = self.root / "collected"
+        with self.patched(), mock.patch.object(pe, "consumers", return_value=[self.consumer]), \
+                mock.patch.object(pe, "needed", lambda binaries, provider, arch, definitions:
+                                  {self.ONLY_ARM, self.BOTH}):
+            self.assertEqual(pe.main(["collect", "--provider", "/b/p.dylib", "--provider-map", "a.map",
+                                      "--provider-map", "b.map", "--out", str(out), str(self.root)]), 0)
+        # Strong in arm64, needed (so not strong) in x86_64: it must be collected.
+        self.assertEqual(out.read_text(encoding="utf-8").split(), [self.ONLY_ARM])
+
+    def test_public_unions_what_each_slice_still_needs(self) -> None:
+        out = self.root / "public"
+        args = ["public", "--prefix", str(self.root), "--provider", "/b/p.dylib",
+                "--provider-map", "a.map", "--provider-map", "b.map", "--out", str(out)]
+        with self.patched(), mock.patch.object(pe, "public_symbols", lambda *a: ({self.ONLY_ARM, self.BOTH}, [])):
+            self.assertEqual(pe.main(args), 0)
+        self.assertEqual([line for line in out.read_text(encoding="utf-8").split("\n")
+                          if line and not line.startswith("#")], [self.ONLY_ARM])
+
+    def test_prune_keeps_a_symbol_that_is_strong_in_only_one_slice(self) -> None:
+        manifests = self.root / "manifests"
+        manifests.mkdir()
+        (manifests / "a.symbols").write_text(f"# header\n{self.ONLY_ARM}\n{self.BOTH}\n", encoding="utf-8")
+        with self.patched():
+            self.assertEqual(pe.main(["prune", "--provider", "/b/p.dylib", "--provider-map", "a.map",
+                                      "--provider-map", "b.map", "--manifests", str(manifests)]), 0)
+        self.assertEqual((manifests / "a.symbols").read_text(encoding="utf-8"),
+                         f"# header\n{self.ONLY_ARM}\n")
 
 
 class LinkMapTests(unittest.TestCase):
@@ -349,8 +437,8 @@ class LinkMapTests(unittest.TestCase):
 
     def test_universal_check_does_not_use_the_other_slices_export(self) -> None:
         intel = self.map.with_name("intel.map")
-        self.map.write_text(link_map_text("/tmp/provider-arm64.out", {VIEW: 0x2000, RUNTIME: 0x2008}))
-        intel.write_text(link_map_text("/tmp/provider-x86_64.out", {VIEW: 0x2000}, dead=(RUNTIME,))
+        self.map.write_text(link_map_text("/tmp/ld/provider-arm64.out", {VIEW: 0x2000, RUNTIME: 0x2008}))
+        intel.write_text(link_map_text("/tmp/ld/provider-x86_64-a1B2c3.out", {VIEW: 0x2000}, dead=(RUNTIME,))
                          .replace("# Arch: arm64", "# Arch: x86_64"))
         rules = self.map.with_name("rules")
         rules.write_text("__ZN6vellum*\n")
@@ -379,6 +467,29 @@ class LinkMapTests(unittest.TestCase):
             self.assertEqual(pe.main(argv + ["--provider-map", str(intel)]), 1)
             self.assertIn("in-tree x86_64 consumer(s) need", err.getvalue())
             self.assertIn(RUNTIME, err.getvalue())
+
+    def test_universal_slice_maps_must_come_from_the_providers_own_link(self) -> None:
+        arm = self.map
+        intel = self.map.with_name("intel.map")
+        text = link_map_text("/tmp/ld/provider-arm64.out", {VIEW: 0x2000})
+        intel_text = link_map_text("/tmp/ld/provider-x86_64.out", {VIEW: 0x2000}).replace("# Arch: arm64", "# Arch: x86_64")
+        arm.write_text(text)
+        intel.write_text(intel_text)
+        self.assertEqual(maps_by_arch([arm, intel], ["arm64", "x86_64"]), {"arm64": arm, "x86_64": intel})
+        # Same exports and offsets, but the x86_64 map is another link's output.
+        for other in ("/tmp/other/provider-x86_64.out", "/tmp/ld/unrelated-x86_64.out",
+                      "/tmp/ld/provider-arm64.out", "/tmp/ld/provider.dylib"):
+            with self.subTest(other=other):
+                intel.write_text(intel_text.replace("/tmp/ld/provider-x86_64.out", other))
+                with self.assertRaises(InspectionError):
+                    maps_by_arch([arm, intel], ["arm64", "x86_64"])
+        # The per-slice match needs the slice's own architecture in the output name.
+        with self.assertRaisesRegex(InspectionError, "map of"):
+            match_map(arm, "/tmp/ld/provider-x86_64.out", self.provider, "arm64", True,
+                      {VIEW: 0x2000}, {VIEW: {0x2000}})
+        with self.assertRaisesRegex(InspectionError, "map of"):
+            match_map(arm, "/tmp/ld/other.out", self.provider, "arm64", True,
+                      {VIEW: 0x2000}, {VIEW: {0x2000}})
 
     def test_the_providers_own_map_gives_kept_and_dead_definitions(self) -> None:
         text = link_map_text(self.provider.name, {VIEW: 0x2000, RUNTIME: 0x2008, GUARD: 0x2010},
