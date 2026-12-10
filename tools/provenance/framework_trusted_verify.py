@@ -286,6 +286,12 @@ def newest_run_main(argv: list[str]) -> int:
         document = json.loads(args.runs_file.read_text(encoding="utf-8"), object_pairs_hook=no_duplicate_keys,
                               parse_constant=no_constants)
         runs = document.get("workflow_runs") if isinstance(document, dict) else None
+        # The API reports how many runs the head has. A page that holds fewer
+        # (truncated, or past per_page) may omit a newer run, so it proves nothing.
+        total = document.get("total_count") if isinstance(document, dict) else None
+        if isinstance(total, bool) or not isinstance(total, int) or not isinstance(runs, list) or total != len(runs):
+            raise InputError(f"the run list is incomplete: total_count {total!r} against "
+                             f"{len(runs) if isinstance(runs, list) else 'no'} runs")
         may_post, owner = newest_run_decision(runs, args.run_id)
     except (InputError, ValueError, OSError) as exc:
         print(f"framework-trusted-verify: cannot tell whether run {args.run_id} is the newest, posting nothing: {exc}",

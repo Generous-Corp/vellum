@@ -801,7 +801,7 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
             "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) printf '%s\\n' \"$a\" >> "
             f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) cat {self.top}/runs.json; esac; prev=\"$a\"; done\ncat > /dev/null\n",
             encoding="utf-8")
-        (self.top / "runs.json").write_text(json.dumps({"workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
+        (self.top / "runs.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
                                             encoding="utf-8")
         if not shutil.which("timeout"):
             (self.bin / "timeout").write_text("#!/bin/bash\nshift\nexec \"$@\"\n", encoding="utf-8")
@@ -852,7 +852,7 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
                                          ("success", "Passed the base rules")])
 
     def test_an_older_rerun_posts_nothing_and_exits_clean(self):
-        (self.top / "runs.json").write_text(json.dumps({"workflow_runs": [
+        (self.top / "runs.json").write_text(json.dumps({"total_count": 2, "workflow_runs": [
             {"id": 1, "created_at": "2026-11-13T05:00:00Z"}, {"id": 2, "created_at": "2026-11-13T05:05:00Z"}]}),
             encoding="utf-8")
         work = Path(tempfile.mkdtemp(dir=self.top))
@@ -871,12 +871,15 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
     def test_an_indeterminate_run_list_fails_the_job_and_writes_no_status(self):
         # An indeterminate run has not shown it owns the shared status, so it must not
         # write it: an older rerun could replace the newest run's verdict.
-        good = {"workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"},
+        good = {"total_count": 2, "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"},
                                   {"id": 2, "created_at": "2026-11-13T05:05:00Z"}]}
         cases = {
             "truncated json": "{",
-            "duplicate key": '{"workflow_runs": [], "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}',
-            "malformed timestamp": json.dumps({"workflow_runs": [{"id": 1, "created_at": "later"}]}),
+            "duplicate key": '{"total_count": 1, "workflow_runs": [], "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}',
+            "malformed timestamp": json.dumps({"total_count": 1, "workflow_runs": [{"id": 1, "created_at": "later"}]}),
+            "incomplete page (total_count 2, one run)": json.dumps({"total_count": 2, "workflow_runs": [
+                {"id": 2, "created_at": "2026-11-13T05:05:00Z"}]}),
+            "no total_count": json.dumps({"workflow_runs": [{"id": 2, "created_at": "2026-11-13T05:05:00Z"}]}),
             "non-json constant": json.dumps(good).replace('"id": 1', '"id": 1, "x": NaN'),
         }
         for name, text in cases.items():
@@ -888,7 +891,7 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
 
     def test_a_run_list_with_a_nonjson_constant_authorizes_no_post(self):
         runs = Path(tempfile.mkdtemp(dir=self.top)) / "runs.json"
-        runs.write_text('{"workflow_runs": [{"id": 5, "created_at": "2026-11-13T05:00:00Z", "n": NaN}]}', encoding="utf-8")
+        runs.write_text('{"total_count": 1, "workflow_runs": [{"id": 5, "created_at": "2026-11-13T05:00:00Z", "n": NaN}]}', encoding="utf-8")
         done = subprocess.run([sys.executable, "-I", str(ROOT / "tools/provenance/framework_trusted_verify.py"),
                                "newest-run", "--runs-file", str(runs), "--run-id", "5"],
                               capture_output=True, text=True, timeout=60)
@@ -1022,7 +1025,7 @@ def verify_framework(root, *args, **kwargs):
             "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) printf '%s\\n' \"$a\" >> "
             f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) cat {self.top}/runs.json; esac; prev=\"$a\"; done\ncat > /dev/null\n",
             encoding="utf-8")
-        (self.top / "runs.json").write_text(json.dumps({"workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
+        (self.top / "runs.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
                                             encoding="utf-8")
         if not shutil.which("timeout"):
             (self.bin / "timeout").write_text("#!/bin/bash\nshift\nexec \"$@\"\n", encoding="utf-8")
@@ -1240,8 +1243,8 @@ class NewestRunGuardTests(unittest.TestCase):
         # A repeated `workflow_runs` key would let the last array hide the newest run.
         newest = json.dumps([self.run_row(11, "2026-11-13T05:05:00Z")])
         older = json.dumps([self.run_row(10, "2026-11-13T05:00:00Z")])
-        for label, text in {"top level": f'{{"workflow_runs": {newest}, "workflow_runs": {older}}}',
-                            "inside a run": '{"workflow_runs": [{"id": 10, "id": 11, "created_at": "2026-11-13T05:00:00Z"}]}'
+        for label, text in {"top level": f'{{"total_count": 1, "workflow_runs": {newest}, "workflow_runs": {older}}}',
+                            "inside a run": '{"total_count": 1, "workflow_runs": [{"id": 10, "id": 11, "created_at": "2026-11-13T05:00:00Z"}]}'
                             }.items():
             with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "runs.json"
@@ -1272,10 +1275,26 @@ class NewestRunGuardTests(unittest.TestCase):
             with self.subTest(own=own), self.assertRaises(trusted.InputError):
                 trusted.newest_run_decision([self.run_row(10, valid)], own)
 
+    def test_an_incomplete_run_list_authorizes_no_post(self):
+        # The response declares two runs but holds only this one: the omitted run may be newer.
+        row = json.dumps([self.run_row(11, "2026-11-13T05:05:00Z")])
+        for label, text in {"fewer runs than total_count": f'{{"total_count": 2, "workflow_runs": {row}}}',
+                            "no total_count": f'{{"workflow_runs": {row}}}',
+                            "boolean total_count": f'{{"total_count": true, "workflow_runs": {row}}}',
+                            "more runs than total_count": f'{{"total_count": 0, "workflow_runs": {row}}}'}.items():
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "runs.json"
+                path.write_text(text, encoding="utf-8")
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    code = trusted.main(["newest-run", "--runs-file", str(path), "--run-id", "11"])
+                self.assertEqual(code, 2)
+                self.assertIn("incomplete", err.getvalue())
+
     def test_the_command_exit_codes(self):
         with tempfile.TemporaryDirectory() as temporary:
             runs = Path(temporary, "runs.json")
-            runs.write_text(json.dumps({"workflow_runs": [self.run_row(10, "2026-11-13T05:00:00Z"),
+            runs.write_text(json.dumps({"total_count": 2, "workflow_runs": [self.run_row(10, "2026-11-13T05:00:00Z"),
                                                           self.run_row(11, "2026-11-13T05:05:00Z")]}), encoding="utf-8")
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
