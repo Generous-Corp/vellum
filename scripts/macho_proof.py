@@ -81,6 +81,12 @@ def maps_by_arch(paths, expected):
     if set(found) != set(expected):
         raise InspectionError(f"link maps: expected {sorted(expected)}, found {sorted(found)}")
     if len(found) > 1:
+        # cmake/VellumSkiaDawn.cmake names each slice's map after the provider
+        # target and the slice; another image's map does not carry that name.
+        for arch, path in found.items():
+            if not re.fullmatch(rf"vellum-skia-dawn-provider.*-{arch}\.map", Path(path).name):
+                raise InspectionError(f"{path}: not the provider's {arch} link map (expected "
+                                      f"vellum-skia-dawn-provider*-{arch}.map)")
         # The slice maps must come from one link: each names its own slice's
         # temporary output, and those share a directory and stem. Maps of
         # different images that happen to export the same names do not.

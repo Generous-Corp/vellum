@@ -436,7 +436,8 @@ class LinkMapTests(unittest.TestCase):
             self.definitions(intel)
 
     def test_universal_check_does_not_use_the_other_slices_export(self) -> None:
-        intel = self.map.with_name("intel.map")
+        intel = self.map.with_name("vellum-skia-dawn-provider-Release-x86_64.map")
+        self.map = self.map.with_name("vellum-skia-dawn-provider-Release-arm64.map")
         self.map.write_text(link_map_text("/tmp/ld/provider-arm64.out", {VIEW: 0x2000, RUNTIME: 0x2008}))
         intel.write_text(link_map_text("/tmp/ld/provider-x86_64-a1B2c3.out", {VIEW: 0x2000}, dead=(RUNTIME,))
                          .replace("# Arch: arm64", "# Arch: x86_64"))
@@ -469,8 +470,8 @@ class LinkMapTests(unittest.TestCase):
             self.assertIn(RUNTIME, err.getvalue())
 
     def test_universal_slice_maps_must_come_from_the_providers_own_link(self) -> None:
-        arm = self.map
-        intel = self.map.with_name("intel.map")
+        arm = self.map.with_name("vellum-skia-dawn-provider-Release-arm64.map")
+        intel = self.map.with_name("vellum-skia-dawn-provider-Release-x86_64.map")
         text = link_map_text("/tmp/ld/provider-arm64.out", {VIEW: 0x2000})
         intel_text = link_map_text("/tmp/ld/provider-x86_64.out", {VIEW: 0x2000}).replace("# Arch: arm64", "# Arch: x86_64")
         arm.write_text(text)
@@ -483,6 +484,12 @@ class LinkMapTests(unittest.TestCase):
                 intel.write_text(intel_text.replace("/tmp/ld/provider-x86_64.out", other))
                 with self.assertRaises(InspectionError):
                     maps_by_arch([arm, intel], ["arm64", "x86_64"])
+        # Matching exports from a map that is not the provider's own file name.
+        intel.write_text(intel_text)
+        stranger = self.map.with_name("libother-x86_64.map")
+        stranger.write_text(intel_text)
+        with self.assertRaisesRegex(InspectionError, "not the provider's x86_64 link map"):
+            maps_by_arch([arm, stranger], ["arm64", "x86_64"])
         # The per-slice match needs the slice's own architecture in the output name.
         with self.assertRaisesRegex(InspectionError, "map of"):
             match_map(arm, "/tmp/ld/provider-x86_64.out", self.provider, "arm64", True,

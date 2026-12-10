@@ -153,9 +153,9 @@ class SymbolIntersectionTest(unittest.TestCase):
 
     def test_an_image_side_takes_part_in_the_gate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            arm_map = Path(tmp) / "arm.map"
+            arm_map = Path(tmp) / "vellum-skia-dawn-provider-arm64.map"
             arm_map.write_text(self.MAP.replace("libprovider.dylib", "/tmp/ld/provider-arm64.out"))
-            intel_map = Path(tmp) / "intel.map"
+            intel_map = Path(tmp) / "vellum-skia-dawn-provider-x86_64.map"
             intel_map.write_text(self.INTEL_MAP.replace("libprovider.dylib", "/tmp/ld/provider-x86_64.out"))
             argv = ["mirror_symbol_intersection.py", "--old", "pulp", "--new", "vellum", "--namespace", "vellum::runtime",
                     "--mirror-image", "libprovider.dylib", "--native", "native.a", "--mirror-map", str(arm_map)]
