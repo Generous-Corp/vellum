@@ -379,6 +379,8 @@ class Runner:
                    GITHUB_STEP_SUMMARY=str(self.temp / "step-summary.md"))
         script_path = self.temp / "step.sh"
         script_path.write_text(script if script.endswith("\n") else script + "\n")
+        # GitHub Actions: an explicit `shell: bash` runs `bash --noprofile --norc -eo pipefail`;
+        # an omitted shell on Linux/macOS runs plain `bash -e` (no pipefail). Mirror both exactly.
         flags = ["--noprofile", "--norc", "-eo", "pipefail"] if step.shell == "bash" else ["-e"]
         print(f"run   {check.workflow} / {check.step}", flush=True)
         result = subprocess.run(["bash", *flags, str(script_path)], cwd=self.root, env=env, check=False)
