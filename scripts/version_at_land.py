@@ -336,7 +336,7 @@ def first_parent_blobs(root: Path, commit: str, chain: list[str]) -> dict[str, s
                   commit, "--", CMAKELISTS)
     expected = iter(reversed(chain))
     blobs: dict[str, str | None] = {}
-    current, previous, changed = None, None, False
+    current, previous, previous_mode, changed = None, None, "000000", False
     for line in history.splitlines():
         if not line:
             continue
@@ -363,9 +363,9 @@ def first_parent_blobs(root: Path, commit: str, chain: list[str]) -> dict[str, s
             ("A", True, False), ("D", False, True), ("M", False, False)}:
             raise VersionError("git path history has a status that contradicts its modes")
         old, new = (None if set(value) == {"0"} else value for value in (old_id, new_id))
-        if old != previous:
+        if old != previous or old_mode != previous_mode:
             raise VersionError("git path history has an inconsistent parent blob")
-        previous = new
+        previous, previous_mode = new, new_mode
         blobs[current] = new
         changed = True
     if next(expected, None) is not None or len(blobs) != len(chain):

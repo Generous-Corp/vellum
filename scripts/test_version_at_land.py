@@ -891,6 +891,9 @@ class VerifyBump(unittest.TestCase):
     def test_contradictory_raw_history_records_are_refused(self) -> None:
         # Only the raw mode/status columns change; the object ids stay intact, so a
         # reader that matches the row and then discards them would accept it.
+        # A later modification gives the history an M row whose old mode must match the
+        # mode the preceding record established.
+        self.repo.land("fix: touch the build file", {"CMakeLists.txt": CMAKE.format(v="0.1.10") + "# touched\n"})
         root = self.repo.root
         head = self.repo.git("rev-parse", "HEAD")
         chain = self.repo.git("rev-list", "--first-parent", head).split()
@@ -900,6 +903,7 @@ class VerifyBump(unittest.TestCase):
             "new side mode zero with a nonzero id": lambda row: re.sub(r"^(:\d+) \d+ ", r"\1 000000 ", row),
             "added with a present old mode": lambda row: re.sub(r"^:000000 ", ":100644 ", row),
             "status contradicts modes": lambda row: re.sub(r" [AMD]\t", " D\t", row),
+            "old mode contradicts the preceding record": lambda row: re.sub(r"^:100644 ", ":100755 ", row),
         }
         for name, edit in edits.items():
             def doctored(*args, _edit=edit, **kwargs):

@@ -146,6 +146,7 @@ def materialize(source: Path, head: str, dest_parent: Path) -> Path:
     git(dest, "read-tree", head)
     # The index holds the whole committed tree; the listing the files are written from must match it exactly.
     indexed = set()
+    indexed_paths = set()
     index_listing = git(dest, "ls-files", "-s", "-z")
     if index_listing and not index_listing.endswith(b"\0"):
         raise InputError("the index listing is not NUL-terminated")
@@ -155,7 +156,11 @@ def materialize(source: Path, head: str, dest_parent: Path) -> Path:
             index_mode, index_sha, stage = meta.decode().split()
         except ValueError as exc:
             raise InputError("the index listing holds a malformed record") from exc
-        indexed.add((index_mode, index_sha, raw_path.decode("utf-8", errors="surrogateescape"), stage))
+        index_path = raw_path.decode("utf-8", errors="surrogateescape")
+        if index_path in indexed_paths:
+            raise InputError(f"the index lists {index_path!r} twice")
+        indexed_paths.add(index_path)
+        indexed.add((index_mode, index_sha, index_path, stage))
     listed = {(mode, sha, "/".join(parts), "0") for mode, sha, parts in entries}
     if indexed != listed:
         raise InputError("the tree listing does not match the committed tree: "

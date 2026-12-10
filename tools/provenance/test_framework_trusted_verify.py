@@ -542,6 +542,21 @@ class FrameworkTrustedVerifyTests(unittest.TestCase):
                 with self.assertRaisesRegex(trusted.InputError, "not NUL-terminated"):
                     trusted.materialize(self.repo.root, self.repo.base, Path(out))
 
+    def test_a_repeated_index_record_is_refused(self):
+        # Identical duplicate records would collapse in a set and still match the listing.
+        real_git = trusted.git
+
+        def repeated(repo, *args, **kwargs):
+            out = real_git(repo, *args, **kwargs)
+            if args[:1] == ("ls-files",):
+                return out + out.split(b"\0")[0] + b"\0"
+            return out
+
+        with tempfile.TemporaryDirectory() as out:
+            with mock.patch.object(trusted, "git", side_effect=repeated):
+                with self.assertRaisesRegex(trusted.InputError, "the index lists .* twice"):
+                    trusted.materialize(self.repo.root, self.repo.base, Path(out))
+
     def test_a_gitlink_is_refused(self):
         head = self.crafted_commit([("100644", "a.txt", self.blob(b"a\n")), ("160000", "sub", "1" * 40)])
         with tempfile.TemporaryDirectory() as out:
