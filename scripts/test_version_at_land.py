@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -886,6 +887,30 @@ class VerifyBump(unittest.TestCase):
             val.first_parent_blobs(root, head, chain)
         with self.assertRaisesRegex(val.VersionError, "not a regular file blob"):
             val.plan(root, head, {}, NO_RETIRED)
+
+    def test_contradictory_raw_history_records_are_refused(self) -> None:
+        # Only the raw mode/status columns change; the object ids stay intact, so a
+        # reader that matches the row and then discards them would accept it.
+        root = self.repo.root
+        head = self.repo.git("rev-parse", "HEAD")
+        chain = self.repo.git("rev-list", "--first-parent", head).split()
+        real = val.git
+        self.assertIsInstance(val.first_parent_blobs(root, head, chain), dict)  # control
+        edits = {
+            "new side mode zero with a nonzero id": lambda row: re.sub(r"^(:\d+) \d+ ", r"\1 000000 ", row),
+            "added with a present old mode": lambda row: re.sub(r"^:000000 ", ":100644 ", row),
+            "status contradicts modes": lambda row: re.sub(r" [AMD]\t", " D\t", row),
+        }
+        for name, edit in edits.items():
+            def doctored(*args, _edit=edit, **kwargs):
+                out = real(*args, **kwargs)
+                if isinstance(out, bytes):
+                    return b"\n".join(_edit(line.decode()).encode() if line.startswith(b":") else line
+                                      for line in out.split(b"\n"))
+                return "\n".join(_edit(line) if line.startswith(":") else line for line in out.split("\n"))
+            with self.subTest(name), mock.patch.object(val, "git", doctored):
+                with self.assertRaises(val.VersionError):
+                    val.first_parent_blobs(root, head, chain)
 
     def test_a_direct_commit_is_refused(self) -> None:
         self.repo.git("checkout", "-q", "--detach", self.repo.main)

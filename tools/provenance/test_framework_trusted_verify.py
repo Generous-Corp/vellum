@@ -675,7 +675,7 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         # Every verdict post outside the trap.
         posts = [i for i, line in enumerate(lines) if re.search(r"\bpost_status (success|failure) ", line)
                  and "did not finish" not in line]
-        self.assertEqual(len(posts), 8)  # control: guard failure and three refusals before the judge, four verdicts after
+        self.assertEqual(len(posts), 7)  # control: three refusals before the judge, four verdicts after; an indeterminate guard posts nothing
         finishes = [i for i, line in enumerate(lines) if line.strip() == "finished=1"]
         self.assertGreater(max(finishes), max(posts))
         # Every verdict the step posts itself is marked finished before the
@@ -862,13 +862,38 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         self.assertIn("run 2 is newer than run 1", done.stdout)
         self.assertEqual(self.states(), [])
 
-    def test_an_unreadable_run_list_posts_a_failure_never_nothing(self):
-        (self.top / "runs.json").write_text("{", encoding="utf-8")
+    def run_step_with_runs(self, text: str) -> subprocess.CompletedProcess:
+        (self.top / "runs.json").write_text(text, encoding="utf-8")
         work = Path(tempfile.mkdtemp(dir=self.top))
-        done = subprocess.run(["bash", str(self.step)], cwd=work, env=self.environment(self.new_main),
+        return subprocess.run(["bash", str(self.step)], cwd=work, env=self.environment(self.new_main),
                               capture_output=True, text=True, timeout=300)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(self.states(), [("failure", "The newest-run check failed; rerun this job")])
+
+    def test_an_indeterminate_run_list_fails_the_job_and_writes_no_status(self):
+        # An indeterminate run has not shown it owns the shared status, so it must not
+        # write it: an older rerun could replace the newest run's verdict.
+        good = {"workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"},
+                                  {"id": 2, "created_at": "2026-11-13T05:05:00Z"}]}
+        cases = {
+            "truncated json": "{",
+            "duplicate key": '{"workflow_runs": [], "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}',
+            "malformed timestamp": json.dumps({"workflow_runs": [{"id": 1, "created_at": "later"}]}),
+            "non-json constant": json.dumps(good).replace('"id": 1', '"id": 1, "x": NaN'),
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                (self.top / "posts.log").unlink(missing_ok=True)
+                done = self.run_step_with_runs(text)
+                self.assertEqual(done.returncode, 2, done.stdout[-500:] + done.stderr[-500:])
+                self.assertEqual(self.states(), [])
+
+    def test_a_run_list_with_a_nonjson_constant_authorizes_no_post(self):
+        runs = Path(tempfile.mkdtemp(dir=self.top)) / "runs.json"
+        runs.write_text('{"workflow_runs": [{"id": 5, "created_at": "2026-11-13T05:00:00Z", "n": NaN}]}', encoding="utf-8")
+        done = subprocess.run([sys.executable, "-I", str(ROOT / "tools/provenance/framework_trusted_verify.py"),
+                               "newest-run", "--runs-file", str(runs), "--run-id", "5"],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("NaN", done.stderr)
 
     def legacy_main(self) -> str:
         """A main whose judge predates the newest-run command, as merge_group's base was for this change."""

@@ -348,12 +348,21 @@ def first_parent_blobs(root: Path, commit: str, chain: list[str]) -> dict[str, s
             changed = False
             continue
         row = re.fullmatch(
-            rf":(000000|100644|100755) (000000|100644|100755) ({OBJECT_ID}) ({OBJECT_ID}) [AMD]\t{re.escape(CMAKELISTS)}",
+            rf":(000000|100644|100755) (000000|100644|100755) ({OBJECT_ID}) ({OBJECT_ID}) ([AMD])\t{re.escape(CMAKELISTS)}",
             line,
         )
         if current is None or changed or row is None:
             raise VersionError("git returned an invalid path history row")
-        old, new = (None if set(value) == {"0"} else value for value in row.groups()[2:])
+        old_mode, new_mode, old_id, new_id, status = row.groups()
+        # Each side's mode and object id must agree on presence, and the status must
+        # name the transition they describe: A adds, D removes, M changes a present file.
+        for mode, object_id in ((old_mode, old_id), (new_mode, new_id)):
+            if (mode == "000000") != (set(object_id) == {"0"}):
+                raise VersionError("git path history has a mode and object id that disagree")
+        if (status, old_mode == "000000", new_mode == "000000") not in {
+            ("A", True, False), ("D", False, True), ("M", False, False)}:
+            raise VersionError("git path history has a status that contradicts its modes")
+        old, new = (None if set(value) == {"0"} else value for value in (old_id, new_id))
         if old != previous:
             raise VersionError("git path history has an inconsistent parent blob")
         previous = new

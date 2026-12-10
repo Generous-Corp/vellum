@@ -272,13 +272,19 @@ def no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return dict(pairs)
 
 
+def no_constants(name: str) -> object:
+    """Reject NaN, Infinity and -Infinity: they are not JSON, and Python's decoder takes them anyway."""
+    raise InputError(f"the run list holds the non-JSON constant {name}")
+
+
 def newest_run_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="framework_trusted_verify.py newest-run")
     parser.add_argument("--runs-file", type=Path, required=True, help="the Actions API run-list JSON for the head")
     parser.add_argument("--run-id", required=True)
     args = parser.parse_args(argv)
     try:
-        document = json.loads(args.runs_file.read_text(encoding="utf-8"), object_pairs_hook=no_duplicate_keys)
+        document = json.loads(args.runs_file.read_text(encoding="utf-8"), object_pairs_hook=no_duplicate_keys,
+                              parse_constant=no_constants)
         runs = document.get("workflow_runs") if isinstance(document, dict) else None
         may_post, owner = newest_run_decision(runs, args.run_id)
     except (InputError, ValueError, OSError) as exc:
