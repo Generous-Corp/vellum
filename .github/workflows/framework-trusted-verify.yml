@@ -146,17 +146,31 @@ jobs:
           # check_owner is run again before every later write.
           # Returns 0 when this run owns the status, 3 when a newer run does, 2 when unconfirmed.
           check_owner() {
-            local probe=0 guard=0 judge="$trusted_dir/tools/provenance/framework_trusted_verify.py"
-            if [ ! -f "$judge" ]; then
+            local probe=0 paged=0 guard=0 entry rel=tools/provenance/framework_trusted_verify.py
+            local judge="$trusted_dir/tools/provenance/framework_trusted_verify.py"
+            # The tree at TRUSTED_SHA says whether the judge exists. Only a successful tree read that
+            # lists nothing proves the base predates the judge; a failed read, or a path that is not a
+            # regular file, is unconfirmed ownership.
+            entry="$("${safe_git[@]}" -C "$trusted_dir" ls-tree "$TRUSTED_SHA" -- "$rel")" || return 2
+            if [ -z "$entry" ]; then
               echo "framework-trusted-verify: the rules at $TRUSTED_SHA have no judge, so they predate the newest-run guard, skipping it"
               return 0
             fi
+            case "$entry" in
+              "100644 blob "* | "100755 blob "*) ;;
+              *) return 2 ;;
+            esac
+            { [ -f "$judge" ] && [ ! -L "$judge" ]; } || return 2
             grep -q 'def newest_run_main' "$judge" || probe=$?
             if [ "$probe" = 1 ]; then
               echo "framework-trusted-verify: the rules at $TRUSTED_SHA predate the newest-run guard, skipping it"
               return 0
             fi
             [ "$probe" = 0 ] || return 2
+            # A parser that has newest-run but not the paged protocol takes one run list and never asks
+            # for another page, so completeness is established here before it ranks anything.
+            grep -q 'NEWEST_RUN_PROTOCOL = "paged-v1"' "$judge" || paged=$?
+            [ "$paged" = 0 ] || [ "$paged" = 1 ] || return 2
             # Pages of up to 100 runs, until the list is complete (exit 4 asks for the next page).
             local page=1 pages=()
             while :; do
@@ -166,6 +180,10 @@ jobs:
                 "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/framework-trusted-verify.yml/runs?head_sha=${HEAD_SHA}&per_page=100&page=${page}" \
                 > "$RUNNER_TEMP/framework-trusted-runs-$page.json" || return 2
               pages+=(--runs-file "$RUNNER_TEMP/framework-trusted-runs-$page.json")
+              if [ "$paged" = 1 ]; then
+                python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); rows = d.get("workflow_runs") if isinstance(d, dict) else None; total = d.get("total_count") if isinstance(d, dict) else None; sys.exit(0 if type(total) is int and isinstance(rows, list) and total == len(rows) else 2)' \
+                  "$RUNNER_TEMP/framework-trusted-runs-$page.json" || return 2
+              fi
               guard=0
               python3 -I "$judge" newest-run "${pages[@]}" --run-id "$GITHUB_RUN_ID" || guard=$?
               if [ "$guard" != 4 ]; then
@@ -176,14 +194,16 @@ jobs:
             return "$guard"
           }
           # Posts only while this run still owns the status.
-          # Returns 0 once posted, 3 when a newer run owns the status (nothing to
-          # publish, not an error), and another nonzero status when ownership
-          # could not be confirmed or the post failed: the job result reports it.
+          # Returns 0 once posted, 3 only when a newer run owns the status (nothing to
+          # publish, not an error), 5 when the post failed, and another nonzero status when
+          # ownership could not be confirmed: the job result reports it.
           post_owned() {
             local owner=0
             check_owner || owner=$?
             if [ "$owner" = 0 ]; then
-              post_status "$@"
+              # The publisher's own exit status (curl's 3 is "malformed URL") must not pass for the
+              # ownership result 3: every publication failure is 5.
+              post_status "$@" || return 5
             elif [ "$owner" = 3 ]; then
               echo "framework-trusted-verify: a newer run owns the status now, posting nothing" >&2
               return 3

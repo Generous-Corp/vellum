@@ -108,7 +108,8 @@ class FrameworkGitBatchTests(unittest.TestCase):
         response = {oid: f"{oid} blob {len(known)}\n", missing: f"{missing} missing\n"}
         requests = "".join(f"{blob}\n" for blob in sorted(response)).encode()
         expected = "".join(response[blob] for blob in sorted(response)).encode()
-        with self.check_git_batch("--batch-check", requests, expected):
+        with self.check_git_batch("--batch-check", requests, expected), mock.patch.object(
+                verify_extraction, "mirror_base_origin_records", return_value=([], None)):
             errors = verify_extraction.framework_ports_native_errors(vellum, added, self.root)
         self.assertEqual(errors, [f"{verify_extraction.FRAMEWORK_PORTS}: known.cpp is added as native, but its "
                                   f"bytes are a Pulp blob ({oid[:12]}); a row for Pulp content names its Pulp path "
@@ -189,6 +190,36 @@ class FrameworkGitBatchTests(unittest.TestCase):
         with self.subTest("missing"):
             self.assertEqual(len(verify_extraction.framework_ports_native_errors(vellum, added, None)), 1)
 
+    def test_a_head_ledger_cannot_drop_a_record_the_history_base_holds(self) -> None:
+        known = b"known bytes\n"
+        blob = verify_extraction.git_blob_sha(known)
+        vellum = self.root.parent / "vellum-ledger"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(vellum)], check=True)
+        git = lambda *args: subprocess.run(["git", "-C", str(vellum), "-c", "user.name=t", "-c", "user.email=t@t",
+                                            "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, text=True)
+        record = {"mirror_path": verify_extraction.MIRROR_ROOT + "known.cpp", "git_blob_sha": blob, "pulp_commit": "c" * 40,
+                  "pulp_path": "core/known.cpp", "export_receipt": "r.json"}
+        self.assertEqual(set(record), verify_extraction.MIRROR_RECORD_KEYS)
+        ledger = vellum / verify_extraction.MIRROR_ORIGIN_RECORDS
+        ledger.parent.mkdir(parents=True)
+        document = {"schema": verify_extraction.MIRROR_ORIGIN_SCHEMA, "pulp_repository": "Generous-Corp/pulp", "records": [record]}
+        ledger.write_text(json.dumps(document), encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD").stdout.strip()
+        (vellum / "known.cpp").write_bytes(known)
+        added = {"known.cpp": {"origin": "native"}}
+        with mock.patch.dict(os.environ, {"VELLUM_GIT_BASE": base}):
+            # Control: the head keeps the record, so the native row is refused as Pulp's bytes.
+            errors = verify_extraction.framework_ports_native_errors(vellum, added, None)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("bytes are a Pulp blob", errors[0])
+            # The head ledger is still valid but omits the base record: refused, never a clear.
+            ledger.write_text(json.dumps(dict(document, records=[])), encoding="utf-8")
+            errors = verify_extraction.framework_ports_native_errors(vellum, added, None)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("append-only", errors[0])
+
     def test_a_rejected_transfer_record_is_not_followed_to_its_receipt(self) -> None:
         vellum = self.root.parent / "vellum"
         subprocess.run(["git", "init", "-q", str(vellum)], check=True)
@@ -236,7 +267,8 @@ class FrameworkGitBatchTests(unittest.TestCase):
             with self.subTest(base=base, introduction=introduction):
                 errors, _ = run(base, introduction, "changed")
                 self.assertFalse([p for p in reads if "outside-receipt" in p], reads)
-                self.assertTrue(errors)
+                expected = "not an introduction" if introduction else "it is immutable"
+                self.assertTrue(any(expected in error for error in errors), errors)
         # A path that cannot be resolved at all is the same refusal, never an exception.
         record.write_text(json.dumps({"schema": verify_extraction.FRAMEWORK_TRANSFER_SCHEMA, "records": [],
                                       "framework_tree": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",

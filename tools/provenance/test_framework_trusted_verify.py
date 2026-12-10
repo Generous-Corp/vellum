@@ -623,7 +623,7 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         self.assertNotIn("post_owned", guard_failure)
         # Every write re-checks ownership at publication: post_status is reached only through post_owned.
         self.assertEqual(len(re.findall(r"\bpost_status\b", run.replace("post_status() {", ""))), 2, "comment + post_owned")
-        self.assertRegex(run, r'post_owned\(\) \{\n\s+local owner=0\n\s+check_owner \|\| owner=\$\?\n\s+if \[ "\$owner" = 0 \]; then\n\s+post_status ')
+        self.assertRegex(run, r'post_owned\(\) \{\n\s+local owner=0\n\s+check_owner \|\| owner=\$\?\n\s+if \[ "\$owner" = 0 \]; then\n(?:\s+#.*\n)*\s+post_status "\$@" \|\| return 5\n')
         finishes = [i for i, line in enumerate(lines) if line.strip() == "finished=1"]
         self.assertGreater(max(finishes), max(posts))
         # Every verdict the step posts itself is marked finished before the
@@ -722,6 +722,10 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         for forbidden in ("pip ", "npm ", "make ", "cmake ", "source ", "bash ", " sh ", "./", "pr/", "lfs"):
             self.assertNotIn(forbidden, runs, forbidden)
         interpreters = re.findall(r"python3?\b[^\n]*", runs)
+        # The first is the completeness check for a parser without the paged protocol: isolated, inline, trusted.
+        self.assertEqual(len(interpreters), 3, interpreters)
+        self.assertTrue(interpreters[0].startswith("python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1]))"), interpreters[0])
+        interpreters = interpreters[1:]
         self.assertEqual(interpreters, ['python3 -I "$judge" newest-run "${pages[@]}" --run-id "$GITHUB_RUN_ID" || guard=$?',
                                          "python3 -I tools/provenance/framework_trusted_verify.py \\"])
         # The judge runs with no token in its environment.
@@ -729,7 +733,7 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
                       "            python3 -I tools/provenance/framework_trusted_verify.py", runs)
         self.assertIn('--dest-parent "$RUNNER_TEMP"', runs)
         git_lines = [line.strip() for line in runs.splitlines() if '"${safe_git[@]}"' in line]
-        self.assertEqual(len(git_lines), 8)
+        self.assertEqual(len(git_lines), 9)
         self.assertIn("-c fetch.fsckObjects=true -c transfer.fsckObjects=true)", runs)
         self.assertIn("-c core.hooksPath=/dev/null", runs)
         self.assertIn('checkout --quiet --detach "$TRUSTED_SHA"', runs)
@@ -835,6 +839,56 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
                               capture_output=True, text=True, timeout=300)
         self.assertNotEqual(done.returncode, 0)
         self.assertEqual(self.states(), [])
+
+    def test_a_failed_pending_publication_with_exit_three_still_fails_the_job(self):
+        # curl exits 3 for a malformed URL; the step must not read that as "a newer run owns the status".
+        (self.bin / "curl").write_text(
+            "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) exit 3;; esac; "
+            f"case \"$a\" in */actions/workflows/*) cat {self.top}/runs.json;; esac; prev=\"$a\"; done\ncat > /dev/null\n",
+            encoding="utf-8")
+        (self.bin / "curl").chmod(0o755)
+        done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)),
+                              env=self.environment(self.new_main), capture_output=True, text=True, timeout=300)
+        self.assertNotEqual(done.returncode, 0, done.stdout[-300:] + done.stderr[-300:])
+        self.assertNotIn("a newer run owns the status", done.stderr)
+
+    def test_an_unsuccessful_judge_file_probe_posts_nothing(self):
+        # A tree read that fails is not proof that the base predates the guard.
+        (self.bin / "git").write_text(
+            "#!/bin/bash\nfor a in \"$@\"; do [ \"$a\" = ls-tree ] && exit 1; done\n"
+            f"exec {shutil.which('git')} \"$@\"\n", encoding="utf-8")
+        (self.bin / "git").chmod(0o755)
+        done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)),
+                              env=self.environment(self.new_main), capture_output=True, text=True, timeout=300)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(self.states(), [])
+
+    def test_a_newest_run_parser_without_pagination_cannot_authorize_from_a_partial_page(self):
+        work = self.top / "work-repo"
+        git(work, "checkout", "-q", "-b", "unpaged", self.new_main)
+        script = work / "tools/provenance/framework_trusted_verify.py"
+        text = script.read_text(encoding="utf-8")
+        self.assertIn('NEWEST_RUN_PROTOCOL = "paged-v1"', text)  # control: the rewrite below changes something
+        self.assertIn("        if len(runs) < total:", text)
+        # A parser from before pagination: no protocol marker, and a partial page is taken as the whole list.
+        script.write_text(text.replace('NEWEST_RUN_PROTOCOL = "paged-v1"', 'NEWEST_RUN_PROTOCOL = "none"')
+                          .replace("        if len(runs) < total:", "        if False:"), encoding="utf-8")
+        unpaged = commit_all(work, "main with a parser before pagination")
+        git(work, "push", "-q", "-f", str(self.server / "Generous-Corp/vellum.git"), f"{unpaged}:refs/heads/main")
+        # Page one holds only this run; the list says there are two.
+        (self.top / "runs.json").write_text(json.dumps({"total_count": 2, "workflow_runs": [
+            {"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}), encoding="utf-8")
+        env = self.merge_group_environment(unpaged)
+        done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)), env=env,
+                              capture_output=True, text=True, timeout=300)
+        self.assertNotEqual(done.returncode, 0, done.stdout[-300:] + done.stderr[-300:])
+        self.assertEqual(self.states(), [])
+        # Control: the same parser takes a complete list.
+        (self.top / "runs.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [
+            {"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}), encoding="utf-8")
+        done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)), env=env,
+                              capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stdout[-300:] + done.stderr[-300:])
 
     def test_an_older_run_finishing_after_a_newer_one_posts_no_verdict(self):
         # The run owns the status when it starts and posts pending, then a newer run appears
@@ -1219,13 +1273,19 @@ class NewestRunGuardTests(unittest.TestCase):
     def test_duplicate_ownership_fields_in_the_json_are_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
             runs = Path(temporary, "runs.json")
-            for text in ('{"workflow_runs": [{"id": 10, "id": 11, "created_at": "2026-11-13T05:00:00Z"}]}',
-                         '{"workflow_runs": [{"id": 10, "created_at": "2026-11-13T05:00:00Z", '
+            # Valid totals, so only the duplicate field can make these fail; the control passes.
+            runs.write_text('{"total_count": 1, "workflow_runs": [{"id": 10, "created_at": "2026-11-13T05:00:00Z"}]}',
+                            encoding="utf-8")
+            self.assertEqual(trusted.main(["newest-run", "--runs-file", str(runs), "--run-id", "10"]), 0)
+            for text in ('{"total_count": 1, "workflow_runs": [{"id": 10, "id": 11, "created_at": "2026-11-13T05:00:00Z"}]}',
+                         '{"total_count": 1, "workflow_runs": [{"id": 10, "created_at": "2026-11-13T05:00:00Z", '
                          '"created_at": "2026-11-13T07:00:00Z"}]}',
-                         '{"workflow_runs": [], "workflow_runs": [{"id": 10, "created_at": "2026-11-13T05:00:00Z"}]}'):
+                         '{"total_count": 1, "workflow_runs": [], "workflow_runs": [{"id": 10, "created_at": "2026-11-13T05:00:00Z"}]}',
+                         '{"total_count": 1, "total_count": 1, "workflow_runs": [{"id": 10, "created_at": "2026-11-13T05:00:00Z"}]}'):
                 runs.write_text(text, encoding="utf-8")
-                with self.subTest(text=text), contextlib.redirect_stderr(io.StringIO()):
+                with self.subTest(text=text), contextlib.redirect_stderr(io.StringIO()) as captured:
                     self.assertEqual(trusted.main(["newest-run", "--runs-file", str(runs), "--run-id", "10"]), 2)
+                    self.assertIn("repeats the field", captured.getvalue())
 
     def test_run_ids_must_be_exact_positive_integers(self):
         stamp = "2026-11-13T05:00:00Z"

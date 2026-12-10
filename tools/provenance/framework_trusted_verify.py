@@ -262,6 +262,8 @@ def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
     return result
 
 
+# The workflow reads this marker from the trusted judge: a newest-run without it cannot ask for more pages.
+NEWEST_RUN_PROTOCOL = "paged-v1"
 NEED_MORE_PAGES = 4
 MAX_RUN_PAGES = 10
 

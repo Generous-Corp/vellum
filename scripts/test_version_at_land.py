@@ -323,6 +323,33 @@ class VersionLanding(unittest.TestCase):
                 with self.assertRaises(val.VersionError):
                     val.version_landing(repo.root, tip)
 
+    def test_a_batch_that_substitutes_other_existing_blobs_is_refused(self) -> None:
+        repo = Repo(self)
+        older = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        newest = repo.land("release: 0.1.12", {"CMakeLists.txt": CMAKE.format(v="0.1.12")})
+        tip = repo.land("fix: unrelated", {"foundation/src/core.cpp": "int y;\n"})
+        self.assertEqual(val.version_landing(repo.root, tip), newest)  # control
+        real = repo.root / "CMakeLists.txt"
+        bump = repo.git("rev-parse", f"{newest}:CMakeLists.txt")
+        # An existing blob that declares the older version, standing in for the newest bump's file.
+        stand_in = subprocess.run(["git", "-C", str(repo.root), "hash-object", "-w", "--stdin"], check=True,
+                                  input=(CMAKE.format(v="0.1.11") + "# stand-in\n").encode(), capture_output=True,
+                                  ).stdout.decode().strip()
+        run_git = subprocess.run
+
+        def run(command, **kwargs):
+            result = run_git(command, **kwargs)
+            if any("--batch-check" in part for part in command):
+                # Every row keeps its number, its first-parent continuity and its equal/unequal transitions.
+                result.stdout = result.stdout.replace(bump, stand_in)
+            return result
+
+        with mock.patch.object(val.subprocess, "run", side_effect=run):
+            with self.assertRaisesRegex(val.VersionError, "different .* objects than its history"):
+                val.version_landing(repo.root, tip)
+        self.assertNotEqual(older, newest)
+        self.assertTrue(real.exists())
+
     def test_inconsistent_batch_cannot_select_an_older_bump(self) -> None:
         repo = Repo(self)
         older = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})

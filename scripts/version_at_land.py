@@ -333,6 +333,10 @@ def version_of_object(root: Path, oid: str | None) -> str | None:
     result = subprocess.run(["git", "-C", str(root), "cat-file", "blob", oid], capture_output=True, check=False)
     if result.returncode != 0:
         raise VersionError(f"cannot read {CMAKELISTS} object {oid}")
+    # The bytes must be the object asked for: hash them as git does and compare with the ID.
+    algorithm = {40: "sha1", 64: "sha256"}.get(len(oid))
+    if algorithm is None or hashlib.new(algorithm, b"blob %d\0" % len(result.stdout) + result.stdout).hexdigest() != oid:
+        raise VersionError(f"the bytes read for {CMAKELISTS} object {oid} do not hash to it")
     try:
         return project_version(result.stdout.decode("utf-8", "replace"))
     except VersionError:
@@ -379,7 +383,9 @@ def version_landing(root: Path, commit: str) -> str:
     # An independent reading of which first-parent commits changed the file binds each
     # equal/unequal pair to its commit: two rows that agree on the wrong object cannot hide a bump.
     # Compared by blob ID, so a mode-only change to the file is not a change.
-    changed: set[str] = set()
+    # It keeps the exact before/after blob IDs, so a batch that swaps in other existing blobs while
+    # keeping every equal/unequal transition is caught, not only one that hides a change.
+    changed: dict[str, tuple[str | None, str | None]] = {}
     current = ""
     for line in git(root, "log", "--first-parent", "--diff-merges=first-parent", "--root", "--no-renames", "--raw",
                     "--no-abbrev", "--format=commit %H", commit, "--", CMAKELISTS).splitlines():
@@ -387,13 +393,15 @@ def version_landing(root: Path, commit: str) -> str:
             current = line.split()[1]
         elif match := re.fullmatch(r":\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) [A-Z]\t" + re.escape(CMAKELISTS), line):
             if match[1] != match[2]:
-                changed.add(current)
+                changed[current] = tuple(None if set(oid) == {"0"} else oid for oid in match.groups())  # type: ignore[assignment]
     for index, entry in enumerate(chain):
         mine, parent = objects[2 * index], objects[2 * index + 1]
         if mine is None:
             break
         if (mine != parent) != (entry in changed):
             raise VersionError(f"git's answers disagree with its history about whether {entry} changed {CMAKELISTS}")
+        if mine != parent and changed[entry] != (parent, mine):
+            raise VersionError(f"git's answers name different {CMAKELISTS} objects than its history for {entry}")
         if mine != parent and version_of_object(root, mine) != version_of_object(root, parent):
             return entry
     raise VersionError(f"no commit on the first-parent history of {commit} set its project VERSION")

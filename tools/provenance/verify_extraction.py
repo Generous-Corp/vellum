@@ -1938,6 +1938,26 @@ def git_cat_file_batch(root: Path, option: str, requests: bytes) -> subprocess.C
                               stdin=source, capture_output=True, check=False)
 
 
+def mirror_base_origin_records(root: Path) -> tuple[list[dict[str, str]], str | None]:
+    """(the blob-origin records at the history base, an error). A base without the ledger holds none."""
+    base, base_error = load_mirror_export_verifier().history_base(root)
+    if base_error:
+        return [], f"{FRAMEWORK_PORTS}: {base_error}"
+    if base is None:
+        return [], None
+    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{MIRROR_ORIGIN_RECORDS}"],
+                           capture_output=True, check=False)
+    if shown.returncode != 0:
+        return [], None
+    with tempfile.TemporaryDirectory() as scratch:
+        base_ledger = Path(scratch) / "blob-origins.json"
+        base_ledger.write_bytes(shown.stdout)
+        records, errors = load_mirror_origin_records(base_ledger)
+    if errors:
+        return [], f"{MIRROR_ORIGIN_RECORDS}: unreadable at {base}: {errors[0]}"
+    return records, None
+
+
 def framework_ports_native_errors(root: Path, added: dict[str, dict], pulp_root: Path | None) -> list[str]:
     """A `native` row may not carry Pulp's bytes past the Pulp proof.
 
@@ -1959,6 +1979,15 @@ def framework_ports_native_errors(root: Path, added: dict[str, dict], pulp_root:
         return [f"{FRAMEWORK_PORTS}: the mirror origin ledger cannot be trusted to clear native rows: {error}"
                 for error in ledger_errors]
     known = {record["git_blob_sha"] for record in records}
+    # The ledger at the trusted history base is the minimum set of known blobs: the PR's copy may add
+    # records but may not drop one, or a native row could clear bytes the base ledger named as Pulp's.
+    base_records, base_error = mirror_base_origin_records(root)
+    if base_error:
+        return [base_error]
+    if any(record not in records for record in base_records):
+        return [f"{MIRROR_ORIGIN_RECORDS}: a record present at the history base was removed or edited; "
+                "the ledger is append-only"]
+    known |= {record["git_blob_sha"] for record in base_records}
     if pulp_root is not None:
         asked = sorted(set(native.values()))
         batch = git_cat_file_batch(pulp_root, "--batch-check", "".join(f"{blob}\n" for blob in asked).encode())
