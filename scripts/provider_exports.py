@@ -314,6 +314,10 @@ def linked_libraries(path: Path) -> list[str]:
             raise InspectionError(f"{path}: otool -L listed slices {listed}, expected {sorted(archs)}")
     elif len(slices) != 1:
         raise InspectionError(f"{path}: otool -L listed {len(slices)} slices for one architecture")
+    elif slices[0][0] is not None and slices[0][0] != archs[0]:
+        # An explicit label for another architecture can omit the real
+        # provider dependency and leave this consumer out of the scan.
+        raise InspectionError(f"{path}: otool -L listed a {slices[0][0]} slice, expected {archs[0]}")
     if any(count == 0 for _, count in slices):
         raise InspectionError(f"{path}: otool -L listed no libraries for a slice")
     return libraries

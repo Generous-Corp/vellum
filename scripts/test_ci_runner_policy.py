@@ -1595,34 +1595,50 @@ class RunnerPolicyTests(unittest.TestCase):
     def intel_workflow_problems(cls, workflow: str) -> list[str]:
         """Why the Intel qualification workflow could pass without proving
         anything: a skipped job or step, an ignored failure, or a missing
-        command."""
+        command. Validated on the parsed YAML, so a quoted key, extra
+        whitespace before the colon or flow style cannot hide a condition."""
+        import yaml
+
         problems = []
-        if not re.search(r"(?m)^on:\n  workflow_dispatch:\n\npermissions:\n  contents: read$", workflow):
-            problems.append("not dispatch-only with read permissions")
-        jobs = workflow_jobs(workflow)
-        if list(jobs) != ["darwin-x64"]:
-            return problems + [f"jobs are {list(jobs)}"]
+        try:
+            doc = yaml.safe_load(workflow)
+        except yaml.YAMLError as error:
+            return [f"not valid YAML: {error}"]
+        if not isinstance(doc, dict):
+            return ["workflow is not a mapping"]
+        # YAML 1.1 parses the bare key `on` as the boolean True.
+        triggers = doc.get("on", doc.get(True))
+        if not (isinstance(triggers, dict) and set(triggers) == {"workflow_dispatch"}):
+            problems.append("not dispatch-only")
+        if doc.get("permissions") != {"contents": "read"}:
+            problems.append("not read-only permissions")
+        jobs = doc.get("jobs")
+        if not isinstance(jobs, dict) or list(jobs) != ["darwin-x64"]:
+            return problems + [f"jobs are {list(jobs) if isinstance(jobs, dict) else jobs!r}"]
         intel = jobs["darwin-x64"]
-        header, _, _ = intel.partition("\n    steps:\n")
-        steps = job_step_blocks(intel)
         # A job or step condition, however written, can skip a required step
         # and leave the dispatch green; the same goes for ignored failures.
-        if re.search(r"(?m)^    if:", header):
-            problems.append("the job has an if: condition")
-        for key in ("continue-on-error:", "needs:", "strategy:"):
-            if key in header:
+        for key in ("if", "continue-on-error", "needs", "strategy"):
+            if key in intel:
                 problems.append(f"the job sets {key}")
+        raw_steps = intel.get("steps")
+        if not isinstance(raw_steps, list) or not all(isinstance(step, dict) for step in raw_steps):
+            return problems + ["steps are not a list of mappings"]
+        steps: dict[str, str] = {}
+        for step in raw_steps:
+            name = step.get("name")
+            if name in steps:
+                problems.append(f"step {name!r} is duplicated")
+            for key in ("if", "continue-on-error"):
+                if key in step:
+                    problems.append(f"step {name!r} sets {key}")
+            steps[name] = "\n".join(str(value) for value in (step.get("run"), step.get("with")) if value) \
+                if name != "Check out Vellum" else yaml.safe_dump(step.get("with") or {})
         for name in cls.INTEL_STEPS:
-            block = steps.get(name)
-            if block is None:
+            if name not in steps:
                 problems.append(f"step {name!r} is missing")
-                continue
-            if re.search(r"(?m)^        if:", block):
-                problems.append(f"step {name!r} has an if: condition")
-            if "continue-on-error" in block:
-                problems.append(f"step {name!r} sets continue-on-error")
         if set(steps) - set(cls.INTEL_STEPS):
-            problems.append(f"unexpected steps {sorted(set(steps) - set(cls.INTEL_STEPS))}")
+            problems.append(f"unexpected steps {sorted(set(steps) - set(cls.INTEL_STEPS), key=str)}")
         if problems:
             return problems
         required = {
@@ -1658,6 +1674,18 @@ class RunnerPolicyTests(unittest.TestCase):
                                            f"      - name: {name}\n        continue-on-error: true\n", 1)
                 self.assertTrue(self.intel_workflow_problems(mutated))
         for header in ("    if: false\n", "    continue-on-error: true\n"):
+            with self.subTest(job=header):
+                mutated = workflow.replace("    timeout-minutes: 60\n", f"    timeout-minutes: 60\n{header}", 1)
+                self.assertTrue(self.intel_workflow_problems(mutated))
+        # Equivalent YAML spellings of the same condition must be rejected too.
+        for name in self.INTEL_STEPS:
+            for spelling in ('"if": false', "'if' : false", "if : false", "? if\n        : false"):
+                with self.subTest(step=name, spelling=spelling):
+                    mutated = workflow.replace(f"      - name: {name}\n",
+                                               f"      - name: {name}\n        {spelling}\n", 1)
+                    self.assertNotEqual(mutated, workflow)
+                    self.assertTrue(self.intel_workflow_problems(mutated), mutated)
+        for header in ('    "if": false\n', "    if : false\n", '    "continue-on-error": true\n'):
             with self.subTest(job=header):
                 mutated = workflow.replace("    timeout-minutes: 60\n", f"    timeout-minutes: 60\n{header}", 1)
                 self.assertTrue(self.intel_workflow_problems(mutated))

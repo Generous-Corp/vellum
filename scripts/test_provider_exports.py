@@ -325,6 +325,11 @@ class InspectionTests(unittest.TestCase):
                        "c:\n" + system + provider):
             with self.assertRaises(pe.InspectionError, msg=repr(output)):
                 self.otool(output, both)
+        # A thin file whose listing is labelled for another architecture omits
+        # the real provider dependency from the scan.
+        with self.assertRaises(pe.InspectionError):
+            self.otool("c (architecture arm64):\n" + system + provider, "x86_64")
+        self.assertTrue(self.otool("c (architecture x86_64):\n" + system + provider, "x86_64"))
         # A thin file with a second slice's listing is not what lipo reported.
         with self.assertRaises(pe.InspectionError):
             self.otool(listing(system, system + provider), "arm64")
@@ -497,6 +502,17 @@ class LinkMapTests(unittest.TestCase):
         with self.assertRaisesRegex(InspectionError, "map of"):
             match_map(arm, "/tmp/ld/other.out", self.provider, "arm64", True,
                       {VIEW: 0x2000}, {VIEW: {0x2000}})
+
+    def test_a_complete_pair_of_another_images_maps_is_rejected(self) -> None:
+        # Both slices agree with each other and with the exports, but name the
+        # output of a different image than the provider inspected.
+        for arch in ("arm64", "x86_64"):
+            with self.subTest(arch=arch):
+                with self.assertRaisesRegex(InspectionError, "not of libvellum-skia-dawn-provider"):
+                    match_map(self.map, f"/tmp/ld/libother-{arch}-a1B2c3.out", self.provider, arch, True,
+                              {VIEW: 0x2000}, {VIEW: {0x2000}})
+                match_map(self.map, f"/tmp/ld/libvellum-skia-dawn-provider-0123456789ab-{arch}.out",
+                          self.provider, arch, True, {VIEW: 0x2000}, {VIEW: {0x2000}})
 
     def test_the_providers_own_map_gives_kept_and_dead_definitions(self) -> None:
         text = link_map_text(self.provider.name, {VIEW: 0x2000, RUNTIME: 0x2008, GUARD: 0x2010},
