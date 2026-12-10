@@ -107,10 +107,11 @@ def match_map(path, output, image, arch, universal, exports, kept):
     named = SLICE_OUTPUT.fullmatch(Path(output).name)
     if Path(output).name != Path(image).name and not (universal and named and named["arch"] == arch):
         raise InspectionError(f"{path}: map of {Path(output).name}, not of {Path(image).name}")
-    if universal and named and named["stem"] not in Path(image).name:
-        # The slice output is named after the image being linked, so a
-        # self-consistent pair of slice maps from another image names another
-        # stem even when its exports and offsets happen to agree.
+    if universal and named and named["stem"] != Path(image).stem:
+        # The slice output is named after the image being linked (its exact
+        # stem, plus the per-slice suffix), so a self-consistent pair of slice
+        # maps from another image names another stem even when its exports and
+        # offsets happen to agree.
         raise InspectionError(f"{path}: map of the {named['stem']} link, not of {Path(image).name}")
     if not exports:
         raise InspectionError(f"{image}: {arch} exports nothing")

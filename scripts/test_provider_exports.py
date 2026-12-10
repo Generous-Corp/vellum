@@ -443,8 +443,8 @@ class LinkMapTests(unittest.TestCase):
     def test_universal_check_does_not_use_the_other_slices_export(self) -> None:
         intel = self.map.with_name("vellum-skia-dawn-provider-Release-x86_64.map")
         self.map = self.map.with_name("vellum-skia-dawn-provider-Release-arm64.map")
-        self.map.write_text(link_map_text("/tmp/ld/provider-arm64.out", {VIEW: 0x2000, RUNTIME: 0x2008}))
-        intel.write_text(link_map_text("/tmp/ld/provider-x86_64-a1B2c3.out", {VIEW: 0x2000}, dead=(RUNTIME,))
+        self.map.write_text(link_map_text("/tmp/ld/libvellum-skia-dawn-provider-0123456789ab-arm64.out", {VIEW: 0x2000, RUNTIME: 0x2008}))
+        intel.write_text(link_map_text("/tmp/ld/libvellum-skia-dawn-provider-0123456789ab-x86_64-a1B2c3.out", {VIEW: 0x2000}, dead=(RUNTIME,))
                          .replace("# Arch: arm64", "# Arch: x86_64"))
         rules = self.map.with_name("rules")
         rules.write_text("__ZN6vellum*\n")
@@ -508,9 +508,10 @@ class LinkMapTests(unittest.TestCase):
         # output of a different image than the provider inspected.
         for arch in ("arm64", "x86_64"):
             with self.subTest(arch=arch):
-                with self.assertRaisesRegex(InspectionError, "not of libvellum-skia-dawn-provider"):
-                    match_map(self.map, f"/tmp/ld/libother-{arch}-a1B2c3.out", self.provider, arch, True,
-                              {VIEW: 0x2000}, {VIEW: {0x2000}})
+                for stem in ("libother", "libvellum-skia-dawn-provider", "libvellum-skia-dawn-provider-0123"):
+                    with self.assertRaisesRegex(InspectionError, "not of libvellum-skia-dawn-provider"):
+                        match_map(self.map, f"/tmp/ld/{stem}-{arch}-a1B2c3.out", self.provider, arch, True,
+                                  {VIEW: 0x2000}, {VIEW: {0x2000}})
                 match_map(self.map, f"/tmp/ld/libvellum-skia-dawn-provider-0123456789ab-{arch}.out",
                           self.provider, arch, True, {VIEW: 0x2000}, {VIEW: {0x2000}})
 
