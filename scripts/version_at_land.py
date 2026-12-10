@@ -369,11 +369,16 @@ def version_landing(root: Path, commit: str) -> str:
     if len(answer) != len(specs) or not result.stdout.endswith("\n"):
         raise VersionError("git answered a different number of objects than asked")
     objects: list[str | None] = []
+    # Rows whose object is not a file (a directory or submodule at that path in an older commit).
+    # They are refused only if the backward search reaches them: a newer bump is found first.
+    not_files: dict[int, str] = {}
     for row, (spec, line) in enumerate(zip(specs, answer)):
         if line == f"{spec} missing":
             objects.append(None)
-        elif match := re.fullmatch(rf"([0-9a-f]{{40}}|[0-9a-f]{{64}}) blob {row}", line):
+        elif match := re.fullmatch(rf"([0-9a-f]{{40}}|[0-9a-f]{{64}}) (blob|tree|commit) {row}", line):
             objects.append(match[1])
+            if match[2] != "blob":
+                not_files[row] = match[2]
         else:
             raise VersionError(f"git answered row {row} ({spec}) with an unexpected line: {line!r}")
     # First-parent continuity: an entry's parent file is the next chain entry's own file.
@@ -398,6 +403,9 @@ def version_landing(root: Path, commit: str) -> str:
         mine, parent = objects[2 * index], objects[2 * index + 1]
         if mine is None:
             break
+        for row in (2 * index, 2 * index + 1):
+            if row in not_files:
+                raise VersionError(f"{CMAKELISTS} is a {not_files[row]}, not a file, at row {row} ({specs[row]})")
         if (mine != parent) != (entry in changed):
             raise VersionError(f"git's answers disagree with its history about whether {entry} changed {CMAKELISTS}")
         if mine != parent and changed[entry] != (parent, mine):

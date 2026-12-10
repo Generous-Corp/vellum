@@ -323,6 +323,21 @@ class VersionLanding(unittest.TestCase):
                 with self.assertRaises(val.VersionError):
                     val.version_landing(repo.root, tip)
 
+    def test_an_older_non_file_entry_does_not_block_a_newer_bump(self) -> None:
+        repo = Repo(self)
+        (repo.root / "CMakeLists.txt").unlink(missing_ok=True)
+        (repo.root / "CMakeLists.txt").mkdir()
+        (repo.root / "CMakeLists.txt/old.txt").write_text("a directory once\n", encoding="utf-8")
+        repo.git("add", "-A")
+        repo.git("commit", "-q", "-m", "an old layout")
+        repo.git("rm", "-q", "-r", "CMakeLists.txt")
+        repo.git("commit", "-q", "-m", "drop the old layout")
+        repo.main = repo.git("rev-parse", "HEAD")
+        self.assertEqual(repo.git("cat-file", "-t", f"{repo.main}^:CMakeLists.txt"), "tree")  # control: a directory once
+        landing = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        tip = repo.land("fix: unrelated", {"foundation/src/core.cpp": "int z;\n"})
+        self.assertEqual(val.version_landing(repo.root, tip), landing)
+
     def test_a_read_whose_bytes_do_not_hash_to_the_object_is_refused(self) -> None:
         repo = Repo(self)
         landing = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
@@ -415,7 +430,7 @@ class VersionLanding(unittest.TestCase):
                 ("hidden bump", hide_the_newest_bump, "continuity"),
                 ("both rows wrong", both_rows_wrong, "disagree with its history"),
                 ("truncated final row", lambda lines: "\n".join(lines), "different number of objects"),
-                ("wrong type", wrong_object_type, "unexpected line"),
+                ("wrong type", wrong_object_type, "not a file"),
                 ("rows from the wrong request", swapped_rows, "unexpected line")):
             with self.subTest(name), mock.patch.object(val.subprocess, "run", side_effect=answer_with(rewrite)):
                 with self.assertRaisesRegex(val.VersionError, message):
