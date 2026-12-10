@@ -1250,8 +1250,9 @@ def verify_framework(root, *args, **kwargs):
         # pull request's, which is the defect.
         stale = self.repo.root
         git(stale, "checkout", "-q", "carried")
+        # The in-process judge sets VELLUM_GIT_BASE; it must not leak into later tests.
         with tempfile.TemporaryDirectory() as out, contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(io.StringIO()):
+                contextlib.redirect_stderr(io.StringIO()), mock.patch.dict(os.environ):
             output = Path(out) / "verdict.json"
             code = trusted.main(["--repo", str(stale), "--head", self.carried, "--base", self.main_b,
                                  "--dest-parent", out, "--output", str(output)])
