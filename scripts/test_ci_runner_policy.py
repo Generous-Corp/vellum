@@ -1256,7 +1256,8 @@ class RunnerPolicyTests(unittest.TestCase):
                 self.assertIn("persist-credentials: false", step)
                 retention = named_step_body(body, upload)
                 if job == "validate-sdk-artifacts":
-                    self.assertIn("overwrite: ${{ github.run_attempt > 1 }}", retention)
+                    self.assertNotIn("overwrite:", retention)
+                    self.assertIn("-${{ matrix.platform }}-attempt-${{ github.run_attempt }}", retention)
                 else:
                     self.assertNotIn("overwrite:", retention)
                     self.assertIn("format('-attempt-{0}', github.run_attempt)", retention)
@@ -3512,6 +3513,37 @@ class ReleaseShapeTests(unittest.TestCase):
                 for directory in (trusted, validation):
                     (directory / name).write_text(json.dumps({**original, "mirror": mirror}))
                 message = "mirror (export identity or units|inspection images)"
+                with self.subTest(stage="finalizer"), self.assertRaisesRegex(ValueError, message):
+                    matrix.verify_sdk(self.runner, self.version, "darwin-arm64", self.commit)
+                with self.subTest(stage="validator"), self.assertRaisesRegex(ValueError, message):
+                    assess(1)
+
+    def test_a_consistent_debt_header_omission_is_refused_in_both_stages(self) -> None:
+        import sdk_release_matrix as matrix
+
+        result = self.run_finalizer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        validation, assess = self.validation_assessment()
+        trusted = matrix.trusted_leg(self.runner, "darwin-arm64")
+        name = "trusted-sdk-installed-validation.json"
+        original = json.loads((trusted / name).read_text())
+        mirror = original["mirror"]
+        shipped = mirror["debt_probe_includes"]
+        self.assertTrue(shipped)
+        for key, spellings in matrix.DEBT_SPELLINGS.items():
+            omitted = [header for header in shipped if header in spellings]
+            if not omitted:
+                continue
+            with self.subTest(debt=key):
+                proof = mirror["inertness"]
+                debts = {**proof["debts"], key: {**proof["debts"][key], "header_in_package": False,
+                                                 "compiled_by": []}}
+                changed = {**mirror, "debt_probe_includes": [h for h in shipped if h not in omitted],
+                           "inertness": {**proof, "debts": debts}}
+                matrix.check_mirror(changed)  # internally consistent, so only the archive can refuse it
+                for directory in (trusted, validation):
+                    (directory / name).write_text(json.dumps({**original, "mirror": changed}))
+                message = "debt probe includes differ"
                 with self.subTest(stage="finalizer"), self.assertRaisesRegex(ValueError, message):
                     matrix.verify_sdk(self.runner, self.version, "darwin-arm64", self.commit)
                 with self.subTest(stage="validator"), self.assertRaisesRegex(ValueError, message):

@@ -292,8 +292,9 @@ jobs:
       - name: Retain trusted SDK validation
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-trusted-sdk-validation-${{ matrix.platform }}
-          overwrite: ${{ github.run_attempt > 1 }}
+          # One bundle per platform and attempt, never overwritten: the finalizer
+          # selects the newest, and an earlier attempt's bundle stays as evidence.
+          name: vellum-trusted-sdk-validation-${{ matrix.platform }}-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/trusted-sdk-verification.json
             ${{ runner.temp }}/trusted-sdk-installed-validation.json
@@ -332,6 +333,13 @@ jobs:
         with:
           pattern: vellum-trusted-sdk-validation-*
           path: ${{ runner.temp }}/trusted
+
+      - name: Select the validation bundle for each leg
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/sdk_release_matrix.py select-validation
 
       - name: Load validated release coordinates
         env:
@@ -547,12 +555,20 @@ jobs:
           # The gpu-runtime archive is published with its own checksum file,
           # written here from the bytes this job publishes after they are bound
           # to the record the validation job wrote at the release source.
+          # The renderer lock and CMake pin are read from the release source
+          # commit, so the record cannot name pins the tagged source never held.
+          pins="$RUNNER_TEMP/release-source-gpu-pins"
+          mkdir -p "$pins/gpu-runtime"
+          for pin in renderer-lock.json cmake-lock.json; do
+            git show "$SOURCE_COMMIT:gpu-runtime/$pin" > "$pins/gpu-runtime/$pin"
+          done
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
             trusted="$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-$platform"
             python3 -I scripts/verify_gpu_runtime_release.py finalize \
               --gpu-dir "$RUNNER_TEMP/gpu/$platform" \
               --record "$trusted/trusted-gpu-runtime-verification.json" \
+              --source-pins "$pins" \
               --version "$RELEASE_VERSION" --platform "$platform" --source-commit "$SOURCE_COMMIT" \
               --output "$trusted/vellum-gpu-runtime.sha256"
           done <<< "$legs"

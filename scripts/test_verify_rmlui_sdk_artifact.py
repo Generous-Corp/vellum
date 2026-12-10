@@ -166,6 +166,11 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
         # Another commit, other bytes, or another record shape is refused.
         with self.assertRaises(verifier.VerificationError):
             verifier.bind(archive, record, "1" * 40)
+        counted = json.loads(record.read_text(encoding="utf-8"))
+        record.write_text(json.dumps({**counted, "files": counted["files"] + 1}), encoding="utf-8")
+        with self.assertRaisesRegex(verifier.VerificationError, "files count"):
+            verifier.bind(archive, record, "0" * 40)
+        record.write_text(json.dumps(counted), encoding="utf-8")
         archive.write_bytes(archive.read_bytes() + b"\0")
         with self.assertRaises(verifier.VerificationError) as caught:
             verifier.bind(archive, record, "0" * 40)
@@ -211,7 +216,7 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
         fields = json.loads(valid)
         for member, bad_record in (
             *(("files", json.dumps({k: v for k, v in fields.items() if k != "files"} | edits))
-              for edits in ({}, *({"files": v} for v in (None, False, True, 0, -1, 1.0, "1")))),
+              for edits in ({}, *({"files": v} for v in (None, False, True, 0, -1, 1.0, "1", fields["files"] - 1, fields["files"] + 1)))),
             ("target", json.dumps({**fields, "target": "darwin-x64"})),
             ("version", json.dumps({**fields, "version": "0.2.1"})),
             ("duplicate JSON key", '{"target": "darwin-x64", ' + valid[1:]),

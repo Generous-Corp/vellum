@@ -213,8 +213,26 @@ def validate(gpu_dir: Path, source_root: Path, version: str, source_commit: str,
     }
 
 
+def bind_source_pins(record: dict, source_pins: Path) -> None:
+    """Hold the record's renderer-lock digest and package CMake to the release source's pins.
+
+    `source_pins` holds the renderer lock and the CMake lock as committed at the
+    release source commit, under their repository paths."""
+    lock = source_pins / LOCK
+    require(lock.is_file() and not lock.is_symlink(), f"the release source's {LOCK} is missing")
+    require(record["renderer_lock_sha256"] == sha256_file(lock),
+            f"the validated gpu-runtime record renderer_lock_sha256 differs from the release source's {LOCK}")
+    pinned = load_sibling("pinned_cmake", HERE / "pinned_cmake.py")
+    try:
+        version = pinned.read_lock(source_pins)["version"]
+    except pinned.PinnedCMakeError as error:
+        raise ReleaseError(f"the release source's CMake pin is unusable: {error}") from error
+    require(record["package_files_cmake"] == version,
+            f"the validated gpu-runtime record package_files_cmake differs from the release source's pinned CMake {version}")
+
+
 def finalize(gpu_dir: Path, record_path: Path, version: str, source_commit: str, output: Path,
-             *, platform: str = TARGET) -> str:
+             *, source_pins: Path, platform: str = TARGET) -> str:
     """Bind the archive the finalizer publishes to the validated record, and write
     the published checksum from those bytes."""
     require(platform == TARGET, f"gpu-runtime release finalization is unqualified for {platform}")
@@ -226,6 +244,7 @@ def finalize(gpu_dir: Path, record_path: Path, version: str, source_commit: str,
     for key, expected in (("schema", SCHEMA), ("archive", name), ("version", version),
                           ("target", platform), ("source_commit", source_commit), ("device_api_closure", "ok")):
         require(record.get(key) == expected, f"the validated gpu-runtime record {key} differs")
+    bind_source_pins(record, source_pins)
     archive = gpu_dir / name
     require(archive.is_file() and not archive.is_symlink(), f"the release-shaped artifact has no {name}")
     digest = sha256_file(archive)
@@ -249,6 +268,8 @@ def main(argv: list[str] | None = None) -> int:
     two = sub.add_parser("finalize")
     two.add_argument("--gpu-dir", type=Path, required=True)
     two.add_argument("--record", type=Path, required=True)
+    two.add_argument("--source-pins", type=Path, required=True,
+                     help="directory holding the release source's renderer lock and CMake lock")
     two.add_argument("--version", required=True)
     two.add_argument("--platform", default=TARGET)
     two.add_argument("--source-commit", required=True)
@@ -263,7 +284,8 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(text)
         else:
             digest = finalize(args.gpu_dir, args.record, args.version,
-                              args.source_commit, args.output, platform=args.platform)
+                              args.source_commit, args.output,
+                              source_pins=args.source_pins, platform=args.platform)
             print(f"verify-gpu-runtime-release: {archive_name(args.version, args.platform)} {digest}")
     except (ReleaseError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(f"verify-gpu-runtime-release: {error}", file=sys.stderr)

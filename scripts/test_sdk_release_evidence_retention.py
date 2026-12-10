@@ -58,11 +58,19 @@ def upload_inputs(text: str) -> dict:
     return step["with"]
 
 
+def validation_inputs(text: str) -> dict:
+    steps = yaml.safe_load(text)["jobs"]["validate-sdk-artifacts"]["steps"]
+    step, = [s for s in steps if s.get("name") == "Retain trusted SDK validation"]
+    return step["with"]
+
+
 def expand(value: str, attempt: int, temp: Path) -> str:
     """Evaluate only the Actions expressions used by these upload inputs."""
     expressions = {
         "runner.temp": str(temp),
         "github.run_attempt > 1": str(attempt > 1).lower(),
+        "github.run_attempt": str(attempt),
+        "matrix.platform": "darwin-arm64",
         "github.run_attempt > 1 && format('-attempt-{0}', github.run_attempt) || ''":
             f"-attempt-{attempt}" if attempt > 1 else "",
     }
@@ -147,6 +155,84 @@ class EvidenceRetentionTest(unittest.TestCase):
             upload(store, inputs, 2, temp)
             self.assertEqual(list(store), [ARTIFACT])
             self.assertEqual(set(store[ARTIFACT]), {PUBLISHED})
+
+
+class ValidationRetentionTest(unittest.TestCase):
+    """A rerun keeps each attempt's validation bundle, and the finalizer binds to one."""
+
+    PLATFORM = "darwin-arm64"
+
+    def upload_attempt(self, store: dict, attempt: int, temp: Path, body: str) -> str:
+        inputs = validation_inputs(WORKFLOW.read_text())
+        (temp / "trusted-sdk-verification.json").write_text(body)
+        inputs = {**inputs, "path": f"{temp}/trusted-sdk-verification.json", "if-no-files-found": "error"}
+        return upload(store, inputs, attempt, temp)
+
+    def download(self, store: dict, root: Path) -> None:
+        for name, payload in store.items():
+            leg = root / "trusted" / name
+            leg.mkdir(parents=True)
+            for member, data in payload.items():
+                (leg / member).write_bytes(data)
+
+    def test_a_full_rerun_keeps_the_first_bundle_and_binds_to_the_newest(self) -> None:
+        import sdk_release_matrix as matrix
+
+        store: dict = {}
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            first = self.upload_attempt(store, 1, temp, "attempt-1")
+            second = self.upload_attempt(store, 2, temp, "attempt-2")
+            self.assertNotEqual(first, second)
+            self.assertEqual({k: v["trusted-sdk-verification.json"] for k, v in store.items()},
+                             {first: b"attempt-1", second: b"attempt-2"})
+            with self.assertRaisesRegex(AssertionError, "already exists"):
+                self.upload_attempt(store, 2, temp, "again")
+            root = temp / "download"
+            self.download(store, root)
+            self.assertEqual(matrix.select_validation(root, [self.PLATFORM], 2), {self.PLATFORM: 2})
+            self.assertEqual((matrix.trusted_leg(root, self.PLATFORM) / "trusted-sdk-verification.json").read_text(),
+                             "attempt-2")
+
+    def test_a_finalizer_only_retry_binds_to_the_bundle_it_used_before(self) -> None:
+        import sdk_release_matrix as matrix
+
+        store: dict = {}
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            self.upload_attempt(store, 1, temp, "attempt-1")
+            root = temp / "download"
+            self.download(store, root)
+            self.assertEqual(matrix.select_validation(root, [self.PLATFORM], 3), {self.PLATFORM: 1})
+            self.assertEqual((matrix.trusted_leg(root, self.PLATFORM) / "trusted-sdk-verification.json").read_text(),
+                             "attempt-1")
+            with self.assertRaisesRegex(ValueError, "already selected"):
+                matrix.select_validation(root, [self.PLATFORM], 3)
+
+    def test_a_missing_or_later_bundle_is_never_selected(self) -> None:
+        import sdk_release_matrix as matrix
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "trusted").mkdir()
+            with self.assertRaisesRegex(ValueError, "no validation bundle"):
+                matrix.select_validation(root, [self.PLATFORM], 1)
+            (root / "trusted" / f"vellum-trusted-sdk-validation-{self.PLATFORM}-attempt-2").mkdir()
+            (root / "trusted" / f"vellum-trusted-sdk-validation-{self.PLATFORM}-attemptx").mkdir()
+            with self.assertRaisesRegex(ValueError, "no validation bundle"):
+                matrix.select_validation(root, [self.PLATFORM], 1)
+            with self.assertRaisesRegex(ValueError, "run attempt"):
+                matrix.select_validation(root, [self.PLATFORM], 0)
+
+    def test_the_finalizer_selects_before_it_reads_any_bundle(self) -> None:
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["finalize-sdk-release"]["steps"]
+        names = [step.get("name") for step in steps]
+        select = names.index("Select the validation bundle for each leg")
+        self.assertLess(names.index("Download validated release coordinates"), select)
+        self.assertLess(select, names.index("Load validated release coordinates"))
+        self.assertEqual(steps[select]["env"]["RUN_ATTEMPT"], "${{ github.run_attempt }}")
+        self.assertIn("sdk_release_matrix.py select-validation", steps[select]["run"])
+        self.assertNotIn("overwrite", validation_inputs(WORKFLOW.read_text()))
 
 
 if __name__ == "__main__":

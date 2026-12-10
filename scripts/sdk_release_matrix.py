@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -62,6 +63,31 @@ def legs(matrix: str) -> list[tuple[str, str]]:
 
 def trusted_leg(root: Path, platform: str) -> Path:
     return root / "trusted" / f"vellum-trusted-sdk-validation-{platform}"
+
+
+def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dict[str, int]:
+    """Bind each leg to the newest validation bundle uploaded by this run.
+
+    A validation upload is named by platform and attempt, so a rerun that
+    includes validation keeps the earlier bundles and a finalizer-only retry
+    finds the bundle its predecessor used. The selected bundle is copied to the
+    leg's canonical path, which every later finalizer step reads."""
+    if type(run_attempt) is not int or run_attempt < 1:
+        raise ValueError("the workflow run attempt is invalid")
+    selected = {}
+    for platform in platforms:
+        canonical = trusted_leg(root, platform)
+        if canonical.exists() or canonical.is_symlink():
+            raise ValueError(f"the {platform} validation bundle is already selected")
+        pattern = re.compile(re.escape(canonical.name) + r"-attempt-([1-9][0-9]*)")
+        attempts = {int(match[1]): path for path in canonical.parent.iterdir()
+                    if (match := pattern.fullmatch(path.name)) and path.is_dir() and not path.is_symlink()}
+        attempts = {attempt: path for attempt, path in attempts.items() if attempt <= run_attempt}
+        if not attempts:
+            raise ValueError(f"no validation bundle for {platform} by attempt {run_attempt}")
+        selected[platform] = max(attempts)
+        shutil.copytree(attempts[selected[platform]], canonical, symlinks=False)
+    return selected
 
 
 def archives(version: str, platform: str) -> tuple[str, ...]:
@@ -315,7 +341,19 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
         raise ValueError("SDK receipt has incomplete artifact checks")
 
 
-def check_mirror_install(proof: dict, archive: tarfile.TarFile, export_path: Path) -> None:
+def archived_debt_includes(installed_paths: list[PurePosixPath]) -> list[str]:
+    """The debt header spellings the archive ships, by the producer's path rules."""
+    shipped = set()
+    for debt, spellings in DEBT_SPELLINGS.items():
+        name = PurePosixPath(DEBTS[debt]).name
+        for path in installed_paths:
+            if path.name == name:
+                shipped.update(header for header in spellings if path.as_posix().endswith(f"/include/{header}"))
+    return sorted(shipped)
+
+
+def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Path) -> None:
+    proof = mirror["inertness"]
     export = read_json(export_path)
     units = sorted(unit["name"] for unit in export["units"])
     if (proof["packaged_units"] != units or any(proof[key] != export[key] for key in
@@ -323,6 +361,8 @@ def check_mirror_install(proof: dict, archive: tarfile.TarFile, export_path: Pat
         raise ValueError("SDK mirror export identity or units differ from the release source")
 
     installed_paths = [PurePosixPath(member.name) for member in archive.getmembers() if member.isfile()]
+    if mirror["debt_probe_includes"] != archived_debt_includes(installed_paths):
+        raise ValueError("SDK mirror debt probe includes differ from the debt headers the archive ships")
     mirror = PurePosixPath("sdk/mirror")
     receipts = [path for path in installed_paths
                 if path.parent == mirror / "share/provenance" and path.suffix == ".json"]
@@ -383,7 +423,7 @@ def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str,
         check_view_audio_receipt(read_json(trusted / "pulp-view-audio-archive.json"),
                                  descriptor, descriptor_sha256, view_audio_dir)
         check_view_audio_receipt(read_json(source_fetch_receipt), descriptor, descriptor_sha256, None)
-        check_mirror_install(installed["mirror"]["inertness"], archive, pin_root / descriptor["export_receipt"])
+        check_mirror_install(installed["mirror"], archive, pin_root / descriptor["export_receipt"])
     except (InstallError, Mismatch, Unusable) as error:
         raise ValueError(str(error)) from error
 
@@ -509,7 +549,7 @@ def bind_trust(root: Path, platforms: list[str]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("legs", "assets", "checksums", "verify-sdk", "bind-trust",
-                                            "materialize-pin"))
+                                            "materialize-pin", "select-validation"))
     parser.add_argument("--platform")
     args = parser.parse_args()
     try:
@@ -530,6 +570,10 @@ def main() -> int:
         root = Path(os.environ["RUNNER_TEMP"])
         if args.command == "bind-trust":
             bind_trust(root, platforms)
+            return 0
+        if args.command == "select-validation":
+            for platform, attempt in select_validation(root, platforms, int(os.environ["RUN_ATTEMPT"])).items():
+                print(f"{platform} validation bundle: attempt {attempt}")
             return 0
         version = os.environ["RELEASE_VERSION"]
         if args.command == "assets":

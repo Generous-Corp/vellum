@@ -239,6 +239,9 @@ def bind(archive: Path, record_path: Path, source_commit: str) -> str:
     require(set(record) == {"schema", "archive", "sha256", "version", "target", "source_commit", "files"},
             "the record fields differ from the verifier")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archived = len(read_members(archive)[0])
+    require(record["files"] == archived,
+            f"the record files count {record['files']} differs from the archive's {archived} regular files")
     require(record.get("schema") == RECORD_SCHEMA, "the record is not an RmlUi SDK verification record")
     require(record.get("archive") == archive.name, f"the record names {record.get('archive')}, not {archive.name}")
     require(record.get("version") == version, f"the record version differs from {version}")
