@@ -129,10 +129,11 @@ jobs:
           # tip: a base that predates the guard has no `newest-run`
           # command, so the guard is skipped there rather than run with the
           # judge's arguments missing. Once the guard is decided to apply, a
-          # failure to run it fails the job and posts nothing: an indeterminate
-          # run has not shown it owns the shared status, so it must not write
-          # it (an older rerun could replace the newest run's verdict). The red
-          # job blocks the merge, and a rerun posts the real verdict.
+          # failure to run it fails the job and posts only a failure status,
+          # never success or pending: an indeterminate run has not shown it
+          # owns the shared status, but an earlier success for this head must
+          # not stay authoritative either. A failure can only block, and a
+          # rerun posts the real verdict.
           guard_cleared=1
           if grep -q 'def newest_run_main' trusted/tools/provenance/framework_trusted_verify.py 2>/dev/null; then
             guard_cleared=0
@@ -154,6 +155,12 @@ jobs:
               3) exit 0 ;;
               *)
                 echo "framework-trusted-verify: could not tell whether run $GITHUB_RUN_ID is the newest" >&2
+                # Fail closed on the shared status: an earlier success for
+                # this head must not stay authoritative while this run fails.
+                # A failure can only block, never admit; the newest run's
+                # rerun posts the real verdict.
+                post_status failure "Could not establish that this run is the newest" || true
+                finished=1
                 exit 2
                 ;;
             esac

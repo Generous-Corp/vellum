@@ -675,7 +675,7 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         # Every verdict post outside the trap.
         posts = [i for i, line in enumerate(lines) if re.search(r"\bpost_status (success|failure) ", line)
                  and "did not finish" not in line]
-        self.assertEqual(len(posts), 7)  # control: three refusals before the judge, four verdicts after; an indeterminate guard posts nothing
+        self.assertEqual(len(posts), 8)  # control: three refusals before the judge, four verdicts after, and one failure for an indeterminate guard
         finishes = [i for i, line in enumerate(lines) if line.strip() == "finished=1"]
         self.assertGreater(max(finishes), max(posts))
         # Every verdict the step posts itself is marked finished before the
@@ -868,9 +868,9 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         return subprocess.run(["bash", str(self.step)], cwd=work, env=self.environment(self.new_main),
                               capture_output=True, text=True, timeout=300)
 
-    def test_an_indeterminate_run_list_fails_the_job_and_writes_no_status(self):
-        # An indeterminate run has not shown it owns the shared status, so it must not
-        # write it: an older rerun could replace the newest run's verdict.
+    def test_an_indeterminate_run_list_fails_the_job_and_supersedes_a_prior_success(self):
+        # An indeterminate run posts only a failure, so an earlier success for the
+        # same head cannot stay authoritative while the run fails.
         good = {"total_count": 2, "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"},
                                   {"id": 2, "created_at": "2026-11-13T05:05:00Z"}]}
         cases = {
@@ -884,10 +884,12 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         }
         for name, text in cases.items():
             with self.subTest(name):
-                (self.top / "posts.log").unlink(missing_ok=True)
+                (self.top / "posts.log").write_text(
+                    json.dumps({"state": "success", "description": "Passed the base rules"}) + "\n", encoding="utf-8")
                 done = self.run_step_with_runs(text)
                 self.assertEqual(done.returncode, 2, done.stdout[-500:] + done.stderr[-500:])
-                self.assertEqual(self.states(), [])
+                self.assertEqual(self.states(), [("success", "Passed the base rules"),
+                                                 ("failure", "Could not establish that this run is the newest")])
 
     def test_a_run_list_with_a_nonjson_constant_authorizes_no_post(self):
         runs = Path(tempfile.mkdtemp(dir=self.top)) / "runs.json"
