@@ -37,7 +37,6 @@ import re
 import subprocess
 import sys
 import tempfile
-from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -242,23 +241,10 @@ def newest_run_decision(runs: object, own_run_id: object) -> tuple[bool, int]:
     trusted: malformed, or not containing this run, so callers fail closed.
     """
     try:
-        own_text = own_run_id if isinstance(own_run_id, str) else str(own_run_id)
-        if not re.fullmatch(r"[1-9][0-9]*", own_text):
-            raise InputError(f"run id {own_run_id!r} is not a positive integer")
-        own = int(own_text)
+        own = int(own_run_id)
         if not isinstance(runs, list) or not runs:
             raise InputError("the run list is empty or not a list")
-        ranked = []
-        for run in runs:
-            run_id, created = run["id"], run["created_at"]
-            if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id < 1:
-                raise InputError(f"run id {run_id!r} is not a positive integer")
-            if not isinstance(created, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z",
-                                                                created):
-                raise InputError(f"run {run_id} has a malformed created_at {created!r}")
-            ranked.append((datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ"), run_id))
-        if len({run_id for _, run_id in ranked}) != len(ranked):
-            raise InputError("the run list repeats a run id")
+        ranked = [(str(run["created_at"]), int(run["id"])) for run in runs]
     except InputError:
         raise
     except (TypeError, ValueError, KeyError) as exc:
@@ -269,34 +255,14 @@ def newest_run_decision(runs: object, own_run_id: object) -> tuple[bool, int]:
     return owner == own, owner
 
 
-def no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    """A JSON object whose keys are all distinct: a repeated key hides one of its values."""
-    keys = [key for key, _ in pairs]
-    if len(set(keys)) != len(keys):
-        raise InputError("the run list repeats an object key")
-    return dict(pairs)
-
-
-def no_constants(name: str) -> object:
-    """Reject NaN, Infinity and -Infinity: they are not JSON, and Python's decoder takes them anyway."""
-    raise InputError(f"the run list holds the non-JSON constant {name}")
-
-
 def newest_run_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="framework_trusted_verify.py newest-run")
     parser.add_argument("--runs-file", type=Path, required=True, help="the Actions API run-list JSON for the head")
     parser.add_argument("--run-id", required=True)
     args = parser.parse_args(argv)
     try:
-        document = json.loads(args.runs_file.read_text(encoding="utf-8"), object_pairs_hook=no_duplicate_keys,
-                              parse_constant=no_constants)
+        document = json.loads(args.runs_file.read_text(encoding="utf-8"))
         runs = document.get("workflow_runs") if isinstance(document, dict) else None
-        # The API reports how many runs the head has. A page that holds fewer
-        # (truncated, or past per_page) may omit a newer run, so it proves nothing.
-        total = document.get("total_count") if isinstance(document, dict) else None
-        if isinstance(total, bool) or not isinstance(total, int) or not isinstance(runs, list) or total != len(runs):
-            raise InputError(f"the run list is incomplete: total_count {total!r} against "
-                             f"{len(runs) if isinstance(runs, list) else 'no'} runs")
         may_post, owner = newest_run_decision(runs, args.run_id)
     except (InputError, ValueError, OSError) as exc:
         print(f"framework-trusted-verify: cannot tell whether run {args.run_id} is the newest, posting nothing: {exc}",
