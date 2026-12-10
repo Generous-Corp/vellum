@@ -1975,6 +1975,8 @@ class PlatformRecordPlanTest(unittest.TestCase):
         (root / "foundation.json").write_text(json.dumps(closure), encoding="utf-8")
         record = json.loads((root / "record.json").read_text())
         record["units"][0]["closure_sha256"] = mp.sha256_file(root / "foundation.json")
+        record["export"]["manifest_sha256"] = mp.platform_closures.manifest_binding_sha256(
+            record["export"]["artifact_sha256"], record["units"])
         if "options" in closure.get("configure", {}) if isinstance(closure.get("configure"), dict) else False:
             record["configure"]["options_sha256"] = mp.platform_closures.options_sha256(closure["configure"]["options"])
         (root / "record.json").write_text(json.dumps(record), encoding="utf-8")
@@ -2074,6 +2076,184 @@ class PlatformRecordPlanTest(unittest.TestCase):
         with self.assertRaises(mp.PlanError) as caught:
             self.plan("linux-x64")
         self.assertIn("lists no record for it", str(caught.exception))
+
+    def test_manifests_can_be_staged_before_the_platform_record(self) -> None:
+        pc = mp.platform_closures
+        repo = self.fixture.repo
+        self.write_record()
+        record = repo / pc.ROOT / "linux-x64" / "record.json"
+        index = repo / pc.INDEX
+        index_bytes = index.read_bytes()
+        record_bytes = record.read_bytes()
+        index.unlink()
+
+        self.assertEqual(pc.errors(repo), [f"{pc.ROOT}/linux-x64/ is not listed in {pc.INDEX}"])
+        record.unlink()
+        self.assertEqual(pc.errors(repo), [])
+        manifest = record.with_name("foundation.json")
+        legacy = manifest.read_bytes()
+        closure = json.loads(legacy)
+        manifest.write_text(json.dumps(dict(closure, unit="foundation")), encoding="utf-8")
+        self.assertEqual(pc.errors(repo), [])
+        with self.assertRaisesRegex(mp.PlanError, "lists no record for it"):
+            self.plan("linux-x64")
+        manifest.write_bytes(legacy)
+
+        index.write_bytes(index_bytes)
+        self.assertTrue(pc.errors(repo))
+        record.write_bytes(record_bytes)
+        self.assertEqual(pc.errors(repo), [])
+        self.plan("linux-x64")
+
+    def stage_manifest(self) -> Path:
+        pc = mp.platform_closures
+        self.write_record()
+        repo = self.fixture.repo
+        (repo / pc.INDEX).unlink()
+        platform = repo / pc.ROOT / "linux-x64"
+        (platform / "record.json").unlink()
+        self.assertEqual(pc.errors(repo), [])
+        return platform / "foundation.json"
+
+    def test_staging_refuses_unrelated_files_and_noncanonical_filenames(self) -> None:
+        manifest = self.stage_manifest()
+        for filename, data, fragment in (
+            ("README.md", b"Platform notes", "staged path must be"),
+            ("View-Core.json", manifest.read_bytes(), "staged path must be"),
+            ("export.json", b'{"platform":"linux-x64","pulp_sha":"abc"}', "is not a pulp.vellum.closure.v1"),
+        ):
+            with self.subTest(filename=filename):
+                unrelated = manifest.with_name(filename)
+                unrelated.write_bytes(data)
+                try:
+                    errors = mp.platform_closures.errors(self.fixture.repo)
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn(filename, errors[0])
+                    self.assertIn(fragment, errors[0])
+                finally:
+                    unrelated.unlink()
+
+    def test_staging_refuses_nested_manifests(self) -> None:
+        manifest = self.stage_manifest()
+        nested = manifest.with_name("view-core.json")
+        nested.mkdir()
+        (nested / manifest.name).write_bytes(manifest.read_bytes())
+        errors = mp.platform_closures.errors(self.fixture.repo)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("view-core.json: the closure manifest is missing or not a regular file", errors[0])
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires named pipes")
+    def test_staging_refuses_nonregular_manifest_files(self) -> None:
+        manifest = self.stage_manifest()
+        manifest.unlink()
+        os.mkfifo(manifest)
+        errors = mp.platform_closures.errors(self.fixture.repo)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("foundation.json: the closure manifest is missing or not a regular file", errors[0])
+
+    def test_staging_refuses_malformed_manifests(self) -> None:
+        manifest = self.stage_manifest()
+        closure = json.loads(manifest.read_bytes())
+        configure = closure["configure"]
+        wrong_options = dict(configure["options"], CMAKE_SYSTEM_PROCESSOR="aarch64")
+        for data, fragment in (
+            ("{", "unreadable"),
+            ("[]", "is not a pulp.vellum.closure.v1"),
+            (json.dumps(dict(closure, schema="pulp.vellum.closure.v2")), "is not a pulp.vellum.closure.v1"),
+            (json.dumps(dict(closure, configure=[])), "configure must be an object"),
+            (json.dumps(dict(closure, configure={"identity": configure["identity"]})),
+             "configure options must be an object"),
+            (json.dumps(dict(closure, configure=dict(configure, identity={}))), "is built for Linux x86_64"),
+            (json.dumps(dict(closure, configure=dict(configure, options=wrong_options))), "but linux-x64 is x86_64"),
+            (json.dumps(dict(closure, targets=[dict(closure["targets"][0], sources=["../escape.cpp"])])),
+             "sources must be a list of strings with safe relative paths"),
+            (json.dumps(dict(closure, targets={"name": "pulp-runtime"})), "targets must be a list"),
+        ):
+            with self.subTest(fragment=fragment):
+                manifest.write_text(data, encoding="utf-8")
+                errors = mp.platform_closures.errors(self.fixture.repo)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(manifest.name, errors[0])
+                self.assertIn(fragment, errors[0])
+
+    def test_manifest_unit_must_match_filename_when_present(self) -> None:
+        manifest = self.stage_manifest()
+        closure = json.loads(manifest.read_bytes())
+        for unit in ("view-core", None):
+            with self.subTest(unit=unit):
+                manifest.write_text(json.dumps(dict(closure, unit=unit)), encoding="utf-8")
+                errors = mp.platform_closures.errors(self.fixture.repo)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("unit must be 'foundation'", errors[0])
+
+    def test_indexed_manifest_unit_must_match_filename_when_present(self) -> None:
+        self.rewrite_closure(lambda closure: closure.update(unit="foundation"))
+        self.plan("linux-x64")
+        self.rewrite_closure(lambda closure: closure.update(unit="view-core"))
+        with self.assertRaisesRegex(mp.PlanError, "unit must be 'foundation'"):
+            self.plan("linux-x64")
+
+    def test_staged_platform_paths_must_not_be_symlinks(self) -> None:
+        pc = mp.platform_closures
+        repo = self.fixture.repo
+        self.write_record()
+        platform = repo / pc.ROOT / "linux-x64"
+        manifest = platform / "foundation.json"
+        (repo / pc.INDEX).unlink()
+        (platform / "record.json").unlink()
+        self.assertEqual(pc.errors(repo), [])
+
+        target = repo / "foundation.json"
+        manifest.rename(target)
+        manifest.symlink_to(target)
+        self.assertEqual(pc.errors(repo), [f"{pc.ROOT}/linux-x64/foundation.json: staged path must not be a symlink"])
+        manifest.unlink()
+        platform.rmdir()
+
+        platform.symlink_to(repo / "missing", target_is_directory=True)
+        entry_error = f"{pc.ROOT}/linux-x64: platform entry must not be a symlink"
+        self.assertEqual(pc.errors(repo), [entry_error])
+        platform.unlink()
+
+        self.write_record()
+        target_directory = repo / "linux-x64"
+        platform.rename(target_directory)
+        platform.symlink_to(target_directory, target_is_directory=True)
+        with self.assertRaisesRegex(pc.RecordError, "platform entry must not be a symlink"):
+            pc.load_record(repo, "linux-x64")
+        (repo / pc.INDEX).unlink()
+        self.assertEqual(pc.errors(repo), [entry_error])
+
+    def test_platform_index_refuses_symlinked_ancestors(self) -> None:
+        pc = mp.platform_closures
+        repo = self.fixture.repo
+        root = repo / pc.ROOT
+        self.assertFalse(root.exists())
+        self.assertEqual(pc.index(repo), {})
+        self.assertEqual(pc.errors(repo), [])
+
+        self.write_record()
+        (root / "linux-x64/record.json").unlink()
+        (repo / pc.INDEX).write_text(json.dumps({"schema": pc.INDEX_SCHEMA, "platforms": {}}), encoding="utf-8")
+        self.assertEqual(pc.errors(repo), [])
+
+        target = repo.parent / "relocated"
+        for directory in (root, root.parent, root.parent.parent):
+            relative = directory.relative_to(repo).as_posix()
+            with self.subTest(path=relative):
+                directory.rename(target)
+                directory.symlink_to(target, target_is_directory=True)
+                try:
+                    with self.assertRaisesRegex(pc.RecordError, f"^{relative}: .*symlink$"):
+                        pc.index(repo)
+                    self.assertEqual(pc.errors(repo), [f"{relative}: platform index ancestor must not be a symlink"])
+                finally:
+                    directory.unlink()
+                    target.rename(directory)
+
+        root.rename(target)
+        root.symlink_to(repo / "missing", target_is_directory=True)
+        self.assertEqual(pc.errors(repo), [f"{pc.ROOT}: platform index ancestor must not be a symlink"])
 
     def test_a_closure_source_framework_lacks_must_be_ported_first(self) -> None:
         self.write_record(["core/runtime/src/linux_host.cpp"])
