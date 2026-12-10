@@ -349,6 +349,7 @@ class FrameworkGitBatchTests(unittest.TestCase):
             "name-debt baseline": lambda root: verify_extraction.framework_debt_baseline_at_base(root)[1],
             "ports history": lambda root: verify_extraction.framework_ports_history_errors(root, ports),
             "origin ledger": lambda root: verify_extraction.mirror_origin_ledger_history_errors(root),
+            "external updates": lambda root: verify_extraction.framework_external_errors(root, {})[0],
         }
         for name, read in readers.items():
             with self.subTest(name):
@@ -359,7 +360,7 @@ class FrameworkGitBatchTests(unittest.TestCase):
                             continue  # the base holds no ledger, so nothing is shown
                         with mock.patch.object(subprocess, "run", side_effect=failing(word)):
                             errors = read(vellum)
-                        self.assertTrue(errors and "history base" in errors[0], (word, errors))
+                        self.assertTrue(any("history base" in e for e in errors), (word, errors))
                 # Confirmed absence is still "no baseline", not an error.
                 with mock.patch.dict(os.environ, {"VELLUM_GIT_BASE": empty_base}):
                     self.assertEqual(read(empty), [])
