@@ -290,6 +290,83 @@ class FrameworkGitBatchTests(unittest.TestCase):
         errors, _ = run(None, False, None)
         self.assertFalse([p for p in reads if "outside-receipt" in p], reads)
         self.assertTrue(any("must name a file under provenance/mirror/receipts/" in e for e in errors), errors)
+        # A redirected receipts directory cannot carry an outside file inside the boundary.
+        outside_dir = vellum.parent / "outside-receipts"
+        outside_dir.mkdir()
+        (outside_dir / "r.json").write_text("{}", encoding="utf-8")
+        (vellum / "provenance/mirror").mkdir(parents=True)
+        (vellum / "provenance/mirror/receipts").symlink_to(outside_dir, target_is_directory=True)
+        record.write_text(json.dumps({"schema": verify_extraction.FRAMEWORK_TRANSFER_SCHEMA, "records": [],
+                                      "framework_tree": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                                      "export_receipt": "provenance/mirror/receipts/r.json"}), encoding="utf-8")
+        reads.clear()
+        errors, _ = run(None, False, None)
+        self.assertFalse([p for p in reads if "outside-receipts" in p], reads)
+        self.assertTrue(any("must name a file under provenance/mirror/receipts/" in e for e in errors), errors)
+        # Control: the same name under a real receipts directory is contained and read.
+        (vellum / "provenance/mirror/receipts").unlink()
+        (vellum / "provenance/mirror/receipts").mkdir()
+        (vellum / "provenance/mirror/receipts/r.json").write_text("{}", encoding="utf-8")
+        reads.clear()
+        errors, _ = run(None, False, None)
+        self.assertFalse(any("must name a file under provenance/mirror/receipts/" in e for e in errors), errors)
+        self.assertTrue([p for p in reads if p.endswith("provenance/mirror/receipts/r.json")], reads)
+
+    def history_repo(self, files: dict[str, bytes]) -> tuple[Path, str]:
+        vellum = self.root.parent / f"vellum-history-{len(list(self.root.parent.iterdir()))}"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(vellum)], check=True)
+        for relative, data in files.items():
+            (vellum / relative).parent.mkdir(parents=True, exist_ok=True)
+            (vellum / relative).write_bytes(data)
+        subprocess.run(["git", "-C", str(vellum), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(vellum), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                        "commit", "-qm", "base"], check=True)
+        base = subprocess.run(["git", "-C", str(vellum), "rev-parse", "HEAD"], check=True, capture_output=True,
+                              text=True).stdout.strip()
+        return vellum, base
+
+    def test_a_failed_base_read_is_an_error_never_an_absent_baseline(self) -> None:
+        debt = json.dumps({"schema": "vellum.framework-name-debt.v1", "rules": {}}).encode()
+        vellum, base = self.history_repo({verify_extraction.FRAMEWORK_NAME_DEBT: debt,
+                                          verify_extraction.FRAMEWORK_EXTERNAL_UPDATES: b"[]\n",
+                                          verify_extraction.FRAMEWORK_PORTS: b'{"rows": []}\n'})
+        empty, empty_base = self.history_repo({"README.md": b"x\n"})
+        real_run = subprocess.run
+
+        def failing(word):
+            return lambda cmd, **kw: (subprocess.CompletedProcess(cmd, 128, b"", b"fatal")
+                                      if word in cmd else real_run(cmd, **kw))
+
+        ports = mock.Mock()
+        ports.parse.return_value = ([], [])
+        readers = {
+            "name-debt baseline": lambda root: verify_extraction.framework_debt_baseline_at_base(root)[1],
+            "ports history": lambda root: verify_extraction.framework_ports_history_errors(root, ports),
+            "origin ledger": lambda root: verify_extraction.mirror_origin_ledger_history_errors(root),
+        }
+        for name, read in readers.items():
+            with self.subTest(name):
+                with mock.patch.dict(os.environ, {"VELLUM_GIT_BASE": base}):
+                    self.assertEqual(read(vellum), [])  # control: a readable base
+                    for word in ("ls-tree", "show"):
+                        if name == "origin ledger" and word == "show":
+                            continue  # the base holds no ledger, so nothing is shown
+                        with mock.patch.object(subprocess, "run", side_effect=failing(word)):
+                            errors = read(vellum)
+                        self.assertTrue(errors and "history base" in errors[0], (word, errors))
+                # Confirmed absence is still "no baseline", not an error.
+                with mock.patch.dict(os.environ, {"VELLUM_GIT_BASE": empty_base}):
+                    self.assertEqual(read(empty), [])
+        # The external-update history reports a failed read the same way.
+        self.assertEqual(verify_extraction.read_at_history_base(vellum, base, verify_extraction.FRAMEWORK_EXTERNAL_UPDATES),
+                         (b"[]\n", None))
+        for word in ("ls-tree", "show"):
+            with mock.patch.object(subprocess, "run", side_effect=failing(word)):
+                data, error = verify_extraction.read_at_history_base(vellum, base, verify_extraction.FRAMEWORK_EXTERNAL_UPDATES)
+            self.assertIsNone(data)
+            self.assertIn("history base", error)
+        self.assertEqual(verify_extraction.read_at_history_base(empty, empty_base, verify_extraction.FRAMEWORK_EXTERNAL_UPDATES),
+                         (None, None))
 
 
 class VerifyExtractionTests(unittest.TestCase):

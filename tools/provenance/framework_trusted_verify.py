@@ -41,7 +41,10 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FRAMEWORK_DATA_PREFIXES = ("framework/", "mirror/", "provenance/framework/", "provenance/framework-name-debt.json")
+# The mirror's blob-origin ledger is judged data too: native rows are cleared against it, so an edit to it
+# alone is never a no-op.
+FRAMEWORK_DATA_PREFIXES = ("framework/", "mirror/", "provenance/framework/", "provenance/framework-name-debt.json",
+                           "provenance/mirror/blob-origins.json")
 # Git, with nothing a repository's config or content can redirect.
 SAFE_GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
             "-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"]
@@ -200,6 +203,9 @@ def judge(root: Path, base: str) -> dict:
         return {"status": "pass", "mode": "rules-only", "errors": [], "rule_files": rules}
     # The one transfer-state reading decides introduction against change.
     errors, checks = verifier.verify_framework(root, None, "origin/main", defer_identity=True)
+    if verifier.MIRROR_ORIGIN_RECORDS in names:
+        # Judged on its own history, whatever path verify_framework takes (no framework/, no native rows).
+        errors = errors + [e for e in verifier.mirror_origin_ledger_history_errors(root) if e not in errors]
     state = checks.get("framework_transfer_state") or {}
     mode = "introduction" if state.get("introduction") else (
         "framework-change" if state.get("head_framework") else "no-framework")

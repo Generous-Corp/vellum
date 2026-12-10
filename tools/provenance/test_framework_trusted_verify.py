@@ -414,6 +414,28 @@ class FrameworkTrustedVerifyTests(unittest.TestCase):
         self.assertEqual((code, verdict["mode"]), (1, "introduction"))
         self.assertTrue(any("is not the landed rename tool's output" in e for e in verdict["errors"]), verdict)
 
+    def test_an_origin_ledger_change_alone_is_judged_on_its_history(self):
+        record = {"mirror_path": "mirror/core/a/src/a.cpp", "git_blob_sha": "b" * 40, "pulp_commit": "c" * 40,
+                  "pulp_path": "core/a/src/a.cpp", "export_receipt": "provenance/mirror/receipts/r.json"}
+        self.assertEqual(set(record), verifier.MIRROR_RECORD_KEYS)
+
+        def ledger(records):
+            return json.dumps({"schema": verifier.MIRROR_ORIGIN_SCHEMA, "pulp_repository": "Generous-Corp/pulp",
+                               "records": records}).encode()
+
+        self.repo.write(verifier.MIRROR_ORIGIN_RECORDS, ledger([record]))
+        self.repo.base = commit_all(self.repo.root, "the base holds one origin record")
+        # Dropping the base's record is refused, though nothing else changed.
+        self.repo.write(verifier.MIRROR_ORIGIN_RECORDS, ledger([]))
+        code, verdict = self.repo.judge()
+        self.assertEqual(code, 1, verdict)
+        self.assertNotEqual(verdict.get("mode"), "no-op")
+        self.assertTrue(any("append-only" in e for e in verdict["errors"]), verdict)
+        # Control: appending a record keeps the history.
+        self.repo.write(verifier.MIRROR_ORIGIN_RECORDS, ledger([record, dict(record, git_blob_sha="d" * 40)]))
+        code, verdict = self.repo.judge()
+        self.assertEqual((code, verdict["errors"]), (0, []), verdict)
+
     def test_an_unrelated_change_is_a_no_op(self):
         self.repo.write("docs/readme.md", b"Vellum, edited\n")
         code, verdict = self.repo.judge()
@@ -724,7 +746,7 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         interpreters = re.findall(r"python3?\b[^\n]*", runs)
         # The first is the completeness check for a parser without the paged protocol: isolated, inline, trusted.
         self.assertEqual(len(interpreters), 3, interpreters)
-        self.assertTrue(interpreters[0].startswith("python3 -I -c 'import json, sys; hook = "), interpreters[0])
+        self.assertEqual(interpreters[0], "python3 -I -c '", interpreters[0])
         interpreters = interpreters[1:]
         self.assertEqual(interpreters, ['python3 -I "$judge" newest-run "${pages[@]}" --run-id "$GITHUB_RUN_ID" || guard=$?',
                                          "python3 -I tools/provenance/framework_trusted_verify.py \\"])
@@ -745,6 +767,10 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
                      ".github/workflows/new.yml", "tools/provenance/framework_trusted_verify.py",
                      "tools/provenance/verify_extraction.py", "tools/provenance/argparse.py", "tools/mirror/x.py"):
             self.assertTrue(path.startswith(verifier.FRAMEWORK_RULE_PATHS), path)
+
+
+# main's newest-run parser before strict rows and pagination, verbatim (origin/main at the time of 1071-r5-f1).
+LEGACY_NEWEST_RUN = 'def newest_run_decision(runs: object, own_run_id: object) -> tuple[bool, int]:\n    """Whether `own_run_id` may post the status, and which run owns it.\n\n    `runs` is the workflow\'s run list for one head commit (the `workflow_runs`\n    array of the Actions API). The newest run is the latest `created_at`, ties\n    broken by the higher run id. Raises InputError when the list cannot be\n    trusted: malformed, or not containing this run, so callers fail closed.\n    """\n    try:\n        own = int(own_run_id)\n        if not isinstance(runs, list) or not runs:\n            raise InputError("the run list is empty or not a list")\n        ranked = [(str(run["created_at"]), int(run["id"])) for run in runs]\n    except InputError:\n        raise\n    except (TypeError, ValueError, KeyError) as exc:\n        raise InputError(f"the run list is unreadable: {exc!r}") from exc\n    if own not in {run_id for _, run_id in ranked}:\n        raise InputError(f"run {own} is not in the run list")\n    owner = max(ranked)[1]\n    return owner == own, owner\n\n\ndef newest_run_main(argv: list[str]) -> int:\n    parser = argparse.ArgumentParser(prog="framework_trusted_verify.py newest-run")\n    parser.add_argument("--runs-file", type=Path, required=True, help="the Actions API run-list JSON for the head")\n    parser.add_argument("--run-id", required=True)\n    args = parser.parse_args(argv)\n    try:\n        document = json.loads(args.runs_file.read_text(encoding="utf-8"))\n        runs = document.get("workflow_runs") if isinstance(document, dict) else None\n        may_post, owner = newest_run_decision(runs, args.run_id)\n    except (InputError, ValueError, OSError) as exc:\n        print(f"framework-trusted-verify: cannot tell whether run {args.run_id} is the newest, posting nothing: {exc}",\n              file=sys.stderr)\n        return 2\n    if may_post:\n        return 0\n    print(f"framework-trusted-verify: run {owner} is newer than run {args.run_id} for this head and owns the "\n          f"status; run {args.run_id} posts nothing")\n    return 3\n\n\n'
 
 
 class WorkflowStepBehaviourTests(unittest.TestCase):
@@ -899,6 +925,67 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)), env=env,
                               capture_output=True, text=True, timeout=300)
         self.assertEqual(done.returncode, 0, done.stdout[-300:] + done.stderr[-300:])
+
+    def test_the_actual_legacy_parser_ranks_only_strictly_valid_rows(self):
+        work = self.top / "work-repo"
+        git(work, "checkout", "-q", "-b", "legacy-parser", self.new_main)
+        script = work / "tools/provenance/framework_trusted_verify.py"
+        text = script.read_text(encoding="utf-8")
+        start, end = text.index("def newest_run_decision("), text.index("def main(")
+        legacy_text = text[:start] + LEGACY_NEWEST_RUN + text[end:]
+        self.assertNotIn("NEWEST_RUN_PROTOCOL", LEGACY_NEWEST_RUN)
+        script.write_text(legacy_text.replace('NEWEST_RUN_PROTOCOL = "paged-v1"', ""), encoding="utf-8")
+        legacy = commit_all(work, "main with the legacy newest-run parser")
+        git(work, "push", "-q", "-f", str(self.server / "Generous-Corp/vellum.git"), f"{legacy}:refs/heads/main")
+        env = self.merge_group_environment(legacy)
+        newer = {"id": 2, "created_at": "2026-11-13T05:00:00Z"}
+        # Each list is complete and duplicate-free, and the legacy parser would rank this run (1) newest.
+        cases = {
+            "offset timestamp, earlier in time": [{"id": 1, "created_at": "2026-11-13T05:05:00+09:00"}, newer],
+            "null timestamp": [{"id": 1, "created_at": None}, newer],
+            "fractional timestamp": [{"id": 1, "created_at": "2026-11-13T05:00:00.5Z"}, newer],
+            "string run ID": [{"id": "1", "created_at": "2026-11-13T06:00:00Z"}, newer],
+            "boolean run ID": [{"id": True, "created_at": "2026-11-13T06:00:00Z"}, newer],
+        }
+        for name, rows in cases.items():
+            with self.subTest(name):
+                (self.top / "runs.json").write_text(json.dumps({"total_count": len(rows), "workflow_runs": rows}),
+                                                    encoding="utf-8")
+                self.posts.unlink(missing_ok=True)
+                done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)), env=env,
+                                      capture_output=True, text=True, timeout=300)
+                self.assertNotEqual(done.returncode, 0, done.stdout[-300:] + done.stderr[-300:])
+                self.assertEqual(self.states(), [])
+        # Control: the legacy parser still decides a strictly valid list, both ways.
+        for rows, owner in (([{"id": 1, "created_at": "2026-11-13T05:05:00Z"}, newer], True),
+                            ([{"id": 1, "created_at": "2026-11-13T04:55:00Z"}, newer], False)):
+            (self.top / "runs.json").write_text(json.dumps({"total_count": 2, "workflow_runs": rows}), encoding="utf-8")
+            self.posts.unlink(missing_ok=True)
+            done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)), env=env,
+                                  capture_output=True, text=True, timeout=300)
+            self.assertEqual(done.returncode, 0, done.stdout[-300:] + done.stderr[-300:])
+            self.assertEqual(bool(self.states()), owner)
+
+    def test_a_superseded_run_exits_clean_whatever_its_verdict(self):
+        # The judge refuses, but a newer run owns the status by publication time: that run reports.
+        (self.top / "runs-later.json").write_text(json.dumps({"total_count": 2, "workflow_runs": [
+            {"id": 1, "created_at": "2026-11-13T05:00:00Z"}, {"id": 2, "created_at": "2026-11-13T05:05:00Z"}]}),
+            encoding="utf-8")
+        counter = self.top / "owner-reads"
+        (self.bin / "curl").write_text(
+            "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) printf '%s\\n' \"$a\" >> "
+            f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) echo x >> {counter}; "
+            f"if [ \"$(wc -l < {counter})\" -le 2 ]; then cat {self.top}/runs.json; else cat {self.top}/runs-later.json; fi;; "
+            "esac; prev=\"$a\"; done\ncat > /dev/null\n", encoding="utf-8")
+        (self.bin / "python3").write_text(
+            f"#!/bin/bash\ncase \"$*\" in *newest-run*) exec {sys.executable} \"$@\";; esac\nexit 1\n", encoding="utf-8")
+        for shim in ("curl", "python3"):
+            (self.bin / shim).chmod(0o755)
+        done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)),
+                              env=self.environment(self.new_main), capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stdout[-500:] + done.stderr[-500:])
+        self.assertEqual(self.states(), [("pending", "Judging with the base rules")])
+        self.assertIn("a newer run owns the status now", done.stderr)
 
     def test_an_older_run_finishing_after_a_newer_one_posts_no_verdict(self):
         # The run owns the status when it starts and posts pending, then a newer run appears

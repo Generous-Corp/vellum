@@ -323,6 +323,25 @@ class VersionLanding(unittest.TestCase):
                 with self.assertRaises(val.VersionError):
                     val.version_landing(repo.root, tip)
 
+    def test_a_read_whose_bytes_do_not_hash_to_the_object_is_refused(self) -> None:
+        repo = Repo(self)
+        landing = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        tip = repo.land("chore: comment", {"CMakeLists.txt": CMAKE.format(v="0.1.11") + "# note\n"})
+        self.assertEqual(val.version_landing(repo.root, tip), landing)  # control
+        run_git = subprocess.run
+        current = repo.git("rev-parse", f"{tip}:CMakeLists.txt")
+        # The read succeeds, but its bytes are another version's: they do not hash to the ID asked for.
+        substituted = CMAKE.format(v="0.2.0").encode()
+
+        def substituting(command, **kwargs):
+            if "cat-file" in command and "blob" in command and command[-1] == current:
+                return subprocess.CompletedProcess(command, 0, substituted, b"")
+            return run_git(command, **kwargs)
+
+        with mock.patch.object(subprocess, "run", side_effect=substituting):
+            with self.assertRaisesRegex(val.VersionError, "do not hash to it"):
+                val.version_landing(repo.root, tip)
+
     def test_a_batch_that_substitutes_other_existing_blobs_is_refused(self) -> None:
         repo = Repo(self)
         older = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})

@@ -1276,6 +1276,23 @@ def framework_name_debt(root: Path) -> tuple[dict[str, dict[str, int]], list[str
     return counts, undecodable
 
 
+def read_at_history_base(root: Path, base: str, path: str) -> tuple[bytes | None, str | None]:
+    """(`path`'s bytes at `base`, an error). None with no error only when a successful tree read lists nothing.
+
+    A failed tree or object read is an error, never "absent at the base": an unreadable base must not
+    switch off a ratchet or an append-only rule.
+    """
+    listed = subprocess.run(["git", "-C", str(root), "ls-tree", base, "--", path], capture_output=True, check=False)
+    if listed.returncode != 0:
+        return None, f"{path}: cannot list the history base {base}"
+    if not listed.stdout.strip():
+        return None, None
+    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{path}"], capture_output=True, check=False)
+    if shown.returncode != 0:
+        return None, f"{path}: cannot read it at the history base {base}"
+    return shown.stdout, None
+
+
 def framework_debt_baseline_at_base(root: Path) -> tuple[dict | None, list[str]]:
     """The committed name-debt baseline at the history base, or None where there is none to compare."""
     base, error = load_mirror_export_verifier().history_base(root)
@@ -1283,12 +1300,13 @@ def framework_debt_baseline_at_base(root: Path) -> tuple[dict | None, list[str]]
         return None, [f"{FRAMEWORK_NAME_DEBT}: {error}"]
     if base is None:
         return None, []
-    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{FRAMEWORK_NAME_DEBT}"],
-                           capture_output=True, check=False)
-    if shown.returncode != 0:
+    data, read_error = read_at_history_base(root, base, FRAMEWORK_NAME_DEBT)
+    if read_error:
+        return None, [read_error]
+    if data is None:
         return None, []  # the change that introduces the baseline
     try:
-        return json.loads(shown.stdout)["rules"], []
+        return json.loads(data)["rules"], []
     except (ValueError, KeyError) as exc:
         return None, [f"{FRAMEWORK_NAME_DEBT}: unreadable at {base}: {exc}"]
 
@@ -1363,11 +1381,12 @@ def framework_external_errors(root: Path, recorded: dict[str, str]) -> tuple[lis
     if base_error:
         errors.append(f"{FRAMEWORK_EXTERNAL_UPDATES}: {base_error}")
     elif base is not None:
-        shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{FRAMEWORK_EXTERNAL_UPDATES}"],
-                               capture_output=True, check=False)
-        if shown.returncode == 0:
+        shown, read_error = read_at_history_base(root, base, FRAMEWORK_EXTERNAL_UPDATES)
+        if read_error:
+            errors.append(read_error)
+        elif shown is not None:
             try:
-                landed = json.loads(shown.stdout)
+                landed = json.loads(shown)
             except ValueError as exc:
                 landed = None
                 errors.append(f"{FRAMEWORK_EXTERNAL_UPDATES}: unreadable at {base}: {exc}")
@@ -1697,13 +1716,14 @@ def framework_ports_history_errors(root: Path, ports) -> list[str]:
         return [f"{FRAMEWORK_PORTS}: {base_error}"]
     if base is None:
         return []
-    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{FRAMEWORK_PORTS}"],
-                           capture_output=True, check=False)
-    if shown.returncode != 0:
+    shown, read_error = read_at_history_base(root, base, FRAMEWORK_PORTS)
+    if read_error:
+        return [read_error]
+    if shown is None:
         return []  # the change that adds the ledger
     if not (root / FRAMEWORK_PORTS).exists():
         return [f"{FRAMEWORK_PORTS}: present at the merge base and removed; the ledger is append-only"]
-    landed, landed_errors = ports.parse(shown.stdout.decode("utf-8", errors="replace"))
+    landed, landed_errors = ports.parse(shown.decode("utf-8", errors="replace"))
     if landed_errors:
         return [f"{FRAMEWORK_PORTS}: unreadable at {base}: {landed_errors[0]}"]
     try:
@@ -1739,9 +1759,10 @@ def framework_ports_origin_errors(root: Path, ports, transferred: set[str]) -> l
         rows = json.loads((root / FRAMEWORK_PORTS).read_text(encoding="utf-8"))["rows"]
     except (OSError, ValueError, KeyError, TypeError):
         return []  # reported by the ledger's own reading
-    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{FRAMEWORK_PORTS}"],
-                           capture_output=True, check=False)
-    landed = ports.parse(shown.stdout.decode("utf-8", errors="replace"))[0] if shown.returncode == 0 else []
+    shown, read_error = read_at_history_base(root, base, FRAMEWORK_PORTS)
+    if read_error:
+        return [read_error]  # an unreadable base names no landed origins to hold rows to
+    landed = ports.parse(shown.decode("utf-8", errors="replace"))[0] if shown is not None else []
     pulp_paths = set(transferred) | {row["framework_path"] for row in landed if row.get("origin") == "pulp"}
     # Only a row this change adds or edits can move a file; a removal row
     # changes the file set while leaving the removed file's origin intact.
@@ -1945,24 +1966,37 @@ def mirror_base_origin_records(root: Path) -> tuple[list[dict[str, str]], str | 
         return [], f"{FRAMEWORK_PORTS}: {base_error}"
     if base is None:
         return [], None
-    # Absence is proved by a successful tree read that lists nothing; any other failure is an error.
-    listed = subprocess.run(["git", "-C", str(root), "ls-tree", base, "--", MIRROR_ORIGIN_RECORDS],
-                            capture_output=True, check=False)
-    if listed.returncode != 0:
-        return [], f"{MIRROR_ORIGIN_RECORDS}: cannot list the history base {base}"
-    if not listed.stdout.strip():
+    data, read_error = read_at_history_base(root, base, MIRROR_ORIGIN_RECORDS)
+    if read_error:
+        return [], read_error
+    if data is None:
         return [], None
-    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{MIRROR_ORIGIN_RECORDS}"],
-                           capture_output=True, check=False)
-    if shown.returncode != 0:
-        return [], f"{MIRROR_ORIGIN_RECORDS}: cannot read it at the history base {base}"
     with tempfile.TemporaryDirectory() as scratch:
         base_ledger = Path(scratch) / "blob-origins.json"
-        base_ledger.write_bytes(shown.stdout)
+        base_ledger.write_bytes(data)
         records, errors = load_mirror_origin_records(base_ledger)
     if errors:
         return [], f"{MIRROR_ORIGIN_RECORDS}: unreadable at {base}: {errors[0]}"
     return records, None
+
+
+def mirror_origin_ledger_history_errors(root: Path) -> list[str]:
+    """Append-only, judged on its own: every blob-origin record at the history base survives unedited.
+
+    This holds whatever else the change does, with or without native rows to clear.
+    """
+    base_records, base_error = mirror_base_origin_records(root)
+    if base_error:
+        return [base_error]
+    if not base_records:
+        return []
+    records, ledger_errors = load_mirror_origin_records(root / MIRROR_ORIGIN_RECORDS)
+    if ledger_errors and not records:
+        return [f"{MIRROR_ORIGIN_RECORDS}: present at the history base but unreadable at the head: {ledger_errors[0]}"]
+    if any(record not in records for record in base_records):
+        return [f"{MIRROR_ORIGIN_RECORDS}: a record present at the history base was removed or edited; "
+                "the ledger is append-only"]
+    return []
 
 
 def framework_ports_native_errors(root: Path, added: dict[str, dict], pulp_root: Path | None) -> list[str]:
@@ -2024,6 +2058,8 @@ def framework_ports_state(root: Path, transferred: set[str], pulp_root: Path | N
     errors = errors + framework_ports_history_errors(root, ports)
     errors = errors + framework_ports_origin_errors(root, ports, transferred)
     errors = errors + framework_ports_native_errors(root, added, pulp_root)
+    # The origin ledger's own history is judged even when no native row asks it to clear anything.
+    errors = errors + [e for e in mirror_origin_ledger_history_errors(root) if e not in errors]
     checks: dict[str, object] = {"framework_ports_added": sorted(added), "framework_ports_removed": sorted(removed)}
     # Targets no closure builds are declared in the unit manifest, each source
     # also accounted for by its ledger row (framework_ports.units_errors).
@@ -2154,11 +2190,12 @@ def framework_respell_base_table(root: Path) -> tuple[str | None, list[dict], li
         return None, [], [f"{FRAMEWORK_RESPELL}: {base_error}"]
     if base is None:
         return None, [], []
-    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{FRAMEWORK_RESPELL}"],
-                           capture_output=True, check=False)
-    if shown.returncode != 0:
+    shown, read_error = read_at_history_base(root, base, FRAMEWORK_RESPELL)
+    if read_error:
+        return base, [], [read_error]
+    if shown is None:
         return base, [], []
-    entries, errors = respeller.parse(shown.stdout.decode("utf-8", errors="replace"))
+    entries, errors = respeller.parse(shown.decode("utf-8", errors="replace"))
     return base, entries, [f"{FRAMEWORK_RESPELL}: unreadable at {base}: {error}" for error in errors]
 
 
@@ -2572,7 +2609,9 @@ def verify_framework(root: Path, pulp_root: Path | None, pulp_main_ref: str,
         # A record already refused names nothing worth reading: its receipt path is the change's own text.
         return errors, checks
     named_receipt = transfer.get("export_receipt")
-    receipts_dir = (root / "provenance/mirror/receipts").resolve()
+    # The boundary is the receipt directory's place under the resolved repository root, never wherever
+    # that directory resolves to: a redirected receipts directory must not make an outside file contained.
+    receipts_dir = root.resolve() / "provenance/mirror/receipts"
     try:
         contained = isinstance(named_receipt, str) and (root / named_receipt).resolve().is_relative_to(receipts_dir)
     except (OSError, ValueError):  # an embedded NUL, or a loop: not a usable path
