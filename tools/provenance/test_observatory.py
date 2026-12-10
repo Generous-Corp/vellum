@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,7 @@ MIRROR_SPEC = importlib.util.spec_from_file_location(
 assert MIRROR_SPEC and MIRROR_SPEC.loader
 verify_mirror_export = importlib.util.module_from_spec(MIRROR_SPEC)
 MIRROR_SPEC.loader.exec_module(verify_mirror_export)
+observatory_common = sys.modules[observatory.git.__module__]
 
 
 def run(repo: Path, *args: str) -> str:
@@ -186,6 +188,57 @@ observatory:
     )
     write_json(root / observatory.REPORT_JSON_PATH, initial)
     write(root / observatory.REPORT_MD_PATH, observatory.render_markdown(initial))
+
+
+class GitInputTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        self.repo = Path(temporary) / "repo"
+        self.base, self.head = init_repo(self.repo, "graphics/render.cpp")
+
+    def assert_git_batch(self, args: tuple[str, ...], requests: bytes, expected: bytes) -> None:
+        self.assertGreater(len(requests), 1024 * 1024)
+        self.assertGreater(len(expected), 1024 * 1024)
+        run_git = subprocess.run
+
+        def run_with_file_stdin(command, **kwargs):
+            self.assertEqual(command, ["git", *args])
+            # Fail before launching Git if the two-pipe transport returns.
+            self.assertTrue(kwargs.get("input") is None, "Git requests must use file-backed stdin")
+            self.assertTrue(stat.S_ISREG(os.fstat(kwargs["stdin"].fileno()).st_mode))
+            return run_git(command, **kwargs, timeout=30)
+
+        with mock.patch.object(subprocess, "run", side_effect=run_with_file_stdin):
+            self.assertEqual(observatory_common.git_bytes(self.repo, *args, input_bytes=requests), expected)
+
+    def test_diff_tree_batch_uses_file_stdin_and_preserves_order(self) -> None:
+        requests = f"{self.head} {self.base}\n{self.base}\n".encode() * 16384
+        expected = f"{self.head}\nM\tgraphics/render.cpp\n{self.base}\nA\tgraphics/render.cpp\n".encode() * 16384
+        self.assert_git_batch(
+            ("diff-tree", "--stdin", "--always", "--root", "--name-status", "-r", "-M"),
+            requests, expected,
+        )
+
+    def test_cat_file_batch_uses_file_stdin_and_preserves_order(self) -> None:
+        missing = "0" * 40
+        requests = f"{self.head}\n{missing}\n{self.base}\n".encode() * 16384
+        expected = f"{self.head}\n{missing} missing\n{self.base}\n".encode() * 16384
+        self.assert_git_batch(("cat-file", "--batch-check=%(objectname)"), requests, expected)
+
+    def test_git_input_preserves_binary_stdout_empty_input_and_errors(self) -> None:
+        payload = b"\x00\xff\r\n"
+        oid = observatory.git(self.repo, "hash-object", "-w", "--stdin", input_bytes=payload)
+        self.assertEqual(
+            observatory_common.git_bytes(self.repo, "cat-file", "--batch", input_bytes=f"{oid}\n".encode()),
+            f"{oid} blob {len(payload)}\n".encode() + payload + b"\n",
+        )
+        self.assertEqual(observatory_common.git_bytes(self.repo, "cat-file", "--batch", input_bytes=b""), b"")
+        args = ("cat-file", "blob", "missing-object")
+        with self.assertRaises(observatory.ObservatoryError) as inherited:
+            observatory_common.git_bytes(self.repo, *args)
+        with self.assertRaises(observatory.ObservatoryError) as file_input:
+            observatory_common.git_bytes(self.repo, *args, input_bytes=payload)
+        self.assertEqual(str(file_input.exception), str(inherited.exception))
 
 
 class QueueBaseStepTests(unittest.TestCase):
@@ -1026,7 +1079,17 @@ class ObservatoryTests(unittest.TestCase):
             run(vellum, "git", "merge", "--no-edit", "main")
             head = run(vellum, "git", "rev-parse", "HEAD")
 
-            with mock.patch.object(subprocess, "run", wraps=subprocess.run) as git_run:
+            batches = []
+            run_git = subprocess.run
+
+            def record_batch(command, **kwargs):
+                if command[:2] == ["git", "cat-file"] and command[2].startswith("--batch-check"):
+                    requests = kwargs["stdin"]
+                    batches.append(requests.read())
+                    requests.seek(0)
+                return run_git(command, **kwargs)
+
+            with mock.patch.object(subprocess, "run", side_effect=record_batch) as git_run:
                 result = observatory.reconcile(
                     root=root, pulp_repo=pulp, vellum_repo=vellum, pulp_target=pulp_head,
                     vellum_target=head, vellum_main=main, now_text="2026-10-11T00:05:00Z",
@@ -1041,10 +1104,6 @@ class ObservatoryTests(unittest.TestCase):
             trees = [cmd[-1] for cmd in commands if cmd[1] == "ls-tree" and "-z" in cmd]
             self.assertCountEqual(trees, [feature, main_later, head])
             self.assertFalse(any(cmd[1:3] == ["cat-file", "-e"] for cmd in commands))
-            batches = [
-                call.kwargs["input"] for call in git_run.call_args_list
-                if call.args[0][0:2] == ["git", "cat-file"] and call.args[0][2].startswith("--batch-check")
-            ]
             self.assertEqual(len(batches), 1)
             self.assertGreater(len(batches[0].splitlines()), 2)
             self.assertIn(["git", "rev-parse", f"{head}^{{tree}}", f"{feature}^{{tree}}", f"{main_later}^{{tree}}"],
