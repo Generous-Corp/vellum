@@ -724,7 +724,7 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         interpreters = re.findall(r"python3?\b[^\n]*", runs)
         # The first is the completeness check for a parser without the paged protocol: isolated, inline, trusted.
         self.assertEqual(len(interpreters), 3, interpreters)
-        self.assertTrue(interpreters[0].startswith("python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1]))"), interpreters[0])
+        self.assertTrue(interpreters[0].startswith("python3 -I -c 'import json, sys; hook = "), interpreters[0])
         interpreters = interpreters[1:]
         self.assertEqual(interpreters, ['python3 -I "$judge" newest-run "${pages[@]}" --run-id "$GITHUB_RUN_ID" || guard=$?',
                                          "python3 -I tools/provenance/framework_trusted_verify.py \\"])
@@ -883,6 +883,16 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
                               capture_output=True, text=True, timeout=300)
         self.assertNotEqual(done.returncode, 0, done.stdout[-300:] + done.stderr[-300:])
         self.assertEqual(self.states(), [])
+        # Duplicate rows or duplicate fields cannot stand in for a complete list.
+        for text in ('{"total_count": 2, "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}, '
+                     '{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}',
+                     '{"total_count": 1, "total_count": 1, "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}'):
+            (self.top / "runs.json").write_text(text, encoding="utf-8")
+            self.posts.unlink(missing_ok=True)
+            done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)), env=env,
+                                  capture_output=True, text=True, timeout=300)
+            self.assertNotEqual(done.returncode, 0, text)
+            self.assertEqual(self.states(), [], text)
         # Control: the same parser takes a complete list.
         (self.top / "runs.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [
             {"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}), encoding="utf-8")

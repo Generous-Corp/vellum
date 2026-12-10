@@ -1945,10 +1945,17 @@ def mirror_base_origin_records(root: Path) -> tuple[list[dict[str, str]], str | 
         return [], f"{FRAMEWORK_PORTS}: {base_error}"
     if base is None:
         return [], None
+    # Absence is proved by a successful tree read that lists nothing; any other failure is an error.
+    listed = subprocess.run(["git", "-C", str(root), "ls-tree", base, "--", MIRROR_ORIGIN_RECORDS],
+                            capture_output=True, check=False)
+    if listed.returncode != 0:
+        return [], f"{MIRROR_ORIGIN_RECORDS}: cannot list the history base {base}"
+    if not listed.stdout.strip():
+        return [], None
     shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{MIRROR_ORIGIN_RECORDS}"],
                            capture_output=True, check=False)
     if shown.returncode != 0:
-        return [], None
+        return [], f"{MIRROR_ORIGIN_RECORDS}: cannot read it at the history base {base}"
     with tempfile.TemporaryDirectory() as scratch:
         base_ledger = Path(scratch) / "blob-origins.json"
         base_ledger.write_bytes(shown.stdout)

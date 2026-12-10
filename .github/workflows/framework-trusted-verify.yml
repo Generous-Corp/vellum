@@ -181,7 +181,7 @@ jobs:
                 > "$RUNNER_TEMP/framework-trusted-runs-$page.json" || return 2
               pages+=(--runs-file "$RUNNER_TEMP/framework-trusted-runs-$page.json")
               if [ "$paged" = 1 ]; then
-                python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); rows = d.get("workflow_runs") if isinstance(d, dict) else None; total = d.get("total_count") if isinstance(d, dict) else None; sys.exit(0 if type(total) is int and isinstance(rows, list) and total == len(rows) else 2)' \
+                python3 -I -c 'import json, sys; hook = lambda pairs: dict(pairs) if len({k for k, _ in pairs}) == len(pairs) else sys.exit(2); d = json.load(open(sys.argv[1]), object_pairs_hook=hook); rows = d.get("workflow_runs") if isinstance(d, dict) else None; total = d.get("total_count") if isinstance(d, dict) else None; ids = [r.get("id") for r in rows] if isinstance(rows, list) and all(isinstance(r, dict) for r in rows) else None; sys.exit(0 if ids is not None and type(total) is int and total == len(rows) and len(set(map(repr, ids))) == len(rows) else 2)' \
                   "$RUNNER_TEMP/framework-trusted-runs-$page.json" || return 2
               fi
               guard=0

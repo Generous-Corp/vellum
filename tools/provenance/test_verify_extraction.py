@@ -219,6 +219,13 @@ class FrameworkGitBatchTests(unittest.TestCase):
             errors = verify_extraction.framework_ports_native_errors(vellum, added, None)
             self.assertEqual(len(errors), 1, errors)
             self.assertIn("append-only", errors[0])
+            # A failed read of the base tree is an error, never "the base held no ledger".
+            real_run = subprocess.run
+            with mock.patch.object(subprocess, "run", side_effect=lambda cmd, **kw: (
+                    subprocess.CompletedProcess(cmd, 128, b"", b"fatal") if "ls-tree" in cmd else real_run(cmd, **kw))):
+                errors = verify_extraction.framework_ports_native_errors(vellum, added, None)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("cannot list the history base", errors[0])
 
     def test_a_rejected_transfer_record_is_not_followed_to_its_receipt(self) -> None:
         vellum = self.root.parent / "vellum"
