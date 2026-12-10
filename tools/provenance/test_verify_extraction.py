@@ -303,6 +303,12 @@ class FrameworkGitBatchTests(unittest.TestCase):
         errors, _ = run(None, False, None)
         self.assertFalse([p for p in reads if "outside-receipts" in p], reads)
         self.assertTrue(any("must name a file under provenance/mirror/receipts/" in e for e in errors), errors)
+        # A looping receipts path is the same refusal, never an exception.
+        (vellum / "provenance/mirror/receipts").unlink()
+        (vellum / "provenance/mirror/receipts").symlink_to("receipts", target_is_directory=True)
+        errors, _ = run(None, False, None)
+        self.assertFalse([e for e in errors if e.startswith("stopped:")], errors)
+        self.assertTrue(any("must name a file under provenance/mirror/receipts/" in e for e in errors), errors)
         # Control: the same name under a real receipts directory is contained and read.
         (vellum / "provenance/mirror/receipts").unlink()
         (vellum / "provenance/mirror/receipts").mkdir()

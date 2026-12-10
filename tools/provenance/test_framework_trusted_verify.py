@@ -431,6 +431,15 @@ class FrameworkTrustedVerifyTests(unittest.TestCase):
         self.assertEqual(code, 1, verdict)
         self.assertNotEqual(verdict.get("mode"), "no-op")
         self.assertTrue(any("append-only" in e for e in verdict["errors"]), verdict)
+        # Keeping the base's record does not excuse an invalid head: a changed schema, or a bad appended row.
+        for name, data in (("schema", json.dumps({"schema": "other", "pulp_repository": "Generous-Corp/pulp",
+                                                    "records": [record]}).encode()),
+                           ("appended row", ledger([record, dict(record, git_blob_sha="not-a-sha")]))):
+            with self.subTest(name):
+                self.repo.write(verifier.MIRROR_ORIGIN_RECORDS, data)
+                code, verdict = self.repo.judge()
+                self.assertEqual(code, 1, verdict)
+                self.assertTrue(any("invalid at the head" in e for e in verdict["errors"]), verdict)
         # Control: appending a record keeps the history.
         self.repo.write(verifier.MIRROR_ORIGIN_RECORDS, ledger([record, dict(record, git_blob_sha="d" * 40)]))
         code, verdict = self.repo.judge()

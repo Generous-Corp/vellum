@@ -1988,11 +1988,14 @@ def mirror_origin_ledger_history_errors(root: Path) -> list[str]:
     base_records, base_error = mirror_base_origin_records(root)
     if base_error:
         return [base_error]
-    if not base_records:
+    head = root / MIRROR_ORIGIN_RECORDS
+    if not base_records and not (head.exists() or head.is_symlink()):
         return []
-    records, ledger_errors = load_mirror_origin_records(root / MIRROR_ORIGIN_RECORDS)
-    if ledger_errors and not records:
-        return [f"{MIRROR_ORIGIN_RECORDS}: present at the history base but unreadable at the head: {ledger_errors[0]}"]
+    # The head ledger is validated whole: a parse that still returns the base's records does not
+    # excuse a changed schema or an invalid appended row.
+    records, ledger_errors = load_mirror_origin_records(head)
+    if ledger_errors:
+        return [f"{MIRROR_ORIGIN_RECORDS}: invalid at the head: {error}" for error in ledger_errors]
     if any(record not in records for record in base_records):
         return [f"{MIRROR_ORIGIN_RECORDS}: a record present at the history base was removed or edited; "
                 "the ledger is append-only"]
@@ -2613,8 +2616,10 @@ def verify_framework(root: Path, pulp_root: Path | None, pulp_main_ref: str,
     # that directory resolves to: a redirected receipts directory must not make an outside file contained.
     receipts_dir = root.resolve() / "provenance/mirror/receipts"
     try:
-        contained = isinstance(named_receipt, str) and (root / named_receipt).resolve().is_relative_to(receipts_dir)
-    except (OSError, ValueError):  # an embedded NUL, or a loop: not a usable path
+        # strict: a loop or a missing target is refused here on every Python, never followed.
+        contained = isinstance(named_receipt, str) and (root / named_receipt).resolve(strict=True).is_relative_to(
+            receipts_dir)
+    except (OSError, ValueError, RuntimeError):  # an embedded NUL, or a loop (RuntimeError before 3.13)
         contained = False
     if not contained:
         errors.append(f"{FRAMEWORK_TRANSFER_RECORD}: export_receipt must name a file under provenance/mirror/receipts/")
