@@ -350,10 +350,14 @@ class VerifyMirrorExportTests(unittest.TestCase):
             ["git", "-C", str(pulp_root), "ls-tree", "-r", "--name-only", pulp_sha], text=True)
         paths = [p for p in listing.splitlines() if p.endswith("/CMakeLists.txt") or p == "CMakeLists.txt"
                  or p.endswith(".cmake")]
-        batch = subprocess.run(
-            ["git", "-C", str(pulp_root), "cat-file", "--batch"],
-            input="".join(f"{pulp_sha}:{p}\n" for p in paths).encode(), capture_output=True, check=True,
-        ).stdout
+        # Git can fill its output pipe while Python is still sending requests.
+        with tempfile.TemporaryFile() as requests:
+            requests.write("".join(f"{pulp_sha}:{p}\n" for p in paths).encode())
+            requests.seek(0)
+            batch = subprocess.run(
+                ["git", "-C", str(pulp_root), "cat-file", "--batch"],
+                stdin=requests, capture_output=True, check=True,
+            ).stdout
         pulp_files, offset = {}, 0
         for path in paths:
             header_end = batch.index(b"\n", offset)
