@@ -261,10 +261,42 @@ class Coverage(unittest.TestCase):
         workflow = (pc.ROOT / ".github/workflows/provenance.yml").read_text()
         self.assertLess(pc.read_step(workflow, "provenance-verify", prepare).position,
                         pc.read_step(workflow, "provenance-verify", verify).position)
-        quoted = re.sub(rf'- name: ["\']?{re.escape(prepare)}["\']?[ \t]*\n', f'- name: "{prepare}"\n', workflow, count=1)
-        self.assertIn(f'- name: "{prepare}"\n', quoted)
-        self.assertLess(pc.read_step(quoted, "provenance-verify", prepare).position,
-                        pc.read_step(quoted, "provenance-verify", verify).position)
+        # Quoting and trailing-comment variations use a job-scoped fixture, so the
+        # assertions on the real workflow above stay on its parsed positions.
+        for spelling in ('"{n}"', "'{n}'", '"{n}"  # trailing comment', "{n}  # trailing comment"):
+            fixture = ("jobs:\n  job:\n    steps:\n"
+                       + "".join(f"      - name: {spelling.format(n=n)}\n        run: echo {i}\n"
+                                 for i, n in enumerate((prepare, verify))))
+            with self.subTest(spelling=spelling):
+                self.assertLess(pc.read_step(fixture, "job", prepare).position,
+                                pc.read_step(fixture, "job", verify).position)
+
+    def test_every_replayed_step_must_carry_the_condition_the_replay_expects(self) -> None:
+        workflows = {name: (pc.ROOT / ".github/workflows" / name).read_text()
+                     for name in {check.workflow for check in pc.CHECKS}}
+        pc.validate_replay(workflows)
+        for check in pc.CHECKS:
+            if check.when:
+                continue
+            step = pc.read_step(workflows[check.workflow], check.job, check.step)
+            self.assertIsNone(step.condition, check.step)
+            # An unexpected `if:` on an unconditional step: the tag run could skip it.
+            fixture = workflows[check.workflow].replace(
+                f"- name: {check.step}\n", f"- name: {check.step}\n        if: github.event_name == 'workflow_dispatch'\n", 1)
+            if fixture == workflows[check.workflow]:
+                continue
+            with self.subTest(step=check.step), self.assertRaisesRegex(pc.PretagError, "condition differ"):
+                pc.validate_replay({**workflows, check.workflow: fixture})
+
+    def test_aliased_or_anchored_step_values_are_refused(self) -> None:
+        for value in ("*shared", "&shared real", "!!str x", "{a: b}", "[a]"):
+            workflow = ("jobs:\n  job:\n    steps:\n      - name: s\n        env:\n"
+                        f"          TOKEN: {value}\n        run: echo hi\n")
+            with self.subTest(value=value), self.assertRaisesRegex(pc.PretagError, "unsupported scalar"):
+                pc.read_step(workflow, "job", "s")
+        workflow = ("jobs:\n  job:\n    steps:\n      - name: s\n        env:\n"
+                    "          TOKEN: plain\n          OTHER: 'quoted'\n        run: echo hi\n")
+        self.assertEqual(pc.read_step(workflow, "job", "s").env, {"TOKEN": "plain", "OTHER": "quoted"})
 
     def test_real_workflow_phase_guard_order_and_replay(self) -> None:
         workflows = {name: (pc.ROOT / ".github/workflows" / name).read_text()

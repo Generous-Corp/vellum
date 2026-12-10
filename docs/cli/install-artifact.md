@@ -40,6 +40,7 @@ never reaches `sh`:
 ```sh
 vellum_install_dir="${VELLUM_INSTALL_DIR:-$HOME/.local}" &&
 case "$vellum_install_dir" in
+  *:*) echo "VELLUM_INSTALL_DIR must not contain a colon: it would split PATH" >&2; false ;;
   "~") vellum_install_dir="$HOME" ;;
   "~/"*) vellum_install_dir="$HOME/${vellum_install_dir#\~/}" ;;
   /*) ;;
@@ -86,6 +87,7 @@ bootstrap file, and verify them before execution:
 ```sh
 vellum_install_dir="${VELLUM_INSTALL_DIR:-$HOME/.local}" &&
 case "$vellum_install_dir" in
+  *:*) echo "VELLUM_INSTALL_DIR must not contain a colon: it would split PATH" >&2; false ;;
   "~") vellum_install_dir="$HOME" ;;
   "~/"*) vellum_install_dir="$HOME/${vellum_install_dir#\~/}" ;;
   /*) ;;

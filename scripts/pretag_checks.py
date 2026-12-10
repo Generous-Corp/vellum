@@ -66,6 +66,11 @@ class Check:
     # Run only when this earlier output has this value (the step's own `if:`).
     when: tuple[str, str] | None = None
 
+    @property
+    def condition(self) -> str | None:
+        """The step's own `if:` the workflow must carry; None means it must have none."""
+        return f"{self.when[0]} == '{self.when[1]}'" if self.when else None
+
 
 # In order. Each later check may use the outputs of earlier ones.
 CHECKS = (
@@ -266,19 +271,20 @@ def read_step(workflow: str, job: str, name: str) -> Step:
                             index += 1
                             continue
                         raise PretagError(f"{name}: unreadable env line: {block[index].strip()}")
-                    step.env[pair.group(1)] = _scalar(pair.group(2))
+                    step.env[pair.group(1)] = _inline_value(
+                        pair.group(2), [], f"{name} env {pair.group(1)}")
                     index += 1
                 continue
             if key == "id":
-                step.id = _scalar(value)
+                step.id = _inline_value(value, [], f"{name} id")
             elif key == "shell":
-                step.shell = _scalar(value)
+                step.shell = _inline_value(value, [], f"{name} shell")
                 if step.shell != "bash":
                     raise PretagError(f"{name}: shell {step.shell!r} cannot be replayed (only `bash`)")
             elif key == "working-directory":
                 raise PretagError(f"{name}: `working-directory` cannot be replayed from the checkout root")
             elif key == "if":
-                step.condition = _scalar(value)
+                step.condition = _inline_value(value, [], f"{name} if")
             index += 1
         if not found_run:
             raise PretagError(f"{name}: has no `run` block")
@@ -296,10 +302,10 @@ def validate_replay(workflows: dict[str, str]) -> None:
         if step.position <= positions.get(key, -1):
             raise PretagError(f"{check.step}: workflow and replay order differ")
         positions[key] = step.position
-        if check.when:
-            output, value = check.when
-            if step.condition != f"{output} == '{value}'":
-                raise PretagError(f"{check.step}: workflow and replay condition differ")
+        # Every replayed step, gated or not: a condition the replay does not know
+        # about would let the tag run skip a step the replay reported as passed.
+        if step.condition != check.condition:
+            raise PretagError(f"{check.step}: workflow and replay condition differ")
 
 
 def resolve(text: str, expressions: dict[str, str], where: str) -> str:
@@ -356,7 +362,7 @@ class Runner:
 
     def run(self, check: Check, workflow: str) -> bool:
         step = read_step(workflow, check.job, check.step)
-        if check.when and step.condition != f"{check.when[0]} == '{check.when[1]}'":
+        if step.condition != check.condition:
             raise PretagError(f"{check.step}: workflow and replay condition differ")
         if check.when and check.when[0] not in self.expressions:
             raise PretagError(f"{check.step}: phase output is unresolved")
