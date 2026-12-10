@@ -1,0 +1,79 @@
+name: Vellum merge-ahead reporter
+
+# This workflow is deliberately separate from the executor. It receives only
+# validated artifacts from a completed executor run and never checks out or
+# executes a PR ref. Its status token therefore cannot be used to run
+# untrusted PR code; the executor has no status-writing permission.
+on:
+  workflow_run:
+    workflows: [Vellum merge-ahead executor]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  statuses: write
+
+jobs:
+  report:
+    name: merge-ahead reporter
+    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download executor results
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: merge-ahead-results
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/merge-ahead-results
+
+      - name: Validate results and post merge-ahead statuses
+        env:
+          RESULTS_ROOT: ${{ runner.temp }}/merge-ahead-results
+        run: |
+          set -euo pipefail
+          python3 - "$RESULTS_ROOT" "$RUNNER_TEMP/merge-ahead-statuses.tsv" <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          output = Path(sys.argv[2])
+          checks = {"ctest-classes", "observatory-refuse-report-edit"}
+          rows = {}
+          files = sorted(root.rglob("*.json")) if root.exists() else []
+          if not files:
+              raise SystemExit("executor produced no result artifacts")
+          for path in files:
+              value = json.loads(path.read_text(encoding="utf-8"))
+              if set(value) != {"pr", "head", "base", "check", "passed", "first_error"}:
+                  raise SystemExit(f"invalid result keys in {path.name}")
+              if (type(value["pr"]) is not int or value["pr"] <= 0 or
+                      not all(isinstance(value[key], str) and re.fullmatch(r"[0-9a-f]{40}", value[key])
+                              for key in ("head", "base")) or
+                      value["check"] not in checks or not isinstance(value["passed"], bool) or
+                      not isinstance(value["first_error"], str) or len(value["first_error"]) > 4000):
+                  raise SystemExit(f"invalid result schema in {path.name}")
+              rows.setdefault((value["pr"], value["head"]), []).append(value)
+          with output.open("w", encoding="utf-8") as stream:
+              for (pr, head), values in sorted(rows.items()):
+                  by_check = {value["check"]: value for value in values}
+                  if set(by_check) != checks:
+                      raise SystemExit(f"missing check result for PR {pr}")
+                  failed = next((by_check[name] for name in sorted(checks) if not by_check[name]["passed"]), None)
+                  state = "failure" if failed else "success"
+                  description = (f"failed: {failed['check']}" if failed else "cheap checks passed")
+                  if failed and failed["first_error"]:
+                      description += f": {failed['first_error'][:100]}"
+                  stream.write(f"{pr}\t{head}\t{state}\t{description[:140]}\n")
+          PY
+          while IFS=$'\t' read -r pr head state description; do
+            [ -n "$pr" ] || continue
+            gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$head" \
+              -f state="$state" -f context=merge-ahead -f description="$description" \
+              -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/${{ github.event.workflow_run.id }}"
+          done < "$RUNNER_TEMP/merge-ahead-statuses.tsv"

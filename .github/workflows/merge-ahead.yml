@@ -1,0 +1,146 @@
+name: Vellum merge-ahead executor
+
+# Threat model: this job runs the two cheap checks in each open PR tree after
+# merging the current main, so a newly landed rule is found before merge queue
+# admission. It stays in sandboxed CI with read-only repository access and no
+# injected credentials. The status writer is a separate workflow_run job: it only validates
+# these JSON artifacts and calls the status API; it never checks out or runs PR
+# code, so a PR cannot turn the reporting credential into an execution token.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Optional open PR number to check"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vellum-merge-ahead-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  execute:
+    name: merge-ahead executor
+    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
+    timeout-minutes: 30
+    steps:
+      - name: Check out trusted main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select open PR heads
+        id: prs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_PR: ${{ inputs.pr || '' }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" \
+            > "$RUNNER_TEMP/merge-ahead-open-prs.json"
+          python3 - "$RUNNER_TEMP/merge-ahead-open-prs.json" "$RUNNER_TEMP/merge-ahead-prs.tsv" <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          rows = json.loads(open(sys.argv[1], encoding="utf-8").read())
+          requested = os.environ["REQUESTED_PR"].strip()
+          if requested and not re.fullmatch(r"[1-9][0-9]*", requested):
+              raise SystemExit("workflow_dispatch pr must be a positive integer")
+          selected = []
+          for row in rows:
+              if row.get("base", {}).get("ref") != "main" or row.get("draft"):
+                  continue
+              number = row.get("number")
+              if requested and str(number) != requested:
+                  continue
+              labels = {label.get("name") for label in row.get("labels", [])}
+              if labels & {"shipyard:hold", "superseded"}:
+                  continue
+              head = row.get("head", {}).get("sha")
+              if not isinstance(number, int) or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head):
+                  continue
+              selected.append((row.get("updated_at", ""), number, head))
+          selected.sort(key=lambda item: item[0], reverse=True)
+          with open(sys.argv[2], "w", encoding="utf-8") as output:
+              for _, number, head in selected[:15]:
+                  output.write(f"{number}\t{head}\n")
+          print(f"selected {min(len(selected), 15)} open PR(s)")
+          PY
+
+      - name: Run cheap checks in merged PR workspaces
+        run: |
+          set -euo pipefail
+          prs_file="$RUNNER_TEMP/merge-ahead-prs.tsv"
+          artifact_root="$RUNNER_TEMP/merge-ahead-results"
+          mkdir -p "$artifact_root"
+          main_sha="$(git rev-parse 'refs/remotes/origin/main^{commit}')"
+          while IFS=$'\t' read -r pr head; do
+            [ -n "$pr" ] || continue
+            result_dir="$artifact_root/pr-$pr"
+            mkdir -p "$result_dir"
+            workspace="$RUNNER_TEMP/merge-ahead-workspace-$pr"
+            git fetch --no-tags origin "+refs/pull/$pr/head:refs/remotes/origin/merge-ahead-pr-$pr"
+            git worktree add --detach "$workspace" "refs/remotes/origin/merge-ahead-pr-$pr"
+            check_head="$head"
+            first_error=""
+            if ! git -C "$workspace" -c user.name=merge-ahead -c user.email=merge-ahead@users.noreply.github.com \
+                merge --no-edit --no-ff "refs/remotes/origin/main" >"$RUNNER_TEMP/merge-ahead-merge-$pr.log" 2>&1; then
+              first_error="$(tr '\n' ' ' <"$RUNNER_TEMP/merge-ahead-merge-$pr.log" | cut -c1-4000)"
+            fi
+            run_check() {
+              local check="$1"; shift
+              local output="$RUNNER_TEMP/merge-ahead-$pr-$check.log"
+              local passed=true
+              if [ -n "$first_error" ] || ! (cd "$workspace" && "$@") >"$output" 2>&1; then
+                passed=false
+                if [ -z "$first_error" ]; then
+                  first_error="$(tr '\n' ' ' <"$output" | cut -c1-4000)"
+                fi
+              fi
+              python3 - "$result_dir/$check.json" "$pr" "$check_head" "$main_sha" "$check" "$passed" "$first_error" <<'PY'
+          import json
+          import re
+          import sys
+          path, pr, head, base, check, passed, error = sys.argv[1:]
+          if not re.fullmatch(r"[0-9a-f]{40}", head) or not re.fullmatch(r"[0-9a-f]{40}", base):
+              raise SystemExit("invalid commit id")
+          result = {"pr": int(pr), "head": head, "base": base, "check": check,
+                    "passed": passed == "true", "first_error": error[:4000]}
+          with open(path, "w", encoding="utf-8") as output:
+              json.dump(result, output, sort_keys=True)
+              output.write("\n")
+          PY
+            }
+            run_check ctest-classes python3 scripts/test_ctest_classes.py
+            run_check observatory-refuse-report-edit python3 -I - "$main_sha" <<'PY'
+          import importlib.util
+          from pathlib import Path
+          import sys
+          spec = importlib.util.spec_from_file_location("vellum_observatory", Path("tools/provenance/observatory.py"))
+          if spec is None or spec.loader is None:
+              raise SystemExit("could not load observatory.py")
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          module.refuse_report_edit(Path.cwd(), sys.argv[1])
+          PY
+            git worktree remove --force "$workspace"
+            git update-ref -d "refs/remotes/origin/merge-ahead-pr-$pr" || true
+          done < "$prs_file"
+
+      - name: Upload per-PR merge-ahead results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: merge-ahead-results
+          path: ${{ runner.temp }}/merge-ahead-results
+          if-no-files-found: warn
+          retention-days: 7
