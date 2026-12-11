@@ -7,6 +7,7 @@ import contextlib
 import importlib.util
 import io
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,10 +27,10 @@ class SymbolIntersectionTest(unittest.TestCase):
         argv = ["mirror_symbol_intersection.py", "--old", "pulp", "--new", "vellum",
                 "--namespace", "vellum::runtime", "--mirror", "mirror.dylib", "--native", "native.a", *extra]
         with mock.patch.object(sys, "argv", argv), \
-                mock.patch.object(si, "defined_symbols", lambda a: symbols.get(a, set())), \
+                mock.patch.object(si, "defined_symbols", lambda a, arch: symbols.get(a, set())), \
                 mock.patch.object(si, "demangle", lambda names: set(names)), \
-                mock.patch.object(si, "private_externs", lambda a: 0), \
-                mock.patch.object(si, "objc_classes", lambda a: classes.get(a, set())), \
+                mock.patch.object(si, "private_externs", return_value=0), \
+                mock.patch.object(si, "objc_classes", lambda a, arch: classes.get(a, set())), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return si.main()
 
@@ -66,14 +67,15 @@ class SymbolIntersectionTest(unittest.TestCase):
                                        classes={"mirror.dylib": {"PulpView"}, "native.a": {"VellumMirrorView"}}), 1)
 
     def image_symbols(self, map_text: str, exports: str, image: str = "/p/libprovider.dylib",
-                      returncode: int = 0) -> set[str]:
-        import tempfile
+                      returncode: int = 0, arch: str = "arm64") -> set[str]:
         with tempfile.TemporaryDirectory() as tmp:
             link_map = Path(tmp) / "provider.map"
             link_map.write_text(map_text, encoding="utf-8")
             result = mock.Mock(stdout=exports, stderr="", returncode=returncode)
-            with mock.patch.object(si.subprocess, "run", return_value=result):
-                return si.image_mirror_symbols(image, str(link_map), r"(^|/)libpulp-[^/]*\.a\(")
+            with mock.patch.object(si.subprocess, "run", return_value=result) as run:
+                symbols = si.image_mirror_symbols(image, str(link_map), r"(^|/)libpulp-[^/]*\.a\(", arch, False)
+                self.assertEqual(run.call_args.args[0], ["xcrun", "dyld_info", "-arch", arch, "-exports", image])
+                return symbols
 
     MAP = ("# Path: libprovider.dylib\n# Arch: arm64\n# Object files:\n[  0] linker synthesized\n"
            "[  1] /b/libpulp-runtime.a(log.o)\n[  2] /b/graphics/libvellum-graphics.a(scene.o)\n"
@@ -84,6 +86,17 @@ class SymbolIntersectionTest(unittest.TestCase):
            "# Dead Stripped Symbols:\n<<dead>>\t0x00000010\t[  1] __ZN6vellum7runtime4deadEv\n")
     EXPORTS = ("x [arm64]:\n    -exports:\n        offset      symbol\n"
                "        0x00001000  __ZN6vellum7runtime3logEi\n        0x00001020  __ZN6vellum8graphics5SceneC1Ev\n")
+    INTEL_MAP = (MAP.replace("# Arch: arm64", "# Arch: x86_64").replace("0x00001000", "0x000020A0")
+                 .replace("<<dead>>\t", "<<dead>> \t"))
+    INTEL_EXPORTS = EXPORTS.replace("[arm64]", "[x86_64]").replace("0x00001000", "0x000020a0")
+
+    def test_intel_map_and_exports_must_match_the_slice(self) -> None:
+        self.assertEqual(self.image_symbols(self.INTEL_MAP, self.INTEL_EXPORTS, arch="x86_64"),
+                         {"__ZN6vellum7runtime3logEi"})
+        with self.assertRaisesRegex(si.InspectionError, "expected x86_64, found arm64"):
+            self.image_symbols(self.MAP, self.INTEL_EXPORTS, arch="x86_64")
+        with self.assertRaisesRegex(si.InspectionError, "absent or at another address"):
+            self.image_symbols(self.INTEL_MAP, self.INTEL_EXPORTS.replace("0x000020a0", "0x000020b0"), arch="x86_64")
 
     def test_an_image_contributes_what_it_exports_from_mirror_archives(self) -> None:
         # The native graphics object linked into the same image is not mirror
@@ -92,7 +105,7 @@ class SymbolIntersectionTest(unittest.TestCase):
         self.assertEqual(self.image_symbols(self.MAP, self.EXPORTS), {"__ZN6vellum7runtime3logEi"})
 
     def test_an_image_map_must_be_the_images_own_and_see_mirror_inputs(self) -> None:
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(si.InspectionError):
             self.image_symbols(self.MAP, self.EXPORTS, image="/p/libother.dylib")
         with self.assertRaises(SystemExit):
             self.image_symbols(self.MAP.replace("libpulp-runtime.a", "libsomething.a"), self.EXPORTS)
@@ -115,13 +128,13 @@ class SymbolIntersectionTest(unittest.TestCase):
                 si.find_link_map("/prefix/lib/libprovider.dylib", str(build))
 
     def test_a_failed_or_unrecognised_export_listing_is_an_error(self) -> None:
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(si.InspectionError):
             self.image_symbols(self.MAP, self.EXPORTS, returncode=1)
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(si.InspectionError):
             self.image_symbols(self.MAP, self.EXPORTS + "garbage row\n")
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(si.InspectionError):
             self.image_symbols(self.MAP, "x [arm64]:\n    -exports:\n        offset      symbol\n")
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(si.InspectionError):
             self.image_symbols(self.MAP, self.EXPORTS.replace("[arm64]", "[x86_64]"))
         flags = self.EXPORTS.replace("3logEi\n", "3logEi [weak-def]\n") + \
             "        [re-export] _wgpuCreateInstance (from libdawn)\n"
@@ -139,21 +152,68 @@ class SymbolIntersectionTest(unittest.TestCase):
                     self.image_symbols(broken, self.EXPORTS)
 
     def test_an_image_side_takes_part_in_the_gate(self) -> None:
-        argv = ["mirror_symbol_intersection.py", "--old", "pulp", "--new", "vellum", "--namespace", "vellum::runtime",
-                "--mirror-image", "provider.dylib", "--mirror-map", "provider.map", "--native", "native.a"]
-        for native, expected in (({"vellum::runtime::Kernel::run()"}, 0), ({"vellum::runtime::log(int)"}, 1)):
-            with mock.patch.object(sys, "argv", argv), \
-                    mock.patch.object(si, "image_mirror_symbols", lambda i, m, r: {"vellum::runtime::log(int)"}), \
-                    mock.patch.object(si, "defined_symbols", lambda a: native), \
-                    mock.patch.object(si, "demangle", lambda names: set(names)), \
-                    mock.patch.object(si, "private_externs", lambda a: 0), \
-                    mock.patch.object(si, "objc_classes", lambda a: set()), \
+        with tempfile.TemporaryDirectory() as tmp:
+            arm_map = Path(tmp) / "vellum-skia-dawn-provider-arm64.map"
+            arm_map.write_text(self.MAP.replace("libprovider.dylib", "/tmp/ld/libprovider-arm64.out"))
+            intel_map = Path(tmp) / "vellum-skia-dawn-provider-x86_64.map"
+            intel_map.write_text(self.INTEL_MAP.replace("libprovider.dylib", "/tmp/ld/libprovider-x86_64.out"))
+            argv = ["mirror_symbol_intersection.py", "--old", "pulp", "--new", "vellum", "--namespace", "vellum::runtime",
+                    "--mirror-image", "libprovider.dylib", "--native", "native.a", "--mirror-map", str(arm_map)]
+            mirror = "__ZN6vellum7runtime3logEi"
+            other = "__ZN6vellum7runtime6KernelC1Ev"
+
+            def fake_run(command):
+                if command[1] == "lipo":
+                    return "arm64 x86_64"
+                return self.EXPORTS if command[3] == "arm64" else self.INTEL_EXPORTS
+
+            def fake_demangle(names):
+                return {"vellum::runtime::" + name for name in names}
+
+            with mock.patch.object(si, "run", side_effect=fake_run), \
+                    mock.patch.object(si, "defined_symbols", side_effect=lambda archive, arch:
+                                      {mirror} if arch == "x86_64" else {other}), \
+                    mock.patch.object(si, "demangle", side_effect=fake_demangle), \
+                    mock.patch.object(si, "private_externs", return_value=0), \
+                    mock.patch.object(si, "objc_classes", return_value=set()), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(si.main(), expected)
+                with mock.patch.object(sys, "argv", argv):
+                    self.assertEqual(si.main(), 3)
+                with mock.patch.object(sys, "argv", argv + ["--mirror-map", str(intel_map)]):
+                    self.assertEqual(si.main(), 1)
+
+    def test_a_failed_demangle_is_an_error_even_beside_healthy_inputs(self) -> None:
+        ok = {"mirror.dylib": {"vellum::runtime::log(int)"}, "other.a": {"vellum::runtime::log(int)"},
+              "native.a": {"vellum::runtime::log(int)"}}
+        calls = []
+
+        def filt(command, input, **kwargs):
+            calls.append(input)
+            # The mirror input's demangle fails; the native one is healthy.
+            if "mirror" in input or input == "mirror.dylib":
+                return mock.Mock(stdout="", stderr="boom", returncode=1)
+            return mock.Mock(stdout=input, stderr="", returncode=0)
+
+        names = {"mirror.dylib": {"mirror"}, "native.a": {"vellum::runtime::Kernel::run()"}}
+        argv = ["mirror_symbol_intersection.py", "--old", "pulp", "--new", "vellum", "--namespace",
+                "vellum::runtime", "--mirror", "mirror.dylib", "--native", "native.a"]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(si, "defined_symbols", lambda a, arch: names[a]), \
+                mock.patch.object(si.subprocess, "run", side_effect=filt), \
+                mock.patch.object(si, "private_externs", return_value=0), \
+                mock.patch.object(si, "objc_classes", lambda a, arch: set()), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(si.main(), 3)
+        self.assertIn("c++filt failed", err.getvalue())
+        with mock.patch.object(si.subprocess, "run", return_value=mock.Mock(stdout="", stderr="", returncode=0)):
+            with self.assertRaisesRegex(si.InspectionError, "returned 0 names for 1"):
+                si.demangle({"_x"})
+        with mock.patch.object(si.subprocess, "run", return_value=mock.Mock(stdout="a\nb\n", stderr="", returncode=0)):
+            self.assertEqual(si.demangle({"_x", "_y"}), {"a", "b"})
 
     def test_the_defined_symbol_reader_keeps_only_definitions(self) -> None:
         nm = "__ZN6vellum7runtime3logEi T 10 4\n__ZN6vellum7runtime6KernelC1Ev U\n_local t 0 0\n"
-        result = mock.Mock(stdout=nm)
+        result = mock.Mock(stdout=nm, returncode=0)
         with mock.patch.object(si.subprocess, "run", return_value=result):
             self.assertEqual(si.defined_symbols("x.a"), {"__ZN6vellum7runtime3logEi", "_local"})
 

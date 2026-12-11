@@ -88,7 +88,6 @@ if(VELLUM_HAS_SKIA_DAWN)
         EXPORT_NAME Gpu
         MACOSX_RPATH ON
         INSTALL_RPATH "@loader_path"
-        OSX_ARCHITECTURES arm64
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
 
     target_include_directories(vellum-gpu

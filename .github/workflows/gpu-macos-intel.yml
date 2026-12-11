@@ -1,0 +1,91 @@
+name: Intel macOS qualification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.helper
+  GIT_CONFIG_VALUE_0: ""
+
+jobs:
+  darwin-x64:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - name: Check out Vellum
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # The mirror packager resolves pinned provenance commits.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the locked renderer archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B - <<'PY' > "$RUNNER_TEMP/intel-renderer.txt"
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          from check_renderer_lock import PLATFORM, asset_url, load_lock
+
+          problems = []
+          lock = load_lock(Path.cwd(), problems)
+          if lock is None:
+              sys.exit("\n".join(problems))
+          if lock["builder"]["repository"] != "https://github.com/danielraffel/skia-builder":
+              sys.exit("unexpected Skia builder repository")
+          print(asset_url(lock), lock["platforms"][PLATFORM]["sha256"])
+          PY
+          read -r url sha256 < "$RUNNER_TEMP/intel-renderer.txt"
+          archive="$RUNNER_TEMP/intel-skia.zip"
+          curl --fail --location --silent --show-error --retry 12 --retry-max-time 180 \
+            --retry-all-errors --continue-at - --output "$archive" "$url"
+          printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c -
+          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
+
+      - name: Build and check Intel binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-intel -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DVELLUM_BUILD_TESTS=ON \
+            -DVELLUM_ENABLE_AUTHORING=OFF \
+            -DVELLUM_REQUIRE_GPU=ON \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
+            -DVELLUM_ENABLE_MIRROR=ON
+          cmake --build build-intel --parallel 2 --target \
+            vellum-gpu vellum-mirror-view-core-image \
+            vellum-dawn-provider-topology-test vellum-legacy-config-caller-test \
+            vellum-framework-modifier-keys-test
+          for image in build-intel/libvellum-skia-dawn-provider-*.dylib \
+                       build-intel/libvellum-mirror-view-core-*.dylib \
+                       build-intel/graphics/libvellum-gpu.dylib \
+                       build-intel/vellum-dawn-provider-topology-test \
+                       build-intel/vellum-legacy-config-caller-test \
+                       build-intel/tools/framework-tests/vellum-framework-modifier-keys-test; do
+            archs="$(lipo -archs "$image")"
+            printf '%s: %s\n' "$image" "$archs"
+            test "$archs" = x86_64
+          done
+
+      - name: Run Intel GPU and framework checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          for check in vellum.dawn-provider-bootstrap vellum.dawn-provider-topology \
+                       vellum.legacy-config-caller vellum.provider-exports-in-tree \
+                       vellum.framework.modifier-keys; do
+            ctest --test-dir build-intel --output-on-failure --no-tests=error \
+              -R "^${check//./[.]}$"
+          done

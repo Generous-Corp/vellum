@@ -42,11 +42,26 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from macho_proof import (InspectionError, MAP_RECORD, architectures, export_rows,
+                         map_header, maps_by_arch, match_map)
+
 DEFINED = set("TtDdBbSsCcGgRrVvWwIiUu") - set("Uu")
 
 
-def defined_symbols(archive: str) -> set[str]:
-    out = subprocess.run(["nm", "-U", "-P", archive], capture_output=True, text=True, errors="replace").stdout
+def run(command: list[str]) -> str:
+    result = subprocess.run(command, capture_output=True, text=True, errors="replace")
+    if result.returncode:
+        raise InspectionError(f"{' '.join(command)} failed: {result.stderr.strip()[:400]}")
+    return result.stdout
+
+
+def arch_flag(arch: str | None) -> list[str]:
+    return ["-arch", arch] if arch else []
+
+
+def defined_symbols(archive: str, arch: str | None = None) -> set[str]:
+    out = run(["nm", *arch_flag(arch), "-U", "-P", archive])
     names = set()
     for line in out.splitlines():
         fields = line.split()
@@ -55,8 +70,8 @@ def defined_symbols(archive: str) -> set[str]:
     return names
 
 
-def private_externs(archive: str) -> int:
-    out = subprocess.run(["nm", "-m", archive], capture_output=True, text=True, errors="replace").stdout
+def private_externs(archive: str, arch: str | None = None) -> int:
+    out = run(["nm", *arch_flag(arch), "-m", archive])
     return sum(1 for line in out.splitlines() if "private external" in line and "(undefined)" not in line)
 
 
@@ -66,9 +81,9 @@ def private_externs(archive: str) -> int:
 OBJC_CLASS_NAME = re.compile(r"^[0-9a-f]+\s+0x[0-9a-f]+\s+_OBJC_CLASS_\$_(\S+)$")
 
 
-def objc_classes(archive: str) -> set[str]:
+def objc_classes(archive: str, arch: str | None = None) -> set[str]:
     """Class names from `otool -oV`'s `__objc_classlist` metadata (metaclasses share the name)."""
-    out = subprocess.run(["otool", "-oV", archive], capture_output=True, text=True, errors="replace").stdout
+    out = run(["otool", *arch_flag(arch), "-oV", archive])
     names = set()
     in_classlist = False
     for line in out.splitlines():
@@ -82,10 +97,7 @@ def objc_classes(archive: str) -> set[str]:
 
 
 MAP_OBJECT = re.compile(r"^\[ *(\d+)\] (\S.*)$")
-MAP_RECORD = re.compile(r"^(0x[0-9A-F]+|<<dead>>)\t0x[0-9A-F]+\t\[ *(\d+)\] (\S.*)$")
-MAP_SECTION = re.compile(r"^0x[0-9A-F]+\t0x[0-9A-F]+\t\S+\t\S+$")
-EXPORT_ROW = re.compile(r"^\s+0x[0-9A-Fa-f]+\s+(\S+)(?:\s+\[[^\]]*\])*$")
-REEXPORT_ROW = re.compile(r"^\s+\[re-export\]\s+\S+.*$")
+MAP_SECTION = re.compile(r"^0x[0-9A-Fa-f]+\t0x[0-9A-Fa-f]+\t\S+\t\S+$")
 
 
 def map_output(link_map: str) -> str:
@@ -109,18 +121,22 @@ def find_link_map(image: str, directory: str) -> str:
     return found[0]
 
 
-def read_map(link_map: str) -> tuple[dict[int, str], list[tuple[int, str]]]:
-    """(input files by index, kept symbol records) from an ld -map file.
+def read_map(link_map: str, arch: str) -> tuple[str, dict[int, str], list[tuple[int, str, int]]]:
+    """Output path, indexed inputs and kept symbols from one ld -map file.
     Every input-file, section and symbol record must parse, each symbol must
     name a listed input, and the map must end with a newline: a malformed or
     truncated map is an error, not a smaller measurement."""
-    text = open(link_map, "rb").read().decode("utf-8", errors="replace")
+    text = Path(link_map).read_bytes().decode("utf-8", errors="replace")
     if not text.endswith("\n"):
         raise SystemExit(f"error: {link_map} is truncated")
+    lines = text[:-1].split("\n")
+    output, found = map_header(link_map, lines[0], lines[1] if len(lines) > 1 else "")
+    if found != arch:
+        raise InspectionError(f"{link_map}: expected {arch}, found {found}")
     objects: dict[int, str] = {}
-    kept: list[tuple[int, str]] = []
+    kept: list[tuple[int, str, int]] = []
     section = None
-    for number, line in enumerate(text[:-1].split("\n"), 1):
+    for number, line in enumerate(lines, 1):
         if line in ("# Object files:", "# Sections:", "# Symbols:", "# Dead Stripped Symbols:"):
             section = line
             continue
@@ -136,61 +152,48 @@ def read_map(link_map: str) -> tuple[dict[int, str], list[tuple[int, str]]]:
                 raise SystemExit(f"error: {link_map}:{number}: malformed section record")
         elif section in ("# Symbols:", "# Dead Stripped Symbols:"):
             m = MAP_RECORD.match(line)
-            if not m or (m.group(1) == "<<dead>>") != (section == "# Dead Stripped Symbols:") \
+            if not m or m.group(1).startswith("<<dead>>") != (section == "# Dead Stripped Symbols:") \
                     or int(m.group(2)) not in objects:
                 raise SystemExit(f"error: {link_map}:{number}: malformed symbol record")
             if section == "# Symbols:":
-                kept.append((int(m.group(2)), m.group(3)))
+                kept.append((int(m.group(2)), m.group(3), int(m.group(1), 16)))
         else:
             raise SystemExit(f"error: {link_map}:{number}: record outside any section")
     if not objects or not kept:
         raise SystemExit(f"error: {link_map} lists no inputs or no symbols")
-    return objects, kept
+    return output, objects, kept
 
 
-def image_exports(image: str) -> set[str]:
-    """The symbols `image` exports, from a complete `dyld_info -exports`
-    listing. A failed command or an unrecognised row is an error."""
-    result = subprocess.run(["xcrun", "dyld_info", "-exports", image], capture_output=True, text=True,
-                            errors="replace")
-    if result.returncode != 0:
-        raise SystemExit(f"error: dyld_info -exports {image} failed: {result.stderr.strip()[:400]}")
-    lines = [line for line in result.stdout.splitlines() if line.strip()]
-    if len(lines) < 2 or not lines[0].endswith("[arm64]:") or lines[1].strip() != "-exports:":
-        raise SystemExit(f"error: dyld_info -exports {image}: not one arm64 export listing")
-    exported: set[str] = set()
-    for line in lines[2:]:
-        if line.split() == ["offset", "symbol"] or REEXPORT_ROW.match(line):
-            continue
-        m = EXPORT_ROW.match(line)
-        if not m:
-            raise SystemExit(f"error: dyld_info -exports {image}: unrecognised row: {line.strip()[:200]}")
-        exported.add(m.group(1))
-    if not exported:
-        raise SystemExit(f"error: dyld_info -exports {image} listed no exports")
-    return exported
-
-
-def image_mirror_symbols(image: str, link_map: str, inputs: str) -> set[str]:
+def image_mirror_symbols(image: str, link_map: str, inputs: str, arch: str, universal: bool) -> set[str]:
     """The symbols `image` exports whose kept definition in `link_map` comes
     from an input file matching `inputs`. The map must be the image's own."""
-    if Path(map_output(link_map)).name != Path(image).name:
-        raise SystemExit(f"error: {link_map} is not the link map of {image}")
-    objects, kept = read_map(link_map)
+    output, objects, kept = read_map(link_map, arch)
+    exports = {name: offset for name, offset, _ in export_rows(run, image, arch) if offset is not None}
+    locations: dict[str, set[int]] = {}
+    for _, name, offset in kept:
+        locations.setdefault(name, set()).add(offset)
+    match_map(link_map, output, image, arch, universal, exports, locations)
     pattern = re.compile(inputs)
     mirror_inputs = {index for index, path in objects.items() if pattern.search(path)}
     if not mirror_inputs:
         raise SystemExit(f"error: no input of {link_map} matches {inputs!r}; the measurement is blind")
-    from_mirror = {name for index, name in kept if index in mirror_inputs}
-    return from_mirror & image_exports(image)
+    return {name for index, name, offset in kept if index in mirror_inputs and exports.get(name) == offset}
 
 
 def demangle(names: set[str]) -> set[str]:
     if not names:
         return set()
     ordered = sorted(names)
-    out = subprocess.run(["c++filt", "-_"], input="\n".join(ordered), capture_output=True, text=True, errors="replace").stdout
-    return set(out.splitlines())
+    result = subprocess.run(["c++filt", "-_"], input="\n".join(ordered), capture_output=True, text=True,
+                            errors="replace")
+    # A failed demangle must not shrink the set: the colliding names could be
+    # the ones lost while healthy inputs keep both sides non-empty.
+    if result.returncode:
+        raise InspectionError(f"c++filt failed: {result.stderr.strip()[:400]}")
+    demangled = result.stdout.splitlines()
+    if len(demangled) != len(ordered):
+        raise InspectionError(f"c++filt returned {len(demangled)} names for {len(ordered)} symbols")
+    return set(demangled)
 
 
 def main() -> int:
@@ -201,9 +204,10 @@ def main() -> int:
                         help="a shared namespace to compare, spelled with --new (repeatable)")
     parser.add_argument("--mirror", nargs="+", default=[])
     parser.add_argument("--mirror-image", help="one image holding the mirror's units with other code")
-    parser.add_argument("--mirror-map", help="that image's link map (ld -map)")
+    parser.add_argument("--mirror-map", action="append", help="that image's link map (one per architecture)")
     parser.add_argument("--mirror-map-dir",
-                        help="or a directory holding it: the one map written for the image is used")
+                        help="or a directory holding it: the one map written for the image is used "
+                             "(one map only, so a universal image needs one --mirror-map per architecture)")
     parser.add_argument("--mirror-inputs", default=r"(^|/)libpulp-[^/]*\.a\(",
                         help="regex over the map's input files that marks mirror code")
     parser.add_argument("--native", nargs="+", required=True)
@@ -216,26 +220,37 @@ def main() -> int:
     parser.add_argument("--expect-objc-classes", type=int,
                         help="control: the mirror archives must define exactly this many Objective-C classes")
     args = parser.parse_args()
-    if args.mirror_image and args.mirror_map_dir and not args.mirror_map:
-        args.mirror_map = find_link_map(args.mirror_image, args.mirror_map_dir)
-    if bool(args.mirror_image) != bool(args.mirror_map) or not (args.mirror or args.mirror_image):
+    if bool(args.mirror_image) != bool(args.mirror_map or args.mirror_map_dir) or not (args.mirror or args.mirror_image):
         parser.error("give --mirror archives, or --mirror-image with --mirror-map or --mirror-map-dir")
+    try:
+        if not args.mirror_image:
+            return compare(args, None)
+        archs = architectures(run, args.mirror_image)
+        maps = args.mirror_map or [find_link_map(args.mirror_image, args.mirror_map_dir)]
+        by_arch = maps_by_arch(maps, archs)
+        results = [compare(args, arch, by_arch[arch], len(archs) > 1) for arch in archs]
+        return max(results)
+    except (InspectionError, OSError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 3
 
+
+def compare(args, arch, link_map=None, universal=False) -> int:
     old = re.compile(rf"(?<![\w]){re.escape(args.old)}::")
     under = re.compile("|".join(rf"(?<![\w]){re.escape(ns)}::" for ns in args.namespace))
-    mirror = {old.sub(f"{args.new}::", s) for a in args.mirror for s in demangle(defined_symbols(a))}
+    mirror = {old.sub(f"{args.new}::", s) for a in args.mirror for s in demangle(defined_symbols(a, arch))}
     if args.mirror_image:
         mirror |= {old.sub(f"{args.new}::", s) for s in demangle(
-            image_mirror_symbols(args.mirror_image, args.mirror_map, args.mirror_inputs))}
-    native = {s for a in args.native for s in demangle(defined_symbols(a))}
+            image_mirror_symbols(args.mirror_image, link_map, args.mirror_inputs, arch, universal))}
+    native = {s for a in args.native for s in demangle(defined_symbols(a, arch))}
     mirror = {s for s in mirror if under.search(s)}
     native = {s for s in native if under.search(s)}
     if args.plant and mirror:
         native.add(sorted(mirror)[0])
     shared = sorted(mirror & native)
     mirror_classes = {c for a in args.mirror + ([args.mirror_image] if args.mirror_image else [])
-                      for c in objc_classes(a)}
-    native_classes = {c for a in args.native for c in objc_classes(a)}
+                      for c in objc_classes(a, arch)}
+    native_classes = {c for a in args.native for c in objc_classes(a, arch)}
     if args.old_class_prefix and args.new_class_prefix:
         respelled = {args.new_class_prefix + c[len(args.old_class_prefix):] if c.startswith(args.old_class_prefix)
                      else c for c in mirror_classes}
@@ -244,15 +259,17 @@ def main() -> int:
     shared_classes = sorted(respelled & native_classes)
     report = {"namespaces": args.namespace, "mirror_defined": len(mirror), "native_defined": len(native),
               "intersection": len(shared), "examples": shared[:20], "planted": args.plant,
-              "private_externs": {"mirror": sum(private_externs(a) for a in args.mirror
+              "private_externs": {"mirror": sum(private_externs(a, arch) for a in args.mirror
                                                 + ([args.mirror_image] if args.mirror_image else [])),
-                                  "native": sum(private_externs(a) for a in args.native)},
+                                  "native": sum(private_externs(a, arch) for a in args.native)},
               "objc_classes": {"mirror": sorted(mirror_classes), "native": sorted(native_classes),
                                "shared_after_rename": shared_classes}}
+    if arch:
+        report["architecture"] = arch
     if args.list_unrenamed_c:
         c_symbols = set()
         for archive in args.mirror:
-            out = subprocess.run(["nm", "-gU", "-P", archive], capture_output=True, text=True, errors="replace").stdout
+            out = run(["nm", *arch_flag(arch), "-gU", "-P", archive])
             for line in out.splitlines():
                 fields = line.split()
                 if len(fields) >= 2 and len(fields[1]) == 1 and fields[1] in DEFINED:
