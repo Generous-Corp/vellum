@@ -1588,6 +1588,37 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertIsNotNone(body, f"gpu-macos.yml: {job} is missing")
         assert_gpu_local_runner_policy(gpu)
 
+    @staticmethod
+    def parse_workflow_yaml(text: str):
+        """Parse YAML with PyYAML when present. The gpu-macos runner has none,
+        and this test must run there, so fall back to the system Ruby's Psych
+        (same YAML 1.1 rules). With neither parser, the test cannot judge."""
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+        if yaml is not None:
+            try:
+                return yaml.safe_load(text)
+            except yaml.YAMLError as error:
+                raise ValueError(str(error)) from error
+        ruby = shutil.which("ruby")
+        if ruby is None:
+            raise unittest.SkipTest("neither PyYAML nor ruby is available to parse the workflow")
+        done = subprocess.run(
+            [ruby, "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read))"],
+            input=text, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            raise ValueError(done.stderr.strip())
+        return json.loads(done.stdout)
+
+    @staticmethod
+    def dump_mapping(mapping: dict) -> str:
+        """`key: value` lines, booleans lowercase, as yaml.safe_dump writes them."""
+        return "\n".join(
+            f"{key}: {str(value).lower() if isinstance(value, bool) else value}"
+            for key, value in sorted(mapping.items()))
+
     INTEL_STEPS = ("Check out Vellum", "Verify the locked renderer archive",
                    "Build and check Intel binaries", "Run Intel GPU and framework checks")
 
@@ -1597,17 +1628,16 @@ class RunnerPolicyTests(unittest.TestCase):
         anything: a skipped job or step, an ignored failure, or a missing
         command. Validated on the parsed YAML, so a quoted key, extra
         whitespace before the colon or flow style cannot hide a condition."""
-        import yaml
-
         problems = []
         try:
-            doc = yaml.safe_load(workflow)
-        except yaml.YAMLError as error:
+            doc = cls.parse_workflow_yaml(workflow)
+        except ValueError as error:
             return [f"not valid YAML: {error}"]
         if not isinstance(doc, dict):
             return ["workflow is not a mapping"]
         # YAML 1.1 parses the bare key `on` as the boolean True.
-        triggers = doc.get("on", doc.get(True))
+        # (Ruby's Psych, the fallback parser, names it "true".)
+        triggers = doc.get("on", doc.get(True, doc.get("true")))
         if not (isinstance(triggers, dict) and set(triggers) == {"workflow_dispatch"}):
             problems.append("not dispatch-only")
         if doc.get("permissions") != {"contents": "read"}:
@@ -1633,7 +1663,7 @@ class RunnerPolicyTests(unittest.TestCase):
                 if key in step:
                     problems.append(f"step {name!r} sets {key}")
             steps[name] = "\n".join(str(value) for value in (step.get("run"), step.get("with")) if value) \
-                if name != "Check out Vellum" else yaml.safe_dump(step.get("with") or {})
+                if name != "Check out Vellum" else cls.dump_mapping(step.get("with") or {})
         for name in cls.INTEL_STEPS:
             if name not in steps:
                 problems.append(f"step {name!r} is missing")
