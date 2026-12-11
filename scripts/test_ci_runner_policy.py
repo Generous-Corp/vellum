@@ -2183,37 +2183,47 @@ class RunnerPolicyTests(unittest.TestCase):
                     self.assertEqual(evaluate_actions_expression(sterile_expression, context),
                                      evaluate_actions_expression(gpu_expression, context))
 
-    def test_intel_macos_is_a_standalone_advisory_dispatch(self) -> None:
+    def test_intel_macos_is_a_standalone_qualification_dispatch(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
-        advisory = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
-        self.assertRegex(advisory, r"(?m)^on:\n  workflow_dispatch:\n\npermissions:$")
-        jobs = workflow_jobs(advisory)
+        qualification = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        self.assertRegex(qualification, r"(?m)^on:\n  workflow_dispatch:\n\npermissions:$")
+        jobs = workflow_jobs(qualification)
         self.assertEqual(set(jobs), {"darwin-x64"})
         intel = jobs["darwin-x64"]
-        for line in ("    name: darwin-x64", "    runs-on: macos-15-intel",
-                     "    timeout-minutes: 60", "    continue-on-error: true"):
+        for line in ("    runs-on: macos-15-intel", "    timeout-minutes: 60"):
             self.assertIn(line, intel.splitlines())
+        self.assertNotIn("    continue-on-error:", intel)
         self.assertNotIn("    needs:", intel)
         self.assertNotIn("    if:", intel)
         for context in ("gpu-macos-arm64", "sterile-consumer"):
-            self.assertNotIn(context, advisory)
+            self.assertNotIn(context, qualification)
             self.assertIn(context, workflow_jobs(gpu))
         self.assertNotIn("darwin-x64", gpu)
         self.assertNotIn("intel_build", gpu)
-        # The mirror packager proves each unit's pinned commit is in history, so
-        # a shallow checkout cannot package the Intel mirror.
-        self.assertIn("fetch-depth: 0",
-                      job_step_blocks(intel)["Check out full preserved Vellum history without credentials"])
-        build = job_step_blocks(intel)["Build the Intel mirror"]
+        steps = job_step_blocks(intel)
+        self.assertIn("fetch-depth: 0", steps["Check out Vellum"])
+        self.assertIn("test \"$(uname -m)\" = x86_64", steps["Verify the locked renderer archive"])
+        build = steps["Build and check Intel binaries"]
         for argument in ("-DCMAKE_OSX_ARCHITECTURES=x86_64", "-DVELLUM_REQUIRE_GPU=ON",
                          "-DVELLUM_ENABLE_MIRROR=ON", "vellum-gpu", "vellum-mirror-view-core-image"):
             self.assertIn(argument, build)
+        self.assertIn("vellum-framework-modifier-keys-test", build)
         self.assertIn("lipo -archs", build)
+        checks = steps["Run Intel GPU and framework checks"]
+        self.assertIn("vellum.provider-exports-in-tree", checks)
+        self.assertIn("vellum.framework.modifier-keys", checks)
 
     def test_intel_gpu_build_checks_both_default_link_consumers(self) -> None:
-        advisory = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
-        build = job_step_blocks(workflow_jobs(advisory)["darwin-x64"])["Build the Intel mirror"]
+        qualification = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        steps = job_step_blocks(workflow_jobs(qualification)["darwin-x64"])
+        build = steps["Build and check Intel binaries"]
         self.assertIn("-DVELLUM_BUILD_TESTS=ON", build)
+        self.assertIn("vellum-framework-modifier-keys-test", build)
+        checks = steps["Run Intel GPU and framework checks"]
+        for check in ("vellum.dawn-provider-bootstrap", "vellum.dawn-provider-topology",
+                      "vellum.legacy-config-caller", "vellum.provider-exports-in-tree",
+                      "vellum.framework.modifier-keys"):
+            self.assertIn(check, checks)
         root = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
         for target in ("vellum-dawn-provider-topology-test", "vellum-legacy-config-caller-test"):
             with self.subTest(target=target):
@@ -2232,11 +2242,13 @@ class RunnerPolicyTests(unittest.TestCase):
         for block in properties:
             self.assertNotIn("OSX_ARCHITECTURES", block.split())
 
-    def test_arm64_only_provider_audits_are_not_registered_for_an_intel_build(self) -> None:
-        # provider_exports.py rejects any link map that is not `# Arch: arm64`.
+    def test_provider_audits_use_per_slice_maps_for_an_intel_build(self) -> None:
         root = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
-        guard = 'if(APPLE AND NOT VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64")'
+        guard = "        if(APPLE)\n            set(_vellum_provider_map_args)"
         self.assertIn(guard, root)
+        self.assertIn("set(_vellum_provider_map_args)", root)
+        self.assertIn("foreach(_map IN LISTS VELLUM_PROVIDER_LINK_MAPS)", root)
+        self.assertIn('"--provider-map=${_map}"', root)
         # The effective architecture falls back to the compiler's default, and
         # the arm64-pinned design pipeline refuses an x86_64 configure where it is built.
         self.assertRegex(root, r'if\(NOT VELLUM_TARGET_ARCHITECTURE\)\s+set\(VELLUM_TARGET_ARCHITECTURE "\$\{CMAKE_SYSTEM_PROCESSOR\}"\)')
@@ -2244,10 +2256,18 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertRegex(pipeline, r'return\(\)\s+endif\(\)\s+(#[^\n]*\n\s*)*if\(VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64"\)\s+message\(FATAL_ERROR\s+"Vellum: the design pipeline is arm64-only')
         self.assertLess(pipeline.index("the design pipeline is arm64-only"), pipeline.index("add_library(vellum-design-pipeline"))
         block = root[root.index(guard):]
+        provider_block = block[:block.index("\n        add_executable(vellum-legacy-config-caller-test")]
         for name in ("vellum.provider-exports-in-tree", "vellum.provider-public-api",
                      "vellum.provider-dead-strip"):
             with self.subTest(name):
-                self.assertLess(block.index(f"add_test(NAME {name}"), block.index("        endif()"))
+                self.assertIn(f"add_test(NAME {name}", provider_block)
+        reverted = root.replace(
+            guard,
+            '        if(APPLE AND NOT VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64")\n'
+            "            set(_vellum_provider_map_args)",
+            1,
+        )
+        self.assertNotIn(guard, reverted)
 
     def test_destroyed_group_cancellation_cannot_skip_or_satisfy_a_proof(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
