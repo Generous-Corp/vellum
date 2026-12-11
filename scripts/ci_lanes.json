@@ -146,6 +146,16 @@
         }
       },
       {
+        "script": "scripts/test_fetch_pinned_renderer.py",
+        "linux_covered": {
+          "events": [
+            "pull_request",
+            "merge_group"
+          ],
+          "lane": "product-quality"
+        }
+      },
+      {
         "script": "scripts/readme_exec.py",
         "args": [
           "--lint"
@@ -545,6 +555,9 @@
       },
       {
         "script": "scripts/test_readme_exec.py"
+      },
+      {
+        "script": "scripts/test_fetch_pinned_renderer.py"
       },
       {
         "script": "scripts/readme_exec.py",

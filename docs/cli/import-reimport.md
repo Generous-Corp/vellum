@@ -1,17 +1,19 @@
 # Import and reimport
 
-The installed DesignIR backend connects the public Python `vellum` CLI to
-`@vellum/design-ir`. This experimental lane accepts these artifacts:
+The installed DesignIR backend connects the Python `vellum` CLI to
+`@vellum/design-ir`. The [source support manifest](../../product/source-support.yaml)
+records which routes are supported, experimental or unavailable. Check
+`vellum --json doctor` for the installed SDK's target commands. Use an explicit
+source type for experimental adapters and check the import diagnostics for
+materialization losses.
 
-- a credential-free Pulp Figma plugin JSON export with format
-  `2026.05-figma-plugin-v1`, parser `0.1.0`, and compatibility schema `0.3`,
-  containing one audio-free root frame;
-- the actual Pulp `.pulp.zip` container for that contract: exactly one
-  `.pulp.json` scene plus its sibling assets;
-- a local Figma `.fig` file;
-- a Vellum adapter source model containing `source`, `root`, optional `tokens`,
-  `assets`, and `diagnostics` fields;
-- canonical `https://vellum.dev/schemas/design-ir/v1` JSON.
+Supported inputs include canonical `https://vellum.dev/schemas/design-ir/v1`
+JSON and audio-free Pulp Figma plugin JSON or `.pulp.zip`. The Figma route
+accepts format `2026.05-figma-plugin-v1`, parser `0.1.0`, and compatibility
+schema `0.3`. A ZIP contains exactly one `.pulp.json` scene and its sibling
+assets. Local `.fig` files and the frame or state-sequence `figma-plugin` route
+are experimental. The backend also reads adapter source models with `source`,
+`root` and optional `tokens`, `assets` and `diagnostics`.
 
 The `figma` and `figma-plugin` source types both decode the pinned envelope.
 Use `--frame` with a node GUID or a unique case-insensitive frame name to
@@ -68,9 +70,11 @@ assets into the project. It uses no Figma login or network connection.
 Zstd-compressed saves require Node.js 22.15 or newer. Decoded content follows
 the materialization limits described above.
 
-The macOS native SDK also imports local v0 TSX, Pencil and OpenPencil node-tree
-JSON (including `.pen` files), Google Stitch screens, and Google DESIGN.md token
-specifications.
+Experimental macOS native SDK routes cover local v0 TSX, Pencil and OpenPencil
+node-tree JSON (including `.pen` files), Google Stitch screens and Google
+DESIGN.md tokens. Stitch accepts recorded screen JSON or an explicitly selected
+Stitch HTML export. The HTML fallback keeps visible text and reports
+`ir.fallback-used`.
 
 ```sh
 vellum import v0 ./panel.tsx
@@ -178,7 +182,7 @@ traversal, absolute/drive/backslash paths, links and special files, duplicate or
 case-colliding names, unsupported compression, missing or multiple scene files,
 and archives outside bounded member, byte, or compression-ratio limits. Vellum
 stores the original archive and extracted scene as immutable snapshots. The
-archive SHA-256—not merely the scene JSON hash—drives revision identity and is
+archive SHA-256 drives revision identity and is
 recorded in the import lock, report, and snapshot provenance. Asset hashes are
 still checked after extraction on import and every reimport.
 
@@ -199,27 +203,10 @@ node scripts/generate_pulp_figma_fixture.mjs \
   --output-dir fixtures/design-ir
 ```
 
-The machine-readable route contract is
-[`product/source-support.yaml`](../../product/source-support.yaml). HTML and
-Claude Design have an implemented experimental dispatcher path, but remain
-marked unavailable there until the real-browser and same-run GPU proof gate is
-closed; they are never silently treated as a Figma or JSON source.
-
-With an installed web-capable SDK, the bounded route is:
-
-```sh
-vellum import --project . --source-type html ./design/index.html --as landing
-vellum reimport --project . --source ./design/index.html --as landing
-```
-
-Use `--interaction-plan FILE` when the source requires deterministic bounded
-click, focus, input, or key actions. Without a plan, the route records one
-initial-document snapshot.
-
 For the current deterministic Figma route:
 
 1. Install the existing **Design for Pulp** Figma plugin using its
-   [step-by-step guide](https://github.com/danielraffel/pulp/blob/main/docs/guides/figma-plugin.md).
+   [step-by-step guide](https://github.com/Generous-Corp/pulp/blob/main/docs/guides/figma-plugin.md).
 2. Select one frame in Figma and choose **Export to Pulp**.
 3. Pass the downloaded `.pulp.json` or `.pulp.zip` directly to Vellum. Do not
    unpack or rewrite it.
@@ -261,6 +248,8 @@ ui/generated/                           materialized UI and resolved bindings
 src/, components/, native/              developer-owned and never rewritten
 ```
 
+## Generated file drift
+
 Inspect active generated state without changing it:
 
 ```sh
@@ -277,7 +266,10 @@ and materialization code used by import/reimport entirely in memory.
 Each difference has a deterministic path, kind (`missing`, `modified`, or
 `unexpected`), byte sizes, and SHA-256 identities; neither operation repairs
 generated output. Use `reimport` to accept a new source or rematerialize an
-unchanged one.
+unchanged one. Use Git diffs for code changes and
+[PNG capture and comparison](capture.md) for changes in the rendered UI.
+
+## Reimport conflicts
 
 Edit `design/overlays/main.authored.json` to add bindings, reviewed aliases,
 structured visual overrides, semantic tokens, or theme overrides. Reimport
@@ -325,25 +317,31 @@ unchanged-reimport path), and exercises the rejected-conflict path.
 archive security matrix, including mutation and immutable-snapshot negative
 controls.
 
-### Agent HTML and Claude preflight
+## Illustrator conversion
 
-Phase 5A-P.5 now owns a dependency-free admission boundary for future HTML and
-Claude Design imports. `cli/vellum_html_source.py` fingerprints a local `.html`
-or `.htm` entrypoint as either `generic-html-v1` or `claude-design-v1`, records
-producer markers, and discovers only local relative script, stylesheet, image,
-font, and resource references. Remote, `data:`, and `blob:` URLs are never
-copied. Traversal, backslash, missing-file, symlink, size, count, and total-tree
-violations fail closed. `stage_html_source` copies the entrypoint and the
-discovered files into a fresh contained directory and returns content-addressed
-dependency receipts.
+`vellum import illustrator artwork.ai` converts one page of PDF-compatible
+`.ai` or `.pdf` to SVG and writes a provenance receipt. It needs Poppler's
+`pdftocairo` on PATH or an executable selected with `VELLUM_PDF_TO_SVG`.
+This is a file conversion step. The Illustrator source remains unavailable in
+the support manifest until a real converter runs in an installed journey.
+Existing tests use a stand-in converter.
 
-The public `vellum import --source-type html FILE` and
-`vellum import --source-type claude-design FILE` routes now stage the admitted
-tree, execute one bounded isolated-Chromium capture, localize captured assets,
-and send that single envelope through the existing immutable DesignIR import
-transaction. `--interaction-plan FILE` may provide a validated bounded plan;
-without it, import takes one deterministic initial-document snapshot. The
-source snapshot retains the original HTML bytes, producer fingerprint, and
-dependency receipts. The source-support rows remain unavailable until a real
-browser run and same-run Skia/Dawn output proof have been recorded; the route
-must fail closed when the exact browser or backend capability is absent.
+## Claude Design and local HTML capture
+
+The bounded capture path accepts a local HTML entry point and its relative
+CSS, JavaScript and assets. Claude Design React exports must satisfy the
+Claude Design fingerprint and provide that entry point. An arbitrary React
+project has no importer. Preflight fingerprints the entry and stages a
+bounded local source tree. Remote, `data:` and `blob:` URLs are never copied.
+Traversal, backslash, missing-file, symlink, size, count and total-tree
+violations fail closed.
+
+The `html` and `claude-design` source types take one isolated Chromium capture
+and pass the localized assets and capture envelope to the DesignIR backend.
+The SDK needs its browser capture payload, the import backend and a compatible
+browser. A missing SDK capability can return `capability_unavailable`.
+`--interaction-plan FILE` can supply bounded input actions. Without a plan,
+capture records the initial document. The snapshot retains the original HTML
+bytes, producer fingerprint and dependency receipts. Both routes stay
+unavailable for Vellum publication in the support manifest until a real browser
+and native Skia/Dawn output are verified in the same run.

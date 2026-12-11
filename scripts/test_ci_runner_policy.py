@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 from pathlib import Path
 
 
@@ -415,7 +416,7 @@ PULP_API_READER_GIT_CALLS = {
 # backslash continuation inside a word, a glued `os.system` argument, a
 # value written to a file for a later step), so any change to the reader is
 # a reviewed change to this digest. The checks below only explain a failure.
-PULP_API_READER_SHA256 = "ed364eefd9665266bbcd8ce4e72d72b4aa7be2032822affd1df13b5b716632e7"
+PULP_API_READER_SHA256 = "465a71eb2f1e7d6047df9b834a36280a8feeccf31b6cdf9a38c6b3b5edace619"
 # The reader reshapes the GitHub responses it fetched through this script, so
 # the script is part of the reader: it is pinned byte for byte like the step
 # and must carry no transport of its own (every read stays a gh call above).
@@ -1132,6 +1133,10 @@ def tracing_step_run() -> str:
     raise AssertionError(f"gpu-macos.yml has no step named {TRACING_STEP}")
 
 
+class ParserUnavailable(RuntimeError):
+    """No YAML parser is available, so a workflow cannot be verified."""
+
+
 class TracingStepTests(unittest.TestCase):
     def test_the_tracing_configure_generates_ninja_files(self) -> None:
         # tools/tracing/check_tracing.py reads build.ninja; the runner's
@@ -1662,6 +1667,155 @@ class RunnerPolicyTests(unittest.TestCase):
             body = workflow_jobs(gpu).get(job)
             self.assertIsNotNone(body, f"gpu-macos.yml: {job} is missing")
         assert_gpu_local_runner_policy(gpu)
+
+    @staticmethod
+    def parse_workflow_yaml(text: str):
+        """Parse YAML with PyYAML when present. The gpu-macos runner has none,
+        and this test must run there, so fall back to the system Ruby's Psych
+        (same YAML 1.1 rules). With neither parser the policy cannot be
+        checked, so that is a failure (a ParserUnavailable problem), never a skip."""
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+        if yaml is not None:
+            try:
+                return yaml.safe_load(text)
+            except yaml.YAMLError as error:
+                raise ValueError(str(error)) from error
+        ruby = shutil.which("ruby")
+        if ruby is None:
+            raise ParserUnavailable("neither PyYAML nor ruby is available to parse the workflow")
+        done = subprocess.run(
+            [ruby, "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read))"],
+            input=text, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            raise ValueError(done.stderr.strip())
+        return json.loads(done.stdout)
+
+    @staticmethod
+    def dump_mapping(mapping: dict) -> str:
+        """`key: value` lines, booleans lowercase, as yaml.safe_dump writes them."""
+        return "\n".join(
+            f"{key}: {str(value).lower() if isinstance(value, bool) else value}"
+            for key, value in sorted(mapping.items()))
+
+    INTEL_STEPS = ("Check out Vellum", "Verify the locked renderer archive",
+                   "Build and check Intel binaries", "Run Intel GPU and framework checks")
+
+    @classmethod
+    def intel_workflow_problems(cls, workflow: str) -> list[str]:
+        """Why the Intel qualification workflow could pass without proving
+        anything: a skipped job or step, an ignored failure, or a missing
+        command. Validated on the parsed YAML, so a quoted key, extra
+        whitespace before the colon or flow style cannot hide a condition."""
+        problems = []
+        try:
+            doc = cls.parse_workflow_yaml(workflow)
+        except ParserUnavailable as error:
+            return [f"cannot verify the workflow: {error}"]
+        except ValueError as error:
+            return [f"not valid YAML: {error}"]
+        if not isinstance(doc, dict):
+            return ["workflow is not a mapping"]
+        # YAML 1.1 parses the bare key `on` as the boolean True.
+        # (Ruby's Psych, the fallback parser, names it "true".)
+        triggers = doc.get("on", doc.get(True, doc.get("true")))
+        if not (isinstance(triggers, dict) and set(triggers) == {"workflow_dispatch"}):
+            problems.append("not dispatch-only")
+        if doc.get("permissions") != {"contents": "read"}:
+            problems.append("not read-only permissions")
+        jobs = doc.get("jobs")
+        if not isinstance(jobs, dict) or list(jobs) != ["darwin-x64"]:
+            return problems + [f"jobs are {list(jobs) if isinstance(jobs, dict) else jobs!r}"]
+        intel = jobs["darwin-x64"]
+        # A job or step condition, however written, can skip a required step
+        # and leave the dispatch green; the same goes for ignored failures.
+        for key in ("if", "continue-on-error", "needs", "strategy"):
+            if key in intel:
+                problems.append(f"the job sets {key}")
+        raw_steps = intel.get("steps")
+        if not isinstance(raw_steps, list) or not all(isinstance(step, dict) for step in raw_steps):
+            return problems + ["steps are not a list of mappings"]
+        steps: dict[str, str] = {}
+        for step in raw_steps:
+            name = step.get("name")
+            if name in steps:
+                problems.append(f"step {name!r} is duplicated")
+            for key in ("if", "continue-on-error"):
+                if key in step:
+                    problems.append(f"step {name!r} sets {key}")
+            steps[name] = "\n".join(str(value) for value in (step.get("run"), step.get("with")) if value) \
+                if name != "Check out Vellum" else cls.dump_mapping(step.get("with") or {})
+        for name in cls.INTEL_STEPS:
+            if name not in steps:
+                problems.append(f"step {name!r} is missing")
+        if set(steps) - set(cls.INTEL_STEPS):
+            problems.append(f"unexpected steps {sorted(set(steps) - set(cls.INTEL_STEPS), key=str)}")
+        if problems:
+            return problems
+        required = {
+            "Check out Vellum": ("fetch-depth: 0", "persist-credentials: false"),
+            "Verify the locked renderer archive": ("shasum -a 256 -c -", "set -euo pipefail"),
+            "Build and check Intel binaries": (
+                "-DCMAKE_OSX_ARCHITECTURES=x86_64", "-DVELLUM_REQUIRE_GPU=ON",
+                "-DVELLUM_ENABLE_AUTHORING=OFF", "-DVELLUM_ENABLE_MIRROR=ON",
+                "vellum-mirror-view-core-image", 'test "$archs" = x86_64', "set -euo pipefail"),
+            "Run Intel GPU and framework checks": (
+                "vellum.provider-exports-in-tree", "--no-tests=error", "set -euo pipefail"),
+        }
+        for name, needles in required.items():
+            problems += [f"step {name!r} lacks {needle!r}" for needle in needles if needle not in steps[name]]
+        return problems
+
+    def test_the_intel_check_fails_closed_without_a_yaml_parser(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        with mock.patch.dict(sys.modules, {"yaml": None}), mock.patch.object(shutil, "which", return_value=None):
+            problems = self.intel_workflow_problems(workflow)
+            with self.assertRaises(ParserUnavailable):
+                self.parse_workflow_yaml(workflow)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("cannot verify", problems[0])
+
+    def test_intel_qualification_is_dispatch_only_and_fails_closed(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        self.assertEqual(self.intel_workflow_problems(workflow), [])
+
+    def test_the_intel_check_rejects_a_workflow_that_skips_a_required_step(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        # Negative control: each required step disabled in turn, in each way.
+        for name in self.INTEL_STEPS:
+            for condition in ("if: false", "if: ${{ always() && false }}", "if: github.ref == 'refs/heads/none'"):
+                with self.subTest(step=name, condition=condition):
+                    mutated = workflow.replace(f"      - name: {name}\n",
+                                               f"      - name: {name}\n        {condition}\n", 1)
+                    self.assertNotEqual(mutated, workflow)
+                    self.assertTrue(self.intel_workflow_problems(mutated), mutated)
+            with self.subTest(step=name, continue_on_error=True):
+                mutated = workflow.replace(f"      - name: {name}\n",
+                                           f"      - name: {name}\n        continue-on-error: true\n", 1)
+                self.assertTrue(self.intel_workflow_problems(mutated))
+        for header in ("    if: false\n", "    continue-on-error: true\n"):
+            with self.subTest(job=header):
+                mutated = workflow.replace("    timeout-minutes: 60\n", f"    timeout-minutes: 60\n{header}", 1)
+                self.assertTrue(self.intel_workflow_problems(mutated))
+        # Equivalent YAML spellings of the same condition must be rejected too.
+        for name in self.INTEL_STEPS:
+            for spelling in ('"if": false', "'if' : false", "if : false", "? if\n        : false"):
+                with self.subTest(step=name, spelling=spelling):
+                    mutated = workflow.replace(f"      - name: {name}\n",
+                                               f"      - name: {name}\n        {spelling}\n", 1)
+                    self.assertNotEqual(mutated, workflow)
+                    self.assertTrue(self.intel_workflow_problems(mutated), mutated)
+        for header in ('    "if": false\n', "    if : false\n", '    "continue-on-error": true\n'):
+            with self.subTest(job=header):
+                mutated = workflow.replace("    timeout-minutes: 60\n", f"    timeout-minutes: 60\n{header}", 1)
+                self.assertTrue(self.intel_workflow_problems(mutated))
+        # Control: the unmodified workflow is accepted, and a step removed is not.
+        self.assertEqual(self.intel_workflow_problems(workflow), [])
+        removed = workflow.replace("      - name: Run Intel GPU and framework checks\n",
+                                   "      - name: Run something else\n", 1)
+        self.assertTrue(self.intel_workflow_problems(removed))
 
     def test_gpu_jobs_select_the_merge_group_class_only_when_it_is_set(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")

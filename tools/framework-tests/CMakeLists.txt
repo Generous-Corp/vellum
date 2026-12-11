@@ -4,6 +4,14 @@
 # unit's public include roots, the rendered build info and the pinned CHOC
 # headers, the same set tools/mirror/VellumMirror.cmake installs.
 
+# Set the default before creating targets so the helper and standalone tests
+# use the same slices as the configured macOS build.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(CMAKE_OSX_ARCHITECTURES arm64)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_ARCHITECTURES)
+    set(CMAKE_OSX_ARCHITECTURES "${CMAKE_HOST_SYSTEM_PROCESSOR}")
+endif()
+
 set(_vellum_framework_test_includes
     ${_vellum_mirror_public_includes}
     "${VELLUM_MIRROR_BUILD_INFO_DIR}"

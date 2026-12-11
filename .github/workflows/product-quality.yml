@@ -37,6 +37,7 @@ jobs:
       - name: Check out full preserved history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          # Published installer and SDK-floor tests require the pinned v0.1.6 tag.
           fetch-depth: 0
           # Pull-request checks start from the event tree, then merge the main
           # tip that is current when the job starts. Merge-group checks keep

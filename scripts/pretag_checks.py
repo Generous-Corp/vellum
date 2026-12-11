@@ -26,10 +26,12 @@ promotion evidence step reads the tag message, so a local tag carrying the
 attestation release_request.py builds is signed with a throwaway key in this
 checkout and deleted afterwards; it is never pushed.
 
-The workflows are read with a small reader for the one shape these steps use
-(a `- name:` step whose `run` is a `|` block or a plain one-line command,
-with optional `id`, `shell`, `if` and a flat `env` map). An expression it cannot resolve, a step it cannot find or a
-`run` that is not a block refuses rather than guesses.
+The workflows are read with a small reader for their indented block mappings
+and step sequences. A named step can start with any field; its `run` must be
+a `|` block or a plain one-line command, with optional `id`, `shell`, `if` and
+a flat `env` map. Step names must be single-line scalars. Flow mappings and
+scalar continuations are refused. An expression it cannot resolve, a step it
+cannot find or a `run` format it cannot read refuses rather than guesses.
 """
 
 from __future__ import annotations
@@ -64,6 +66,11 @@ class Check:
     # Run only when this earlier output has this value (the step's own `if:`).
     when: tuple[str, str] | None = None
 
+    @property
+    def condition(self) -> str | None:
+        """The step's own `if:` the workflow must carry; None means it must have none."""
+        return f"{self.when[0]} == '{self.when[1]}'" if self.when else None
+
 
 # In order. Each later check may use the outputs of earlier ones.
 CHECKS = (
@@ -71,6 +78,8 @@ CHECKS = (
     Check("provenance.yml", "provenance-verify", "Resolve exact-boundary and signed-tag promotion evidence"),
     Check("provenance.yml", "provenance-verify", "Test authority protocol and negative controls"),
     Check("provenance.yml", "provenance-verify", "Resolve the exact authority lifecycle phase"),
+    Check("provenance.yml", "provenance-verify", "Test active documentation links",
+          when=("steps.authority-phase.outputs.phase", "active")),
     Check("provenance.yml", "provenance-verify", "Verify active repository documentation",
           when=("steps.authority-phase.outputs.phase", "active")),
     Check("provenance.yml", "observatory-verify", "Resolve the committed Pulp observatory cursor"),
@@ -85,6 +94,7 @@ CHECKS = (
 class Step:
     name: str
     run: str
+    position: int
     id: str | None = None
     shell: str | None = None
     condition: str | None = None
@@ -92,38 +102,140 @@ class Step:
 
 
 def _scalar(text: str) -> str:
-    text = text.split(" #", 1)[0].strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
-        return text[1:-1]
-    return text
+    text = text.strip()
+    if not text:
+        return ""
+    quote = text[0]
+    if quote in "'\"":
+        index = 1
+        while index < len(text):
+            if quote == '"' and text[index] == "\\":
+                if index + 1 < len(text) and text[index + 1] not in '"\\':
+                    raise PretagError(f"unsupported escape in quoted scalar: {text}")
+                index += 2
+                continue
+            if text[index] == quote:
+                if quote == "'" and index + 1 < len(text) and text[index + 1] == quote:
+                    index += 2
+                    continue
+                suffix = text[index + 1:].strip()
+                if suffix and not suffix.startswith("#"):
+                    raise PretagError(f"malformed quoted scalar: {text}")
+                value = text[1:index]
+                if quote == "'":
+                    return value.replace("''", "'")
+                return re.sub(r'\\(["\\])', r"\1", value)
+            index += 1
+        raise PretagError(f"unterminated quoted scalar: {text}")
+    return re.split(r"\s+#", text, maxsplit=1)[0].rstrip()
+
+
+def _mapping(line: str, indent: int) -> tuple[str, str] | None:
+    """Return a mapping key and value for a line at exactly ``indent`` spaces."""
+    if len(line) - len(line.lstrip(" ")) != indent:
+        return None
+    text = line[indent:]
+    if not text or text.startswith("#") or text.startswith("-"):
+        return None
+    quote: str | None = None
+    escaped = False
+    for index, character in enumerate(text):
+        if quote:
+            if quote == '"' and escaped:
+                escaped = False
+            elif quote == '"' and character == "\\":
+                escaped = True
+            elif character == quote:
+                quote = None
+            continue
+        if character in "'\"":
+            quote = character
+        elif character == ":":
+            return _scalar(text[:index]), text[index + 1:]
+    return None
+
+
+def _inline_value(value: str, following: list[str], where: str) -> str:
+    """Refuse scalar syntax whose complete value this reader cannot decode."""
+    if value.strip().startswith(("|", ">", "&", "*", "!", "{", "[")):
+        raise PretagError(f"{where}: unsupported scalar representation")
+    if any(line.strip() and not line.lstrip().startswith("#") for line in following):
+        raise PretagError(f"{where}: unsupported scalar continuation")
+    return _scalar(value)
 
 
 def read_step(workflow: str, job: str, name: str) -> Step:
     """The step called `name` in `job`, from a workflow's text."""
     lines = workflow.splitlines()
     try:
-        jobs = lines.index("jobs:")
-        start = lines.index(f"  {job}:", jobs)
-    except ValueError as error:
+        jobs = next(index for index, line in enumerate(lines)
+                    if (_mapping(line, 0) or ("", ""))[0] == "jobs")
+        jobs_end = next((index for index in range(jobs + 1, len(lines))
+                         if _mapping(lines[index], 0) is not None), len(lines))
+        start = next(index for index in range(jobs + 1, jobs_end)
+                     if (_mapping(lines[index], 2) or ("", ""))[0] == job)
+    except StopIteration as error:
         raise PretagError(f"job {job} not found") from error
-    end = next((index for index in range(start + 1, len(lines))
-                if re.match(r"  [A-Za-z0-9_-]+:\s*$", lines[index])), len(lines))
+    end = next((index for index in range(start + 1, jobs_end)
+                if _mapping(lines[index], 2) is not None), jobs_end)
     body = lines[start:end]
-    heads = [index for index, line in enumerate(body) if re.match(r"      - name:", line)]
+    if any((_mapping(line, 0) or ("", ""))[0] == "defaults" for line in lines) or any(
+            (_mapping(line, 4) or ("", ""))[0] == "defaults" for line in body):
+        raise PretagError(f"{job}: workflow or job `defaults` cannot be replayed")
+    steps = next((index for index, line in enumerate(body)
+                  if _mapping(line, 4) and _mapping(line, 4)[0] == "steps"), None)
+    if steps is None:
+        raise PretagError(f"{job} has no steps")
+    steps_end = next((index for index in range(steps + 1, len(body))
+                      if _mapping(body[index], 4) is not None), len(body))
+    body = body[:steps_end]
+    heads = [index for index in range(steps + 1, len(body))
+             if re.match(r"      -(?:[ \t]|$)", body[index])]
+    matches = []
     for position, head in enumerate(heads):
-        if _scalar(body[head].split(":", 1)[1]) != name:
-            continue
+        after_dash = body[head][7:]
+        first = after_dash.lstrip()
+        if first and not first.startswith("#") and after_dash != " " + first:
+            raise PretagError(f"{job}: unsupported step mapping indentation")
+        stop = heads[position + 1] if position + 1 < len(heads) else len(body)
+        block = (["        " + first] if first else []) + body[head + 1:stop]
+        fields = []
+        for index, line in enumerate(block):
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if fields and line.startswith("         "):
+                continue
+            mapping = _mapping(line, 8)
+            if mapping is None or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", mapping[0]):
+                raise PretagError(f"{job}: unsupported step mapping: {line.strip()}")
+            if any(key == mapping[0] for _, key, _ in fields):
+                raise PretagError(f"{job}: duplicate step field {mapping[0]!r}")
+            fields.append((index, *mapping))
+        step_name = None
+        for field_position, (index, key, value) in enumerate(fields):
+            if key == "name":
+                next_index = fields[field_position + 1][0] if field_position + 1 < len(fields) else len(block)
+                step_name = _inline_value(value, block[index + 1:next_index], f"{job} step name")
+        if step_name == name:
+            matches.append((position, head))
+    if len(matches) > 1:
+        raise PretagError(f"{job} has ambiguous step {name!r}")
+    for position, head in matches:
         block = body[head:heads[position + 1] if position + 1 < len(heads) else len(body)]
-        step = Step(name=name, run="")
-        index = 1
+        first = block[0][7:].lstrip()
+        block = (["        " + first] if first else []) + block[1:]
+        step = Step(name=name, run="", position=position)
+        index = 0
         found_run = False
         while index < len(block):
             line = block[index]
-            match = re.match(r"        ([a-z-]+):(.*)$", line)
-            if not match:
+            mapping = _mapping(line, 8)
+            if mapping is None:
+                if line.strip() and not line.lstrip().startswith("#"):
+                    raise PretagError(f"{name}: unsupported scalar continuation: {line.strip()}")
                 index += 1
                 continue
-            key, value = match.group(1), match.group(2)
+            key, value = mapping
             if key == "run":
                 if re.fullmatch(r" [A-Za-z0-9_][A-Za-z0-9_./ =-]*", value.rstrip()):
                     # A one-line plain scalar such as `run: python3 tools/x.py`.
@@ -134,14 +246,23 @@ def read_step(workflow: str, job: str, name: str) -> Step:
                 if value.strip() != "|":
                     raise PretagError(f"{name}: `run` is neither a `|` block nor a plain one-line command")
                 index += 1
+                # YAML takes the block's indentation from its first non-blank line.
+                first_line = next((line for line in block[index:] if line.strip()), "")
+                indent = len(first_line) - len(first_line.lstrip(" "))
+                if indent <= 8:
+                    raise PretagError(f"{name}: `run` block is not indented under its key")
+                if first_line[:indent].strip() or first_line.lstrip(" ").startswith("\t"):
+                    raise PretagError(f"{name}: unsupported `run` block indentation")
                 text = []
-                while index < len(block) and (not block[index].strip() or block[index].startswith("          ")):
-                    text.append(block[index][10:])
+                while index < len(block) and (not block[index].strip() or block[index].startswith(" " * indent)):
+                    text.append(block[index][indent:])
                     index += 1
                 step.run = "\n".join(text).rstrip("\n") + "\n"
                 found_run = True
                 continue
             if key == "env":
+                if value.strip() and not value.strip().startswith("#"):
+                    raise PretagError(f"{name}: inline `env` value cannot be replayed")
                 index += 1
                 while index < len(block) and block[index].startswith("          "):
                     pair = re.match(r"          ([A-Za-z_][A-Za-z0-9_]*):(.*)$", block[index])
@@ -150,20 +271,41 @@ def read_step(workflow: str, job: str, name: str) -> Step:
                             index += 1
                             continue
                         raise PretagError(f"{name}: unreadable env line: {block[index].strip()}")
-                    step.env[pair.group(1)] = _scalar(pair.group(2))
+                    step.env[pair.group(1)] = _inline_value(
+                        pair.group(2), [], f"{name} env {pair.group(1)}")
                     index += 1
                 continue
             if key == "id":
-                step.id = _scalar(value)
+                step.id = _inline_value(value, [], f"{name} id")
             elif key == "shell":
-                step.shell = _scalar(value)
+                step.shell = _inline_value(value, [], f"{name} shell")
+                if step.shell != "bash":
+                    raise PretagError(f"{name}: shell {step.shell!r} cannot be replayed (only `bash`)")
+            elif key == "working-directory":
+                raise PretagError(f"{name}: `working-directory` cannot be replayed from the checkout root")
             elif key == "if":
-                step.condition = _scalar(value)
+                step.condition = _inline_value(value, [], f"{name} if")
             index += 1
         if not found_run:
             raise PretagError(f"{name}: has no `run` block")
         return step
     raise PretagError(f"{job} has no step {name!r}")
+
+
+def validate_replay(workflows: dict[str, str]) -> None:
+    """Refuse drift in the order and guards of explicitly phase-gated checks."""
+    positions: dict[tuple[str, str], int] = {}
+    for check in CHECKS:
+        workflow = workflows[check.workflow]
+        step = read_step(workflow, check.job, check.step)
+        key = (check.workflow, check.job)
+        if step.position <= positions.get(key, -1):
+            raise PretagError(f"{check.step}: workflow and replay order differ")
+        positions[key] = step.position
+        # Every replayed step, gated or not: a condition the replay does not know
+        # about would let the tag run skip a step the replay reported as passed.
+        if step.condition != check.condition:
+            raise PretagError(f"{check.step}: workflow and replay condition differ")
 
 
 def resolve(text: str, expressions: dict[str, str], where: str) -> str:
@@ -219,10 +361,14 @@ class Runner:
         }
 
     def run(self, check: Check, workflow: str) -> bool:
-        if check.when and self.expressions.get(check.when[0]) != check.when[1]:
+        step = read_step(workflow, check.job, check.step)
+        if step.condition != check.condition:
+            raise PretagError(f"{check.step}: workflow and replay condition differ")
+        if check.when and check.when[0] not in self.expressions:
+            raise PretagError(f"{check.step}: phase output is unresolved")
+        if check.when and self.expressions[check.when[0]] != check.when[1]:
             print(f"skip  {check.workflow} / {check.step} ({check.when[0]} is not {check.when[1]})", flush=True)
             return True
-        step = read_step(workflow, check.job, check.step)
         script = resolve(step.run, self.expressions, check.step)
         script = use_check_runs_commit(script, self.check_runs_commit)
         env = {**self.environment, **{key: resolve(value, self.expressions, check.step)
@@ -233,6 +379,8 @@ class Runner:
                    GITHUB_STEP_SUMMARY=str(self.temp / "step-summary.md"))
         script_path = self.temp / "step.sh"
         script_path.write_text(script if script.endswith("\n") else script + "\n")
+        # GitHub Actions: an explicit `shell: bash` runs `bash --noprofile --norc -eo pipefail`;
+        # an omitted shell on Linux/macOS runs plain `bash -e` (no pipefail). Mirror both exactly.
         flags = ["--noprofile", "--norc", "-eo", "pipefail"] if step.shell == "bash" else ["-e"]
         print(f"run   {check.workflow} / {check.step}", flush=True)
         result = subprocess.run(["bash", *flags, str(script_path)], cwd=self.root, env=env, check=False)
@@ -273,6 +421,7 @@ class Runner:
         captured_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         workflows = {name: (self.root / ".github/workflows" / name).read_text(encoding="utf-8")
                      for name in {check.workflow for check in CHECKS}}
+        validate_replay(workflows)
         self.sign_local_tag()
         try:
             for check in CHECKS:
