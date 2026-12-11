@@ -14,6 +14,7 @@ import tarfile
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 from pathlib import Path
 
 
@@ -1124,6 +1125,10 @@ def tracing_step_run() -> str:
     raise AssertionError(f"gpu-macos.yml has no step named {TRACING_STEP}")
 
 
+class ParserUnavailable(RuntimeError):
+    """No YAML parser is available, so a workflow cannot be verified."""
+
+
 class TracingStepTests(unittest.TestCase):
     def test_the_tracing_configure_generates_ninja_files(self) -> None:
         # tools/tracing/check_tracing.py reads build.ninja; the runner's
@@ -1592,7 +1597,8 @@ class RunnerPolicyTests(unittest.TestCase):
     def parse_workflow_yaml(text: str):
         """Parse YAML with PyYAML when present. The gpu-macos runner has none,
         and this test must run there, so fall back to the system Ruby's Psych
-        (same YAML 1.1 rules). With neither parser, the test cannot judge."""
+        (same YAML 1.1 rules). With neither parser the policy cannot be
+        checked, so that is a failure (a ParserUnavailable problem), never a skip."""
         try:
             import yaml
         except ImportError:
@@ -1604,7 +1610,7 @@ class RunnerPolicyTests(unittest.TestCase):
                 raise ValueError(str(error)) from error
         ruby = shutil.which("ruby")
         if ruby is None:
-            raise unittest.SkipTest("neither PyYAML nor ruby is available to parse the workflow")
+            raise ParserUnavailable("neither PyYAML nor ruby is available to parse the workflow")
         done = subprocess.run(
             [ruby, "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read))"],
             input=text, capture_output=True, text=True, check=False)
@@ -1631,6 +1637,8 @@ class RunnerPolicyTests(unittest.TestCase):
         problems = []
         try:
             doc = cls.parse_workflow_yaml(workflow)
+        except ParserUnavailable as error:
+            return [f"cannot verify the workflow: {error}"]
         except ValueError as error:
             return [f"not valid YAML: {error}"]
         if not isinstance(doc, dict):
@@ -1684,6 +1692,15 @@ class RunnerPolicyTests(unittest.TestCase):
         for name, needles in required.items():
             problems += [f"step {name!r} lacks {needle!r}" for needle in needles if needle not in steps[name]]
         return problems
+
+    def test_the_intel_check_fails_closed_without_a_yaml_parser(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        with mock.patch.dict(sys.modules, {"yaml": None}), mock.patch.object(shutil, "which", return_value=None):
+            problems = self.intel_workflow_problems(workflow)
+            with self.assertRaises(ParserUnavailable):
+                self.parse_workflow_yaml(workflow)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("cannot verify", problems[0])
 
     def test_intel_qualification_is_dispatch_only_and_fails_closed(self) -> None:
         workflow = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
