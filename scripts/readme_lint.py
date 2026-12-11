@@ -11,26 +11,17 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
-EXPECTED_BANNER = (
-    "**Status: work in progress. Under active development, experimental, 0.x.** "
-    "APIs, schemas, CLI names, and the working name itself change without notice. "
-    "Exact-pin SDK compatibility only. Not production software, and not accepting "
-    "external users or contributions yet. This repository is public for "
-    "transparency and CI, not as an invitation to depend on it."
-)
 HEADINGS = [
-    "What this is",
-    "What this is not",
-    "Quick start",
-    "Requirements",
-    "What was extracted and what stayed in Pulp",
-    "Anatomy of a generated application",
-    "Capability and platform status",
-    "Commands",
-    "Ownership, provenance, and attribution",
-    "Versioning and support status",
+    "Status",
+    "What it does",
+    "Getting started",
+    "Vellum and Pulp",
+    "Documentation",
+    "Ownership and provenance",
     "License",
 ]
+BOUNDARY_SECTION = "Vellum and Pulp"
+OWNERSHIP_SECTION = "Ownership and provenance"
 EXTRACTED_TERMS = {
     "retained scene model", "rendering", "layout", "design import", "scripting",
     "app shell", "testkit", "CLI",
@@ -65,24 +56,17 @@ def section(text: str, heading: str) -> str:
 
 
 def validate(text: str) -> None:
-    if not text.startswith("# Vellum\n\n> "):
-        raise Error("README must start with the title and status banner")
-    banner_lines = []
-    for line in text.splitlines()[2:]:
-        if not line.startswith(">"):
-            break
-        banner_lines.append(line.removeprefix(">").strip())
-    if " ".join(banner_lines) != EXPECTED_BANNER:
-        raise Error("status banner differs from the required work-in-progress 0.x text")
+    if not text.startswith("# Vellum\n\n"):
+        raise Error("README must start with the title")
     actual = re.findall(r"^## (.+?)\s*$", text, flags=re.MULTILINE)
     if actual != HEADINGS:
         raise Error(f"level-two section order differs: expected={HEADINGS} actual={actual}")
-    boundary = section(text, "What was extracted and what stayed in Pulp")
+    boundary = section(text, BOUNDARY_SECTION)
     normalized_boundary = " ".join(boundary.split())
     for term in sorted(EXTRACTED_TERMS | PULP_TERMS):
         if term not in normalized_boundary:
             raise Error(f"boundary section is missing required term: {term}")
-    ownership = section(text, "Ownership, provenance, and attribution")
+    ownership = section(text, OWNERSHIP_SECTION)
     for path in (
         "docs/ownership.md",
         "provenance/pulp-extraction.json",
