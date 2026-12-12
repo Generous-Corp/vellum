@@ -46,6 +46,9 @@ ARTIFACT_SPEC.loader.exec_module(verify_sdk_artifact)
 
 class FrameworkGitBatchTests(unittest.TestCase):
     def setUp(self) -> None:
+        # The CI's VELLUM_GIT_BASE names a commit the fixture repositories do not hold.
+        self.enterContext(mock.patch.dict(os.environ))
+        os.environ.pop("VELLUM_GIT_BASE", None)
         temporary = self.enterContext(tempfile.TemporaryDirectory())
         self.root = Path(temporary) / "repo"
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
@@ -3847,6 +3850,7 @@ class VerifyExtractionTests(unittest.TestCase):
             self.assertIn(f"cannot read Pulp {commit[:12]}:{pulp_path}", unreadable[0])
 
     def test_the_ports_proof_of_a_native_row_needs_a_pulp_checkout_that_can_answer(self) -> None:
+        self.hide_ci_git_base()
         with tempfile.TemporaryDirectory() as temporary:
             root, not_a_checkout = Path(temporary) / "vellum", Path(temporary) / "empty"
             not_a_checkout.mkdir()
