@@ -3,6 +3,7 @@
 #ifdef _WIN32
 
 #include "accessibility_win_fragment_lifecycle.hpp"
+#include "accessibility_win_internal.hpp"
 #include "accessibility_win_util.hpp"
 #include <vellum/platform/win32_sane.hpp>
 #include <vellum/view/accessibility.hpp>
@@ -14,6 +15,8 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -25,6 +28,8 @@ namespace vellum::view {
 struct UiaSession;
 class PulpHostProvider;
 class PulpFragmentProvider;
+IRawElementProviderFragment* find_uia_text(PulpHostProvider& host, HWND hwnd, bool forward,
+                                           std::optional<std::string_view> from = {});
 void shutdown_accessibility(void* handle);
 using uia_detail::make_bstr;
 
@@ -33,6 +38,7 @@ using uia_detail::make_bstr;
 struct UiaSession {
     HWND hwnd = nullptr;
     View* root = nullptr;
+    UiaTransformSource transform;
     bool clients_listening = false;
 
     // Atomic so shutdown can null it BEFORE we tell UIA there is no
@@ -515,6 +521,8 @@ public:
         AddRef();
         return S_OK;
     }
+
+    IRawElementProviderFragment* view_child(bool first);
 
     // IRawElementProviderFragmentRoot
     IFACEMETHODIMP ElementProviderFromPoint(

@@ -1741,6 +1741,24 @@ class MacosPlanSnapshotTest(unittest.TestCase):
         self.assertNotEqual(scoped.replace(str(Path(directory).resolve()), "<tmp>"), plan_json)
 
 
+class WindowsAccessibilityPortTest(unittest.TestCase):
+    def test_uia_sources_resolve_to_the_windows_view_core(self) -> None:
+        repo = HERE.parents[1]
+        _, units = mp.platform_closures.load_record(repo, "windows-x64")
+        view_core = next(target for _, closure in units for target in closure["targets"]
+                         if target["name"] == "pulp-view-core")
+        _, added, _, scopes = mp.framework_file_set_scoped(repo)
+        for name in ("accessibility_win.cpp", "text_accessibility_windows.cpp"):
+            source = f"core/view/platform/win/{name}"
+            with self.subTest(source=source):
+                self.assertIn(source, view_core["sources"])
+                path = mp.mirrored(repo, source, confined=True)
+                self.assertTrue(path.is_file(), f"Windows closure source is missing: {source}")
+                port = path.relative_to(repo).as_posix()
+                self.assertEqual(added[port]["target"], "pulp-view-core")
+                self.assertEqual(scopes[port], {"windows-x64", "windows-arm64"})
+
+
 class PlatformRecordPlanTest(unittest.TestCase):
     """A platform other than macOS plans only from its own verified closure record."""
 

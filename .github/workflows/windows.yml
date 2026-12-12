@@ -1,16 +1,8 @@
 name: Windows
 
-# Builds Vellum's own C++ (foundation, value, runtime, components, the
-# platform-neutral graphics code and gpu-runtime's bootstrap) with MSVC on
-# Windows x64 and ARM64, and runs the tests that configuration registers.
-#
-# What this lane does not build: framework/. The framework is compiled only
-# through the landed mirror and gpu-runtime's Dawn device. The mirror accepts a
-# Windows target from its platform closure record
-# (provenance/framework/platforms/windows-x64), but the renderer lock still names
-# macOS only, so there is no Skia/Dawn archive to link and the module stops at
-# that requirement. So the mirror and the GPU backend are off here, and the
-# configure check below fails if either turns on silently.
+# Builds Vellum with MSVC on Windows x64 and ARM64. The x64 leg builds the
+# framework through the Windows x64 mirror closure and the locked Skia/Dawn
+# archive. The ARM64 leg builds with the mirror and GPU backend disabled.
 #
 # Tests: every registered test not run by the Python interpreter (the C++
 # binaries and the CMake install-consumer scripts) must pass, and a named set
@@ -31,6 +23,14 @@ on:
       - 'components/**'
       - 'graphics/**'
       - 'gpu-runtime/**'
+      - 'framework/**'
+      - 'tools/mirror/**'
+      - 'tools/framework-tests/**'
+      - 'provenance/framework/**'
+      - 'provenance/mirror/**'
+      - 'provenance/renderer-attestation.json'
+      - 'provenance/renderer-platform-evidence.json'
+      - 'provenance/third-party-lock.json'
       - 'apps/minimal-scene/**'
       - '.gitattributes'
       - '.github/workflows/windows.yml'
@@ -44,6 +44,14 @@ on:
       - 'components/**'
       - 'graphics/**'
       - 'gpu-runtime/**'
+      - 'framework/**'
+      - 'tools/mirror/**'
+      - 'tools/framework-tests/**'
+      - 'provenance/framework/**'
+      - 'provenance/mirror/**'
+      - 'provenance/renderer-attestation.json'
+      - 'provenance/renderer-platform-evidence.json'
+      - 'provenance/third-party-lock.json'
       - 'apps/minimal-scene/**'
       - '.gitattributes'
       - '.github/workflows/windows.yml'
@@ -86,40 +94,82 @@ jobs:
         include:
           - arch: x64
             runs_on: '["windows-2022"]'
+            mirror_gpu: 'ON'
           - arch: ARM64
             runs_on: '["windows-11-arm"]'
+            mirror_gpu: 'OFF'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
     timeout-minutes: 60
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
+      WINDOWS_ARCH: ${{ matrix.arch }}
+      WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
+      - name: Download and verify the locked Skia and Dawn archive
+        if: matrix.mirror_gpu == 'ON'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin="$(python3 -I - <<'PY'
+          import json, re
+          with open("gpu-runtime/renderer-lock.json", encoding="utf-8") as handle:
+              lock = json.load(handle)
+          platform = lock["platforms"]["windows-x64"]
+          repository, milestone = lock["builder"]["repository"], lock["milestone"]
+          release = platform.get("release", milestone)
+          asset, sha256 = platform["asset"], platform["sha256"]
+          if (repository != "https://github.com/danielraffel/skia-builder"
+                  or not re.fullmatch(r"chrome/m[0-9]+", milestone)
+                  or not re.fullmatch(re.escape(milestone) + r"(-attested\.[0-9]+)?", release)
+                  or asset != "skia-build-win-x64-gpu-release.zip"
+                  or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
+              raise SystemExit("renderer lock names an unexpected Windows x64 asset")
+          print(f"{repository}/releases/download/{release}/{asset}", asset, sha256)
+          PY
+          )"
+          read -r url asset sha256 <<< "${pin%$'\r'}"
+          archive="$(cygpath -u "$RUNNER_TEMP")/$asset"
+          curl --fail --location --silent --show-error \
+            --retry 12 --retry-max-time 180 --retry-all-errors --continue-at - \
+            "$url" --output "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$(cygpath -m "$archive")" >> "$GITHUB_ENV"
+
       - name: Configure
         shell: bash
         run: |
           set -euo pipefail
+          renderer_args=()
+          if [ "$WINDOWS_MIRROR_GPU" = ON ]; then
+            renderer_args=(
+              -DCMAKE_BUILD_TYPE=Release
+              "-DVELLUM_SKIA_ARCHIVE=${VELLUM_SKIA_ARCHIVE:?missing locked renderer archive}"
+            )
+          fi
           cmake -S . -B build-windows \
-            -A "${{ matrix.arch }}" \
+            -A "$WINDOWS_ARCH" \
             -DVELLUM_BUILD_TESTS=ON \
-            -DVELLUM_ENABLE_MIRROR=OFF \
-            -DVELLUM_ENABLE_GPU=OFF \
-            -DVELLUM_BUILD_SMOKE_NATIVE=OFF
+            "-DVELLUM_ENABLE_MIRROR=$WINDOWS_MIRROR_GPU" \
+            "-DVELLUM_ENABLE_GPU=$WINDOWS_MIRROR_GPU" \
+            -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
+            ${renderer_args[@]+"${renderer_args[@]}"}
 
       - name: Check what the configure enabled
         shell: bash
         run: |
           set -euo pipefail
-          cache=build-windows/CMakeCache.txt
-          grep -q '^CMAKE_GENERATOR_PLATFORM:INTERNAL=${{ matrix.arch }}$' "$cache" \
+          cache="$(tr -d '\r' < build-windows/CMakeCache.txt)"
+          grep -Fxq "CMAKE_GENERATOR_PLATFORM:INTERNAL=$WINDOWS_ARCH" <<< "$cache" \
             || { echo "::error::configured for the wrong platform"; exit 1; }
-          for off in VELLUM_ENABLE_MIRROR VELLUM_ENABLE_GPU; do
-            grep -q "^${off}:BOOL=OFF$" "$cache" \
-              || { echo "::error::${off} is not OFF"; exit 1; }
+          for option in VELLUM_ENABLE_MIRROR VELLUM_ENABLE_GPU; do
+            grep -Fxq "$option:BOOL=$WINDOWS_MIRROR_GPU" <<< "$cache" \
+              || { echo "::error::$option must be $WINDOWS_MIRROR_GPU"; exit 1; }
           done
 
       - name: Build
@@ -137,7 +187,7 @@ jobs:
           # Linux lanes.
           ctest --test-dir build-windows -C Release --show-only=json-v1 > "$RUNNER_TEMP/tests.json"
           regex="$(python3 -I - "$RUNNER_TEMP/tests.json" <<'PY'
-          import json, re, sys
+          import json, os, re, sys
           tests = json.load(open(sys.argv[1], encoding="utf-8"))["tests"]
           def python(test):
               command = test.get("command") or [""]
@@ -145,10 +195,13 @@ jobs:
           names = [t["name"] for t in tests if not python(t)]
           # Controls: tests that must be here, so a broken selection or a
           # configure that registered nothing cannot pass.
-          for required in ("vellum.foundation", "vellum.runtime", "vellum.value.feed",
-                           "vellum.install-consumer", "gpu-runtime.bootstrap"):
-              if required not in names:
-                  sys.exit(f"::error::{required} is not registered")
+          required = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
+                      "vellum.install-consumer", "gpu-runtime.bootstrap"]
+          if os.environ["WINDOWS_MIRROR_GPU"] == "ON":
+              required.append("vellum.framework.windows-accessibility")
+          for name in required:
+              if name not in names:
+                  sys.exit(f"::error::{name} is not registered")
           if len(names) < 20:
               sys.exit(f"::error::only {len(names)} C++ tests registered")
           print(f"{len(names)} C++ tests of {len(tests)}", file=sys.stderr)
