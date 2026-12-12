@@ -211,14 +211,15 @@ constexpr bool exposes_range_value(View::AccessRole role,
     return role_supports_range_value(role) && has_value_interface;
 }
 
-/// IValueProvider::get_Value needs SOME string: a value interface's display
-/// string, a text interface's content, or the app-set access_value slot.
+/// IValueProvider needs a string setter that agrees with the advertised
+/// pattern. Numeric AccessibilityValueInterface controls use RangeValue and
+/// must not advertise the string Value pattern unless they also provide an
+/// editable text interface or an explicit access_value string.
 constexpr bool exposes_value(View::AccessRole role,
                              bool has_value_interface,
                              bool has_text_interface,
                              bool has_value_string) {
-    return role_supports_value(role) &&
-           (has_value_interface || has_text_interface || has_value_string);
+    return role_supports_value(role) && (has_text_interface || has_value_string);
 }
 
 /// IsReadOnly must mean exactly "SetValue will fail". The provider can write

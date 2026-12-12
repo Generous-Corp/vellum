@@ -523,6 +523,26 @@ FRAMEWORK_TEST(windows_uia_disabled_range_refuses_set_value) {
     });
 }
 
+FRAMEWORK_TEST(windows_uia_numeric_control_does_not_advertise_string_value) {
+    View root;
+    auto meter = std::make_unique<TestMeter>();
+    meter->set_access_role(View::AccessRole::meter);
+    meter->set_access_label("Numeric meter");
+    root.add_child(std::move(meter));
+    with_uia_client(root, [&](IUIAutomation& client, HWND hwnd, void*) {
+        auto window = window_element(client, hwnd);
+        if (!window) return;
+        auto element = find_element(client, *window.Get(), UIA_NamePropertyId,
+                                    L"Numeric meter");
+        if (!element) return;
+        VARIANT available{};
+        CHECK(SUCCEEDED(element->GetCurrentPropertyValue(
+            UIA_IsValuePatternAvailablePropertyId, &available)));
+        CHECK(available.vt == VT_BOOL && available.boolVal == VARIANT_FALSE);
+        VariantClear(&available);
+    });
+}
+
 FRAMEWORK_TEST(windows_uia_rebuild_invalidates_clients_when_a_child_disappears) {
     View root;
     auto child = std::make_unique<View>();
