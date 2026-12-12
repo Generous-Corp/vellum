@@ -84,6 +84,51 @@ class PlatformCmakeTests(unittest.TestCase):
                                       schema="vellum.something-else.v1")
             self.assertNotEqual(self.run_with_root(wrong, "Linux").returncode, 0)
 
+    def test_ios_packaging_requires_the_configured_sdks_record(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for key, sdk, other_sdk in (
+                ("ios-device-arm64", "iphoneos", "iphonesimulator"),
+                ("ios-simulator-arm64", "iphonesimulator", "iphoneos"),
+            ):
+                with self.subTest(key=key):
+                    record = root / key / "record.json"
+                    record.parent.mkdir()
+                    record.write_text(json.dumps({
+                        "schema": "vellum.framework-platform-closure.v1",
+                        "platform": key,
+                        "configure": {"identity": {"system": "iOS", "processor": "arm64"}},
+                    }), encoding="utf-8")
+                    (root / "index.json").write_text(json.dumps({
+                        "schema": "vellum.framework-platform-index.v1",
+                        "platforms": {key: f"provenance/framework/platforms/{key}/record.json"},
+                    }), encoding="utf-8")
+                    configure = (f'set(VELLUM_MIRROR_PLATFORM_RECORD_ROOT "{root}")\n'
+                                 'set(CMAKE_SYSTEM_NAME iOS)\nset(CMAKE_OSX_ARCHITECTURES arm64)\n')
+                    accepted = run_cmake(configure + f"set(CMAKE_OSX_SYSROOT {sdk})\n"
+                                        "vellum_mirror_require_packaging()")
+                    self.assertEqual(accepted.returncode, 0, accepted.stderr)
+                    refused = run_cmake(configure + f"set(CMAKE_OSX_SYSROOT {other_sdk})\n"
+                                       "vellum_mirror_require_packaging()")
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn("requires a verified platform closure", " ".join(refused.stderr.split()))
+
+    def test_ios_planner_arguments_use_the_configured_target_architecture(self) -> None:
+        result = run_cmake('set(CMAKE_SYSTEM_NAME iOS)\nset(CMAKE_SYSTEM_PROCESSOR "")\n'
+                           'set(CMAKE_OSX_ARCHITECTURES arm64)\nset(CMAKE_OSX_SYSROOT iphonesimulator)\n'
+                           'vellum_mirror_platform_args(args)\nmessage(STATUS "ARGS=${args}")')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ARGS=--system;iOS;--processor;arm64;--apple-sdk=iphonesimulator", result.stdout)
+
+    def test_planner_arguments_keep_an_empty_apple_sdk_as_one_argument(self) -> None:
+        # A non-Apple configure has no SDK; a bare "--apple-sdk" followed by an
+        # empty value is dropped by CMake and argparse then rejects the flag.
+        result = run_cmake('set(CMAKE_SYSTEM_NAME Windows)\nset(CMAKE_SYSTEM_PROCESSOR AMD64)\n'
+                           'set(CMAKE_OSX_SYSROOT "")\n'
+                           'vellum_mirror_platform_args(args)\nmessage(STATUS "ARGS=${args}")')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ARGS=--system;Windows;--processor;AMD64;--apple-sdk=", result.stdout)
+
     def test_declared_platforms_name_system_and_processor(self) -> None:
         result = run_cmake('vellum_mirror_declared_platforms(_p)\nmessage(STATUS "P=${_p}")')
         self.assertEqual(result.returncode, 0, result.stderr)

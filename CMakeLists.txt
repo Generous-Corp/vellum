@@ -73,7 +73,7 @@ set(VELLUM_MACOS_DEPLOYMENT_TARGET "13.3")
 # Set the deployment target before creating any Vellum target so static
 # objects later linked into the GPU application cannot silently raise the
 # finished binary's minimum OS.
-if(APPLE AND VELLUM_ENABLE_GPU AND
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GPU AND
    (VELLUM_SKIA_ARCHIVE OR VELLUM_SKIA_DIR) AND
    NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "${VELLUM_MACOS_DEPLOYMENT_TARGET}" CACHE STRING
@@ -145,12 +145,19 @@ if(VELLUM_ENABLE_WEB)
     add_subdirectory(web)
 endif()
 
-if(APPLE AND VELLUM_ENABLE_GRAPHICS AND VELLUM_ENABLE_AUTHORING)
+# The architecture this configure builds for: the one selected explicitly, or
+# the compiler's default when none was.
+set(VELLUM_TARGET_ARCHITECTURE "${CMAKE_OSX_ARCHITECTURES}")
+if(NOT VELLUM_TARGET_ARCHITECTURE)
+    set(VELLUM_TARGET_ARCHITECTURE "${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GRAPHICS AND VELLUM_ENABLE_AUTHORING)
     add_subdirectory(authoring)
 endif()
 
 if(VELLUM_BUILD_SMOKE_NATIVE)
-    if(APPLE AND VELLUM_ENABLE_GRAPHICS)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GRAPHICS)
         add_subdirectory(apps/smoke-native)
     else()
         message(STATUS
@@ -158,7 +165,7 @@ if(VELLUM_BUILD_SMOKE_NATIVE)
     endif()
 endif()
 
-if(APPLE AND TARGET vellum-gpu)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-gpu)
     if(TARGET vellum-authoring)
         add_subdirectory(apps/app-host)
     endif()
@@ -167,10 +174,10 @@ if(APPLE AND TARGET vellum-gpu)
     add_subdirectory(apps/gpu-adapter-probe)
 endif()
 
-if(APPLE AND TARGET vellum-gpu AND TARGET vellum-authoring)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-gpu AND TARGET vellum-authoring)
     add_subdirectory(bindings/c)
 endif()
-if(APPLE AND VELLUM_BUILD_TESTS)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_BUILD_TESTS)
     add_subdirectory(packages/vellum-swift)
 endif()
 

@@ -553,6 +553,14 @@ class VerifyTest(unittest.TestCase):
         self.assertFalse(proof["checks"]["no-audio-symbols"])
         self.assertFalse(proof["checks"]["name-only-forward-declarations"])
 
+    def test_distinct_images_with_the_same_basename_are_refused(self) -> None:
+        self.assertTrue(self.run_verify()["inert"])
+        duplicate = self.prefix / "mirror/lib" / self.provider.name
+        duplicate.write_bytes(b"\0")
+        self.symbols[duplicate] = ["pulp::view::WaveformView::paint()"]
+        with self.assertRaisesRegex(vi.EvidenceError, "duplicate image basenames"):
+            self.run_verify()
+
     def test_nested_install_library_directory_is_scanned(self) -> None:
         nested_provider = self.prefix / "lib/vellum/libvellum-skia-dawn-provider.dylib"
         nested_provider.parent.mkdir(parents=True)

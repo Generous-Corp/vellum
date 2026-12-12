@@ -26,3 +26,21 @@ function(vellum_skia_dawn_platform_key system processor android_abi output)
     endif()
     set(${output} "${_key}" PARENT_SCOPE)
 endfunction()
+
+# Resolve an iOS SDK for closure lookup. Renderer selection stays deferred
+# until the production lock and evidence include the matching rows.
+function(vellum_skia_dawn_ios_key processor output)
+    set(_ios_key "")
+    if(CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
+       (NOT CMAKE_OSX_ARCHITECTURES AND processor STREQUAL "arm64"))
+        string(REGEX REPLACE "/+$" "" _sdk "${CMAKE_OSX_SYSROOT}")
+        get_filename_component(_sdk "${_sdk}" NAME)
+        string(TOLOWER "${_sdk}" _sdk)
+        if(_sdk MATCHES "^iphoneos([0-9]+([.][0-9]+)*)?([.]sdk)?$")
+            set(_ios_key "ios-device-arm64")
+        elseif(_sdk MATCHES "^iphonesimulator([0-9]+([.][0-9]+)*)?([.]sdk)?$")
+            set(_ios_key "ios-simulator-arm64")
+        endif()
+    endif()
+    set(${output} "${_ios_key}" PARENT_SCOPE)
+endfunction()

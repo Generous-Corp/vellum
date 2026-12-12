@@ -139,6 +139,7 @@ POLICY_FILES = (
     "/scripts/retired_release_tags.py",
     "/scripts/run_ci_lane.py",
     "/scripts/run_parity_proofs.py",
+    "/scripts/sdk_release_matrix.py",
     "/scripts/verify_immutable_release_preflight.py",
     "/scripts/verify_release_attestation.py",
     "/scripts/verify_release_tag.py",

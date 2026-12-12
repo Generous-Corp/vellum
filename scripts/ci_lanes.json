@@ -36,6 +36,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_sdk_release_evidence_retention.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_retired_release_tags.py",
         "isolated": true
       },
