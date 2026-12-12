@@ -348,6 +348,52 @@ def version_of_object(root: Path, oid: str | None) -> str | None:
         return None
 
 
+
+def first_parent_blobs(root: Path, commit: str, chain: list[str]) -> dict[str, str | None]:
+    """Independently read each path identity, including positive path absence, in one Git process."""
+    history = git(root, "log", "--reverse", "--first-parent", "--full-history", "--sparse",
+                  "--format=commit %H", "--raw", "--no-abbrev", "--no-renames", "--no-color",
+                  "--no-ext-diff", "--no-textconv", "--root", "--diff-merges=first-parent",
+                  commit, "--", CMAKELISTS)
+    expected = iter(reversed(chain))
+    blobs: dict[str, str | None] = {}
+    current, previous, previous_mode, changed = None, None, "000000", False
+    for line in history.splitlines():
+        if not line:
+            continue
+        if line.startswith("commit "):
+            current = line.removeprefix("commit ")
+            if current != next(expected, None):
+                raise VersionError("git path history disagrees with the first-parent chain")
+            blobs[current] = previous
+            changed = False
+            continue
+        row = re.fullmatch(
+            rf":(000000|100644|100755) (000000|100644|100755) ({OBJECT_ID}) ({OBJECT_ID}) ([AMD])\t{re.escape(CMAKELISTS)}",
+            line,
+        )
+        if current is None or changed or row is None:
+            raise VersionError("git returned an invalid path history row")
+        old_mode, new_mode, old_id, new_id, status = row.groups()
+        # Each side's mode and object id must agree on presence, and the status must
+        # name the transition they describe: A adds, D removes, M changes a present file.
+        for mode, object_id in ((old_mode, old_id), (new_mode, new_id)):
+            if (mode == "000000") != (set(object_id) == {"0"}):
+                raise VersionError("git path history has a mode and object id that disagree")
+        if (status, old_mode == "000000", new_mode == "000000") not in {
+            ("A", True, False), ("D", False, True), ("M", False, False)}:
+            raise VersionError("git path history has a status that contradicts its modes")
+        old, new = (None if set(value) == {"0"} else value for value in (old_id, new_id))
+        if old != previous or old_mode != previous_mode:
+            raise VersionError("git path history has an inconsistent parent blob")
+        previous, previous_mode = new, new_mode
+        blobs[current] = new
+        changed = True
+    if next(expected, None) is not None or len(blobs) != len(chain):
+        raise VersionError("git returned an incomplete path history")
+    return blobs
+
+
 def version_landing(root: Path, commit: str) -> str:
     """The commit on `commit`'s first-parent chain that landed its project VERSION.
 
