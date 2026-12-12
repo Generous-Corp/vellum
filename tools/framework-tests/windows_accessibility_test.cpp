@@ -495,6 +495,34 @@ FRAMEWORK_TEST(windows_uia_notifications_report_pattern_properties_and_current_n
     });
 }
 
+FRAMEWORK_TEST(windows_uia_disabled_range_refuses_set_value) {
+    View root;
+    auto meter = std::make_unique<TestMeter>();
+    auto* meter_view = meter.get();
+    meter->set_access_role(View::AccessRole::meter);
+    meter->set_access_label("Disabled meter");
+    meter->set_access_disabled("true");
+    meter_view->set_current_value(0.25);
+    root.add_child(std::move(meter));
+
+    with_uia_client(root, [&](IUIAutomation& client, HWND hwnd, void*) {
+        auto window = window_element(client, hwnd);
+        if (!window) return;
+        auto element = find_element(client, *window.Get(), UIA_NamePropertyId,
+                                    L"Disabled meter");
+        if (!element) return;
+        ComPtr<IUnknown> unknown;
+        CHECK(SUCCEEDED(element->GetCurrentPattern(UIA_RangeValuePatternId,
+                                                   unknown.GetAddressOf())));
+        if (!unknown) return;
+        ComPtr<IUIAutomationRangeValuePattern> pattern;
+        CHECK(SUCCEEDED(unknown.As(&pattern)));
+        if (!pattern) return;
+        CHECK(pattern->SetValue(0.9) == UIA_E_ELEMENTNOTENABLED);
+        CHECK(meter_view->get_current_value() == Catch::Approx(0.25));
+    });
+}
+
 FRAMEWORK_TEST(windows_uia_rebuild_invalidates_clients_when_a_child_disappears) {
     View root;
     auto child = std::make_unique<View>();

@@ -220,6 +220,8 @@ public:
         *pRetVal = nullptr;
         Call call(*this);
         if (!call) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (call.view() && call.view()->access_disabled() == "true")
+            return UIA_E_ELEMENTNOTENABLED;
         if (patternId == UIA_RangeValuePatternId &&
             supports_range_value(call.view())) {
             *pRetVal = static_cast<IRangeValueProvider*>(this);
@@ -294,7 +296,8 @@ public:
         if (!call) return UIA_E_ELEMENTNOTAVAILABLE;
         *pRetVal = uia::is_read_only(role_or_none(call.view()),
                                      value_iface(call.view()) != nullptr,
-                                     editable_text_iface(call.view()) != nullptr)
+                                     editable_text_iface(call.view()) != nullptr) ||
+                   (call.view() && call.view()->access_disabled() == "true")
                        ? VARIANT_TRUE
                        : VARIANT_FALSE;
         return S_OK;
@@ -341,6 +344,8 @@ public:
         // the field was editable.
         Call call(*this);
         if (!call) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (call.view() && call.view()->access_disabled() == "true")
+            return UIA_E_ELEMENTNOTENABLED;
         auto* tif = editable_text_iface(call.view());
         if (!tif || !val) return UIA_E_NOTSUPPORTED;
         const int len = WideCharToMultiByte(CP_UTF8, 0, val, -1, nullptr, 0,
