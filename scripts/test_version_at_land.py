@@ -268,6 +268,32 @@ class Plans(unittest.TestCase):
 
 
 class VersionLanding(unittest.TestCase):
+    def test_shallow_boundary_does_not_prove_parent_absence(self) -> None:
+        repo = Repo(self)
+        repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        landing = repo.land("release: 0.1.12", {"CMakeLists.txt": CMAKE.format(v="0.1.12")})
+        tip = repo.land("docs: comment", {"CMakeLists.txt": CMAKE.format(v="0.1.12") + "# comment\n"})
+        self.assertEqual(val.version_landing(repo.root, tip), landing)
+        shallow = Path(self.enterContext(tempfile.TemporaryDirectory())) / "shallow"
+        subprocess.run(["git", "clone", "-q", "--depth=1", repo.root.as_uri(), str(shallow)],
+                       capture_output=True, check=True)
+        with self.assertRaisesRegex(val.VersionError, "history is incomplete"):
+            val.version_landing(shallow, tip)
+
+    def test_batch_failure_is_a_version_error(self) -> None:
+        repo = Repo(self)
+        tip = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        real = subprocess.run
+
+        def fail_batch(command, **kwargs):
+            if "--batch-check=%(objectname) %(objecttype) %(rest)" in command:
+                return subprocess.CompletedProcess(command, 128, "", "fatal: unreadable")
+            return real(command, **kwargs)
+
+        with mock.patch.object(subprocess, "run", side_effect=fail_batch):
+            with self.assertRaisesRegex(val.VersionError, "batch-check failed"):
+                val.version_landing(repo.root, tip)
+
     def test_first_parent_batch_reads_requests_from_a_file(self) -> None:
         repo = Repo(self)
         initial = repo.main

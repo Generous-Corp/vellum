@@ -405,6 +405,11 @@ def version_landing(root: Path, commit: str) -> str:
     chain = git(root, "rev-list", "--first-parent", commit).split()
     if not chain:
         raise VersionError(f"{commit} has no history")
+    # rev-list hides parents at a shallow boundary. Only a real root proves
+    # that the oldest entry's first parent is absent.
+    oldest = git(root, "cat-file", "commit", chain[-1]).split("\n\n", 1)[0]
+    if any(line.startswith("parent ") for line in oldest.splitlines()):
+        raise VersionError("history is incomplete: the first-parent chain ends at a shallow boundary; fetch its missing parents")
     # Each request carries its row number after the spec; %(rest) echoes it back, so
     # every answer is bound to the request that produced it.
     specs = [f"{entry}{suffix}:{CMAKELISTS}" for entry in chain for suffix in ("", "^1")]
@@ -415,7 +420,9 @@ def version_landing(root: Path, commit: str) -> str:
         source.seek(0)
         result = subprocess.run(["git", "-C", str(root), "cat-file",
                                  "--batch-check=%(objectname) %(objecttype) %(rest)"],
-                                stdin=source, capture_output=True, text=True, check=True)
+                                stdin=source, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise VersionError(f"git cat-file --batch-check failed: {result.stderr.strip()}")
     answer = result.stdout.splitlines()
     if len(answer) != len(specs) or not result.stdout.endswith("\n"):
         raise VersionError("git answered a different number of objects than asked")
