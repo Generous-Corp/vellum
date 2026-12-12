@@ -1382,8 +1382,14 @@ class RunnerPolicyTests(unittest.TestCase):
                     "else:\n"
                     "    (root / (Path(sys.argv[0]).name + '.args')).write_text(json.dumps(sys.argv[1:]))\n")
                 path.chmod(0o755)
-            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"], RUNNER_TEMP=temp)
             for arch in ("x64", "ARM64"):
+                env = dict(
+                    os.environ,
+                    PATH=str(root) + os.pathsep + os.environ["PATH"],
+                    RUNNER_TEMP=temp,
+                    WINDOWS_ARCH=arch,
+                    WINDOWS_MIRROR_GPU="OFF",
+                )
                 configure = run_block(workflow, "Configure").replace("${{ matrix.arch }}", arch)
                 done = subprocess.run(["bash", "-c", configure], env=env, capture_output=True, text=True)
                 self.assertEqual(done.returncode, 0, done.stderr)

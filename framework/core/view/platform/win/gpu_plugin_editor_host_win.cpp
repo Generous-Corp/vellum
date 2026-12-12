@@ -210,7 +210,8 @@ private:
     }
 
     float scale_factor() const {
-        return static_cast<float>(uia_dpi_transform(hwnd_).sx);
+        const UINT dpi = hwnd_ ? GetDpiForWindow(hwnd_) : 0;
+        return dpi ? static_cast<float>(dpi) / 96.0f : 1.0f;
     }
 
     void ensure_surface() {
