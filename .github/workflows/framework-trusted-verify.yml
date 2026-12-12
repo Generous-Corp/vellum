@@ -20,19 +20,37 @@
 # nothing: a cancelled run, and a run that cannot confirm it is the newest for
 # the head (an older rerun, or an unreadable or incomplete run list); the job
 # result reports those. Every write after the first re-checks ownership at
-# publication, so a run that was newest earlier cannot overwrite a newer run's
-# verdict. Each run has its own concurrency group, so an older rerun can never
-# cancel the run that owns the status and no run is replaced while queued.
+# publication. Each run has its own concurrency group, so an older rerun can
+# never cancel the run that owns the status and no run is replaced while queued.
+#
+# Commit statuses have no compare-and-set, so a lookup and the POST after it
+# are two requests: a publication delayed past a newer run's verdict can still
+# land last, and a rerun that cannot confirm ownership leaves an earlier
+# attempt's status in place. Neither can admit a pull request head, because
+# admission does not take the newest status on trust. The merge steward
+# (src/head_approval/trusted_signal.rs in danielraffel/Shipyard) lists this
+# workflow's pull_request_target runs for the head and admits only when the
+# newest run (by id) is completed with conclusion success, which is the
+# result of its latest attempt, and the newest status is success with a
+# target_url that is exactly that run's URL. This step keeps its side of that
+# contract: every status names exactly this run (the steward refuses an
+# /attempts/ suffix), and the job concludes success only when this attempt
+# confirmed ownership and published its own success, or found a newer run
+# that owns the status. A stale publication names an older run, and a rerun
+# that publishes nothing concludes failure; the steward refuses both. A stale
+# failure or pending status landing last blocks a good head until a rerun,
+# which fails closed. A queue commit has one run per merge group and the queue
+# acts on its first result, so a later rerun there cannot admit anything.
 #
 # The framework-trusted-verify context can be posted by any token with
 # statuses: write, and a ruleset bound to GitHub Actions cannot tell those
-# apart. Shipyard#1178 will have the admission steward verify that this status
-# resolves to a pull_request_target or merge_group run of this exact file on
-# the pull request's head, from that head's own branch, with no non-main-base
-# pull request for that head. Even then it is an accident guard, not a
-# security boundary: a pull_request_target run executes the base branch's copy
-# of this file, and merge_group runs use the queued pull request's workflows.
-# A dedicated judge App (vellum#275) is the planned hardening.
+# apart, so the steward also requires every such status to resolve to a
+# pull_request_target run of this exact file on the pull request's head, from
+# that head's own branch, with no non-main-base pull request for that head.
+# It is an accident guard, not a security boundary: a pull_request_target run
+# executes the base branch's copy of this file, merge_group commits are outside
+# the steward's check, and merge_group runs use the queued pull request's
+# workflows. A dedicated judge App is the planned hardening.
 # The token lives only in an unexported shell variable the status posts read;
 # nothing else in the step sees it.
 name: Framework trusted verify
