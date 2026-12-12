@@ -1,0 +1,21 @@
+{
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "created_at": "2026-12-08T03:36:15Z",
+  "disposition": "port-required",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-0bb1bccad622db4f8be9762304590712994ee09b",
+  "kind": "resolution",
+  "linked_commits": [],
+  "linked_pull_requests": [
+    "Generous-Corp/pulp#13456",
+    "Generous-Corp/vellum#956"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Lead ruling, recommended option; Daniel informed after. Owner of record: Daniel. Vellum#956 gives the baked-C++ generator the document directory, so a faithful SVG named by relative path is read against it and a path leaving the document is refused, where before it resolved against the process's working directory with no containment. Pulp has the same surface unported: core/view/src/design_cpp_tree_codegen.cpp resolve_frame_svg calls resolve_svg_document(*asset) with the default empty asset_base_directory (declared in core/view/src/design_import_native_common.hpp), so a relative path reads from the working directory. Port against Generous-Corp/pulp#13456, whose scope is widened to this call with a test. Control on the same instrument: resolve_svg_document has 2 declarations/definitions and the codegen caller passes no base. ",
+  "resolves": "vellum-0bb1bccad622db4f8be9762304590712994ee09b",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

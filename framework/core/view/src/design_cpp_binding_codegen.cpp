@@ -51,7 +51,7 @@ std::string json_string_literal(std::string_view input) {
     return "\"" + json_string_escape(input) + "\"";
 }
 
-void append_json_field(std::ostringstream& out,
+void append_json_field(CodeStream& out,
                        bool& first,
                        std::string_view key,
                        std::string_view value) {
@@ -61,7 +61,7 @@ void append_json_field(std::ostringstream& out,
     first = false;
 }
 
-void append_json_field_if_present(std::ostringstream& out,
+void append_json_field_if_present(CodeStream& out,
                                   bool& first,
                                   std::string_view key,
                                   const std::optional<std::string>& value) {
@@ -180,7 +180,7 @@ void collect_resolved_binding_plan(ResolvedBindingPlan& plan,
     }
 }
 
-void render_binding_manifest_entry(std::ostringstream& out,
+void render_binding_manifest_entry(CodeStream& out,
                                    const ResolvedBindingRoute& route,
                                    bool& first_entry) {
     const IRNode& node = *route.ir_node;
@@ -250,7 +250,7 @@ void render_binding_manifest_entry(std::ostringstream& out,
 }
 
 std::string build_binding_manifest_json(const ResolvedBindingPlan& plan) {
-    std::ostringstream out;
+    CodeStream out;
     out << "{\n"
         << "  \"schema\": \"pulp-native-cpp-binding-manifest-v1\",\n"
         << "  \"entries\": [";
@@ -313,7 +313,7 @@ std::vector<BindingHelperRoute> build_binding_helper_routes(const ResolvedBindin
     return routes;
 }
 
-void emit_binding_context_helpers(std::ostringstream& out,
+void emit_binding_context_helpers(CodeStream& out,
                                   const CppExportOptions& opts,
                                   const std::vector<BindingHelperRoute>& routes) {
     out << "namespace {\n"
@@ -657,7 +657,7 @@ BindingCodegenArtifacts generate_cpp_binding_artifacts(
     auto routes = build_binding_helper_routes(plan);
     artifacts.has_helpers = !routes.empty();
     if (artifacts.has_helpers) {
-        std::ostringstream helper_source;
+        CodeStream helper_source;
         emit_binding_context_helpers(helper_source, opts, routes);
         artifacts.helper_source = helper_source.str();
     }
