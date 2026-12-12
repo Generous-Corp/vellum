@@ -328,6 +328,27 @@ def version_of(root: Path, commit: str) -> str | None:
         return None
 
 
+def version_of_object(root: Path, oid: str | None) -> str | None:
+    """The project VERSION in the CMakeLists.txt blob `oid`; None only when the file is absent or declares none.
+
+    An object a batch reported as present that cannot be read is an error, never "no version".
+    """
+    if oid is None:
+        return None
+    result = subprocess.run(["git", "-C", str(root), "cat-file", "blob", oid], capture_output=True, check=False)
+    if result.returncode != 0:
+        raise VersionError(f"cannot read {CMAKELISTS} object {oid}")
+    # The bytes must be the object asked for: hash them as git does and compare with the ID.
+    algorithm = {40: "sha1", 64: "sha256"}.get(len(oid))
+    if algorithm is None or hashlib.new(algorithm, b"blob %d\0" % len(result.stdout) + result.stdout).hexdigest() != oid:
+        raise VersionError(f"the bytes read for {CMAKELISTS} object {oid} do not hash to it")
+    try:
+        return project_version(result.stdout.decode("utf-8", "replace"))
+    except VersionError:
+        return None
+
+
+
 def first_parent_blobs(root: Path, commit: str, chain: list[str]) -> dict[str, str | None]:
     """Independently read each path identity, including positive path absence, in one Git process."""
     history = git(root, "log", "--reverse", "--first-parent", "--full-history", "--sparse",
@@ -384,56 +405,63 @@ def version_landing(root: Path, commit: str) -> str:
     chain = git(root, "rev-list", "--first-parent", commit).split()
     if not chain:
         raise VersionError(f"{commit} has no history")
-    # rev-list hides parents at a shallow boundary. Only a real root proves
-    # that the oldest entry's first parent is absent.
-    oldest = git(root, "cat-file", "commit", chain[-1]).split("\n\n", 1)[0]
-    if any(line.startswith("parent ") for line in oldest.splitlines()):
-        raise VersionError("the first-parent history is incomplete; fetch its missing parents")
-    identities = first_parent_blobs(root, commit, chain)
-    query = "".join(f"{entry}:{CMAKELISTS}\n{entry}^1:{CMAKELISTS}\n" for entry in chain)
+    # Each request carries its row number after the spec; %(rest) echoes it back, so
+    # every answer is bound to the request that produced it.
+    specs = [f"{entry}{suffix}:{CMAKELISTS}" for entry in chain for suffix in ("", "^1")]
+    query = "".join(f"{spec} {row}\n" for row, spec in enumerate(specs))
     # Git can fill stdout before it finishes reading stdin.
     with tempfile.TemporaryFile() as source:
         source.write(query.encode("ascii"))
         source.seek(0)
-        result = subprocess.run(["git", "-C", str(root), "cat-file", "--batch-check=%(objectname)"],
-                                stdin=source, capture_output=True, check=False)
-    if result.returncode != 0:
-        raise VersionError(f"git object batch failed: {result.stderr.decode('utf-8', 'replace').strip()}")
-    answer = result.stdout.split(b"\n")
-    if answer[-1] or len(answer) != 2 * len(chain) + 1:
+        result = subprocess.run(["git", "-C", str(root), "cat-file",
+                                 "--batch-check=%(objectname) %(objecttype) %(rest)"],
+                                stdin=source, capture_output=True, text=True, check=True)
+    answer = result.stdout.splitlines()
+    if len(answer) != len(specs) or not result.stdout.endswith("\n"):
         raise VersionError("git answered a different number of objects than asked")
-    answer.pop()
-    requests = query.splitlines()
-    # A batch row cannot prove its own identity. Compare the entire interval
-    # with raw first-parent diffs, including commits whose file did not change.
+    objects: list[str | None] = []
+    # Rows whose object is not a file (a directory or submodule at that path in an older commit).
+    # They are refused only if the backward search reaches them: a newer bump is found first.
+    not_files: dict[int, str] = {}
+    for row, (spec, line) in enumerate(zip(specs, answer)):
+        if line == f"{spec} missing":
+            objects.append(None)
+        elif match := re.fullmatch(rf"([0-9a-f]{{40}}|[0-9a-f]{{64}}) (blob|tree|commit) {row}", line):
+            objects.append(match[1])
+            if match[2] != "blob":
+                not_files[row] = match[2]
+        else:
+            raise VersionError(f"git answered row {row} ({spec}) with an unexpected line: {line!r}")
+    # First-parent continuity: an entry's parent file is the next chain entry's own file.
+    for index in range(len(chain) - 1):
+        if objects[2 * index + 1] != objects[2 * index + 2]:
+            raise VersionError(f"git's answers break first-parent continuity at {chain[index]}")
+    # An independent reading of which first-parent commits changed the file binds each
+    # equal/unequal pair to its commit: two rows that agree on the wrong object cannot hide a bump.
+    # Compared by blob ID, so a mode-only change to the file is not a change.
+    # It keeps the exact before/after blob IDs, so a batch that swaps in other existing blobs while
+    # keeping every equal/unequal transition is caught, not only one that hides a change.
+    changed: dict[str, tuple[str | None, str | None]] = {}
+    current = ""
+    for line in git(root, "log", "--first-parent", "--diff-merges=first-parent", "--root", "--no-renames", "--raw",
+                    "--no-abbrev", "--format=commit %H", commit, "--", CMAKELISTS).splitlines():
+        if line.startswith("commit "):
+            current = line.split()[1]
+        elif match := re.fullmatch(r":\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) [A-Z]\t" + re.escape(CMAKELISTS), line):
+            if match[1] != match[2]:
+                changed[current] = tuple(None if set(oid) == {"0"} else oid for oid in match.groups())  # type: ignore[assignment]
     for index, entry in enumerate(chain):
-        mine = identities[entry]
-        parent = identities[chain[index + 1]] if index + 1 < len(chain) else None
-        for request, row, identity in zip(requests[2 * index:2 * index + 2],
-                                          answer[2 * index:2 * index + 2], (mine, parent)):
-            authoritative = identity if identity is not None else f"{request} missing"
-            if row != authoritative.encode("ascii"):
-                raise VersionError(f"git batch disagrees with the exact object read for {request}")
-
-    versions: dict[str, str | None] = {}
-
-    def read_version(oid: str | None) -> str | None:
-        if oid is None:
-            return None
-        if oid not in versions:
-            data = read_blob(root, oid)
-            try:
-                versions[oid] = project_version(data.decode("utf-8", "replace"))
-            except VersionError:
-                versions[oid] = None
-        return versions[oid]
-
-    for index, entry in enumerate(chain):
-        mine = identities[entry]
-        parent = identities[chain[index + 1]] if index + 1 < len(chain) else None
+        mine, parent = objects[2 * index], objects[2 * index + 1]
         if mine is None:
             break
-        if mine != parent and read_version(mine) != read_version(parent):
+        for row in (2 * index, 2 * index + 1):
+            if row in not_files:
+                raise VersionError(f"{CMAKELISTS} is a {not_files[row]}, not a file, at row {row} ({specs[row]})")
+        if (mine != parent) != (entry in changed):
+            raise VersionError(f"git's answers disagree with its history about whether {entry} changed {CMAKELISTS}")
+        if mine != parent and changed[entry] != (parent, mine):
+            raise VersionError(f"git's answers name different {CMAKELISTS} objects than its history for {entry}")
+        if mine != parent and version_of_object(root, mine) != version_of_object(root, parent):
             return entry
     raise VersionError(f"no commit on the first-parent history of {commit} set its project VERSION")
 

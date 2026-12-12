@@ -29,6 +29,7 @@ status (post nothing), 2 the run list could not be read (post nothing).
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import importlib.util
 import json
@@ -40,7 +41,10 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FRAMEWORK_DATA_PREFIXES = ("framework/", "mirror/", "provenance/framework/", "provenance/framework-name-debt.json")
+# The mirror's blob-origin ledger is judged data too: native rows are cleared against it, so an edit to it
+# alone is never a no-op.
+FRAMEWORK_DATA_PREFIXES = ("framework/", "mirror/", "provenance/framework/", "provenance/framework-name-debt.json",
+                           "provenance/mirror/blob-origins.json")
 # Git, with nothing a repository's config or content can redirect.
 SAFE_GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
             "-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"]
@@ -184,10 +188,11 @@ def materialize(source: Path, head: str, dest_parent: Path) -> Path:
         if end >= len(batch) or batch[end:end + 1] != b"\n":
             raise InputError(f"truncated batch payload or missing delimiter for {sha}")
         content = batch[start:end]
-        digest = hashlib.new(object_format)
-        digest.update(b"blob " + str(size).encode("ascii") + b"\0" + content)
-        if digest.hexdigest() != sha:
-            raise InputError(f"batch payload does not match requested blob {sha}")
+        # The header names the requested object, but only the payload's own hash proves
+        # these are that object's bytes.
+        digest = hashlib.sha1 if object_format == "sha1" else hashlib.sha256
+        if digest(b"blob %d\0" % size + content).hexdigest() != sha:
+            raise InputError(f"the batch payload for {sha} does not hash to that object")
         offset = end + 1
         directory = dest
         for part in parts[:-1]:
@@ -224,6 +229,9 @@ def judge(root: Path, base: str) -> dict:
         return {"status": "pass", "mode": "rules-only", "errors": [], "rule_files": rules}
     # The one transfer-state reading decides introduction against change.
     errors, checks = verifier.verify_framework(root, None, "origin/main", defer_identity=True)
+    if verifier.MIRROR_ORIGIN_RECORDS in names:
+        # Judged on its own history, whatever path verify_framework takes (no framework/, no native rows).
+        errors = errors + [e for e in verifier.mirror_origin_ledger_history_errors(root) if e not in errors]
     state = checks.get("framework_transfer_state") or {}
     mode = "introduction" if state.get("introduction") else (
         "framework-change" if state.get("head_framework") else "no-framework")
@@ -240,29 +248,87 @@ def newest_run_decision(runs: object, own_run_id: object) -> tuple[bool, int]:
     broken by the higher run id. Raises InputError when the list cannot be
     trusted: malformed, or not containing this run, so callers fail closed.
     """
-    try:
-        own = int(own_run_id)
-        if not isinstance(runs, list) or not runs:
-            raise InputError("the run list is empty or not a list")
-        ranked = [(str(run["created_at"]), int(run["id"])) for run in runs]
-    except InputError:
-        raise
-    except (TypeError, ValueError, KeyError) as exc:
-        raise InputError(f"the run list is unreadable: {exc!r}") from exc
+    # CLI arguments are canonical decimal strings; API IDs must be JSON integers.
+    if isinstance(own_run_id, str) and re.fullmatch(r"[1-9][0-9]*", own_run_id):
+        try:
+            own_run_id = int(own_run_id)
+        except ValueError as exc:
+            raise InputError("invalid own run ID") from exc
+    if type(own_run_id) is not int or own_run_id <= 0:
+        raise InputError("invalid own run ID")
+    own = own_run_id
+    if not isinstance(runs, list) or not runs:
+        raise InputError("the run list is empty or not a list")
+    ranked = []
+    for run in runs:
+        if not isinstance(run, dict) or type(run.get("id")) is not int or run["id"] <= 0:
+            raise InputError("invalid run ID")
+        stamp = run.get("created_at")
+        # Actions returns UTC seconds. Also accept RFC 3339 fractions and offsets.
+        if not isinstance(stamp, str) or not re.fullmatch(
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+                r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", stamp):
+            raise InputError("invalid run timestamp")
+        try:
+            created = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise InputError("invalid run timestamp") from exc
+        ranked.append((created, run["id"]))
+    # A run ID names one row; two rows for it with different creation times are ambiguous.
+    first_seen: dict[int, dt.datetime] = {}
+    for created, run_id in ranked:
+        if first_seen.setdefault(run_id, created) != created:
+            raise InputError(f"run {run_id} appears with conflicting creation times")
     if own not in {run_id for _, run_id in ranked}:
         raise InputError(f"run {own} is not in the run list")
     owner = max(ranked)[1]
     return owner == own, owner
 
 
+def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    result: dict = {}
+    for key, value in pairs:
+        if key in result:
+            raise InputError(f"the run list repeats the field {key!r}")
+        result[key] = value
+    return result
+
+
+# The workflow reads this marker from the trusted judge: a newest-run without it cannot ask for more pages.
+NEWEST_RUN_PROTOCOL = "paged-v1"
+NEED_MORE_PAGES = 4
+MAX_RUN_PAGES = 10
+
+
 def newest_run_main(argv: list[str]) -> int:
+    """Exit 0: this run may post. 3: a newer run owns the status. 2: unconfirmed. 4: more run-list pages are needed."""
     parser = argparse.ArgumentParser(prog="framework_trusted_verify.py newest-run")
-    parser.add_argument("--runs-file", type=Path, required=True, help="the Actions API run-list JSON for the head")
+    parser.add_argument("--runs-file", type=Path, action="append", required=True,
+                        help="a page of the Actions API run-list JSON for the head (repeat for each page, in order)")
     parser.add_argument("--run-id", required=True)
     args = parser.parse_args(argv)
     try:
-        document = json.loads(args.runs_file.read_text(encoding="utf-8"))
-        runs = document.get("workflow_runs") if isinstance(document, dict) else None
+        runs: list = []
+        total = None
+        for page in args.runs_file:
+            document = json.loads(page.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
+            rows = document.get("workflow_runs") if isinstance(document, dict) else None
+            count = document.get("total_count") if isinstance(document, dict) else None
+            if type(count) is not int or count < 0 or not isinstance(rows, list) or (total is not None and count != total):
+                raise InputError("the run list page is malformed or its total_count changed between pages")
+            total = count
+            runs.extend(rows)
+        # A page set that reports more runs than it holds may be missing the newest row.
+        ids = [run.get("id") for run in runs if isinstance(run, dict)]
+        if len(set(map(repr, ids))) != len(runs):
+            # Overlapping pages or a repeated row could satisfy the count while a distinct run is missing.
+            raise InputError("the run list repeats a run or holds a malformed row")
+        if len(runs) > total:
+            raise InputError("the run list holds more runs than its total_count")
+        if len(runs) < total:
+            if len(args.runs_file) >= MAX_RUN_PAGES or not rows:
+                raise InputError("the run list is incomplete: total_count does not match the runs returned")
+            return NEED_MORE_PAGES
         may_post, owner = newest_run_decision(runs, args.run_id)
     except (InputError, ValueError, OSError) as exc:
         print(f"framework-trusted-verify: cannot tell whether run {args.run_id} is the newest, posting nothing: {exc}",
