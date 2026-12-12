@@ -1,9 +1,9 @@
 # Pulp/Vellum observatory health
 
 - State: `active`
-- Health: `pass`
-- Pending events: 12
-- Overdue events: 0
+- Health: `fail`
+- Pending events: 16
+- Overdue events: 12
 - Release blockers: 0
 - Observatory effort: 0.0% of framework effort
 
@@ -1064,6 +1064,11 @@
 | `vellum-f13566265c2eb2088bfef37181b36715c41c0678` | framework-to-Pulp | platform | pending | 2026-12-09T05:04:20Z |
 | `vellum-279d8354446ff9654c6edef1428d933977c4e78e` | framework-to-Pulp | platform | pending | 2026-12-09T22:03:57Z |
 | `vellum-938b24efa533fd5a49d6010c4dc1050a13f1fd09` | framework-to-Pulp | platform | pending | 2026-12-09T22:03:57Z |
+| `vellum-6383a965969079ceda9ef20d3188265ffa54d728` | framework-to-Pulp | rendering | framework-only | 2026-12-11T20:17:42Z |
+| `vellum-4419e0844457b16680c4f45689f4b1e253957c35` | framework-to-Pulp | rendering | pending | 2026-12-14T03:18:12Z |
+| `vellum-5b7046829019a6dc4a62ed5f2aca2d5fbc5131e2` | framework-to-Pulp | rendering | pending | 2026-12-14T08:21:32Z |
+| `vellum-c36cf061f25fcf9138bc4558cc00eb5c0a273966` | framework-to-Pulp | build | pending | 2026-12-16T08:36:26Z |
+| `vellum-bfcac7881647df55ed48161afca03c82b61aa7cf` | framework-to-Pulp | rendering | pending | 2026-12-14T13:28:33Z |
 
 ## Release blockers
 
