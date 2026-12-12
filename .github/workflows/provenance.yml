@@ -553,7 +553,6 @@ jobs:
           set -euo pipefail
           python3 -I tools/provenance/test_verify_authority_activation.py
           python3 -I tools/provenance/test_finalize_authority_reconciliation.py
-          python3 -I tools/provenance/test_verify_current_state_docs.py
           python3 -I tools/provenance/test_verify_authority_expansion.py
           python3 -I tools/provenance/test_collect_release_evidence.py
           python3 scripts/test_select_exact_provenance_run.py
@@ -877,9 +876,18 @@ jobs:
             --output "$report" > /dev/null || true
           python3 -I tools/provenance/pulp_main_drift_annotations.py "$report" "$live_main"
 
+      - name: Test active documentation links
+        if: steps.authority-phase.outputs.phase == 'active'
+        run: |
+          python3 -I -m venv "$RUNNER_TEMP/docs-venv"
+          PIP_CONFIG_FILE=/dev/null "$RUNNER_TEMP/docs-venv/bin/python3" -I -m pip install \
+            --only-binary=:all: --require-hashes -r tools/provenance/docs_requirements.txt
+          "$RUNNER_TEMP/docs-venv/bin/python3" -I tools/provenance/test_verify_current_state_docs.py
+
       - name: Verify active repository documentation
         if: steps.authority-phase.outputs.phase == 'active'
-        run: python3 -I tools/provenance/verify_current_state_docs.py
+        run: |
+          "$RUNNER_TEMP/docs-venv/bin/python3" -I tools/provenance/verify_current_state_docs.py
 
       - name: Verify authority-start control plane
         if: steps.authority-phase.outputs.phase == 'ready'

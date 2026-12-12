@@ -65,6 +65,7 @@ RELEASE_PATHS = (
     "scripts/pretag_checks.py",
     "scripts/release_dry_run.py",
     "scripts/release_request.py",
+    "scripts/sdk_release_matrix.py",
     "scripts/select_exact_provenance_run.py",
     "scripts/select_release.py",
     "scripts/verify_exact_provenance_artifact.py",

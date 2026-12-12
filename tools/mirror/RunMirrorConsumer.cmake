@@ -117,11 +117,13 @@ if(NOT _native_archives)
 endif()
 # On macOS the units' objects are linked into the provider beside native
 # code: the mirror side is what the provider exports from the mirror's own
-# archives, read through the provider's link map in the build tree (the one
-# map there written for that file; none or several fails the run).
+# archives, read through the provider's link map for each slice.
 set(_mirror_image_args)
 if(_macos_build)
-    set(_mirror_image_args --mirror-image "${_provider}" --mirror-map-dir "${VELLUM_BUILD_DIR}")
+    set(_mirror_image_args --mirror-image "${_provider}")
+    foreach(_map IN LISTS VELLUM_PROVIDER_LINK_MAPS)
+        list(APPEND _mirror_image_args "--mirror-map=${_map}")
+    endforeach()
 endif()
 set(_intersection "${Python3_EXECUTABLE}" "${VELLUM_SOURCE_DIR}/tools/mirror/mirror_symbol_intersection.py"
     --old pulp --new vellum --namespace vellum

@@ -10,7 +10,6 @@ target_compile_definitions(vellum-scene-capture-harness PRIVATE
     VELLUM_CAPTURE_IMAGE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/images"
     VELLUM_CAPTURE_BUILD_GOLDEN_ROOT="${CMAKE_CURRENT_BINARY_DIR}")
 set_target_properties(vellum-scene-capture-harness PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
 
 add_executable(vellum-scene-capture-harness-test
@@ -18,7 +17,6 @@ add_executable(vellum-scene-capture-harness-test
 target_link_libraries(vellum-scene-capture-harness-test PRIVATE
     vellum-scene-capture-harness)
 set_target_properties(vellum-scene-capture-harness-test PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
 
@@ -44,7 +42,6 @@ add_executable(vellum-partial-present-test
 target_link_libraries(vellum-partial-present-test PRIVATE
     vellum-scene-capture-harness)
 set_target_properties(vellum-partial-present-test PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
 add_test(NAME vellum.gpu.partial-present
@@ -65,7 +62,6 @@ target_link_libraries(vellum-animation-gpu-test PRIVATE
 target_include_directories(vellum-animation-gpu-test PRIVATE
     ${PROJECT_SOURCE_DIR}/graphics/src)
 set_target_properties(vellum-animation-gpu-test PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
 add_test(NAME vellum.gpu.animation
@@ -78,7 +74,6 @@ target_link_libraries(vellum-gpu-test-environment-test PRIVATE
 target_include_directories(vellum-gpu-test-environment-test PRIVATE
     ${PROJECT_SOURCE_DIR}/graphics/src)
 set_target_properties(vellum-gpu-test-environment-test PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
 add_test(NAME vellum.gpu.test-environment
@@ -91,7 +86,6 @@ add_executable(vellum-frame-driver-gpu-test
 target_link_libraries(vellum-frame-driver-gpu-test PRIVATE
     vellum-scene-capture-harness)
 set_target_properties(vellum-frame-driver-gpu-test PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
 add_test(NAME vellum.gpu.frame-driver
@@ -104,7 +98,6 @@ add_executable(vellum-render-cache-gpu-test
 target_link_libraries(vellum-render-cache-gpu-test PRIVATE
     vellum-scene-capture-harness)
 set_target_properties(vellum-render-cache-gpu-test PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
 add_test(NAME vellum.gpu.render-cache
@@ -115,7 +108,6 @@ add_executable(vellum-device-recovery-gpu-test
 target_link_libraries(vellum-device-recovery-gpu-test PRIVATE
     vellum-scene-capture-harness)
 set_target_properties(vellum-device-recovery-gpu-test PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
 add_test(NAME vellum.gpu.device-recovery
@@ -128,25 +120,26 @@ target_link_libraries(vellum-image-gpu-test PRIVATE
 target_compile_definitions(vellum-image-gpu-test PRIVATE
     VELLUM_CAPTURE_IMAGE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/images")
 set_target_properties(vellum-image-gpu-test PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
 add_test(NAME vellum.gpu.image-node
     COMMAND vellum-image-gpu-test)
 
-add_executable(vellum-partial-present-bench
-    partial_present_bench.mm)
-target_link_libraries(vellum-partial-present-bench PRIVATE
-    vellum-scene-capture-harness
-    "-framework QuartzCore")
-set_target_properties(vellum-partial-present-bench PROPERTIES
-    OSX_ARCHITECTURES arm64
-    MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
-    BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
-add_test(NAME vellum.gpu.partial-present-native
-    COMMAND vellum-partial-present-bench --check-native)
-set_tests_properties(vellum.gpu.partial-present-native PROPERTIES
-    SKIP_RETURN_CODE 77)
+# Objective-C++ and QuartzCore: the native present path exists only on Apple.
+if(APPLE)
+    add_executable(vellum-partial-present-bench
+        partial_present_bench.mm)
+    target_link_libraries(vellum-partial-present-bench PRIVATE
+        vellum-scene-capture-harness
+        "-framework QuartzCore")
+    set_target_properties(vellum-partial-present-bench PROPERTIES
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
+        BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
+    add_test(NAME vellum.gpu.partial-present-native
+        COMMAND vellum-partial-present-bench --check-native)
+    set_tests_properties(vellum.gpu.partial-present-native PROPERTIES
+        SKIP_RETURN_CODE 77)
+endif()
 
 add_executable(vellum-layer-cache-gpu-test
     layer_cache_gpu_test.cpp)
@@ -156,7 +149,6 @@ target_link_libraries(vellum-layer-cache-gpu-test PRIVATE
 target_include_directories(vellum-layer-cache-gpu-test PRIVATE
     ${PROJECT_SOURCE_DIR}/graphics/src)
 set_target_properties(vellum-layer-cache-gpu-test PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
 add_test(NAME vellum.gpu.layer-cache
@@ -172,7 +164,6 @@ target_link_libraries(vellum-effect-gpu-test PRIVATE
 target_include_directories(vellum-effect-gpu-test PRIVATE
     ${PROJECT_SOURCE_DIR}/graphics/src)
 set_target_properties(vellum-effect-gpu-test PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
 add_test(NAME vellum.gpu.effects
@@ -185,7 +176,6 @@ target_link_libraries(vellum-layer-text-extent-test PRIVATE Vellum::Gpu)
 target_include_directories(vellum-layer-text-extent-test PRIVATE
     ${PROJECT_SOURCE_DIR}/graphics/src)
 set_target_properties(vellum-layer-text-extent-test PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
 add_test(NAME vellum.layer-text-extent
@@ -205,7 +195,6 @@ if(VELLUM_ENABLE_AUTHORING AND APPLE)
     target_compile_definitions(vellum-vector-asset-gpu-test PRIVATE
         VELLUM_VECTOR_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/fixtures/vector-assets")
     set_target_properties(vellum-vector-asset-gpu-test PROPERTIES
-        OSX_ARCHITECTURES arm64
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
         BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>;$<TARGET_FILE_DIR:vellum-authoring>")
     add_test(NAME vellum.gpu.vector-assets
@@ -232,7 +221,6 @@ target_link_libraries(vellum-text-layout-gpu-test PRIVATE
 target_include_directories(vellum-text-layout-gpu-test PRIVATE
     ${PROJECT_SOURCE_DIR}/graphics/src)
 set_target_properties(vellum-text-layout-gpu-test PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
 add_test(NAME vellum.gpu.text-layout
@@ -249,7 +237,6 @@ target_link_libraries(vellum-plot-gpu-test PRIVATE
 target_include_directories(vellum-plot-gpu-test PRIVATE
     ${PROJECT_SOURCE_DIR}/graphics/src)
 set_target_properties(vellum-plot-gpu-test PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
 add_test(NAME vellum.gpu.plots
@@ -257,20 +244,22 @@ add_test(NAME vellum.gpu.plots
 set_tests_properties(vellum.gpu.plots PROPERTIES
     SKIP_RETURN_CODE 77)
 
-add_executable(vellum-frame-debug-test
-    frame_debug_test.mm)
-target_link_libraries(vellum-frame-debug-test PRIVATE
-    vellum-scene-capture-harness
-    "-framework QuartzCore")
-# The test reaches SkiaDawnSurfaceTestAccess, which is not installed.
-target_include_directories(vellum-frame-debug-test PRIVATE
-    ${PROJECT_SOURCE_DIR}/graphics/src)
-set_target_properties(vellum-frame-debug-test PROPERTIES
-    OSX_ARCHITECTURES arm64
-    MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
-    BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
-add_test(NAME vellum.gpu.frame-debug
-    COMMAND vellum-frame-debug-test)
+# Objective-C++ and QuartzCore, so Apple only (see the native bench above).
+if(APPLE)
+    add_executable(vellum-frame-debug-test
+        frame_debug_test.mm)
+    target_link_libraries(vellum-frame-debug-test PRIVATE
+        vellum-scene-capture-harness
+        "-framework QuartzCore")
+    # The test reaches SkiaDawnSurfaceTestAccess, which is not installed.
+    target_include_directories(vellum-frame-debug-test PRIVATE
+        ${PROJECT_SOURCE_DIR}/graphics/src)
+    set_target_properties(vellum-frame-debug-test PROPERTIES
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
+        BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
+    add_test(NAME vellum.gpu.frame-debug
+        COMMAND vellum-frame-debug-test)
+endif()
 
 add_executable(vellum-portable-sha256-test portable_sha256_test.cpp)
 target_link_libraries(vellum-portable-sha256-test PRIVATE vellum-scene-capture-harness)

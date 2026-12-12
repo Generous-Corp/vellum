@@ -43,8 +43,12 @@ function(_gpu_runtime_define_dawn library include_dirs digest)
             INTERFACE_INCLUDE_DIRECTORIES "${include_dirs}")
     endif()
     if(APPLE)
+        set(_iokit "-framework IOKit")
+        if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+            set(_iokit "")
+        endif()
         set_property(TARGET VellumGpuRuntime::Dawn APPEND PROPERTY INTERFACE_LINK_LIBRARIES
-            "-framework Foundation" "-framework IOKit" "-framework IOSurface"
+            "-framework Foundation" ${_iokit} "-framework IOSurface"
             "-framework Metal" "-framework QuartzCore")
     elseif(ANDROID)
         set_property(TARGET VellumGpuRuntime::Dawn APPEND PROPERTY INTERFACE_LINK_LIBRARIES

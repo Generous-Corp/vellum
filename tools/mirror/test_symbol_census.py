@@ -469,6 +469,39 @@ class ConsumerProviderPathTest(unittest.TestCase):
         self.assertEqual(assigns, ['set(_provider "${_prefix}/${_provider_relative}")'])
         self.assertNotIn("libvellum-skia-dawn-provider.dylib", text)
 
+    def test_provider_maps_follow_target_architectures(self) -> None:
+        root = HERE.parent.parent
+        source = (root / "cmake" / "VellumSkiaDawn.cmake").read_text()
+        start = source.index("    set(_vellum_map_base ")
+        end = source.index("    target_link_options(vellum-skia-dawn-provider PRIVATE\n", start)
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp)
+            (fixture / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.24)\nproject(Maps NONE)\n"
+                "add_library(vellum-skia-dawn-provider SHARED provider.c)\n"
+                "set_property(TARGET vellum-skia-dawn-provider PROPERTY LINKER_LANGUAGE C)\n"
+                + source[start:end]
+                + 'get_target_property(options vellum-skia-dawn-provider LINK_OPTIONS)\n'
+                  'file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/maps.txt" '
+                  'CONTENT "${VELLUM_PROVIDER_LINK_MAPS}\\n${options}\\n")\n')
+            (fixture / "provider.c").touch()
+            for archs in ("x86_64", "arm64;x86_64"):
+                with self.subTest(archs=archs):
+                    build = fixture / archs.replace(";", "-")
+                    result = subprocess.run(["cmake", "-S", tmp, "-B", str(build), "-DCMAKE_BUILD_TYPE=Release",
+                                             f"-DCMAKE_OSX_ARCHITECTURES={archs}"], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    paths, options = (build / "maps.txt").read_text().splitlines()
+                    base = build / "vellum-skia-dawn-provider-Release"
+                    if ";" in archs:
+                        expected = [f"{base}-{arch}.map" for arch in archs.split(";")]
+                        self.assertEqual(paths.split(";"), expected)
+                        for arch, path in zip(archs.split(";"), expected):
+                            self.assertIn(f"-Xarch_{arch} '-Wl,-map,{path}'", options)
+                    else:
+                        self.assertEqual(paths, f"{base}.map")
+                        self.assertEqual(options, f"LINKER:-map,{base}.map")
+
     def test_gpu_device_archive_gets_the_objc_suffix(self) -> None:
         text = (HERE / "VellumMirror.cmake").read_text()
         self.assertRegex(

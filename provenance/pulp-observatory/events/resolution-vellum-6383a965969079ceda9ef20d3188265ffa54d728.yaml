@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-6383a965969079ceda9ef20d3188265ffa54d728",
+  "kind": "resolution",
+  "created_at": "2026-12-11T22:20:00Z",
+  "resolves": "vellum-6383a965969079ceda9ef20d3188265ffa54d728",
+  "disposition": "framework-only",
+  "rationale": "Intel macOS qualification and locked Vellum mirror-build plumbing are Vellum-owned platform integration. The change touches Vellum workflows, Skia/Dawn platform selection, GPU-runtime host configuration, graphics test registration, and Vellum mirror packaging. It does not copy a Pulp implementation or alter a shared framework contract. Pulp has no counterpart for these Vellum-specific Intel workflow and platform-target paths. The change remains covered by Vellum's gpu-native and install-consumer contract tests. Classified by the owner for the all-platform cutover repair.",
+  "owner": "@danielraffel",
+  "linked_commits": ["6383a965969079ceda9ef20d3188265ffa54d728"],
+  "linked_pull_requests": ["Generous-Corp/vellum#1063"],
+  "contract_tests": ["vellum.gpu-native", "vellum.install-consumer"],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}

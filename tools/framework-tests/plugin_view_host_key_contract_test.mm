@@ -681,6 +681,49 @@ FRAMEWORK_TEST(tab_moves_between_a_dialogs_text_field_and_its_controls) {
     }
 }
 
+FRAMEWORK_TEST(tab_skips_a_hidden_dialog_button_before_space_activates_the_next_one) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Daw daw;
+        daw.content.claimsTransport = YES;
+        Editor editor;
+        CHECK(editor.open(daw.content));
+        if (!editor.view)
+            return;
+
+        auto first = std::make_unique<PressButton>();
+        auto middle = std::make_unique<PressButton>();
+        auto last = std::make_unique<PressButton>();
+        auto* first_button = first.get();
+        auto* middle_button = middle.get();
+        auto* last_button = last.get();
+        std::vector<std::unique_ptr<View>> controls;
+        controls.push_back(std::move(first));
+        controls.push_back(std::move(middle));
+        controls.push_back(std::move(last));
+        open_dialog(editor, std::move(controls));
+        transfer_input_focus(editor.root, first_button);
+        editor.sync();
+        CHECK(daw.window.firstResponder == editor.view);
+
+        daw.press(@"\t", 48);
+        CHECK(focused_input_under_root(editor.root) == middle_button);
+        daw.press(@" ", 49);
+        CHECK(middle_button->presses == 1);
+        CHECK(last_button->presses == 0);
+
+        transfer_input_focus(editor.root, first_button);
+        middle_button->set_visible(false);
+        daw.press(@"\t", 48);
+        CHECK(focused_input_under_root(editor.root) == last_button);
+        daw.press(@" ", 49);
+        CHECK(middle_button->presses == 1);
+        CHECK(last_button->presses == 1);
+        CHECK(daw.content.claimed == 0);
+        CHECK(daw.daw_downs() == 0);
+    }
+}
+
 // A control that removes itself while handling Tab must not be touched again;
 // focus moves to a control still in the dialog.
 FRAMEWORK_TEST(a_dialog_control_removed_by_its_tab_handler_is_not_touched) {

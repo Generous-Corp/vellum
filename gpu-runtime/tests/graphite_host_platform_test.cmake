@@ -2,12 +2,19 @@
 # lock row of the platform being configured. Each case runs in a child script so
 # a configure error is observable.
 #   cmake -DMODULE=<GpuRuntimeGraphiteHost.cmake> -P graphite_host_platform_test.cmake
+cmake_minimum_required(VERSION 3.24)
+
 if(NOT MODULE)
     message(FATAL_ERROR "MODULE is required")
 endif()
 
+include("${MODULE}")
+vellum_skia_dawn_platform_key(Darwin x86_64 "" intel_row QUIET)
+if(NOT intel_row STREQUAL "macos-arm64")
+    message(FATAL_ERROR "Darwin/x86_64 must use the universal macOS renderer row")
+endif()
+
 if(CASE_SYSTEM)
-    include("${MODULE}")
     gpu_runtime_graphite_lock_platform("${CASE_SYSTEM}" "${CASE_PROCESSOR}" "" picked)
     message(STATUS "picked=${picked}")
     return()
@@ -38,3 +45,20 @@ run_case(Darwin x86_64 TRUE macos-arm64)
 # A platform the lock does not cover is refused, never matched to another row.
 run_case(FreeBSD amd64 FALSE "")
 message(STATUS "graphite host platform selection ok")
+
+get_filename_component(module_dir "${MODULE}" DIRECTORY)
+set(provider "${module_dir}/../../cmake/VellumSkiaDawn.cmake")
+function(check_darwin_provider_arch architectures expected)
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -DCMAKE_SYSTEM_NAME=Darwin
+            -DCMAKE_SYSTEM_PROCESSOR=x86_64 "-DCMAKE_OSX_ARCHITECTURES=${architectures}"
+            -DVELLUM_REQUIRE_GPU=ON -P "${provider}"
+        RESULT_VARIABLE rc ERROR_VARIABLE err)
+    if(rc EQUAL 0 OR NOT err MATCHES "${expected}")
+        message(FATAL_ERROR "Darwin/${architectures}: expected ${expected}, got rc=${rc} ${err}")
+    endif()
+endfunction()
+
+# Stop before creating targets: a supported architecture reaches the archive check.
+check_darwin_provider_arch(x86_64 "VELLUM_REQUIRE_GPU=ON requires VELLUM_SKIA_DIR")
+check_darwin_provider_arch("arm64;x86_64" "requires one architecture")

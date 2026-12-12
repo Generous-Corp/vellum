@@ -1,0 +1,123 @@
+# Build Vellum from source
+
+Most users install a published SDK (see the [README](../README.md) and
+[SDK artifact and installer contract](cli/install-artifact.md)). Build from
+source to work on Vellum itself or to produce a local SDK artifact.
+
+Source builds of the native renderer need macOS on Apple silicon, CMake 3.24 or
+newer, Python 3.9 or newer, and a Node binary to bundle into the SDK.
+
+## Pinned renderer
+
+The GPU backend links one exact Skia Graphite and Dawn build. Run the commands
+below from the repository root. The download helper reads the archive URL and
+SHA-256 from [the dependency lock](../provenance/third-party-lock.json), uses a
+private temporary directory and prints the archive path only after verification.
+Keep the archive directory while you use the configured build, since CMake
+may reconfigure. Remove it when you no longer need that build.
+
+## Build and test
+
+```sh
+skia_archive="$(python3 scripts/fetch_pinned_renderer.py)" &&
+cmake -S . -B build-gpu \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DVELLUM_REQUIRE_GPU=ON \
+  -DVELLUM_SKIA_ARCHIVE="$skia_archive" &&
+cmake --build build-gpu --parallel 8 &&
+ctest --test-dir build-gpu --output-on-failure
+```
+
+`VELLUM_REQUIRE_GPU=ON` makes configure fail instead of quietly building without
+the renderer. Without the archive, the build has no GPU backend.
+
+## Build, verify and install a local SDK artifact
+
+The builder performs a Release build, creates a relocatable CMake install tree,
+normalizes archive metadata, and writes `SHA256SUMS` and machine-readable
+evidence. Two builds from the same commit and toolchain produce the same bytes;
+an integration test checks this. Replace `<version>` with the version in
+`CMakeLists.txt`.
+
+```sh
+skia_archive="$(python3 scripts/fetch_pinned_renderer.py)" &&
+python3 scripts/build_sdk_artifact.py \
+  --skia-archive "$skia_archive" \
+  --node-binary "$(command -v node)" \
+  --node-license /path/to/node-distribution/LICENSE \
+  --node-provenance /path/to/node-provenance.json \
+  --output-dir dist --json &&
+python3 scripts/verify_sdk_artifact.py \
+  --archive dist/vellum-sdk-<version>-darwin-arm64.tar.gz \
+  --checksums dist/SHA256SUMS --json &&
+./scripts/install.sh \
+  --archive dist/vellum-sdk-<version>-darwin-arm64.tar.gz \
+  --checksums dist/SHA256SUMS
+```
+
+With `--skia-archive`, the artifact includes the installed `Vellum::Gpu` and
+`Vellum::Authoring` targets and an offline-ready `@vellum/ui` toolchain. Native
+CLI commands stay unavailable unless a real `cli/vellum_native_backend.py`
+exists; artifact metadata is derived from the payload and cannot claim a
+missing backend.
+
+`scripts/validate_installed_sdk.py` verifies the archive, installs to a clean
+prefix, creates and validates an app through the installed CLI, checks its
+project lock against SDK metadata, imports and reimports two design revisions,
+checks that the imported design is embedded in the application bundle, runs
+build, run, test, capture and package, and builds and tests a CMake consumer
+without a Vellum or Pulp checkout.
+
+## Development installs without the native backend
+
+For CLI and import work, a checkout can install itself without verification.
+This install has no native backend.
+
+```sh
+./scripts/install.sh --local "$PWD"
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+On Windows, PowerShell has the same local-development install. Archive and
+release installs are refused there.
+
+```powershell
+.\scripts\install.ps1 -LocalRoot $PWD
+$env:Path = "$HOME\.local\bin;$env:Path"
+vellum create "Vellum Hello" -d "$env:TEMP\vellum-hello"
+```
+
+## The installed C++ surface
+
+The installed `Vellum::Gpu` target exposes the renderer-neutral `Scene`,
+`LinearGradient`, `BoxShadow`, `TextStyle`, `TextRun`, `Affine2D`, and
+`CornerRadii` types; nodes also carry a group `opacity`. The matching
+`@vellum/ui` surface serializes `backgroundLinearGradient`, `boxShadow`,
+`transform` (CSS transform functions about the box centre), `opacity`,
+per-corner `border*Radius` keys, and per-run font, color, tracking, underline,
+and line-through styles.
+
+Packaged fonts resolve from `share/vellum/fonts` relative to the installed GPU
+library, so moving the install prefix does not reconnect the SDK to its source
+tree. `SkiaDawnSurface::measure_text` gives installed C++ consumers the same
+shaping path without creating a surface; its `TextMeasureOptions` overload
+measures a paragraph wrapped and aligned by a version 13 `TextLayout`.
+Concurrent callers are supported when they keep their own input values; Vellum
+serializes `ParagraphBuilder` creation and layout while SkParagraph uses the
+shared packaged-font collection. The macOS proof runs a randomized concurrency
+fixture for 100 Release rounds and 20 AddressSanitizer rounds.
+
+GPU surface creation requires a host-owned, versioned `DawnBootstrap`. Register
+it with `register_dawn_bootstrap` before calling `SkiaDawnSurface::create`. Link
+`Vellum::DawnHeaders` when the host supplies that callback: it exports the
+matching Dawn declarations and revision header but no Dawn archives. The
+installed `Vellum::SkiaDawnProvider` dylib is the only owner of the static Dawn
+definitions, and `Vellum::Gpu` forwards through it, so a Pulp compute host can
+use the same provider without a second copy of Dawn. A caller that registers no
+bootstrap fails closed. See [GPU boundary](architecture/gpu-boundary.md).
+
+A consumer that targets another system or architecture than the SDK was built
+for (a universal or x86_64 macOS build, or iOS) gets "not found" with the
+reason, and no targets, so an optional consumer can fall back to its own
+provider. [`apps/minimal-scene`](../apps/minimal-scene/CMakeLists.txt) is a
+minimal consumer.

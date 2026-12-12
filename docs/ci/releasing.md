@@ -46,3 +46,30 @@ token, both before tagging and when `sdk-release.yml` finalizes. There is no
 committed preflight to refresh. `release-watchdog.yml` and
 `release-cadence-check.yml` open an issue when a release fails or does not
 appear.
+
+### Retrying SDK release validation or finalization
+
+Both jobs check out the protected default-branch commit recorded for the
+[`workflow_run` event][workflow-run]. [Rerunning that SDK release run][rerun]
+keeps its event SHA and uses the same controls when the original workflow
+already pins its checkouts. A finalizer-only rerun needs its retained trusted
+validation and the original GPU source artifact. Rerunning validation also
+needs the original source artifact. An SDK run created before the checkout
+pin keeps its original workflow and can still read moving `main`.
+
+A fresh SDK release run selects the default-branch commit at its own event.
+Rerunning the tagged GPU proof retains its source commit and can trigger a
+fresh SDK release run. An older payload whose sterile tar stream differs from
+the newly pinned controls stops before the installed journey. Retrying that
+incompatible SDK run keeps the same mismatch.
+
+Supporting an older format in a new run would require a trusted compatibility
+protocol. The baseline requires the exact successful tagged GPU push run,
+the frozen annotated tag with the pinned signer identity and fingerprint, and
+the same source commit throughout. The sterile tar stream must match a bundle
+rebuilt from trusted controls, and both fetch receipts must match the descriptor
+bytes at the tagged commit. An immutable replay verifies the published asset
+digests and tag attestation against those exact inputs.
+
+[workflow-run]: https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run
+[rerun]: https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs

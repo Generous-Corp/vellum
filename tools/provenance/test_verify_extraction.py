@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import importlib.util
@@ -9,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -40,6 +42,215 @@ ARTIFACT_SPEC = importlib.util.spec_from_file_location(
 assert ARTIFACT_SPEC and ARTIFACT_SPEC.loader
 verify_sdk_artifact = importlib.util.module_from_spec(ARTIFACT_SPEC)
 ARTIFACT_SPEC.loader.exec_module(verify_sdk_artifact)
+
+
+class FrameworkGitBatchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(temporary) / "repo"
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+
+    def store_blob(self, data: bytes) -> str:
+        return subprocess.run(["git", "-C", str(self.root), "hash-object", "-w", "--stdin"],
+                              input=data, capture_output=True, check=True).stdout.decode("ascii").strip()
+
+    def batch_response(self, option: str, response: bytes):
+        run_git = subprocess.run
+
+        def respond(command, **kwargs):
+            if command[-2:] == ["cat-file", option]:
+                return subprocess.CompletedProcess(command, 0, response, b"")
+            return run_git(command, **kwargs)
+
+        return mock.patch.object(subprocess, "run", side_effect=respond)
+
+    @contextlib.contextmanager
+    def check_git_batch(self, option: str, requests: bytes, expected: bytes):
+        run_git = subprocess.run
+
+        def run_with_file_stdin(command, **kwargs):
+            if "-e" in command:  # the independent absence probe, not the batch
+                return run_git(command, **kwargs)
+            self.assertEqual(command, ["git", "-C", str(self.root), "cat-file", option])
+            self.assertTrue(kwargs.get("input") is None, "Git requests must use file-backed stdin")
+            source = kwargs["stdin"]
+            self.assertTrue(stat.S_ISREG(os.fstat(source.fileno()).st_mode))
+            self.assertEqual(source.tell(), 0)
+            result = run_git(command, **kwargs, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout == expected, "Git response bytes differ")
+            source.seek(0)
+            self.assertTrue(source.read() == requests, "Git request bytes differ")
+            return result
+
+        with mock.patch.object(subprocess, "run", side_effect=run_with_file_stdin) as run:
+            yield
+        batches = [call for call in run.call_args_list if "-e" not in call.args[0]]
+        self.assertEqual(len(batches), 1)
+        self.assertTrue(batches[0].kwargs["stdin"].closed)
+
+    def test_transfer_record_batch_preserves_large_requests_and_blob_bodies(self) -> None:
+        bodies = (b"\x00\xff\r\nline\n", b"int value;\n")
+        oids = tuple(self.store_blob(body) for body in bodies)
+        count = 32768
+        records = [
+            {"framework_path": f"framework/{index:05}.cpp", "framework_git_blob_sha": oids[index % 2]}
+            for index in reversed(range(count))
+        ]
+        paths = {row["framework_path"] for row in records}
+        requests = "".join(f"{oid}\n" for oid in oids).encode() * (count // 2)
+        response = b"".join(f"{oid} blob {len(body)}\n".encode() + body + b"\n"
+                            for oid, body in zip(oids, bodies)) * (count // 2)
+        self.assertGreater(len(requests), 1024 * 1024)
+        self.assertGreater(len(response), 1024 * 1024)
+        with self.check_git_batch("--batch", requests, response):
+            texts, errors = verify_extraction.framework_record_texts(self.root, records, paths)
+        self.assertEqual(errors, [])
+        self.assertEqual(texts, {f"framework/{index:05}.cpp": bodies[index % 2].decode("utf-8", errors="replace")
+                                 for index in range(count)})
+
+    def test_native_row_batch_preserves_blob_and_missing_results(self) -> None:
+        known, unknown = b"known bytes\n", b"unknown bytes\n"
+        oid = self.store_blob(known)
+        missing = verify_extraction.git_blob_sha(unknown)
+        vellum = self.root.parent / "vellum"
+        vellum.mkdir()
+        (vellum / "known.cpp").write_bytes(known)
+        (vellum / "unknown.cpp").write_bytes(unknown)
+        added = {path: {"origin": "native"} for path in ("known.cpp", "unknown.cpp")}
+        response = {oid: f"{oid} blob {len(known)}\n", missing: f"{missing} missing\n"}
+        requests = "".join(f"{blob}\n" for blob in sorted(response)).encode()
+        expected = "".join(response[blob] for blob in sorted(response)).encode()
+        with self.check_git_batch("--batch-check", requests, expected):
+            errors = verify_extraction.framework_ports_native_errors(vellum, added, self.root)
+        self.assertEqual(errors, [f"{verify_extraction.FRAMEWORK_PORTS}: known.cpp is added as native, but its "
+                                  f"bytes are a Pulp blob ({oid[:12]}); a row for Pulp content names its Pulp path "
+                                  "and commits"])
+
+    def test_transfer_record_batch_rejects_invalid_frames(self) -> None:
+        body = b"int value;\n"
+        oid = self.store_blob(body)
+        other = self.store_blob(b"other\n")
+        records = [{"framework_path": "framework/a.cpp", "framework_git_blob_sha": oid},
+                   {"framework_path": "framework/b.cpp", "framework_git_blob_sha": other}]
+        paths = {row["framework_path"] for row in records}
+        first = f"{oid} blob {len(body)}\n".encode() + body + b"\n"
+        second = f"{other} blob 6\nother\n\n".encode()
+        valid = first + second
+        responses = {
+            "valid": valid,
+            "same length substituted body": valid.replace(body, b"int other;\n", 1),
+            "same length undecodable body": valid.replace(body, b"\xff" + body[1:], 1),
+            "reordered": second + first,
+            "wrong identity": valid.replace(oid.encode(), b"f" * 40, 1),
+            "negative size": valid.replace(b"blob 11", b"blob -1", 1),
+            "nonnumeric size": valid.replace(b"blob 11", b"blob xx", 1),
+            "extra header field": valid.replace(b"blob 11", b"blob 11 extra", 1),
+            "truncated body": first[:-3],
+            "missing header newline": f"{oid} blob 11".encode(),
+            "wrong delimiter": first[:-1] + b"!" + second,
+            "missing delimiter": valid[:-1],
+            "trailing bytes": valid + b"extra",
+            "oversized body": valid.replace(b"blob 11", b"blob 999999999", 1),
+        }
+        for label, response in responses.items():
+            with self.subTest(response=label), self.batch_response("--batch", response):
+                texts, errors = verify_extraction.framework_record_texts(self.root, records, paths)
+                if label == "valid":
+                    self.assertEqual(errors, [])
+                    self.assertEqual(texts, {"framework/a.cpp": body.decode(), "framework/b.cpp": "other\n"})
+                else:
+                    self.assertTrue(errors)
+                    self.assertEqual(texts, {})
+
+    def test_native_row_batch_rejects_ambiguous_responses(self) -> None:
+        body = b"native bytes\n"
+        oid = verify_extraction.git_blob_sha(body)
+        (self.root / "native.cpp").write_bytes(body)
+        added = {"native.cpp": {"origin": "native"}}
+        responses = {
+            "valid missing": f"{oid} missing\n".encode(),
+            "contradictory tree": f"{oid} tree 13\n".encode(),
+            "contradictory commit": f"{oid} commit 13\n".encode(),
+            "contradictory tag": f"{oid} tag 13\n".encode(),
+            "wrong missing identity": b"f" * 40 + b" missing\n",
+            "wrong blob identity": b"f" * 40 + b" blob 13\n",
+            "empty row": b"\n",
+            "short row": f"{oid}\n".encode(),
+            "missing size": f"{oid} blob\n".encode(),
+            "negative size": f"{oid} blob -1\n".encode(),
+            "nonnumeric size": f"{oid} blob xx\n".encode(),
+            "unknown type": f"{oid} bogus 13\n".encode(),
+            "extra field": f"{oid} missing extra\n".encode(),
+            "no newline": f"{oid} missing".encode(),
+            "extra row": f"{oid} missing\n{oid} missing\n".encode(),
+        }
+        for label, response in responses.items():
+            with self.subTest(response=label), self.batch_response("--batch-check", response):
+                errors = verify_extraction.framework_ports_native_errors(self.root, added, self.root)
+                if label == "valid missing":
+                    self.assertEqual(errors, [])
+                else:
+                    self.assertTrue(errors)
+                    self.assertIn("could not be asked", errors[0])
+
+
+    def test_native_row_batch_missing_for_an_existing_pulp_blob_is_not_proof_of_absence(self) -> None:
+        body = b"pulp bytes\n"
+        oid = self.store_blob(body)
+        vellum = self.root.parent / "vellum"
+        vellum.mkdir()
+        (vellum / "copied.cpp").write_bytes(body)
+        added = {"copied.cpp": {"origin": "native"}}
+        lie = f"{oid} missing\n".encode()
+        with self.batch_response("--batch-check", lie):
+            errors = verify_extraction.framework_ports_native_errors(vellum, added, self.root)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("is added as native, but its bytes are a Pulp blob", errors[0])
+
+    def test_native_row_absence_probe_errors_are_indeterminate(self) -> None:
+        body = b"unknown bytes\n"
+        oid = verify_extraction.git_blob_sha(body)
+        vellum = self.root.parent / "vellum"
+        vellum.mkdir()
+        (vellum / "n.cpp").write_bytes(body)
+        added = {"n.cpp": {"origin": "native"}}
+        run_git = subprocess.run
+
+        def respond(command, **kwargs):
+            if command[-2:] == ["cat-file", "--batch-check"]:
+                return subprocess.CompletedProcess(command, 0, f"{oid} missing\n".encode(), b"")
+            if "-e" in command:
+                return subprocess.CompletedProcess(command, 128, b"", b"fatal: unable to read")
+            return run_git(command, **kwargs)
+
+        with mock.patch.object(subprocess, "run", side_effect=respond):
+            errors = verify_extraction.framework_ports_native_errors(vellum, added, self.root)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("could not be asked", errors[0])
+
+    def test_native_row_absence_probe_with_output_is_indeterminate(self) -> None:
+        body = b"unknown bytes\n"
+        oid = verify_extraction.git_blob_sha(body)
+        vellum = self.root.parent / "vellum"
+        vellum.mkdir()
+        (vellum / "n.cpp").write_bytes(body)
+        added = {"n.cpp": {"origin": "native"}}
+        run_git = subprocess.run
+        for stream, noise in (("stdout", b"unexpected"), ("stderr", b"unexpected"),
+                              ("stdout", b"\n"), ("stderr", b" \n")):
+            def respond(command, **kwargs):
+                if command[-2:] == ["cat-file", "--batch-check"]:
+                    return subprocess.CompletedProcess(command, 0, f"{oid} missing\n".encode(), b"")
+                if "-e" in command:
+                    return subprocess.CompletedProcess(command, 1, noise if stream == "stdout" else b"",
+                                                       noise if stream == "stderr" else b"")
+                return run_git(command, **kwargs)
+
+            with self.subTest(stream=stream, noise=noise), mock.patch.object(subprocess, "run", side_effect=respond):
+                errors = verify_extraction.framework_ports_native_errors(vellum, added, self.root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("could not be asked", errors[0])
 
 
 class VerifyExtractionTests(unittest.TestCase):
@@ -1152,23 +1363,33 @@ class VerifyExtractionTests(unittest.TestCase):
             errors, _ = self.ports_verdict(root, pulp_root=pulp, defer=False)
             self.assertEqual(sum(f"is not a commit on Pulp origin/main" in e for e in errors), 2, errors)
 
-    def write_platform_record(self, root: Path, pulp_sha: str, blob: str) -> None:
+    def write_platform_manifest(self, root: Path, key: str) -> dict:
         records = verify_extraction.load_platform_closures()
-        options = {"CMAKE_SYSTEM_NAME": "Linux", "CMAKE_SYSTEM_PROCESSOR": "x86_64", "CMAKE_BUILD_TYPE": "Release",
+        system, processor = records.IDENTITIES[key]
+        options = {"CMAKE_SYSTEM_NAME": system, "CMAKE_SYSTEM_PROCESSOR": processor, "CMAKE_BUILD_TYPE": "Release",
                    "PULP_ENABLE_GPU": "ON", "PULP_HAS_SKIA": "ON", "PULP_TEXT_SHAPING": "ON"}
         identity = {"gpu": True, "skia": True, "text_shaping": True, "build_type": "Release",
-                    "system": "Linux", "processor": "x86_64"}
-        base = root / records.ROOT / "linux-x64"
+                    "system": system, "processor": processor}
+        base = root / records.ROOT / key
         base.mkdir(parents=True, exist_ok=True)
+        configure = {"options": options, "identity": identity}
         (base / "foundation.json").write_text(json.dumps({
-            "schema": "pulp.vellum.closure.v1", "configure": {"options": options, "identity": identity},
-            "targets": []}), encoding="utf-8")
+            "schema": "pulp.vellum.closure.v1", "unit": "foundation", "configure": configure,
+            "targets": [{"name": "pulp-runtime", "type": "STATIC_LIBRARY",
+                         "sources": ["core/runtime/src/analytics.cpp"]}]}), encoding="utf-8")
+        return configure
+
+    def write_platform_record(self, root: Path, pulp_sha: str, blob: str) -> None:
+        records = verify_extraction.load_platform_closures()
+        configure = self.write_platform_manifest(root, "linux-x64")
+        base = root / records.ROOT / "linux-x64"
         units = [{"name": "foundation", "closure_manifest": f"{records.ROOT}/linux-x64/foundation.json",
                   "closure_sha256": records.sha256_file(base / "foundation.json")}]
         (base / "record.json").write_text(json.dumps({
             "schema": records.RECORD_SCHEMA, "platform": "linux-x64", "pulp_repository": "Generous-Corp/pulp",
             "pulp_sha": pulp_sha, "tool": {"path": records.EXPORTER, "pulp_blob": blob},
-            "configure": {"identity": identity, "options_sha256": records.options_sha256(options)},
+            "configure": {"identity": configure["identity"],
+                          "options_sha256": records.options_sha256(configure["options"])},
             "export": {"run_url": "https://github.com/Generous-Corp/pulp/actions/runs/123456789",
                        "artifact_sha256": "e" * 64,
                        "manifest_sha256": records.manifest_binding_sha256("e" * 64, units)},
@@ -1431,6 +1652,38 @@ class VerifyExtractionTests(unittest.TestCase):
             self.assertNotEqual(checks.get("framework_platform_exports"),
                                 {"linux-x64": f"unchanged since {landed}"})
 
+    def test_first_platform_registration_requires_export_proof_after_staging(self) -> None:
+        self.hide_ci_git_base()
+        self.platform_github(token=True)
+        records = verify_extraction.load_platform_closures()
+        with tempfile.TemporaryDirectory() as temporary:
+            root, pulp = Path(temporary) / "vellum", Path(temporary) / "pulp"
+            root.mkdir()
+            pulp.mkdir()
+            sha, blob = self.platform_pulp(pulp)
+            self.write_platform_record(root, sha, blob)
+            (root / records.INDEX).unlink()
+            (root / records.ROOT / "linux-x64/record.json").unlink()
+            os.environ["VELLUM_GIT_BASE"] = self.git_commit_all(root, "Stage the closure manifest")
+
+            def verdict():
+                return verify_extraction.framework_platform_errors(root, pulp, "origin/main", defer_identity=False)
+
+            errors, checks = verdict()
+            self.assertEqual(errors, [])
+            self.assertEqual(checks["framework_platform_records"], [])
+
+            with self.write_platform_export(root, sha, blob, claimed_sha256="a" * 64):
+                errors, checks = verdict()
+                verify_extraction.gh_download.assert_called_once()
+            self.assertTrue(any("downloaded Pulp artifact digest differs" in e for e in errors), errors)
+            self.assertIs(checks["framework_platform_records_proved"], False)
+
+            with self.write_platform_export(root, sha, blob):
+                errors, checks = verdict()
+            self.assertEqual(errors, [])
+            self.assertEqual(checks["framework_platform_exports"], {"linux-x64": "proved"})
+
     def test_a_platform_record_names_pulps_exporter_at_a_commit_on_main(self) -> None:
         self.hide_ci_git_base()
         with tempfile.TemporaryDirectory() as temporary:
@@ -1473,10 +1726,17 @@ class VerifyExtractionTests(unittest.TestCase):
             errors, checks = verdict(on_main, blob, pulp_root=None, defer=True)
             self.assertEqual(errors, [])
             self.assertEqual(checks["framework_platform_records_proved"], "deferred: no Pulp checkout")
-            # A record directory the index does not list is refused.
-            (root / "provenance/framework/platforms/wasm32").mkdir()
+            records = verify_extraction.load_platform_closures()
+            platforms = root / records.ROOT
+            self.write_platform_manifest(root, "wasm32")
+            staged = platforms / "wasm32"
+            errors, checks = verdict(on_main, blob)
+            self.assertEqual(errors, [])
+            self.assertEqual(checks["framework_platform_records"], ["linux-x64"])
+
+            (staged / "record.json").write_text("{}", encoding="utf-8")
             errors, _ = verdict(on_main, blob)
-            self.assertTrue(any("wasm32/ is not listed" in e for e in errors), errors)
+            self.assertEqual(errors, [f"{records.ROOT}/wasm32/ is not listed in {records.INDEX}"])
 
     def test_platform_record_must_match_the_downloaded_pulp_artifact(self) -> None:
         records = verify_extraction.load_platform_closures()

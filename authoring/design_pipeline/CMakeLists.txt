@@ -2,6 +2,16 @@ if(NOT TARGET Vellum::MirrorDesign_import)
     return()
 endif()
 
+# Every target below is pinned to arm64 and links the design-import image, which
+# follows the configured architecture. Refuse the mixed build here, where it
+# would be created, so a CPU-only Intel configure (no mirror) is unaffected.
+if(VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64")
+    message(FATAL_ERROR
+        "Vellum: the design pipeline is arm64-only; configure an x86_64 build "
+        "without the mirror (VELLUM_ENABLE_MIRROR=OFF) or with "
+        "-DVELLUM_ENABLE_AUTHORING=OFF")
+endif()
+
 add_library(vellum-design-pipeline STATIC src/design_pipeline.cpp src/tweak_store.cpp)
 add_library(Vellum::DesignPipeline ALIAS vellum-design-pipeline)
 set_target_properties(vellum-design-pipeline PROPERTIES

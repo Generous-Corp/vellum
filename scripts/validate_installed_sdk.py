@@ -20,6 +20,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from install_core import InstallError, RUNTIME_IMAGES_MANIFEST, runtime_images
+from sdk_release_matrix import assess_sdk, read_json, reject_duplicates, RECEIPTS
 from verify_sdk_artifact import (
     payload_contamination_findings,
     should_scan_payload_content,
@@ -810,7 +811,7 @@ def validate_installed_mirror(
     receipts = sorted((mirror / "share/provenance").glob("*.json"))
     if len(receipts) != 1 or not (mirror / "lib/cmake/VellumMirror").is_dir():
         raise ValidationError("GPU artifact does not carry the landed mirror's units and receipt")
-    receipt = json.loads(receipts[0].read_text(encoding="utf-8"))
+    receipt = read_json(receipts[0])
     origin = receipt.get("pulp_sha")
     if not isinstance(origin, str) or len(origin) != 40:
         raise ValidationError("installed mirror receipt names no origin commit")
@@ -863,7 +864,7 @@ def validate_installed_mirror(
         raise ValidationError(
             f"mirror inertness evidence is unusable:\n{completed.stdout}{completed.stderr}"
         )
-    inertness = json.loads(inertness_path.read_text(encoding="utf-8"))
+    inertness = read_json(inertness_path)
 
     conflict_source = root / "mirror-provider-conflict"
     shutil.copytree(SUPPORT_ROOT / "tools/mirror/provider-conflict", conflict_source)
@@ -988,7 +989,7 @@ def validate(
         run([
             sys.executable, str(SCRIPT_DIR / "verify_sdk_artifact.py"),
             "--archive", str(archive), "--checksums", str(checksums), "--json",
-        ]).stdout
+        ]).stdout, object_pairs_hook=reject_duplicates
     )
     if require_gpu_claims:
         missing = missing_release_claims(verification.get("claims"))
@@ -997,6 +998,8 @@ def validate(
                 "release artifact does not claim the GPU renderer and native "
                 f"commands its checks require: {missing}"
             )
+        assess_sdk(verification, RECEIPTS[0][1], verification["sha256"], verification["framework_version"],
+                   verification["target"], verification["source_commit"])
     with tempfile.TemporaryDirectory(prefix="vellum-sterile-consumer-") as temporary_text:
         root = Path(temporary_text)
         prefix = root / "prefix"
@@ -1527,11 +1530,11 @@ def validate(
             or custom_created.get("data", {}).get("template") == "cpp-component"
         ),
     }
-    if not all(checks.values()):
-        failed = sorted(name for name, passed in checks.items() if not passed)
+    if not all(passed is True for passed in checks.values()):
+        failed = sorted(name for name, passed in checks.items() if passed is not True)
         raise ValidationError(f"installed SDK validation checks failed: {failed}")
 
-    return {
+    evidence = {
         "schema": "vellum.installed-sdk-validation.v1",
         "ok": True,
         "artifact": verification["artifact"],
@@ -1547,6 +1550,10 @@ def validate(
         "mirror": mirror_evidence,
         "rmlui": rmlui_evidence,
     }
+    if require_gpu_claims:
+        assess_sdk(evidence, RECEIPTS[1][1], verification["sha256"], verification["framework_version"],
+                   verification["target"], verification["source_commit"], verification)
+    return evidence
 
 
 def main(argv: Iterable[str] | None = None) -> int:
@@ -1582,7 +1589,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             args.view_audio_archive.resolve() if args.view_audio_archive else None,
             require_gpu_claims=args.require_gpu_claims,
         )
-    except (OSError, json.JSONDecodeError, InstallError, ValidationError) as error:
+    except (OSError, ValueError, InstallError, ValidationError) as error:
         print(f"vellum-installed-sdk-validation: {error}", file=sys.stderr)
         return 1
     rendered = json.dumps(evidence, indent=2, sort_keys=True) + "\n"
