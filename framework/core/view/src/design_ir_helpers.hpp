@@ -24,21 +24,97 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <locale>
 #include <optional>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
+#include <locale.h>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
+
 namespace vellum::view {
+
+// ── Numbers, independent of the process locale ───────────────────────────
+//
+// strtod, std::stod and printf read and write numbers in the C library's
+// LC_NUMERIC locale, so a host that sets a decimal-comma locale would read
+// "3.5" as 3 and write 3.5 as "3,5", which is two arguments in generated code.
+// Design text and generated code always use a '.' decimal, so every lane
+// parses and formats numbers through these.
+
+#if defined(_WIN32)
+inline _locale_t c_numeric_locale() {
+    static const _locale_t locale = _create_locale(LC_NUMERIC, "C");
+    return locale;
+}
+// strtod in the "C" locale.
+inline double c_strtod(const char* text, char** end) {
+    return _strtod_l(text, end, c_numeric_locale());
+}
+// strtof in the "C" locale.
+inline float c_strtof(const char* text, char** end) {
+    return _strtof_l(text, end, c_numeric_locale());
+}
+#else
+inline locale_t c_numeric_locale() {
+    static const locale_t locale = newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(0));
+    return locale;
+}
+// strtod in the "C" locale.
+inline double c_strtod(const char* text, char** end) {
+    return strtod_l(text, end, c_numeric_locale());
+}
+// strtof in the "C" locale. It parses at float precision, so a value float
+// cannot hold sets errno to ERANGE, whether it overflows or underflows,
+// rather than narrowing from a double to an infinity or to zero.
+inline float c_strtof(const char* text, char** end) {
+    return strtof_l(text, end, c_numeric_locale());
+}
+#endif
+
+// std::stod in the "C" locale: the number at the start of `text` (after
+// leading whitespace), with the count of characters read in `consumed`.
+// Throws std::invalid_argument when there is no number and std::out_of_range
+// when it overflows, as std::stod does.
+inline double c_stod(const std::string& text, std::size_t* consumed = nullptr) {
+    char* end = nullptr;
+    errno = 0;
+    const double value = c_strtod(text.c_str(), &end);
+    if (end == text.c_str()) throw std::invalid_argument("c_stod: no number");
+    if (errno == ERANGE && std::isinf(value)) throw std::out_of_range("c_stod: out of range");
+    if (consumed) *consumed = static_cast<std::size_t>(end - text.c_str());
+    return value;
+}
+
+// `value` in printf notation without the locale: `general` with `precision`
+// significant digits is %.<precision>g, `fixed` is %.<precision>f. A value
+// that does not fit (a fixed rendering of a huge number) yields "0"; callers
+// pass finite values.
+inline std::string format_number(double value, std::chars_format format, int precision) {
+    char buffer[512];
+    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value, format, precision);
+    if (result.ec != std::errc{}) return "0";
+    return std::string(buffer, result.ptr);
+}
+
 
 // ── Semantic IR accessors ────────────────────────────────────────────────
 
@@ -130,7 +206,7 @@ inline DeclaredFaderArtDimension declared_fader_art_dimension(
         return out;
     const std::string value(*text);
     char* end = nullptr;
-    const float parsed = std::strtof(value.c_str(), &end);
+    const float parsed = c_strtof(value.c_str(), &end);
     if (end == value.c_str())
         return out;
     for (; *end != '\0'; ++end)
@@ -658,6 +734,186 @@ inline std::string read_asset_text(
 
 // ── Pure helpers ─────────────────────────────────────────────────────────
 
+// ── Writing document values into generated code ──────────────────────────
+//
+// Names, IDs, labels, colors, paths and numbers in a design document are
+// untrusted text, and never reach generated code unencoded:
+//   emit_comment     document text in a `//` line comment, in all three
+//                    targets; the comment is always a line comment
+//   emit_cpp_string  a C++ string literal (the C++ emitter's
+//                    cpp_string_literal)
+//   emit_js_string   a JavaScript string literal
+//   emit_js_number   a JavaScript numeric operand
+// Swift string literals go through the Swift emitter's swift_string_literal,
+// and C++ and Swift numbers through each emitter's format_float, which also
+// refuses non-finite values. Every emitter writes through CodeStream, which
+// does not accept a raw float.
+
+// Document text made safe inside a generated `//` line comment, in C++, Swift
+// or JavaScript. Printable ASCII passes through. Everything else is written as
+// `\xNN`: control characters and every line terminator (`\n`, `\r`, and
+// U+2028/U+2029 as their UTF-8 bytes), so the text cannot end the comment's
+// line, and a backslash, so a trailing one cannot splice the next generated
+// line into a C++ comment. The second `?` of a `??` is escaped too, so no
+// trigraph (`??/` is a backslash before C++17) can do the same, and so is the
+// `/` of a `*/`. The output is for line comments only: it is not inert inside
+// a block comment, since a `/*` passes through and Swift nests block
+// comments. Ordinary names stay readable.
+inline std::string emit_comment(std::string_view text) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(text.size());
+    char previous = 0;
+    for (const char ch : text) {
+        const auto c = static_cast<unsigned char>(ch);
+        const bool closes_block = c == '/' && previous == '*';
+        const bool trigraph = c == '?' && previous == '?';
+        if (c < 0x20 || c >= 0x7F || c == '\\' || closes_block || trigraph) {
+            out += "\\x";
+            out += kHex[c >> 4];
+            out += kHex[c & 0xF];
+            previous = 0;
+        } else {
+            out += ch;
+            previous = ch;
+        }
+    }
+    return out;
+}
+
+// The escaped body of a C++ string literal: backslash, double quote and every
+// control byte escaped (named escapes, else three-digit octal, which cannot
+// absorb a following digit).
+inline std::string cpp_string_escape_text(std::string_view input) {
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (unsigned char c : input) {
+        switch (c) {
+            case '\\': out += "\\\\"; break;
+            case '"': out += "\\\""; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (c < 0x20 || c == 0x7F) {
+                    static constexpr char kOctal[] = "01234567";
+                    out += "\\";
+                    out += kOctal[(c >> 6) & 0x7];
+                    out += kOctal[(c >> 3) & 0x7];
+                    out += kOctal[c & 0x7];
+                } else {
+                    out += static_cast<char>(c);
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+// `text` as a complete C++ string literal, quotes included.
+inline std::string emit_cpp_string(std::string_view text) {
+    return "\"" + cpp_string_escape_text(text) + "\"";
+}
+
+// The escaped body of a JavaScript single-quoted string literal: backslash,
+// both quotes and every control byte escaped, and U+2028 and U+2029 written as
+// `\u2028` and `\u2029`. Those two are legal in a string literal since
+// ES2019 but end the line in earlier engines, so they never reach the output
+// raw.
+inline std::string js_string_escape_text(std::string_view input) {
+    std::string out;
+    out.reserve(input.size() + 4);
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        const auto c = static_cast<unsigned char>(input[i]);
+        if (c == 0xE2 && i + 2 < input.size() && static_cast<unsigned char>(input[i + 1]) == 0x80 &&
+            (static_cast<unsigned char>(input[i + 2]) == 0xA8 ||
+             static_cast<unsigned char>(input[i + 2]) == 0xA9)) {
+            out += static_cast<unsigned char>(input[i + 2]) == 0xA8 ? "\\u2028" : "\\u2029";
+            i += 2;
+            continue;
+        }
+        switch (c) {
+            case '\\': out += "\\\\"; break;
+            case '\'': out += "\\'"; break;
+            case '"': out += "\\\""; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (c < 0x20 || c == 0x7F) {
+                    static constexpr char kHex[] = "0123456789abcdef";
+                    out += "\\x";
+                    out += kHex[c >> 4];
+                    out += kHex[c & 0xF];
+                } else {
+                    out += static_cast<char>(c);
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+// `text` as a complete JavaScript string literal, single quotes included.
+inline std::string emit_js_string(std::string_view text) {
+    return "'" + js_string_escape_text(text) + "'";
+}
+
+// A finite number as a numeric operand; "0" for NaN or an infinity, which
+// would otherwise reach the output as `nan` or `inf`. Six significant digits
+// (%g), with a '.' decimal whatever the locale.
+inline std::string emit_js_number(double value) {
+    if (!std::isfinite(value)) return "0";
+    return format_number(value, std::chars_format::general, 6);
+}
+
+// A text stream for generated code that refuses floating-point operands. A
+// stream writes NaN and the infinities as `nan` and `inf`, which no target
+// reads as a number, so a float reaches the output only through a formatter
+// that checks it is finite (emit_js_number). Everything else streams as it
+// would into a std::ostringstream in the classic locale, so an integer never
+// gains a host's digit grouping.
+class CodeStream {
+public:
+    CodeStream() { out_.imbue(std::locale::classic()); }
+
+    template <typename T>
+        requires(!std::is_floating_point_v<T>)
+    CodeStream& operator<<(const T& value) {
+        out_ << value;
+        return *this;
+    }
+    // Deleted, so each place that streams a float fails to compile there:
+    // write it through emit_js_number instead.
+    CodeStream& operator<<(float) = delete;
+    CodeStream& operator<<(double) = delete;
+    CodeStream& operator<<(long double) = delete;
+    std::string str() const { return out_.str(); }
+
+private:
+    std::ostringstream out_;
+};
+
+// Document text that should hold a number, as a numeric operand: the parsed
+// finite value, or nullopt when the whole text is not one finite number, so
+// the caller omits the property. Read with a '.' decimal whatever the locale.
+inline std::optional<std::string> emit_js_number(std::string_view text) {
+    std::string trimmed(text);
+    const auto first = trimmed.find_first_not_of(" \t");
+    const auto last = trimmed.find_last_not_of(" \t");
+    if (first == std::string::npos) return std::nullopt;
+    trimmed = trimmed.substr(first, last - first + 1);
+    char* end = nullptr;
+    const double value = c_strtod(trimmed.c_str(), &end);
+    if (end != trimmed.c_str() + trimmed.size() || !std::isfinite(value))
+        return std::nullopt;
+    return emit_js_number(value);
+}
+
 // ASCII lowercase. Byte-wise, so a UTF-8 multibyte sequence passes through
 // unchanged — the design-IR keywords these compare against are all ASCII.
 inline std::string lower_copy(std::string_view value) {
@@ -812,7 +1068,7 @@ inline std::optional<CapturedFaderCap> captured_fader_cap_size(const IRNode& nod
         const auto value = attr(node, key);
         if (!value || value->empty()) return 0.0f;
         char* end = nullptr;
-        const float parsed = std::strtof(value->c_str(), &end);
+        const float parsed = c_strtof(value->c_str(), &end);
         if (end == value->c_str() || !(parsed > 0.0f) || parsed > 1.0e6f) return 0.0f;
         return parsed;
     };
