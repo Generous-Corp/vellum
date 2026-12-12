@@ -29,6 +29,7 @@ status (post nothing), 2 the run list could not be read (post nothing).
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -239,26 +240,64 @@ def judge(root: Path, base: str) -> dict:
     return {"status": "fail" if errors else "pass", "mode": mode, "errors": errors, "rule_files": rules}
 
 
-def newest_run_decision(runs: object, own_run_id: object) -> tuple[bool, int]:
+_UTC_STAMP = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+
+
+def _positive_id(value: object, what: str) -> int:
+    """A run id as a positive integer; bools, floats and non-decimal strings are refused."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise InputError(f"{what} is not an integer id: {value!r}")
+    if isinstance(value, str) and not (value.isascii() and value.isdigit()):
+        raise InputError(f"{what} is not an integer id: {value!r}")
+    number = int(value)
+    if number <= 0:
+        raise InputError(f"{what} is not a positive id: {value!r}")
+    return number
+
+
+def _utc_stamp(value: object, what: str) -> datetime.datetime:
+    """A strict `YYYY-MM-DDTHH:MM:SSZ` timestamp, compared as a time, never as text."""
+    if not isinstance(value, str) or not _UTC_STAMP.match(value):
+        raise InputError(f"{what} is not a UTC timestamp: {value!r}")
+    try:
+        return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError as exc:
+        raise InputError(f"{what} is not a UTC timestamp: {value!r}") from exc
+
+
+def newest_run_decision(runs: object, own_run_id: object, total_count: object = None) -> tuple[bool, int]:
     """Whether `own_run_id` may post the status, and which run owns it.
 
     `runs` is the workflow's run list for one head commit (the `workflow_runs`
-    array of the Actions API). The newest run is the latest `created_at`, ties
-    broken by the higher run id. Raises InputError when the list cannot be
-    trusted: malformed, or not containing this run, so callers fail closed.
+    array of the Actions API) and `total_count` the API's count of all runs for
+    that head. The newest run is the latest `created_at`, ties broken by the
+    higher run id. Raises InputError when the list cannot be trusted, so callers
+    fail closed: malformed or non-positive ids, timestamps that are not strict
+    UTC, two rows that disagree about one id, a list shorter than `total_count`
+    (a page was not fetched), or a list not containing this run.
     """
-    try:
-        own = int(own_run_id)
-        if not isinstance(runs, list) or not runs:
-            raise InputError("the run list is empty or not a list")
-        ranked = [(str(run["created_at"]), int(run["id"])) for run in runs]
-    except InputError:
-        raise
-    except (TypeError, ValueError, KeyError) as exc:
-        raise InputError(f"the run list is unreadable: {exc!r}") from exc
-    if own not in {run_id for _, run_id in ranked}:
+    own = _positive_id(own_run_id, "this run's id")
+    if not isinstance(runs, list) or not runs:
+        raise InputError("the run list is empty or not a list")
+    if isinstance(total_count, bool) or not isinstance(total_count, int) or total_count < 0:
+        raise InputError(f"the run list's total_count is missing or malformed: {total_count!r}")
+    seen: dict[int, datetime.datetime] = {}
+    for run in runs:
+        if not isinstance(run, dict):
+            raise InputError(f"the run list holds a non-object row: {run!r}")
+        try:
+            run_id = _positive_id(run["id"], "a run id")
+            created = _utc_stamp(run["created_at"], f"run {run['id']!r}'s created_at")
+        except KeyError as exc:
+            raise InputError(f"the run list is unreadable: missing {exc}") from exc
+        if run_id in seen and seen[run_id] != created:
+            raise InputError(f"run {run_id} appears twice with different created_at")
+        seen[run_id] = created
+    if len(runs) < total_count:
+        raise InputError(f"the run list is incomplete: {len(runs)} of {total_count} runs fetched")
+    if own not in seen:
         raise InputError(f"run {own} is not in the run list")
-    owner = max(ranked)[1]
+    owner = max((created, run_id) for run_id, created in seen.items())[1]
     return owner == own, owner
 
 
@@ -270,7 +309,8 @@ def newest_run_main(argv: list[str]) -> int:
     try:
         document = json.loads(args.runs_file.read_text(encoding="utf-8"))
         runs = document.get("workflow_runs") if isinstance(document, dict) else None
-        may_post, owner = newest_run_decision(runs, args.run_id)
+        may_post, owner = newest_run_decision(
+            runs, args.run_id, document.get("total_count") if isinstance(document, dict) else None)
     except (InputError, ValueError, OSError) as exc:
         print(f"framework-trusted-verify: cannot tell whether run {args.run_id} is the newest, posting nothing: {exc}",
               file=sys.stderr)

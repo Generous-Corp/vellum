@@ -1209,29 +1209,64 @@ class NewestRunGuardTests(unittest.TestCase):
 
     def test_the_newest_run_posts(self):
         runs = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(11, "2026-11-13T05:05:00Z")]
-        self.assertEqual(trusted.newest_run_decision(runs, 11), (True, 11))
+        self.assertEqual(trusted.newest_run_decision(runs, 11, 2), (True, 11))
 
     def test_an_older_rerun_does_not_post_and_names_the_owner(self):
         runs = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(11, "2026-11-13T05:05:00Z")]
-        self.assertEqual(trusted.newest_run_decision(runs, 10), (False, 11))
-        self.assertEqual(trusted.newest_run_decision(runs, "10"), (False, 11))
+        self.assertEqual(trusted.newest_run_decision(runs, 10, 2), (False, 11))
+        self.assertEqual(trusted.newest_run_decision(runs, "10", 2), (False, 11))
 
     def test_equal_timestamps_are_ordered_by_run_id(self):
         runs = [self.run_row(12, "2026-11-13T05:00:00Z"), self.run_row(11, "2026-11-13T05:00:00Z")]
-        self.assertEqual(trusted.newest_run_decision(runs, 12), (True, 12))
-        self.assertEqual(trusted.newest_run_decision(runs, 11), (False, 12))
+        self.assertEqual(trusted.newest_run_decision(runs, 12, 2), (True, 12))
+        self.assertEqual(trusted.newest_run_decision(runs, 11, 2), (False, 12))
 
     def test_an_unreadable_list_fails_closed(self):
         good = [self.run_row(10, "2026-11-13T05:00:00Z")]
-        self.assertEqual(trusted.newest_run_decision(good, 10), (True, 10))  # control
+        self.assertEqual(trusted.newest_run_decision(good, 10, 1), (True, 10))  # control
         for bad in (None, [], "x", [{"id": "n/a", "created_at": "t"}], [{"created_at": "t"}], [self.run_row(9, "t")]):
             with self.subTest(runs=bad), self.assertRaises(trusted.InputError):
-                trusted.newest_run_decision(bad, 10)
+                trusted.newest_run_decision(bad, 10, 1)
+
+    def test_untrustworthy_rows_are_refused(self):
+        ok = self.run_row(10, "2026-11-13T05:00:00Z")
+        self.assertEqual(trusted.newest_run_decision([ok], 10, 1), (True, 10))  # control
+        bad_lists = {
+            "bool id": [ok, self.run_row(True, "2026-11-13T05:05:00Z")],
+            "float id": [ok, self.run_row(11.0, "2026-11-13T05:05:00Z")],
+            "zero id": [ok, self.run_row(0, "2026-11-13T05:05:00Z")],
+            "negative id": [ok, self.run_row(-3, "2026-11-13T05:05:00Z")],
+            "text id": [ok, self.run_row("1e3", "2026-11-13T05:05:00Z")],
+            "no zone": [ok, self.run_row(11, "2026-11-13T05:05:00")],
+            "offset zone": [ok, self.run_row(11, "2026-11-13T05:05:00+00:00")],
+            "garbage stamp": [ok, self.run_row(11, "zzzz")],
+            "impossible date": [ok, self.run_row(11, "2026-13-45T05:05:00Z")],
+            "stamp not text": [ok, self.run_row(11, 1789275900)],
+            "conflicting duplicate": [ok, self.run_row(10, "2026-11-13T05:09:00Z")],
+            "non-object row": [ok, "x"],
+        }
+        for name, runs in bad_lists.items():
+            with self.subTest(name), self.assertRaises(trusted.InputError):
+                trusted.newest_run_decision(runs, 10, len(runs))
+
+    def test_identical_duplicate_rows_are_harmless(self):
+        runs = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(10, "2026-11-13T05:00:00Z")]
+        self.assertEqual(trusted.newest_run_decision(runs, 10, 2), (True, 10))
+
+    def test_an_incomplete_page_is_refused(self):
+        older = self.run_row(10, "2026-11-13T05:00:00Z")
+        self.assertEqual(trusted.newest_run_decision([older], 10, 1), (True, 10))  # control
+        for total in (None, "2", True, -1):
+            with self.subTest(total=total), self.assertRaises(trusted.InputError):
+                trusted.newest_run_decision([older], 10, total)
+        # The API says 2 runs exist but only the older one was fetched: it must not look newest.
+        with self.assertRaises(trusted.InputError):
+            trusted.newest_run_decision([older], 10, 2)
 
     def test_the_command_exit_codes(self):
         with tempfile.TemporaryDirectory() as temporary:
             runs = Path(temporary, "runs.json")
-            runs.write_text(json.dumps({"workflow_runs": [self.run_row(10, "2026-11-13T05:00:00Z"),
+            runs.write_text(json.dumps({"total_count": 2, "workflow_runs": [self.run_row(10, "2026-11-13T05:00:00Z"),
                                                           self.run_row(11, "2026-11-13T05:05:00Z")]}), encoding="utf-8")
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
