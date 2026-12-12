@@ -291,6 +291,7 @@ BUILD_INFO_INPUTS = {
 
 # Pulp's CHOC standards patch, re-expressed: the JSON number parser accepts a
 # positive exponent sign. Proved by the closure digest of choc_JSON.h.
+CHOC_QUICKJS_HEADER = "choc/javascript/choc_javascript_QuickJS.h"
 CHOC_JSON_HEADER = "choc/text/choc_JSON.h"
 CHOC_V8_HEADER = "choc/javascript/choc_javascript_V8.h"
 CHOC_FILE_WATCHER_HEADER = "choc/platform/choc_FileWatcher.h"
@@ -851,6 +852,93 @@ def apply_choc_v8_module_patch(root: Path) -> None:
         header.write_text(text, encoding="utf-8")
 
 
+# These configure-time edits are replayed when the closure pins the edited
+# header. Older closures pin the bytes before these edits were introduced.
+CHOC_CLOSURE_EDITS = {
+    CHOC_QUICKJS_HEADER: (
+        (b"""#include <math.h>
+#include <atomic>""",
+         b"""#include <math.h>
+#include <atomic>
+#if defined(_MSC_VER) && ! defined(__clang__)
+ #include <intrin.h>
+#endif"""),
+        (b"""#if ! (defined(EMSCRIPTEN) || CHOC_QUICKJS_NO_STACK_CHECK || _MSC_VER)""",
+         b"""#if ! (defined(EMSCRIPTEN) || CHOC_QUICKJS_NO_STACK_CHECK)"""),
+        (b"""    return (uintptr_t)__builtin_frame_address(0);""",
+         b"""#if defined(_MSC_VER) && ! defined(__clang__)
+    return (uintptr_t)_AddressOfReturnAddress();
+#else
+    return (uintptr_t)__builtin_frame_address(0);
+#endif"""),
+    ),
+    CHOC_JSON_HEADER: (
+        (b"""[[nodiscard]] value::Value parseValue (std::string_view);""",
+         b"""[[nodiscard]] value::Value parseValue (std::string_view);
+
+/// Optional exact-number conversion, before the default signed/double conversion.
+/// The token excludes the sign; negative reports whether a minus was consumed.
+using NumberTokenParser = value::Value (*) (std::string_view token, bool negative);
+[[nodiscard]] value::Value parseWithNumberTokenParser (std::string_view, NumberTokenParser);"""),
+        (b"""inline value::Value parse (text::UTF8Pointer text, bool parseBareValue)
+{
+    struct Parser
+    {
+        text::UTF8Pointer source, current;""",
+         b"""inline value::Value parseWithNumberTokenParser (text::UTF8Pointer text, bool parseBareValue,
+                                                    NumberTokenParser numberTokenParser)
+{
+    struct Parser
+    {
+        text::UTF8Pointer source, current;
+        NumberTokenParser numberTokenParser;"""),
+        (b"""                    current = lastPos;
+                    char* endOfParsedNumber = nullptr;""",
+         b"""                    current = lastPos;
+                    if (numberTokenParser != nullptr)
+                        return numberTokenParser (
+                            std::string_view (startPos.data(),
+                                              static_cast<size_t> (lastPos.data() - startPos.data())),
+                            negate);
+                    char* endOfParsedNumber = nullptr;"""),
+        (b"""    Parser p { text, text };
+    return parseBareValue ? p.parseValue()
+                          : p.parseTopLevel();
+}""",
+         b"""    Parser p { text, text, numberTokenParser };
+    return parseBareValue ? p.parseValue()
+                          : p.parseTopLevel();
+}
+
+inline value::Value parse (text::UTF8Pointer text, bool parseBareValue)
+{
+    return parseWithNumberTokenParser (text, parseBareValue, nullptr);
+}
+
+inline value::Value parseWithNumberTokenParser (std::string_view text, NumberTokenParser parser)
+{
+    const std::string terminated (text);
+    if (auto error = text::findInvalidUTF8Data (terminated.data(), terminated.size()))
+        throwParseError ("Illegal UTF8 data", text::UTF8Pointer (terminated.c_str()), text::UTF8Pointer (error));
+    return parseWithNumberTokenParser (text::UTF8Pointer (terminated.c_str()), false, parser);
+}"""),
+    ),
+}
+
+
+def apply_choc_closure_edits(header: Path, relative: str) -> None:
+    original = header.read_bytes()
+    content = original
+    for before, after in CHOC_CLOSURE_EDITS[relative]:
+        if after in content:
+            continue
+        if content.count(before) != 1:
+            raise PlanError(f"choc closure patch no longer matches the expected source: {relative}")
+        content = content.replace(before, after)
+    if content != original:
+        header.write_bytes(content)
+
+
 def apply_patch(name: str, patch: str, root: Path) -> None:
     if name != "choc" or patch not in PATCHED_PATHS:
         raise PlanError(f"unknown patch {patch!r} for {name}")
@@ -1251,11 +1339,15 @@ def prepare_dependencies(deps: dict[str, dict[str, Any]], deps_dir: Path, skia_d
                         f"for archive {skia_asset_sha256}")
             root = skia_dir
         else:
-            root = deps_dir / f"{name}-{entry['pin']}"
+            root = dependency_checkout_dir(deps_dir, name, entry)
             patch_names = [*recipe.get("patches", []), *recipe.get("post_patches", [])]
+            patched_paths = {PATCHED_PATHS[patch] for patch in patch_names}
+            if name == "choc":
+                patched_paths.update(CHOC_CLOSURE_EDITS)
             fetch_git(name, entry["source"], entry["pin"], root, submodules=bool(recipe.get("submodules")),
-                      patched={PATCHED_PATHS[p] for p in patch_names})
-            restore_patched(name, root, sorted({PATCHED_PATHS[p] for p in patch_names}))
+                      patched=patched_paths)
+            if patched_paths:
+                restore_patched(name, root, sorted(patched_paths))
             for patch in recipe.get("patches", []):
                 apply_patch(name, patch, root)
         for relative, digest in sorted(entry["files"].items()):
@@ -1266,8 +1358,13 @@ def prepare_dependencies(deps: dict[str, dict[str, Any]], deps_dir: Path, skia_d
                 raise PlanError(f"{name}@{entry['pin'][:12]}:{relative} escapes the dependency checkout")
             if not candidate.is_file():
                 raise PlanError(f"{name}@{entry['pin'][:12]} has no {relative}")
-            if sha256_file(candidate) != digest:
-                raise PlanError(f"{name}@{entry['pin'][:12]}:{relative} does not match the closure digest")
+            if sha256_file(candidate) == digest:
+                continue
+            if name == "choc" and relative in CHOC_CLOSURE_EDITS:
+                apply_choc_closure_edits(candidate, relative)
+                if sha256_file(candidate) == digest:
+                    continue
+            raise PlanError(f"{name}@{entry['pin'][:12]}:{relative} does not match the closure digest")
         if by_content and content_equivalence is not None:
             content_equivalence.append({
                 "dependency": name, "pin": entry["pin"],
@@ -1278,6 +1375,25 @@ def prepare_dependencies(deps: dict[str, dict[str, Any]], deps_dir: Path, skia_d
             apply_patch(name, patch, root)
         roots[name] = root
     return roots
+
+
+def dependency_checkout_dir(deps_dir: Path, name: str, entry: dict[str, Any]) -> Path:
+    """The checkout one closure entry verifies against.
+
+    Closures for different platforms can pin different bytes for the CHOC
+    headers the planner edits at the same commit. A shared deps dir must not
+    hand one configure a tree another configure restored or re-edited after
+    it was verified, so those pinned digests are part of the CHOC path.
+    """
+    base = deps_dir / f"{name}-{entry['pin']}"
+    if name != "choc":
+        return base
+    edited = sorted((relative, digest) for relative, digest in entry["files"].items()
+                    if relative in CHOC_CLOSURE_EDITS)
+    if not edited:
+        return base
+    identity = hashlib.sha256(json.dumps(edited).encode("utf-8")).hexdigest()[:16]
+    return deps_dir / f"{name}-{entry['pin']}-{identity}"
 
 
 def check_skia_link(row: dict[str, Any], target: str, skia_asset_sha256: str | None,

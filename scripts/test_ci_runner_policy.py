@@ -1419,6 +1419,114 @@ class RunnerPolicyTests(unittest.TestCase):
                         f"{filename}: {job_name} must export the pinned browser path",
                     )
 
+    def test_linux_x64_builds_the_locked_gpu_mirror_and_runs_host_tests(self) -> None:
+        linux = (WORKFLOWS / "linux.yml").read_text(encoding="utf-8")
+        job = workflow_jobs(linux)["linux"]
+        for option in ("VELLUM_ENABLE_MIRROR", "VELLUM_ENABLE_GPU",
+                       "VELLUM_REQUIRE_GPU", "VELLUM_ENABLE_GRAPHICS"):
+            self.assertRegex(job, rf"-D{option}=ON\b")
+            self.assertNotRegex(job, rf"-D{option}=OFF\b")
+        self.assertIn('-DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE"', job)
+        self.assertIn("xvfb-run -a dbus-run-session -- ctest", job)
+        self.assertIn("-L linux-host --no-tests=error", job)
+        # -lvulkan needs the development link input, and a skipped (exit 77)
+        # X11 or AT-SPI host test must fail the step rather than pass it.
+        self.assertRegex(job, r"\blibvulkan-dev\b")
+        hosts = job.split("- name: Test Linux hosts", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("| tee build-linux/linux-host-ctest.log", hosts)
+        self.assertIn("set -euo pipefail", hosts)
+        guard = re.search(r"grep -Eq '([^']+)' build-linux/linux-host-ctest\.log", hosts)
+        self.assertIsNotNone(guard, "the host step must refuse skipped tests")
+        skipped = ("  2/3 Test  #2: vellum.view.x11-host ......***Skipped   0.01 sec\n"
+                   "The following tests did not run:\n")
+        self.assertRegex(skipped, guard.group(1))
+        self.assertNotRegex("  1/3 Test  #1: vellum.view.x11-host ...   Passed    0.02 sec\n",
+                            guard.group(1))
+        triggers = linux.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        self.assertIn("\n  workflow_dispatch:", triggers)
+        self.assertNotIn("\n  merge_group:", triggers)
+
+        download = job.split("- name: Download and verify the locked Skia and Dawn archive", 1)[1]
+        download = download.split("\n      - name:", 1)[0]
+        reader = download.split("<<'PY'\n", 1)[1].split("\n          PY\n", 1)[0]
+        result = subprocess.run([sys.executable, "-I", "-c", textwrap.dedent(reader)],
+                                cwd=ROOT, capture_output=True, text=True, check=True)
+        lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text(encoding="utf-8"))
+        row = lock["platforms"]["linux-x64"]
+        self.assertEqual(result.stdout.split(), [
+            f"{lock['builder']['repository']}/releases/download/{row['release']}/{row['asset']}",
+            row["asset"], row["sha256"],
+        ])
+        self.assertLess(download.index("sha256sum -c -"),
+                        download.index("VELLUM_SKIA_ARCHIVE="))
+
+        # The archive comes from the exact attested release: a row with no
+        # release, or one naming the bare milestone, must stop the step.
+        def read_lock(change) -> subprocess.CompletedProcess:
+            with tempfile.TemporaryDirectory() as tmp:
+                changed = json.loads(json.dumps(lock))
+                change(changed["platforms"]["linux-x64"], changed)
+                target = Path(tmp) / "gpu-runtime/renderer-lock.json"
+                target.parent.mkdir()
+                target.write_text(json.dumps(changed), encoding="utf-8")
+                return subprocess.run([sys.executable, "-I", "-c", textwrap.dedent(reader)],
+                                      cwd=tmp, capture_output=True, text=True)
+
+        def drop_release(platform, _lock):
+            platform.pop("release", None)
+
+        def bare_milestone(platform, whole):
+            platform["release"] = whole["milestone"]
+
+        self.assertEqual(read_lock(lambda platform, whole: None).returncode, 0)
+        self.assertNotEqual(read_lock(drop_release).returncode, 0)
+        self.assertNotEqual(read_lock(bare_milestone).returncode, 0)
+
+    def test_linux_gpu_tests_configure_registers_no_apple_only_targets(self) -> None:
+        # The Linux lane turns on graphics, GPU and tests, so every target
+        # graphics/tests registers is configured there. Objective-C++ sources
+        # and Apple frameworks only build on Apple, and the top-level check
+        # that the GPU tests exist must not demand an Apple-only one off Apple.
+        def apple_guarded_calls(text: str) -> list[tuple[str, str, bool]]:
+            calls: list[tuple[str, str, bool]] = []
+            stack: list[bool] = []
+            for match in re.finditer(r"(?im)^[ \t]*(\w+)\s*\(([^)]*)\)", text):
+                command, args = match.group(1).lower(), match.group(2)
+                if command == "if":
+                    stack.append(bool(re.search(r"(?<!NOT )\bAPPLE\b", args)))
+                elif command in ("else", "elseif"):
+                    stack[-1] = False
+                elif command == "endif":
+                    stack.pop()
+                else:
+                    calls.append((command, args, any(stack)))
+            self.assertEqual(stack, [], "unbalanced if/endif")
+            return calls
+
+        tests = apple_guarded_calls(
+            (ROOT / "graphics/tests/CMakeLists.txt").read_text(encoding="utf-8"))
+        apple_only: set[str] = set()
+        for command, args, guarded in tests:
+            if command == "add_executable" and (
+                    re.search(r"\.mm\b", args) or "-framework" in args):
+                apple_only.add(args.split()[0])
+                self.assertTrue(guarded, f"{args.split()[0]} must be inside if(APPLE)")
+            if command == "target_link_libraries" and "-framework" in args:
+                self.assertTrue(guarded, f"{args.split()[0]} links a framework off Apple")
+        self.assertIn("vellum-partial-present-bench", apple_only)
+        self.assertIn("vellum-frame-debug-test", apple_only)
+        for command, args, guarded in tests:
+            if command == "add_test" and set(args.split()) & apple_only:
+                self.assertTrue(guarded, f"{args} runs an Apple-only target off Apple")
+
+        top = apple_guarded_calls((ROOT / "CMakeLists.txt").read_text(encoding="utf-8"))
+        required = [(args, guarded) for command, args, guarded in top
+                    if command in ("set", "list") and "_vellum_graphics_tests" in args]
+        self.assertTrue(required, "top-level GPU test presence check not found")
+        for args, guarded in required:
+            for target in apple_only & set(args.split()):
+                self.assertTrue(guarded, f"top level requires {target} off Apple")
+
     def test_locked_gpu_archive_download_is_resumable_and_hash_gated(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         self.assertIn("--retry 12 --retry-max-time 180 --retry-all-errors", gpu)

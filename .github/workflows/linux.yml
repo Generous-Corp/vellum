@@ -1,13 +1,6 @@
 name: Linux build
 
-# Builds and tests the parts of Vellum that do not depend on the landed
-# mirror: foundation, runtime, components and the GPU device layer's
-# non-device targets, with the GPU backend, graphics, authoring and the mirror
-# off. It does NOT compile framework/ yet: the mirror accepts a Linux target from
-# its platform closure record (provenance/framework/platforms/linux-x64), but the
-# renderer lock still names macOS only, so there is no Linux Skia/Dawn pin to
-# link and tools/mirror/VellumMirror.cmake stops at that requirement. This lane
-# is the base the Linux host ports grow on.
+# Builds the Linux x64 mirror with pinned Skia/Dawn and tests the X11 host.
 #
 # Advisory: not a required check. It runs on pull requests and pushes that
 # touch the build, never on merge groups.
@@ -20,7 +13,13 @@ on:
       - 'foundation/**'
       - 'runtime/**'
       - 'components/**'
+      - 'framework/**'
+      - 'graphics/**'
       - 'gpu-runtime/**'
+      - 'provenance/framework/**'
+      - 'provenance/third-party-lock.json'
+      - 'tools/framework-tests/**'
+      - 'tools/mirror/**'
       - '.github/workflows/linux.yml'
   push:
     branches: [main]
@@ -30,7 +29,13 @@ on:
       - 'foundation/**'
       - 'runtime/**'
       - 'components/**'
+      - 'framework/**'
+      - 'graphics/**'
       - 'gpu-runtime/**'
+      - 'provenance/framework/**'
+      - 'provenance/third-party-lock.json'
+      - 'tools/framework-tests/**'
+      - 'tools/mirror/**'
       - '.github/workflows/linux.yml'
   workflow_dispatch:
 
@@ -64,7 +69,7 @@ concurrency:
 
 jobs:
   linux:
-    name: linux (no mirror, no GPU)
+    name: Linux build (x64 mirror and GPU)
     runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     steps:
@@ -73,16 +78,59 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install Linux host dependencies
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dbus-x11 libglib2.0-dev libvulkan1 libvulkan-dev libx11-dev libxcursor-dev libxi-dev \
+            libxrandr-dev libxtst-dev mesa-vulkan-drivers ninja-build xauth xvfb
+
+      - name: Download and verify the locked Skia and Dawn archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          metadata=$(python3 -I - <<'PY'
+          import json, re, sys
+
+          with open("gpu-runtime/renderer-lock.json", encoding="utf-8") as stream:
+              lock = json.load(stream)
+          platform = lock["platforms"]["linux-x64"]
+          milestone = lock["milestone"]
+          release = platform.get("release")
+          asset, sha256 = platform["asset"], platform["sha256"]
+          repository = "https://github.com/danielraffel/skia-builder"
+          if (lock["builder"]["repository"] != repository
+                  or not re.fullmatch(r"chrome/m[0-9]+", milestone)
+                  or not isinstance(release, str)
+                  or not re.fullmatch(re.escape(milestone) + r"-attested\.[0-9]+", release)
+                  or asset != "skia-build-linux-x64-gpu-release.zip"
+                  or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
+              sys.exit("renderer lock names an unexpected Linux x64 Skia/Dawn asset")
+          print(f"{repository}/releases/download/{release}/{asset}", asset, sha256)
+          PY
+          )
+          read -r url asset sha256 <<< "$metadata"
+          archive="$RUNNER_TEMP/$asset"
+          curl --fail --location --silent --show-error \
+            --retry 12 --retry-max-time 180 --retry-all-errors --continue-at - \
+            "$url" --output "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
+
       - name: Configure
         run: |
           set -euo pipefail
           cmake -S . -B build-linux -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DVELLUM_BUILD_TESTS=ON \
-            -DVELLUM_ENABLE_GPU=OFF \
-            -DVELLUM_ENABLE_GRAPHICS=OFF \
+            -DVELLUM_ENABLE_GPU=ON \
+            -DVELLUM_REQUIRE_GPU=ON \
+            -DVELLUM_ENABLE_GRAPHICS=ON \
             -DVELLUM_ENABLE_AUTHORING=OFF \
-            -DVELLUM_ENABLE_MIRROR=OFF \
+            -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF
 
       - name: Build
@@ -95,3 +143,17 @@ jobs:
           set -euo pipefail
           ctest --test-dir build-linux --output-on-failure --no-tests=error \
             -R '^(vellum\.(foundation|value\..*|runtime|utf8-text)|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
+
+      - name: Test Linux hosts
+        run: |
+          set -euo pipefail
+          # A host test that exits 77 (no display, XTest or session bus) is a
+          # CTest skip, which would pass this step without exercising X11 or
+          # AT-SPI. Every selected test must actually pass.
+          xvfb-run -a dbus-run-session -- ctest --test-dir build-linux \
+            -L linux-host --no-tests=error --output-on-failure \
+            | tee build-linux/linux-host-ctest.log
+          if grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' build-linux/linux-host-ctest.log; then
+            echo "::error::a Linux host test was skipped; this lane requires each to pass" >&2
+            exit 1
+          fi
