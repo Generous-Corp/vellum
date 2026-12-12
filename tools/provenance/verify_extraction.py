@@ -2157,6 +2157,7 @@ def framework_record_texts(root: Path, records: list[dict], paths: set[str]) -> 
     if batch.returncode != 0:
         return {}, [f"{FRAMEWORK_RESPELL}: cannot read the transfer record's blobs"]
     out: dict[str, str] = {}
+    errors: list[str] = []
     data, offset = batch.stdout, 0
     malformed = f"{FRAMEWORK_RESPELL}: the transfer record's blob batch is malformed"
     for path, blob in wanted:
