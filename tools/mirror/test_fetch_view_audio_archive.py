@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -134,6 +135,7 @@ class FetchTest(unittest.TestCase):
     def test_a_pinned_published_archive_is_verified(self) -> None:
         result = self.fetch()
         self.assertEqual(Path(result["archive"]).read_bytes(), ARCHIVE)
+        self.assertEqual(result["descriptor_sha256"], sha((self.root / fva.DESCRIPTOR_PATH).read_bytes()))
         self.assertTrue(all(url.startswith(f"https://github.com/{REPO}/releases/download/{TAG}/")
                             for url in self.urls))
         os.environ["GH_TOKEN"] = "must-not-reach-gh"
@@ -178,11 +180,54 @@ class FetchTest(unittest.TestCase):
         with self.assertRaises(fva.Unusable):
             self.fetch()
 
+    def test_descriptor_counts_must_be_positive_integers(self) -> None:
+        original = self.descriptor()
+        for field, values in (("workflow_run_id", ("4242", True, 0, -1, 4242.0)),
+                              ("archive.size", (str(len(ARCHIVE)), True, 0, -1, float(len(ARCHIVE))))):
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    descriptor = json.loads(json.dumps(original))
+                    if field == "archive.size":
+                        descriptor["archive"]["size"] = value
+                    else:
+                        descriptor[field] = value
+                    self.write_descriptor(descriptor)
+                    with self.assertRaisesRegex(fva.Unusable, re.escape(field)):
+                        fva.check_descriptor(self.root, REPO)
+
+    def test_manifest_counts_never_coerce_booleans_or_floats(self) -> None:
+        for field, document, key, values in (
+            ("archive.size", self.manifest["archive"], "size", (float(len(ARCHIVE)),)),
+            ("symbol_floor_gate.exit_code", self.manifest["symbol_floor_gate"], "exit_code", (False, 0.0)),
+            ("symbol floor", self.manifest["symbol_floor"], "symbols", (2.0,)),
+        ):
+            original = document[key]
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    self.out = self.root / f"{key}-{type(value).__name__}"
+                    document[key] = value
+                    self.publish()
+                    with self.assertRaisesRegex(fva.Mismatch, re.escape(field)):
+                        self.fetch()
+            document[key] = original
+
     def test_another_pulp_commit_is_refused(self) -> None:
         self.publish(source_sha="c" * 40, release_tag=f"artifact/pulp-view-audio/{'c' * 40}")
         with self.assertRaisesRegex(fva.Mismatch, "receipt pulp_sha"):
             self.fetch()
         self.assertEqual(self.urls, [])
+
+    def test_duplicate_descriptor_members_are_refused_before_download(self) -> None:
+        path = self.root / fva.DESCRIPTOR_PATH
+        original = path.read_text()
+        for key, wrong in (("source_sha", "c" * 40), ("sha256", "0" * 64)):
+            with self.subTest(key=key):
+                self.out = self.root / key
+                self.urls.clear()
+                path.write_text(original.replace(f'"{key}":', f'"{key}": "{wrong}", "{key}":', 1))
+                with self.assertRaisesRegex(fva.Unusable, "duplicate JSON member"):
+                    self.fetch()
+                self.assertEqual(self.urls, [])
 
     def test_a_stale_receipt_reference_is_refused(self) -> None:
         self.publish(export_receipt="provenance/mirror/receipts/old.json")

@@ -1,54 +1,61 @@
 {
-  "schema": "vellum.docs-status.v1",
+  "schema": "vellum.docs-status.v2",
   "rows": [
     {
-      "id": "macos-native",
-      "label": "macOS native application",
-      "status": "experimental",
-      "evidence": ["gpu-macos-arm64"],
-      "boundary": "macOS 13.3+ arm64; exact-pin SDK; ad-hoc package"
-    },
-    {
-      "id": "figma-import",
-      "label": "Figma plugin export import/reimport",
-      "status": "experimental",
-      "evidence": ["product-quality", "gpu-macos-arm64"],
-      "boundary": "bounded single-root Pulp plugin JSON or `.pulp.zip`; not `.fig` or live REST"
+      "id": "macos-arm64",
+      "label": "macOS on Apple silicon",
+      "status": "shipped",
+      "ships": "The [Vellum v0.2.6](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.6) SDK archive includes the `vellum` CLI, CMake package, Skia Graphite on Dawn and Metal, `@vellum/ui` runtime, and `.app` packaging. The release also includes separate GPU runtime and `VellumRmlUiNative` archives. Current source's CLI-generated `.app` bundles require macOS 15.0 or later. This table does not claim a host floor for the published installer.",
+      "missing": "Notarized packages: `vellum package` makes an ad-hoc-signed `.app`.",
+      "evidence": ["gpu-macos.yml:gpu-macos-arm64", "gpu-macos.yml:sterile-consumer"]
     },
     {
       "id": "browser-wasm",
-      "label": "Browser JavaScript plus shared C++ Wasm core",
+      "label": "Browser (WebAssembly)",
       "status": "partial",
-      "evidence": ["gpu-macos-arm64"],
-      "boundary": "Canvas2D presentation shell; no browser GPU-backend claim"
+      "ships": "With web support in the installed SDK, `--target web` builds and packages a static site. `test` requires Chrome. `run` gives local serving instructions.",
+      "missing": "GPU rendering. Web capture requires an SDK with a web capture backend and a compatible browser.",
+      "evidence": ["gpu-macos.yml:gpu-macos-arm64", "gpu-macos.yml:sterile-consumer"]
     },
     {
-      "id": "windows-native",
-      "label": "Windows native application",
-      "status": "planned",
-      "evidence": [],
-      "boundary": "local-development CLI bootstrap only; no native product evidence"
+      "id": "windows",
+      "label": "Windows",
+      "status": "in progress",
+      "ships": "No published SDK.",
+      "missing": "Renderer, windowing, SDK archive.",
+      "evidence": ["windows.yml:windows"]
     },
     {
-      "id": "linux-native",
-      "label": "Linux native application",
-      "status": "planned",
-      "evidence": [],
-      "boundary": "no native product evidence"
+      "id": "linux",
+      "label": "Linux",
+      "status": "in progress",
+      "ships": "No published SDK.",
+      "missing": "Renderer, windowing, SDK archive.",
+      "evidence": ["linux.yml:linux"]
     },
     {
-      "id": "ios-native",
-      "label": "iOS native application",
-      "status": "planned",
-      "evidence": [],
-      "boundary": "no simulator, device, or package evidence"
+      "id": "ios",
+      "label": "iOS",
+      "status": "in progress",
+      "ships": "Nothing yet.",
+      "missing": "Build, simulator, device, package.",
+      "evidence": []
     },
     {
-      "id": "android-native",
-      "label": "Android native application",
-      "status": "planned",
-      "evidence": [],
-      "boundary": "no emulator, device, or package evidence"
+      "id": "macos-x86-64",
+      "label": "macOS on Intel",
+      "status": "in progress",
+      "ships": "No published SDK.",
+      "missing": "An x86_64 or universal SDK archive.",
+      "evidence": []
+    },
+    {
+      "id": "android",
+      "label": "Android",
+      "status": "in progress",
+      "ships": "No published SDK.",
+      "missing": "Window, GPU surface, input, packaged app.",
+      "evidence": ["android.yml:android-framework-arm64"]
     }
   ]
 }

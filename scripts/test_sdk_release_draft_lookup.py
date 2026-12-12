@@ -70,13 +70,12 @@ sys.exit(2)
 def selection_shell(workflow_text: str) -> str:
     """The finalizer's shell from the asset list through release selection."""
     lines = workflow_text.splitlines()
-    start = next(i for i, line in enumerate(lines) if line.strip() == "allowed=(")
-    close = next(i for i in range(start, len(lines)) if lines[i].strip() == ")")
+    start = next(i for i, line in enumerate(lines) if line.strip().startswith('while IFS= read -r asset;'))
     end = next(
-        i for i in range(close, len(lines))
+        i for i in range(start, len(lines))
         if lines[i].strip().startswith("release_id=")
     )
-    return textwrap.dedent("\n".join(lines[close + 1:end])) + "\n"
+    return textwrap.dedent("\n".join(lines[start + 1:end])) + "\n"
 
 
 class DraftLookupTest(unittest.TestCase):
@@ -365,7 +364,9 @@ class PublishModeGateTest(unittest.TestCase):
             log.write_text("")
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_GH_LOG=str(log),
                        RUNNER_TEMP=str(tmp_path), GITHUB_REPOSITORY="o/r", GITHUB_STEP_SUMMARY=str(tmp_path / "s"),
-                       RELEASE_TAG=tag, RELEASE_NAME=NAME, RELEASE_ARCHIVE="a.tar.gz",
+                       RELEASE_TAG=tag, RELEASE_NAME=NAME, RELEASE_VERSION="9.9.9",
+                       RELEASE_MATRIX='{"include":[{"platform":"darwin-arm64",'
+                                      '"source_artifact":"vellum-gpu-macos-arm64-evidence"}]}',
                        TAG_OBJECT_SHA="0" * 40, DRY_RUN=dry_run)
             result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
                                     cwd=ROOT, env=env, capture_output=True, text=True)

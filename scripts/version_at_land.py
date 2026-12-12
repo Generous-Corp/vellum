@@ -58,6 +58,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import retired_release_tags as retired_record  # noqa: E402
 
 CMAKELISTS = "CMakeLists.txt"
+OBJECT_ID = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
 RETIRED_TAGS = retired_record.RELATIVE_PATH
 VERSION = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 # A project(...) call at the start of a line, read only after comments are
@@ -115,11 +116,15 @@ class VersionError(RuntimeError):
     pass
 
 
-def git(root: Path, *args: str, input_bytes: bytes | None = None) -> str:
+def git_bytes(root: Path, *args: str, input_bytes: bytes | None = None) -> bytes:
     result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, input=input_bytes, check=False)
     if result.returncode != 0:
         raise VersionError(f"git {' '.join(args)} failed: {result.stderr.decode('utf-8', 'replace').strip()}")
-    return result.stdout.decode("utf-8", "replace")
+    return result.stdout
+
+
+def git(root: Path, *args: str, input_bytes: bytes | None = None) -> str:
+    return git_bytes(root, *args, input_bytes=input_bytes).decode("utf-8", "replace")
 
 
 def parse_version(text: str) -> tuple[int, int, int]:
@@ -313,7 +318,7 @@ def tag_version(tag: str) -> tuple[int, int, int] | None:
 
 
 def version_of(root: Path, commit: str) -> str | None:
-    """The project VERSION CMakeLists.txt declares at `commit`, or None when it declares none readably."""
+    """The declared project VERSION, or None when the path is absent or declares no valid version."""
     data = blob(root, commit, CMAKELISTS)
     if data is None:
         return None
@@ -488,7 +493,7 @@ def plan(root: Path, commit: str, tags: dict[str, str], retired_tags: Any) -> Pl
     change landed ahead of it, or a change with a higher level landed after
     it) counts as used, and the next sufficient version is proposed past it.
     """
-    current = project_version(git(root, "show", f"{commit}:{CMAKELISTS}"))
+    current = project_version(regular_text(root, commit, CMAKELISTS))
     highest = highest_known(tags, retired_tags)
     floor = None
     passed_over = ""
@@ -580,6 +585,13 @@ def apply(root: Path, new: str) -> list[str]:
     """Rewrite every version surface from the current version to `new`; the files written."""
     def read(relative: str) -> bytes | None:
         path = root / relative
+        # A link anywhere on the path, not only at the leaf, would send the read
+        # and the write outside the checkout's own files.
+        walked = root
+        for part in Path(relative).parts:
+            walked = walked / part
+            if walked.is_symlink():
+                raise VersionError(f"{relative} passes through a symbolic link; only regular files are rewritten")
         return path.read_bytes() if path.is_file() else None
 
     written = rewrite(read, new)
@@ -594,10 +606,35 @@ BUMP_BRANCH = "automation/version-bump"
 BUMP_MERGE = re.compile(r"^Merge pull request #[0-9]+ from Generous-Corp/automation/version-bump$")
 
 
+def read_blob(root: Path, oid: str) -> bytes:
+    data = git_bytes(root, "cat-file", "blob", oid)
+    digest = hashlib.new("sha1" if len(oid) == 40 else "sha256")
+    digest.update(f"blob {len(data)}\0".encode("ascii"))
+    digest.update(data)
+    if digest.hexdigest() != oid:
+        raise VersionError(f"git returned bytes that do not match blob {oid}")
+    return data
+
+
 def blob(root: Path, commit: str, path: str) -> bytes | None:
-    result = subprocess.run(["git", "-C", str(root), "cat-file", "blob", f"{commit}:{path}"], capture_output=True,
-                            check=False)
-    return result.stdout if result.returncode == 0 else None
+    entries = git(root, "--literal-pathspecs", "ls-tree", "-z", commit, "--", path).split("\0")
+    if entries == [""]:
+        return None
+    if len(entries) != 2 or entries[-1] != "":
+        raise VersionError(f"git returned ambiguous tree entries for {commit}:{path}")
+    metadata, separator, name = entries[0].partition("\t")
+    match = re.fullmatch(rf"(100644|100755) blob ({OBJECT_ID})", metadata)
+    if not separator or name != path or match is None:
+        raise VersionError(f"{commit}:{path} is not a regular file blob")
+    return read_blob(root, match[2])
+
+
+def regular_text(root: Path, commit: str, path: str) -> str:
+    """The text of a regular file at `commit`; a missing path or a link is an error."""
+    data = blob(root, commit, path)
+    if data is None:
+        raise VersionError(f"{commit}:{path} does not exist")
+    return data.decode("utf-8", "replace")
 
 
 def bot_structure_problem(root: Path, landing: str) -> str | None:
@@ -636,7 +673,7 @@ def verify_bump(root: Path, landing: str, tags: dict[str, str], retired_tags: An
     if problem:
         return problem
     base, head = git(root, "rev-list", "--parents", "-n", "1", landing).split()[1:]
-    version = project_version(git(root, "show", f"{landing}:{CMAKELISTS}"))
+    version = project_version(regular_text(root, landing, CMAKELISTS))
     # The bump is judged against the main it was planned from (its own
     # parent), so a change that lands ahead of it in the queue does not make
     # it unreleasable; the byte check below still compares the merged tree.

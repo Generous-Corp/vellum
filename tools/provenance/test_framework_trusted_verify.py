@@ -524,6 +524,51 @@ class FrameworkTrustedVerifyTests(unittest.TestCase):
         lone = self.crafted_commit([("120000", "link", self.blob(str(judge).encode()))])
         self.assert_refused_and_untouched(lone, judge, before)
 
+    def test_an_incomplete_tree_listing_is_refused(self):
+        # A listing that omits a tracked regular file would leave the index
+        # complete while the files on disk are a subset.
+        head = self.repo.base
+        real_git = trusted.git
+
+        def drop_one(repo, *args, **kwargs):
+            out = real_git(repo, *args, **kwargs)
+            if args[:1] == ("ls-tree",):
+                return b"\0".join(out.split(b"\0")[1:])
+            return out
+
+        with tempfile.TemporaryDirectory() as out:
+            with mock.patch.object(trusted, "git", side_effect=drop_one):
+                with self.assertRaisesRegex(trusted.InputError, "does not match the committed tree"):
+                    trusted.materialize(self.repo.root, head, Path(out))
+            self.assertIsNotNone(trusted.materialize(self.repo.root, head, Path(out)))  # control
+
+    def test_a_tree_listing_without_strict_nul_framing_is_refused(self):
+        real_git = trusted.git
+
+        def unterminated(repo, *args, **kwargs):
+            out = real_git(repo, *args, **kwargs)
+            return out[:-1] if args[:1] == ("ls-tree",) else out
+
+        with tempfile.TemporaryDirectory() as out:
+            with mock.patch.object(trusted, "git", side_effect=unterminated):
+                with self.assertRaisesRegex(trusted.InputError, "not NUL-terminated"):
+                    trusted.materialize(self.repo.root, self.repo.base, Path(out))
+
+    def test_a_repeated_index_record_is_refused(self):
+        # Identical duplicate records would collapse in a set and still match the listing.
+        real_git = trusted.git
+
+        def repeated(repo, *args, **kwargs):
+            out = real_git(repo, *args, **kwargs)
+            if args[:1] == ("ls-files",):
+                return out + out.split(b"\0")[0] + b"\0"
+            return out
+
+        with tempfile.TemporaryDirectory() as out:
+            with mock.patch.object(trusted, "git", side_effect=repeated):
+                with self.assertRaisesRegex(trusted.InputError, "the index lists .* twice"):
+                    trusted.materialize(self.repo.root, self.repo.base, Path(out))
+
     def test_a_gitlink_is_refused(self):
         head = self.crafted_commit([("100644", "a.txt", self.blob(b"a\n")), ("160000", "sub", "1" * 40)])
         with tempfile.TemporaryDirectory() as out:

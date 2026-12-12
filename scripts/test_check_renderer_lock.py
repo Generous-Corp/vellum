@@ -387,6 +387,146 @@ class RendererLockDriftTest(unittest.TestCase):
         closure.write_text(json.dumps({"skia": self.platform["sha256"]}), encoding="utf-8")
         self.assertEqual(drift.check(self.root), [])
 
+    KEY = "linux-x64"
+
+    def write_platform_record(self, *, indexed=True, edit=None, text_edit=None) -> str:
+        """Copy the real, verified linux-x64 record and its manifests, and lock its asset."""
+        source = ROOT / "provenance/framework/platforms"
+        target = self.root / "provenance/framework/platforms"
+        shutil.copytree(source / self.KEY, target / self.KEY)
+        relative = f"provenance/framework/platforms/{self.KEY}/record.json"
+        record = json.loads((source / self.KEY / "record.json").read_text(encoding="utf-8"))
+        asset = record["renderer_asset"]
+        def lock_asset(lock: dict) -> None:
+            row = self.add_row(lock, self.KEY)
+            row.update(asset=asset["name"], sha256=asset["sha256"])
+        self.edit_json(drift.LOCK, lock_asset)
+        self.lock = json.loads((self.root / drift.LOCK).read_text(encoding="utf-8"))
+        if edit:
+            edit(record)
+            (target / self.KEY / "record.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+        if text_edit:
+            path = target / self.KEY / "record.json"
+            path.write_text(text_edit(path.read_text(encoding="utf-8")), encoding="utf-8")
+        if indexed:
+            (target / "index.json").write_text(json.dumps({
+                "schema": "vellum.framework-platform-index.v1",
+                "platforms": {self.KEY: relative},
+            }), encoding="utf-8")
+        return relative
+
+    def copies(self, relative: str) -> list[str]:
+        return [problem for problem in drift.check(self.root)
+                if problem.startswith(f"{relative}: holds locked digest")]
+
+    def test_an_indexed_verified_closure_may_hold_its_renderer_asset_digest(self) -> None:
+        relative = self.write_platform_record()
+        self.assertEqual(self.copies(relative), [])
+
+    def test_an_unindexed_closure_cannot_copy_its_renderer_asset_digest(self) -> None:
+        relative = self.write_platform_record(indexed=False)
+        self.assertEqual(len(self.copies(relative)), 1)
+
+    def test_an_indexed_record_that_is_not_a_complete_closure_cannot_copy_the_digest(self) -> None:
+        # The old fixture shape: schema, platform and asset, and nothing else.
+        relative = self.write_platform_record(edit=lambda record: [
+            record.pop(key) for key in ("configure", "export", "units", "tool")])
+        problems = drift.check(self.root)
+        self.assertEqual(len(self.copies(relative)), 1, problems)
+        self.assertTrue(any("must have exactly" in problem for problem in problems), problems)
+
+    def test_a_closure_whose_configure_identity_disagrees_with_its_key_cannot_copy_the_digest(self) -> None:
+        relative = self.write_platform_record(
+            edit=lambda record: record["configure"]["identity"].update(system="Windows"))
+        problems = drift.check(self.root)
+        self.assertEqual(len(self.copies(relative)), 1, problems)
+        self.assertTrue(any("is built for Linux x86_64" in problem for problem in problems), problems)
+
+    def test_a_closure_with_the_wrong_schema_or_platform_cannot_copy_the_digest(self) -> None:
+        for field, value in (("schema", "unknown"), ("platform", "linux-arm64")):
+            with self.subTest(field=field):
+                self.setUp()
+                relative = self.write_platform_record(edit=lambda record: record.update({field: value}))
+                self.assertEqual(len(self.copies(relative)), 1)
+
+    def test_a_closure_must_bind_its_locked_renderer_asset_name_and_digest(self) -> None:
+        other = self.lock["platforms"][drift.PLATFORM]
+        for name, digest in (("unrelated.zip", None), (None, other["sha256"])):
+            with self.subTest(name=name, digest=digest):
+                self.setUp()
+                def change(record: dict) -> None:
+                    record["renderer_asset"] = {"name": name or record["renderer_asset"]["name"],
+                                                "sha256": digest or record["renderer_asset"]["sha256"]}
+                relative = self.write_platform_record(edit=change)
+                self.assertEqual(len(self.copies(relative)), 1)
+
+    def test_an_indexed_closure_cannot_repeat_its_renderer_digest_in_another_field(self) -> None:
+        digest = json.loads((ROOT / "provenance/framework/platforms/linux-x64/record.json")
+                            .read_text(encoding="utf-8"))["renderer_asset"]["sha256"]
+        relative = self.write_platform_record(
+            edit=lambda record: record["runner_image"].update(version=digest))
+        self.assertEqual(len(self.copies(relative)), 1)
+
+    def test_a_record_repeating_a_key_cannot_hide_a_digest_copy(self) -> None:
+        digest = json.loads((ROOT / "provenance/framework/platforms/linux-x64/record.json")
+                            .read_text(encoding="utf-8"))["renderer_asset"]["sha256"]
+        # The loader keeps the last renderer_asset; the first one holds a copy.
+        relative = self.write_platform_record(text_edit=lambda text: text.replace(
+            '"renderer_asset": {', f'"renderer_asset": {{"name": "x", "sha256": "{digest}"}},\n'
+            '  "renderer_asset": {', 1))
+        self.assertEqual(len(self.copies(relative)), 1)
+
+    def mask(self, text: str) -> str:
+        from unittest import mock
+        row = self.lock["platforms"][drift.PLATFORM]
+        asset = {"name": row["asset"], "sha256": row["sha256"]}
+        with mock.patch.object(drift.platform_closures, "load_record",
+                               return_value=({"renderer_asset": asset}, [])):
+            return drift.without_bound_renderer_digest(
+                self.root, text, drift.PLATFORM, self.lock, [])
+
+    def test_only_the_top_level_renderer_asset_digest_is_masked(self) -> None:
+        # The span is found by parsed path: an escaped digest is masked in place, and a nested
+        # object that reuses the member names keeps its digest visible to the scan.
+        row = self.lock["platforms"][drift.PLATFORM]
+        digest = row["sha256"]
+        text = ('{"renderer_asset": {"name": "%s", "sha256": "\\u00%02x%s"}, '
+                '"other": {"renderer_asset": {"sha256": "%s"}}}' % (row["asset"], ord(digest[0]), digest[1:], digest))
+        masked = self.mask(text)
+        self.assertNotEqual(masked, text)
+        self.assertEqual(len(masked), len(text))
+        self.assertEqual(masked.count(digest), 1)
+        self.assertIn('"sha256": "%s"}}}' % digest, masked)
+
+    def test_an_escaped_member_name_is_resolved_before_masking(self) -> None:
+        row = self.lock["platforms"][drift.PLATFORM]
+        digest = row["sha256"]
+        text = '{"renderer\\u005fasset": {"name": "%s", "sha\\u0032\\u0035\\u0036": "%s"}}' % (row["asset"], digest)
+        masked = self.mask(text)
+        self.assertNotIn(digest, masked)
+        self.assertEqual(len(masked), len(text))
+
+    def test_a_digest_that_is_only_nested_is_not_masked(self) -> None:
+        row = self.lock["platforms"][drift.PLATFORM]
+        digest = row["sha256"]
+        for text in ('{"renderer_asset": {"name": "%s"}, "other": {"renderer_asset": {"sha256": "%s"}}}'
+                     % (row["asset"], digest),
+                     '{"other": {"renderer_asset": {"sha256": "%s"}}, "renderer_asset": {"name": "x"}}' % digest,
+                     '{"renderer_asset": {"nested": {"sha256": "%s"}}}' % digest):
+            with self.subTest(text):
+                self.assertEqual(self.mask(text), text)
+
+    def test_a_duplicate_digest_beside_non_ascii_punctuation_is_still_found(self) -> None:
+        # Re-serializing the record escapes the dash to a \\u2014 escape, whose last digit would hide
+        # the digest's word boundary; the scan must read the text as written.
+        digest = json.loads((ROOT / "provenance/framework/platforms/linux-x64/record.json")
+                            .read_text(encoding="utf-8"))["renderer_asset"]["sha256"]
+        relative = self.write_platform_record(
+            text_edit=lambda text: text.replace('"ubuntu-26.04"', f'"\u2014{digest}"'))
+        text = (self.root / relative).read_text(encoding="utf-8")
+        self.assertIn("\u2014" + digest, text)
+        self.assertEqual(len(self.copies(relative)), 1)
+
     def test_a_malformed_lock_is_refused(self) -> None:
         self.edit_json(drift.LOCK, lambda lock: lock["platforms"][drift.PLATFORM]
                        .update(sha256="DCA7"))

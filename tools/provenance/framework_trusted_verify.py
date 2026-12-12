@@ -114,11 +114,16 @@ def materialize(source: Path, head: str, dest_parent: Path) -> Path:
     listing = git(source, "ls-tree", "-r", "-z", "--full-tree", head)
     entries = []
     seen: set[str] = set()
-    for item in listing.split(b"\0"):
+    if listing and not listing.endswith(b"\0"):
+        raise InputError("the tree listing is not NUL-terminated")
+    for item in listing.split(b"\0")[:-1]:
         if not item:
-            continue
-        meta, raw_path = item.split(b"\t", 1)
-        mode, kind, sha = meta.decode().split()
+            raise InputError("the tree listing holds an empty record")
+        try:
+            meta, raw_path = item.split(b"\t", 1)
+            mode, kind, sha = meta.decode().split()
+        except ValueError as exc:
+            raise InputError("the tree listing holds a malformed record") from exc
         path = raw_path.decode("utf-8", errors="surrogateescape")
         parts = path.split("/")
         if path.startswith("/") or any(part in ("", ".", "..", ".git") for part in parts):
@@ -142,6 +147,27 @@ def materialize(source: Path, head: str, dest_parent: Path) -> Path:
     alternates.write_text(str(common / "objects") + "\n", encoding="utf-8")
     git(dest, "update-ref", "--no-deref", "HEAD", head)
     git(dest, "read-tree", head)
+    # The index holds the whole committed tree; the listing the files are written from must match it exactly.
+    indexed = set()
+    indexed_paths = set()
+    index_listing = git(dest, "ls-files", "-s", "-z")
+    if index_listing and not index_listing.endswith(b"\0"):
+        raise InputError("the index listing is not NUL-terminated")
+    for item in index_listing.split(b"\0")[:-1]:
+        try:
+            meta, raw_path = item.split(b"\t", 1)
+            index_mode, index_sha, stage = meta.decode().split()
+        except ValueError as exc:
+            raise InputError("the index listing holds a malformed record") from exc
+        index_path = raw_path.decode("utf-8", errors="surrogateescape")
+        if index_path in indexed_paths:
+            raise InputError(f"the index lists {index_path!r} twice")
+        indexed_paths.add(index_path)
+        indexed.add((index_mode, index_sha, index_path, stage))
+    listed = {(mode, sha, "/".join(parts), "0") for mode, sha, parts in entries}
+    if indexed != listed:
+        raise InputError("the tree listing does not match the committed tree: "
+                         f"{len(indexed ^ listed)} entr{'y' if len(indexed ^ listed) == 1 else 'ies'} differ")
     batch = git(source, "cat-file", "--batch", data="".join(f"{sha}\n" for _, sha, _ in entries).encode())
     offset = 0
     for mode, sha, parts in entries:

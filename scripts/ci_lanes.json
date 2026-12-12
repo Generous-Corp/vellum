@@ -36,6 +36,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_sdk_release_evidence_retention.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_retired_release_tags.py",
         "isolated": true
       },
@@ -133,6 +137,16 @@
       },
       {
         "script": "scripts/test_readme_exec.py",
+        "linux_covered": {
+          "events": [
+            "pull_request",
+            "merge_group"
+          ],
+          "lane": "product-quality"
+        }
+      },
+      {
+        "script": "scripts/test_fetch_pinned_renderer.py",
         "linux_covered": {
           "events": [
             "pull_request",
@@ -541,6 +555,9 @@
       },
       {
         "script": "scripts/test_readme_exec.py"
+      },
+      {
+        "script": "scripts/test_fetch_pinned_renderer.py"
       },
       {
         "script": "scripts/readme_exec.py",

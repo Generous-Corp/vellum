@@ -318,7 +318,6 @@ if(VELLUM_RMLUI_VELLUM_RENDERER)
         VellumRmlUi::VellumRenderer VellumRmlUi::SoftRenderer Vellum::DawnHeaders)
     if(APPLE)
         set_target_properties(vellum-rmlui-vellum-renderer-test PROPERTIES
-            OSX_ARCHITECTURES arm64
             BUILD_RPATH "$<TARGET_FILE_DIR:Vellum::Gpu>")
     endif()
     add_test(NAME vellum.rmlui.vellum-renderer COMMAND vellum-rmlui-vellum-renderer-test)

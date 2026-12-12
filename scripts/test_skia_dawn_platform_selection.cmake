@@ -11,6 +11,8 @@ function(assert_platform system processor abi expected)
 endfunction()
 
 assert_platform("Darwin" "arm64" "" "macos-arm64")
+# The macOS row pins one universal archive, so an Intel host selects it too.
+assert_platform("Darwin" "x86_64" "" "macos-arm64")
 assert_platform("Linux" "x86_64" "" "linux-x64")
 assert_platform("Linux" "aarch64" "" "linux-arm64")
 assert_platform("Windows" "AMD64" "" "windows-x64")
@@ -20,8 +22,8 @@ assert_platform("Android" "x86_64" "x86_64" "android-x86_64")
 
 # QUIET: an unlisted platform yields an empty key instead of an error, so an
 # optional-GPU configure on it still succeeds.
-foreach(_quiet_case IN ITEMS "Linux|riscv64|" "Linux|armv7l|" "Windows|x86|" "Darwin|x86_64|"
-        "FreeBSD|amd64|")
+foreach(_quiet_case IN ITEMS "Linux|riscv64|" "Linux|armv7l|" "Windows|x86|" "Darwin|i386|"
+        "FreeBSD|amd64|" "iOS|arm64|")
     string(REPLACE "|" ";" _quiet_args "${_quiet_case}")
     list(GET _quiet_args 0 _s)
     list(GET _quiet_args 1 _p)
@@ -44,10 +46,38 @@ set(_work "${WORK_DIR}/skia-dawn-selection")
 file(REMOVE_RECURSE "${_work}")
 file(MAKE_DIRECTORY "${_work}")
 
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    foreach(_arch IN ITEMS arm64 x86_64)
+        execute_process(COMMAND "${CMAKE_COMMAND}" -G "Unix Makefiles"
+            -S "${CMAKE_CURRENT_LIST_DIR}/framework_test_architecture"
+            -B "${_work}/framework-tests-${_arch}"
+            -DTEST_SYSTEM=Darwin -DTEST_HOST=arm64
+            "-DTEST_ARCH=${_arch}" "-DEXPECTED_ARCH=${_arch}"
+            RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+        if(NOT result STREQUAL "0")
+            message(FATAL_ERROR "framework test architecture for ${_arch} failed:\n${output}${error}")
+        endif()
+    endforeach()
+endif()
+
+foreach(_path IN ITEMS CMakeLists.txt apps/gpu-adapter-probe/CMakeLists.txt
+        apps/gpu-native/CMakeLists.txt cmake/VellumSkiaDawn.cmake
+        graphics/CMakeLists.txt graphics/tests/CMakeLists.txt tools/mirror/VellumMirror.cmake)
+    file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../${_path}" _pins
+        REGEX "OSX_ARCHITECTURES[ \t]+(arm64|[$][{]_vellum_mirror_macos_architectures[}])")
+    if(_path STREQUAL "cmake/VellumSkiaDawn.cmake")
+        # The iOS provider is intentionally fixed to its arm64 renderer row.
+        list(FILTER _pins EXCLUDE REGEX "OSX_ARCHITECTURES[ \t]+arm64\\)")
+    endif()
+    if(_pins)
+        message(FATAL_ERROR "${_path} overrides the configured macOS architecture: ${_pins}")
+    endif()
+endforeach()
+
 # _lock(<out-path> KEY k [RELEASE r|NONE] [MILESTONE m] [SUFFIX .a|.lib]
-#       [SHA hex] [ASSET name] [ROOT path] [DAWN hex])
+#       [SHA hex] [ASSET name] [ROOT path] [DAWN hex] [LIBRARY_DIGEST hex])
 function(_lock path)
-    cmake_parse_arguments(L "" "KEY;CONFIG;RELEASE;MILESTONE;SUFFIX;SHA;ASSET;ROOT;DAWN;REPOSITORY"
+    cmake_parse_arguments(L "" "KEY;CONFIG;RELEASE;MILESTONE;SUFFIX;SHA;ASSET;ROOT;DAWN;REPOSITORY;LIBRARY_DIGEST"
         "" ${ARGN})
     if(NOT DEFINED L_RELEASE)
         set(L_RELEASE "chrome/m158-attested.2")
@@ -80,6 +110,9 @@ function(_lock path)
         math(EXPR _i "${_i} + 1")
         string(REPEAT "${_i}" 64 _d)
         string(SUBSTRING "${_d}" 0 64 _d)
+        if(L_LIBRARY_DIGEST)
+            set(_d "${L_LIBRARY_DIGEST}")
+        endif()
         if(_n STREQUAL "dawn_combined" AND L_DAWN)
             set(_d "${L_DAWN}")
         endif()
@@ -289,6 +322,95 @@ _dawn_project(dawn-linux linux-x64 "${_work}/linux-dawn.json" "${_work}/libdawn_
 # lock holds dawn_combined.lib, never libdawn_combined.a.
 _dawn_project(dawn-wrong-digest windows-x64 "${_work}/win.json" "${_work}/dawn_combined.lib"
     "does not match the lock")
+
+# Configure the iOS renderer and Dawn targets with a digest-locked stand-in.
+# No compiler or Apple SDK is required to inspect their framework link inputs.
+set(_ios "${_work}/ios-provider")
+file(MAKE_DIRECTORY "${_ios}/cmake" "${_ios}/gpu-runtime")
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/../gpu-runtime/cmake" DESTINATION "${_ios}/gpu-runtime")
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/../cmake/VellumSkiaDawn.cmake"
+    "${CMAKE_CURRENT_LIST_DIR}/../cmake/skia_dawn_provider.exports" DESTINATION "${_ios}/cmake")
+# Inject the deferred iOS row to test the provider without declaring it in the live selector.
+file(WRITE "${_ios}/cmake/VellumSkiaDawnPlatform.cmake" [=[
+function(vellum_skia_dawn_platform_key system processor android_abi output)
+    set(${output} ios-simulator-arm64 PARENT_SCOPE)
+endfunction()
+]=])
+set(_ios_key ios-simulator-arm64)
+set(_ios_root build/ios-gpu/lib/Release/simulator-arm64)
+_lock("${_ios}/gpu-runtime/renderer-lock.json" KEY "${_ios_key}" ROOT "${_ios_root}"
+    LIBRARY_DIGEST "${_dawn_sha}")
+foreach(_lib IN ITEMS skia dawn_combined svg skresources skshaper skparagraph skunicode_core skunicode_icu)
+    file(WRITE "${_ios}/asset/${_ios_root}/lib${_lib}.a" "locked dawn bytes")
+endforeach()
+file(WRITE "${_ios}/asset/build/include/include/core/SkCanvas.h" "")
+file(WRITE "${_ios}/asset/build/include/third_party/externals/dawn/include/dawn/native/DawnNative.h" "")
+file(WRITE "${_ios}/asset/build/include/dawn/dawn_proc_table.h" "")
+file(WRITE "${_ios}/cmake/skia_dawn_provider.cpp" "")
+file(WRITE "${_ios}/cmake/CheckLinkerFlag.cmake" [=[
+function(check_linker_flag language flag output)
+    set(${output} TRUE PARENT_SCOPE)
+endfunction()
+]=])
+file(WRITE "${_ios}/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.25)
+project(ios_provider NONE)
+# NONE avoids compiler and SDK discovery. Supply the shared-linker variables
+# that language initialization would normally provide to the host generator.
+include(CMakeInitializeConfigs)
+cmake_initialize_per_config_variable(CMAKE_SHARED_LINKER_FLAGS "Fixture shared linker flags")
+set(CMAKE_INSTALL_FULL_LIBDIR "${CMAKE_INSTALL_PREFIX}/lib")
+set(CMAKE_INSTALL_INCLUDEDIR include)
+list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
+set(CMAKE_SYSTEM_NAME iOS)
+set(CMAKE_SYSTEM_PROCESSOR "")
+set(CMAKE_OSX_SYSROOT iphonesimulator)
+set(CMAKE_OSX_ARCHITECTURES arm64)
+set(APPLE TRUE)
+set(VELLUM_REQUIRE_GPU ON)
+set(VELLUM_SKIA_DIR "${CMAKE_SOURCE_DIR}/asset")
+set(VELLUM_MACOS_DEPLOYMENT_TARGET 13.3)
+set(CMAKE_OSX_DEPLOYMENT_TARGET 13.0)
+include(cmake/VellumSkiaDawn.cmake)
+include(gpu-runtime/cmake/GpuRuntimeDawn.cmake)
+gpu_runtime_find_dawn(PLATFORM ios-simulator-arm64 SKIA_DIR "${VELLUM_SKIA_DIR}" REQUIRED)
+get_target_property(_provider vellum-skia-dawn-provider LINK_LIBRARIES)
+get_target_property(_dawn VellumGpuRuntime::Dawn INTERFACE_LINK_LIBRARIES)
+if(NOT VELLUM_HAS_SKIA_DAWN OR NOT GPU_RUNTIME_HAS_DAWN)
+    message(FATAL_ERROR "iOS renderer inputs were not selected")
+endif()
+if(NOT _provider MATCHES "-framework UIKit")
+    message(FATAL_ERROR "The iOS provider does not link UIKit")
+endif()
+foreach(_links IN ITEMS "${_provider}" "${_dawn}")
+    if(_links MATCHES "-framework (Cocoa|IOKit)" OR NOT _links MATCHES "-framework Metal")
+        message(FATAL_ERROR "Invalid iOS framework link inputs: ${_links}")
+    endif()
+endforeach()
+get_target_property(_deployment vellum-skia-dawn-provider MACOSX_DEPLOYMENT_TARGET)
+if(_deployment)
+    message(FATAL_ERROR "The iOS provider inherited a macOS deployment target")
+endif()
+set_target_properties(vellum-skia-dawn-provider PROPERTIES LINKER_LANGUAGE CXX)
+set(CMAKE_LINK_LIBRARY_USING_WHOLE_ARCHIVE "<LINK_ITEM>")
+set(CMAKE_LINK_LIBRARY_USING_WHOLE_ARCHIVE_SUPPORTED TRUE)
+# Visual Studio requires these even though this fixture never compiles or links.
+foreach(_flag IN ITEMS CMAKE_SHARED_LINKER_FLAGS CMAKE_SHARED_LINKER_FLAGS_DEBUG
+        CMAKE_SHARED_LINKER_FLAGS_RELEASE CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL
+        CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO)
+    if(NOT DEFINED ${_flag})
+        message(FATAL_ERROR "Configure-only provider lacks ${_flag}")
+    endif()
+endforeach()
+]=])
+execute_process(COMMAND "${CMAKE_COMMAND}" -S "${_ios}" -B "${_ios}/build"
+    RESULT_VARIABLE _ios_result OUTPUT_VARIABLE _ios_output ERROR_VARIABLE _ios_error)
+if(NOT _ios_result EQUAL 0)
+    message(FATAL_ERROR "iOS provider configure failed: ${_ios_error}")
+endif()
+if(NOT _ios_output MATCHES "locked Skia Graphite [+] Dawn for ios-simulator-arm64")
+    message(FATAL_ERROR "iOS renderer status did not name its selected row: ${_ios_output}")
+endif()
 
 file(REMOVE_RECURSE "${_work}")
 
