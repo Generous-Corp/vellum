@@ -16,31 +16,32 @@
 # the pull request's head, so the verdict is a commit status on the head. The
 # job is deliberately not named after that context: a check run named
 # framework-trusted-verify is not the verdict. The status starts pending and a
-# trap posts failure on an error or timeout. Two paths intentionally write
-# nothing: a cancelled run, and a run that cannot confirm it is the newest for
-# the head (an older rerun, or an unreadable or incomplete run list); the job
-# result reports those. Every write after the first re-checks ownership at
-# publication. Each run has its own concurrency group, so an older rerun can
-# never cancel the run that owns the status and no run is replaced while queued.
+# trap posts failure on an error or timeout. A cancelled run writes nothing.
+# Every write after the first re-checks ownership at publication. Each run has
+# its own concurrency group, so an older rerun can never cancel the run that
+# owns the status and no run is replaced while queued.
 #
-# Commit statuses have no compare-and-set, so a lookup and the POST after it
-# are two requests: a publication delayed past a newer run's verdict can still
-# land last, and a rerun that cannot confirm ownership leaves an earlier
-# attempt's status in place. Neither can admit a pull request head, because
-# admission does not take the newest status on trust. The merge steward
-# (src/head_approval/trusted_signal.rs in danielraffel/Shipyard) lists this
-# workflow's pull_request_target runs for the head and admits only when the
-# newest run (by id) is completed with conclusion success, which is the
-# result of its latest attempt, and the newest status is success with a
-# target_url that is exactly that run's URL. This step keeps its side of that
-# contract: every status names exactly this run (the steward refuses an
-# /attempts/ suffix), and the job concludes success only when this attempt
-# confirmed ownership and published its own success, or found a newer run
-# that owns the status. A stale publication names an older run, and a rerun
-# that publishes nothing concludes failure; the steward refuses both. A stale
-# failure or pending status landing last blocks a good head until a rerun,
-# which fails closed. A queue commit has one run per merge group and the queue
-# acts on its first result, so a later rerun there cannot admit anything.
+# Commit statuses have no compare-and-set, so an ownership lookup and the POST
+# after it are two requests. Only a success can admit, so the two ways a
+# success could outlive its run are closed at the write path, by writing a
+# failure that names this run:
+# - A run that cannot confirm it is the newest for the head (an older rerun,
+#   or an unreadable or incomplete run list) writes nothing unless the head's
+#   current status is a success, or cannot be read. Then it withdraws that
+#   success, which may be an earlier attempt's of this same run, since every
+#   attempt shares one run URL.
+# - After posting success, a run looks up ownership again. If a newer run owns
+#   the status now, or ownership cannot be confirmed, the success may have
+#   landed over the newer run's verdict, so the run withdraws it.
+# What remains: the seconds between a stale success landing and its
+# withdrawal, and a runner lost in that interval. A withdrawal can also land
+# over the newest run's own success; that blocks a good head until a rerun,
+# which fails closed. The merge steward checks the same thing at admission:
+# it admits a head only when the newest pull_request_target run of this file
+# completed with success and the newest status names exactly that run, which
+# is why every status names exactly this run, with no /attempts/ suffix. A
+# queue commit has one run per merge group and the queue acts on its first
+# result.
 #
 # The framework-trusted-verify context can be posted by any token with
 # statuses: write, and a ruleset bound to GitHub Actions cannot tell those
@@ -233,22 +234,62 @@ jobs:
             done
             return "$guard"
           }
+          # A run that cannot confirm ownership must not leave a success standing: it may be an
+          # earlier attempt's of this run. Writes a failure only when the head's current
+          # framework-trusted-verify status is success or cannot be read; otherwise nothing.
+          # Returns 0, or 5 when the write failed.
+          withdraw_unowned_success() {
+            local current="" fetched=0
+            printf 'Authorization: Bearer %s\n' "$status_token" |
+              curl --fail --silent --show-error --retry 3 --header @- \
+              --header "Accept: application/vnd.github+json" \
+              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status?per_page=100" \
+              > "$RUNNER_TEMP/framework-trusted-status.json" || fetched=$?
+            if [ "$fetched" = 0 ]; then
+              current="$(python3 -I -c '
+          import json, sys
+          document = json.load(open(sys.argv[1], encoding="utf-8"))
+          rows = document["statuses"]
+          if not isinstance(rows, list) or document.get("total_count") != len(rows):
+              raise SystemExit("incomplete status list")
+          states = [row["state"] for row in rows if row["context"] == "framework-trusted-verify"]
+          if len(states) > 1 or not all(isinstance(state, str) for state in states):
+              raise SystemExit("ambiguous status list")
+          print(states[0] if states else "none")
+          ' "$RUNNER_TEMP/framework-trusted-status.json")" || current=""
+            fi
+            case "$current" in
+              none | pending | failure | error) return 0 ;;
+            esac
+            echo "framework-trusted-verify: the head's status is '${current:-unreadable}' and ownership is not confirmed, withdrawing any success" >&2
+            post_status failure "Ownership not confirmed; earlier results withdrawn, rerun the newest run" || return 5
+          }
           # Posts only while this run still owns the status.
           # Returns 0 once posted, 3 only when a newer run owns the status (nothing to
-          # publish, not an error), 5 when the post failed, and another nonzero status when
+          # publish, not an error), 5 when a post failed, and another nonzero status when
           # ownership could not be confirmed: the job result reports it.
           post_owned() {
-            local owner=0
+            local owner=0 after=0
             check_owner || owner=$?
             if [ "$owner" = 0 ]; then
               # The publisher's own exit status (curl's 3 is "malformed URL") must not pass for the
               # ownership result 3: every publication failure is 5.
               post_status "$@" || return 5
+              [ "$1" = success ] || return 0
+              # A newer run can take ownership between the lookup and the POST, so this success may
+              # have landed over its verdict. Look again, and withdraw the success unless this run
+              # still owns the status.
+              check_owner || after=$?
+              [ "$after" = 0 ] && return 0
+              echo "framework-trusted-verify: ownership changed while publishing success (exit $after), withdrawing it" >&2
+              post_status failure "Superseded while publishing; the newest run reports" || return 5
+              return "$after"
             elif [ "$owner" = 3 ]; then
               echo "framework-trusted-verify: a newer run owns the status now, posting nothing" >&2
               return 3
             else
-              echo "framework-trusted-verify: ownership of the status is not confirmed (exit $owner), posting nothing" >&2
+              echo "framework-trusted-verify: ownership of the status is not confirmed (exit $owner)" >&2
+              withdraw_unowned_success || return 5
               return "$owner"
             fi
           }
@@ -258,8 +299,9 @@ jobs:
             0) guard_cleared=1 ;;
             3) exit 0 ;;
             *)
-              echo "framework-trusted-verify: could not tell whether run $GITHUB_RUN_ID is the newest, posting nothing" >&2
+              echo "framework-trusted-verify: could not tell whether run $GITHUB_RUN_ID is the newest" >&2
               finished=1
+              withdraw_unowned_success || true
               exit 2
               ;;
           esac

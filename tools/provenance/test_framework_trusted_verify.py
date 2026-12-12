@@ -692,14 +692,21 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         posts = [i for i, line in enumerate(lines) if re.search(r"\bpost_owned (success|failure) ", line)
                  and "did not finish" not in line]
         # control: three refusals before the judge, four verdicts after. The guard's failure
-        # path posts nothing: ownership of the status is unconfirmed there.
+        # path, where ownership is unconfirmed, only withdraws a standing success.
         self.assertEqual(len(posts), 7)
         guard_failure = run[run.index('case "$owner" in'):run.index("post_owned pending")]
         self.assertNotIn("post_status", guard_failure)
         self.assertNotIn("post_owned", guard_failure)
-        # Every write re-checks ownership at publication: post_status is reached only through post_owned.
-        self.assertEqual(len(re.findall(r"\bpost_status\b", run.replace("post_status() {", ""))), 2, "comment + post_owned")
-        self.assertRegex(run, r'post_owned\(\) \{\n\s+local owner=0\n\s+check_owner \|\| owner=\$\?\n\s+if \[ "\$owner" = 0 \]; then\n(?:\s+#.*\n)*\s+post_status "\$@" \|\| return 5\n')
+        self.assertIn("withdraw_unowned_success || true", guard_failure)
+        # Every write re-checks ownership at publication: post_status is reached only through post_owned,
+        # or, as a failure, through the withdrawal of a success an unconfirmed run cannot vouch for.
+        withdraw = run[run.index("withdraw_unowned_success() {"):run.index("post_owned() {")]
+        owned = run[run.index("post_owned() {"):run.index('case "$owner" in')]
+        elsewhere = run.replace(withdraw, "").replace(owned, "").replace("post_status() {", "")
+        self.assertEqual(len(re.findall(r"\bpost_status\b", elsewhere)), 1, "the token comment only")
+        self.assertEqual(re.findall(r"\bpost_status\b.*", withdraw), [
+            'post_status failure "Ownership not confirmed; earlier results withdrawn, rerun the newest run" || return 5'])
+        self.assertRegex(run, r'post_owned\(\) \{\n\s+local owner=0 after=0\n\s+check_owner \|\| owner=\$\?\n\s+if \[ "\$owner" = 0 \]; then\n(?:\s+#.*\n)*\s+post_status "\$@" \|\| return 5\n')
         finishes = [i for i, line in enumerate(lines) if line.strip() == "finished=1"]
         self.assertGreater(max(finishes), max(posts))
         # Every verdict the step posts itself is marked finished before the
@@ -727,6 +734,7 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         uses = [i for i, line in enumerate(lines) if "GITHUB_TOKEN" in line or "status_token" in line]
         self.assertEqual([lines[i] for i in uses if i not in (moved, moved + 1)],
                          ["printf 'Authorization: Bearer %s\\n' \"$status_token\" |",
+                          "printf 'Authorization: Bearer %s\\n' \"$status_token\" |",
                           "printf 'Authorization: Bearer %s\\n' \"$status_token\" |",
                           "timeout 8m env -u GITHUB_TOKEN -u GH_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \\"])
         self.assertIsNone(re.search(r"(?<![\w-])(export|declare -x)\s", run))
@@ -798,10 +806,12 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
         for forbidden in ("pip ", "npm ", "make ", "cmake ", "source ", "bash ", " sh ", "./", "pr/", "lfs"):
             self.assertNotIn(forbidden, runs, forbidden)
         interpreters = re.findall(r"python3?\b[^\n]*", runs)
-        # The first is the completeness check for a parser without the paged protocol: isolated, inline, trusted.
-        self.assertEqual(len(interpreters), 3, interpreters)
+        # The first is the completeness check for a parser without the paged protocol, the third reads the
+        # head's current status for an unconfirmed run: isolated, inline, trusted.
+        self.assertEqual(len(interpreters), 4, interpreters)
         self.assertEqual(interpreters[0], "python3 -I -c '", interpreters[0])
-        interpreters = interpreters[1:]
+        self.assertEqual(interpreters[2], "python3 -I -c '", interpreters[2])
+        interpreters = [interpreters[1], interpreters[3]]
         self.assertEqual(interpreters, ['python3 -I "$judge" newest-run "${pages[@]}" --run-id "$GITHUB_RUN_ID" || guard=$?',
                                          "python3 -I tools/provenance/framework_trusted_verify.py \\"])
         # The judge runs with no token in its environment.
@@ -827,36 +837,6 @@ class WorkflowIsTrustedOnlyTests(unittest.TestCase):
 LEGACY_NEWEST_RUN = 'def newest_run_decision(runs: object, own_run_id: object) -> tuple[bool, int]:\n    """Whether `own_run_id` may post the status, and which run owns it.\n\n    `runs` is the workflow\'s run list for one head commit (the `workflow_runs`\n    array of the Actions API). The newest run is the latest `created_at`, ties\n    broken by the higher run id. Raises InputError when the list cannot be\n    trusted: malformed, or not containing this run, so callers fail closed.\n    """\n    try:\n        own = int(own_run_id)\n        if not isinstance(runs, list) or not runs:\n            raise InputError("the run list is empty or not a list")\n        ranked = [(str(run["created_at"]), int(run["id"])) for run in runs]\n    except InputError:\n        raise\n    except (TypeError, ValueError, KeyError) as exc:\n        raise InputError(f"the run list is unreadable: {exc!r}") from exc\n    if own not in {run_id for _, run_id in ranked}:\n        raise InputError(f"run {own} is not in the run list")\n    owner = max(ranked)[1]\n    return owner == own, owner\n\n\ndef newest_run_main(argv: list[str]) -> int:\n    parser = argparse.ArgumentParser(prog="framework_trusted_verify.py newest-run")\n    parser.add_argument("--runs-file", type=Path, required=True, help="the Actions API run-list JSON for the head")\n    parser.add_argument("--run-id", required=True)\n    args = parser.parse_args(argv)\n    try:\n        document = json.loads(args.runs_file.read_text(encoding="utf-8"))\n        runs = document.get("workflow_runs") if isinstance(document, dict) else None\n        may_post, owner = newest_run_decision(runs, args.run_id)\n    except (InputError, ValueError, OSError) as exc:\n        print(f"framework-trusted-verify: cannot tell whether run {args.run_id} is the newest, posting nothing: {exc}",\n              file=sys.stderr)\n        return 2\n    if may_post:\n        return 0\n    print(f"framework-trusted-verify: run {owner} is newer than run {args.run_id} for this head and owns the "\n          f"status; run {args.run_id} posts nothing")\n    return 3\n\n\n'
 
 
-def steward_admission_refusal(statuses: list[dict], runs: list[dict], run_url_prefix: str) -> str | None:
-    """Why the merge steward refuses the head, or None when it admits.
-
-    A port of `latest_refusal` and `unsuccessful` in
-    https://github.com/danielraffel/Shipyard/blob/v0.494.0/src/head_approval/trusted_signal.rs
-    (landed by https://github.com/danielraffel/Shipyard/pull/1178), the
-    admission check this workflow's statuses feed: the
-    newest run by id must be completed with conclusion success (the result of
-    its latest attempt), and the newest status must be success with a
-    target_url that names exactly that run, with nothing after the run id.
-    `statuses` are in the order GitHub received them; `run_url_prefix` stands in
-    for https://github.com/<repo>/actions/runs/.
-    """
-    if not runs:
-        return "no run"
-    newest = max(runs, key=lambda run: run["id"])
-    if newest.get("status") != "completed" or newest.get("conclusion") != "success":
-        return f"the newest run {newest['id']} is {newest.get('status')}/{newest.get('conclusion')}"
-    if not statuses:
-        return "no status"
-    status = statuses[-1]
-    if status.get("state") != "success":
-        return f"the newest status is {status.get('state')}"
-    url = status.get("target_url", "")
-    named = url[len(run_url_prefix):] if url.startswith(run_url_prefix) else ""
-    if not re.fullmatch(r"[1-9][0-9]*", named) or int(named) != newest["id"]:
-        return f"the newest status names {url!r}, not the newest run {newest['id']}"
-    return None
-
-
 class WorkflowStepBehaviourTests(unittest.TestCase):
     """The workflow's one step, run for real against a local server with a curl shim."""
 
@@ -869,7 +849,7 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         self.posts = self.top / "posts.log"
         (self.bin / "curl").write_text(
             "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) printf '%s\\n' \"$a\" >> "
-            f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) cat {self.top}/runs.json; esac; prev=\"$a\"; done\ncat > /dev/null\n",
+            f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) cat {self.top}/runs.json;; */commits/*/status*) cat {self.top}/status.json 2>/dev/null || echo '{{\"total_count\": 0, \"statuses\": []}}';; esac; prev=\"$a\"; done\ncat > /dev/null\n",
             encoding="utf-8")
         (self.top / "runs.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
                                             encoding="utf-8")
@@ -1206,62 +1186,73 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
     def run_url_prefix(self) -> str:
         return f"file://{self.server}/Generous-Corp/vellum/actions/runs/"
 
-    def test_ownership_lost_between_the_final_lookup_and_the_post_cannot_admit(self):
+    def test_a_success_that_loses_ownership_while_publishing_is_withdrawn(self):
         # Run 1 confirms ownership for its final publication, then run 2 starts for the same
-        # head and publishes its verdict before run 1's success POST lands, so run 1's
-        # success is the newest status. Nothing in the workflow can stop that POST.
-        newer_pending = {"state": "pending", "context": "framework-trusted-verify",
-                         "description": "Judging with the base rules", "target_url": self.run_url_prefix() + "2"}
-        newer_failure = dict(newer_pending, state="failure", description="Refused by the base rules")
-        (self.top / "newer.log").write_text(json.dumps(newer_pending) + "\n" + json.dumps(newer_failure) + "\n",
-                                            encoding="utf-8")
+        # head and publishes its verdict before run 1's success POST lands, so run 1's success
+        # lands last. Run 1 must not leave it standing.
+        url_1, url_2 = self.run_url_prefix() + "1", self.run_url_prefix() + "2"
+        newer = [{"state": "pending", "context": "framework-trusted-verify", "description": "Judging with the base rules",
+                  "target_url": url_2},
+                 {"state": "failure", "context": "framework-trusted-verify", "description": "Refused by the base rules",
+                  "target_url": url_2}]
+        (self.top / "newer.log").write_text("".join(json.dumps(row) + "\n" for row in newer), encoding="utf-8")
+        landed = self.top / "success-landed"
         (self.bin / "curl").write_text(
             "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) case \"$a\" in *'\"success\"'*) "
-            f"cat {self.top}/newer.log >> {self.posts};; esac; printf '%s\\n' \"$a\" >> {self.posts}; esac; "
-            f"case \"$a\" in */actions/workflows/*) cat {self.top}/runs.json; esac; prev=\"$a\"; done\ncat > /dev/null\n",
-            encoding="utf-8")
+            f"cat {self.top}/newer.log >> {self.posts}; touch {landed};; esac; printf '%s\\n' \"$a\" >> {self.posts}; esac; "
+            f"case \"$a\" in */actions/workflows/*) if [ -e {landed} ]; then cat {self.top}/runs-later.json; "
+            f"else cat {self.top}/runs.json; fi;; esac; prev=\"$a\"; done\ncat > /dev/null\n", encoding="utf-8")
         (self.bin / "curl").chmod(0o755)
-        done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)),
-                              env=self.environment(self.new_main), capture_output=True, text=True, timeout=300)
-        self.assertEqual(done.returncode, 0, done.stdout[-500:] + done.stderr[-500:])
-        statuses = self.published()
-        self.assertEqual([(row["state"], row["target_url"]) for row in statuses], [
-            ("pending", self.run_url_prefix() + "1"), ("pending", self.run_url_prefix() + "2"),
-            ("failure", self.run_url_prefix() + "2"), ("success", self.run_url_prefix() + "1")])
-        run_1 = {"id": 1, "status": "completed", "conclusion": "success"}
-        # The stale success names run 1, so it cannot admit over run 2, finished or still running.
-        for run_2 in ({"id": 2, "status": "completed", "conclusion": "failure"},
-                      {"id": 2, "status": "in_progress", "conclusion": None}):
-            with self.subTest(run_2=run_2["status"]):
-                self.assertIsNotNone(steward_admission_refusal(statuses, [run_1, run_2], self.run_url_prefix()))
-        # Control: without the newer run, the same publication admits.
-        own = [row for row in statuses if row["target_url"] == self.run_url_prefix() + "1"]
-        self.assertIsNone(steward_admission_refusal(own, [run_1], self.run_url_prefix()))
+        later = json.dumps({"total_count": 2, "workflow_runs": [
+            {"id": 1, "created_at": "2026-11-13T05:00:00Z"}, {"id": 2, "created_at": "2026-11-13T05:05:00Z"}]})
+        # A newer owner is a clean exit (its run reports); a run list that cannot be read after the
+        # POST is unconfirmed ownership and fails the job. Both withdraw the success.
+        for name, runs_later, clean in (("newer owner", later, True), ("unreadable list", "{", False)):
+            with self.subTest(name):
+                (self.top / "runs-later.json").write_text(runs_later, encoding="utf-8")
+                self.posts.unlink(missing_ok=True)
+                landed.unlink(missing_ok=True)
+                done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)),
+                                      env=self.environment(self.new_main), capture_output=True, text=True, timeout=300)
+                self.assertEqual(done.returncode == 0, clean, done.stdout[-500:] + done.stderr[-500:])
+                self.assertEqual([(row["state"], row["target_url"]) for row in self.published()], [
+                    ("pending", url_1), ("pending", url_2), ("failure", url_2), ("success", url_1), ("failure", url_1)])
+                self.assertEqual(self.published()[-1]["description"], "Superseded while publishing; the newest run reports")
 
-    def test_a_rerun_whose_lookup_fails_leaves_no_admissible_success(self):
+    def test_an_unconfirmed_rerun_withdraws_an_earlier_success(self):
         # Attempt 1 of run 1 judges and publishes success.
         first = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)),
                                env=dict(self.environment(self.new_main), GITHUB_RUN_ATTEMPT="1"),
                                capture_output=True, text=True, timeout=300)
         self.assertEqual(first.returncode, 0, first.stdout[-500:] + first.stderr[-500:])
-        self.assertEqual(self.states(), [("pending", "Judging with the base rules"),
-                                         ("success", "Passed the base rules")])
-        run = {"id": 1, "status": "completed", "conclusion": "success"}
-        self.assertIsNone(steward_admission_refusal(self.published(), [run], self.run_url_prefix()))  # control
-        # Attempt 2 of the same run cannot read the run list: it publishes nothing, so attempt 1's
-        # success, naming the run ID both attempts share, is still the newest status.
+        url = self.run_url_prefix() + "1"
+        self.assertEqual([(row["state"], row["target_url"]) for row in self.published()],
+                         [("pending", url), ("success", url)])
+        # Attempt 2 cannot read the run list. The head's status is attempt 1's success, under the run
+        # URL both attempts share, or cannot be read: either way the success is withdrawn.
         (self.top / "runs.json").write_text("{", encoding="utf-8")
-        second = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)),
-                                env=dict(self.environment(self.new_main), GITHUB_RUN_ATTEMPT="2"),
-                                capture_output=True, text=True, timeout=300)
-        self.assertEqual(self.states(), [("pending", "Judging with the base rules"),
-                                         ("success", "Passed the base rules")])
-        # While attempt 2 runs, and once it has concluded, the run carries attempt 2's result.
-        self.assertIsNotNone(steward_admission_refusal(
-            self.published(), [dict(run, status="in_progress", conclusion=None)], self.run_url_prefix()))
-        concluded = dict(run, conclusion="success" if second.returncode == 0 else "failure")
-        self.assertIsNotNone(steward_admission_refusal(self.published(), [concluded], self.run_url_prefix()),
-                             "an unconfirmed rerun must conclude unsuccessfully so attempt 1's success cannot admit")
+        success = json.dumps({"total_count": 1, "statuses": [
+            {"context": "framework-trusted-verify", "state": "success", "target_url": url}]})
+        for name, status in (("earlier success", success), ("unreadable status", "{"),
+                             ("incomplete status list", success.replace('"total_count": 1', '"total_count": 2'))):
+            with self.subTest(name):
+                (self.top / "status.json").write_text(status, encoding="utf-8")
+                self.posts.unlink(missing_ok=True)
+                second = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)),
+                                        env=dict(self.environment(self.new_main), GITHUB_RUN_ATTEMPT="2"),
+                                        capture_output=True, text=True, timeout=300)
+                self.assertNotEqual(second.returncode, 0)
+                self.assertEqual([(row["state"], row["description"], row["target_url"]) for row in self.published()],
+                                 [("failure", "Ownership not confirmed; earlier results withdrawn, rerun the newest run",
+                                   url)])
+        # Control: a head whose status is not a success gets nothing from an unconfirmed run.
+        (self.top / "status.json").write_text(success.replace('"success"', '"failure"'), encoding="utf-8")
+        self.posts.unlink(missing_ok=True)
+        third = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)),
+                               env=dict(self.environment(self.new_main), GITHUB_RUN_ATTEMPT="3"),
+                               capture_output=True, text=True, timeout=300)
+        self.assertNotEqual(third.returncode, 0)
+        self.assertEqual(self.published(), [])
 
 
 class CarriedHeadBehaviourTests(unittest.TestCase):
@@ -1293,7 +1284,7 @@ def verify_framework(root, *args, **kwargs):
         self.posts = self.top / "posts.log"
         (self.bin / "curl").write_text(
             "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) printf '%s\\n' \"$a\" >> "
-            f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) cat {self.top}/runs.json; esac; prev=\"$a\"; done\ncat > /dev/null\n",
+            f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) cat {self.top}/runs.json;; */commits/*/status*) cat {self.top}/status.json 2>/dev/null || echo '{{\"total_count\": 0, \"statuses\": []}}';; esac; prev=\"$a\"; done\ncat > /dev/null\n",
             encoding="utf-8")
         (self.top / "runs.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
                                             encoding="utf-8")
