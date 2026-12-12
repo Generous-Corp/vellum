@@ -220,8 +220,8 @@ public:
         *pRetVal = nullptr;
         Call call(*this);
         if (!call) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (call.view() && call.view()->access_disabled() == "true")
-            return UIA_E_ELEMENTNOTENABLED;
+        // A disabled control still serves its patterns so a reader can
+        // announce its value; only the setters refuse to write.
         if (patternId == UIA_RangeValuePatternId &&
             supports_range_value(call.view())) {
             *pRetVal = static_cast<IRangeValueProvider*>(this);
@@ -268,6 +268,9 @@ public:
     IFACEMETHODIMP SetValue(double val) override {
         Call call(*this);
         if (!call) return UIA_E_ELEMENTNOTAVAILABLE;
+        // IsEnabled reports false for a disabled View, so a client holding
+        // this pattern from before the View was disabled must not write.
+        if (is_disabled(call.view())) return UIA_E_ELEMENTNOTENABLED;
         // Only claim the write when the pattern is actually advertised —
         // is_read_only() below must agree with what this returns.
         if (auto* vif = value_iface(call.view());
@@ -297,7 +300,7 @@ public:
         *pRetVal = uia::is_read_only(role_or_none(call.view()),
                                      value_iface(call.view()) != nullptr,
                                      editable_text_iface(call.view()) != nullptr) ||
-                   (call.view() && call.view()->access_disabled() == "true")
+                   is_disabled(call.view())
                        ? VARIANT_TRUE
                        : VARIANT_FALSE;
         return S_OK;
@@ -344,8 +347,7 @@ public:
         // the field was editable.
         Call call(*this);
         if (!call) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (call.view() && call.view()->access_disabled() == "true")
-            return UIA_E_ELEMENTNOTENABLED;
+        if (is_disabled(call.view())) return UIA_E_ELEMENTNOTENABLED;
         auto* tif = editable_text_iface(call.view());
         if (!tif || !val) return UIA_E_NOTSUPPORTED;
         const int len = WideCharToMultiByte(CP_UTF8, 0, val, -1, nullptr, 0,
@@ -394,6 +396,10 @@ private:
             role_or_none(view), value_iface(view) != nullptr,
             text_iface(view) != nullptr,
             view && !view->access_value().empty());
+    }
+    // Matches the IsEnabled property GetPropertyValue reports.
+    static bool is_disabled(View* view) {
+        return view && view->access_disabled() == "true";
     }
     static AccessibilityValueInterface* value_iface(View* view) {
         return view

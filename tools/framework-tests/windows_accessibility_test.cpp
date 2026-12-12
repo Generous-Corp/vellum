@@ -18,6 +18,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -295,6 +296,16 @@ private:
     double value_ = 0.0;
 };
 
+class TestTextField : public View, public AccessibilityTextInterface {
+public:
+    std::string get_text() const override { return text_; }
+    void set_text(std::string_view text) override { text_ = std::string(text); }
+    bool is_editable() const override { return true; }
+
+private:
+    std::string text_;
+};
+
 class UiaEvents final : public IUIAutomationPropertyChangedEventHandler,
                         public IUIAutomationStructureChangedEventHandler {
 public:
@@ -495,51 +506,119 @@ FRAMEWORK_TEST(windows_uia_notifications_report_pattern_properties_and_current_n
     });
 }
 
+template <typename Pattern>
+ComPtr<Pattern> current_pattern(IUIAutomationElement& element, PATTERNID id) {
+    ComPtr<IUnknown> unknown;
+    CHECK(SUCCEEDED(element.GetCurrentPattern(id, unknown.GetAddressOf())));
+    CHECK(unknown != nullptr);
+    ComPtr<Pattern> pattern;
+    if (unknown) CHECK(SUCCEEDED(unknown.As(&pattern)));
+    return pattern;
+}
+
+bool pattern_available(IUIAutomationElement& element, PROPERTYID property) {
+    VARIANT available{};
+    CHECK(SUCCEEDED(element.GetCurrentPropertyValue(property, &available)));
+    const bool result = available.vt == VT_BOOL && available.boolVal == VARIANT_TRUE;
+    VariantClear(&available);
+    return result;
+}
+
 FRAMEWORK_TEST(windows_uia_disabled_range_refuses_set_value) {
     View root;
-    auto meter = std::make_unique<TestMeter>();
-    auto* meter_view = meter.get();
-    meter->set_access_role(View::AccessRole::meter);
-    meter->set_access_label("Disabled meter");
-    meter->set_access_disabled("true");
-    meter_view->set_current_value(0.25);
-    root.add_child(std::move(meter));
+    auto slider = std::make_unique<TestMeter>();
+    auto* slider_view = slider.get();
+    slider->set_access_role(View::AccessRole::slider);
+    slider->set_access_label("Slider");
+    slider_view->set_current_value(0.25);
+    root.add_child(std::move(slider));
 
     with_uia_client(root, [&](IUIAutomation& client, HWND hwnd, void*) {
         auto window = window_element(client, hwnd);
         if (!window) return;
-        auto element = find_element(client, *window.Get(), UIA_NamePropertyId,
-                                    L"Disabled meter");
+        auto element = find_element(client, *window.Get(), UIA_NamePropertyId, L"Slider");
+        CHECK(element != nullptr);
         if (!element) return;
-        ComPtr<IUnknown> unknown;
-        CHECK(SUCCEEDED(element->GetCurrentPattern(UIA_RangeValuePatternId,
-                                                   unknown.GetAddressOf())));
-        if (!unknown) return;
-        ComPtr<IUIAutomationRangeValuePattern> pattern;
-        CHECK(SUCCEEDED(unknown.As(&pattern)));
+        // The pattern is obtained while the slider is enabled, as a client
+        // that cached it before the View was disabled would hold it.
+        auto pattern = current_pattern<IUIAutomationRangeValuePattern>(
+            *element.Get(), UIA_RangeValuePatternId);
         if (!pattern) return;
+        CHECK(SUCCEEDED(pattern->SetValue(0.5)));
+        double value = 0.0;
+        on_window_thread(hwnd, [&] { value = slider_view->get_current_value(); });
+        CHECK(value == 0.5);
+
+        on_window_thread(hwnd, [&] { slider_view->set_access_disabled("true"); });
         CHECK(pattern->SetValue(0.9) == UIA_E_ELEMENTNOTENABLED);
-        CHECK(meter_view->get_current_value() == Catch::Approx(0.25));
+        on_window_thread(hwnd, [&] { value = slider_view->get_current_value(); });
+        CHECK(value == 0.5);
+        BOOL read_only = FALSE;
+        CHECK(SUCCEEDED(pattern->get_CurrentIsReadOnly(&read_only)));
+        CHECK(read_only == TRUE);
+        // A disabled control still serves its value for a reader.
+        CHECK(pattern_available(*element.Get(), UIA_IsRangeValuePatternAvailablePropertyId));
     });
 }
 
-FRAMEWORK_TEST(windows_uia_numeric_control_does_not_advertise_string_value) {
+FRAMEWORK_TEST(windows_uia_disabled_text_refuses_set_value) {
     View root;
-    auto meter = std::make_unique<TestMeter>();
-    meter->set_access_role(View::AccessRole::meter);
-    meter->set_access_label("Numeric meter");
-    root.add_child(std::move(meter));
+    auto field = std::make_unique<TestTextField>();
+    auto* field_view = field.get();
+    field->set_access_role(View::AccessRole::text_field);
+    field->set_access_label("Field");
+    field_view->set_text("before");
+    root.add_child(std::move(field));
+
+    with_uia_client(root, [&](IUIAutomation& client, HWND hwnd, void*) {
+        auto window = window_element(client, hwnd);
+        if (!window) return;
+        auto element = find_element(client, *window.Get(), UIA_NamePropertyId, L"Field");
+        CHECK(element != nullptr);
+        if (!element) return;
+        auto pattern = current_pattern<IUIAutomationValuePattern>(
+            *element.Get(), UIA_ValuePatternId);
+        if (!pattern) return;
+        BSTR edited = SysAllocString(L"edited");
+        CHECK(SUCCEEDED(pattern->SetValue(edited)));
+        SysFreeString(edited);
+        std::string text;
+        on_window_thread(hwnd, [&] { text = field_view->get_text(); });
+        CHECK(text == "edited");
+
+        on_window_thread(hwnd, [&] { field_view->set_access_disabled("true"); });
+        BSTR refused = SysAllocString(L"refused");
+        CHECK(pattern->SetValue(refused) == UIA_E_ELEMENTNOTENABLED);
+        SysFreeString(refused);
+        on_window_thread(hwnd, [&] { text = field_view->get_text(); });
+        CHECK(text == "edited");
+    });
+}
+
+FRAMEWORK_TEST(windows_uia_numeric_slider_does_not_advertise_string_value) {
+    View root;
+    auto slider = std::make_unique<TestMeter>();
+    slider->set_access_role(View::AccessRole::slider);
+    slider->set_access_label("Numeric slider");
+    // A display string must not bring back a string Value pattern whose
+    // setter cannot write a numeric control.
+    slider->set_access_value("-6 dB");
+    root.add_child(std::move(slider));
     with_uia_client(root, [&](IUIAutomation& client, HWND hwnd, void*) {
         auto window = window_element(client, hwnd);
         if (!window) return;
         auto element = find_element(client, *window.Get(), UIA_NamePropertyId,
-                                    L"Numeric meter");
+                                    L"Numeric slider");
+        CHECK(element != nullptr);
         if (!element) return;
-        VARIANT available{};
-        CHECK(SUCCEEDED(element->GetCurrentPropertyValue(
-            UIA_IsValuePatternAvailablePropertyId, &available)));
-        CHECK(available.vt == VT_BOOL && available.boolVal == VARIANT_FALSE);
-        VariantClear(&available);
+        CHECK(!pattern_available(*element.Get(), UIA_IsValuePatternAvailablePropertyId));
+        CHECK(pattern_available(*element.Get(), UIA_IsRangeValuePatternAvailablePropertyId));
+        auto range = current_pattern<IUIAutomationRangeValuePattern>(
+            *element.Get(), UIA_RangeValuePatternId);
+        if (!range) return;
+        BOOL read_only = TRUE;
+        CHECK(SUCCEEDED(range->get_CurrentIsReadOnly(&read_only)));
+        CHECK(read_only == FALSE);
     });
 }
 

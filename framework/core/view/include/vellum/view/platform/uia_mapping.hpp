@@ -119,8 +119,9 @@ constexpr PatternSet patterns_for_role(View::AccessRole role) {
     switch (role) {
         case View::AccessRole::slider:
         case View::AccessRole::scroll_bar:
-            // Both: RangeValue reports min/max/value; Value reports the
-            // widget's display string ("-6.0 dB").
+            // Both by role. RangeValue reports min/max/value; Value serves a
+            // display string only for a View without a numeric value
+            // interface (see exposes_value()).
             s.ids[s.count++] = kPatternRangeValue;
             s.ids[s.count++] = kPatternValue;
             break;
@@ -211,15 +212,18 @@ constexpr bool exposes_range_value(View::AccessRole role,
     return role_supports_range_value(role) && has_value_interface;
 }
 
-/// IValueProvider needs a string setter that agrees with the advertised
-/// pattern. Numeric AccessibilityValueInterface controls use RangeValue and
-/// must not advertise the string Value pattern unless they also provide an
-/// editable text interface or an explicit access_value string.
+/// IValueProvider needs SOME string to read: a text interface's content or
+/// the app-set access_value slot. A View with an AccessibilityValueInterface
+/// never exposes it: the provider's single IsReadOnly answers for both value
+/// patterns and reports such a View writable through RangeValue, while the
+/// string SetValue writes only through an editable text interface. Exposing
+/// both would advertise a writable string Value that rejects every write.
 constexpr bool exposes_value(View::AccessRole role,
                              bool has_value_interface,
                              bool has_text_interface,
                              bool has_value_string) {
-    return role_supports_value(role) && (has_text_interface || has_value_string);
+    return role_supports_value(role) && !has_value_interface &&
+           (has_text_interface || has_value_string);
 }
 
 /// IsReadOnly must mean exactly "SetValue will fail". The provider can write
