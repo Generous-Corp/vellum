@@ -125,18 +125,21 @@ set_target_properties(vellum-image-gpu-test PROPERTIES
 add_test(NAME vellum.gpu.image-node
     COMMAND vellum-image-gpu-test)
 
-add_executable(vellum-partial-present-bench
-    partial_present_bench.mm)
-target_link_libraries(vellum-partial-present-bench PRIVATE
-    vellum-scene-capture-harness
-    "-framework QuartzCore")
-set_target_properties(vellum-partial-present-bench PROPERTIES
-    MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
-    BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
-add_test(NAME vellum.gpu.partial-present-native
-    COMMAND vellum-partial-present-bench --check-native)
-set_tests_properties(vellum.gpu.partial-present-native PROPERTIES
-    SKIP_RETURN_CODE 77)
+# Objective-C++ and QuartzCore: the native present path exists only on Apple.
+if(APPLE)
+    add_executable(vellum-partial-present-bench
+        partial_present_bench.mm)
+    target_link_libraries(vellum-partial-present-bench PRIVATE
+        vellum-scene-capture-harness
+        "-framework QuartzCore")
+    set_target_properties(vellum-partial-present-bench PROPERTIES
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
+        BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
+    add_test(NAME vellum.gpu.partial-present-native
+        COMMAND vellum-partial-present-bench --check-native)
+    set_tests_properties(vellum.gpu.partial-present-native PROPERTIES
+        SKIP_RETURN_CODE 77)
+endif()
 
 add_executable(vellum-layer-cache-gpu-test
     layer_cache_gpu_test.cpp)
@@ -241,19 +244,22 @@ add_test(NAME vellum.gpu.plots
 set_tests_properties(vellum.gpu.plots PROPERTIES
     SKIP_RETURN_CODE 77)
 
-add_executable(vellum-frame-debug-test
-    frame_debug_test.mm)
-target_link_libraries(vellum-frame-debug-test PRIVATE
-    vellum-scene-capture-harness
-    "-framework QuartzCore")
-# The test reaches SkiaDawnSurfaceTestAccess, which is not installed.
-target_include_directories(vellum-frame-debug-test PRIVATE
-    ${PROJECT_SOURCE_DIR}/graphics/src)
-set_target_properties(vellum-frame-debug-test PROPERTIES
-    MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
-    BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
-add_test(NAME vellum.gpu.frame-debug
-    COMMAND vellum-frame-debug-test)
+# Objective-C++ and QuartzCore, so Apple only (see the native bench above).
+if(APPLE)
+    add_executable(vellum-frame-debug-test
+        frame_debug_test.mm)
+    target_link_libraries(vellum-frame-debug-test PRIVATE
+        vellum-scene-capture-harness
+        "-framework QuartzCore")
+    # The test reaches SkiaDawnSurfaceTestAccess, which is not installed.
+    target_include_directories(vellum-frame-debug-test PRIVATE
+        ${PROJECT_SOURCE_DIR}/graphics/src)
+    set_target_properties(vellum-frame-debug-test PROPERTIES
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
+        BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
+    add_test(NAME vellum.gpu.frame-debug
+        COMMAND vellum-frame-debug-test)
+endif()
 
 add_executable(vellum-portable-sha256-test portable_sha256_test.cpp)
 target_link_libraries(vellum-portable-sha256-test PRIVATE vellum-scene-capture-harness)
