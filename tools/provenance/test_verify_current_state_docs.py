@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import re
 import shutil
+import sys
 import tempfile
 import unittest
 
@@ -17,18 +19,37 @@ SPEC.loader.exec_module(verifier)
 ROOT = SCRIPT.parents[2]
 
 
+def canonical_destination(target: str) -> re.Pattern[str]:
+    return re.compile(rf"\]\({re.escape(target)}(?:#[^)]+)?\)")
+
+
 class Tests(unittest.TestCase):
     def test_workflow_checks_documents_only_after_active_phase_resolution(self) -> None:
         workflow = (ROOT / ".github/workflows/provenance.yml").read_text(
             encoding="utf-8"
         )
-        phase = workflow.index("- name: Resolve the exact authority lifecycle phase")
-        documents = workflow.index("- name: Verify active repository documentation")
-        self.assertGreater(documents, phase)
-        self.assertIn(
-            "if: steps.authority-phase.outputs.phase == 'active'",
-            workflow[documents : documents + 240],
-        )
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import pretag_checks  # noqa: PLC0415
+
+        for text in (
+            workflow,
+            re.sub(
+                r"- name: (Verify active repository documentation)\n",
+                r'- name: "\1"\n',
+                workflow,
+                count=1,
+            ),
+        ):
+            phase = pretag_checks.read_step(
+                text, "provenance-verify", "Resolve the exact authority lifecycle phase"
+            )
+            documents = pretag_checks.read_step(
+                text, "provenance-verify", "Verify active repository documentation"
+            )
+            self.assertGreater(documents.position, phase.position)
+            self.assertEqual(
+                documents.condition, "steps.authority-phase.outputs.phase == 'active'"
+            )
 
     def test_repository_documents_match_active_state(self) -> None:
         verifier.verify_documents(ROOT)
@@ -115,7 +136,7 @@ class Tests(unittest.TestCase):
                 verifier.verify_documents(root)
 
     def test_missing_superseded_release_statement_is_rejected(self) -> None:
-        for relative in ("README.md", "docs/cli/install-artifact.md"):
+        for relative in ("docs/cli/install-artifact.md",):
             with self.subTest(relative=relative), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 self.copy_document_set(root)
@@ -131,6 +152,149 @@ class Tests(unittest.TestCase):
                     verifier.VerificationError, "missing active-state claim"
                 ):
                     verifier.verify_documents(root)
+
+    def test_readme_without_its_extraction_statement_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.copy_document_set(root)
+            readme = root / "README.md"
+            text = readme.read_text(encoding="utf-8")
+            self.assertIn("Vellum was extracted from Pulp", text)
+            readme.write_text(text.replace("Vellum was extracted from Pulp", "Vellum exists"),
+                              encoding="utf-8")
+            with self.assertRaisesRegex(
+                verifier.VerificationError, "missing active-state claim"
+            ):
+                verifier.verify_documents(root)
+
+    # The targets are spelled out so that dropping one from the verifier
+    # cannot also drop its case here.
+    def test_readme_must_link_each_canonical_document(self) -> None:
+        for target in ("docs/ownership.md", "docs/cli/install-artifact.md"):
+            for label, replacement in (
+                ("removed", "](docs/elsewhere.md)"),
+                ("label kept, wrong destination", f" {target}](docs/elsewhere.md)"),
+            ):
+                with self.subTest(target=target, case=label), \
+                        tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    self.copy_document_set(root)
+                    verifier.verify_documents(root)
+                    readme = root / "README.md"
+                    text = readme.read_text(encoding="utf-8")
+                    changed, count = canonical_destination(target).subn(replacement, text)
+                    self.assertGreater(count, 0)
+                    if label == "label kept, wrong destination":
+                        self.assertIn(target, changed)
+                    readme.write_text(changed, encoding="utf-8")
+                    with self.assertRaisesRegex(
+                        verifier.VerificationError, f"does not link to {target}"
+                    ):
+                        verifier.verify_documents(root)
+
+    def test_readme_ignores_canonical_destinations_in_non_link_markup(self) -> None:
+        for target in ("docs/ownership.md", "docs/cli/install-artifact.md"):
+            link = f"[canonical document]({target})"
+            for hidden in (
+                f"<!--\n{link}\n-->",
+                f"Comment <!-- {link} -->",
+                f"```md\n{link}\n```",
+                f"~~~md\n{link}\n~~~",
+                f"    {link}",
+                f"`{link}`",
+                f"\\{link}",
+                f"![canonical document]({target})",
+                f"![alt text {link}](image.png)",
+            ):
+                with self.subTest(target=target, hidden=hidden), \
+                        tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    self.copy_document_set(root)
+                    verifier.verify_documents(root)
+                    readme = root / "README.md"
+                    text = readme.read_text(encoding="utf-8")
+                    without_link, count = canonical_destination(target).subn("](elsewhere.md)", text)
+                    self.assertGreater(count, 0)
+                    readme.write_text(without_link + f"\n\n{hidden}\n", encoding="utf-8")
+                    with self.assertRaisesRegex(
+                        verifier.VerificationError, f"does not link to {target}"
+                    ):
+                        verifier.verify_documents(root)
+
+    def test_canonical_links_require_visible_labels(self) -> None:
+        for target in ("docs/ownership.md", "docs/cli/install-artifact.md"):
+            for label in ("", " ", "\t", "&nbsp;", "<!-- hidden -->", "![]()", "![](#)", "![](javascript:bad)"):
+                with self.subTest(target=target, label=label):
+                    self.assertNotIn(target, verifier.markdown_destinations(f"[{label}]({target})"))
+            for label in ("document", "*document*", "**document**", "`document`"):
+                with self.subTest(target=target, label=label):
+                    self.assertIn(target, verifier.markdown_destinations(f"[{label}]({target})"))
+
+    def test_canonical_links_require_visible_unicode_labels(self) -> None:
+        invisible = (
+            0x00AD,  # Soft hyphen
+            0x0301,  # Combining acute accent
+            0x034F,  # Combining grapheme joiner
+            0x115F, 0x1160, 0x3164, 0xFFA0,  # Hangul fillers
+            0x180B, 0xFE0F, 0xE0100,  # Variation selectors
+            0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF,  # Format controls
+        )
+        for target in ("docs/ownership.md", "docs/cli/install-artifact.md"):
+            for codepoint in invisible:
+                for label in (chr(codepoint), f"&#{codepoint};", f"&#x{codepoint:X};"):
+                    with self.subTest(target=target, label=ascii(label)):
+                        self.assertNotIn(target, verifier.markdown_destinations(f"[{label}]({target})"))
+            for label in ("*&#8203;* &zwnj;", "` \u200b\u0301 `"):
+                with self.subTest(target=target, label=ascii(label)):
+                    self.assertNotIn(target, verifier.markdown_destinations(f"[{label}]({target})"))
+            for label in (
+                "資料", "é ©", "cafe\u0301&nbsp;\u200b資料", "👩\u200d💻",
+                "&nbsp", r"\&nbsp;", "`&nbsp;`", "`&#8203;`",
+            ):
+                with self.subTest(target=target, label=ascii(label)):
+                    self.assertIn(target, verifier.markdown_destinations(f"[{label}]({target})"))
+
+    def test_canonical_links_require_visible_rendered_gfm_labels(self) -> None:
+        image = "graphics/tests/fixtures/images/quadrants.png"
+        cases = (
+            ("~~&#8203;~~", False),
+            ("~~\u200b~~", False),
+            ("~~document~~", True),
+            ("`~~&#8203;~~`", True),
+            ("\u2800", False),
+            ("&#x2800;", False),
+            ("⠁", True),
+            (f"![]({image})", False),
+            (f"![Guide]({image})", False),
+            ("![](missing.png)", False),
+            ("![Guide](missing.png)", False),
+            (f'<img src="{image}" alt="">', False),
+            (f'<img src="{image}" alt="Guide">', False),
+            ('<img src="missing.png" alt="">', False),
+            ('<img src="missing.png" alt="Guide">', False),
+            (f"![]({image}) *Guide*", True),
+            ('<img src="missing.png" alt=""> Guide', True),
+        )
+        for target in ("docs/ownership.md", "docs/cli/install-artifact.md"):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                self.copy_document_set(root)
+                (root / image).parent.mkdir(parents=True)
+                shutil.copy2(ROOT / image, root / image)
+                readme = root / "README.md"
+                original = readme.read_text(encoding="utf-8")
+                without_link, count = canonical_destination(target).subn("](elsewhere.md)", original)
+                self.assertGreater(count, 0)
+                for label, visible in cases:
+                    with self.subTest(target=target, label=ascii(label)):
+                        readme.write_text(f"{without_link}\n\n[{label}]({target})\n", encoding="utf-8")
+                        if visible:
+                            verifier.verify_documents(root)
+                        else:
+                            with self.assertRaisesRegex(
+                                verifier.VerificationError, f"does not link to {target}"
+                            ):
+                                verifier.verify_documents(root)
 
     def test_coordinate_disagreement_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

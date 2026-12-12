@@ -44,6 +44,8 @@ def fixture_workflows(failing: str | None = None) -> dict[str, str]:
                 step_id = {"Resolve the exact authority lifecycle phase": "authority-phase",
                            "Resolve the committed Pulp observatory cursor": "observatory-cursor"}.get(check.step)
                 lines += [f"      - name: {check.step}"]
+                if check.when:
+                    lines += [f"        if: {check.when[0]} == '{check.when[1]}'"]
                 if step_id:
                     lines += [f"        id: {step_id}"]
                 lines += ["        env:", "          SEEN_REF: ${{ github.ref }}", "        run: |",
@@ -133,6 +135,7 @@ class Fixture(unittest.TestCase):
             "echo phase=active", "echo phase=tagged-pending")
         (self.root / ".github/workflows/provenance.yml").write_text(text)
         self.assertEqual(runner.main(), 0)
+        self.assertNotIn("Test active documentation links", self.ran())
         self.assertNotIn("Verify active repository documentation", self.ran())
 
     def test_approved_selector_cli_exports_both_audited_inputs(self) -> None:
@@ -173,6 +176,62 @@ class Fixture(unittest.TestCase):
                 runner.assert_not_called()
 
 
+class ReplayContext(unittest.TestCase):
+    """The replay refuses what it cannot reproduce, and decodes YAML block indentation as Actions does."""
+
+    @staticmethod
+    def workflow(step_lines: str, header: str = "", job_extra: str = "") -> str:
+        return (f"{header}jobs:\n  j:\n{job_extra}    steps:\n      - name: s\n{step_lines}")
+
+    def test_deeper_block_indentation_keeps_a_heredoc_delimiter_at_column_zero(self) -> None:
+        text = self.workflow("        run: |\n            cat <<EOF\n            body\n            EOF\n            false\n")
+        step = pc.read_step(text, "j", "s")
+        self.assertEqual(step.run, "cat <<EOF\nbody\nEOF\nfalse\n")
+        spaced = pc.read_step(self.workflow(
+            "        run: |\n            cat <<EOF\n              \n            EOF\n"), "j", "s")
+        self.assertEqual(spaced.run, "cat <<EOF\n  \nEOF\n")
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "s.sh"
+            script.write_text(step.run)
+            ran = subprocess.run(["bash", "-e", str(script)], capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 1, ran.stdout)
+
+    def test_unindented_block_refuses(self) -> None:
+        with self.assertRaises(pc.PretagError):
+            pc.read_step(self.workflow("        run: |\n        echo hi\n"), "j", "s")
+
+    def test_inline_env_mapping_refuses(self) -> None:
+        with self.assertRaisesRegex(pc.PretagError, "inline `env`"):
+            pc.read_step(self.workflow("        env: { PIP_NO_INDEX: 1 }\n        run: echo hi\n"), "j", "s")
+
+    def test_working_directory_refuses(self) -> None:
+        with self.assertRaisesRegex(pc.PretagError, "working-directory"):
+            pc.read_step(self.workflow("        working-directory: sub\n        run: echo hi\n"), "j", "s")
+
+    def test_unsupported_shell_refuses_but_bash_is_replayed(self) -> None:
+        for shell in ("sh", "pwsh", "python"):
+            with self.subTest(shell=shell), self.assertRaisesRegex(pc.PretagError, "cannot be replayed"):
+                pc.read_step(self.workflow(f"        shell: {shell}\n        run: echo hi\n"), "j", "s")
+        self.assertEqual(pc.read_step(self.workflow("        shell: bash\n        run: echo hi\n"),
+                                      "j", "s").shell, "bash")
+
+    def test_workflow_and_job_defaults_refuse(self) -> None:
+        run = "        run: echo hi\n"
+        with self.assertRaisesRegex(pc.PretagError, "defaults"):
+            pc.read_step(self.workflow(run, header="defaults:\n  run:\n    shell: sh\n"), "j", "s")
+        with self.assertRaisesRegex(pc.PretagError, "defaults"):
+            pc.read_step(self.workflow(run, job_extra="    defaults:\n      run:\n        working-directory: sub\n"),
+                         "j", "s")
+
+    def test_refusal_happens_before_a_local_tag_is_created(self) -> None:
+        workflows = fixture_workflows()
+        name = pc.CHECKS[0]
+        text = workflows[name.workflow]
+        changed = text.replace(f"      - name: {name.step}\n", f"      - name: {name.step}\n        working-directory: sub\n", 1)
+        with self.assertRaisesRegex(pc.PretagError, "working-directory"):
+            pc.validate_replay({**workflows, name.workflow: changed})
+
+
 class CheckRunsCommit(unittest.TestCase):
     SCRIPT = 'gh api "repos/$R/commits/$GITHUB_SHA/check-runs?per_page=100"\n'
 
@@ -189,6 +248,108 @@ class CheckRunsCommit(unittest.TestCase):
 
 
 class Coverage(unittest.TestCase):
+    def test_active_docs_replay_prepares_its_interpreter_before_verification(self) -> None:
+        provenance_checks = [check for check in pc.CHECKS
+                             if (check.workflow, check.job) == ("provenance.yml", "provenance-verify")]
+        steps = [check.step for check in provenance_checks]
+        prepare = "Test active documentation links"
+        verify = "Verify active repository documentation"
+        self.assertIn(prepare, steps)
+        self.assertLess(steps.index(prepare), steps.index(verify))
+        self.assertIn(provenance_checks[steps.index(prepare)].when,
+                      (None, provenance_checks[steps.index(verify)].when))
+        workflow = (pc.ROOT / ".github/workflows/provenance.yml").read_text()
+        self.assertLess(pc.read_step(workflow, "provenance-verify", prepare).position,
+                        pc.read_step(workflow, "provenance-verify", verify).position)
+        # Quoting and trailing-comment variations use a job-scoped fixture, so the
+        # assertions on the real workflow above stay on its parsed positions.
+        for spelling in ('"{n}"', "'{n}'", '"{n}"  # trailing comment', "{n}  # trailing comment"):
+            fixture = ("jobs:\n  job:\n    steps:\n"
+                       + "".join(f"      - name: {spelling.format(n=n)}\n        run: echo {i}\n"
+                                 for i, n in enumerate((prepare, verify))))
+            with self.subTest(spelling=spelling):
+                self.assertLess(pc.read_step(fixture, "job", prepare).position,
+                                pc.read_step(fixture, "job", verify).position)
+
+    def test_every_replayed_step_must_carry_the_condition_the_replay_expects(self) -> None:
+        workflows = {name: (pc.ROOT / ".github/workflows" / name).read_text()
+                     for name in {check.workflow for check in pc.CHECKS}}
+        pc.validate_replay(workflows)
+        for check in pc.CHECKS:
+            if check.when:
+                continue
+            step = pc.read_step(workflows[check.workflow], check.job, check.step)
+            self.assertIsNone(step.condition, check.step)
+            # An unexpected `if:` on an unconditional step: the tag run could skip it.
+            fixture = workflows[check.workflow].replace(
+                f"- name: {check.step}\n", f"- name: {check.step}\n        if: github.event_name == 'workflow_dispatch'\n", 1)
+            if fixture == workflows[check.workflow]:
+                continue
+            with self.subTest(step=check.step), self.assertRaisesRegex(pc.PretagError, "condition differ"):
+                pc.validate_replay({**workflows, check.workflow: fixture})
+
+    def test_aliased_or_anchored_step_values_are_refused(self) -> None:
+        for value in ("*shared", "&shared real", "!!str x", "{a: b}", "[a]"):
+            workflow = ("jobs:\n  job:\n    steps:\n      - name: s\n        env:\n"
+                        f"          TOKEN: {value}\n        run: echo hi\n")
+            with self.subTest(value=value), self.assertRaisesRegex(pc.PretagError, "unsupported scalar"):
+                pc.read_step(workflow, "job", "s")
+        workflow = ("jobs:\n  job:\n    steps:\n      - name: s\n        env:\n"
+                    "          TOKEN: plain\n          OTHER: 'quoted'\n        run: echo hi\n")
+        self.assertEqual(pc.read_step(workflow, "job", "s").env, {"TOKEN": "plain", "OTHER": "quoted"})
+
+    def test_real_workflow_phase_guard_order_and_replay(self) -> None:
+        workflows = {name: (pc.ROOT / ".github/workflows" / name).read_text()
+                     for name in {check.workflow for check in pc.CHECKS}}
+        pc.validate_replay(workflows)
+        text = workflows["provenance.yml"]
+        phase_check = next(c for c in pc.CHECKS if c.step == "Resolve the exact authority lifecycle phase")
+        gated = [c for c in pc.CHECKS if c.when]
+        # Execute the actual resolver, including the authority-tag-only pending state.
+        for phase, state, records, ref in (
+            ("active", "active", 1, "refs/tags/v0.1.10"),
+            ("ready", "prepared", 0, "refs/tags/v0.1.10"),
+            ("tagged-pending", "prepared", 1, "refs/tags/authority/start"),
+        ):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                lock = root / "provenance/pulp-observatory/provenance.lock"
+                lock.parent.mkdir(parents=True)
+                lock.write_text(json.dumps({"state": state}))
+                record_dir = root / "provenance/authority/records"
+                record_dir.mkdir(parents=True)
+                if records:
+                    (record_dir / "record.json").write_text("{}")
+                replay = pc.Runner(root, "v0.1.10", COMMIT, root)
+                replay.expressions["github.ref"] = ref
+                self.assertTrue(replay.run(phase_check, text))
+                self.assertEqual(replay.expressions["steps.authority-phase.outputs.phase"], phase)
+                for check in gated:
+                    with mock.patch.object(pc.subprocess, "run") as run:
+                        run.return_value.returncode = 0
+                        self.assertTrue(replay.run(check, text))
+                        self.assertEqual(run.called, phase == "active")
+        for guard in ("", "        if: steps.authority-phase.outputs.phase != 'active'\n"):
+            changed = text.replace("        if: steps.authority-phase.outputs.phase == 'active'\n", guard, 1)
+            with self.assertRaisesRegex(pc.PretagError, "condition differ"):
+                pc.validate_replay({**workflows, "provenance.yml": changed})
+        def header(name: str) -> re.Match[str]:
+            found = re.search(rf'^      - name: ["\']?{re.escape(name)}["\']?[ \t]*(?:#.*)?\n', text, re.M)
+            assert found, name
+            return found
+        start = header("Test active documentation links").start()
+        end = text.index("      - name:", header("Test active documentation links").end())
+        block = text[start:end]
+        changed = text[:start] + text[end:]
+        phase_header = header("Resolve the exact authority lifecycle phase")
+        changed = changed[:phase_header.start()] + block + changed[phase_header.start():]
+        with self.assertRaisesRegex(pc.PretagError, "order differ"):
+            pc.validate_replay({**workflows, "provenance.yml": changed})
+        with tempfile.TemporaryDirectory() as directory:
+            replay = pc.Runner(pc.ROOT, "v0.1.10", COMMIT, Path(directory))
+            with self.assertRaisesRegex(pc.PretagError, "unresolved"):
+                replay.run(gated[0], text)
+
     def test_every_tag_only_content_check_is_listed(self) -> None:
         # Each of these can refuse a v* tag on the tagged commit's content and
         # runs only on the tag; dropping one reopens the v0.1.9 failure.
@@ -268,13 +429,46 @@ class Reader(unittest.TestCase):
         for check in pc.CHECKS:
             with self.subTest(check.step):
                 document = yaml.safe_load((pc.ROOT / ".github/workflows" / check.workflow).read_text())
-                expected = next(step for step in document["jobs"][check.job]["steps"]
-                                if step.get("name") == check.step)
+                position, expected = next((index, step) for index, step in
+                                          enumerate(document["jobs"][check.job]["steps"])
+                                          if step.get("name") == check.step)
                 step = pc.read_step((pc.ROOT / ".github/workflows" / check.workflow).read_text(),
                                     check.job, check.step)
                 self.assertEqual(step.run, expected["run"])
                 self.assertEqual(step.env, {key: str(value) for key, value in (expected.get("env") or {}).items()})
                 self.assertEqual(step.id, expected.get("id"))
+                self.assertEqual(step.position, position)
+                self.assertEqual(step.shell, expected.get("shell"))
+                self.assertEqual(step.condition, expected.get("if"))
+
+    def test_replay_refuses_a_continued_plain_command(self) -> None:
+        workflows = self.real_workflows()
+        text = workflows["provenance.yml"]
+        original = '        run: |\n          "$RUNNER_TEMP/docs-venv/bin/python3" -I tools/provenance/verify_current_state_docs.py\n'
+        self.assertEqual(text.count(original), 1)
+        for separator in ("\n", "\n\n", "\n          \n"):
+            changed = text.replace(original, '        run: command' + separator +
+                                   '          "$RUNNER_TEMP/docs-venv/bin/python3" -I tools/provenance/verify_current_state_docs.py\n')
+            with self.subTest(separator=separator), self.assertRaises(pc.PretagError):
+                pc.validate_replay({**workflows, "provenance.yml": changed})
+
+    def test_replay_refuses_unsupported_step_name_representations(self) -> None:
+        workflows = self.real_workflows()
+        text = workflows["provenance.yml"]
+        marker = "  observatory-verify:"
+        self.assertEqual(text.count(marker), 1)
+        name = "Verify active repository documentation"
+        for duplicate in (
+            f'      - {{name: "{name}", run: echo duplicate}}\n',
+            f'      - {{id: duplicate, name: "{name}", run: echo duplicate}}\n',
+            "      - name: >-\n          Verify active repository\n          documentation\n        run: echo duplicate\n",
+            f"      - id: duplicate\n        name: >-\n          {name}\n        run: echo duplicate\n",
+            "      - name: Verify active repository\n          documentation\n        run: echo duplicate\n",
+            f"      - # Step mapping follows.\n          name: {name}\n          run: echo duplicate\n",
+            f"      -   id: duplicate\n          name: {name}\n          run: echo duplicate\n",
+        ):
+            with self.subTest(duplicate=duplicate), self.assertRaises(pc.PretagError):
+                pc.validate_replay({**workflows, "provenance.yml": text.replace(marker, duplicate + marker)})
 
     def test_an_unknown_step_job_or_expression_refuses(self) -> None:
         text = (pc.ROOT / ".github/workflows/provenance.yml").read_text()
@@ -290,6 +484,129 @@ class Reader(unittest.TestCase):
             flow = f"jobs:\n  j:\n    steps:\n      - name: s\n        run: {value}\n"
             with self.subTest(value=value), self.assertRaisesRegex(pc.PretagError, "neither"):
                 pc.read_step(flow, "j", "s")
+
+    def test_reader_keeps_lookup_in_the_requested_job_and_accepts_comments(self) -> None:
+        workflow = """jobs: # Workflow jobs.
+  first: # Selected job.
+    steps:
+      # A comment between steps is harmless.
+      - name: "quoted # step" # trailing comment
+        run: echo first
+  second:
+    steps:
+      - name: "quoted # step"
+        run: echo second
+"""
+        self.assertEqual(pc.read_step(workflow, "first", "quoted # step").run, "echo first")
+        self.assertEqual(pc.read_step(workflow, "second", "quoted # step").run, "echo second")
+
+    def test_replay_order_accepts_quoted_step_names_and_comments(self) -> None:
+        workflows = fixture_workflows()
+        original = "      - name: Test active documentation links\n"
+        replacement = '      # Check documentation before verifying it.\n      - name: "Test active documentation links" # replayed\n'
+        workflows["provenance.yml"] = workflows["provenance.yml"].replace(original, replacement)
+        pc.validate_replay(workflows)
+
+    def test_replay_order_ignores_a_same_named_step_in_another_job(self) -> None:
+        workflows = fixture_workflows()
+        original = "  provenance-verify:\n"
+        decoy = """  unrelated:
+    steps:
+      - name: Test active documentation links
+        run: echo unrelated
+"""
+        workflows["provenance.yml"] = workflows["provenance.yml"].replace(original, decoy + original)
+        pc.validate_replay(workflows)
+
+    def test_reader_does_not_use_a_later_jobs_step_as_a_match(self) -> None:
+        workflow = """jobs:
+  first:
+    steps:
+      - name: own step
+        run: echo first
+  second: # another job
+    steps:
+      - name: other step
+        run: echo second
+"""
+        self.assertEqual(pc.read_step(workflow, "first", "own step").run, "echo first")
+        with self.assertRaisesRegex(pc.PretagError, "first has no step"):
+            pc.read_step(workflow, "first", "other step")
+
+    def test_reader_rejects_ambiguous_step_names_in_one_job(self) -> None:
+        workflow = """jobs:
+  j:
+    steps:
+      - name: one
+        run: echo one
+      - name: "one" # same name, different spelling
+        run: echo two
+"""
+        with self.assertRaisesRegex(pc.PretagError, "ambiguous step"):
+            pc.read_step(workflow, "j", "one")
+
+    def real_workflows(self) -> dict[str, str]:
+        return {name: (pc.ROOT / ".github/workflows" / name).read_text()
+                for name in {check.workflow for check in pc.CHECKS}}
+
+    def test_replay_rejects_verification_moved_to_a_quoted_neighboring_job(self) -> None:
+        workflows = self.real_workflows()
+        pc.validate_replay(workflows)
+        text = workflows["provenance.yml"]
+        found = list(re.finditer(r'^      - name: ["\']?Verify active repository documentation["\']?[ \t]*(?:#.*)?\n', text, re.M))
+        self.assertEqual(len(found), 1)
+        marker = found[0].group(0)
+        for quote in ("'", '"'):
+            changed = text.replace(marker, f"  {quote}neighbor{quote}:\n    steps:\n" + marker)
+            with self.subTest(quote=quote), self.assertRaisesRegex(pc.PretagError, "has no step"):
+                pc.validate_replay({**workflows, "provenance.yml": changed})
+
+    def test_replay_keeps_intervening_unnamed_and_id_first_steps_separate(self) -> None:
+        workflows = self.real_workflows()
+        text = workflows["provenance.yml"]
+        name = "Verify active repository documentation"
+        expected = pc.read_step(text, "provenance-verify", name)
+        marker = "      - name: Verify authority-start control plane\n"
+        self.assertEqual(text.count(marker), 1)
+        for head in ("      - run: echo unrelated\n",
+                     "      - id: unrelated\n        run: echo unrelated\n",
+                     "      - uses: actions/checkout@v4\n",
+                     "      - id: unrelated\n        name: unrelated\n        run: echo unrelated\n"):
+            changed = text.replace(marker, head + marker)
+            with self.subTest(head=head):
+                pc.validate_replay({**workflows, "provenance.yml": changed})
+                self.assertEqual(pc.read_step(changed, "provenance-verify", name), expected)
+                later = pc.read_step(changed.replace(
+                    marker, "      - name: later\n        run: echo later\n" + marker),
+                    "provenance-verify", "later")
+                self.assertEqual(later.position, expected.position + 2)
+
+    def test_replay_rejects_duplicate_names_after_an_id_first_step(self) -> None:
+        workflows = self.real_workflows()
+        text = workflows["provenance.yml"]
+        marker = "  observatory-verify:"
+        self.assertEqual(text.count(marker), 1)
+        duplicate = ("      - id: duplicate\n"
+                     "        name: Verify active repository documentation\n"
+                     "        if: steps.authority-phase.outputs.phase == 'active'\n"
+                     "        run: echo duplicate\n")
+        with self.assertRaisesRegex(pc.PretagError, "ambiguous step"):
+            pc.validate_replay({**workflows, "provenance.yml": text.replace(marker, duplicate + marker)})
+
+    def test_reader_keeps_first_fields_in_id_and_run_first_steps(self) -> None:
+        workflow = """jobs:
+  "j":
+    steps:
+      - id: selected
+        name: one
+        run: echo one
+      - run: echo two
+        name: two
+"""
+        self.assertEqual(pc.read_step(workflow, "j", "one").id, "selected")
+        self.assertEqual(pc.read_step(workflow, "j", "one").position, 0)
+        self.assertEqual(pc.read_step(workflow, "j", "two").run, "echo two")
+        self.assertEqual(pc.read_step(workflow, "j", "two").position, 1)
 
     def test_a_malformed_tag_or_commit_refuses(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

@@ -22,11 +22,15 @@ COMMIT = "a" * 40
 NAME = f"vellum-gpu-runtime-{VERSION}-darwin-arm64.tar.gz"
 BYTES = b"gpu-runtime archive bytes"
 DIGEST = hashlib.sha256(BYTES).hexdigest()
+LOCK_BYTES = b'{"renderer": "lock committed at the release source"}\n'
+LOCK_DIGEST = hashlib.sha256(LOCK_BYTES).hexdigest()
+CONSUMER = "gpu-runtime artifact consumer: ok (Dawn abc123, compute up)"
 
 
 def source_record(**overrides):
     record = {"archive": NAME, "sha256": DIGEST, "version": VERSION, "target": "darwin-arm64",
-              "source_commit": COMMIT, "checked_against_source": True, "consumer": "adapter ok"}
+              "source_commit": COMMIT, "checked_against_source": True, "consumer": CONSUMER,
+              "renderer_lock_sha256": LOCK_DIGEST, "files_verified": 40, "package_files_cmake": "4.3.3"}
     record.update(overrides)
     return record
 
@@ -42,12 +46,19 @@ class Fixture(unittest.TestCase):
         (self.gpu / release.SOURCE_RECORD).write_text(json.dumps(source_record()))
         self.source = self.root / "source"
         (self.source / "gpu-runtime/include").mkdir(parents=True)
+        self.pins = self.root / "pins"
+        (self.pins / "gpu-runtime").mkdir(parents=True)
+        (self.pins / release.LOCK).write_bytes(LOCK_BYTES)
+        shutil.copyfile(ROOT / "gpu-runtime/cmake-lock.json", self.pins / "gpu-runtime/cmake-lock.json")
         self.calls = []
+
+    def finalize(self, *args, **kwargs):
+        return release.finalize(*args, **{"source_pins": self.pins, **kwargs})
 
     def verify(self, **overrides):
         def fn(archive, source_root, renderer):
             self.calls.append(("verify", archive.name, source_root, renderer.name))
-            return {**source_record(), "renderer_lock_sha256": "f" * 64, "files_verified": 40,
+            return {**source_record(), "renderer_lock_sha256": LOCK_DIGEST, "files_verified": 40,
                     "package_files_cmake": "4.3.3", **overrides}
         return fn
 
@@ -103,18 +114,55 @@ class Validate(Fixture):
 
     def test_the_source_runs_own_record_must_agree(self):
         for key, value in (("sha256", "0" * 64), ("version", "0.1.10"), ("source_commit", "b" * 40),
-                           ("checked_against_source", False), ("consumer", "")):
+                           ("checked_against_source", False), ("checked_against_source", 1), ("checked_against_source", 1.0), ("consumer", "")):
             with self.subTest(key=key):
+                self.calls.clear()
                 (self.gpu / release.SOURCE_RECORD).write_text(json.dumps(source_record(**{key: value})))
                 with self.assertRaises(release.ReleaseError):
                     self.run_validate()
+                self.assertEqual(self.calls, [])
+
+    def test_source_duplicate_members_refuse_before_fetch(self):
+        valid = json.dumps(source_record())
+        for key in source_record():
+            with self.subTest(key=key):
+                self.calls.clear()
+                (self.gpu / release.SOURCE_RECORD).write_text(valid[:-1] + ", " + json.dumps(key) + ": " + json.dumps(source_record()[key]) + "}")
+                with self.assertRaisesRegex(release.ReleaseError, "duplicate JSON key"):
+                    self.run_validate()
+                self.assertEqual(self.calls, [])
 
     def test_the_trusted_verification_must_agree_and_run_the_consumer(self):
         for key, value in (("sha256", "0" * 64), ("source_commit", "b" * 40), ("checked_against_source", False),
-                           ("consumer", ""), ("target", "linux-x64")):
+                           ("checked_against_source", 1), ("checked_against_source", 1.0), ("consumer", ""), ("target", "linux-x64")):
             with self.subTest(key=key):
-                with self.assertRaisesRegex(release.ReleaseError, "trusted gpu-runtime verification"):
+                with self.assertRaisesRegex(release.ReleaseError, "gpu-runtime verification"):
                     self.run_validate(verify=self.verify(**{key: value}))
+
+    def test_proof_fields_are_required_at_both_consumers(self):
+        good = self.run_validate()
+        for key, values in {"consumer": [None, True, 1, {}, " ", CONSUMER.replace("compute up", "compute no adapter"),
+                                         "unrelated output"],
+                            "files_verified": [None, True, 0, -1, 1.0],
+                            "renderer_lock_sha256": [None, True, "x"], "package_files_cmake": [None, True, "x"], "unknown": [False]}.items():
+            for value in values:
+                for phase in ("source", "trusted", "final"):
+                    with self.subTest(key=key, value=value, phase=phase):
+                        self.calls.clear()
+                        (self.gpu / release.SOURCE_RECORD).write_text(json.dumps(source_record()))
+                        if phase == "source":
+                            (self.gpu / release.SOURCE_RECORD).write_text(json.dumps(source_record(**{key: value})))
+                        record = self.root / "record.json"; out = self.root / "out"
+                        out.unlink(missing_ok=True)
+                        record.write_text(json.dumps({**good, key: value}))
+                        with self.assertRaises(release.ReleaseError):
+                            if phase == "final":
+                                self.finalize(self.gpu, record, VERSION, COMMIT, out)
+                            else:
+                                self.run_validate(verify=self.verify(**({key: value} if phase == "trusted" else {})))
+                        self.assertFalse(out.exists())
+                        if phase == "source":
+                            self.assertEqual(self.calls, [])
 
     def test_a_verifier_failure_is_never_a_pass(self):
         def broken(archive, source_root, renderer):
@@ -156,6 +204,12 @@ class Renderer(unittest.TestCase):
                     {"asset": "--output=/etc/x"}, {"sha256": "nope"}):
             with self.subTest(bad=bad), self.assertRaises(release.ReleaseError):
                 release.renderer_asset(self.lock(**bad))
+
+    def test_renderer_duplicate_members_refuse(self):
+        path = self.lock()
+        path.write_text(path.read_text().replace('"asset":', '"asset": "other.zip", "asset":'))
+        with self.assertRaisesRegex(release.ReleaseError, "duplicate JSON key"):
+            release.renderer_asset(path)
 
     def test_the_macos_rows_own_release_forms_the_url(self):
         url, _, _ = release.renderer_asset(self.lock(release="chrome/m147-attested.2"))
@@ -226,8 +280,21 @@ class Finalize(Fixture):
 
     def test_the_published_checksum_comes_from_the_published_bytes(self):
         out = self.root / release.CHECKSUM_NAME
-        self.assertEqual(release.finalize(self.gpu, self.record(), VERSION, COMMIT, out), DIGEST)
+        self.assertEqual(self.finalize(self.gpu, self.record(), VERSION, COMMIT, out), DIGEST)
         self.assertEqual(out.read_text(), f"{DIGEST}  {NAME}\n")
+
+    def test_record_pins_must_match_the_release_source(self):
+        """A well-formed digest or CMake version that the tagged source never pinned is refused."""
+        cmake = json.loads((self.pins / "gpu-runtime/cmake-lock.json").read_text())["version"]
+        self.assertEqual(cmake, "4.3.3")
+        for field, value, message in (("renderer_lock_sha256", "0" * 64, "renderer_lock_sha256 differs"),
+                                      ("package_files_cmake", "4.3.4", "package_files_cmake differs")):
+            with self.subTest(field=field):
+                out = self.root / "out"
+                out.unlink(missing_ok=True)
+                with self.assertRaisesRegex(release.ReleaseError, message):
+                    self.finalize(self.gpu, self.record(**{field: value}), VERSION, COMMIT, out)
+                self.assertFalse(out.exists())
 
     def test_unqualified_platform_cannot_validate_or_finalize(self):
         platform = "linux-x64"
@@ -243,19 +310,33 @@ class Finalize(Fixture):
         self.assertEqual(self.calls, [])
 
         with self.assertRaisesRegex(release.ReleaseError, "finalization is unqualified for linux-x64"):
-            release.finalize(self.gpu, record, VERSION, COMMIT, self.root / "out", platform=platform)
+            self.finalize(self.gpu, record, VERSION, COMMIT, self.root / "out", platform=platform)
 
     def test_an_archive_other_than_the_validated_one_is_refused(self):
         record = self.record()
         (self.gpu / NAME).write_bytes(b"swapped after validation")
         with self.assertRaisesRegex(release.ReleaseError, "not the archive the validation job verified"):
-            release.finalize(self.gpu, record, VERSION, COMMIT, self.root / "out")
+            self.finalize(self.gpu, record, VERSION, COMMIT, self.root / "out")
 
     def test_a_record_for_another_release_or_without_its_checks_is_refused(self):
+        out = self.root / "out"
         for key, value in (("version", "0.1.10"), ("source_commit", "b" * 40), ("ok", False),
-                           ("gpu_adapter_required", False), ("device_api_closure", "skipped"), ("schema", "x")):
-            with self.subTest(key=key), self.assertRaises(release.ReleaseError):
-                release.finalize(self.gpu, self.record(**{key: value}), VERSION, COMMIT, self.root / "out")
+                           ("gpu_adapter_required", False), ("device_api_closure", "skipped"), ("schema", "x"),
+                           ("ok", 1.0), ("checked_against_source", 1.0), ("gpu_adapter_required", 1.0)):
+            with self.subTest(key=key, value=value):
+                with self.assertRaisesRegex(release.ReleaseError, f"{key} differs"):
+                    self.finalize(self.gpu, self.record(**{key: value}), VERSION, COMMIT, out)
+                self.assertFalse(out.exists())
+
+    def test_a_record_with_duplicate_members_is_refused(self):
+        out = self.root / "out"
+        for member in ('"ok": false', '"target": "linux-x64"'):
+            with self.subTest(member=member):
+                record = self.record()
+                record.write_text("{" + member + ", " + record.read_text()[1:])
+                with self.assertRaisesRegex(release.ReleaseError, "duplicate JSON key"):
+                    self.finalize(self.gpu, record, VERSION, COMMIT, out)
+                self.assertFalse(out.exists())
 
 
 class Workflow(unittest.TestCase):
@@ -271,6 +352,8 @@ class Workflow(unittest.TestCase):
     def test_the_finalizer_binds_and_publishes_all_three(self):
         self.assertIn("python3 -I scripts/verify_gpu_runtime_release.py finalize", self.text)
         self.assertIn('--platform "$platform"', self.text)
+        self.assertIn('--source-pins "$pins"', self.text)
+        self.assertIn('git show "$SOURCE_COMMIT:gpu-runtime/$pin"', self.text)
         self.assertIn('--output "$trusted/vellum-gpu-runtime.sha256"', self.text)
         self.assertIn("python3 -I scripts/sdk_release_matrix.py assets", self.text)
 

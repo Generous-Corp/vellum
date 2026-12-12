@@ -395,6 +395,26 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("must use the release's shared attestation", problems[0])
 
+    def test_a_sha256_field_must_be_a_string_not_a_64_digit_number(self) -> None:
+        # str(int) of a 64-digit JSON number looks like a digest; the field is not one.
+        number = int("1" * 64)
+        cases = {
+            "asset": lambda r: r.update(sha256=number),
+            "attestation": lambda r: r.update(attestation={"sha256": number}),
+            "legal manifest": lambda r: r["legal_manifest"].update(sha256=number),
+            "archive": lambda r: r["archives"].update({next(iter(r["archives"])): number}),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                key = "ios-simulator-arm64" if name == "attestation" else "linux-x64"
+                record = self.derive(FakeRelease(simulator=True))["platforms"][key]
+                before: list[str] = []
+                evidence.check_evidence_record(key, record, before)
+                change(record)
+                after: list[str] = []
+                evidence.check_evidence_record(key, record, after)
+                self.assertGreater(len(after), len(before), name)
+
     def test_a_manifest_whose_bytes_do_not_match_its_digest_is_refused(self) -> None:
         fake = FakeRelease()
         name = next(n for n in fake.files if ".legal-manifest." in n)

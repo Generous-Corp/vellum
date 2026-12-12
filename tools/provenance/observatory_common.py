@@ -193,10 +193,18 @@ def git(repo: Path, *args: str, input_bytes: bytes | None = None) -> str:
 
 
 def git_bytes(repo: Path, *args: str, input_bytes: bytes | None = None) -> bytes:
+    command = ["git", *args]
     try:
-        completed = subprocess.run(
-            ["git", *args], cwd=repo, input=input_bytes, capture_output=True, check=True
-        )
+        if input_bytes is None:
+            completed = subprocess.run(command, cwd=repo, capture_output=True, check=True)
+        else:
+            # Git can fill stdout before it finishes reading stdin.
+            with tempfile.TemporaryFile() as requests:
+                requests.write(input_bytes)
+                requests.seek(0)
+                completed = subprocess.run(
+                    command, cwd=repo, stdin=requests, capture_output=True, check=True
+                )
     except subprocess.CalledProcessError as error:
         detail = error.stderr.decode("utf-8", errors="replace").strip()
         raise ObservatoryError(f"git {' '.join(args)} failed in {repo}: {detail}") from error

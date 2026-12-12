@@ -17,5 +17,11 @@ checkout with no Pillow and no font files.
   built-in 5x7 bitmap font; panels scale with Pillow's bicubic filter,
   reproduced without Pillow.
 
-For an exact pixel differential use `vellum compare`; for a similarity gate
-use `vellum-design-ab`.
+Use the source-built `vellum-design-ab` to score a native capture against a
+source or reference PNG. Build the target with the
+[design pipeline](../../authoring/design_pipeline/CMakeLists.txt) and pass
+`reference.png actual.png`. The tool reports similarity and pixel differences.
+Pass `--fail-below 0.85` to apply a similarity threshold.
+
+See [capture and comparison](../../docs/cli/capture.md) for the installed
+CLI's offscreen PNG capture, exact pixel comparison and optional diff PNG.

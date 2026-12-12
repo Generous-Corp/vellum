@@ -22,7 +22,7 @@ assert_platform("Android" "x86_64" "x86_64" "android-x86_64")
 
 # QUIET: an unlisted platform yields an empty key instead of an error, so an
 # optional-GPU configure on it still succeeds.
-foreach(_quiet_case IN ITEMS "Linux|riscv64|" "Linux|armv7l|" "Windows|x86|"
+foreach(_quiet_case IN ITEMS "Linux|riscv64|" "Linux|armv7l|" "Windows|x86|" "Darwin|i386|"
         "FreeBSD|amd64|" "iOS|arm64|")
     string(REPLACE "|" ";" _quiet_args "${_quiet_case}")
     list(GET _quiet_args 0 _s)
@@ -45,6 +45,34 @@ set(_work "${WORK_DIR}/skia-dawn-selection")
 # A failed earlier run may have left files behind; every run starts clean.
 file(REMOVE_RECURSE "${_work}")
 file(MAKE_DIRECTORY "${_work}")
+
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    foreach(_arch IN ITEMS arm64 x86_64)
+        execute_process(COMMAND "${CMAKE_COMMAND}" -G "Unix Makefiles"
+            -S "${CMAKE_CURRENT_LIST_DIR}/framework_test_architecture"
+            -B "${_work}/framework-tests-${_arch}"
+            -DTEST_SYSTEM=Darwin -DTEST_HOST=arm64
+            "-DTEST_ARCH=${_arch}" "-DEXPECTED_ARCH=${_arch}"
+            RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+        if(NOT result STREQUAL "0")
+            message(FATAL_ERROR "framework test architecture for ${_arch} failed:\n${output}${error}")
+        endif()
+    endforeach()
+endif()
+
+foreach(_path IN ITEMS CMakeLists.txt apps/gpu-adapter-probe/CMakeLists.txt
+        apps/gpu-native/CMakeLists.txt cmake/VellumSkiaDawn.cmake
+        graphics/CMakeLists.txt graphics/tests/CMakeLists.txt tools/mirror/VellumMirror.cmake)
+    file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../${_path}" _pins
+        REGEX "OSX_ARCHITECTURES[ \t]+(arm64|[$][{]_vellum_mirror_macos_architectures[}])")
+    if(_path STREQUAL "cmake/VellumSkiaDawn.cmake")
+        # The iOS provider is intentionally fixed to its arm64 renderer row.
+        list(FILTER _pins EXCLUDE REGEX "OSX_ARCHITECTURES[ \t]+arm64\\)")
+    endif()
+    if(_pins)
+        message(FATAL_ERROR "${_path} overrides the configured macOS architecture: ${_pins}")
+    endif()
+endforeach()
 
 # _lock(<out-path> KEY k [RELEASE r|NONE] [MILESTONE m] [SUFFIX .a|.lib]
 #       [SHA hex] [ASSET name] [ROOT path] [DAWN hex] [LIBRARY_DIGEST hex])
@@ -327,6 +355,10 @@ endfunction()
 file(WRITE "${_ios}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.25)
 project(ios_provider NONE)
+# NONE avoids compiler and SDK discovery. Supply the shared-linker variables
+# that language initialization would normally provide to the host generator.
+include(CMakeInitializeConfigs)
+cmake_initialize_per_config_variable(CMAKE_SHARED_LINKER_FLAGS "Fixture shared linker flags")
 set(CMAKE_INSTALL_FULL_LIBDIR "${CMAKE_INSTALL_PREFIX}/lib")
 set(CMAKE_INSTALL_INCLUDEDIR include)
 list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
@@ -362,6 +394,14 @@ endif()
 set_target_properties(vellum-skia-dawn-provider PROPERTIES LINKER_LANGUAGE CXX)
 set(CMAKE_LINK_LIBRARY_USING_WHOLE_ARCHIVE "<LINK_ITEM>")
 set(CMAKE_LINK_LIBRARY_USING_WHOLE_ARCHIVE_SUPPORTED TRUE)
+# Visual Studio requires these even though this fixture never compiles or links.
+foreach(_flag IN ITEMS CMAKE_SHARED_LINKER_FLAGS CMAKE_SHARED_LINKER_FLAGS_DEBUG
+        CMAKE_SHARED_LINKER_FLAGS_RELEASE CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL
+        CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO)
+    if(NOT DEFINED ${_flag})
+        message(FATAL_ERROR "Configure-only provider lacks ${_flag}")
+    endif()
+endforeach()
 ]=])
 execute_process(COMMAND "${CMAKE_COMMAND}" -S "${_ios}" -B "${_ios}/build"
     RESULT_VARIABLE _ios_result OUTPUT_VARIABLE _ios_output ERROR_VARIABLE _ios_error)

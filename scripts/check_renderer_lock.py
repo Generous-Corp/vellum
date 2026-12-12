@@ -327,19 +327,94 @@ def tracked_files(root: Path) -> list[str]:
     return sorted(name for name in result.stdout.decode("utf-8").split("\0") if name)
 
 
-def without_bound_renderer_digest(text: str, key: str, lock: dict) -> str:
-    """Exclude only the indexed closure's matching renderer_asset.sha256 field."""
+def without_bound_renderer_digest(root: Path, text: str, key: str, lock: dict,
+                                  problems: list[str]) -> str:
+    """Blank only the indexed closure's own renderer_asset.sha256 value.
+
+    The record must pass the full platform-closure validator (schema, configure
+    identity, export and manifest bindings) and name the lock row's asset, or no
+    digest is excluded. The rest of the text is scanned exactly as written: it is
+    never re-serialized, so JSON escaping cannot move a word boundary.
+    """
+    row = lock["platforms"].get(key)
+    if not row:
+        return text
     try:
-        record = json.loads(text, object_pairs_hook=strict_object)
+        # The loader keeps the last of a repeated key; refuse text where the
+        # field it validated and the field blanked below could differ.
+        json.loads(text, object_pairs_hook=strict_object)
     except ValueError:
         return text
-    row = lock["platforms"].get(key)
-    if (row and isinstance(record, dict)
-            and record.get("schema") == platform_closures.RECORD_SCHEMA
-            and record.get("platform") == key
-            and record.get("renderer_asset") == {"name": row["asset"], "sha256": row["sha256"]}):
-        del record["renderer_asset"]["sha256"]
-    return json.dumps(record)
+    try:
+        record, _ = platform_closures.load_record(root, key)
+    except platform_closures.RecordError as error:
+        problems.append(str(error))
+        return text
+    if record.get("renderer_asset") != {"name": row["asset"], "sha256": row["sha256"]}:
+        return text
+    span = json_value_span(text, ("renderer_asset", "sha256"))
+    if span is None or json.loads(text[span[0]:span[1]]) != row["sha256"]:
+        return text
+    return text[:span[0] + 1] + "." * (span[1] - span[0] - 2) + text[span[1] - 1:]
+
+
+def json_value_span(text: str, path: tuple[str, ...]) -> tuple[int, int] | None:
+    """Offsets of the string value at `path` from the top-level object, by decoded member names.
+
+    The text was already loaded without repeated keys, so each decoded name
+    occurs once per object. Escaped member names resolve to their decoded form,
+    and a same-named member of a nested object is never the top-level one.
+    """
+    space = re.compile(r"\s*")
+    scalar = re.compile(r"[^,\]}\s]+")
+
+    def skip(index: int) -> int:
+        return space.match(text, index).end()
+
+    def end_of(index: int) -> int:
+        index = skip(index)
+        if text[index] == '"':
+            return json.decoder.scanstring(text, index + 1)[1]
+        if text[index] in "{[":
+            close = "}" if text[index] == "{" else "]"
+            index = skip(index + 1)
+            if text[index] == close:
+                return index + 1
+            while True:
+                if close == "}":
+                    index = skip(json.decoder.scanstring(text, skip(index) + 1)[1])
+                    index = skip(index + 1)  # the colon
+                index = skip(end_of(index))
+                if text[index] == close:
+                    return index + 1
+                index = skip(index + 1)  # the comma
+        return scalar.match(text, index).end()
+
+    def member(index: int, name: str) -> tuple[int, int] | None:
+        index = skip(index)
+        if text[index] != "{":
+            return None
+        index = skip(index + 1)
+        while text[index] != "}":
+            key, index = json.decoder.scanstring(text, index + 1)
+            start = skip(skip(index) + 1)
+            stop = end_of(start)
+            if key == name:
+                return start, stop
+            index = skip(stop)
+            index = skip(index + 1) if text[index] == "," else index
+        return None
+
+    try:
+        start = 0
+        for name in path:
+            found = member(start, name)
+            if found is None:
+                return None
+            start = found[0]
+        return found if text[start] == '"' else None
+    except (IndexError, ValueError, AttributeError):
+        return None
 
 
 def check_no_other_copies(root: Path, lock: dict, problems: list[str]) -> None:
@@ -366,7 +441,7 @@ def check_no_other_copies(root: Path, lock: dict, problems: list[str]) -> None:
         except (OSError, UnicodeDecodeError):
             continue
         if relative in records and not path.is_symlink():
-            text = without_bound_renderer_digest(text, records[relative], lock)
+            text = without_bound_renderer_digest(root, text, records[relative], lock, problems)
         for digest in sorted(digests_in(text) & digests):
             problems.append(f"{relative}: holds locked digest {digest}; read it from {LOCK}")
 

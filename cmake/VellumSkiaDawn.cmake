@@ -231,14 +231,27 @@ if(APPLE)
     # dead-stripped; scripts/provider_exports.py reads it to judge what the
     # export list leaves out. One map per configuration, so configurations
     # sharing a build directory do not overwrite each other's.
-    set(VELLUM_PROVIDER_LINK_MAP "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider$<$<BOOL:$<CONFIG>>:-$<CONFIG>>.map")
+    set(_vellum_map_base "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider$<$<BOOL:$<CONFIG>>:-$<CONFIG>>")
+    set(VELLUM_PROVIDER_LINK_MAPS)
+    get_target_property(_vellum_archs vellum-skia-dawn-provider OSX_ARCHITECTURES)
+    list(LENGTH _vellum_archs _vellum_arch_count)
+    if(_vellum_arch_count GREATER 1)
+        foreach(_arch IN LISTS _vellum_archs)
+            set(_map "${_vellum_map_base}-${_arch}.map")
+            list(APPEND VELLUM_PROVIDER_LINK_MAPS "${_map}")
+            target_link_options(vellum-skia-dawn-provider PRIVATE "SHELL:-Xarch_${_arch} '-Wl,-map,${_map}'")
+        endforeach()
+    else()
+        set(VELLUM_PROVIDER_LINK_MAPS "${_vellum_map_base}.map")
+        target_link_options(vellum-skia-dawn-provider PRIVATE "LINKER:-map,${VELLUM_PROVIDER_LINK_MAPS}")
+    endif()
     target_link_options(vellum-skia-dawn-provider PRIVATE
         "LINKER:-exported_symbols_list,${_vellum_provider_exports}"
-        "LINKER:-dead_strip"
-        "LINKER:-map,${VELLUM_PROVIDER_LINK_MAP}")
+        "LINKER:-dead_strip")
     set_property(TARGET vellum-skia-dawn-provider APPEND PROPERTY LINK_DEPENDS
         "${_vellum_provider_export_rules_file}"
-        "${CMAKE_CURRENT_LIST_DIR}/../scripts/provider_exports.py")
+        "${CMAKE_CURRENT_LIST_DIR}/../scripts/provider_exports.py"
+        "${CMAKE_CURRENT_LIST_DIR}/../scripts/macho_proof.py")
     # The pre-link step completes the list from the rules: every strong
     # Vellum-owned definition of the provider's own objects and of the static
     # libraries it links is exported, so a function or method a consumer

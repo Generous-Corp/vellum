@@ -51,7 +51,9 @@ jobs:
       - name: Check out trusted artifact validators
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: main
+          # workflow_run binds github.sha to the default branch at the event.
+          # GitHub keeps that SHA when this run is retried.
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -159,24 +161,12 @@ jobs:
           run-id: ${{ env.SOURCE_RUN_ID }}
           github-token: ${{ github.token }}
 
-      # The fetch below runs the trusted main checkout's verifier against the
-      # view-audio pin the release source commit carries: that commit's mirror
-      # receipt is the one the SDK archive was built from, and main may since
-      # have re-pinned Pulp.
+      # The pinned verifier reads the tagged commit's view-audio pin because
+      # that pin was used to build the SDK archive.
       - name: Materialize the release source's view-audio pin
         run: |
           set -euo pipefail
-          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
-          pin_root="$RUNNER_TEMP/release-source-pin"
-          mkdir -p "$pin_root/provenance/mirror/receipts"
-          git show "$SOURCE_COMMIT:provenance/mirror/pulp-view-audio-archive.json" \
-            > "$pin_root/provenance/mirror/pulp-view-audio-archive.json"
-          git show "$SOURCE_COMMIT:provenance/mirror/receipts/index.json" \
-            > "$pin_root/provenance/mirror/receipts/index.json"
-          receipt="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["receipts"][-1])' \
-            "$pin_root/provenance/mirror/receipts/index.json")"
-          [[ "$receipt" =~ ^provenance/mirror/receipts/[A-Za-z0-9._-]+\.json$ ]] || { echo "::error::receipt has an unexpected form"; exit 1; }
-          git show "$SOURCE_COMMIT:$receipt" > "$pin_root/$receipt"
+          python3 -I scripts/sdk_release_matrix.py materialize-pin
 
       - name: Fetch and verify the pinned Pulp view-audio archive
         shell: bash
@@ -205,33 +195,26 @@ jobs:
             --checksums "$input/SHA256SUMS" --json \
             > "$RUNNER_TEMP/trusted-sdk-verification.json"
           python3 - <<'PY'
-          import json, os
+          import os, sys
           from pathlib import Path
-          value = json.loads(Path(os.environ["RUNNER_TEMP"]).joinpath(
-              "trusted-sdk-verification.json").read_text())
-          expected = {
-              "schema": "vellum.sdk-artifact-verification.v1",
-              "ok": True,
-              "artifact": os.environ["RELEASE_ARCHIVE"],
-              "framework_version": os.environ["RELEASE_VERSION"],
-              "cli_version": os.environ["RELEASE_VERSION"],
-              "source_commit": os.environ["SOURCE_COMMIT"],
-              "source_tree_clean": True,
-              "target": os.environ["RELEASE_PLATFORM"],
-              "contamination_free": True,
-          }
-          for key, expected_value in expected.items():
-              if value.get(key) != expected_value:
-                  raise SystemExit(f"trusted SDK {key} differs: {value.get(key)!r}")
+          sys.path.insert(0, "scripts")
+          from sdk_release_matrix import read_json, assess_sdk, RECEIPTS
+          root = Path(os.environ["RUNNER_TEMP"])
+          value = read_json(root / "trusted-sdk-verification.json")
+          assess_sdk(value, RECEIPTS[0][1], value["sha256"], os.environ["RELEASE_VERSION"],
+                     os.environ["RELEASE_PLATFORM"], os.environ["SOURCE_COMMIT"])
           PY
           python3 scripts/build_sterile_acceptance_bundle.py \
             --output "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz" --json \
             > "$RUNNER_TEMP/trusted-sterile-bundle.json"
           # Same tar stream, not same gzip bytes: the two runners' zlib builds
           # may compress identical input differently.
-          python3 -I scripts/build_sterile_acceptance_bundle.py --compare \
+          if ! python3 -I scripts/build_sterile_acceptance_bundle.py --compare \
             "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz" \
-            "$input/vellum-sterile-acceptance.tar.gz"
+            "$input/vellum-sterile-acceptance.tar.gz"; then
+            echo "::error::Source sterile payload does not match this run's pinned controls. A retry needs an existing compatible SDK release run and retained inputs."
+            exit 1
+          fi
           mkdir "$RUNNER_TEMP/trusted-sterile"
           tar -xzf "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz" \
             -C "$RUNNER_TEMP/trusted-sterile"
@@ -240,11 +223,11 @@ jobs:
           view_audio="$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a"
           test "$VELLUM_VIEW_AUDIO_ARCHIVE" = "$view_audio"
           view_audio_expected="$(
-            python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive_sha256"])' \
+            python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["archive_sha256"])' \
               "$RUNNER_TEMP/pulp-view-audio-archive.json"
           )"
           view_audio_source="$(
-            python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive_sha256"])' \
+            python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["archive_sha256"])' \
               "$input/pulp-view-audio-archive.json"
           )"
           test "$(shasum -a 256 "$view_audio" | awk '{print $1}')" = "$view_audio_expected"
@@ -261,30 +244,18 @@ jobs:
             --output "$RUNNER_TEMP/trusted-sdk-installed-validation.json" \
             --json > "$RUNNER_TEMP/trusted-sdk-installed-validation.stdout.json"
           python3 - <<'PY'
-          import json, os
+          import os, sys, tarfile
           from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from sdk_release_matrix import read_json, verify_sdk_receipts
           root = Path(os.environ["RUNNER_TEMP"])
-          value = json.loads((root / "trusted-sdk-installed-validation.json").read_text())
-          artifact = json.loads((root / "trusted-sdk-verification.json").read_text())
-          expected = {
-              "schema": "vellum.installed-sdk-validation.v1",
-              "ok": True,
-              "artifact": artifact["artifact"],
-              "artifact_sha256": artifact["sha256"],
-              "framework_version": artifact["framework_version"],
-              "cli_version": artifact["cli_version"],
-              "source_commit": artifact["source_commit"],
-              "source_tree_clean": True,
-              "target": artifact["target"],
-              "gpu_claims_required": True,
-          }
-          for key, expected_value in expected.items():
-              if value.get(key) != expected_value:
-                  raise SystemExit(f"trusted installed SDK {key} differs")
-          if not value.get("checks") or not all(value["checks"].values()):
-              raise SystemExit("trusted installed SDK checks are incomplete")
-          if not value.get("mirror") or value["mirror"]["inertness"].get("inert") is not True:
-              raise SystemExit("trusted installed SDK has no mirror inertness proof")
+          artifact = read_json(root / "trusted-sdk-verification.json")
+          with tarfile.open(root / "gpu" / os.environ["RELEASE_ARCHIVE"], "r:gz") as archive:
+              verify_sdk_receipts(root, os.environ["RELEASE_VERSION"], os.environ["RELEASE_PLATFORM"],
+                                  os.environ["SOURCE_COMMIT"], artifact["sha256"], archive,
+                                  root / "release-source-pin",
+                                  source_fetch_receipt=root / "gpu/pulp-view-audio-archive.json",
+                                  view_audio_dir=root / "pulp-view-audio")
           PY
 
       - name: Hold the gpu-runtime archive to the release source
@@ -321,7 +292,9 @@ jobs:
       - name: Retain trusted SDK validation
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-trusted-sdk-validation-${{ matrix.platform }}
+          # One bundle per platform and attempt, never overwritten: the finalizer
+          # selects the newest, and an earlier attempt's bundle stays as evidence.
+          name: vellum-trusted-sdk-validation-${{ matrix.platform }}-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/trusted-sdk-verification.json
             ${{ runner.temp }}/trusted-sdk-installed-validation.json
@@ -351,7 +324,7 @@ jobs:
       - name: Check out trusted finalizer controls
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -361,7 +334,18 @@ jobs:
           pattern: vellum-trusted-sdk-validation-*
           path: ${{ runner.temp }}/trusted
 
+      - name: Select the validation bundle for each leg
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/sdk_release_matrix.py select-validation
+
       - name: Load validated release coordinates
+        env:
+          TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
+          TRIGGER_RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
+          TRIGGER_SOURCE_COMMIT: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
@@ -379,8 +363,13 @@ jobs:
           import json, os, re, sys
           from pathlib import Path
 
-          value = json.loads(Path(sys.argv[1]).read_text())
-          if set(value) != {
+          def no_repeats(pairs):
+              if len({key for key, _ in pairs}) != len(pairs):
+                  raise SystemExit("trusted release source repeats a member")
+              return dict(pairs)
+
+          value = json.loads(Path(sys.argv[1]).read_text(), object_pairs_hook=no_repeats)
+          if not isinstance(value, dict) or set(value) != {
               "schema", "source_run_id", "release_tag", "source_commit",
               "tag_object_sha",
           }:
@@ -388,7 +377,7 @@ jobs:
           if value["schema"] != "vellum.trusted-release-source.v1":
               raise SystemExit("trusted release source schema differs")
           source_run_id = value["source_run_id"]
-          if not isinstance(source_run_id, int) or source_run_id <= 0:
+          if type(source_run_id) is not int or source_run_id <= 0:
               raise SystemExit("trusted release source run id is invalid")
           release_tag = value["release_tag"]
           release = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)", release_tag) if isinstance(release_tag, str) else None
@@ -414,6 +403,13 @@ jobs:
                   r"[0-9a-f]{40}", coordinates[name]
               ):
                   raise SystemExit(f"trusted release {name.lower()} is invalid")
+          for field, expected in (
+              ("source_run_id", "TRIGGER_RUN_ID"),
+              ("release_tag", "TRIGGER_RELEASE_TAG"),
+              ("source_commit", "TRIGGER_SOURCE_COMMIT"),
+          ):
+              if str(value[field]) != os.environ[expected]:
+                  raise SystemExit(f"trusted release {field} differs from triggering workflow run")
           with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
               for name, coordinate in coordinates.items():
                   output.write(f"{name}={coordinate}\n")
@@ -531,6 +527,7 @@ jobs:
             > "$RUNNER_TEMP/trusted/install.sh"
           git show "$SOURCE_COMMIT:scripts/install_core.py" \
             > "$RUNNER_TEMP/trusted/install_core.py"
+          python3 -I scripts/sdk_release_matrix.py materialize-pin
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform artifact; do
             gpu="$RUNNER_TEMP/gpu/$platform"
@@ -558,12 +555,20 @@ jobs:
           # The gpu-runtime archive is published with its own checksum file,
           # written here from the bytes this job publishes after they are bound
           # to the record the validation job wrote at the release source.
+          # The renderer lock and CMake pin are read from the release source
+          # commit, so the record cannot name pins the tagged source never held.
+          pins="$RUNNER_TEMP/release-source-gpu-pins"
+          mkdir -p "$pins/gpu-runtime"
+          for pin in renderer-lock.json cmake-lock.json; do
+            git show "$SOURCE_COMMIT:gpu-runtime/$pin" > "$pins/gpu-runtime/$pin"
+          done
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
             trusted="$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-$platform"
             python3 -I scripts/verify_gpu_runtime_release.py finalize \
               --gpu-dir "$RUNNER_TEMP/gpu/$platform" \
               --record "$trusted/trusted-gpu-runtime-verification.json" \
+              --source-pins "$pins" \
               --version "$RELEASE_VERSION" --platform "$platform" --source-commit "$SOURCE_COMMIT" \
               --output "$trusted/vellum-gpu-runtime.sha256"
           done <<< "$legs"
@@ -805,7 +810,7 @@ jobs:
           elif [ "$select_status" -ne 0 ]; then
             exit "$select_status"
           fi
-          release_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$RUNNER_TEMP/release.json")"
+          release_id="$(python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["id"])' "$RUNNER_TEMP/release.json")"
           replace_asset() {
             local name="$1" path="$2" existing_id
             gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$RUNNER_TEMP/release.json"
@@ -913,7 +918,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-immutable-sdk-release
+          # Keep prepublication receipts when a retry only verifies the immutable release.
+          name: vellum-immutable-sdk-release${{ github.run_attempt > 1 && format('-attempt-{0}', github.run_attempt) || '' }}
           path: |
             ${{ runner.temp }}/source-run.json
             ${{ runner.temp }}/source-run-jobs.json

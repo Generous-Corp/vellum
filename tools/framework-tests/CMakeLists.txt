@@ -4,6 +4,14 @@
 # unit's public include roots, the rendered build info and the pinned CHOC
 # headers, the same set tools/mirror/VellumMirror.cmake installs.
 
+# Set the default before creating targets so the helper and standalone tests
+# use the same slices as the configured macOS build.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(CMAKE_OSX_ARCHITECTURES arm64)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_ARCHITECTURES)
+    set(CMAKE_OSX_ARCHITECTURES "${CMAKE_HOST_SYSTEM_PROCESSOR}")
+endif()
+
 set(_vellum_framework_test_includes
     ${_vellum_mirror_public_includes}
     "${VELLUM_MIRROR_BUILD_INFO_DIR}"
@@ -1015,6 +1023,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-wheel PROPERTIES TIMEOUT 60)
 
+    vellum_add_framework_test(plugin-view-host-prewarm
+        SOURCES plugin_view_host_prewarm_test.mm
+        UNITS Vellum::MirrorView_core Vellum::MirrorCanvas)
+    target_link_libraries(vellum-framework-plugin-view-host-prewarm-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-prewarm PROPERTIES TIMEOUT 60)
+
     # The plug-in view host leaves the keyboard to the DAW unless a text field
     # needs it; the window is never ordered in.
     vellum_add_framework_test(plugin-view-host-key-ownership
@@ -1083,6 +1098,7 @@ else()
         macos_window_host_accessibility_test.mm
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
         plugin_view_host_native_child_test.mm
+        plugin_view_host_prewarm_test.mm
         plugin_view_host_key_ownership_test.mm
         plugin_view_host_text_input_frameworks_test.mm
         plugin_view_host_key_contract_test.mm

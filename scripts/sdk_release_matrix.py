@@ -7,26 +7,52 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+import shutil
+import subprocess
 import sys
 import tarfile
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+SUPPORT_ROOT = SCRIPT_DIR / "sterile-support"
+if not SUPPORT_ROOT.is_dir():
+    SUPPORT_ROOT = SCRIPT_DIR.parent
+sys.path.insert(0, str(SUPPORT_ROOT / "tools/mirror"))
+sys.path.insert(0, str(SCRIPT_DIR))
+from install_core import InstallError, RUNTIME_IMAGES_MANIFEST, runtime_images  # noqa: E402
+from verify_mirror_inertness import (  # noqa: E402
+    DEBTS, DEBT_SPELLINGS, LIBRARY_GLOBS, NAME_DEBTS, REFERENCE_DEBTS,
+    SCHEMA as INERTNESS_SCHEMA, has_complete_plugin_view_host_exports,
+)
 
 
 ARCHIVES = ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk")
 INSTALLERS = ("install.sh", "install_core.py")
 LEGACY_PLATFORM = "darwin-arm64"
+PULP_REPOSITORY = "Generous-Corp/pulp"
+
+
+def reject_duplicates(pairs: list[tuple[str, object]]) -> dict:
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("duplicate key in the release matrix")
+    return dict(pairs)
 
 
 def legs(matrix: str) -> list[tuple[str, str]]:
-    value = json.loads(matrix)
-    entries = value["include"]
+    value = json.loads(matrix, object_pairs_hook=reject_duplicates)
+    entries = value.get("include") if isinstance(value, dict) else None
     if set(value) != {"include"} or not isinstance(entries, list) or not entries:
         raise ValueError("expected a nonempty release matrix")
+    if not all(isinstance(entry, dict) and set(entry) == {"platform", "source_artifact"}
+               for entry in entries):
+        raise ValueError("each release matrix entry needs exactly platform and source_artifact")
     result = []
     for entry in entries:
         platform, artifact = entry["platform"], entry["source_artifact"]
-        if (not re.fullmatch(r"[a-z0-9]+-[a-z0-9_]+", platform)
+        if (not isinstance(platform, str) or not isinstance(artifact, str)
+                or not re.fullmatch(r"[a-z0-9]+-[a-z0-9_]+", platform)
                 or not re.fullmatch(r"vellum-gpu-[a-z0-9_-]+-evidence", artifact)):
             raise ValueError("invalid release matrix entry")
         result.append((platform, artifact))
@@ -37,6 +63,31 @@ def legs(matrix: str) -> list[tuple[str, str]]:
 
 def trusted_leg(root: Path, platform: str) -> Path:
     return root / "trusted" / f"vellum-trusted-sdk-validation-{platform}"
+
+
+def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dict[str, int]:
+    """Bind each leg to the newest validation bundle uploaded by this run.
+
+    A validation upload is named by platform and attempt, so a rerun that
+    includes validation keeps the earlier bundles and a finalizer-only retry
+    finds the bundle its predecessor used. The selected bundle is copied to the
+    leg's canonical path, which every later finalizer step reads."""
+    if type(run_attempt) is not int or run_attempt < 1:
+        raise ValueError("the workflow run attempt is invalid")
+    selected = {}
+    for platform in platforms:
+        canonical = trusted_leg(root, platform)
+        if canonical.exists() or canonical.is_symlink():
+            raise ValueError(f"the {platform} validation bundle is already selected")
+        pattern = re.compile(re.escape(canonical.name) + r"-attempt-([1-9][0-9]*)")
+        attempts = {int(match[1]): path for path in canonical.parent.iterdir()
+                    if (match := pattern.fullmatch(path.name)) and path.is_dir() and not path.is_symlink()}
+        attempts = {attempt: path for attempt, path in attempts.items() if attempt <= run_attempt}
+        if not attempts:
+            raise ValueError(f"no validation bundle for {platform} by attempt {run_attempt}")
+        selected[platform] = max(attempts)
+        shutil.copytree(attempts[selected[platform]], canonical, symlinks=False)
+    return selected
 
 
 def archives(version: str, platform: str) -> tuple[str, ...]:
@@ -79,7 +130,302 @@ def write_checksums(root: Path, version: str, platforms: list[str]) -> None:
 
 
 def read_json(path: Path) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))
+    """Read a receipt object, refusing a repeated member that a last-wins read would hide."""
+    value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicates)
+    if not isinstance(value, dict):
+        raise ValueError(f"{path.name} is not a JSON object")
+    return value
+
+
+def materialize_release_pin(source: str, pin_root: Path) -> None:
+    from fetch_view_audio_archive import DESCRIPTOR_PATH, INDEX_PATH, newest_receipt_path
+
+    if not re.fullmatch(r"[0-9a-f]{40}", source):
+        raise ValueError("SOURCE_COMMIT is not a full commit")
+
+    def copy(relative: str) -> None:
+        result = subprocess.run(["git", "show", f"{source}:{relative}"], check=True, stdout=subprocess.PIPE)
+        destination = pin_root / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(result.stdout)
+
+    copy(INDEX_PATH)
+    copy(newest_receipt_path(read_json(pin_root / INDEX_PATH)))
+    copy(DESCRIPTOR_PATH)
+
+
+# The receipts the trusted validation job writes, by file name: the schema each
+# must carry, and the key that holds the archive digest.
+RECEIPTS = (("trusted-sdk-verification.json", "vellum.sdk-artifact-verification.v1", "sha256"),
+            ("trusted-sdk-installed-validation.json", "vellum.installed-sdk-validation.v1",
+             "artifact_sha256"))
+
+
+# Matched to validate_installed_sdk.py's emitted checks; the fixture reads that producer independently.
+INSTALLED_CHECKS = set("""checksum_and_payload_manifest runner_has_no_framework_checkout artifact_contamination_scan
+clean_prefix_install transactional_exact_reinstall transactional_install_verification
+transactional_uninstall_preserves_unrelated installed_artifact_identity installed_cli_identity
+installed_tree_contamination_scan relocatable_cmake_package gpu_authoring_ui_payload native_backend_payload
+installed_diagnose_gpu custom_component_abi installed_mirror_units installed_mirror_consumer
+installed_mirror_phase6_debts_inert installed_mirror_single_skia_provider installed_rmlui_consumer
+installed_rmlui_missing_package_refused sterile_consumer_configure sterile_consumer_build
+sterile_consumer_test project_created_by_installed_cli installed_blank_template_selected
+project_lock_matches_sdk project_lock_pins_artifact_sha installed_cli_doctor installed_cli_import
+installed_cli_reimport active_reimport_revision authored_behavior_survives_reimport
+installed_cli_pulp_zip_create_from installed_imported_template_selected installed_pulp_zip_snapshot
+native_capability_claim_consistent installed_native_build installed_native_finite_run
+installed_native_scenario installed_phase3_unchanged_scenario installed_imported_design_bundle
+installed_native_capture installed_native_montage installed_native_package web_backend_payload
+installed_web_build installed_web_real_chrome_scenario installed_web_run_instructions
+installed_web_reproducible_package installed_web_exact_wasm installed_sdk_local_node
+installed_web_same_source_imported_behavior installed_phase3_browser_scenario installed_custom_cpp_component
+installed_cpp_component_template_selected""".split())
+INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
+name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())
+
+
+def success_checks(value: object, required: set[str]) -> bool:
+    return isinstance(value, dict) and set(value) == required and all(v is True for v in value.values())
+
+
+def nonempty_strings(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
+
+
+def positive_count(value: object) -> bool:
+    return type(value) is int and value > 0
+
+
+def check_mirror_evidence(evidence: object) -> None:
+    if not isinstance(evidence, dict) or set(evidence) != {
+        "compile_commands", "depfiles", "package_headers", "view_headers_in_package", "images",
+        "view_audio_floor_symbols",
+    }:
+        raise ValueError("SDK mirror inspection evidence fields differ")
+    if (not all(positive_count(evidence[key]) for key in (
+            "compile_commands", "depfiles", "package_headers", "view_audio_floor_symbols"))
+            or evidence["depfiles"] < evidence["compile_commands"]
+            or type(evidence["view_headers_in_package"]) is not int
+            or not 0 <= evidence["view_headers_in_package"] <= evidence["package_headers"]):
+        raise ValueError("SDK mirror inspection counts are inconsistent")
+    images = evidence["images"]
+    if (not isinstance(images, dict) or len(images) < 2
+            or not all(isinstance(name, str) and name.strip() and Path(name).name == name and positive_count(count)
+                       for name, count in images.items())):
+        raise ValueError("SDK mirror inspection image names or counts are invalid")
+    libraries = {name for name in images if any(Path(name).match(pattern) for pattern in LIBRARY_GLOBS)}
+    if not 0 < len(libraries) < len(images):
+        raise ValueError("SDK mirror inspection must cover the consumer and packaged libraries")
+
+
+def check_mirror_debts(mirror: dict, proof: dict) -> None:
+    includes = mirror["debt_probe_includes"]
+    spellings = {header for headers in DEBT_SPELLINGS.values() for header in headers}
+    evidence = proof["evidence"]
+    if (not nonempty_strings(includes) or includes != sorted(set(includes))
+            or not set(includes) <= spellings or len(includes) > evidence["view_headers_in_package"]):
+        raise ValueError("SDK mirror debt probe includes are invalid")
+    debts = proof["debts"]
+    if not isinstance(debts, dict) or set(debts) != set(DEBTS):
+        raise ValueError("SDK mirror header debt coverage differs")
+    compiled_by = set()
+    for key, debt in debts.items():
+        if not isinstance(debt, dict) or set(debt) != {"header", "header_in_package", "compiled_by"}:
+            raise ValueError(f"SDK mirror header debt fields differ for {key}")
+        shipped = any(header in includes for header in DEBT_SPELLINGS[key])
+        units = debt["compiled_by"]
+        if (debt["header"] != DEBTS[key] or debt["header_in_package"] is not shipped
+                or not nonempty_strings(units) or units != sorted(set(units))
+                or bool(units) is not shipped):
+            raise ValueError(f"SDK mirror header debt coverage is inconsistent for {key}")
+        compiled_by.update(units)
+    if len(compiled_by) > evidence["depfiles"]:
+        raise ValueError("SDK mirror header debts name more translation units than inspected")
+
+    definitions = NAME_DEBTS | REFERENCE_DEBTS
+    debts = proof["name_debts"]
+    if not isinstance(debts, dict) or set(debts) != set(definitions):
+        raise ValueError("SDK mirror symbol debt coverage differs")
+    for key, definition in definitions.items():
+        debt = debts[key]
+        if not isinstance(debt, dict) or set(debt) != set(definition) | {"matched", "symbols"}:
+            raise ValueError(f"SDK mirror symbol debt fields differ for {key}")
+        symbols = debt["symbols"]
+        if (any(debt[field] != expected for field, expected in definition.items())
+                or not nonempty_strings(symbols) or type(debt["matched"]) is not int
+                or debt["matched"] != len(symbols) or (key in REFERENCE_DEBTS and symbols)):
+            raise ValueError(f"SDK mirror symbol debt is inconsistent for {key}")
+        for symbol in symbols:
+            image, _, name = symbol.partition(": ")
+            if image not in evidence["images"] or not re.search(definition["pattern"], name):
+                raise ValueError(f"SDK mirror symbol debt lacks inspection evidence for {key}")
+
+
+def check_mirror(mirror: object) -> None:
+    if not isinstance(mirror, dict) or set(mirror) != {
+        "export_id", "origin_commit", "mirror_sha", "consumer_output", "consumer_ran",
+        "two_providers_refused", "inertness", "debt_probe_includes",
+    }:
+        raise ValueError("SDK mirror receipt fields differ")
+    if (mirror["consumer_ran"] is not True or mirror["two_providers_refused"] is not True
+            or not isinstance(mirror["consumer_output"], str)
+            or not mirror["consumer_output"].startswith("mirror consumer: ok")
+            or not isinstance(mirror["export_id"], str) or not mirror["export_id"].strip()
+            or any(not isinstance(mirror[key], str) or not re.fullmatch(r"[0-9a-f]{40}", mirror[key])
+                   for key in ("origin_commit", "mirror_sha"))):
+        raise ValueError("SDK mirror receipt has incomplete consumer evidence")
+    proof = mirror["inertness"]
+    if not isinstance(proof, dict) or set(proof) != {
+        "schema", "inert", "export_id", "pulp_sha", "mirror_sha", "packaged_units",
+        "debts", "name_debts", "symbol_rule", "checks", "evidence", "findings",
+    }:
+        raise ValueError("SDK mirror inertness proof fields differ")
+    units, findings = proof["packaged_units"], proof["findings"]
+    if (proof["schema"] != INERTNESS_SCHEMA or proof["inert"] is not True
+            or proof["symbol_rule"] != "view_audio_symbol_floor"
+            or not units or not nonempty_strings(units) or units != sorted(units)
+            or not success_checks(proof["checks"], INERT_CHECKS)
+            or not isinstance(findings, dict) or set(findings) != INERT_CHECKS
+            or any(v != [] for k, v in findings.items() if k != "plugin-view-host-exports")
+            or not nonempty_strings(findings["plugin-view-host-exports"])
+            or not has_complete_plugin_view_host_exports(findings["plugin-view-host-exports"])
+            or any(mirror[k] != proof[v] for k, v in (
+                ("export_id", "export_id"), ("origin_commit", "pulp_sha"), ("mirror_sha", "mirror_sha")))):
+        raise ValueError("SDK mirror receipt has incomplete inertness proof")
+    check_mirror_evidence(proof["evidence"])
+    check_mirror_debts(mirror, proof)
+
+
+def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: str, commit: str,
+               artifact: dict | None = None) -> None:
+    """Check the SDK producer's recorded evidence."""
+    if not isinstance(record, dict):
+        raise ValueError("SDK receipt is not an object")
+    installed = schema == RECEIPTS[1][1]
+    key = "artifact_sha256" if installed else "sha256"
+    expected = {"schema": schema, "ok": True, "source_tree_clean": True, key: digest,
+                "artifact": archives(version, platform)[0], "target": platform, "source_commit": commit,
+                "framework_version": version, "cli_version": version}
+    fields = set(expected) | {"claims"} | ({"gpu_claims_required", "checks", "mirror", "rmlui"} if installed else
+                                         {"file_count", "contamination_free", "contamination_findings"})
+    if set(record) != fields:
+        raise ValueError("SDK receipt fields differ from the producer")
+    if record.get("framework_version") != version or record.get("cli_version") != version:
+        raise ValueError("SDK receipt version differs from the release")
+    if any(type(record.get(k)) is not type(v) or record[k] != v for k, v in expected.items()):
+        raise ValueError("SDK receipt differs from the release")
+    claims = record.get("claims")
+    commands = claims
+    for member in ("targets", "macos", "commands"):
+        commands = commands.get(member, {}) if isinstance(commands, dict) else {}
+    commands = commands if isinstance(commands, dict) else {}
+    if platform != LEGACY_PLATFORM or not isinstance(claims, dict) or claims.get("gpu_renderer") is not True or any(
+        commands.get(k) is not True for k in ("build", "run", "test", "capture", "package")
+    ):
+        raise ValueError("SDK receipt lacks the required target profile")
+    if installed:
+        if artifact is None or json.dumps(claims, sort_keys=True, allow_nan=False) != json.dumps(
+            artifact.get("claims"), sort_keys=True, allow_nan=False
+        ):
+            raise ValueError("SDK receipt claims differ from the verified artifact")
+        check_mirror(record["mirror"])
+        rmlui = record["rmlui"]
+        if (record.get("gpu_claims_required") is not True or not success_checks(record.get("checks"), INSTALLED_CHECKS)
+                or not isinstance(rmlui, dict) or rmlui.get("consumer_ran") is not True
+                or rmlui.get("missing_package_refused") is not True
+                or not isinstance(rmlui.get("consumer_output"), str)
+                or not rmlui["consumer_output"].startswith("installed VellumRmlUi soft render ok")):
+            raise ValueError("SDK receipt has incomplete installed checks")
+    elif (record.get("contamination_free") is not True or record.get("contamination_findings") != []
+          or type(record.get("file_count")) is not int or record["file_count"] <= 0):
+        raise ValueError("SDK receipt has incomplete artifact checks")
+
+
+def archived_debt_includes(installed_paths: list[PurePosixPath]) -> list[str]:
+    """The debt header spellings the archive ships, by the producer's path rules."""
+    shipped = set()
+    for debt, spellings in DEBT_SPELLINGS.items():
+        name = PurePosixPath(DEBTS[debt]).name
+        for path in installed_paths:
+            if path.name == name:
+                shipped.update(header for header in spellings if path.as_posix().endswith(f"/include/{header}"))
+    return sorted(shipped)
+
+
+def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Path) -> None:
+    proof = mirror["inertness"]
+    export = read_json(export_path)
+    units = sorted(unit["name"] for unit in export["units"])
+    if (proof["packaged_units"] != units or any(proof[key] != export[key] for key in
+            ("export_id", "pulp_sha", "mirror_sha"))):
+        raise ValueError("SDK mirror export identity or units differ from the release source")
+
+    installed_paths = [PurePosixPath(member.name) for member in archive.getmembers() if member.isfile()]
+    if mirror["debt_probe_includes"] != archived_debt_includes(installed_paths):
+        raise ValueError("SDK mirror debt probe includes differ from the debt headers the archive ships")
+    mirror = PurePosixPath("sdk/mirror")
+    receipts = [path for path in installed_paths
+                if path.parent == mirror / "share/provenance" and path.suffix == ".json"]
+    if receipts != [mirror / "share/provenance" / export_path.name]:
+        raise ValueError("SDK archive mirror export receipt coverage differs")
+    expected = export_path.read_bytes()
+    with archive.extractfile(receipts[0].as_posix()) as stream:
+        if stream.read(len(expected) + 1) != expected:
+            raise ValueError("SDK archive mirror export receipt differs from the release source")
+
+    manifest_path = PurePosixPath("sdk") / RUNTIME_IMAGES_MANIFEST
+    manifest = None
+    if manifest_path in installed_paths:
+        with archive.extractfile(manifest_path.as_posix()) as stream:
+            manifest = stream.read()
+        json.loads(manifest, object_pairs_hook=reject_duplicates)
+    images = {PurePosixPath("sdk") / name for name in runtime_images(manifest).values()}
+    libraries = {path for path in installed_paths if path.parent == mirror / "lib"
+                 and any(path.match(pattern) for pattern in LIBRARY_GLOBS)}
+    image_paths = libraries | images
+    expected_images = {path.name for path in image_paths} | {"vellum-mirror-consumer"}
+    if len(expected_images) != len(image_paths) + 1:
+        raise ValueError("SDK mirror inspection has duplicate image basenames")
+    if not images.issubset(installed_paths) or set(proof["evidence"]["images"]) != expected_images:
+        raise ValueError("SDK mirror inspection images differ from the installed package and consumer")
+
+
+def check_view_audio_receipt(record: dict, descriptor: dict, descriptor_sha256: str,
+                             output_dir: Path | None) -> None:
+    from fetch_view_audio_archive import fetch_receipt
+
+    archive = record.get("archive")
+    if not isinstance(archive, str):
+        raise ValueError("view-audio fetch receipt has no archive path")
+    parent = Path(archive).parent
+    if (not parent.is_absolute() or ".." in parent.parts or parent.name != "pulp-view-audio"
+            or (output_dir is not None and parent != output_dir.resolve())):
+        raise ValueError("view-audio fetch receipt names an unexpected output directory")
+    expected = fetch_receipt(descriptor, descriptor_sha256, parent)
+    if set(record) != set(expected) or any(type(record[key]) is not type(value) or record[key] != value
+                                          for key, value in expected.items()):
+        raise ValueError("view-audio fetch receipt differs from the release source descriptor")
+
+
+def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str, digest: str,
+                        archive: tarfile.TarFile, pin_root: Path, *, source_fetch_receipt: Path,
+                        view_audio_dir: Path | None = None) -> None:
+    from fetch_view_audio_archive import Mismatch, Unusable, check_descriptor
+
+    artifact_name, artifact_schema, _ = RECEIPTS[0]
+    installed_name, installed_schema, _ = RECEIPTS[1]
+    artifact = read_json(trusted / artifact_name)
+    assess_sdk(artifact, artifact_schema, digest, version, platform, commit)
+    installed = read_json(trusted / installed_name)
+    assess_sdk(installed, installed_schema, digest, version, platform, commit, artifact)
+    try:
+        descriptor, descriptor_sha256 = check_descriptor(pin_root, PULP_REPOSITORY)
+        check_view_audio_receipt(read_json(trusted / "pulp-view-audio-archive.json"),
+                                 descriptor, descriptor_sha256, view_audio_dir)
+        check_view_audio_receipt(read_json(source_fetch_receipt), descriptor, descriptor_sha256, None)
+        check_mirror_install(installed["mirror"], archive, pin_root / descriptor["export_receipt"])
+    except (InstallError, Mismatch, Unusable) as error:
+        raise ValueError(str(error)) from error
 
 
 def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
@@ -88,13 +434,6 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     archive = gpu / archives(version, platform)[0]
     archive_line = checksum_line(archive)
     digest = archive_line.split()[0]
-    for name, key in (("trusted-sdk-verification.json", "sha256"),
-                      ("trusted-sdk-installed-validation.json", "artifact_sha256")):
-        record = read_json(trusted / name)
-        if (record[key], record["target"], record["artifact"], record["source_commit"]) != (
-            digest, platform, archive.name, commit
-        ):
-            raise ValueError(f"{platform} archive differs from {name}")
     lines = [archive_line]
     for name in INSTALLERS:
         line = checksum_line(root / "trusted" / name)
@@ -110,34 +449,118 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     if evidence["source_commit"] != commit or not isinstance(evidence["output"], str):
         raise ValueError("web payload evidence source differs")
     with tarfile.open(archive, "r:gz") as handle:
+        verify_sdk_receipts(trusted, version, platform, commit, digest, handle, root / "release-source-pin",
+                            source_fetch_receipt=gpu / "pulp-view-audio-archive.json")
         matches = [member for member in handle.getmembers() if member.name == "web/manifest.json"]
         if len(matches) != 1 or not matches[0].isfile():
             raise ValueError("SDK archive web manifest coverage differs")
         with handle.extractfile(matches[0]) as stream:
-            manifest = json.load(stream)
-    if {key: evidence[key] for key in evidence if key != "output"} != manifest:
+            manifest = json.loads(stream.read().decode("utf-8"), object_pairs_hook=reject_duplicates)
+    # JSON serialization preserves boolean versus numeric values at every depth.
+    staged = {key: evidence[key] for key in evidence if key != "output"}
+    if json.dumps(staged, sort_keys=True, allow_nan=False) != json.dumps(
+        manifest, sort_keys=True, allow_nan=False
+    ):
         raise ValueError("published web payload evidence differs from SDK archive")
     (trusted / "web-payload.json").write_text(
         json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
 
 
+TRUST_SCHEMA = "vellum.release-trust.v1"
+# The release signer both workflow verifier calls pin with --expected-principal
+# and --expected-fingerprint; test_ci_runner_policy holds the workflow to these.
+TRUST_PRINCIPAL = "vellum-release-ci"
+TRUST_FINGERPRINT = "SHA256:yPC5V994gP+0WBk2haLnDFFr6b4pNRcWIB3GbBv34k8"
+TRUST_BINDINGS = (("repository", "GITHUB_REPOSITORY"), ("tag", "RELEASE_TAG"),
+                  ("source_commit", "SOURCE_COMMIT"), ("tag_object_sha", "VALIDATED_TAG_OBJECT_SHA"))
+# The verifier's (scripts/verify_release_tag.py) complete record: every field,
+# the constant sub-records it writes, and the signer evidence it adds.
+TRUST_FIELDS = {
+    "schema", "repository", "source_commit", "tag", "tag_object_sha", "tag_object_type",
+    "peeled_commit", "trusted_release_signer", "github_actions_build_attestation",
+    "github_immutable_release_attestation", "retained_controls",
+}
+TRUST_BUILD_ATTESTATION = {
+    "status": "not-generated",
+    "reason_code": "release-workflow-does-not-generate-build-attestations",
+    "documentation": ("https://docs.github.com/en/code-security/getting-started/"
+                      "github-security-features#artifact-attestations"),
+}
+TRUST_IMMUTABLE_ATTESTATION = {
+    "status": "required",
+    "documentation": ("https://docs.github.com/en/code-security/concepts/"
+                      "supply-chain-security/immutable-releases"),
+}
+TRUST_CONTROLS = [
+    "trusted-ssh-signed-annotated-tag-bound-to-source-commit",
+    "remote-tag-object-rechecked-before-release-mutation",
+    "same-run-byte-repeatability-bound-to-source-commit",
+    "github-immutable-release-attestation",
+    "github-release-asset-digests",
+    "sha256sums",
+    "sterile-installed-sdk-validation",
+]
+
+
+read_trust = read_json
+
+def check_trust(trust: dict, source: str) -> None:
+    """Accept only the verifier's complete record, bound to this release's coordinates."""
+    if trust.get("schema") != TRUST_SCHEMA or set(trust) != TRUST_FIELDS:
+        raise ValueError(f"{source} is not a complete {TRUST_SCHEMA} record")
+    for field, variable in TRUST_BINDINGS:
+        if trust[field] != os.environ[variable]:
+            raise ValueError(f"{source} {field} differs from the validated release {variable}")
+    if trust["peeled_commit"] != trust["source_commit"] or trust["tag_object_type"] != "tag":
+        raise ValueError(f"{source} does not bind the annotated tag to the source commit")
+    signer = trust["trusted_release_signer"]
+    if (not isinstance(signer, dict) or set(signer) != {"principal", "ssh_fingerprint", "verification"}
+            or signer["principal"] != TRUST_PRINCIPAL
+            or signer["ssh_fingerprint"] != TRUST_FINGERPRINT
+            or not isinstance(signer["verification"], str)
+            or not re.search(
+                rf'^Good "git" signature for {re.escape(TRUST_PRINCIPAL)} with \S+ key '
+                rf'{re.escape(TRUST_FINGERPRINT)}$', signer["verification"], re.MULTILINE)):
+        raise ValueError(f"{source} lacks verification by the pinned release signer")
+    if (trust["github_actions_build_attestation"] != TRUST_BUILD_ATTESTATION
+            or trust["github_immutable_release_attestation"] != TRUST_IMMUTABLE_ATTESTATION
+            or trust["retained_controls"] != TRUST_CONTROLS):
+        raise ValueError(f"{source} differs from the verifier's retained controls")
+
+
 def bind_trust(root: Path, platforms: list[str]) -> None:
     path = root / "release-trust.json"
-    trust = read_json(path)
+    trust = read_trust(path)
+    check_trust(trust, "release trust")
     for platform in platforms:
-        leg_trust = read_json(trusted_leg(root, platform) / "validation-release-trust.json")
+        leg_trust = read_trust(trusted_leg(root, platform) / "validation-release-trust.json")
+        check_trust(leg_trust, f"{platform} release trust")
         if leg_trust != trust:
             raise ValueError(f"{platform} trust differs from the verified release tag")
-    trust["platforms"] = platforms
-    path.write_text(json.dumps(trust, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    if platforms == [LEGACY_PLATFORM]:
+        # A Darwin-only release keeps the verifier's bytes: a replay against the
+        # release the previous finalizer published compares this file's digest
+        # with the immutable asset, so rewriting it would make that differ.
+        return
+    path.write_text(json.dumps({**trust, "platforms": platforms}, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("legs", "assets", "checksums", "verify-sdk", "bind-trust"))
+    parser.add_argument("command", choices=("legs", "assets", "checksums", "verify-sdk", "bind-trust",
+                                            "materialize-pin", "select-validation"))
     parser.add_argument("--platform")
     args = parser.parse_args()
     try:
+        if args.command == "materialize-pin":
+            from fetch_view_audio_archive import Unusable
+
+            try:
+                materialize_release_pin(os.environ["SOURCE_COMMIT"], Path(os.environ["RUNNER_TEMP"]) / "release-source-pin")
+            except Unusable as error:
+                raise ValueError(str(error)) from error
+            return 0
         matrix = legs(os.environ["RELEASE_MATRIX"])
         platforms = [platform for platform, _ in matrix]
         if args.command == "legs":
@@ -147,6 +570,10 @@ def main() -> int:
         root = Path(os.environ["RUNNER_TEMP"])
         if args.command == "bind-trust":
             bind_trust(root, platforms)
+            return 0
+        if args.command == "select-validation":
+            for platform, attempt in select_validation(root, platforms, int(os.environ["RUN_ATTEMPT"])).items():
+                print(f"{platform} validation bundle: attempt {attempt}")
             return 0
         version = os.environ["RELEASE_VERSION"]
         if args.command == "assets":
@@ -158,7 +585,7 @@ def main() -> int:
             if args.platform not in platforms:
                 raise ValueError("SDK verification platform is outside the release matrix")
             verify_sdk(root, version, args.platform, os.environ["SOURCE_COMMIT"])
-    except (KeyError, OSError, TypeError, ValueError, tarfile.TarError) as error:
+    except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
         print(f"sdk-release-matrix: {error}", file=sys.stderr)
         return 1
     return 0

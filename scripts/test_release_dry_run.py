@@ -8,6 +8,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_dry_run as dry  # noqa: E402
+import sdk_release_matrix as matrix  # noqa: E402
 import verify_release_tag as vrt  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +29,24 @@ WORKFLOWS = ROOT / ".github/workflows"
 REPOSITORY = "Generous-Corp/vellum"
 DRY_TAG = "dry-run/v0.1.10/41-1"
 TAG_OBJECT = "c" * 40
+
+
+def signer_evidence() -> dict:
+    """The signer record verify_release_tag.py writes for the pinned release signer."""
+    return {"principal": matrix.TRUST_PRINCIPAL, "ssh_fingerprint": matrix.TRUST_FINGERPRINT,
+            "verification": f'Good "git" signature for {matrix.TRUST_PRINCIPAL} with ED25519 key '
+                            f'{matrix.TRUST_FINGERPRINT}'}
+
+
+def trust_record(tag: str = DRY_TAG, commit: str = "a" * 40, tag_object: str = TAG_OBJECT) -> dict:
+    """The complete record verify_release_tag.py writes."""
+    return {"schema": "vellum.release-trust.v1", "repository": REPOSITORY, "tag": tag,
+            "source_commit": commit, "tag_object_sha": tag_object, "peeled_commit": commit,
+            "tag_object_type": "tag",
+            "trusted_release_signer": signer_evidence(),
+            "github_actions_build_attestation": dict(matrix.TRUST_BUILD_ATTESTATION),
+            "github_immutable_release_attestation": dict(matrix.TRUST_IMMUTABLE_ATTESTATION),
+            "retained_controls": list(matrix.TRUST_CONTROLS)}
 
 
 def release_matrix(*platforms: str) -> str:
@@ -213,7 +234,7 @@ class PublishStep(unittest.TestCase):
         (trusted / "install.sh").write_bytes(b"#!/bin/sh\n")
         (trusted / "install_core.py").write_bytes(b"print(1)\n")
         (temp / "immutable-release-preflight.json").write_text("{}\n")
-        trust = {"source_commit": "a" * 40, "tag_object_sha": TAG_OBJECT}
+        trust = trust_record(tag)
         (temp / "release-trust.json").write_text(json.dumps(trust))
         for platform in platforms:
             gpu = temp / "gpu" / platform
@@ -231,7 +252,8 @@ class PublishStep(unittest.TestCase):
         env = github.env(RUNNER_TEMP=str(temp), RELEASE_TAG=tag, RELEASE_VERSION=version,
                          RELEASE_MATRIX=release_matrix(*platforms),
                          RELEASE_NAME="Vellum 0.1.10 experimental SDK (release dry run)",
-                         TAG_OBJECT_SHA=TAG_OBJECT)
+                         TAG_OBJECT_SHA=TAG_OBJECT, SOURCE_COMMIT="a" * 40,
+                         VALIDATED_TAG_OBJECT_SHA=TAG_OBJECT)
         for command in ("checksums", "bind-trust"):
             subprocess.run([sys.executable, "-I", "scripts/sdk_release_matrix.py", command],
                            cwd=ROOT, env=env, capture_output=True, text=True, check=True)
@@ -287,7 +309,11 @@ class PublishStep(unittest.TestCase):
         for name in ("install.sh", "install_core.py"):
             lines.append(f"{hashlib.sha256((root / 'trusted' / name).read_bytes()).hexdigest()}  {name}")
         self.assertEqual((root / "trusted/SHA256SUMS").read_text().splitlines(), sorted(lines))
-        self.assertEqual(json.loads((root / "release-trust.json").read_text())["platforms"], list(platforms))
+        recorded = json.loads((root / "release-trust.json").read_text())
+        if platforms == ("darwin-arm64",):
+            self.assertNotIn("platforms", recorded)
+        else:
+            self.assertEqual(recorded["platforms"], list(platforms))
         verification = json.loads((root / "release-assets-verification.json").read_text())
         self.assertEqual(set(verification["assets"]), uploaded - {"release-assets-verification.json"})
 
@@ -372,7 +398,7 @@ class PublishStep(unittest.TestCase):
             output = root / "env"
             coordinates = {"schema": "vellum.trusted-release-source.v1", "source_run_id": 41,
                            "release_tag": DRY_TAG, "source_commit": "a" * 40, "tag_object_sha": TAG_OBJECT}
-            trust = {"source_commit": coordinates["source_commit"], "tag_object_sha": TAG_OBJECT}
+            trust = trust_record(commit=coordinates["source_commit"])
             for platform in platforms:
                 leg = root / "trusted" / f"vellum-trusted-sdk-validation-{platform}"
                 leg.mkdir(parents=True)
@@ -380,7 +406,10 @@ class PublishStep(unittest.TestCase):
                 (leg / "validation-release-trust.json").write_text(json.dumps(trust))
             (root / "release-trust.json").write_text(json.dumps(trust))
             env = dict(os.environ, RELEASE_MATRIX=release_matrix(*platforms),
-                       RUNNER_TEMP=temp, GITHUB_ENV=str(output))
+                       RUNNER_TEMP=temp, GITHUB_ENV=str(output), GITHUB_REPOSITORY=REPOSITORY,
+                       RELEASE_TAG=DRY_TAG, SOURCE_COMMIT=coordinates["source_commit"],
+                       VALIDATED_TAG_OBJECT_SHA=TAG_OBJECT, TRIGGER_RUN_ID="41",
+                       TRIGGER_RELEASE_TAG=DRY_TAG, TRIGGER_SOURCE_COMMIT=coordinates["source_commit"])
             load = ["bash", "-eo", "pipefail", "-c",
                     step_script("sdk-release.yml", "Load validated release coordinates")]
             bind = [sys.executable, "-I", "scripts/sdk_release_matrix.py", "bind-trust"]
@@ -393,10 +422,223 @@ class PublishStep(unittest.TestCase):
             self.assertNotEqual(done.returncode, 0)
             self.assertIn("differ", done.stdout)
             (root / "release-trust.json").write_text(json.dumps(trust))
-            (other / "validation-release-trust.json").write_text(json.dumps({**trust, "tag_object_sha": "b" * 40}))
+            (other / "validation-release-trust.json").write_text(json.dumps({**trust, "trusted_release_signer": {**trust["trusted_release_signer"], "verification": signer_evidence()["verification"] + "\nextra"}}))
             done = subprocess.run(bind, cwd=ROOT, env=env, capture_output=True, text=True)
             self.assertNotEqual(done.returncode, 0)
             self.assertIn("linux-x64 trust differs", done.stderr)
+
+    def test_bind_trust_refuses_incomplete_or_foreign_verifier_records(self) -> None:
+        # Two identical records are not verified trust unless they are the verifier's
+        # schema and name this release's repository, tag, commit and tag object.
+        cases = {
+            "empty": {},
+            "no schema": {k: v for k, v in trust_record().items() if k != "schema"},
+            "other repository": {**trust_record(), "repository": "Other/repo"},
+            "other tag": {**trust_record(), "tag": "dry-run/v0.1.10/99-1"},
+            "other commit": trust_record(commit="b" * 40),
+            "other tag object": trust_record(tag_object="d" * 40),
+            "unpeeled": {**trust_record(), "peeled_commit": "b" * 40},
+            "lightweight": {**trust_record(), "tag_object_type": "commit"},
+            "no signer evidence": {k: v for k, v in trust_record().items() if k != "trusted_release_signer"},
+            "empty verification": {**trust_record(), "trusted_release_signer": {
+                **trust_record()["trusted_release_signer"], "verification": ""}},
+            "malformed fingerprint": {**trust_record(), "trusted_release_signer": {
+                **trust_record()["trusted_release_signer"], "ssh_fingerprint": "abc"}},
+            "other principal": {**trust_record(), "trusted_release_signer": {
+                **signer_evidence(), "principal": "release@example.test"}},
+            "other fingerprint": {**trust_record(), "trusted_release_signer": {
+                **signer_evidence(), "ssh_fingerprint": "SHA256:" + "A" * 43}},
+            "verification names another signer": {**trust_record(), "trusted_release_signer": {
+                **signer_evidence(),
+                "verification": f'Good "git" signature for release@example.test with ED25519 key '
+                                f'{matrix.TRUST_FINGERPRINT}'}},
+            "verification names another key": {**trust_record(), "trusted_release_signer": {
+                **signer_evidence(),
+                "verification": f'Good "git" signature for {matrix.TRUST_PRINCIPAL} with ED25519 key '
+                                f'SHA256:{"A" * 43}'}},
+            "verification is not a good signature": {**trust_record(), "trusted_release_signer": {
+                **signer_evidence(),
+                "verification": f'BAD "git" signature for {matrix.TRUST_PRINCIPAL} with ED25519 key '
+                                f'{matrix.TRUST_FINGERPRINT}'}},
+            "altered controls": {**trust_record(), "retained_controls": []},
+            "altered attestation": {**trust_record(), "github_immutable_release_attestation": {"status": "none"}},
+            "extra field": {**trust_record(), "unreviewed": True},
+        }
+        for name, bad in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                leg = root / "trusted/vellum-trusted-sdk-validation-darwin-arm64"
+                leg.mkdir(parents=True)
+                (leg / "validation-release-trust.json").write_text(json.dumps(bad))
+                (root / "release-trust.json").write_text(json.dumps(bad))
+                env = dict(os.environ, RELEASE_MATRIX=release_matrix("darwin-arm64"), RUNNER_TEMP=temp,
+                           GITHUB_REPOSITORY=REPOSITORY, RELEASE_TAG=DRY_TAG, SOURCE_COMMIT="a" * 40,
+                           VALIDATED_TAG_OBJECT_SHA=TAG_OBJECT)
+                done = subprocess.run([sys.executable, "-I", "scripts/sdk_release_matrix.py", "bind-trust"],
+                                      cwd=ROOT, env=env, capture_output=True, text=True)
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertIn("release trust", done.stderr)
+
+    def bind(self, temp: str, platforms: tuple[str, ...], release: str, legs: dict[str, str]):
+        root = Path(temp)
+        for platform, text in legs.items():
+            leg = root / "trusted" / f"vellum-trusted-sdk-validation-{platform}"
+            leg.mkdir(parents=True)
+            (leg / "validation-release-trust.json").write_text(text)
+        (root / "release-trust.json").write_text(release)
+        env = dict(os.environ, RELEASE_MATRIX=release_matrix(*platforms), RUNNER_TEMP=temp,
+                   GITHUB_REPOSITORY=REPOSITORY, RELEASE_TAG=DRY_TAG, SOURCE_COMMIT="a" * 40,
+                   VALIDATED_TAG_OBJECT_SHA=TAG_OBJECT)
+        return subprocess.run([sys.executable, "-I", "scripts/sdk_release_matrix.py", "bind-trust"],
+                              cwd=ROOT, env=env, capture_output=True, text=True)
+
+    def test_bind_trust_refuses_a_repeated_key_in_a_verifier_record(self) -> None:
+        good = json.dumps(trust_record())
+        repeated = good[:-1] + ', "tag": "%s"}' % DRY_TAG
+        with tempfile.TemporaryDirectory() as temp:
+            done = self.bind(temp, ("darwin-arm64",), good, {"darwin-arm64": repeated})
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("duplicate key", done.stderr)
+
+    def test_a_darwin_only_release_keeps_the_verifier_bytes(self) -> None:
+        # A replay compares this file with the asset the previous finalizer published.
+        text = json.dumps(trust_record(), indent=2, sort_keys=True) + "\n"
+        with tempfile.TemporaryDirectory() as temp:
+            done = self.bind(temp, ("darwin-arm64",), text, {"darwin-arm64": text})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual((Path(temp) / "release-trust.json").read_text(), text)
+
+    def test_a_multi_platform_release_records_its_platforms(self) -> None:
+        text = json.dumps(trust_record())
+        with tempfile.TemporaryDirectory() as temp:
+            done = self.bind(temp, ("darwin-arm64", "linux-x64"), text,
+                             {"darwin-arm64": text, "linux-x64": text})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads((Path(temp) / "release-trust.json").read_text())["platforms"],
+                             ["darwin-arm64", "linux-x64"])
+
+    def test_the_binder_accepts_what_the_verifier_writes_for_the_pinned_signer(self) -> None:
+        # The producer-consumer contract: a record emitted by verify_release_tag.py
+        # for a really signed annotated tag passes the binder, which pins the signer.
+        if not all(shutil.which(tool) for tool in ("git", "ssh-keygen")):
+            self.skipTest("git and ssh-keygen are required")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo = root / "repo"
+            repo.mkdir()
+            key = root / "key"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "x", "-f", str(key)],
+                           check=True, capture_output=True)
+            fingerprint = subprocess.run(["ssh-keygen", "-lf", str(key) + ".pub"], check=True,
+                                         capture_output=True, text=True).stdout.split()[1]
+            signers = root / "release-signers.allowed_signers"
+            signers.write_text(f"{matrix.TRUST_PRINCIPAL} {(root / 'key.pub').read_text()}")
+            git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                   "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "c"], check=True)
+            commit = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True,
+                                    text=True).stdout.strip()
+            subprocess.run([*git, "-c", "gpg.format=ssh", "-c", f"user.signingkey={key}",
+                            "tag", "-s", "-m", "release", DRY_TAG], check=True, capture_output=True)
+            tag_object = subprocess.run([*git, "rev-parse", DRY_TAG], check=True, capture_output=True,
+                                        text=True).stdout.strip()
+            record = vrt.verify(repo=repo, repository=REPOSITORY, tag_name=DRY_TAG,
+                                tag_object_sha=tag_object, source_commit=commit, allowed_signers=signers,
+                                expected_principal=matrix.TRUST_PRINCIPAL, expected_fingerprint=fingerprint)
+            env = {"GITHUB_REPOSITORY": REPOSITORY, "RELEASE_TAG": DRY_TAG, "SOURCE_COMMIT": commit,
+                   "VALIDATED_TAG_OBJECT_SHA": tag_object}
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(matrix, "TRUST_FINGERPRINT", fingerprint):
+                matrix.check_trust(record, "verifier record")
+                # The same real record fails once the pinned key differs from the signer's.
+                with mock.patch.object(matrix, "TRUST_FINGERPRINT", "SHA256:" + "A" * 43):
+                    with self.assertRaises(ValueError):
+                        matrix.check_trust(record, "verifier record")
+
+    def test_the_binder_pins_the_signer_both_workflow_verifier_calls_pin(self) -> None:
+        text = (WORKFLOWS / "sdk-release.yml").read_text()
+        calls = text.count("scripts/verify_release_tag.py")
+        self.assertEqual(calls, 2)
+        self.assertEqual(text.count(f"--expected-principal {matrix.TRUST_PRINCIPAL}"), calls)
+        self.assertEqual(len(re.findall(rf"--expected-fingerprint \\\n\s+{re.escape(matrix.TRUST_FINGERPRINT)}",
+                                        text)), calls)
+
+    def test_the_coordinate_loader_binds_the_triggering_event_before_writing(self) -> None:
+        for tag in ("v0.1.10", DRY_TAG):
+            good = {"schema": "vellum.trusted-release-source.v1", "source_run_id": 41,
+                    "release_tag": tag, "source_commit": "a" * 40, "tag_object_sha": TAG_OBJECT}
+            cases = {"matching": {}, "source_run_id": {"source_run_id": 42},
+                     "release_tag": {"release_tag": tag + "1"},
+                     "source_commit": {"source_commit": "b" * 40}}
+            for name, edits in cases.items():
+                with self.subTest(tag=tag, coordinate=name), tempfile.TemporaryDirectory() as temp:
+                    root = Path(temp)
+                    for platform in ("darwin-arm64", "linux-x64"):
+                        leg = root / "trusted" / f"vellum-trusted-sdk-validation-{platform}"
+                        leg.mkdir(parents=True)
+                        (leg / "trusted-release-source.json").write_text(json.dumps({**good, **edits}))
+                    output = root / "env"
+                    output.write_text("EXISTING=value\n")
+                    env = dict(os.environ, RELEASE_MATRIX=release_matrix("darwin-arm64", "linux-x64"),
+                               RUNNER_TEMP=temp, GITHUB_ENV=str(output), TRIGGER_RUN_ID="41",
+                               TRIGGER_RELEASE_TAG=tag, TRIGGER_SOURCE_COMMIT="a" * 40)
+                    done = subprocess.run(["bash", "-eo", "pipefail", "-c",
+                                           step_script("sdk-release.yml", "Load validated release coordinates")],
+                                          cwd=ROOT, env=env, capture_output=True, text=True)
+                    if edits:
+                        self.assertNotEqual(done.returncode, 0, done.stdout)
+                        self.assertIn(f"{name} differs from triggering workflow run", done.stderr)
+                        self.assertEqual(output.read_text(), "EXISTING=value\n")
+                    else:
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        self.assertIn(f"RELEASE_TAG={tag}\n", output.read_text())
+                        self.assertIn("SOURCE_RUN_ID=41\n", output.read_text())
+                        self.assertIn("DRY_RUN=" + ("true" if tag == DRY_TAG else "false") + "\n",
+                                      output.read_text())
+
+    def test_the_coordinate_loader_refuses_malformed_receipts_before_writing_the_environment(self) -> None:
+        good = {"schema": "vellum.trusted-release-source.v1", "source_run_id": 41, "release_tag": DRY_TAG,
+                "source_commit": "a" * 40, "tag_object_sha": TAG_OBJECT}
+        encoded = json.dumps(good)
+        cases = {
+            "boolean run id": json.dumps({**good, "source_run_id": True}),
+            "zero run id": json.dumps({**good, "source_run_id": 0}),
+            "repeated member": encoded[:-1] + ', "source_run_id": 41}',
+            "not an object": "[]",
+        }
+        for name, text in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                leg = root / "trusted/vellum-trusted-sdk-validation-darwin-arm64"
+                leg.mkdir(parents=True)
+                (leg / "trusted-release-source.json").write_text(text)
+                output = root / "env"
+                env = dict(os.environ, RELEASE_MATRIX=release_matrix("darwin-arm64"), RUNNER_TEMP=temp,
+                           GITHUB_ENV=str(output), TRIGGER_RUN_ID="41",
+                           TRIGGER_RELEASE_TAG=DRY_TAG, TRIGGER_SOURCE_COMMIT="a" * 40)
+                done = subprocess.run(["bash", "-eo", "pipefail", "-c",
+                                       step_script("sdk-release.yml", "Load validated release coordinates")],
+                                      cwd=ROOT, env=env, capture_output=True, text=True)
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertFalse(output.exists() and output.read_text(), output.read_text() if output.exists() else "")
+
+    def test_matrix_parser_refuses_duplicate_keys_and_unknown_leg_fields(self) -> None:
+        leg = '{"platform":"darwin-arm64","source_artifact":"vellum-gpu-macos-arm64-evidence"'
+        for name, matrix in {
+            "duplicate platform": '{"include":[' + leg + ',"platform":"linux-x64"}]}',
+            "duplicate include": '{"include":[' + leg + '}],"include":[' + leg + '}]}',
+            "extra leg field": '{"include":[' + leg + ',"runner":"x"}]}',
+            "missing field": '{"include":[{"platform":"darwin-arm64"}]}',
+            "non-object leg": '{"include":["darwin-arm64"]}',
+            "numeric platform": '{"include":[{"platform":1,"source_artifact":"vellum-gpu-a-evidence"}]}',
+        }.items():
+            with self.subTest(name):
+                done = subprocess.run([sys.executable, "-I", "scripts/sdk_release_matrix.py", "legs"],
+                                      cwd=ROOT, env=dict(os.environ, RELEASE_MATRIX=matrix),
+                                      capture_output=True, text=True)
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertIn("sdk-release-matrix:", done.stderr)
 
     def test_the_dry_run_flag_comes_only_from_the_validated_tag(self) -> None:
         load = step_script("sdk-release.yml", "Load validated release coordinates")

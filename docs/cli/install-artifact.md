@@ -2,9 +2,13 @@
 
 The repository builds a reproducible local artifact, and the installer supports
 local development, verified local archive, and an exact-version release mode.
-The commands below install the published, immutable `v0.1.6` tagged release
-from `Generous-Corp/vellum`, the current published release. The source tree
-identifies as `0.2.6`, the next release, and is unreleased.
+The commands below use the published, immutable `v0.1.6` SDK release as an
+example. Choose another published, immutable SDK release from the
+[releases page](https://github.com/Generous-Corp/vellum/releases) with a
+`vMAJOR.MINOR.PATCH` tag and the required assets (`install.sh`, `install_core.py`,
+`SHA256SUMS`, and the target SDK archive). Use the full tag for `gh release`
+and the same version without the `v` for `install.sh --version`. The source
+tree identifies as `0.2.7`.
 The name `v0.1.7` is retired and is never reused; [`provenance/retired-release-tags.json`](../../provenance/retired-release-tags.json)
 records why, and `scripts/verify_release_tag.py` refuses any retired tag.
 `v0.1.8` and `v0.1.9` are retired too: their tags stay in place, frozen, but no
@@ -12,12 +16,17 @@ release was published from either and none will be.
 
 ## Tagged-release installation
 
-The application SDK requires
-macOS 13.3 or newer on arm64 plus Python 3.9 or newer. Install
-[GitHub CLI 2.75.0 or newer](https://cli.github.com/) and authenticate with
-`gh auth login`, or provide `GH_TOKEN`/`GITHUB_TOKEN` for unattended use. The
-minimum version provides the immutable-release verification commands required
-by the installer. The fastest authenticated path is:
+Installing the application SDK is documented for an arm64 Mac running macOS
+15.0 or newer plus Python 3.9 or newer. These docs make no claim about a published
+installer's own host check.
+Current source's CLI-generated `.app` bundles require macOS 15.0 or later.
+CMake library deployment targets vary by release.
+The `v0.1.6` SDK in this example targets macOS 15.0 or later.
+Install [GitHub CLI 2.75.0 or newer](https://cli.github.com/) and authenticate with
+`gh auth login --hostname github.com`, or provide `GH_TOKEN`/`GITHUB_TOKEN` for
+unattended use. The recipes and their installer subprocesses use `github.com`.
+The minimum CLI version provides the immutable-release verification commands
+required by the installer.
 
 Verified archive and release installation is currently exposed only through
 `install.sh` on the supported macOS target. `install.ps1` supports explicit
@@ -25,22 +34,45 @@ Verified archive and release installation is currently exposed only through
 closed before reading, downloading, extracting, or installing anything. This
 prevents PowerShell from becoming a second artifact-verification authority.
 
-```sh
-bootstrap_dir="$(mktemp -d)"
-gh release download v0.1.6 \
-  --repo Generous-Corp/vellum \
-  --pattern install.sh \
-  --dir "$bootstrap_dir"
-gh release verify-asset v0.1.6 "$bootstrap_dir/install.sh" \
-  --repo Generous-Corp/vellum
-sh "$bootstrap_dir/install.sh" --version 0.1.6
-export PATH="$HOME/.local/bin:$PATH"
+Each step runs only if the one before it succeeded, so a failed verification
+never reaches `sh`:
 
-app_dir="$(mktemp -d)/vellum-hello"
-vellum create "Vellum Hello" --directory "$app_dir"
-cd "$app_dir"
-vellum run --no-build
+```sh
+vellum_install_dir="${VELLUM_INSTALL_DIR:-$HOME/.local}" &&
+case "$vellum_install_dir" in
+  *:*) echo "VELLUM_INSTALL_DIR must not contain a colon: it would split PATH" >&2; false ;;
+  "~") vellum_install_dir="$HOME" ;;
+  "~/"*) vellum_install_dir="$HOME/${vellum_install_dir#\~/}" ;;
+  /*) ;;
+  *) vellum_install_dir="$PWD/$vellum_install_dir" ;;
+esac &&
+(
+  export GH_HOST=github.com &&
+  bootstrap_dir="$(mktemp -d)" &&
+  gh release download v0.1.6 \
+    --repo Generous-Corp/vellum \
+    --pattern install.sh \
+    --dir "$bootstrap_dir" &&
+  gh release verify-asset v0.1.6 "$bootstrap_dir/install.sh" \
+    --repo Generous-Corp/vellum &&
+  sh "$bootstrap_dir/install.sh" --version 0.1.6 \
+    --install-dir "$vellum_install_dir" \
+    --release-base-url https://github.com/Generous-Corp/vellum/releases/download
+) &&
+export PATH="$vellum_install_dir/bin:$PATH" &&
+(
+  app_dir="$(mktemp -d)/vellum-hello" &&
+  vellum create "Vellum Hello" --directory "$app_dir" &&
+  cd "$app_dir" &&
+  vellum run --no-build
+)
 ```
+
+The README quick start scans up to 100 recent releases, excludes drafts
+and prereleases, and takes the first immutable `vMAJOR.MINOR.PATCH` release
+with all required assets. SDK releases are published without GitHub's
+latest marker. The bootstrap installs to
+`~/.local` by default.
 
 The convenience path verifies the initial bootstrap against GitHub's
 immutable-release attestation before executing it. The bootstrap then downloads
@@ -53,30 +85,41 @@ extract only their exact basename entries, require exactly one row for each
 bootstrap file, and verify them before execution:
 
 ```sh
-bootstrap_dir="$(mktemp -d)"
-gh release download v0.1.6 \
-  --repo Generous-Corp/vellum \
-  --pattern SHA256SUMS \
-  --pattern install.sh \
-  --pattern install_core.py \
-  --dir "$bootstrap_dir"
-for asset in install.sh install_core.py SHA256SUMS
-do
-  gh release verify-asset v0.1.6 "$bootstrap_dir/$asset" \
-    --repo Generous-Corp/vellum
-done
+vellum_install_dir="${VELLUM_INSTALL_DIR:-$HOME/.local}" &&
+case "$vellum_install_dir" in
+  *:*) echo "VELLUM_INSTALL_DIR must not contain a colon: it would split PATH" >&2; false ;;
+  "~") vellum_install_dir="$HOME" ;;
+  "~/"*) vellum_install_dir="$HOME/${vellum_install_dir#\~/}" ;;
+  /*) ;;
+  *) vellum_install_dir="$PWD/$vellum_install_dir" ;;
+esac &&
 (
-  cd "$bootstrap_dir"
+  export GH_HOST=github.com || exit "$?"
+  bootstrap_dir="$(mktemp -d)" || exit "$?"
+  gh release download v0.1.6 \
+    --repo Generous-Corp/vellum \
+    --pattern SHA256SUMS \
+    --pattern install.sh \
+    --pattern install_core.py \
+    --dir "$bootstrap_dir" || exit "$?"
+  for asset in install.sh install_core.py SHA256SUMS
+  do
+    gh release verify-asset v0.1.6 "$bootstrap_dir/$asset" \
+      --repo Generous-Corp/vellum || exit "$?"
+  done
+  cd "$bootstrap_dir" &&
   awk '$2 == "install.sh" || $2 == "*install.sh"' \
-    SHA256SUMS > install.sh.sha256
+    SHA256SUMS > install.sh.sha256 &&
   awk '$2 == "install_core.py" || $2 == "*install_core.py"' \
-    SHA256SUMS > install_core.py.sha256
-  test "$(awk 'END { print NR }' install.sh.sha256)" -eq 1
-  test "$(awk 'END { print NR }' install_core.py.sha256)" -eq 1
-  cat install.sh.sha256 install_core.py.sha256 > bootstrap.sha256
-  shasum -a 256 -c bootstrap.sha256
+    SHA256SUMS > install_core.py.sha256 &&
+  awk 'END { exit (NR != 1) }' install.sh.sha256 &&
+  awk 'END { exit (NR != 1) }' install_core.py.sha256 &&
+  cat install.sh.sha256 install_core.py.sha256 > bootstrap.sha256 &&
+  shasum -a 256 -c bootstrap.sha256 &&
+  sh ./install.sh --version 0.1.6 \
+    --install-dir "$vellum_install_dir" \
+    --release-base-url https://github.com/Generous-Corp/vellum/releases/download
 )
-sh "$bootstrap_dir/install.sh" --version 0.1.6
 ```
 
 Do not replace either flow with `curl | sh`: anonymous `curl` does not perform
@@ -153,8 +196,9 @@ Pass the verified pinned Skia archive explicitly to compose the installed
 esbuild/TypeScript dependencies:
 
 ```sh
+skia_archive="$(python3 scripts/fetch_pinned_renderer.py)" &&
 python3 scripts/build_sdk_artifact.py \
-  --skia-archive /tmp/vellum-skia-m158.zip \
+  --skia-archive "$skia_archive" \
   --node-binary "$(command -v node)" \
   --node-license /path/to/node-distribution/LICENSE \
   --node-provenance /path/to/node-provenance.json \
@@ -169,7 +213,9 @@ version or bytes do not match this record. Verification independently requires
 the executable, license, and record as one indivisible payload and recomputes
 the executable and license hashes.
 
-Web capture uses the same explicit provenance boundary. A pinned browser is
+Web capture depends on an SDK that provides a web capture backend and on a
+compatible Chrome installation. The capture proof provisions both; its browser
+setup does not add capture to a published SDK. A pinned browser is
 not trusted merely because its path exists: the proof lane records its
 four-part version and executable SHA-256 in
 `vellum.browser-runtime-provenance.v1`, names the immutable
@@ -274,10 +320,10 @@ Build and validate the artifact:
 ```sh
 python3 scripts/build_sdk_artifact.py --output-dir dist --json
 python3 scripts/verify_sdk_artifact.py \
-  --archive dist/vellum-sdk-0.2.6-darwin-arm64.tar.gz \
+  --archive dist/vellum-sdk-0.2.7-darwin-arm64.tar.gz \
   --checksums dist/SHA256SUMS --json
 python3 scripts/validate_installed_sdk.py \
-  --archive dist/vellum-sdk-0.2.6-darwin-arm64.tar.gz \
+  --archive dist/vellum-sdk-0.2.7-darwin-arm64.tar.gz \
   --checksums dist/SHA256SUMS \
   --output dist/installed-validation.json --json
 ```
@@ -327,9 +373,12 @@ After authenticated download, independently inspect GitHub's release
 verification and asset digest:
 
 ```sh
-gh release verify v0.1.6 --repo Generous-Corp/vellum
-gh release verify-asset v0.1.6 ./vellum-sdk-0.1.6-darwin-arm64.tar.gz \
-  --repo Generous-Corp/vellum
+(
+  export GH_HOST=github.com &&
+  gh release verify v0.1.6 --repo Generous-Corp/vellum &&
+  gh release verify-asset v0.1.6 ./vellum-sdk-0.1.6-darwin-arm64.tar.gz \
+    --repo Generous-Corp/vellum
+)
 ```
 
 `release-trust.json` records the exact tag and source commit, the trusted-key
@@ -340,7 +389,7 @@ release attestation is required and verified. See
 [Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
 and [GitHub security features](https://docs.github.com/en/code-security/getting-started/github-security-features#artifact-attestations).
 
-These are release gates, not claims that `v0.2.6` exists before the tag workflow
+These are release gates, not claims that `v0.2.7` exists before the tag workflow
 has completed. The local artifact flow exercises the same archive verification
 and transactional installation logic but cannot claim hosted release
 immutability or GitHub asset digests.

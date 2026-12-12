@@ -52,6 +52,7 @@ BUILDER = "https://github.com/danielraffel/skia-builder"
 SHA = re.compile(r"^[0-9a-f]{64}$")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+ADAPTER_SUCCESS = re.compile(r"gpu-runtime artifact consumer: ok \(Dawn [^\s,()]+, compute up\)")
 HERE = Path(__file__).resolve().parent
 
 
@@ -62,6 +63,28 @@ class ReleaseError(RuntimeError):
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise ReleaseError(message)
+
+
+def reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    record = dict(pairs)
+    require(len(record) == len(pairs), "duplicate JSON key in the validated gpu-runtime record")
+    return record
+
+
+def check_proof(record: dict, *, finalized: bool = False) -> None:
+    fields = set("archive sha256 version target source_commit renderer_lock_sha256 files_verified package_files_cmake checked_against_source consumer".split())
+    if finalized:
+        fields.update(("schema", "ok", "gpu_adapter_required", "device_api_closure"))
+    require(isinstance(record, dict) and set(record) == fields, "gpu-runtime verification fields differ")
+    require(record.get("checked_against_source") is True,
+            "gpu-runtime verification checked_against_source differs")
+    require(isinstance(record.get("consumer"), str) and bool(ADAPTER_SUCCESS.fullmatch(record["consumer"])),
+            "gpu-runtime verification lacks a successful consumer run with an adapter")
+    require(type(record.get("files_verified")) is int and record["files_verified"] > 0
+            and isinstance(record.get("renderer_lock_sha256"), str)
+            and bool(SHA.fullmatch(record["renderer_lock_sha256"])), "gpu-runtime verification has invalid proof fields")
+    require(isinstance(record.get("package_files_cmake"), str) and bool(VERSION.fullmatch(record["package_files_cmake"])),
+            "gpu-runtime verification names no pinned CMake for the package files")
 
 
 def sha256_file(path: Path) -> str:
@@ -91,7 +114,7 @@ def checksum_line(path: Path, name: str) -> str:
 
 def renderer_asset(lock_path: Path, platform: str = TARGET) -> tuple[str, str, str]:
     """Return the requested renderer's locked URL, asset name and digest."""
-    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    lock = json.loads(lock_path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
     key = "macos-arm64" if platform == TARGET else platform
     row = lock["platforms"].get(key)
     require(isinstance(row, dict), f"renderer lock has no row for {platform}")
@@ -156,20 +179,20 @@ def validate(gpu_dir: Path, source_root: Path, version: str, source_commit: str,
     digest = sha256_file(archive)
     require(checksum_line(gpu_dir / CHECKSUM_NAME, name) == digest,
             f"the source run's {CHECKSUM_NAME} does not match {name}")
-    source_record = json.loads((gpu_dir / SOURCE_RECORD).read_text(encoding="utf-8"))
+    source_record = json.loads((gpu_dir / SOURCE_RECORD).read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
+    check_proof(source_record)
     for key, expected in (("archive", name), ("sha256", digest), ("version", version), ("target", platform),
                           ("source_commit", source_commit), ("checked_against_source", True)):
-        require(source_record.get(key) == expected, f"the source run's {SOURCE_RECORD} {key} differs")
-    require(bool(source_record.get("consumer")), f"the source run's {SOURCE_RECORD} has no consumer run")
+        require(type(source_record.get(key)) is type(expected) and source_record[key] == expected,
+                f"the source run's {SOURCE_RECORD} {key} differs")
     with tempfile.TemporaryDirectory(prefix="vellum-gpu-runtime-renderer-") as temporary:
         renderer = fetch_fn(source_root / LOCK, Path(temporary), platform=platform)
         trusted = verify_fn(archive, source_root, renderer)
+    check_proof(trusted)
     for key, expected in (("archive", name), ("sha256", digest), ("version", version), ("target", platform),
                           ("source_commit", source_commit), ("checked_against_source", True)):
-        require(trusted.get(key) == expected, f"the trusted gpu-runtime verification {key} differs")
-    require(bool(trusted.get("consumer")), "the trusted gpu-runtime verification ran no consumer")
-    require(bool(VERSION.fullmatch(str(trusted.get("package_files_cmake")))),
-            "the trusted gpu-runtime verification names no pinned CMake for the package files")
+        require(type(trusted.get(key)) is type(expected) and trusted[key] == expected,
+                f"the trusted gpu-runtime verification {key} differs")
     problems = closure_fn(source_root / HEADERS)
     require(not problems, f"the device API closure fails at the release source: {problems[0] if problems else ''}")
     return {
@@ -190,17 +213,38 @@ def validate(gpu_dir: Path, source_root: Path, version: str, source_commit: str,
     }
 
 
+def bind_source_pins(record: dict, source_pins: Path) -> None:
+    """Hold the record's renderer-lock digest and package CMake to the release source's pins.
+
+    `source_pins` holds the renderer lock and the CMake lock as committed at the
+    release source commit, under their repository paths."""
+    lock = source_pins / LOCK
+    require(lock.is_file() and not lock.is_symlink(), f"the release source's {LOCK} is missing")
+    require(record["renderer_lock_sha256"] == sha256_file(lock),
+            f"the validated gpu-runtime record renderer_lock_sha256 differs from the release source's {LOCK}")
+    pinned = load_sibling("pinned_cmake", HERE / "pinned_cmake.py")
+    try:
+        version = pinned.read_lock(source_pins)["version"]
+    except pinned.PinnedCMakeError as error:
+        raise ReleaseError(f"the release source's CMake pin is unusable: {error}") from error
+    require(record["package_files_cmake"] == version,
+            f"the validated gpu-runtime record package_files_cmake differs from the release source's pinned CMake {version}")
+
+
 def finalize(gpu_dir: Path, record_path: Path, version: str, source_commit: str, output: Path,
-             *, platform: str = TARGET) -> str:
+             *, source_pins: Path, platform: str = TARGET) -> str:
     """Bind the archive the finalizer publishes to the validated record, and write
     the published checksum from those bytes."""
     require(platform == TARGET, f"gpu-runtime release finalization is unqualified for {platform}")
-    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record = json.loads(record_path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
+    check_proof(record, finalized=True)
     name = archive_name(version, platform)
-    for key, expected in (("schema", SCHEMA), ("ok", True), ("archive", name), ("version", version),
-                          ("target", platform), ("source_commit", source_commit), ("checked_against_source", True),
-                          ("gpu_adapter_required", True), ("device_api_closure", "ok")):
+    for key in ("ok", "checked_against_source", "gpu_adapter_required"):
+        require(record.get(key) is True, f"the validated gpu-runtime record {key} differs")
+    for key, expected in (("schema", SCHEMA), ("archive", name), ("version", version),
+                          ("target", platform), ("source_commit", source_commit), ("device_api_closure", "ok")):
         require(record.get(key) == expected, f"the validated gpu-runtime record {key} differs")
+    bind_source_pins(record, source_pins)
     archive = gpu_dir / name
     require(archive.is_file() and not archive.is_symlink(), f"the release-shaped artifact has no {name}")
     digest = sha256_file(archive)
@@ -224,6 +268,8 @@ def main(argv: list[str] | None = None) -> int:
     two = sub.add_parser("finalize")
     two.add_argument("--gpu-dir", type=Path, required=True)
     two.add_argument("--record", type=Path, required=True)
+    two.add_argument("--source-pins", type=Path, required=True,
+                     help="directory holding the release source's renderer lock and CMake lock")
     two.add_argument("--version", required=True)
     two.add_argument("--platform", default=TARGET)
     two.add_argument("--source-commit", required=True)
@@ -238,7 +284,8 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(text)
         else:
             digest = finalize(args.gpu_dir, args.record, args.version,
-                              args.source_commit, args.output, platform=args.platform)
+                              args.source_commit, args.output,
+                              source_pins=args.source_pins, platform=args.platform)
             print(f"verify-gpu-runtime-release: {archive_name(args.version, args.platform)} {digest}")
     except (ReleaseError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(f"verify-gpu-runtime-release: {error}", file=sys.stderr)

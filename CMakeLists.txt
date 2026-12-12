@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(Vellum
-    VERSION 0.2.6
+    VERSION 0.2.7
     DESCRIPTION "Experimental audio-free native application kernel"
     LANGUAGES CXX)
 
@@ -148,6 +148,13 @@ if(VELLUM_ENABLE_WEB)
         message(FATAL_ERROR "VELLUM_ENABLE_WEB requires VELLUM_ENABLE_GRAPHICS")
     endif()
     add_subdirectory(web)
+endif()
+
+# The architecture this configure builds for: the one selected explicitly, or
+# the compiler's default when none was.
+set(VELLUM_TARGET_ARCHITECTURE "${CMAKE_OSX_ARCHITECTURES}")
+if(NOT VELLUM_TARGET_ARCHITECTURE)
+    set(VELLUM_TARGET_ARCHITECTURE "${CMAKE_SYSTEM_PROCESSOR}")
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GRAPHICS AND VELLUM_ENABLE_AUTHORING)
@@ -422,6 +429,10 @@ if(VELLUM_BUILD_TESTS)
                 "$<TARGET_FILE:vellum-gpu>"
                 "$<TARGET_FILE:vellum-skia-dawn-provider>")
         if(APPLE)
+            set(_vellum_provider_map_args)
+            foreach(_map IN LISTS VELLUM_PROVIDER_LINK_MAPS)
+                list(APPEND _vellum_provider_map_args "--provider-map=${_map}")
+            endforeach()
             # Every in-tree consumer of the provider (apps, tools and tests)
             # finds each symbol it binds or coalesces exported by the built
             # provider. A coalesced one that is missing would link and load,
@@ -433,7 +444,7 @@ if(VELLUM_BUILD_TESTS)
                     "${CMAKE_CURRENT_SOURCE_DIR}/scripts/provider_exports.py" check
                     --build-dir "${CMAKE_CURRENT_BINARY_DIR}"
                     --provider "$<TARGET_FILE:vellum-skia-dawn-provider>"
-                    --provider-map "${VELLUM_PROVIDER_LINK_MAP}"
+                    ${_vellum_provider_map_args}
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
             # Every out-of-line function, constructor, destructor and data the
             # installed public headers declare, and the provider defines, is
@@ -444,7 +455,7 @@ if(VELLUM_BUILD_TESTS)
                     "${CMAKE_CURRENT_SOURCE_DIR}/scripts/provider_exports.py" public
                     --install-build "${CMAKE_CURRENT_BINARY_DIR}"
                     --provider "$<TARGET_FILE:vellum-skia-dawn-provider>"
-                    --provider-map "${VELLUM_PROVIDER_LINK_MAP}"
+                    ${_vellum_provider_map_args}
                     # Service discovery's own library exports its part of the API.
                     "$<$<TARGET_EXISTS:vellum-mirror-service-discovery>:--also-exported-by=$<TARGET_FILE:vellum-mirror-service-discovery>>"
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -867,6 +878,7 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
                 "-DPython3_EXECUTABLE=${Python3_EXECUTABLE}"
                 "-DVELLUM_TARGET_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}"
+                "-DVELLUM_PROVIDER_LINK_MAPS=${VELLUM_PROVIDER_LINK_MAPS}"
                 "-DVELLUM_ENABLE_V8=${VELLUM_MIRROR_HAS_V8}"
                 "-DVELLUM_V8_VERSION=${VELLUM_V8_VERSION}"
                 "-DVELLUM_INSTALL_THREEJS=${VELLUM_INSTALL_THREEJS}"
