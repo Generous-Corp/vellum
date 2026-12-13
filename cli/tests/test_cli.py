@@ -70,6 +70,46 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(raised.exception.exit_code, cli_module.EXIT_UNAVAILABLE)
                 self.assertIn(source_type, str(raised.exception))
 
+    def test_claude_design_import_accepts_an_export_marked_only_by_its_bundler(self) -> None:
+        """The bundler template script is enough to satisfy --source-type claude-design."""
+        # The capture modules load lazily from the CLI directory, as in an SDK.
+        cli_path = mock.patch.object(sys, "path", [str(CLI.parent), *sys.path])
+        cli_path.start()
+        self.addCleanup(cli_path.stop)
+        import vellum_web_backend
+        envelope = {"root": {"properties": {"captureEvidence": {"localizedAssets": []}}}}
+        for script_type, accepted in (("__bundler/template", True), ("application/json", False)):
+            with self.subTest(script_type=script_type), tempfile.TemporaryDirectory() as temporary:
+                source = Path(temporary) / "export.html"
+                source.write_text(
+                    f'<!DOCTYPE html><html><body><div id="root"></div>'
+                    f'<script type="{script_type}">{{}}</script></body></html>',
+                    encoding="utf-8",
+                )
+                calls: list[list[str]] = []
+
+                def backend(command, root, lock, arguments):
+                    calls.append(arguments)
+                    return {"ok": True}, 0
+
+                with mock.patch.object(vellum_web_backend, "run_chrome_interaction_capture",
+                                       return_value=envelope) as capture:
+                    if accepted:
+                        cli_module.invoke_import_backend(
+                            Path(temporary), {}, "claude-design", source, "main", None, backend)
+                    else:
+                        with self.assertRaises(cli_module.CliFailure) as raised:
+                            cli_module.invoke_import_backend(
+                                Path(temporary), {}, "claude-design", source, "main", None, backend)
+                        self.assertEqual(raised.exception.status, "source_fingerprint_mismatch")
+                self.assertEqual(capture.called, accepted)
+                if accepted:
+                    self.assertEqual(calls[0][1:3], ["--source-type", "claude-design"])
+                    metadata = capture.call_args.kwargs["source_metadata"]
+                    self.assertEqual(metadata["producer"], "claude-design")
+                else:
+                    self.assertEqual(calls, [])
+
     def test_web_interaction_plan_is_exposed_by_installed_cli_parser(self) -> None:
         args = cli_module.parser().parse_args([
             "test", "--target", "web", "--interaction-plan", "plans/smoke.json",

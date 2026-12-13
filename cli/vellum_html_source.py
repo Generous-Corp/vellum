@@ -23,6 +23,13 @@ MAX_TOTAL_BYTES = 512 * 1024 * 1024
 MAX_ATTRIBUTE_BYTES = 64 * 1024
 CLAUDE_MARKER_RE = re.compile(r"(?:^|[-_:])claude(?:$|[-_:])", re.IGNORECASE)
 CLAUDE_GENERATOR_RE = re.compile(r"\bclaude\b|anthropic", re.IGNORECASE)
+# The script types a Claude Design export injects: the `html-script-type`
+# fingerprint values for `claude` in product/source-detection.json, which
+# cli/tests/test_html_source.py keeps equal to this set.
+CLAUDE_SCRIPT_TYPES = frozenset({"__bundler/template"})
+# The whitespace the native detector trims from a script type before it
+# lowercases and compares it.
+SCRIPT_TYPE_WHITESPACE = " \t\r\n\f"
 LOCAL_ATTRIBUTES = {"audio", "cite", "data", "href", "poster", "src", "srcset"}
 HTML_EXTENSIONS = {".html", ".htm"}
 CSS_URL_RE = re.compile(r"url\(\s*[\"']?([^\)\"'\s]+)", re.IGNORECASE)
@@ -77,6 +84,10 @@ class _ReferenceParser(HTMLParser):
         for value in values.values():
             if value and CLAUDE_GENERATOR_RE.search(value):
                 self.markers.add("value:claude")
+        if tag == "script":
+            script_type = values.get("type", "").strip(SCRIPT_TYPE_WHITESPACE).casefold()
+            if script_type in CLAUDE_SCRIPT_TYPES:
+                self.markers.add(f"script-type:{script_type}")
 
     def handle_comment(self, data: str) -> None:
         if CLAUDE_GENERATOR_RE.search(data):
