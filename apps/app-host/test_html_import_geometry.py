@@ -77,7 +77,8 @@ def run(arguments: list[str], **options) -> str:
     return done.stdout
 
 
-def capture_and_import(source: Path, work: Path, node: str) -> tuple[dict, Path]:
+def capture_and_import(source: Path, work: Path, node: str,
+                       source_type: str = "html") -> tuple[dict, Path]:
     """Capture the page in Chrome and import it; returns the envelope and the design."""
     staging = work / "staged"
     receipt = stage_html_source(source / "index.html", staging)
@@ -97,7 +98,7 @@ def capture_and_import(source: Path, work: Path, node: str) -> tuple[dict, Path]
         json.dumps({"schema": "vellum.project-lock.v1"}), encoding="utf-8")
     payload = json.loads(run([
         node, str(BACKEND), "import", "--project", str(project), "--json",
-        str(staging / str(receipt["entry"])), "--source-type", "html",
+        str(staging / str(receipt["entry"])), "--source-type", source_type,
         "--capture-envelope", str(envelope_path), "--as", "main"]))
     if payload.get("status") != "imported":
         sys.exit(f"import failed: {payload}")
@@ -193,7 +194,7 @@ def build_and_dump(host: str, node: str, design: Path, work: Path) -> dict:
     return json.loads(dump.read_text(encoding="utf-8"))
 
 
-def chrome_layout(envelope: dict) -> tuple[dict[str, tuple], dict[str, str], set[str]]:
+def chrome_layout(envelope: dict, prefix: str = "html") -> tuple[dict[str, tuple], dict[str, str], set[str]]:
     """Chrome's absolute box for each DOM node it rendered, keyed by anchor;
     each such node's nearest boxed DOM ancestor; and the anchors of the DOM
     nodes Chrome did not render."""
@@ -205,7 +206,7 @@ def chrome_layout(envelope: dict) -> tuple[dict[str, tuple], dict[str, str], set
     for index, node_type in enumerate(nodes["nodeType"]):
         if node_type not in {1, 3}:
             continue
-        anchors[index] = f"html:dom-{index}"
+        anchors[index] = f"{prefix}:dom-{index}"
         if node_type == 1:
             attributes = nodes["attributes"][index]
             for key, value in zip(attributes[::2], attributes[1::2]):
@@ -231,7 +232,7 @@ def chrome_layout(envelope: dict) -> tuple[dict[str, tuple], dict[str, str], set
     return by_anchor, parents, set(anchors.values()) - set(by_anchor)
 
 
-def compare(dump: dict, envelope: dict) -> dict:
+def compare(dump: dict, envelope: dict, prefix: str = "html") -> dict:
     """Native boxes against Chrome's.
 
     ``mismatches`` lists every node whose absolute box is off. ``origins``
@@ -239,7 +240,7 @@ def compare(dump: dict, envelope: dict) -> dict:
     parent's subtracted, so a moved element is reported once rather than with
     every descendant it carried along.
     """
-    chrome, parents, unboxed = chrome_layout(envelope)
+    chrome, parents, unboxed = chrome_layout(envelope, prefix)
     native = {n["anchor"]: n["box"] for n in dump["nodes"] if n.get("anchor")}
     deltas: dict[str, list[float]] = {}
     mismatches, missing = [], []

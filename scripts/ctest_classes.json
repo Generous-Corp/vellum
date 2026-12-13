@@ -274,6 +274,7 @@
       "vellum.app-host",
       "vellum.app-host-agent-workflow",
       "vellum.app-host-canvas-asset",
+      "vellum.app-host-claude-design-import",
       "vellum.app-host-design-anchor-dump",
       "vellum.app-host-html-import-geometry",
       "vellum.app-host-html-import-pixels",
@@ -492,6 +493,10 @@
     ],
     "vellum.app-host-canvas-asset": [
       "apps/app-host/test_html_import_geometry.py"
+    ],
+    "vellum.app-host-claude-design-import": [
+      "apps/app-host/test_claude_design_import.py",
+      "fixtures/claude-design-export/index.html"
     ],
     "vellum.app-host-design-anchor-dump": [
       "apps/app-host/test_design_anchor_dump.py"
