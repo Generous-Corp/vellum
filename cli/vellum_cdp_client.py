@@ -65,7 +65,10 @@ CANVAS_DATA_URLS_EXPRESSION = (
 # ratio. Only a plain image is captured: padding, border, rounding, object-fit,
 # transform, filter or opacity would change what the browser composites, and
 # such an image stays an ordinary element, and so does one that is not
-# visible (computed `visibility` is inherited, so a hidden ancestor counts). A page with more than 128 images
+# visible (computed `visibility` is inherited, so a hidden ancestor counts).
+# An ancestor with opacity, filter or display:none is checked too, since the
+# image's own computed style does not reflect it; so do mix-blend-mode and
+# content-visibility:hidden on the image or an ancestor. A page with more than 128 images
 # yields an empty list, which pairs with nothing.
 IMAGE_DATA_URLS_EXPRESSION = (
     "(() => { const images = Array.from(document.querySelectorAll('img')); "
@@ -79,7 +82,13 @@ IMAGE_DATA_URLS_EXPRESSION = (
     "style.objectFit !== 'fill' || style.transform !== 'none' || "
     "style.filter !== 'none' || style.opacity !== '1' || "
     "style.borderRadius !== '0px' || style.clipPath !== 'none' || "
-    "style.visibility !== 'visible') return null; "
+    "style.visibility !== 'visible' || "
+    "style.mixBlendMode !== 'normal' || style.contentVisibility === 'hidden') return null; "
+    "for (let up = image.parentElement; up; up = up.parentElement) { "
+    "const outer = getComputedStyle(up); "
+    "if (outer.opacity !== '1' || outer.filter !== 'none' || outer.display === 'none' || "
+    "outer.mixBlendMode !== 'normal' || outer.contentVisibility === 'hidden') "
+    "return null; } "
     "const box = image.getBoundingClientRect(), scale = window.devicePixelRatio || 1; "
     "const width = Math.round(box.width * scale), height = Math.round(box.height * scale); "
     "if (width < 1 || height < 1 || width > 4096 || height > 4096) return null; "
