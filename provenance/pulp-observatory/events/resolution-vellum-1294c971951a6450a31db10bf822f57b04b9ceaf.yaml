@@ -1,0 +1,24 @@
+{
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "created_at": "2026-12-10T03:30:51Z",
+  "disposition": "superseded",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-1294c971951a6450a31db10bf822f57b04b9ceaf",
+  "kind": "resolution",
+  "linked_commits": [
+    "36c4747301010ec4bf38563a0f695d937b31e5eb",
+    "f1cf1dc6fd002afeb8d0484517d13a67f5a8576c"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1045"
+  ],
+  "owner": "@codex-vellum-observatory-dispositions",
+  "rationale": "Both mapped GPU-native paths are byte-identical to the merge's second parent (6e0e94ba90b50e4f0f9c52a5405e577e8c519cfa). The watchdog and its stalled-step test already have observation records for the linked commits.",
+  "resolves": "vellum-1294c971951a6450a31db10bf822f57b04b9ceaf",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

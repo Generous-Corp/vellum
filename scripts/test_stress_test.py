@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -10,9 +12,14 @@ import sys
 import tempfile
 import textwrap
 import time
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent / "stress_test.py"
+sys.path.insert(0, str(SCRIPT.parent))
+
+import stress_test
 
 # Stands in for ctest. `-N` lists FAKE_SELECTED tests; a run fails on the
 # iterations FAKE_FAIL names (1-based, counted in a state file) and prints a
@@ -158,10 +165,30 @@ class StressTestTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
 
     def test_a_budget_that_allows_the_minimum_runs_passes(self) -> None:
-        result = self.run_script(50, extra=("--budget-seconds", "1", "--min-iterations", "2"),
-                                 sleep=0.3)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("at least the 2 required", result.stdout)
+        now = 0.0
+
+        def complete_run(*, timeout: float) -> tuple[str, str]:
+            nonlocal now
+            now += 0.5
+            return "100% tests passed\n", ""
+
+        child = mock.Mock(returncode=0, communicate=mock.Mock(side_effect=complete_run))
+        ctest = SimpleNamespace(run=subprocess.run, Popen=mock.Mock(return_value=child),
+                                PIPE=subprocess.PIPE, TimeoutExpired=subprocess.TimeoutExpired)
+        stdout = io.StringIO()
+        with (mock.patch.dict(os.environ, FAKE_SELECTED="1"),
+              mock.patch.object(stress_test, "time", SimpleNamespace(monotonic=lambda: now)),
+              mock.patch.object(stress_test, "subprocess", ctest), redirect_stdout(stdout)):
+            status = stress_test.main([
+                "--build-dir", str(self.dir), "--regex", "foo", "--ctest", str(self.ctest),
+                "--load", "0", "--iterations", "50", "--budget-seconds", "1", "--min-iterations", "2",
+            ])
+
+        output = stdout.getvalue()
+        self.assertEqual(status, 0, output)
+        self.assertEqual(ctest.Popen.call_count, 2)
+        self.assertIn("2 passed, 0 failed of 50 runs", output)
+        self.assertIn("the budget (1 s) allowed 2 of 50 runs, at least the 2 required", output)
 
     def test_a_budget_that_allows_fewer_than_the_minimum_fails(self) -> None:
         result = self.run_script(50, extra=("--budget-seconds", "1", "--min-iterations", "20"),

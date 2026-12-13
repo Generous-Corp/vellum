@@ -20,8 +20,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/sdk-release.yml"
 TAG = "v9.9.9"
-NAME = "Vellum 9.9.9 experimental SDK"
-NOTES = "notes\n"
+NAME = "Vellum 9.9.9 SDK"
+NOTES = (
+    "Vellum is in active development. Pin the SDK to this exact version.\n\n"
+    "Check your downloads with [SHA256SUMS](https://github.com/o/r/releases/download/v9.9.9/SHA256SUMS).\n\n"
+    "[Machine-readable verification](https://github.com/o/r/releases/download/v9.9.9/"
+    "release-assets-verification.json) records the files checked before publication.\n"
+)
+
+LEGACY_NAME = "Vellum 9.9.9 experimental SDK"
+LEGACY_NOTES = (
+    "Private experimental Vellum SDK with converged native rendering and attributed text.\n\n"
+    "This release is intentionally limited to the documented macOS 13.3+ arm64\n"
+    "native and browser-Wasm proof lanes. It is not a Pulp dependency or a\n"
+    "broad platform support claim.\n"
+)
 
 FAKE_GH = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -70,7 +83,8 @@ sys.exit(2)
 def selection_shell(workflow_text: str) -> str:
     """The finalizer's shell from the asset list through release selection."""
     lines = workflow_text.splitlines()
-    start = next(i for i, line in enumerate(lines) if line.strip().startswith('while IFS= read -r asset;'))
+    start = next(i for i, line in enumerate(lines) if line.strip() == "verify_release_guard"
+                 and i > 0 and lines[i - 1].strip().startswith("while IFS= read -r asset;"))
     end = next(
         i for i in range(start, len(lines))
         if lines[i].strip().startswith("release_id=")
@@ -79,7 +93,8 @@ def selection_shell(workflow_text: str) -> str:
 
 
 class DraftLookupTest(unittest.TestCase):
-    def run_selection(self, releases: list[dict], workflow_text: str | None = None, list_lag: int = 0):
+    def run_selection(self, releases: list[dict], workflow_text: str | None = None, list_lag: int = 0,
+                      *, tag: str = TAG, mode: str = "false"):
         text = workflow_text if workflow_text is not None else WORKFLOW.read_text()
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -92,11 +107,8 @@ class DraftLookupTest(unittest.TestCase):
             state.write_text(json.dumps({"releases": releases}))
             log = tmp_path / "gh.log"
             log.write_text("")
-            notes = tmp_path / "notes.md"
-            notes.write_text(NOTES)
             script = (
                 "set -euo pipefail\n"
-                f'notes="{notes}"\n'
                 "verify_release_guard() { :; }\n"
                 "sleep() { :; }\n"
                 "allowed=(\"SHA256SUMS=/dev/null\")\n"
@@ -110,8 +122,10 @@ class DraftLookupTest(unittest.TestCase):
                 FAKE_GH_LOG=str(log),
                 RUNNER_TEMP=str(tmp_path),
                 GITHUB_REPOSITORY="o/r",
-                RELEASE_TAG=TAG,
+                GITHUB_SHA=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+                RELEASE_TAG=tag,
                 RELEASE_NAME=NAME,
+                DRY_RUN=mode,
                 FAKE_GH_LIST_LAG=str(list_lag),
             )
             result = subprocess.run(
@@ -135,6 +149,17 @@ class DraftLookupTest(unittest.TestCase):
         self.assertEqual(log.count("release create"), 1)
         self.assertEqual(len(state["releases"]), 1)
         self.assertTrue(json.loads(result.stdout)["draft"])
+        self.assertEqual(state["releases"][0]["body"], NOTES)
+
+    def test_rehearsal_reuses_link_free_notes_between_modes(self) -> None:
+        tag = "publish-rehearsal/123-1"
+        first, state, _ = self.run_selection([], tag=tag, mode="true")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(state["releases"][0]["body"],
+                         "Publish rehearsal: synthetic assets, not an SDK. Deleted when the run ends.\n")
+        second, _, log = self.run_selection(state["releases"], tag=tag, mode="publish-rehearsal")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertNotIn("release create", log)
 
     def test_waits_for_a_new_draft_the_list_shows_late(self) -> None:
         # Run 42121922317: the list read 0.7 s after creation did not show the draft.
@@ -165,11 +190,60 @@ class DraftLookupTest(unittest.TestCase):
         self.assertNotIn("release create", log)
         self.assertEqual(len(state["releases"]), 1)
 
+    def test_body_mismatch_stops_retries_for_draft_and_published_release(self) -> None:
+        for draft in (True, False):
+            with self.subTest(draft=draft):
+                existing = self.draft_row() | {
+                    "body": NOTES.rstrip("\n"),
+                    "draft": draft,
+                    "immutable": not draft,
+                    "published_at": None if draft else "2026-12-08T02:44:38Z",
+                }
+                result, state, log = self.run_selection([existing])
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("GitHub release body does not match the expected value", result.stderr)
+                self.assertEqual(log.count("/releases?"), 1)
+                self.assertNotIn("release create", log)
+                self.assertEqual(state["releases"], [existing])
+
+    def test_retries_accept_the_exact_legacy_pair_without_rewriting_it(self) -> None:
+        for draft in (True, False):
+            with self.subTest(draft=draft):
+                existing = self.draft_row() | {
+                    "name": LEGACY_NAME, "body": LEGACY_NOTES,
+                    "draft": draft, "immutable": not draft,
+                    "published_at": None if draft else "2026-12-08T02:44:38Z",
+                }
+                result, state, log = self.run_selection([existing])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), existing)
+                self.assertEqual(state["releases"], [existing])
+                self.assertNotIn("release create", log)
+
+    def test_legacy_metadata_cannot_mix_formats_or_bypass_other_checks(self) -> None:
+        legacy = self.draft_row() | {"name": LEGACY_NAME, "body": LEGACY_NOTES}
+        for overrides, reason in (
+            ({"name": NAME}, "body does not match"),
+            ({"body": NOTES}, "name does not match"),
+            ({"body": LEGACY_NOTES.rstrip("\n")}, "name does not match"),
+            ({"draft": False, "published_at": "2026-12-08T02:44:38Z"}, "invalid immutable state"),
+            ({"immutable": True}, "invalid publication state"),
+            ({"prerelease": True}, "malformed prerelease state"),
+            ({"assets": [{"name": "not-staged.zip"}]}, "unexpected resumable assets"),
+        ):
+            with self.subTest(overrides=overrides):
+                existing = legacy | overrides
+                result, state, log = self.run_selection([existing])
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(reason, result.stderr)
+                self.assertEqual(state["releases"], [existing])
+                self.assertNotIn("release create", log)
+
     def test_no_by_tag_lookup_before_publication(self) -> None:
         text = WORKFLOW.read_text()
         publish = text.index("-F draft=false")
         self.assertNotIn(
-            "releases/tags/$RELEASE_TAG", text[text.index("allowed=("):publish]
+            "releases/tags/$RELEASE_TAG", text[text.index('assets="$(python3 -I scripts/sdk_release_matrix.py assets)"'):publish]
         )
 
 
@@ -296,6 +370,147 @@ import sys
 
 sys.path.insert(0, str(ROOT / "scripts"))
 import extract_workflow_step as ews  # noqa: E402
+import render_release_notes as release_notes  # noqa: E402
+
+
+class ReleaseNotesTest(unittest.TestCase):
+    REPOSITORY = "Generous-Corp/vellum"
+    DARWIN_ASSETS = {
+        "SHA256SUMS", "gpu-runtime-verification.json", "immutable-release-preflight.json",
+        "install.sh", "install_core.py", "release-assets-verification.json",
+        "release-tag-protection.json", "release-trust.json", "rmlui-sdk-verification.json",
+        "sdk-installed-validation.json", "sdk-verification.json", "web-payload.json",
+        "vellum-gpu-runtime-0.2.6-darwin-arm64.tar.gz", "vellum-gpu-runtime.sha256",
+        "vellum-rmlui-sdk-0.2.6-darwin-arm64.tar.gz", "vellum-rmlui-sdk.sha256",
+        "vellum-sdk-0.2.6-darwin-arm64.tar.gz",
+    }
+
+    DOWNLOAD_BASE = f"https://github.com/{REPOSITORY}/releases/download/v0.2.6"
+
+    def test_six_platform_matrix_links_only_the_final_allowlist(self) -> None:
+        import re
+        import sdk_release_matrix as matrix
+
+        platforms = ("darwin-arm64", "darwin-x64", "windows-x64", "windows-arm64", "linux-x64", "linux-arm64")
+        assets = set(matrix.asset_rows(Path("/unused"), "0.2.6", list(platforms)))
+        assets.add("release-assets-verification.json")
+        done = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "scripts/render_release_notes.py"),
+             "--repository", self.REPOSITORY, "--tag", "v0.2.6",
+             *(arg for name in sorted(assets) for arg in ("--allowed-asset", name))],
+            capture_output=True, text=True, check=True,
+        )
+        notes = done.stdout
+        self.assertEqual(notes, release_notes.render(self.REPOSITORY, "v0.2.6", assets))
+        linked = re.findall(r"\]\(https://github.com/Generous-Corp/vellum/releases/download/v0\.2\.6/([^)]*)\)", notes)
+        self.assertEqual(len(linked), len(set(linked)))
+        self.assertTrue(set(linked) <= assets)
+        archives = {name for platform in platforms for name in matrix.archives("0.2.6", platform)}
+        self.assertEqual({name for name in linked if name.endswith(".tar.gz")}, archives)
+        self.assertEqual(sum(line.startswith("| ") for line in notes.splitlines()), 8)
+        self.assertEqual({name for name in linked if name.endswith(".sha256")},
+                         {name for name in assets if name.endswith(".sha256")})
+        self.assertIn("release-assets-verification.json", linked)
+        self.assertNotIn("experimental", notes)
+
+    def test_v026_darwin_inventory(self) -> None:
+        notes = release_notes.render(self.REPOSITORY, "v0.2.6", self.DARWIN_ASSETS)
+        base = self.DOWNLOAD_BASE
+        self.assertEqual(notes, (
+            "Vellum is in active development. Pin the SDK to this exact version.\n\n"
+            "| Platform | Vellum SDK | GPU runtime | RmlUi SDK |\n"
+            "| --- | --- | --- | --- |\n"
+            f"| macOS (Apple silicon) | [tar.gz]({base}/vellum-sdk-0.2.6-darwin-arm64.tar.gz)"
+            f" | [tar.gz]({base}/vellum-gpu-runtime-0.2.6-darwin-arm64.tar.gz)"
+            f" | [tar.gz]({base}/vellum-rmlui-sdk-0.2.6-darwin-arm64.tar.gz) |\n\n"
+            "- **Vellum SDK**. Build apps and editors with Vellum.\n"
+            "- **GPU runtime**. Add rendering and GPU device access to your app.\n"
+            "- **RmlUi SDK**. Build interfaces with RmlUi.\n\n"
+            "The Apple silicon SDK libraries target macOS 13.3 or later. "
+            "The `vellum` CLI and native macOS `.app` bundles it packages require macOS 15 or later. "
+            "The CLI packages static web output separately for hosting and use in a browser.\n\n"
+            f"The [macOS installer]({base}/install.sh) installs the full Vellum SDK "
+            "on Apple silicon with macOS 15 or later. "
+            f"See also the [installer helper]({base}/install_core.py).\n\n"
+            f"Check your downloads with [SHA256SUMS]({base}/SHA256SUMS),"
+            f" [vellum-gpu-runtime.sha256]({base}/vellum-gpu-runtime.sha256),"
+            f" [vellum-rmlui-sdk.sha256]({base}/vellum-rmlui-sdk.sha256).\n\n"
+            f"[Machine-readable verification]({base}/release-assets-verification.json)"
+            " records the files checked before publication. "
+            "Web payload metadata describes the SDK’s browser Wasm proof"
+            f" ([web-payload.json]({base}/web-payload.json)).\n"
+        ))
+
+    def test_mixed_platforms_only_link_staged_assets(self) -> None:
+        staged = {
+            "vellum-sdk-0.2.6-windows-x64.zip", "vellum-gpu-runtime-0.2.6-linux-x64.tar.gz",
+            "vellum-rmlui-sdk-0.2.6-darwin-x86_64.tar.gz", "vellum-gpu-runtime-linux-x64.sha256",
+            "vellum-sdk-0.2.6-darwin-x64.tar.gz",
+            "web-payload-windows-x64.json",
+            "vellum-sdk-9.9.9-darwin-arm64.tar.gz", "vellum-sdk-0.2.6-ios-arm64.tar.gz", "other.zip",
+        }
+        notes = release_notes.render(self.REPOSITORY, "v0.2.6", staged)
+        base = self.DOWNLOAD_BASE
+        self.assertEqual(notes, (
+            "Vellum is in active development. Pin the SDK to this exact version.\n\n"
+            "| Platform | Vellum SDK | GPU runtime | RmlUi SDK |\n"
+            "| --- | --- | --- | --- |\n"
+            f"| macOS (Intel) | [tar.gz]({base}/vellum-sdk-0.2.6-darwin-x64.tar.gz)"
+            f" |  | [tar.gz]({base}/vellum-rmlui-sdk-0.2.6-darwin-x86_64.tar.gz) |\n"
+            f"| Windows (Intel or AMD) | [zip]({base}/vellum-sdk-0.2.6-windows-x64.zip) |  |  |\n"
+            f"| Linux (Intel or AMD) |  | [tar.gz]({base}/vellum-gpu-runtime-0.2.6-linux-x64.tar.gz) |  |\n\n"
+            "- **Vellum SDK**. Build apps and editors with Vellum.\n"
+            "- **GPU runtime**. Add rendering and GPU device access to your app.\n"
+            "- **RmlUi SDK**. Build interfaces with RmlUi.\n\n"
+            "Check your downloads with"
+            f" [vellum-gpu-runtime-linux-x64.sha256]({base}/vellum-gpu-runtime-linux-x64.sha256).\n\n"
+            "Web payload metadata describes the SDK’s browser Wasm proof"
+            f" ([web-payload-windows-x64.json]({base}/web-payload-windows-x64.json)).\n"
+        ))
+
+    def test_one_package_can_offer_multiple_formats_and_platform_aliases(self) -> None:
+        archives = (
+            "vellum-sdk-0.2.6-darwin-x64.tar.gz",
+            "vellum-sdk-0.2.6-darwin-x64.zip",
+            "vellum-sdk-0.2.6-darwin-x86_64.tar.gz",
+        )
+        notes = release_notes.render(self.REPOSITORY, "v0.2.6", set(archives))
+        rows = [line for line in notes.splitlines() if line.startswith("| macOS")]
+        self.assertEqual(len(rows), 1)
+        for name in archives:
+            self.assertIn(f"({self.DOWNLOAD_BASE}/{name})", rows[0])
+        self.assertTrue(rows[0].endswith(" |  |  |"))
+        self.assertNotIn("- **GPU runtime**", notes)
+        self.assertNotIn("- **RmlUi SDK**", notes)
+
+    def test_nonproduction_tags_have_no_links_even_with_real_asset_names(self) -> None:
+        for tag, expected in (
+            ("dry-run/v0.2.6/123-1", "Release dry run: this draft is never published and is deleted when the run ends.\n"),
+            ("publish-rehearsal/123-1", "Publish rehearsal: synthetic assets, not an SDK. Deleted when the run ends.\n"),
+        ):
+            with self.subTest(tag=tag):
+                self.assertEqual(release_notes.render(self.REPOSITORY, tag, self.DARWIN_ASSETS), expected)
+                self.assertEqual(
+                    release_notes.render(self.REPOSITORY, tag, self.DARWIN_ASSETS, legacy=True),
+                    LEGACY_NOTES + "\n" + expected,
+                )
+
+    def test_release_title_uses_validated_version_and_keeps_dry_run_label(self) -> None:
+        script = ews.step_script(WORKFLOW.read_text(), "finalize-sdk-release",
+                                 "Derive the release name from the tag")
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "env"
+            for tag, mode, title in (
+                ("v0.2.6", "false", "Vellum 0.2.6 SDK"),
+                ("dry-run/v0.2.6/123-1", "true", "Vellum 0.2.6 experimental SDK (release dry run)"),
+            ):
+                output.write_text("")
+                env = dict(os.environ, GITHUB_ENV=str(output), RELEASE_TAG=tag, DRY_RUN=mode,
+                           RELEASE_VERSION="0.2.6", RELEASE_IDENTITY="v0.2.6")
+                subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, check=True)
+                self.assertEqual(output.read_text(), (
+                    f"RELEASE_NAME={title}\n"
+                ))
 
 REHEARSAL = ROOT / ".github/workflows/release-publish-rehearsal.yml"
 PUBLISH_STEP = "Publish only through live no-bypass controls"
@@ -400,6 +615,30 @@ class PublishModeGateTest(unittest.TestCase):
         self.assertIn('"DRY_RUN": "true" if dry_run else "false",', text)
         self.assertNotIn("DRY_RUN: publish-rehearsal", text)
         self.assertNotIn("DRY_RUN=publish-rehearsal", text)
+
+
+class TrustedCheckoutTest(unittest.TestCase):
+    def test_finalizer_pins_controls_and_the_notes_renderer(self) -> None:
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("PyYAML is not installed")
+        for path, job_name, step_name, ref in (
+            (WORKFLOW, "finalize-sdk-release", "Check out trusted finalizer controls", "${{ github.sha }}"),
+            (REHEARSAL, "rehearse-publication", "Check out main", "${{ github.sha }}"),
+        ):
+            with self.subTest(workflow=path.name):
+                job = yaml.safe_load(path.read_text())["jobs"][job_name]
+                self.assertIn("github.ref == 'refs/heads/main'", job["if"])
+                checkouts = [step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")]
+                self.assertEqual(len(checkouts), 1)
+                checkout = checkouts[0]
+                self.assertEqual(checkout["name"], step_name)
+                self.assertEqual(checkout["with"]["ref"], ref)
+                self.assertIs(checkout["with"]["persist-credentials"], False)
+        shell = ews.step_script(WORKFLOW.read_text(), "finalize-sdk-release", PUBLISH_STEP)
+        self.assertIn('git show "$GITHUB_SHA:scripts/render_release_notes.py" > "$notes_renderer"', shell)
+        self.assertEqual(shell.count('python3 -I "$notes_renderer"'), 2)
 
 
 class PublishRehearsalWiringTest(unittest.TestCase):

@@ -1,90 +1,57 @@
 # Vellum
 
-Vellum builds native UIs for desktop apps and audio plug-in editors. Generate
-C++ or SwiftUI from supported designs, or write the UI by hand. Native targets
-run without an embedded browser. [Try it](#getting-started).
+Vellum is a framework for fast GPU graphics, for interfaces where you don't
+want a web browser inside your app. Bring in a design, and Vellum draws it
+natively on the GPU.
 
-The installed macOS SDK imports audio-free [Figma](https://www.figma.com/)
-exports from the Pulp plugin. For [Claude Design](https://claude.com/product/design)
-React exports and local [HTML/CSS/JS](docs/cli/import-reimport.md#claude-design-and-local-html-capture),
-[Pulp's companion importer](https://github.com/Generous-Corp/pulp/blob/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/guides/importing-designs.md#runnable-html-and-claude-design)
-targets Pulp projects. Vellum's Chromium capture for those inputs remains
-unqualified. The macOS SDK has experimental adapters for
-[Google Stitch](https://stitch.google.com/), [Pencil](https://www.pen.dev/) and
-[v0](https://v0.app/) exports. The source tree can convert PDF-compatible
-[Illustrator `.ai`](https://www.adobe.com/products/illustrator.html) files to SVG
-with Poppler. See the [import guide](docs/cli/import-reimport.md).
+## Why Vellum exists
+
+Vellum started inside [Pulp](https://github.com/Generous-Corp/pulp), an audio
+DSP framework. Embedding a browser in a plug-in or a sequencer adds latency and
+memory, and we wanted rich interfaces without paying for that. We were inspired
+by projects like [Visage](https://github.com/VitalAudio/visage). The UI layer
+proved useful beyond audio, so we pulled it out into its own framework, built
+so that importing a design is as easy as pointing the CLI at it. It aims to
+serve desktop apps, plug-ins, the web and mobile from one UI.
+
+## Why use it
+
+- **Bring your design as it is.** Import Figma frames exported by the Pulp
+  Figma plugin. Adapters for Pencil, v0, Stitch, DESIGN.md tokens and SVG are
+  experimental.
+- **Native, not a web page.** Vellum renders with Skia on the GPU, with no
+  browser runtime to load or keep in memory.
+- **Web-style authoring.** Write UI in JSX with `@vellum/ui`, or generate C++
+  or SwiftUI views from an imported design.
+- **Edit, reimport, keep your changes.** Generated code stays separate from
+  yours, so a reimport updates the design without touching your edits.
+- **Check it against the design.** Capture the native render offscreen and
+  compare it with a reference image.
+- **Fast iteration.** `vellum dev` rebuilds and reloads after each save.
+
+## How it works
+
+1. **Import.** `vellum import` reads the design and converts it to Vellum's
+   structured design format.
+2. **Generate.** Vellum writes C++ or SwiftUI views from the design and keeps
+   your own code separate.
+3. **Render.** Your app draws the view tree with Skia on the GPU.
+4. **Check.** `vellum capture` renders scenarios offscreen to PNG for
+   comparison with the design.
+5. **Iterate.** Change the design and reimport, or edit the code and let
+   `vellum dev` reload it.
+
+For HTML/CSS and Claude Design, the importer renders the page once in headless
+Chrome to capture exact layout and styles. Chrome runs only at import time and
+never ships in your app. These two routes are not shipped yet. The
+[import guide](docs/cli/import-reimport.md) lists every route and its status,
+and [what Vellum includes](docs/features.md) covers the rest of the framework.
 
 ## Status
 
-The source on `main` is version 0.2.7. Published SDKs are on the
-[releases page](https://github.com/Generous-Corp/vellum/releases).
-This table comes from the [capability manifest](docs/status/capabilities.yaml).
-
-<!-- docs-sync: capabilities:start -->
-| Platform | Status | What ships | Not yet | CI check |
-| --- | --- | --- | --- | --- |
-| macOS on Apple silicon | shipped | The [Vellum v0.2.6](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.6) SDK archive includes the `vellum` CLI, CMake package, Skia Graphite on Dawn and Metal, `@vellum/ui` runtime, and `.app` packaging. The release also includes separate GPU runtime and `VellumRmlUiNative` archives. Current source's CLI-generated `.app` bundles require macOS 15.0 or later. This table does not claim a host floor for the published installer. | Notarized packages: `vellum package` makes an ad-hoc-signed `.app`. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
-| Browser (WebAssembly) | partial | With web support in the installed SDK, `--target web` builds and packages a static site. `test` requires Chrome. `run` gives local serving instructions. | GPU rendering. Web capture requires an SDK with a web capture backend and a compatible browser. | [`gpu-macos-arm64`](.github/workflows/gpu-macos.yml), [`sterile-consumer`](.github/workflows/gpu-macos.yml) |
-| Windows | in progress | No published SDK. | Renderer, windowing, SDK archive. | [`windows`](.github/workflows/windows.yml) |
-| Linux | in progress | No published SDK. | Renderer, windowing, SDK archive. | [`linux`](.github/workflows/linux.yml) |
-| iOS | in progress | Nothing yet. | Build, simulator, device, package. | none yet |
-| macOS on Intel | in progress | No published SDK. | An x86_64 or universal SDK archive. | none yet |
-| Android | in progress | No published SDK. | Window, GPU surface, input, packaged app. | [`android-framework-arm64`](.github/workflows/android.yml) |
-<!-- docs-sync: capabilities:end -->
-
-A project's `framework.lock` pins the SDK version, source commit, target and
-checksum. See [application projects](docs/app-project.md) for the pin's scope.
-
-The separate [web target](docs/web/browser-wasm-proof.md) uses WebAssembly and
-Canvas2D when the installed SDK includes web support.
-
-## What it does
-
-### Build UIs
-
-[Baked import](docs/cli/import-reimport.md#baked-c-and-swiftui-views) emits C++
-or SwiftUI for supported sources. Reimport preserves authored files, reapplies
-overlays and bindings, and reports conflicts before replacing generated output.
-
-Use [flex layout](framework/core/view/include/vellum/view/geometry.hpp) and
-[controls](framework/core/view/include/vellum/view/ui_components.hpp) such as
-combo boxes. `PluginViewHost` embeds editors in plug-in host windows.
-Opt-in [RmlUi packages](rmlui/README.md) cover Vellum and host-owned rendering.
-
-For scripted UIs, use [`@vellum/ui`](packages/vellum-ui/README.md). The
-macOS app host runs JavaScriptCore through `Vellum::Authoring`.
-Mirror builds can use [Three.js](assets/threejs/README.md) and opt into
-[V8](DEPENDENCIES.md#optional-v8-provider) via CMake.
-
-### Draw
-
-Use the [canvas API](framework/core/canvas/include/vellum/canvas/canvas.hpp)
-for paths, gradients and layers, or render
-[SVGs](framework/core/canvas/include/vellum/canvas/svg.hpp). SkiaCanvas has
-[GPU post-effects](framework/core/canvas/src/named_shader_effects.hpp) such as
-bloom, grain and vignette. The
-[GPU API](framework/core/render/include/vellum/render/gpu_capabilities.hpp)
-describes limits, features and texture format support.
-[`pick_tier()`](tools/framework-tests/gpu_capabilities_test.cpp) selects a tier
-from device facts without a live device.
-
-The [native Skia canvas](DEPENDENCIES.md#active-renderer-dependency) uses
-HarfBuzz for [shaping and bidirectional text](framework/core/canvas/src/skia_canvas_text.cpp)
-and supports [color emoji fallback](framework/core/canvas/include/vellum/canvas/emoji_segmenter.hpp).
-It bundles [Inter and Jost](framework/core/canvas/include/vellum/canvas/bundled_fonts.hpp)
-and offers [deterministic or system font fallback](framework/core/canvas/include/vellum/canvas/font_options.hpp).
-
-### Check
-
-Replay scenarios and [capture PNGs](docs/cli/capture.md). Compare renders to
-reference screenshots with the source-built [`vellum-design-ab`](tools/fidelity/README.md).
-[`vellum design diff`](docs/cli/import-reimport.md#generated-file-drift)
-reports deterministic generated-file drift. Use Git diffs to review code changes.
-Measure time to first paint with content, frame counts and memory
-[on the host you ship](docs/plugin-editor-performance.md#measuring).
-Pulp's [video tooling](https://github.com/Generous-Corp/pulp/blob/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/reference/desktop-video-proofs.md#remotion-composition)
-can compose optional Remotion review clips outside the Vellum SDK.
+Vellum ships for macOS on Apple silicon. A project can also build a static web
+app, which draws with Canvas2D rather than the GPU. The source on `main` is
+version 0.2.7. See [platform status](docs/status/platforms.md).
 
 ## Getting started
 
@@ -179,21 +146,8 @@ Installation requires a published, immutable SDK release with a
 To choose a release yourself, follow the
 [exact-version install instructions](docs/cli/install-artifact.md#tagged-release-installation).
 
-To link the SDK from your own CMake project, configure with the SDK under the
-install prefix you chose (`$vellum_install_dir` above, `$HOME/.local` by
-default), so CMake cannot fall back to an older SDK at another prefix. Configure
-with `cmake -S . -B build -DVellum_DIR="$vellum_install_dir/lib/vellum/sdk/lib/cmake/Vellum"`
-in a fresh build directory, which binds `find_package` to that SDK, then use the package:
-
-```cmake
-find_package(Vellum CONFIG REQUIRED
-  PATHS "<install prefix>/lib/vellum/sdk" NO_DEFAULT_PATH)
-target_link_libraries(my_app PRIVATE Vellum::Gpu)
-```
-
-The host must register a Dawn bootstrap before it creates a GPU surface. See
-[GPU boundary](docs/architecture/gpu-boundary.md) and the minimal consumer in
-[`apps/minimal-scene`](apps/minimal-scene/CMakeLists.txt).
+To link the installed SDK from your own CMake project, see
+[use an installed SDK from CMake](docs/build-from-source.md#use-an-installed-sdk-from-cmake).
 
 ### Build from source
 
@@ -221,19 +175,26 @@ directory while you use the configured build, since CMake may reconfigure.
 
 ## Vellum and Pulp
 
-Vellum was extracted from Pulp. Vellum owns the retained scene model,
-rendering, layout, design import, scripting, the app shell, the testkit and
-capture tools, and the `vellum` CLI. Pulp owns audio, MIDI, DSP, plug-in
-formats, plug-in hosting, audio widgets and audio DesignIR extensions.
+Vellum was extracted from Pulp, the DSP and plug-in framework.
+
+Vellum owns the retained scene model, rendering, layout, design import,
+scripting, the app shell, the testkit and capture tools, and the `vellum` CLI.
+Pulp owns audio, MIDI, DSP, plug-in formats, plug-in hosting, audio widgets and
+audio DesignIR extensions.
 
 See the [ownership map](provenance/ownership-map.yaml) for the documented
 integration boundary.
 
 ## Documentation
 
+- [Import and reimport](docs/cli/import-reimport.md) and [what Vellum includes](docs/features.md)
+- [Development loop](docs/cli/dev.md) and [capture](docs/cli/capture.md)
 - [Application projects](docs/app-project.md) and the [CLI contract](docs/cli/contract.md)
 - [Web-compat SDK](docs/web-compat-sdk.md) and [plug-in editor performance](docs/plugin-editor-performance.md)
-- [Releasing](docs/ci/releasing.md) and the [changelog](CHANGELOG.md)
+- [Platform status](docs/status/platforms.md), [releasing](docs/ci/releasing.md) and the [changelog](CHANGELOG.md)
+
+The CLI returns JSON results and renders offscreen captures, so scripts and
+coding agents can drive it and inspect what it built.
 
 ## Ownership and provenance
 

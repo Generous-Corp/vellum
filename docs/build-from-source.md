@@ -87,6 +87,24 @@ $env:Path = "$HOME\.local\bin;$env:Path"
 vellum create "Vellum Hello" -d "$env:TEMP\vellum-hello"
 ```
 
+## Use an installed SDK from CMake
+
+To link the SDK from your own CMake project, configure with the SDK under the
+install prefix you chose (`$vellum_install_dir` in the README quick start, `$HOME/.local` by
+default), so CMake cannot fall back to an older SDK at another prefix. Configure
+with `cmake -S . -B build -DVellum_DIR="$vellum_install_dir/lib/vellum/sdk/lib/cmake/Vellum"`
+in a fresh build directory, which binds `find_package` to that SDK, then use the package:
+
+```cmake
+find_package(Vellum CONFIG REQUIRED
+  PATHS "<install prefix>/lib/vellum/sdk" NO_DEFAULT_PATH)
+target_link_libraries(my_app PRIVATE Vellum::Gpu)
+```
+
+The host must register a Dawn bootstrap before it creates a GPU surface. See
+[GPU boundary](architecture/gpu-boundary.md) and the minimal consumer in
+[`apps/minimal-scene`](../apps/minimal-scene/CMakeLists.txt).
+
 ## The installed C++ surface
 
 The installed `Vellum::Gpu` target exposes the renderer-neutral `Scene`,

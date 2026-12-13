@@ -454,23 +454,56 @@ class PlatformScopeTest(unittest.TestCase):
         self.assertEqual(fp.replay_scoped([adding, self.scoped(["windows-x64"])], set())[3], [])
 
     def test_the_landed_ledger_scopes_only_rows_that_name_a_platform(self) -> None:
-        # A row that names no scope keeps compiling exactly where it did, on
-        # macOS; a source compiles elsewhere only when its adding row says so.
+        # The last adding or scoping row sets the active source's scope.
+        # An adding row without a platform list defaults to macOS.
         repo = HERE.parents[1]
         rows, errors = fp.load(repo)
         self.assertEqual(errors, [])
-        added = {r["framework_path"]: r for r in rows
-                 if r["change"] == "added" and fp.compiled(r["framework_path"])}
+        added, _, scopes, replay_errors = fp.replay_scoped(rows, set())
         self.assertTrue(added, "the landed ledger adds no compiled source; this check sees nothing")
-        _, _, scopes, replay_errors = fp.replay_scoped(rows, set())
         self.assertEqual(replay_errors, [])
-        unscoped = [path for path, r in added.items() if "platforms" not in r]
-        self.assertTrue(unscoped, "no unscoped compiled row; this check sees nothing")
-        self.assertEqual({scopes[path] for path in unscoped}, {frozenset({"macos-arm64"})})
-        for path, r in added.items():
-            if "platforms" in r:
-                self.assertEqual(scopes[path], frozenset(r["platforms"]))
-                self.assertNotIn("macos-arm64", scopes[path], path)
+        active_rows = {r["framework_path"]: r for r in rows
+                       if r["change"] in {"added", "scoped"}
+                       and r["framework_path"] in added and fp.compiled(r["framework_path"])}
+        self.assertTrue(any("platforms" not in r for r in active_rows.values()),
+                        "no unscoped compiled row; this check sees nothing")
+        self.assertEqual(scopes, {path: frozenset(r.get("platforms", ["macos-arm64"]))
+                                  for path, r in active_rows.items()})
+
+    def test_linux_platform_sources_keep_both_architectures(self) -> None:
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        expected = frozenset({"linux-x64", "linux-arm64"})
+        for path in (
+            "framework/core/events/platform/linux/avahi_backend.cpp",
+            "framework/core/events/platform/linux/libnotify_backend.cpp",
+            "framework/core/platform/platform/linux/clipboard_linux.cpp",
+            "framework/core/platform/platform/linux/environment_linux.cpp",
+            "framework/core/platform/platform/linux/file_dialog_portal_linux.cpp",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(scopes.get(path), expected)
+
+    def test_shared_linux_sources_keep_macos_scope(self) -> None:
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64"})
+        for directory, sources in (
+            ("platform", ("dialog_session", "open_url", "platform_dialogs_stub")),
+            ("render", ("gpu_capabilities", "wgsl_compile", "wgsl_diagnostics")),
+        ):
+            for source in sources:
+                path = f"framework/core/{directory}/src/{source}.cpp"
+                with self.subTest(path=path):
+                    self.assertEqual(scopes.get(path), expected)
+
+    def test_linux_run_loop_sources_keep_macos_only_scope(self) -> None:
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        for source in ("alert", "file_dialog_async", "popup_menu_async", "main_thread"):
+            path = f"framework/core/platform/src/{source}.cpp"
+            with self.subTest(path=path):
+                self.assertEqual(scopes.get(path), frozenset({"macos-arm64"}))
 
     def test_scopes_reads_the_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
