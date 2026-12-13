@@ -42,15 +42,13 @@ from vellum_png import RgbaImage, decode_png_bytes  # noqa: E402
 from vellum_web_backend import BackendFailure, chrome_path  # noqa: E402
 sys.path.pop(0)
 
-# Verdict thresholds, set under the clean fixture's measured score (matched
-# 0.962, edges 0.50, coverage 0.999) with room for another host's rasteriser.
-# The remainder below 1.0 is text anti-aliasing and gradient rasterisation that
-# differ between Chrome and the native renderer, mostly on edges. They are
-# gross-failure guards: blank and unpainted renders fall far below. A small
-# displacement is caught by comparing against the clean score instead (the
-# shifted and moved controls), and a material family that closes part of the
-# gap lets these thresholds rise until a shift fails them outright.
-THRESHOLDS = {"min_matched": 0.95, "min_edge_matched": 0.4, "min_coverage": 0.9}
+# Verdict thresholds, set between the clean fixture's measured score (matched
+# 0.982, edges 0.50, coverage 0.999) and the displaced controls (4 px shift:
+# 0.971 / 0.43; moved element: 0.980 / 0.50). What remains below 1.0 is text
+# anti-aliasing and gradient rasterisation that differ between Chrome and the
+# native renderer. The matched bound sits just under the clean score, so it
+# tracks the pinned Chrome and raster; a looser host re-measures it.
+THRESHOLDS = {"min_matched": 0.981, "min_edge_matched": 0.46, "min_coverage": 0.9}
 
 
 def chrome_screenshot(envelope: dict) -> tuple[RgbaImage, dict, int]:
@@ -164,11 +162,9 @@ def main() -> int:
         clean, failures = scored("clean", reference, native)
         assert not failures, (failures, clean)
 
-        shifted, _ = scored("shifted", reference,
-                            shifted_right(native, 4, _modal_colour(reference)))
-        assert shifted["edge_matched_fraction"] < clean["edge_matched_fraction"] - 0.03, (
-            shifted, clean)
-        assert shifted["matched_fraction"] < clean["matched_fraction"] - 0.005, (shifted, clean)
+        _, failures = scored("shifted", reference,
+                             shifted_right(native, 4, _modal_colour(reference)))
+        assert failures, "a 4 px shift must fail the verdict on its own"
 
         _, failures = scored("blank", reference, page_coloured(reference))
         assert any("ink coverage" in item for item in failures), failures
@@ -178,9 +174,9 @@ def main() -> int:
         assert failures, "an import with no paint or text must not pass"
 
         _, moved_design = geometry.import_case("moved", node, work, css=geometry.MOVE_CSS)
-        moved, _ = scored("moved", reference, same_size(reference, native_capture(
+        _, failures = scored("moved", reference, same_size(reference, native_capture(
             host, node, moved_design, work / "moved", viewport, scale), "moved"))
-        assert moved["matched_fraction"] < clean["matched_fraction"] - 0.0005, (moved, clean)
+        assert failures, "a moved element must fail the verdict on its own"
     return 0
 
 
