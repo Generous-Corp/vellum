@@ -43,19 +43,36 @@ import base64  # noqa: E402
 THRESHOLDS = {"min_matched": 0.97, "min_coverage": 0.9}
 
 
-def chrome_screenshot(envelope: dict) -> tuple[RgbaImage, int]:
-    """Chrome's own pixels for the settled page, and its device pixel ratio."""
+def chrome_screenshot(envelope: dict) -> tuple[RgbaImage, dict, int]:
+    """Chrome's own pixels for the settled page, its viewport and device pixel ratio."""
     evidence = envelope["root"]["properties"]["captureEvidence"]
     image = decode_png_bytes(base64.b64decode(evidence["screenshot"]["data"], validate=True))
     viewport = envelope["viewport"]
     scale, remainder = divmod(image.width, viewport["width"])
     assert remainder == 0 and scale in (1, 2), (image.width, viewport)
     assert image.height == viewport["height"] * scale, (image.height, viewport)
-    return image, scale
+    return image, viewport, scale
 
 
-def native_capture(host: str, node: str, design: Path, work: Path, scale: int) -> RgbaImage:
+def sized_to(design: Path, viewport: dict, work: Path) -> Path:
+    """A copy of the design whose root is Chrome's viewport. The import leaves
+    the root unsized (Chrome's window is not the project's viewport), so the
+    native scene would otherwise be the default 800x600 and clip the page."""
+    document = json.loads(design.read_text(encoding="utf-8"))
+    layout = document["root"]["properties"].setdefault("layout", {})
+    layout["width"], layout["height"] = viewport["width"], viewport["height"]
+    target = work / "sized" / design.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(document), encoding="utf-8")
+    target.with_name("main.bindings.json").write_text(
+        design.with_name("main.bindings.json").read_text(encoding="utf-8"), encoding="utf-8")
+    return target
+
+
+def native_capture(host: str, node: str, design: Path, work: Path, viewport: dict,
+                   scale: int) -> RgbaImage:
     work.mkdir(parents=True, exist_ok=True)
+    design = sized_to(design, viewport, work)
     entry = work / "main.jsx"
     entry.write_text(geometry.ENTRY, encoding="utf-8")
     bundle = work / "bundle.js"
@@ -121,21 +138,21 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="vellum-html-pixels-") as temporary:
         work = Path(temporary)
         envelope, design = geometry.import_case("fixture", node, work)
-        reference, scale = chrome_screenshot(envelope)
+        reference, viewport, scale = chrome_screenshot(envelope)
         clean, failures = scored("clean", reference, same_size(
-            reference, native_capture(host, node, design, work / "clean", scale), "clean"))
+            reference, native_capture(host, node, design, work / "clean", viewport, scale), "clean"))
         assert not failures, (failures, clean)
 
         _, failures = scored("blank", reference, page_coloured(reference))
         assert any("ink coverage" in item for item in failures), failures
 
         _, failures = scored("no-material", reference, same_size(reference, native_capture(
-            host, node, without_material(design), work / "no-material", scale), "no-material"))
+            host, node, without_material(design), work / "no-material", viewport, scale), "no-material"))
         assert failures, "an import with no paint or text must not pass"
 
         _, moved_design = geometry.import_case("moved", node, work, css=geometry.MOVE_CSS)
         moved, failures = scored("moved", reference, same_size(reference, native_capture(
-            host, node, moved_design, work / "moved", scale), "moved"))
+            host, node, moved_design, work / "moved", viewport, scale), "moved"))
         assert moved["matched_fraction"] < clean["matched_fraction"], (moved, clean)
         assert failures, "a moved element must not pass"
     return 0
