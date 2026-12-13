@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
+import os
 import posixpath
 import re
 import shutil
@@ -33,6 +34,12 @@ SCRIPT_TYPE_WHITESPACE = " \t\r\n"
 LOCAL_ATTRIBUTES = {"audio", "cite", "data", "href", "poster", "src", "srcset"}
 HTML_EXTENSIONS = {".html", ".htm"}
 CSS_URL_RE = re.compile(r"url\(\s*[\"']?([^\)\"'\s]+)", re.IGNORECASE)
+# A Claude project export can bind a design system whose files are assembled
+# into URLs at runtime (`base + "/" + tokenPath`). Only the base declaration is
+# visible to the static graph, so its directory is staged as a whole.
+DESIGN_SYSTEM_BASE_RE = re.compile(
+    r"""(?:const|let|var)\s+\w*base\w*\s*=\s*["']([^"']*_ds/[^"']+)["']""",
+    re.IGNORECASE)
 
 
 class HTMLSourceError(ValueError):
@@ -244,6 +251,41 @@ def discover_dependencies(source: Path, fingerprint: dict[str, object]) -> list[
         if relative is None:
             continue
         add_dependency(relative, _dependency_kind(str(item.get("tag", "")), relative))
+
+    def add_design_system_root(declared: str, base: str) -> None:
+        if declared.startswith("/"):
+            declared, base = declared.lstrip("/"), ""
+        relative_root = _relative_reference(declared, base)
+        if relative_root is None:
+            return
+        directory = root / relative_root
+        current = root.resolve()
+        for segment in PurePosixPath(relative_root).parts:
+            current /= segment
+            if current.is_symlink():
+                raise HTMLSourceError(
+                    f"HTML dependency contains a symbolic link: {relative_root!r}")
+        if not directory.is_dir():
+            return
+        for folder, directories, files in os.walk(directory, followlinks=False):
+            for name in directories:
+                if (Path(folder) / name).is_symlink():
+                    raise HTMLSourceError(
+                        "HTML dependency contains a symbolic link: "
+                        f"{(Path(folder) / name).relative_to(root).as_posix()!r}")
+            for name in sorted(files):
+                relative = (Path(folder) / name).relative_to(root).as_posix()
+                add_dependency(relative, _dependency_kind("", relative))
+
+    scanned = [(source, "")]
+    for dependency in list(dependencies.values()):
+        if dependency.kind == "script":
+            parent = PurePosixPath(dependency.path).parent.as_posix()
+            scanned.append((root / dependency.path, "" if parent == "." else parent))
+    for text_path, base in scanned:
+        text = text_path.read_text(encoding="utf-8", errors="ignore")
+        for declared in DESIGN_SYSTEM_BASE_RE.findall(text):
+            add_design_system_root(declared, base)
     # CSS is part of the contained source graph. Discover local url() assets
     # without evaluating CSS or resolving remote URLs.
     for dependency in list(dependencies.values()):
