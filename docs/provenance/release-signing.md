@@ -66,6 +66,18 @@ A Vellum release tag is signed by CI, never by a person or an agent's host key.
    Any other push tags nothing: the bump merge itself, a reconcile whose cursor predates the bump, or a reconcile
    that landed behind other changes. A later reconcile then tags the release. The job's pre-tag checks
    (`scripts/pretag_checks.py`) then run the tag pipeline's content checks before any tag exists.
+
+   A mirror-promotion waiver is the exact tag name in `MIRROR_PROMOTION_RELEASE_TAGS`
+   (`tools/provenance/verify_authority_expansion.py`); a neighbouring name is refused. The verifier takes the tag
+   from a tag ref (`default_release_tag`), and `validate_mirror_promotion_release` reads the receipt index and the
+   parity record at the tagged commit, not the working tree, so the receipts must be in the tree being tagged.
+   If the waiver lands after the commit a reconcile selected, `select` (`scripts/release_request.py`) tags nothing
+   until a reconcile whose cursor is the bump or later and whose tail is evidence only. A non-evidence commit after
+   the cursor, such as a product change, stops the tag until a later reconcile moves the cursor past it.
+   A manual dry run tags the newest reconciled commit in the last 200 first-parent commits of `main`
+   (`release_dry_run.reconciled_target`) and refuses when there is none. It checks that commit out before
+   `check_release_policy.py` runs (`dry-run-policy-check`), so the policy applied is the one at that commit, not
+   main's tip. `WaiverDocClaims` in `scripts/test_release_request.py` asserts each of these statements.
 4. The `sign-release-tag` job runs only for a selected commit, in the `release` environment. It decides again and
    requires the same answer, then `scripts/release_request.py check` refuses unless all of these hold for the project
    version at that commit:
