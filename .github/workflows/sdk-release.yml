@@ -312,6 +312,7 @@ jobs:
     name: finalize-sdk-release
     needs: [release-platforms, validate-sdk-artifacts]
     if: >-
+      github.ref == 'refs/heads/main' &&
       github.event.workflow_run.event == 'push' &&
       (startsWith(github.event.workflow_run.head_branch, 'v') ||
         startsWith(github.event.workflow_run.head_branch, 'dry-run/v')) &&
@@ -394,7 +395,7 @@ jobs:
               "RELEASE_VERSION": version,
               "DRY_RUN": "true" if dry_run else "false",
               # The release name follows from the validated tag.
-              "RELEASE_NAME": f"Vellum {version} experimental SDK" + (" (release dry run)" if dry_run else ""),
+              "RELEASE_NAME": f"Vellum {version}" + (" experimental SDK (release dry run)" if dry_run else " SDK"),
               "SOURCE_COMMIT": value["source_commit"],
               "VALIDATED_TAG_OBJECT_SHA": value["tag_object_sha"],
           }
@@ -420,13 +421,13 @@ jobs:
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dry-run/v[0-9]+\.[0-9]+\.[0-9]+/[1-9][0-9]*-[1-9][0-9]*)$ ]] || { echo "::error::RELEASE_TAG has an unexpected form"; exit 1; }
           test "$RELEASE_IDENTITY" = "v$RELEASE_VERSION"
-          suffix=""
+          title="Vellum $RELEASE_VERSION SDK"
           case "$RELEASE_TAG" in
-            dry-run/*) test "$DRY_RUN" = true; suffix=" (release dry run)" ;;
+            dry-run/*) test "$DRY_RUN" = true; title="Vellum $RELEASE_VERSION experimental SDK (release dry run)" ;;
             *) test "$DRY_RUN" = false ;;
           esac
           {
-            echo "RELEASE_NAME=Vellum $RELEASE_VERSION experimental SDK$suffix"
+            echo "RELEASE_NAME=$title"
           } >> "$GITHUB_ENV"
 
       - name: Mint one-repository finalizer token
@@ -691,22 +692,6 @@ jobs:
             publish-rehearsal) [[ "$RELEASE_TAG" =~ ^publish-rehearsal/[1-9][0-9]*-[1-9][0-9]*$ ]] || { echo "::error::RELEASE_TAG has an unexpected form"; exit 1; } ;;
             *) echo "::error::DRY_RUN is not false, true or publish-rehearsal"; exit 1 ;;
           esac
-          notes="$RUNNER_TEMP/release-notes.md"
-          cat > "$notes" <<'EOF'
-          Private experimental Vellum SDK with converged native rendering and attributed text.
-
-          This release is intentionally limited to the documented macOS 13.3+ arm64
-          native and browser-Wasm proof lanes. It is not a Pulp dependency or a
-          broad platform support claim.
-          EOF
-          # The notes follow the tag, not the mode, so a rehearsal's draft
-          # survives the mode change between its two passes.
-          case "$RELEASE_TAG" in
-            dry-run/*)
-              printf '\nRelease dry run: this draft is never published and is deleted when the run ends.\n' >> "$notes" ;;
-            publish-rehearsal/*)
-              printf '\nPublish rehearsal: synthetic assets, not an SDK. Deleted when the run ends.\n' >> "$notes" ;;
-          esac
           verify_release_guard() {
             local index details ids rulesets protection remote_row remote_type remote_sha
             index="$(mktemp "$RUNNER_TEMP/ruleset-index.XXXXXX.json")"
@@ -763,6 +748,22 @@ jobs:
           EOF
             test "$remote_type" = tag
             test "$remote_sha" = "$TAG_OBJECT_SHA"
+            gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/provenance/retired-release-tags.json" \
+              -f ref=refs/heads/main > "$RUNNER_TEMP/live-retired-release-tags.json"
+            python3 -I - "$RUNNER_TEMP/live-retired-release-tags.json" "$RELEASE_TAG" <<'PY'
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          from retired_release_tags import RetiredTagsError, load
+
+          try:
+              if sys.argv[2] in load(Path(sys.argv[1])):
+                  raise SystemExit(f"release tag {sys.argv[2]!r} is retired")
+          except RetiredTagsError as error:
+              raise SystemExit(str(error)) from error
+          PY
             cp "$protection" "$RUNNER_TEMP/release-tag-protection.json"
           }
           assets="$(python3 -I scripts/sdk_release_matrix.py assets)"
@@ -774,6 +775,21 @@ jobs:
             select_args+=(--allowed-asset "${asset%%=*}")
           done
           select_args+=(--allowed-asset release-assets-verification.json)
+          # The workflow pins the title. Read the notes renderer from the same
+          # main commit so a retry uses the same metadata pair.
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::GITHUB_SHA has an unexpected form"; exit 1; }
+          notes_renderer="$RUNNER_TEMP/render_release_notes.py"
+          git show "$GITHUB_SHA:scripts/render_release_notes.py" > "$notes_renderer"
+          notes="$RUNNER_TEMP/release-notes.md"
+          python3 -I "$notes_renderer" --repository "$GITHUB_REPOSITORY" \
+            --tag "$RELEASE_TAG" "${select_args[@]}" > "$notes"
+          legacy_name="$RELEASE_NAME"
+          case "$RELEASE_TAG" in
+            v*) legacy_name="Vellum ${RELEASE_TAG#v} experimental SDK" ;;
+          esac
+          legacy_notes="$RUNNER_TEMP/release-notes-legacy.md"
+          python3 -I "$notes_renderer" --repository "$GITHUB_REPOSITORY" \
+            --tag "$RELEASE_TAG" --legacy > "$legacy_notes"
           # Releases are found through the list endpoint only: the by-tag
           # endpoint returns 404 for a draft, so it can neither confirm a
           # draft just created nor detect one left by an interrupted run.
@@ -784,11 +800,12 @@ jobs:
             python3 scripts/select_release.py \
               --releases-json "$RUNNER_TEMP/releases.json" \
               --tag "$RELEASE_TAG" --expected-name "$RELEASE_NAME" \
-              --expected-body-file "$notes" "${select_args[@]}" \
+              --expected-body-file "$notes" "${select_args[@]}" "$@" \
               --output "$RUNNER_TEMP/release.json"
           }
           select_status=0
-          select_existing_release || select_status=$?
+          select_existing_release --legacy-name "$legacy_name" --legacy-body-file "$legacy_notes" \
+            || select_status=$?
           if [ "$select_status" -eq 4 ]; then
             verify_release_guard
             gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
