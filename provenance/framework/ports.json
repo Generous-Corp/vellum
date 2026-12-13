@@ -1208,6 +1208,34 @@
       "pulp_commits": [],
       "framework_blob": null,
       "reason": "Declares the contained reader every design-named asset read goes through: it judges a path against the document directory, symlinks included, and returns the bytes of the file it judged. Defined in design_import.cpp, which every platform's design-import closure compiles. Written for Vellum; Pulp's asset containment (commits 403b2209c0 and b96ee7e02c) checks a resolved path and opens it again."
+    },
+    {
+      "framework_path": "framework/core/view/platform/win/accessibility_win.cpp",
+      "change": "added",
+      "target": "pulp-view-core",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "Adapt the Pulp Windows UI Automation provider to supply Vellum view lifecycle, fragment and event operations.",
+      "platforms": [
+        "windows-x64",
+        "windows-arm64"
+      ]
+    },
+    {
+      "framework_path": "framework/core/view/platform/win/text_accessibility_windows.cpp",
+      "change": "added",
+      "target": "pulp-view-core",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "Adapt the Pulp Windows text registry and its UI Automation providers for painted text.",
+      "platforms": [
+        "windows-x64",
+        "windows-arm64"
+      ]
     }
   ]
 }
