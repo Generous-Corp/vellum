@@ -80,6 +80,14 @@ if(VELLUM_BUILD_TESTS)
         set_tests_properties(vellum.app-host-html-import-geometry PROPERTIES
             ENVIRONMENT "MTL_DEBUG_LAYER=0"
             SKIP_RETURN_CODE 77)
+        add_test(NAME vellum.app-host-html-import-pixels
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/test_html_import_pixels.py"
+                "$<TARGET_FILE:vellum-app-host>"
+                "${VELLUM_NODE_EXECUTABLE}")
+        set_tests_properties(vellum.app-host-html-import-pixels PROPERTIES
+            ENVIRONMENT "MTL_DEBUG_LAYER=0"
+            SKIP_RETURN_CODE 77)
     endif()
 endif()
 

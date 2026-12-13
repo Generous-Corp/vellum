@@ -276,6 +276,7 @@
       "vellum.app-host-canvas-asset",
       "vellum.app-host-design-anchor-dump",
       "vellum.app-host-html-import-geometry",
+      "vellum.app-host-html-import-pixels",
       "vellum.app-host-manual-clock-capture",
       "vellum.app-host-phase3-scenario",
       "vellum.app-host-state-persistence",
@@ -497,6 +498,10 @@
     ],
     "vellum.app-host-html-import-geometry": [
       "apps/app-host/test_html_import_geometry.py"
+    ],
+    "vellum.app-host-html-import-pixels": [
+      "apps/app-host/test_html_import_pixels.py",
+      "cli/vellum_image_compare.py"
     ],
     "vellum.app-host-manual-clock-capture": [
       "apps/app-host/test_manual_clock_capture.py"
