@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -8,6 +10,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "cli"))
 from vellum_html_source import (
+    CLAUDE_SCRIPT_TYPES,
     HTMLSourceError,
     MAX_DEPENDENCIES,
     MAX_DEPENDENCY_BYTES,
@@ -16,6 +19,17 @@ from vellum_html_source import (
     stage_html_source,
 )
 sys.path.pop(0)
+
+DETECTION_MANIFEST = REPO / "product" / "source-detection.json"
+CLAUDE_FIXTURE = REPO / "fixtures" / "source-detection" / "claude" / "2024.10" / "example.html"
+# A Claude Design export as the bundler writes it: the template script is the
+# only sign of its producer. Nothing here says "claude" or "anthropic".
+BUNDLER_EXPORT = (
+    '<!DOCTYPE html><html><head><title>Board</title></head><body>'
+    '<div id="root"></div>'
+    '<script type="{script_type}">{{"html":"<main></main>"}}</script>'
+    '</body></html>'
+)
 
 
 class HTMLSourceTests(unittest.TestCase):
@@ -128,6 +142,62 @@ class HTMLSourceTests(unittest.TestCase):
                 self.skipTest("symbolic links unavailable")
             with self.assertRaises(HTMLSourceError):
                 stage_html_source(link, root / "staged")
+
+    def write_export(self, root: Path, script_type: str) -> Path:
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / "export.html"
+        path.write_text(BUNDLER_EXPORT.format(script_type=script_type), encoding="utf-8")
+        return path
+
+    def test_the_bundler_template_alone_identifies_a_claude_design_export(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fingerprint = fingerprint_html(self.write_export(Path(temporary), "__bundler/template"))
+            self.assertEqual(fingerprint["producer"], "claude-design")
+            self.assertEqual(fingerprint["fingerprint"], "claude-design-v1")
+            self.assertEqual(fingerprint["markers"], ["script-type:__bundler/template"])
+
+    def test_the_script_type_is_trimmed_and_compared_without_case(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fingerprint = fingerprint_html(self.write_export(Path(temporary), " __Bundler/Template\t"))
+            self.assertEqual(fingerprint["producer"], "claude-design")
+
+    def test_the_first_of_duplicate_type_attributes_decides(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first = self.write_export(root / "first", '__bundler/template" type="module')
+            last = self.write_export(root / "last", 'module" type="__bundler/template')
+            self.assertEqual(fingerprint_html(first)["producer"], "claude-design")
+            self.assertEqual(fingerprint_html(last)["producer"], "generic-html")
+
+    def test_any_other_script_type_leaves_the_export_generic(self) -> None:
+        # Control for the two tests above: the same document with a different
+        # script type carries no Claude sign at all.
+        for script_type in ("__bundler/templates", "application/json", "module"):
+            with self.subTest(script_type=script_type), tempfile.TemporaryDirectory() as temporary:
+                fingerprint = fingerprint_html(self.write_export(Path(temporary), script_type))
+                self.assertEqual(fingerprint["producer"], "generic-html")
+                self.assertEqual(fingerprint["markers"], [])
+
+    def test_the_fixture_is_identified_by_its_template_not_its_comment(self) -> None:
+        text = CLAUDE_FIXTURE.read_text(encoding="utf-8")
+        stripped = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+        stripped = re.sub(r"(?i)claude|anthropic", "Board", stripped)
+        self.assertNotRegex(stripped, r"(?i)claude|anthropic")
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "example.html"
+            source.write_text(stripped, encoding="utf-8")
+            self.assertEqual(fingerprint_html(source)["producer"], "claude-design")
+
+    def test_claude_script_types_match_the_detection_manifest(self) -> None:
+        manifest = json.loads(DETECTION_MANIFEST.read_text(encoding="utf-8"))
+        declared = {
+            clause["value"].strip(" \t\r\n").casefold()
+            for detected in manifest["imports"]["claude"]["detected-formats"]
+            for clause in detected["fingerprint"]
+            if clause.get("kind") == "html-script-type"
+        }
+        self.assertTrue(declared)
+        self.assertEqual(set(CLAUDE_SCRIPT_TYPES), declared)
 
 
 class DesignSystemRootTests(unittest.TestCase):
