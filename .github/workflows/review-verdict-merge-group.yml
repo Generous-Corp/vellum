@@ -1,8 +1,8 @@
 # Reports the `review-verdict` check for a merge-queue entry, so main can
-# require `review-verdict` without stalling the queue. Admission into the queue
-# already required the exact-head verdict, and the queue entry is a synthetic
-# merge commit that no review can name, so this run succeeds without reading
-# any verdict. It is a separate workflow so a pull request's own
+# require `review-verdict` without stalling the queue. The queue entry is a
+# synthetic merge commit that no review can name, so this run succeeds without
+# reading any verdict: the exact-head verdict is enforced at admission by the
+# Shipyard steward, which enqueues only a head with a counted APPROVE. It is a separate workflow so a pull request's own
 # `review-verdict` check is never shadowed by a skipped job of the same name.
 # It checks out and runs no repository code.
 name: Review verdict (merge queue)

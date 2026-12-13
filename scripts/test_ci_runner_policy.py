@@ -2671,7 +2671,7 @@ class RunnerPolicyTests(unittest.TestCase):
         # review-verdict.yml (pull_request_target); in the queue a separate
         # merge_group-only workflow reports it, so neither can shadow the other.
         queue_only = {"review-verdict-merge-group.yml"}
-        for path in sorted(WORKFLOWS.glob("*.yml")):
+        for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]):
             text = path.read_text(encoding="utf-8")
             _, marker, triggers = text.partition("\non:\n")
             self.assertTrue(marker or text.startswith("on:\n"), path.name)
