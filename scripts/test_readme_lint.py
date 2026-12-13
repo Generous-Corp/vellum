@@ -27,6 +27,7 @@ class Tests(unittest.TestCase):
         cls.readme = readme_lint.README.read_text(encoding="utf-8")
         cls.features = (readme_lint.ROOT / "docs/features.md").read_text(encoding="utf-8")
         cls.platforms = (readme_lint.ROOT / "docs/status/platforms.md").read_text(encoding="utf-8")
+        cls.quick_start = (readme_lint.ROOT / "docs/getting-started.md").read_text(encoding="utf-8")
 
     def test_pulp_claims_stay_within_the_documented_integration_boundary(self) -> None:
         self.assertIn("PluginViewHost", self.features)
@@ -153,9 +154,9 @@ class Tests(unittest.TestCase):
         )
         self.assertEqual(len(app_minimum), 1)
         self.assertEqual(len(library_minimum), 1)
-        readme = " ".join(self.readme.replace("`", "").split())
+        quick_start = " ".join(self.quick_start.replace("`", "").split())
         self.assertIn(f"CMake libraries built from current source target macOS {library_minimum[0]} or later.",
-                      readme)
+                      quick_start)
         macos_row = next(
             line for line in self.platforms.splitlines()
             if line.startswith("| macOS on Apple silicon | shipped |")
@@ -207,19 +208,24 @@ class Tests(unittest.TestCase):
                 tagged_blob("CMakeLists.txt", clone)
 
     def test_quick_start_documents_the_release_bound_and_exact_version_install(self) -> None:
-        getting_started = readme_lint.section(self.readme, "Getting started")
-        limit = re.search(r"--limit ([0-9]+) --json tagName", getting_started)
+        limit = re.search(r"--limit ([0-9]+) --json tagName", self.quick_start)
         self.assertIsNotNone(limit)
-        prose = " ".join(getting_started.split())
+        prose = " ".join(self.quick_start.split())
         self.assertIn(f"up to {limit[1]} recent releases, excluding drafts and prereleases", prose)
         self.assertIn(
-            "[exact-version install instructions](docs/cli/install-artifact.md#tagged-release-installation)",
+            "[exact-version install instructions](cli/install-artifact.md#tagged-release-installation)",
             prose,
+        )
+        readme = " ".join(readme_lint.section(self.readme, "Getting started").split())
+        self.assertIn("[Getting started](docs/getting-started.md)", readme)
+        self.assertIn(
+            "[exact-version install instructions](docs/cli/install-artifact.md#tagged-release-installation)",
+            readme,
         )
 
     def test_release_install_docs_require_immutable_sdk_assets(self) -> None:
         guide = (readme_lint.ROOT / "docs/cli/install-artifact.md").read_text(encoding="utf-8")
-        for document in (self.readme, guide):
+        for document in (self.quick_start, guide):
             prose = " ".join(document.split())
             with self.subTest(document=document.splitlines()[0]):
                 self.assertIn("published, immutable SDK release", prose)

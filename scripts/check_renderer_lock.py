@@ -69,10 +69,10 @@ READERS = {
 # Records checked field by field below.
 RECORDS = ("provenance/third-party-lock.json", "provenance/renderer-attestation.json")
 # Documents that quote the pin for readers; each must quote the lock exactly.
-DOCUMENTS = ("README.md", "DEPENDENCIES.md", "NOTICE.md",
+DOCUMENTS = ("README.md", "DEPENDENCIES.md", "NOTICE.md", "docs/getting-started.md",
              "docs/provenance/renderer-release-attestation.md")
 # Documents that give the asset's digest next to its name for a reader to check.
-DOCUMENTS_WITH_DIGEST = ("README.md", "DEPENDENCIES.md")
+DOCUMENTS_WITH_DIGEST = ("DEPENDENCIES.md", "docs/getting-started.md")
 # Recorded evidence that legitimately holds a digest and has its own verifier.
 # The mirror-receipt verifier holds the one superseded renderer pin by design
 # (PRIOR_RENDERER_PIN), so it is not a hand copy of the current lock.

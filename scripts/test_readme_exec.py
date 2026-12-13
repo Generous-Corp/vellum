@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import importlib.util, os, subprocess, tempfile, unittest
+import contextlib, importlib.util, io, os, subprocess, tempfile, unittest
 import hashlib
 import json
 import re
@@ -18,7 +18,7 @@ class Tests(unittest.TestCase):
     def temp(self,text):
         path=Path(tempfile.mkdtemp())/"README.md"; path.write_text(text); return path
     def test_repository_readme(self):
-        blocks=r.parse(r.README)
+        blocks=r.parse(r.QUICK_START)
         self.assertEqual([b["id"] for b in blocks if b.get("profile")=="clean-release"],
                          ["release-prerequisites","release-install-create-run"])
         workflow=(r.ROOT/".github/workflows/readme-quick-start.yml").read_text()
@@ -47,6 +47,24 @@ class Tests(unittest.TestCase):
             workflow.index("Refuse authenticated execution outside trusted main")
         ]
         self.assertNotIn("VELLUM_CANONICAL_READ_TOKEN", pull_request_step)
+    def test_readme_links_the_quick_start_and_holds_no_commands(self):
+        readme=r.README.read_text(encoding="utf-8")
+        self.assertEqual(r.parse(r.README),[])
+        self.assertNotIn("```sh",readme)
+        self.assertIn("](docs/getting-started.md)",readme)
+    def test_lint_refuses_shell_blocks_in_the_readme(self):
+        block="<!-- readme-exec: id=x profile=p -->\n```sh\ntrue\n```\n"
+        readme=self.temp(block)
+        original=r.README
+        r.README=readme
+        try:
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(r.main(["--lint"]),1)
+        finally:
+            r.README=original
+        self.assertIn("belong in docs/getting-started.md",err.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(r.main(["--lint","--document",str(readme)]),0)
     def test_unclassified_fails_closed(self):
         with self.assertRaisesRegex(r.Error,"every sh"):
             r.parse(self.temp("```sh\ntrue\n```\n"))
@@ -86,7 +104,7 @@ class Tests(unittest.TestCase):
     def run_quick_start(self, *, releases, shell, verify_ok=True, lookup_ok=True, mktemp_ok=True,
                         gh_host="github.com", install_status=0):
         """Exercise the actual README block with stubbed release metadata and downloads."""
-        block = next(b for b in r.parse(r.README) if b["id"] == "release-install-create-run")
+        block = next(b for b in r.parse(r.QUICK_START) if b["id"] == "release-install-create-run")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bin_dir = root / "bin"
@@ -333,7 +351,7 @@ printf '%s\n' "$1" >> "$HOME/walkthrough-calls"
         return recipes[:2]
 
     def test_convenience_recipes_launch_from_the_verified_install_prefix(self):
-        readme = next(b["command"] for b in r.parse(r.README)
+        readme = next(b["command"] for b in r.parse(r.QUICK_START)
                       if b["id"] == "release-install-create-run")
         for recipe in (readme, self.guide_install_recipes()[0]):
             for prefix in (None, "", "custom SDK", "rel/custom SDK"):
@@ -564,7 +582,7 @@ esac
 
     @staticmethod
     def source_recipes():
-        blocks = r.parse(r.README)
+        blocks = r.parse(r.QUICK_START)
         yield "README configure", next(b["command"] for b in blocks if b["id"] == "source-sdk-build")
         for path in ("docs/build-from-source.md", "docs/cli/install-artifact.md"):
             document = (r.ROOT / path).read_text()
