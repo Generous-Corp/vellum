@@ -15,7 +15,11 @@ fail the same verdict the clean render passes:
 - the design with its paint and text groups removed (the import as it was
   before it carried material);
 - a blank page-coloured image (matches most pixels, covers none of the ink);
-- the fixture with one element moved in its CSS, rendered natively.
+- the clean render shifted four pixels right, as a layout offset would be;
+- the fixture with one element moved in its CSS, rendered natively. A single
+  small element is a fraction of a percent of the page, so the whole-panel
+  verdict still passes; the score must drop by at least the moved element's
+  own pixels, and the geometry test names the element.
 """
 
 from __future__ import annotations
@@ -115,6 +119,14 @@ def page_coloured(reference: RgbaImage) -> RgbaImage:
                      bytes((*_modal_colour(reference), 255)) * (reference.width * reference.height))
 
 
+def shifted_right(image: RgbaImage, offset: int, fill: tuple[int, int, int]) -> RgbaImage:
+    rows = []
+    for row in range(image.height):
+        line = image.pixels[row * image.width * 4:(row + 1) * image.width * 4]
+        rows.append(bytes((*fill, 255)) * offset + line[:len(line) - offset * 4])
+    return RgbaImage(image.width, image.height, b"".join(rows))
+
+
 def scored(name: str, reference: RgbaImage, actual: RgbaImage) -> tuple[dict, list[str]]:
     score = score_panel(reference, actual)
     failures = judge_panel(score, **THRESHOLDS)
@@ -142,9 +154,14 @@ def main() -> int:
         work = Path(temporary)
         envelope, design = geometry.import_case("fixture", node, work)
         reference, viewport, scale = chrome_screenshot(envelope)
-        clean, failures = scored("clean", reference, same_size(
-            reference, native_capture(host, node, design, work / "clean", viewport, scale), "clean"))
+        native = same_size(
+            reference, native_capture(host, node, design, work / "clean", viewport, scale), "clean")
+        clean, failures = scored("clean", reference, native)
         assert not failures, (failures, clean)
+
+        _, failures = scored("shifted", reference,
+                             shifted_right(native, 4, _modal_colour(reference)))
+        assert any("matched" in item for item in failures), failures
 
         _, failures = scored("blank", reference, page_coloured(reference))
         assert any("ink coverage" in item for item in failures), failures
@@ -154,10 +171,9 @@ def main() -> int:
         assert failures, "an import with no paint or text must not pass"
 
         _, moved_design = geometry.import_case("moved", node, work, css=geometry.MOVE_CSS)
-        moved, failures = scored("moved", reference, same_size(reference, native_capture(
+        moved, _ = scored("moved", reference, same_size(reference, native_capture(
             host, node, moved_design, work / "moved", viewport, scale), "moved"))
-        assert moved["matched_fraction"] < clean["matched_fraction"], (moved, clean)
-        assert failures, "a moved element must not pass"
+        assert moved["matched_fraction"] < clean["matched_fraction"] - 0.0005, (moved, clean)
     return 0
 
 
