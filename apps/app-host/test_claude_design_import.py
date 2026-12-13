@@ -123,8 +123,8 @@ def main() -> int:
         # Control: with the bundle removed the import is the shell alone.
         _, bare = import_copy("static", work, bundle=False)
         bare_nodes, bare_text = design_nodes(bare)
-        print(f"static: importedNodes={bare_nodes} generatedTextPresent="
-              f"{[item for item in GENERATED_TEXT if item in bare_text]}")
+        print(f"static: importedNodes={bare_nodes} rowTextPresent="
+              f"{[item for item in ROW_TEXT if item in bare_text]}")
         assert bare_nodes < MIN_EXECUTED_NODES, bare_nodes
         assert not any(item in bare_text for item in ROW_TEXT), bare_text
     return 0
