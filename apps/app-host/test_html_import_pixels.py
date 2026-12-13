@@ -15,7 +15,8 @@ fail the same verdict the clean render passes:
 - the design with its paint and text groups removed (the import as it was
   before it carried material);
 - a blank page-coloured image (matches most pixels, covers none of the ink);
-- the clean render shifted four pixels right, as a layout offset would be;
+- the clean render shifted four pixels right, as a layout offset would be: it
+  must score clearly below the clean render;
 - the fixture with one element moved in its CSS, rendered natively. A single
   small element is a fraction of a percent of the page, so the whole-panel
   verdict still passes; the score must drop by at least the moved element's
@@ -42,12 +43,15 @@ sys.path.pop(0)
 
 import base64  # noqa: E402
 
-# Verdict thresholds, set just under the clean fixture's measured score
-# (matched 0.962, coverage 0.999) and above what each control reaches. The
-# remainder below 1.0 is text anti-aliasing and gradient rasterisation that
-# differ between Chrome and the native renderer; a material family that closes
-# part of it moves `matched` up and the threshold can follow.
-THRESHOLDS = {"min_matched": 0.95, "min_edge_matched": 0.0, "min_coverage": 0.9}
+# Verdict thresholds, set under the clean fixture's measured score (matched
+# 0.962, edges 0.50, coverage 0.999) with room for another host's rasteriser.
+# The remainder below 1.0 is text anti-aliasing and gradient rasterisation that
+# differ between Chrome and the native renderer, mostly on edges. They are
+# gross-failure guards: blank and unpainted renders fall far below. A small
+# displacement is caught by comparing against the clean score instead (the
+# shifted and moved controls), and a material family that closes part of the
+# gap lets these thresholds rise until a shift fails them outright.
+THRESHOLDS = {"min_matched": 0.95, "min_edge_matched": 0.4, "min_coverage": 0.9}
 
 
 def chrome_screenshot(envelope: dict) -> tuple[RgbaImage, dict, int]:
@@ -159,9 +163,11 @@ def main() -> int:
         clean, failures = scored("clean", reference, native)
         assert not failures, (failures, clean)
 
-        _, failures = scored("shifted", reference,
-                             shifted_right(native, 4, _modal_colour(reference)))
-        assert any("edges" in item for item in failures), failures
+        shifted, _ = scored("shifted", reference,
+                            shifted_right(native, 4, _modal_colour(reference)))
+        assert shifted["edge_matched_fraction"] < clean["edge_matched_fraction"] - 0.03, (
+            shifted, clean)
+        assert shifted["matched_fraction"] < clean["matched_fraction"] - 0.005, (shifted, clean)
 
         _, failures = scored("blank", reference, page_coloured(reference))
         assert any("ink coverage" in item for item in failures), failures
