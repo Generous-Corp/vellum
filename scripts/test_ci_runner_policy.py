@@ -2611,6 +2611,10 @@ class RunnerPolicyTests(unittest.TestCase):
         # framework-trusted-verify.yml posts its context as a commit status
         # from the base's copy, on pull_request_target and merge_group.
         required_from_base = {"release-path-review-trigger.yml", "framework-trusted-verify.yml"}
+        # review-verdict is judged at the pull request's head by
+        # review-verdict.yml (pull_request_target); in the queue a separate
+        # merge_group-only workflow reports it, so neither can shadow the other.
+        queue_only = {"review-verdict-merge-group.yml"}
         for path in sorted(WORKFLOWS.glob("*.yml")):
             text = path.read_text(encoding="utf-8")
             _, marker, triggers = text.partition("\non:\n")
@@ -2624,6 +2628,9 @@ class RunnerPolicyTests(unittest.TestCase):
                         re.search(r"^  pull_request:\s*$", triggers, re.M), path.name
                     )
                 elif path.name in required_from_base:
+                    self.assertTrue(declares, f"{path.name} lacks a merge_group trigger")
+                    self.assertIsNone(re.search(r"^  pull_request:\s*$", triggers, re.M), path.name)
+                elif path.name in queue_only:
                     self.assertTrue(declares, f"{path.name} lacks a merge_group trigger")
                     self.assertIsNone(re.search(r"^  pull_request:\s*$", triggers, re.M), path.name)
                 else:
