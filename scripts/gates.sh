@@ -51,6 +51,15 @@ set -uo pipefail
 
 cd "$(git rev-parse --show-toplevel)" || exit 2
 ROOT="$PWD"
+# These checks compare commits across the checkout's history. A shallow or
+# promisor clone can make a healthy tree look broken, so stop before running
+# any gate that needs unavailable commits.
+if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" == true ]] \
+  || git config --get extensions.partialClone >/dev/null 2>&1 \
+  || git config --get-regexp '^remote\..*\.promisor$' >/dev/null 2>&1; then
+  echo "gates: SKIP checkout lacks history these gates need; run git fetch --unshallow or use a full clone" >&2
+  exit 77
+fi
 CONFLICT_MARKER_GUARD="$ROOT/scripts/conflict_marker_check.py"
 FULL=0
 BASE=""
