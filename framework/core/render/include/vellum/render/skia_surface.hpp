@@ -84,8 +84,6 @@ public:
     void finish(FrameOutcome outcome, Clock::time_point now) {
         if (frame_reached_output(outcome)) {
             cancel();
-        } else if (outcome != FrameOutcome::recreate) {
-            pending_ = false;
         } else if (!pending_ && attempts_ < limit) {
             ++attempts_;
             due_ = now + delay;

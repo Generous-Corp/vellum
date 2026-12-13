@@ -904,13 +904,14 @@ bool SkiaCanvas::save_layer_with_sksl_post_effect(
         save_layer(x, y, w, h, 1.0f, 0.0f);
         return false;
     };
+    if (!canvas_) return plain_fallback();
 #if SK_MILESTONE >= 160
     if (omit_optional_effects_) {
         push_layer(x, y, w, h, 1.0f, 0.0f, blend_mode, nullptr);
         return true;
     }
 #endif
-    if (!canvas_ || sksl.empty()) return plain_fallback();
+    if (sksl.empty()) return plain_fallback();
 
     auto& cache = RuntimeEffectCache::instance();
     auto effect = cache.get_or_compile(sksl);

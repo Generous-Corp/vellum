@@ -73,8 +73,9 @@ FRAMEWORK_TEST(editor_retry_waits_and_stops_after_failed_attempts) {
     CHECK(retry.pending());
     retry.cancel();
     CHECK_FALSE(retry.take_due(now + FrameRetry::delay));
+    // A retryable submission failure schedules a bounded retry, like a lost drawable.
     retry.finish(FrameOutcome::failed, now);
-    CHECK_FALSE(retry.pending());
+    CHECK(retry.pending());
 }
 
 FRAMEWORK_TEST(creation_needs_an_initialized_gpu_surface) {

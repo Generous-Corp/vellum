@@ -1006,9 +1006,10 @@ public:
         if (surfaces_stale_) resize_surfaces();
         if (!gpu_->begin_frame()) return {};
         auto* c = skia_->begin_frame();
-        if (!c) { gpu_->end_frame(); return {}; }
-        paint_scene(*c);
-        const auto submitted = skia_->end_frame();
+        // No drawable to wrap: settle the frame through the surface, so the
+        // acquired drawable is not presented as ready and a retry is queued.
+        const auto submitted = c ? (paint_scene(*c), skia_->end_frame())
+                                 : skia_->last_frame_outcome();
         std::vector<uint8_t> px;
         uint32_t w = 0, h = 0;
         const bool ok = skia_->read_current_rgba(px, w, h);

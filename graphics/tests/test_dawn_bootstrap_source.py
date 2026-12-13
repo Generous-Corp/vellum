@@ -96,6 +96,10 @@ def capture_errors(source: str) -> list[str]:
     errors = []
     if "gpu_->end_frame();" in body[body.find("read_current_rgba"):]:
         errors.append("presents directly after readback")
+    if "gpu_->end_frame();" in body:
+        errors.append("presents directly instead of through the surface")
+    if "last_frame_outcome()" not in body:
+        errors.append("no-drawable outcome not carried into the present")
     if not re.search(r"skia_->present_frame\(\*gpu_, submitted\)", body):
         errors.append("submission outcome not presented through the surface")
     if not re.search(r"render::settle_frame\(\w+\)\.request_repaint", body):
@@ -194,6 +198,18 @@ class GraphitePressureBoundary(unittest.TestCase):
             with self.subTest(name=name):
                 source = (ROOT / name).read_text()
                 self.assertEqual(capture_errors(source), [])
+
+    def test_failed_frames_get_a_bounded_retry(self):
+        header = (ROOT / "framework/core/render/include/vellum/render/skia_surface.hpp").read_text()
+        finish = header[header.index("void finish(FrameOutcome outcome"):header.index("void cancel()")]
+        self.assertNotIn("FrameOutcome::recreate", finish)
+        self.assertIn("attempts_ < limit", finish)
+
+    def test_pressure_fallback_checks_the_canvas_first(self):
+        src = (ROOT / "framework/core/canvas/src/skia_canvas_shaders.cpp").read_text()
+        body = src[src.index("bool SkiaCanvas::save_layer_with_sksl_post_effect"):]
+        self.assertLess(body.index("if (!canvas_) return plain_fallback();"),
+                        body.index("omit_optional_effects_"))
 
     def test_settlement_audit_rejects_the_unguarded_forms(self):
         self.assertNotEqual(

@@ -161,9 +161,10 @@ public:
     std::vector<uint8_t> capture_back_buffer_png() override {
         if (!gpu_ready_ || !gpu_->begin_frame()) return {};
         auto* canvas = skia_->begin_frame();
-        if (!canvas) { gpu_->end_frame(); return {}; }
-        paint_scene(*canvas);
-        const auto submitted = skia_->end_frame();
+        // No drawable to wrap: settle the frame through the surface, so the
+        // acquired drawable is not presented as ready and a retry is queued.
+        const auto submitted = canvas ? (paint_scene(*canvas), skia_->end_frame())
+                                      : skia_->last_frame_outcome();
         std::vector<uint8_t> pixels;
         uint32_t width = 0, height = 0;
         const bool ok = skia_->read_current_rgba(pixels, width, height);
