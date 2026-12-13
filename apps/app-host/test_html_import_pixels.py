@@ -10,21 +10,22 @@ built, and painted by the app host at Chrome's viewport and device pixel ratio;
 with a one-pixel slack, and the numbers are printed so a regression shows as a
 number, not a pass.
 
-Controls, each scored against the same Chrome screenshot and each required to
-fail the same verdict the clean render passes:
-- the design with its paint and text groups removed (the import as it was
-  before it carried material);
-- a blank page-coloured image (matches most pixels, covers none of the ink);
-- the clean render shifted four pixels right, as a layout offset would be: it
-  must score clearly below the clean render;
-- the fixture with one element moved in its CSS, rendered natively. A single
-  small element is a fraction of a percent of the page, so the whole-panel
-  verdict still passes; the score must drop by at least the moved element's
-  own pixels, and the geometry test names the element.
+Controls, each scored against the same Chrome screenshot:
+- the design with its paint and text groups removed must fail the verdict the
+  clean render passes;
+- a blank page-coloured image must fail it (it matches most pixels but covers
+  none of the ink);
+- the clean render shifted four pixels right must score clearly below the
+  clean render;
+- the fixture with one element moved in its CSS, rendered natively, must score
+  below the clean render by more than the noise. One small element is a
+  fraction of a percent of the page, so the verdict itself still passes; the
+  geometry test names the element.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -40,8 +41,6 @@ from vellum_image_compare import _modal_colour, judge_panel, score_panel  # noqa
 from vellum_png import RgbaImage, decode_png_bytes  # noqa: E402
 from vellum_web_backend import BackendFailure, chrome_path  # noqa: E402
 sys.path.pop(0)
-
-import base64  # noqa: E402
 
 # Verdict thresholds, set under the clean fixture's measured score (matched
 # 0.962, edges 0.50, coverage 0.999) with room for another host's rasteriser.
