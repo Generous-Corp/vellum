@@ -19,4 +19,5 @@ jobs:
     timeout-minutes: 1
     steps:
       - name: Pass for the merge-queue entry
-        run: 'echo "review-verdict was required at queue admission for each pull request in this group"'
+        run: |
+          echo "review-verdict was required at queue admission for each pull request in this group"
