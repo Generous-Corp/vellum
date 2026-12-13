@@ -208,9 +208,13 @@ private:
         auto* canvas = skia_->begin_frame();
         if (!canvas) {
 #if SK_MILESTONE >= 160
-            attempt_outcome_ = skia_->last_frame_outcome();
-#endif
+            // Settle through the surface so the unwrapped drawable is
+            // discarded and recovered, not presented as ready.
+            attempt_outcome_ =
+                skia_->present_frame(*gpu_, skia_->last_frame_outcome());
+#else
             gpu_->end_frame();
+#endif
             return false;
         }
         canvas->set_fill_color(canvas::Color::hex(background_rgb_));

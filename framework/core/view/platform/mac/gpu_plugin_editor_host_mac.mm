@@ -1162,7 +1162,9 @@ public:
             }
             c = skia_->begin_frame();
             if (!c) {
-                gpu_->end_frame();
+                // Settle through the surface so the unwrapped drawable is
+                // discarded and recovered, not presented as ready.
+                skia_->present_frame(*gpu_, skia_->last_frame_outcome());
                 restore_queued_paint();
                 return false;
             }

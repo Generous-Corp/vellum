@@ -56,8 +56,8 @@ def retry_contract_errors(source: str) -> list[str]:
         "fresh outcome": r"attempt_outcome_ = render::FrameOutcome::failed;\s*"
                          r"const bool reached_output = paint_once\(\);",
         "actual outcome": r"attempt_outcome_ = outcome;",
-        "failed begin outcome": r"if \(!canvas\) \{\s*#if SK_MILESTONE >= 160\s*"
-                                r"attempt_outcome_ = skia_->last_frame_outcome\(\);",
+        "failed begin outcome": r"if \(!canvas\) \{\s*#if SK_MILESTONE >= 160\s*(?://[^\n]*\s*)*"
+                                r"attempt_outcome_ =\s*skia_->present_frame\(\*gpu_, skia_->last_frame_outcome\(\)\);",
         "delayed service": r"retry_\.take_due\(render::FrameRetry::Clock::now\(\)\)",
         "failed retry stays failed": r"return reached_output;",
         "cancel": r"retry_\.cancel\(\);",
@@ -198,6 +198,18 @@ class GraphitePressureBoundary(unittest.TestCase):
             with self.subTest(name=name):
                 source = (ROOT / name).read_text()
                 self.assertEqual(capture_errors(source), [])
+
+    def test_no_drawable_paints_settle_through_the_surface(self):
+        hosts = (
+            "framework/core/view/platform/mac/gpu_plugin_editor_host_mac.mm",
+            "framework/core/view/platform/win/gpu_plugin_editor_host_win.cpp",
+            "framework/core/view/platform/linux/gpu_plugin_editor_host_x11.cpp",
+        )
+        for name in hosts:
+            with self.subTest(name=name):
+                src = (ROOT / name).read_text()
+                self.assertRegex(src, r"present_frame\(\*gpu_,\s*skia_->last_frame_outcome\(\)\)")
+                self.assertNotRegex(src, r"(?s)if \(!(?:canvas|c)\) \{[^}]*?gpu_->end_frame\(\);\s*return")
 
     def test_failed_frames_get_a_bounded_retry(self):
         header = (ROOT / "framework/core/render/include/vellum/render/skia_surface.hpp").read_text()
