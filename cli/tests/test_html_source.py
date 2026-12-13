@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from unittest import mock
 from pathlib import Path
 import re
@@ -15,6 +16,9 @@ from vellum_html_source import (
     CLAUDE_SCRIPT_TYPES,
     HTMLSourceError,
     MAX_DEPENDENCIES,
+    MAX_DESIGN_SYSTEM_DEPTH,
+    MAX_DESIGN_SYSTEM_DIRECTORIES,
+    MAX_SCAN_BYTES,
     MAX_DEPENDENCY_BYTES,
     discover_dependencies,
     fingerprint_html,
@@ -295,21 +299,146 @@ class DesignSystemRootTests(unittest.TestCase):
             self.assertEqual(self.paths(source),
                              {"_ds/tokens/colors.json", "_ds/tokens/nested/type.css"})
 
-    def test_declaration_in_a_local_script_is_resolved_against_that_script(self) -> None:
+    def test_declaration_in_a_nested_script_resolves_against_the_document(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            source = self.write_project(Path(temporary), "var base = './_ds/tokens'", inline=False)
+            root = Path(temporary)
+            source = self.write_project(root, "")
+            project = root / "project"
+            (project / "js").mkdir()
+            (project / "js" / "_ds" / "tokens").mkdir(parents=True)
+            (project / "js" / "_ds" / "tokens" / "decoy.json").write_text("{}", encoding="utf-8")
+            (project / "js" / "boot.js").write_text('var base = "_ds/tokens"', encoding="utf-8")
+            source.write_text('<script src="js/boot.js"></script>', encoding="utf-8")
+            self.assertEqual(self.paths(source), {
+                "js/boot.js", "_ds/tokens/colors.json", "_ds/tokens/nested/type.css"})
+
+    def test_a_root_relative_base_is_the_source_root(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = self.write_project(Path(temporary), 'const dsBase = "/_ds/tokens";')
             self.assertEqual(self.paths(source),
-                             {"boot.js", "_ds/tokens/colors.json", "_ds/tokens/nested/type.css"})
+                             {"_ds/tokens/colors.json", "_ds/tokens/nested/type.css"})
 
     def test_without_a_base_declaration_nothing_extra_is_staged(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = self.write_project(Path(temporary), 'const other = "_ds/tokens";')
             self.assertEqual(self.paths(source), set())
+            source.write_text('<script>const dsBase = "_ds/tokens";</script>', encoding="utf-8")
+            self.assertEqual(len(self.paths(source)), 2)
 
     def test_missing_design_system_directory_is_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            source = self.write_project(Path(temporary), 'const dsBase = "_ds/absent";')
-            self.assertEqual(self.paths(source), set())
+            source = self.write_project(
+                Path(temporary), 'const absentBase = "_ds/absent"; const dsBase = "_ds/tokens";')
+            self.assertEqual(self.paths(source),
+                             {"_ds/tokens/colors.json", "_ds/tokens/nested/type.css"})
+
+    def refused(self, declaration: str) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = self.write_project(Path(temporary), declaration)
+            with self.assertRaises(HTMLSourceError):
+                discover_dependencies(source, fingerprint_html(source))
+
+    def test_a_network_path_base_is_refused(self) -> None:
+        self.refused('const dsBase = "//host/_ds/tokens";')
+
+    def test_a_base_that_normalizes_out_of_the_design_system_is_refused(self) -> None:
+        self.refused('const dsBase = "_ds/../project/secrets";')
+
+    def test_a_symlinked_root_segment_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.write_project(root, 'const dsBase = "_ds/link";')
+            try:
+                (root / "project" / "_ds" / "link").symlink_to(root / "project" / "_ds" / "tokens")
+            except OSError:
+                self.skipTest("symbolic links unavailable")
+            with self.assertRaises(HTMLSourceError):
+                discover_dependencies(source, fingerprint_html(source))
+
+    def test_a_symlinked_subdirectory_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.write_project(root, 'const dsBase = "_ds/tokens";')
+            try:
+                (root / "project" / "_ds" / "tokens" / "dir").symlink_to(root, target_is_directory=True)
+            except OSError:
+                self.skipTest("symbolic links unavailable")
+            with self.assertRaises(HTMLSourceError):
+                discover_dependencies(source, fingerprint_html(source))
+
+    def test_a_non_utf8_stylesheet_is_a_source_error(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.write_project(root, 'const dsBase = "_ds/tokens";')
+            (root / "project" / "_ds" / "tokens" / "bad.css").write_bytes(b"p { content: '\xff'; }")
+            with self.assertRaises(HTMLSourceError):
+                discover_dependencies(source, fingerprint_html(source))
+
+    def test_the_tree_size_is_bounded(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.write_project(root, 'const dsBase = "_ds/tokens";')
+            deep = root / "project" / "_ds" / "tokens"
+            for index in range(MAX_DESIGN_SYSTEM_DEPTH + 2):
+                deep /= f"d{index}"
+            deep.mkdir(parents=True)
+            with self.assertRaises(HTMLSourceError):
+                discover_dependencies(source, fingerprint_html(source))
+
+    def test_the_directory_count_is_bounded(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.write_project(root, 'const dsBase = "_ds/tokens";')
+            for index in range(MAX_DESIGN_SYSTEM_DIRECTORIES + 1):
+                (root / "project" / "_ds" / "tokens" / f"s{index}").mkdir()
+            with self.assertRaises(HTMLSourceError):
+                discover_dependencies(source, fingerprint_html(source))
+
+    def test_an_unreadable_subdirectory_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.write_project(root, 'const dsBase = "_ds/tokens";')
+            locked = root / "project" / "_ds" / "tokens" / "locked"
+            locked.mkdir()
+            locked.chmod(0)
+            try:
+                if os.access(locked, os.R_OK):
+                    self.skipTest("permissions are not enforced for this user")
+                with self.assertRaises(HTMLSourceError):
+                    discover_dependencies(source, fingerprint_html(source))
+            finally:
+                locked.chmod(0o755)
+
+    def test_only_component_html_and_visible_files_are_staged(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.write_project(root, 'const dsBase = "_ds/tokens";')
+            tokens = root / "project" / "_ds" / "tokens"
+            (tokens / "page.html").write_text("<p>other</p>", encoding="utf-8")
+            (tokens / "button.dc.html").write_text("<p>component</p>", encoding="utf-8")
+            (tokens / ".hidden").write_text("x", encoding="utf-8")
+            paths = self.paths(source)
+            self.assertIn("_ds/tokens/button.dc.html", paths)
+            self.assertNotIn("_ds/tokens/page.html", paths)
+            self.assertNotIn("_ds/tokens/.hidden", paths)
+
+    def test_an_oversized_design_system_file_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.write_project(root, 'const dsBase = "_ds/tokens";')
+            with (root / "project" / "_ds" / "tokens" / "huge.bin").open("wb") as handle:
+                handle.truncate(MAX_DEPENDENCY_BYTES + 1)
+            with self.assertRaises(HTMLSourceError):
+                discover_dependencies(source, fingerprint_html(source))
+
+    def test_a_script_too_large_to_scan_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.write_project(root, "", inline=False)
+            with (root / "project" / "boot.js").open("wb") as handle:
+                handle.truncate(MAX_SCAN_BYTES + 1)
+            with self.assertRaises(HTMLSourceError):
+                discover_dependencies(source, fingerprint_html(source))
 
     def test_traversal_in_a_declared_base_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
