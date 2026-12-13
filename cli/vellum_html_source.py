@@ -37,6 +37,9 @@ CSS_URL_RE = re.compile(r"url\(\s*[\"']?([^\)\"'\s]+)", re.IGNORECASE)
 # A Claude project export can bind a design system whose files are assembled
 # into URLs at runtime (`base + "/" + tokenPath`). Only the base declaration is
 # visible to the static graph, so its directory is staged as a whole.
+MAX_DESIGN_SYSTEM_DIRECTORIES = 512
+MAX_DESIGN_SYSTEM_DEPTH = 16
+MAX_SCAN_BYTES = MAX_HTML_BYTES
 DESIGN_SYSTEM_BASE_RE = re.compile(
     r"""(?:const|let|var)\s+\w*base\w*\s*=\s*["']([^"']*_ds/[^"']+)["']""",
     re.IGNORECASE)
@@ -252,47 +255,76 @@ def discover_dependencies(source: Path, fingerprint: dict[str, object]) -> list[
             continue
         add_dependency(relative, _dependency_kind(str(item.get("tag", "")), relative))
 
-    def add_design_system_root(declared: str, base: str) -> None:
-        if declared.startswith("/"):
-            declared, base = declared.lstrip("/"), ""
-        relative_root = _relative_reference(declared, base)
-        if relative_root is None:
-            return
-        directory = root / relative_root
+    def add_design_system_root(declared: str) -> None:
+        # Runtime fetch() and <link> URLs resolve against the document, not the
+        # script that built them, so a base declared in js/boot.js still names
+        # a directory relative to the entry document. (Pulp resolves it against
+        # the declaring file; the browser does not, so Vellum follows the browser.)
+        if declared.startswith("//"):
+            raise HTMLSourceError(f"HTML design-system base is not local: {declared!r}")
+        relative_root = _relative_reference(declared.lstrip("/"), "")
+        if relative_root is None or "_ds" not in PurePosixPath(relative_root).parts:
+            raise HTMLSourceError(
+                f"HTML design-system base does not resolve inside _ds/: {declared!r}")
         current = root.resolve()
         for segment in PurePosixPath(relative_root).parts:
             current /= segment
             if current.is_symlink():
                 raise HTMLSourceError(
                     f"HTML dependency contains a symbolic link: {relative_root!r}")
+        directory = root / relative_root
         if not directory.is_dir():
             return
-        for folder, directories, files in os.walk(directory, followlinks=False):
+
+        def unreadable(error: OSError) -> None:
+            raise HTMLSourceError(f"HTML design-system directory is unreadable: {error}")
+
+        directory_count = 0
+        for folder, directories, files in os.walk(directory, followlinks=False, onerror=unreadable):
+            folder_path = Path(folder)
+            depth = len(folder_path.relative_to(directory).parts)
+            directories[:] = sorted(name for name in directories if not name.startswith("."))
+            directory_count += 1
+            if directory_count > MAX_DESIGN_SYSTEM_DIRECTORIES or depth > MAX_DESIGN_SYSTEM_DEPTH:
+                raise HTMLSourceError("HTML design-system directory exceeds the bounded tree size")
             for name in directories:
-                if (Path(folder) / name).is_symlink():
+                if (folder_path / name).is_symlink():
                     raise HTMLSourceError(
                         "HTML dependency contains a symbolic link: "
-                        f"{(Path(folder) / name).relative_to(root).as_posix()!r}")
+                        f"{(folder_path / name).relative_to(root).as_posix()!r}")
             for name in sorted(files):
-                relative = (Path(folder) / name).relative_to(root).as_posix()
+                if name.startswith("."):
+                    continue
+                relative = (folder_path / name).relative_to(root).as_posix()
+                if "\\" in relative or any(ord(char) < 32 for char in relative):
+                    raise HTMLSourceError(f"HTML dependency name is not canonical: {relative!r}")
+                # A design system is styles, scripts, fonts and images. Only a
+                # `.dc.html` component file is an HTML page worth staging.
+                if name.casefold().endswith(tuple(HTML_EXTENSIONS)) and not name.endswith(".dc.html"):
+                    continue
                 add_dependency(relative, _dependency_kind("", relative))
 
-    scanned = [(source, "")]
+    scanned = [source]
     for dependency in list(dependencies.values()):
         if dependency.kind == "script":
-            parent = PurePosixPath(dependency.path).parent.as_posix()
-            scanned.append((root / dependency.path, "" if parent == "." else parent))
-    for text_path, base in scanned:
+            scanned.append(root / dependency.path)
+    for text_path in scanned:
+        if text_path.stat().st_size > MAX_SCAN_BYTES:
+            raise HTMLSourceError(f"HTML script is too large to scan for design systems: {text_path.name!r}")
         text = text_path.read_text(encoding="utf-8", errors="ignore")
         for declared in DESIGN_SYSTEM_BASE_RE.findall(text):
-            add_design_system_root(declared, base)
+            add_design_system_root(declared)
     # CSS is part of the contained source graph. Discover local url() assets
     # without evaluating CSS or resolving remote URLs.
     for dependency in list(dependencies.values()):
         if dependency.kind != "stylesheet":
             continue
         css_path = root / dependency.path
-        css = css_path.read_text(encoding="utf-8", errors="strict")
+        try:
+            css = css_path.read_text(encoding="utf-8", errors="strict")
+        except UnicodeDecodeError as error:
+            raise HTMLSourceError(
+                f"HTML stylesheet is not valid UTF-8: {dependency.path!r}") from error
         css_base = PurePosixPath(dependency.path).parent.as_posix()
         if css_base == ".":
             css_base = ""
