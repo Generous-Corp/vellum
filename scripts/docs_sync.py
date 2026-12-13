@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Generate and verify README capability status from checked-in YAML."""
+"""Generate and verify the platform status table from checked-in YAML."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -14,7 +15,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "docs/status/capabilities.yaml"
-README = ROOT / "README.md"
+TARGET = ROOT / "docs/status/platforms.md"
 SCHEMA = "vellum.docs-status.v2"
 WORKFLOWS = Path(".github/workflows")
 # shipped: a published SDK. partial: depends on the installed SDK's capabilities.
@@ -197,7 +198,7 @@ def load(path: Path, root: Path = ROOT) -> list[dict[str, Any]]:
     return rows
 
 
-def render(rows: list[dict[str, Any]]) -> str:
+def render(rows: list[dict[str, Any]], link_prefix: str = "../../") -> str:
     lines = [
         START,
         "| Platform | Status | What ships | Not yet | CI check |",
@@ -205,7 +206,7 @@ def render(rows: list[dict[str, Any]]) -> str:
     ]
     for row in rows:
         evidence = ", ".join(
-            f"[`{job}`]({WORKFLOWS.as_posix()}/{workflow})"
+            f"[`{job}`]({link_prefix}{WORKFLOWS.as_posix()}/{workflow})"
             for workflow, job in (item.split(":", 1) for item in row["evidence"])
         ) or ("none yet" if row["status"] == "in progress" else "none")
         lines.append(
@@ -218,36 +219,37 @@ def render(rows: list[dict[str, Any]]) -> str:
 
 def replace(text: str, generated: str) -> str:
     if text.count(START) != 1 or text.count(END) != 1:
-        raise Error("README must contain exactly one ordered docs-sync marker pair")
+        raise Error("the status page must contain exactly one ordered docs-sync marker pair")
     start = text.index(START)
     end = text.index(END)
     if end <= start:
-        raise Error("README docs-sync markers are reversed")
+        raise Error("the status page docs-sync markers are reversed")
     return text[:start] + generated + text[end + len(END):]
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", type=Path, default=SOURCE)
-    parser.add_argument("--readme", type=Path, default=README)
+    parser.add_argument("--target", type=Path, default=TARGET)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--write", action="store_true")
     args = parser.parse_args(argv)
     try:
-        generated = render(load(args.source))
-        current = args.readme.read_text(encoding="utf-8")
+        prefix = Path(os.path.relpath(ROOT, args.target.resolve().parent)).as_posix() + "/"
+        generated = render(load(args.source), prefix)
+        current = args.target.read_text(encoding="utf-8")
         expected = replace(current, generated)
         if args.check:
             if current != expected:
                 raise Error(
-                    "README capability matrix is stale; run "
+                    "platform status table is stale; run "
                     "python3 scripts/docs_sync.py --write"
                 )
             print(f"docs-sync: OK ({args.source})")
             return 0
-        args.readme.write_text(expected, encoding="utf-8")
-        print(f"docs-sync: wrote {args.readme}")
+        args.target.write_text(expected, encoding="utf-8")
+        print(f"docs-sync: wrote {args.target}")
         return 0
     except (OSError, Error) as error:
         print(f"docs-sync: FAIL: {error}", file=sys.stderr)

@@ -25,51 +25,50 @@ class Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.readme = readme_lint.README.read_text(encoding="utf-8")
+        cls.features = (readme_lint.ROOT / "docs/features.md").read_text(encoding="utf-8")
+        cls.platforms = (readme_lint.ROOT / "docs/status/platforms.md").read_text(encoding="utf-8")
 
     def test_pulp_claims_stay_within_the_documented_integration_boundary(self) -> None:
-        self.assertIn("integration boundary.", self.readme)
-        self.assertIn("PluginViewHost", self.readme)
-        for claim in ("default UI", "PULP_UI", "stages that SDK", "configure finds or fetches",
-                      "format adapters", "Pulp builds without Vellum", "/pulp/blob/main/"):
-            with self.subTest(claim=claim):
-                self.assertNotIn(claim, self.readme)
+        self.assertIn("PluginViewHost", self.features)
+        for document in (self.readme, self.features):
+            for claim in ("default UI", "PULP_UI", "stages that SDK", "configure finds or fetches",
+                          "format adapters", "Pulp builds without Vellum", "/pulp/blob/main/"):
+                with self.subTest(claim=claim):
+                    self.assertNotIn(claim, document)
 
-    def test_import_summary_precedes_status_and_scopes_availability(self) -> None:
-        opening = self.readme.split("\n## Status\n", 1)[0].split("\n\n", 1)[1].strip()
-        paragraphs = opening.split("\n\n")
-        self.assertEqual(len(paragraphs), 2)
-        opening, imports = (" ".join(paragraph.split()) for paragraph in paragraphs)
-        for claim in ("native UIs for desktop apps and audio plug-in editors",
-                      "C++ or SwiftUI from supported designs", "without an embedded browser",
-                      "[Try it](#getting-started)"):
-            self.assertIn(claim, opening)
-        for link in (
-            "[Figma](https://www.figma.com/)",
-            "[Claude Design](https://claude.com/product/design)",
-            "[HTML/CSS/JS](docs/cli/import-reimport.md#claude-design-and-local-html-capture)",
-            "[Illustrator `.ai`](https://www.adobe.com/products/illustrator.html)",
-            "[Google Stitch](https://stitch.google.com/)",
-            "[Pencil](https://www.pen.dev/)",
-            "[v0](https://v0.app/)",
-            "[Pulp's companion importer](https://github.com/Generous-Corp/pulp/blob/"
-            "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/docs/guides/importing-designs.md"
-            "#runnable-html-and-claude-design)",
-            "[import guide](docs/cli/import-reimport.md)",
-        ):
-            with self.subTest(link=link):
-                self.assertIn(link, imports)
-                self.assertEqual(self.readme.count(link), 1)
-        for claim in (
-            "installed macOS SDK imports audio-free [Figma]",
-            "React exports and local [HTML/CSS/JS]",
-            "targets Pulp projects.",
-            "Vellum's Chromium capture for those inputs remains unqualified.",
-            "macOS SDK has experimental adapters for",
-            "source tree can convert PDF-compatible",
-            "files to SVG with Poppler.",
-        ):
-            with self.subTest(claim=claim):
-                self.assertIn(claim, imports)
+    def test_opening_states_what_vellum_is_before_anything_else(self) -> None:
+        opening = " ".join(self.readme.split("\n## ", 1)[0].split("\n\n", 1)[1].split())
+        self.assertIn("fast GPU graphics", opening)
+        self.assertIn("where you don't want a web browser inside your app", opening)
+        for internal in ("Graphite", "Dawn", "mirror", "receipt", "observatory"):
+            with self.subTest(internal=internal):
+                self.assertNotIn(internal, opening)
+
+    def test_import_list_names_only_routes_the_support_manifest_offers(self) -> None:
+        sys.path.insert(0, str(readme_lint.ROOT / "tools/agent_instructions"))
+        from verify import source_channels
+        channel = source_channels(readme_lint.ROOT / "product/source-support.yaml")
+        bullet = " ".join(next(
+            item for item in readme_lint.section(self.readme, "Why use it").split("\n- ")
+            if "Bring your design" in item).split())
+        named = {"Figma": "figma", "Pencil": "pencil", "v0": "v0", "Stitch": "stitch",
+                 "DESIGN.md": "designmd", "SVG": "preconverted-svg"}
+        for label, source in named.items():
+            with self.subTest(label=label):
+                self.assertIn(label, bullet)
+                self.assertIn(channel[source], {"supported", "experimental"})
+        for label, source in (("HTML", "html"), ("Claude Design", "claude-design"),
+                              ("Illustrator", "illustrator"), ("React", "react-project")):
+            if channel[source] == "unavailable":
+                with self.subTest(label=label):
+                    self.assertNotIn(label, bullet)
+
+    def test_capture_architecture_does_not_claim_the_route_ships(self) -> None:
+        how = " ".join(readme_lint.section(self.readme, "How it works").split())
+        self.assertIn("For HTML/CSS and Claude Design, the importer renders the page once in "
+                      "headless Chrome to capture exact layout and styles.", how)
+        self.assertIn("Chrome runs only at import time and never ships in your app.", how)
+        self.assertIn("[import guide](docs/cli/import-reimport.md)", how)
         guide = (readme_lint.ROOT / "docs/cli/import-reimport.md").read_text(encoding="utf-8")
         illustrator = readme_lint.section(guide, "Illustrator conversion")
         self.assertIn("Poppler's", illustrator)
@@ -78,29 +77,31 @@ class Tests(unittest.TestCase):
         self.assertIn("until a real browser and native Skia/Dawn output are verified in the same run.", capture)
 
     def test_native_output_and_renderer_claims_link_to_sources(self) -> None:
-        features = readme_lint.section(self.readme, "What it does")
-        self.assertEqual(re.findall(r"^### (.+)$", features, re.M), ["Build UIs", "Draw", "Check"])
+        features = self.features
+        self.assertEqual(re.findall(r"^## (.+)$", features, re.M), ["Build UIs", "Draw", "Check"])
         for destination in (
-            "docs/cli/import-reimport.md#baked-c-and-swiftui-views",
-            "framework/core/render/include/vellum/render/gpu_capabilities.hpp",
-            "tools/framework-tests/gpu_capabilities_test.cpp",
-            "framework/core/canvas/include/vellum/canvas/canvas.hpp",
-            "framework/core/canvas/src/named_shader_effects.hpp",
-            "DEPENDENCIES.md#active-renderer-dependency",
-            "framework/core/canvas/src/skia_canvas_text.cpp",
-            "framework/core/canvas/include/vellum/canvas/emoji_segmenter.hpp",
-            "framework/core/canvas/include/vellum/canvas/bundled_fonts.hpp",
-            "framework/core/canvas/include/vellum/canvas/font_options.hpp",
+            "cli/import-reimport.md#baked-c-and-swiftui-views",
+            "../framework/core/render/include/vellum/render/gpu_capabilities.hpp",
+            "../tools/framework-tests/gpu_capabilities_test.cpp",
+            "../framework/core/canvas/include/vellum/canvas/canvas.hpp",
+            "../framework/core/canvas/src/named_shader_effects.hpp",
+            "../DEPENDENCIES.md#active-renderer-dependency",
+            "../framework/core/canvas/src/skia_canvas_text.cpp",
+            "../framework/core/canvas/include/vellum/canvas/emoji_segmenter.hpp",
+            "../framework/core/canvas/include/vellum/canvas/bundled_fonts.hpp",
+            "../framework/core/canvas/include/vellum/canvas/font_options.hpp",
         ):
             with self.subTest(destination=destination):
                 self.assertIn(f"]({destination})", features)
+                path = destination.split("#", 1)[0]
+                self.assertTrue((readme_lint.ROOT / "docs" / path).resolve().exists())
 
     def test_review_summary_scopes_pngs_generated_drift_and_code(self) -> None:
-        features = " ".join(readme_lint.section(self.readme, "What it does").split())
+        features = " ".join(self.features.split())
         for claim in (
-            "[capture PNGs](docs/cli/capture.md)",
-            "source-built [`vellum-design-ab`](tools/fidelity/README.md)",
-            "[on the host you ship](docs/plugin-editor-performance.md#measuring)",
+            "[capture PNGs](cli/capture.md)",
+            "source-built [`vellum-design-ab`](../tools/fidelity/README.md)",
+            "[on the host you ship](plugin-editor-performance.md#measuring)",
             "reports deterministic generated-file drift.",
             "Use Git diffs to review code changes.",
             "#remotion-composition)",
@@ -110,12 +111,12 @@ class Tests(unittest.TestCase):
                 self.assertIn(claim, features)
 
     def test_published_sdk_feature_list_scopes_the_native_app_engine(self) -> None:
-        features = readme_lint.section(self.readme, "What it does")
+        features = self.features
         scripted_ui = next(item for item in features.split("\n\n") if "`@vellum/ui`" in item)
         scripted_ui = " ".join(scripted_ui.split())
         self.assertIn("macOS app host runs JavaScriptCore through `Vellum::Authoring`.", scripted_ui)
-        self.assertIn("Mirror builds can use [Three.js](assets/threejs/README.md) and opt into "
-                      "[V8](DEPENDENCIES.md#optional-v8-provider)", scripted_ui)
+        self.assertIn("Mirror builds can use [Three.js](../assets/threejs/README.md) and opt into "
+                      "[V8](../DEPENDENCIES.md#optional-v8-provider)", scripted_ui)
         self.assertNotIn("QuickJS", features)
 
     def test_documented_macos_floors_match_the_app_and_library_sources(self) -> None:
@@ -133,7 +134,7 @@ class Tests(unittest.TestCase):
         self.assertIn(f"CMake libraries built from current source target macOS {library_minimum[0]} or later.",
                       readme)
         macos_row = next(
-            line for line in self.readme.splitlines()
+            line for line in self.platforms.splitlines()
             if line.startswith("| macOS on Apple silicon | shipped |")
         )
         what_ships = macos_row.split("|")[3]

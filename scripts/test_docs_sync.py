@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -17,16 +18,16 @@ SPEC.loader.exec_module(docs_sync)
 
 
 class Tests(unittest.TestCase):
-    def test_repository_readme_is_generated(self) -> None:
+    def test_repository_status_page_is_generated(self) -> None:
         rows = docs_sync.load(docs_sync.SOURCE)
-        current = docs_sync.README.read_text(encoding="utf-8")
+        current = docs_sync.TARGET.read_text(encoding="utf-8")
         self.assertEqual(
             current,
             docs_sync.replace(current, docs_sync.render(rows)),
         )
 
     def test_stale_generated_table_is_detected(self) -> None:
-        current = docs_sync.README.read_text(encoding="utf-8")
+        current = docs_sync.TARGET.read_text(encoding="utf-8")
         stale = current.replace(
             "| macOS on Apple silicon | shipped |",
             "| macOS on Apple silicon | planned |",
@@ -41,7 +42,7 @@ class Tests(unittest.TestCase):
         )
 
     def test_stale_control_targets_the_generated_table(self) -> None:
-        current = docs_sync.README.read_text(encoding="utf-8")
+        current = docs_sync.TARGET.read_text(encoding="utf-8")
         self.assertIn("| macOS on Apple silicon | shipped |", current)
 
     def write_rows(self, directory: str, rows: list[dict]) -> Path:
@@ -302,7 +303,21 @@ jobs: *jobs
 
     def test_check_renders_as_a_link_to_its_workflow(self) -> None:
         rows = self.load_row(self.row("shipped", ["linux.yml:linux"]))
-        self.assertIn("[`linux`](.github/workflows/linux.yml)", docs_sync.render(rows))
+        self.assertIn("[`linux`](../../.github/workflows/linux.yml)", docs_sync.render(rows))
+        self.assertIn("[`linux`](.github/workflows/linux.yml)", docs_sync.render(rows, ""))
+
+    def test_status_page_workflow_links_resolve(self) -> None:
+        page = docs_sync.TARGET.read_text(encoding="utf-8")
+        links = re.findall(r"\]\((\.\./\.\./\.github/workflows/[^)]+)\)", page)
+        self.assertTrue(links)
+        for link in links:
+            with self.subTest(link=link):
+                self.assertTrue((docs_sync.TARGET.parent / link).resolve().is_file())
+
+    def test_readme_carries_no_generated_table(self) -> None:
+        readme = (docs_sync.ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn(docs_sync.START, readme)
+        self.assertIn("(docs/status/platforms.md)", readme)
 
     def test_cells_with_a_pipe_or_line_break_fail(self) -> None:
         for field in ("label", "ships", "missing"):

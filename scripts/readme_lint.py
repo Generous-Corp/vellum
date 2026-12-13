@@ -12,8 +12,10 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
 HEADINGS = [
+    "Why Vellum exists",
+    "Why use it",
+    "How it works",
     "Status",
-    "What it does",
     "Getting started",
     "Vellum and Pulp",
     "Documentation",
