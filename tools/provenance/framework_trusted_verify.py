@@ -247,7 +247,7 @@ def _positive_id(value: object, what: str) -> int:
     """A run id as a positive integer; bools, floats and non-decimal strings are refused."""
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         raise InputError(f"{what} is not an integer id: {value!r}")
-    if isinstance(value, str) and not (value.isascii() and value.isdigit()):
+    if isinstance(value, str) and not re.fullmatch(r"[1-9][0-9]*", value):
         raise InputError(f"{what} is not an integer id: {value!r}")
     number = int(value)
     if number <= 0:
@@ -301,16 +301,51 @@ def newest_run_decision(runs: object, own_run_id: object, total_count: object = 
     return owner == own, owner
 
 
+def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    result: dict = {}
+    for key, value in pairs:
+        if key in result:
+            raise InputError(f"the run list repeats the field {key!r}")
+        result[key] = value
+    return result
+
+
+# The workflow reads this marker from the trusted judge: a newest-run without it cannot ask for more pages.
+NEWEST_RUN_PROTOCOL = "paged-v1"
+NEED_MORE_PAGES = 4
+MAX_RUN_PAGES = 10
+
+
 def newest_run_main(argv: list[str]) -> int:
+    """Exit 0: this run may post. 3: a newer run owns the status. 2: unconfirmed. 4: more run-list pages are needed."""
     parser = argparse.ArgumentParser(prog="framework_trusted_verify.py newest-run")
-    parser.add_argument("--runs-file", type=Path, required=True, help="the Actions API run-list JSON for the head")
+    parser.add_argument("--runs-file", type=Path, action="append", required=True,
+                        help="a page of the Actions API run-list JSON for the head (repeat for each page, in order)")
     parser.add_argument("--run-id", required=True)
     args = parser.parse_args(argv)
     try:
-        document = json.loads(args.runs_file.read_text(encoding="utf-8"))
-        runs = document.get("workflow_runs") if isinstance(document, dict) else None
-        may_post, owner = newest_run_decision(
-            runs, args.run_id, document.get("total_count") if isinstance(document, dict) else None)
+        runs: list = []
+        total = None
+        for page in args.runs_file:
+            document = json.loads(page.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
+            rows = document.get("workflow_runs") if isinstance(document, dict) else None
+            count = document.get("total_count") if isinstance(document, dict) else None
+            if type(count) is not int or count < 0 or not isinstance(rows, list) or (total is not None and count != total):
+                raise InputError("the run list page is malformed or its total_count changed between pages")
+            total = count
+            runs.extend(rows)
+        # A page set that reports more runs than it holds may be missing the newest row.
+        ids = [run.get("id") for run in runs if isinstance(run, dict)]
+        if len(set(map(repr, ids))) != len(runs):
+            # Overlapping pages or a repeated row could satisfy the count while a distinct run is missing.
+            raise InputError("the run list repeats a run or holds a malformed row")
+        if len(runs) > total:
+            raise InputError("the run list holds more runs than its total_count")
+        if len(runs) < total:
+            if len(args.runs_file) >= MAX_RUN_PAGES or not rows:
+                raise InputError("the run list is incomplete: total_count does not match the runs returned")
+            return NEED_MORE_PAGES
+        may_post, owner = newest_run_decision(runs, args.run_id, total)
     except (InputError, ValueError, OSError) as exc:
         print(f"framework-trusted-verify: cannot tell whether run {args.run_id} is the newest, posting nothing: {exc}",
               file=sys.stderr)
