@@ -127,8 +127,20 @@ path = next(a for a in args[1:] if a.startswith("repos/"))
 jq = option("--jq")
 if path == f"repos/{repo}/immutable-releases":
     print("true" if jq == ".enabled" else json.dumps({"enabled": True, "enforced_by_owner": False})); sys.exit(0)
-if path.startswith(f"repos/{repo}/rulesets"):
-    print(json.dumps([[]])); sys.exit(0)
+if path == f"repos/{repo}/rulesets?includes_parents=true&per_page=100":
+    print(json.dumps([state["rulesets"]])); sys.exit(0)
+if path.startswith(f"repos/{repo}/rulesets/"):
+    print(json.dumps(next(rule for rule in state["rulesets"] if rule["id"] == int(path.rsplit("/", 1)[1]))))
+    sys.exit(0)
+if path == f"repos/{repo}/contents/provenance/retired-release-tags.json":
+    if method != "GET" or option("-H") != "Accept: application/vnd.github.raw+json" or option("-f") != "ref=refs/heads/main":
+        sys.exit("retirement lookup must read the raw record from main")
+    state["retirement_reads"] += 1
+    retired = state["retire_on_read"]
+    tags = [{"tag": tag} for tag in state["tags"]] if retired and state["retirement_reads"] >= retired else []
+    save()
+    print(json.dumps({"schema": "vellum.retired-release-tags.v1", "tags": tags}))
+    sys.exit(0)
 if path.startswith(f"repos/{repo}/actions/runs/"):
     run = state["runs"].get(path.rsplit("/", 1)[1])
     if run is None:
@@ -187,7 +199,8 @@ print(path)
 
 class FakeGitHub:
     def __init__(self, case: unittest.TestCase, tags: dict[str, str], releases: list | None = None,
-                 runs: dict | None = None, tag_objects: dict | None = None) -> None:
+                 runs: dict | None = None, tag_objects: dict | None = None,
+                 rulesets: list | None = None, *, retire_on_read: int = 0) -> None:
         temporary = tempfile.TemporaryDirectory()
         case.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -205,7 +218,9 @@ class FakeGitHub:
         nap.chmod(0o755)
         self.state = self.root / "state.json"
         self.state.write_text(json.dumps({"tags": tags, "releases": releases or [], "published": [], "next": 100,
-                                          "runs": runs or {}, "tag_objects": tag_objects or {}}))
+                                          "runs": runs or {}, "tag_objects": tag_objects or {},
+                                          "rulesets": rulesets or [], "retire_on_read": retire_on_read,
+                                          "retirement_reads": 0}))
         self.log = self.root / "calls.log"
         self.log.write_text("")
 
@@ -251,7 +266,9 @@ class PublishStep(unittest.TestCase):
                 (validation / f"{kind}.sha256").write_text("sums\n")
         env = github.env(RUNNER_TEMP=str(temp), RELEASE_TAG=tag, RELEASE_VERSION=version,
                          RELEASE_MATRIX=release_matrix(*platforms),
-                         RELEASE_NAME="Vellum 0.1.10 experimental SDK (release dry run)",
+                         RELEASE_NAME="Vellum 0.1.10 SDK" if tag == "v0.1.10"
+                         else "Vellum 0.1.10 experimental SDK (release dry run)",
+                         GITHUB_SHA=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                          TAG_OBJECT_SHA=TAG_OBJECT, SOURCE_COMMIT="a" * 40,
                          VALIDATED_TAG_OBJECT_SHA=TAG_OBJECT)
         for command in ("checksums", "bind-trust"):
@@ -331,6 +348,21 @@ class PublishStep(unittest.TestCase):
                          sorted(names))
         self.assertEqual(github.current()["published"], [])
 
+    def test_six_platform_rehearsal_resumes_with_the_same_link_free_notes(self) -> None:
+        platforms = ("darwin-arm64", "darwin-x64", "windows-x64", "windows-arm64", "linux-x64", "linux-arm64")
+        tag = "publish-rehearsal/41-2"
+        first, github = self.run_publish("true", tag=tag, platforms=platforms)
+        self.assertEqual(first.returncode, 0, first.stderr[-2000:])
+        release = github.current()["releases"][0]
+        self.assertEqual(release["body"], "Publish rehearsal: synthetic assets, not an SDK. Deleted when the run ends.\n")
+        self.assertEqual(len(release["assets"]), 67)
+        before = len(github.calls())
+        second, _ = self.run_publish("publish-rehearsal", tag=tag, github=github, platforms=platforms)
+        self.assertIn(f"must never reach: release verify {tag}", second.stderr)
+        self.assertEqual(github.current()["published"], [101])
+        self.assertEqual(github.current()["releases"][0]["body"], release["body"])
+        self.assertFalse(any(call[:2] == ["release", "create"] for call in github.calls()[before:]))
+
     def test_a_failing_report_only_ruleset_read_does_not_stop_the_dry_run(self) -> None:
         # The newest-freeze lookup is report-only: when it fails (here a
         # python3 that refuses that one inline script), the dry run still
@@ -376,6 +408,57 @@ class PublishStep(unittest.TestCase):
         self.assertIn("must never reach: release verify publish-rehearsal/41-1", done.stderr)
         patch = next(call for call in github.calls() if "draft=false" in call)
         self.assertIn("make_latest=false", patch)
+
+    def test_legacy_stable_retries_keep_metadata_through_the_publish_branch(self) -> None:
+        from test_sdk_release_draft_lookup import LEGACY_NOTES
+
+        tag = "v0.1.10"
+        name = "Vellum 0.1.10 experimental SDK"
+        ruleset = json.loads((ROOT / "scripts/fixtures/freeze-v0.1.9-ruleset-readback.json").read_text())
+        ruleset["name"] = f"freeze-{tag}"
+        ruleset["conditions"]["ref_name"]["include"] = [f"refs/tags/{tag}"]
+        for draft in (True, False):
+            with self.subTest(draft=draft):
+                existing = {"id": 7, "tag_name": tag, "name": name, "body": LEGACY_NOTES, "draft": draft,
+                            "immutable": not draft, "prerelease": False,
+                            "published_at": None if draft else "2026-11-04T00:00:00Z", "assets": []}
+                github = FakeGitHub(self, {tag: TAG_OBJECT}, [existing], rulesets=[ruleset])
+                done, _ = self.run_publish("false", tag=tag, github=github)
+                self.assertIn(f"must never reach: release verify {tag}", done.stderr)
+                state = github.current()
+                self.assertEqual(state["published"], [7] if draft else [])
+                self.assertEqual(state["releases"][0]["name"], name)
+                self.assertEqual(state["releases"][0]["body"], LEGACY_NOTES)
+                calls = github.calls()
+                self.assertFalse(any(call[:2] == ["release", "create"] for call in calls))
+                if draft:
+                    self.assertEqual(len(state["releases"][0]["assets"]), 17)
+                else:
+                    self.assertFalse(any(call[:2] == ["release", "upload"] or
+                                         "PATCH" in call or "DELETE" in call for call in calls))
+
+    def test_retirement_after_workflow_start_prevents_release_writes(self) -> None:
+        tag = "v0.1.10"
+        self.assertNotIn(tag, vrt.retired_release_tags(vrt.RETIRED_RELEASE_TAGS))
+        ruleset = json.loads((ROOT / "scripts/fixtures/freeze-v0.1.9-ruleset-readback.json").read_text())
+        ruleset["name"] = f"freeze-{tag}"
+        ruleset["conditions"]["ref_name"]["include"] = [f"refs/tags/{tag}"]
+        for retire_on_read in (1, 2):
+            with self.subTest(retire_on_read=retire_on_read):
+                github = FakeGitHub(self, {tag: TAG_OBJECT}, rulesets=[ruleset], retire_on_read=retire_on_read)
+                done, _ = self.run_publish("false", tag=tag, github=github)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(f"release tag {tag!r} is retired", done.stderr)
+                state = github.current()
+                self.assertEqual(state["retirement_reads"], retire_on_read)
+                self.assertEqual(state["releases"], [])
+                self.assertEqual(state["published"], [])
+                calls = github.calls()
+                self.assertEqual(any(f"repos/{REPOSITORY}/releases?per_page=100" in call for call in calls),
+                                 retire_on_read == 2)
+                self.assertFalse(any(call[:2] in (["release", "create"], ["release", "upload"])
+                                     or {"POST", "PATCH", "DELETE", "PUT"}.intersection(call)
+                                     for call in calls))
 
     def test_a_publish_rehearsal_mode_on_a_dry_run_tag_never_publishes(self) -> None:
         done, github = self.run_publish("publish-rehearsal")
@@ -836,6 +919,10 @@ class Gate(unittest.TestCase):
                 run, reason = self.push(files)
                 self.assertFalse(run)
                 self.assertIn("changes no release-path file", reason)
+
+    def test_a_release_notes_renderer_only_change_triggers_a_dry_run(self) -> None:
+        run, reason = self.push({"scripts/render_release_notes.py": "x\n"})
+        self.assertTrue(run, reason)
 
     def test_the_dry_run_tags_a_commit_that_contains_the_change(self) -> None:
         run, _ = self.push({"scripts/release_request.py": "x\n"})

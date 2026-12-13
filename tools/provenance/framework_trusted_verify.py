@@ -29,7 +29,7 @@ status (post nothing), 2 the run list could not be read (post nothing).
 from __future__ import annotations
 
 import argparse
-import datetime as dt
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -240,48 +240,64 @@ def judge(root: Path, base: str) -> dict:
     return {"status": "fail" if errors else "pass", "mode": mode, "errors": errors, "rule_files": rules}
 
 
-def newest_run_decision(runs: object, own_run_id: object) -> tuple[bool, int]:
+_UTC_STAMP = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+
+
+def _positive_id(value: object, what: str) -> int:
+    """A run id as a positive integer; bools, floats and non-decimal strings are refused."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise InputError(f"{what} is not an integer id: {value!r}")
+    if isinstance(value, str) and not re.fullmatch(r"[1-9][0-9]*", value):
+        raise InputError(f"{what} is not an integer id: {value!r}")
+    number = int(value)
+    if number <= 0:
+        raise InputError(f"{what} is not a positive id: {value!r}")
+    return number
+
+
+def _utc_stamp(value: object, what: str) -> datetime.datetime:
+    """A strict `YYYY-MM-DDTHH:MM:SSZ` timestamp, compared as a time, never as text."""
+    if not isinstance(value, str) or not _UTC_STAMP.match(value):
+        raise InputError(f"{what} is not a UTC timestamp: {value!r}")
+    try:
+        return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError as exc:
+        raise InputError(f"{what} is not a UTC timestamp: {value!r}") from exc
+
+
+def newest_run_decision(runs: object, own_run_id: object, total_count: object = None) -> tuple[bool, int]:
     """Whether `own_run_id` may post the status, and which run owns it.
 
     `runs` is the workflow's run list for one head commit (the `workflow_runs`
-    array of the Actions API). The newest run is the latest `created_at`, ties
-    broken by the higher run id. Raises InputError when the list cannot be
-    trusted: malformed, or not containing this run, so callers fail closed.
+    array of the Actions API) and `total_count` the API's count of all runs for
+    that head. The newest run is the latest `created_at`, ties broken by the
+    higher run id. Raises InputError when the list cannot be trusted, so callers
+    fail closed: malformed or non-positive ids, timestamps that are not strict
+    UTC, a run id that appears more than once, a list whose length differs from `total_count`
+    (a page was not fetched, or the count is inconsistent), or a list not containing this run.
     """
-    # CLI arguments are canonical decimal strings; API IDs must be JSON integers.
-    if isinstance(own_run_id, str) and re.fullmatch(r"[1-9][0-9]*", own_run_id):
-        try:
-            own_run_id = int(own_run_id)
-        except ValueError as exc:
-            raise InputError("invalid own run ID") from exc
-    if type(own_run_id) is not int or own_run_id <= 0:
-        raise InputError("invalid own run ID")
-    own = own_run_id
+    own = _positive_id(own_run_id, "this run's id")
     if not isinstance(runs, list) or not runs:
         raise InputError("the run list is empty or not a list")
-    ranked = []
+    if isinstance(total_count, bool) or not isinstance(total_count, int) or total_count < 0:
+        raise InputError(f"the run list's total_count is missing or malformed: {total_count!r}")
+    seen: dict[int, datetime.datetime] = {}
     for run in runs:
-        if not isinstance(run, dict) or type(run.get("id")) is not int or run["id"] <= 0:
-            raise InputError("invalid run ID")
-        stamp = run.get("created_at")
-        # Actions returns UTC seconds. Also accept RFC 3339 fractions and offsets.
-        if not isinstance(stamp, str) or not re.fullmatch(
-                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
-                r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", stamp):
-            raise InputError("invalid run timestamp")
+        if not isinstance(run, dict):
+            raise InputError(f"the run list holds a non-object row: {run!r}")
         try:
-            created = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-        except ValueError as exc:
-            raise InputError("invalid run timestamp") from exc
-        ranked.append((created, run["id"]))
-    # A run ID names one row; two rows for it with different creation times are ambiguous.
-    first_seen: dict[int, dt.datetime] = {}
-    for created, run_id in ranked:
-        if first_seen.setdefault(run_id, created) != created:
-            raise InputError(f"run {run_id} appears with conflicting creation times")
-    if own not in {run_id for _, run_id in ranked}:
+            run_id = _positive_id(run["id"], "a run id")
+            created = _utc_stamp(run["created_at"], f"run {run['id']!r}'s created_at")
+        except KeyError as exc:
+            raise InputError(f"the run list is unreadable: missing {exc}") from exc
+        if run_id in seen:
+            raise InputError(f"run {run_id} appears more than once in the run list")
+        seen[run_id] = created
+    if len(runs) != total_count:
+        raise InputError(f"the run list does not match the API's count: {len(runs)} rows, total_count {total_count}")
+    if own not in seen:
         raise InputError(f"run {own} is not in the run list")
-    owner = max(ranked)[1]
+    owner = max((created, run_id) for run_id, created in seen.items())[1]
     return owner == own, owner
 
 
@@ -329,7 +345,7 @@ def newest_run_main(argv: list[str]) -> int:
             if len(args.runs_file) >= MAX_RUN_PAGES or not rows:
                 raise InputError("the run list is incomplete: total_count does not match the runs returned")
             return NEED_MORE_PAGES
-        may_post, owner = newest_run_decision(runs, args.run_id)
+        may_post, owner = newest_run_decision(runs, args.run_id, total)
     except (InputError, ValueError, OSError) as exc:
         print(f"framework-trusted-verify: cannot tell whether run {args.run_id} is the newest, posting nothing: {exc}",
               file=sys.stderr)

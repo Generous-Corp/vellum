@@ -466,6 +466,10 @@
     ],
     "product-quality": [
       {
+        "script": "scripts/test_encode_binary_data.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_pr_batch_advisor.py",
         "isolated": true
       },

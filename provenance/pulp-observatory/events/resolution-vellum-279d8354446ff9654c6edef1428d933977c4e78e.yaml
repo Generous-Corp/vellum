@@ -1,0 +1,25 @@
+{
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "created_at": "2026-12-10T03:44:41Z",
+  "disposition": "framework-only",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-279d8354446ff9654c6edef1428d933977c4e78e",
+  "kind": "resolution",
+  "linked_commits": [
+    "938b24efa533fd5a49d6010c4dc1050a13f1fd09",
+    "c56cbac9bc438a201dc7276297d2b12a2dc175ce"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1045",
+    "Generous-Corp/vellum#988"
+  ],
+  "owner": "@codex-vellum-observatory-dispositions",
+  "rationale": "Removes conflict markers and a duplicate watchdog CTest registration. The resulting apps/gpu-native/CMakeLists.txt has the exact blob from the conflicted merge's first parent. The repair is confined to Vellum's GPU-native self-test registration. At Pulp main cbeb4043dc756a82182569abcce2ae84943cd8df, fixed-string git grep finds no vellum-gpu-native target or VELLUM_GPU_NATIVE_SELF_TEST_STALL hook and finds five files for Pulp's pulp-gpu-wgpu-native-staged-diagnostic target.",
+  "resolves": "vellum-279d8354446ff9654c6edef1428d933977c4e78e",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

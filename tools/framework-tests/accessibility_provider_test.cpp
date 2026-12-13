@@ -9,7 +9,17 @@
 
 #include "catch_shim.hpp"
 #include <vellum/view/accessibility_provider.hpp>
+#include <vellum/view/platform/uia_mapping.hpp>
 #include <vellum/view/view.hpp>
+#ifdef _WIN32
+#include <objbase.h>
+namespace {
+// The Windows UIA backend refuses to publish from a non-STA thread and never
+// initializes COM itself; this test's main thread plays the host's STA thread.
+const HRESULT accessibility_provider_test_sta =
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+}
+#endif
 
 using namespace vellum::view;
 
@@ -81,5 +91,27 @@ TEST_CASE("accessibility_provider is a no-op on this platform",
     SUCCEED();
 }
 #endif
+
+TEST_CASE("UIA value patterns agree with the shared IsReadOnly answer",
+          "[a11y][provider]") {
+    using Role = View::AccessRole;
+    // A numeric slider serves RangeValue, writable through its value
+    // interface. The string Value pattern would share that IsReadOnly answer
+    // while its setter writes only through editable text, so it stays hidden
+    // even when the slider also carries an access_value display string.
+    CHECK(uia::exposes_range_value(Role::slider, true));
+    CHECK_FALSE(uia::is_read_only(Role::slider, true, false));
+    CHECK_FALSE(uia::exposes_value(Role::slider, true, false, true));
+    CHECK_FALSE(uia::exposes_value(Role::slider, true, true, true));
+    CHECK_FALSE(uia::exposes_value(Role::slider, true, false, false));
+    // Without a value interface the string pattern is read-only unless the
+    // View has editable text, which the string setter writes through.
+    CHECK(uia::exposes_value(Role::slider, false, false, true));
+    CHECK(uia::is_read_only(Role::slider, false, false));
+    CHECK(uia::exposes_value(Role::text_field, false, true, false));
+    CHECK_FALSE(uia::is_read_only(Role::text_field, false, true));
+    CHECK(uia::exposes_value(Role::combo_box, false, false, true));
+    CHECK(uia::is_read_only(Role::combo_box, false, false));
+}
 
 int main() { return framework_test::run_all(); }

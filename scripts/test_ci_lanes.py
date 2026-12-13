@@ -347,6 +347,9 @@ class CiLaneTests(unittest.TestCase):
     def test_release_path_tests_run_in_release_policy(self) -> None:
         scripts = {e.get("script") for e in self.manifest["lanes"]["release-policy"]}
         for path in ("scripts/test_verify_release_tag_ruleset.py",
+                     "scripts/test_sdk_release_draft_lookup.py",
+                     "scripts/test_release_dry_run.py",
+                     "scripts/test_release_path_review.py",
                      "scripts/test_collect_release_tag_rulesets.py",
                      "tools/provenance/test_mint_github_app_jwt.py",
                      "scripts/test_retired_release_tags.py"):

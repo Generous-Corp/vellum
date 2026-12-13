@@ -1,0 +1,21 @@
+{
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "created_at": "2026-12-10T03:44:41Z",
+  "disposition": "framework-only",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-f1cf1dc6fd002afeb8d0484517d13a67f5a8576c",
+  "kind": "resolution",
+  "linked_commits": [],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#988"
+  ],
+  "owner": "@codex-vellum-observatory-dispositions",
+  "rationale": "Adds a stall injection and a deadline override for Vellum's GPU-native self-test. CTest checks exit 124 and the stalled step name. The ordinary self-test retains its 120-second deadline. At Pulp main cbeb4043dc756a82182569abcce2ae84943cd8df, fixed-string git grep finds no vellum-gpu-native target or VELLUM_GPU_NATIVE_SELF_TEST_STALL hook and finds five files for Pulp's pulp-gpu-wgpu-native-staged-diagnostic target.",
+  "resolves": "vellum-f1cf1dc6fd002afeb8d0484517d13a67f5a8576c",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

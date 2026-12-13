@@ -1482,31 +1482,30 @@ class NewestRunGuardTests(unittest.TestCase):
 
     def test_the_newest_run_posts(self):
         runs = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(11, "2026-11-13T05:05:00Z")]
-        self.assertEqual(trusted.newest_run_decision(runs, 11), (True, 11))
+        self.assertEqual(trusted.newest_run_decision(runs, 11, 2), (True, 11))
 
     def test_an_older_rerun_does_not_post_and_names_the_owner(self):
         runs = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(11, "2026-11-13T05:05:00Z")]
-        self.assertEqual(trusted.newest_run_decision(runs, 10), (False, 11))
-        self.assertEqual(trusted.newest_run_decision(runs, "10"), (False, 11))
+        self.assertEqual(trusted.newest_run_decision(runs, 10, 2), (False, 11))
+        self.assertEqual(trusted.newest_run_decision(runs, "10", 2), (False, 11))
 
     def test_equal_timestamps_are_ordered_by_run_id(self):
         runs = [self.run_row(12, "2026-11-13T05:00:00Z"), self.run_row(11, "2026-11-13T05:00:00Z")]
-        self.assertEqual(trusted.newest_run_decision(runs, 12), (True, 12))
-        self.assertEqual(trusted.newest_run_decision(runs, 11), (False, 12))
+        self.assertEqual(trusted.newest_run_decision(runs, 12, 2), (True, 12))
+        self.assertEqual(trusted.newest_run_decision(runs, 11, 2), (False, 12))
 
-    def test_conflicting_rows_for_one_run_are_ambiguous(self):
-        runs = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(10, "2026-11-13T06:00:00Z"),
-                self.run_row(11, "2026-11-13T05:30:00Z")]
-        with self.assertRaisesRegex(trusted.InputError, "conflicting creation times"):
-            trusted.newest_run_decision(runs, 11)
-        # The same row twice is not a conflict, and the timestamp tie-break still holds.
+    def test_a_repeated_run_id_is_ambiguous(self):
+        conflicting = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(10, "2026-11-13T06:00:00Z"),
+                       self.run_row(11, "2026-11-13T05:30:00Z")]
+        with self.assertRaisesRegex(trusted.InputError, "appears more than once"):
+            trusted.newest_run_decision(conflicting, 11, 3)
+        # The identical row twice is refused too: every repeated id is ambiguous.
         same = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(10, "2026-11-13T05:00:00Z"),
                 self.run_row(11, "2026-11-13T05:00:00Z")]
-        self.assertEqual(trusted.newest_run_decision(same, 11), (True, 11))
-        # The same instant spelled two ways is one time, not a conflict.
-        self.assertEqual(trusted.newest_run_decision(
-            [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(10, "2026-11-13T06:00:00+01:00")], 10),
-            (True, 10))
+        with self.assertRaisesRegex(trusted.InputError, "appears more than once"):
+            trusted.newest_run_decision(same, 11, 3)
+        distinct = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(11, "2026-11-13T05:00:00Z")]
+        self.assertEqual(trusted.newest_run_decision(distinct, 11, 2), (True, 11))  # control
 
     def test_duplicate_ownership_fields_in_the_json_are_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1529,10 +1528,10 @@ class NewestRunGuardTests(unittest.TestCase):
         stamp = "2026-11-13T05:00:00Z"
         for bad in (True, False, 0, -1, 10.0, 10.9, "10", None, [], {}):
             with self.subTest(api_id=bad), self.assertRaises(trusted.InputError):
-                trusted.newest_run_decision([self.run_row(10, stamp), self.run_row(bad, stamp)], 10)
+                trusted.newest_run_decision([self.run_row(10, stamp), self.run_row(bad, stamp)], 10, 2)
         for bad in (True, False, 0, -1, 10.0, 10.9, "010", "+10", " 10", "10 ", None):
             with self.subTest(own_id=bad), self.assertRaises(trusted.InputError):
-                trusted.newest_run_decision([self.run_row(10, stamp)], bad)
+                trusted.newest_run_decision([self.run_row(10, stamp)], bad, 1)
 
     def test_run_timestamps_must_be_real_supported_strings(self):
         good = self.run_row(10, "2026-11-13T05:00:00Z")
@@ -1541,20 +1540,62 @@ class NewestRunGuardTests(unittest.TestCase):
                     "2026-11-13T05:00:00", "2026-11-13", "2026-11-13T05:00:00+24:00",
                     "2026-11-13T05:00:00+00:60"):
             with self.subTest(stamp=bad), self.assertRaises(trusted.InputError):
-                trusted.newest_run_decision([good, self.run_row(11, bad)], 10)
-        self.assertEqual(trusted.newest_run_decision(
-            [good, self.run_row(11, "2026-11-13T06:00:00+01:00")], 11), (True, 11))
-        self.assertEqual(trusted.newest_run_decision(
-            [good, self.run_row(9, "2026-11-13T05:00:00.000001Z")], 9), (True, 9))
-        self.assertEqual(trusted.newest_run_decision(
-            [good, self.run_row(11, "2026-11-13T06:00:00+02:00")], 10), (True, 10))
+                trusted.newest_run_decision([good, self.run_row(11, bad)], 10, 2)
+        # Actions reports UTC seconds; an offset or a fraction is not accepted.
+        for odd in ("2026-11-13T06:00:00+01:00", "2026-11-13T05:00:00.000001Z"):
+            with self.subTest(stamp=odd), self.assertRaises(trusted.InputError):
+                trusted.newest_run_decision([good, self.run_row(11, odd)], 11, 2)
+        self.assertEqual(trusted.newest_run_decision([good, self.run_row(11, "2026-11-13T06:00:00Z")], 11, 2),
+                         (True, 11))  # control
 
     def test_an_unreadable_list_fails_closed(self):
         good = [self.run_row(10, "2026-11-13T05:00:00Z")]
-        self.assertEqual(trusted.newest_run_decision(good, 10), (True, 10))  # control
+        self.assertEqual(trusted.newest_run_decision(good, 10, 1), (True, 10))  # control
         for bad in (None, [], "x", [{"id": "n/a", "created_at": "t"}], [{"created_at": "t"}], [self.run_row(9, "t")]):
             with self.subTest(runs=bad), self.assertRaises(trusted.InputError):
-                trusted.newest_run_decision(bad, 10)
+                trusted.newest_run_decision(bad, 10, 1)
+
+    def test_untrustworthy_rows_are_refused(self):
+        ok = self.run_row(10, "2026-11-13T05:00:00Z")
+        self.assertEqual(trusted.newest_run_decision([ok], 10, 1), (True, 10))  # control
+        bad_lists = {
+            "bool id": [ok, self.run_row(True, "2026-11-13T05:05:00Z")],
+            "float id": [ok, self.run_row(11.0, "2026-11-13T05:05:00Z")],
+            "zero id": [ok, self.run_row(0, "2026-11-13T05:05:00Z")],
+            "negative id": [ok, self.run_row(-3, "2026-11-13T05:05:00Z")],
+            "text id": [ok, self.run_row("1e3", "2026-11-13T05:05:00Z")],
+            "no zone": [ok, self.run_row(11, "2026-11-13T05:05:00")],
+            "offset zone": [ok, self.run_row(11, "2026-11-13T05:05:00+00:00")],
+            "garbage stamp": [ok, self.run_row(11, "zzzz")],
+            "impossible date": [ok, self.run_row(11, "2026-13-45T05:05:00Z")],
+            "stamp not text": [ok, self.run_row(11, 1789275900)],
+            "conflicting duplicate": [ok, self.run_row(10, "2026-11-13T05:09:00Z")],
+            # A stale run duplicated while the newer run (11) is omitted, count preserved.
+            "identical duplicate hiding a newer run": [ok, self.run_row(10, "2026-11-13T05:00:00Z")],
+            "non-object row": [ok, "x"],
+        }
+        for name, runs in bad_lists.items():
+            with self.subTest(name), self.assertRaises(trusted.InputError):
+                trusted.newest_run_decision(runs, 10, len(runs))
+
+    def test_identical_duplicate_rows_are_refused(self):
+        runs = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(10, "2026-11-13T05:00:00Z")]
+        with self.assertRaises(trusted.InputError):
+            trusted.newest_run_decision(runs, 10, 2)
+
+    def test_an_incomplete_page_is_refused(self):
+        older = self.run_row(10, "2026-11-13T05:00:00Z")
+        self.assertEqual(trusted.newest_run_decision([older], 10, 1), (True, 10))  # control
+        for total in (None, "2", True, -1):
+            with self.subTest(total=total), self.assertRaises(trusted.InputError):
+                trusted.newest_run_decision([older], 10, total)
+        # The API says 2 runs exist but only the older one was fetched: it must not look newest.
+        with self.assertRaises(trusted.InputError):
+            trusted.newest_run_decision([older], 10, 2)
+        # More rows than the API counted is just as inconsistent.
+        for total in (0, 1):
+            with self.subTest(total=total), self.assertRaises(trusted.InputError):
+                trusted.newest_run_decision([older, self.run_row(11, "2026-11-13T05:05:00Z")], 11, total)
 
     def test_the_command_exit_codes(self):
         with tempfile.TemporaryDirectory() as temporary:
