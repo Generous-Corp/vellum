@@ -990,6 +990,66 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
                               capture_output=True, text=True, timeout=300)
         self.assertEqual(done.returncode, 0, done.stdout[-300:] + done.stderr[-300:])
 
+    def serve_run_pages(self, rows: list[dict]) -> Path:
+        """Answers the run-list request by its page= parameter, 100 rows a page, and logs each page asked for."""
+        for number, start in enumerate(range(0, len(rows), 100), 1):
+            (self.top / f"runs-page-{number}.json").write_text(
+                json.dumps({"total_count": len(rows), "workflow_runs": rows[start:start + 100]}), encoding="utf-8")
+        asked = self.top / "pages-asked.log"
+        (self.bin / "curl").write_text(
+            "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) printf '%s\\n' \"$a\" >> "
+            f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) p=\"${{a##*page=}}\"; echo \"$p\" >> {asked}; "
+            f"cat {self.top}/runs-page-$p.json;; */commits/*/status*) echo '{{\"total_count\": 0, \"statuses\": []}}';; "
+            "esac; prev=\"$a\"; done\ncat > /dev/null\n", encoding="utf-8")
+        (self.bin / "curl").chmod(0o755)
+        return asked
+
+    @staticmethod
+    def hundred_and_one_runs(own_created_at: str) -> list[dict]:
+        # This run (1) on page one, then 100 older runs: the list spans two pages.
+        return [{"id": 1, "created_at": own_created_at}] + [
+            {"id": run_id, "created_at": "2026-11-13T04:00:00Z"} for run_id in range(2, 102)]
+
+    def test_more_than_a_page_of_runs_is_read_whole_before_publishing(self):
+        asked = self.serve_run_pages(self.hundred_and_one_runs("2026-11-13T05:00:00Z"))
+        done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)),
+                              env=self.environment(self.new_main), capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stdout[-500:] + done.stderr[-500:])
+        # Every ownership check reads both pages; a per-page count check would stop at page one.
+        pages = asked.read_text(encoding="utf-8").split()
+        self.assertGreaterEqual(len(pages), 2)
+        self.assertEqual(pages, ["1", "2"] * (len(pages) // 2))
+        self.assertEqual(self.states(), [("pending", "Judging with the base rules"),
+                                         ("success", "Passed the base rules")])
+
+    def test_a_newer_run_on_a_later_page_owns_the_status(self):
+        rows = self.hundred_and_one_runs("2026-11-13T03:00:00Z")
+        rows[-1]["created_at"] = "2026-11-13T06:00:00Z"
+        self.serve_run_pages(rows)
+        done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)),
+                              env=self.environment(self.new_main), capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stdout[-500:] + done.stderr[-500:])
+        self.assertIn("run 101 is newer than run 1", done.stdout)
+        self.assertEqual(self.states(), [])
+
+    def test_a_judge_without_pagination_fails_closed_on_more_than_a_page_of_runs(self):
+        work = self.top / "work-repo"
+        git(work, "checkout", "-q", "-b", "unpaged-many", self.new_main)
+        script = work / "tools/provenance/framework_trusted_verify.py"
+        text = script.read_text(encoding="utf-8")
+        self.assertIn('NEWEST_RUN_PROTOCOL = "paged-v1"', text)  # control: the rewrite below changes something
+        script.write_text(text.replace('NEWEST_RUN_PROTOCOL = "paged-v1"', 'NEWEST_RUN_PROTOCOL = "none"'),
+                          encoding="utf-8")
+        unpaged = commit_all(work, "main with a judge that cannot page")
+        git(work, "push", "-q", "-f", str(self.server / "Generous-Corp/vellum.git"), f"{unpaged}:refs/heads/main")
+        asked = self.serve_run_pages(self.hundred_and_one_runs("2026-11-13T05:00:00Z"))
+        done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)),
+                              env=self.merge_group_environment(unpaged), capture_output=True, text=True, timeout=300)
+        # Page one is incomplete and this judge cannot ask for page two, so ownership is unconfirmed.
+        self.assertNotEqual(done.returncode, 0, done.stdout[-500:] + done.stderr[-500:])
+        self.assertEqual(asked.read_text(encoding="utf-8").split(), ["1"])
+        self.assertEqual(self.states(), [])
+
     def test_the_actual_legacy_parser_ranks_only_strictly_valid_rows(self):
         work = self.top / "work-repo"
         git(work, "checkout", "-q", "-b", "legacy-parser", self.new_main)
