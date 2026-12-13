@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import {
@@ -225,6 +227,46 @@ test('restore cleans up effects of components the restored state unmounts', asyn
     tree = JSON.parse(bridge.restoreStateJSON(closed)).tree;
     await settleEffects();
     assert.deepEqual(events, ['detail:start', 'detail:stop']);
+});
+
+test('a throwing effect cleanup does not abort the rest of its batch', async () => {
+    const source = `
+        import { Stack, Text, jsx, mount, useEffect, useState } from ${JSON.stringify(fileURLToPath(new URL('../src/index.js', import.meta.url)))};
+        const events = [];
+        const errors = [];
+        const thrown = new Error('first cleanup failed');
+        process.on('unhandledRejection', (error) => errors.push(error.message));
+        let setVisible;
+        function Child({ id, shouldThrow }) {
+            useEffect(() => () => {
+                events.push('stop:' + id);
+                if (shouldThrow) throw thrown;
+            }, []);
+            return jsx(Text, { id, children: id });
+        }
+        function Application() {
+            const [visible, updateVisible] = useState(true);
+            setVisible = updateVisible;
+            return jsx(Stack, { id: 'cleanup-batch', children: visible ? [
+                jsx(Child, { id: 'first', shouldThrow: true }, 'first'),
+                jsx(Child, { id: 'second', shouldThrow: false }, 'second'),
+            ] : [] });
+        }
+        const bridge = mount(Application);
+        bridge.renderJSON();
+        await new Promise((resolve) => setImmediate(resolve));
+        setVisible(false);
+        bridge.pumpJSON();
+        await new Promise((resolve) => setImmediate(resolve));
+        console.log(JSON.stringify({ events, errors }));
+    `;
+    const output = execFileSync(process.execPath, ['--input-type=module', '-e', source], {
+        encoding: 'utf8',
+    });
+    assert.deepEqual(JSON.parse(output), {
+        events: ['stop:first', 'stop:second'],
+        errors: ['first cleanup failed'],
+    });
 });
 
 test('restore into a fresh runtime establishes effects at restore', async () => {

@@ -87,31 +87,39 @@ export function scheduleCommittedEffects(runtime, previousFrames, nextFrames) {
     const jobs = collectEffectJobs(previousFrames, nextFrames);
     if (jobs.length === 0) return;
     Promise.resolve().then(() => {
+        const errors = [];
         for (const job of jobs) {
-            if (job.removed) {
-                // Read at run time: an earlier job in this batch may have
-                // replaced the cleanup the removed hook was committed with.
-                const cleanup = job.removed.cleanup;
-                job.removed.cleanup = null;
-                if (typeof cleanup === 'function') cleanup();
-                continue;
+            try {
+                if (job.removed) {
+                    // Read at run time: an earlier job in this batch may have
+                    // replaced the cleanup the removed hook was committed with.
+                    const cleanup = job.removed.cleanup;
+                    job.removed.cleanup = null;
+                    if (typeof cleanup === 'function') cleanup();
+                    continue;
+                }
+                const current = runtime.frames.get(job.frameId)?.hooks[job.index];
+                // A later commit replaced this effect; that commit either scheduled
+                // its own job or kept the committed instance because its
+                // dependencies came back to the committed ones.
+                if (!current || current.kind !== 'effect' || current.effect !== job.effect) {
+                    continue;
+                }
+                const previousCleanup = current.cleanup;
+                current.cleanup = null;
+                if (typeof previousCleanup === 'function') previousCleanup();
+                const cleanup = job.effect();
+                if (cleanup !== undefined && typeof cleanup !== 'function') {
+                    throw new TypeError('useEffect must return a cleanup function or undefined');
+                }
+                current.cleanup = cleanup ?? null;
+                current.dependencies = job.dependencies;
+            } catch (error) {
+                errors.push(error);
             }
-            const current = runtime.frames.get(job.frameId)?.hooks[job.index];
-            // A later commit replaced this effect; that commit either scheduled
-            // its own job or kept the committed instance because its
-            // dependencies came back to the committed ones.
-            if (!current || current.kind !== 'effect' || current.effect !== job.effect) {
-                continue;
-            }
-            const previousCleanup = current.cleanup;
-            current.cleanup = null;
-            if (typeof previousCleanup === 'function') previousCleanup();
-            const cleanup = job.effect();
-            if (cleanup !== undefined && typeof cleanup !== 'function') {
-                throw new TypeError('useEffect must return a cleanup function or undefined');
-            }
-            current.cleanup = cleanup ?? null;
-            current.dependencies = job.dependencies;
+        }
+        if (errors.length > 0) {
+            throw errors.length === 1 ? errors[0] : new AggregateError(errors);
         }
     });
 }
