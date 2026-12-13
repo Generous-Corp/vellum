@@ -1135,11 +1135,27 @@ def tracing_step_run() -> str:
 
 
 REVIEW_VERDICT_PRODUCERS = {"review-verdict.yml", "review-verdict-merge-group.yml"}
-# Workflows that post commit statuses through the API, each with its own context.
-STATUS_POSTERS = {"review-verdict.yml", "framework-trusted-verify.yml", "release-path-review.yml"}
-# Job-level names built from an expression cannot be read statically; each is reviewed.
-EXPRESSION_JOB_NAMES = {("sdk-release.yml", "validate-sdk-artifacts"), ("windows.yml", "windows"),
-                        ("rmlui.yml", "rmlui-cpu")}
+# Workflows that may post a commit status, with the exact context each one is
+# allowed to report.  These are checked below; they are not blanket exemptions.
+STATUS_POSTER_CONTEXTS = {
+    "framework-trusted-verify.yml": "framework-trusted-verify",
+    "release-path-review.yml": "release-path-review",
+}
+# The review-verdict workflow delegates its status write to this pinned,
+# reviewed Shipyard script rather than spelling the context in the workflow.
+REVIEW_VERDICT_STATUS_RULE = {
+    "repository: danielraffel/Shipyard",
+    "ref: 44721a9f214e7836073165f66aa7bd9d26ec014d",
+    '"${{ steps.python.outputs.python-path }}" scripts/review_verdict_status.py',
+}
+# Dynamic job names are allowed only when their complete template is reviewed.
+# A set of workflow/job names alone would let a later edit change the expression
+# without being noticed.
+REVIEWED_JOB_NAME_TEMPLATES = {
+    ("sdk-release.yml", "validate-sdk-artifacts"): "validate-sdk-artifacts (${{ matrix.platform }})",
+    ("windows.yml", "windows"): "Windows MSVC (${{ matrix.arch }})",
+    ("rmlui.yml", "rmlui-cpu"): "rmlui CPU renderer (${{ matrix.name }})",
+}
 PR_CONTROLLED_EVENTS = {"pull_request", "merge_group"}
 
 
@@ -1162,6 +1178,62 @@ def workflow_texts() -> dict[str, str]:
             for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])}
 
 
+def _job_name_lines(job: str) -> list[str]:
+    """Return job-level name lines, including multiline scalar content."""
+    lines = job.splitlines()
+    result: list[str] = []
+    for index, line in enumerate(lines):
+        if not re.match(r"^    name:", line):
+            continue
+        result.append(line)
+        value = line.split(":", 1)[1].strip()
+        if value.startswith(("|", ">")):
+            for following in lines[index + 1:]:
+                if following.strip() and indent_of(following) <= 4:
+                    break
+                result.append(following)
+    return result
+
+
+def _status_poster_problems(name: str, code: str) -> list[str]:
+    """Validate the exact status context for an explicitly allowed poster."""
+    if name == "review-verdict.yml":
+        missing = sorted(REVIEW_VERDICT_STATUS_RULE - {
+            line.strip() for line in code.splitlines()
+            if line.strip()
+        })
+        problems = [f"{name}: pinned review-verdict poster is missing {item!r}" for item in missing]
+        # This workflow delegates the write to the pinned script.  A direct or
+        # second API route would bypass that reviewed context and is rejected.
+        if re.search(r"/statuses/|/check-runs|\b(?:gh\s+api|curl\b)|\bgraphql\b|create(?:CommitStatus|CheckRun)", code):
+            problems.append(f"{name}: has an unreviewed direct status/check-run route")
+        return problems
+
+    expected = STATUS_POSTER_CONTEXTS.get(name)
+    if expected is None:
+        return [f"{name}: posts a commit status"]
+    contexts = re.findall(r'"context"\s*:\s*"([^"]*)"|(?:^|\s)-f\s+context=([^\s\\]+)', code)
+    rendered = [json_value or shell_value for json_value, shell_value in contexts]
+    # A second route, GraphQL mutation, or a shell-built context is outside the
+    # reviewed fixed-context shape even when the expected literal also remains.
+    if rendered != [expected] or code.count("/statuses/") != 1:
+        return [f"{name}: status context must be exactly {expected!r}, got {rendered!r}"]
+    for assignment in re.finditer(r'\bcontext\s*=\s*"?([^"\s\\]+)', code):
+        if not code[max(0, assignment.start() - 4):assignment.start()].endswith("-f "):
+            return [f"{name}: status context must use the reviewed fixed route"]
+    if name == "framework-trusted-verify.yml":
+        if re.search(r"\b(?:gh\s+api|graphql)\b|create(?:CommitStatus|CheckRun)|/check-runs", code):
+            return [f"{name}: has an unreviewed direct status/check-run route"]
+    elif name == "release-path-review.yml":
+        if code.count("gh api --method POST") != 1 or re.search(
+            r"\bcurl\b|\bgraphql\b|create(?:CommitStatus|CheckRun)|/check-runs", code
+        ):
+            return [f"{name}: has an unreviewed direct status/check-run route"]
+    if any("${{" in value or "$" in value for value in rendered):
+        return [f"{name}: status context must not be expression-derived"]
+    return []
+
+
 def review_verdict_producer_problems(files: dict[str, str]) -> list[str]:
     """Every way a workflow outside REVIEW_VERDICT_PRODUCERS could report review-verdict.
 
@@ -1171,17 +1243,16 @@ def review_verdict_producer_problems(files: dict[str, str]) -> list[str]:
     the workflow's definition are all problems, whether or not they spell the name."""
     problems = []
     for name, text in sorted(files.items()):
-        if name in REVIEW_VERDICT_PRODUCERS:
-            continue
+        is_review_verdict_producer = name in REVIEW_VERDICT_PRODUCERS
         code = "\n".join(strip_yaml_comment(line) for line in text.splitlines())
-        if re.search(r"review[_-]?verdict", code, re.I):
+        if not is_review_verdict_producer and re.search(r"review[_-]?verdict", code, re.I):
             problems.append(f"{name}: names review-verdict")
         if re.search(r"\bchecks:\s*write\b|\bwrite-all\b", code):
             problems.append(f"{name}: can write check runs")
         if re.search(r"/check-runs(?![?/\w.])", code):
             problems.append(f"{name}: creates a check run through the API")
-        if name not in STATUS_POSTERS and re.search(r"\bstatuses:\s*write\b|/statuses/", code):
-            problems.append(f"{name}: posts a commit status")
+        if re.search(r"\bstatuses:\s*write\b|/statuses/", code):
+            problems.extend(_status_poster_problems(name, code))
         if "create-github-app-token" in code and workflow_events(text) & PR_CONTROLLED_EVENTS:
             problems.append(f"{name}: mints an App token in a pull-request-controlled workflow")
         try:
@@ -1190,8 +1261,21 @@ def review_verdict_producer_problems(files: dict[str, str]) -> list[str]:
             problems.append(f"{name}: jobs not readable ({error})")
             continue
         for job, body in jobs.items():
-            for line in body.splitlines():
-                if re.match(r"^    name:.*\$\{\{", line) and (name, job) not in EXPRESSION_JOB_NAMES:
+            name_lines = _job_name_lines(body)
+            if not name_lines:
+                continue
+            first = name_lines[0]
+            value = first.split(":", 1)[1].strip()
+            if value.startswith(("|", ">")):
+                problems.append(f"{name}: job {job} has a multiline name")
+                continue
+            if is_review_verdict_producer:
+                if job != "review-verdict" or value != "review-verdict":
+                    problems.append(f"{name}: producer job {job} has an unreviewed name")
+                    continue
+            if "${{" in "\n".join(name_lines):
+                expected = REVIEWED_JOB_NAME_TEMPLATES.get((name, job))
+                if expected is None or value != expected:
                     problems.append(f"{name}: job {job} has an unreviewed expression name")
     return problems
 
@@ -4939,10 +5023,33 @@ class ReviewVerdictProducerTests(unittest.TestCase):
             "on:\n  pull_request:\njobs:\n  rv:\n    name: >-\n      review-verdict\n"
             "    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n"))
 
+    def test_a_producer_cannot_gain_a_folded_job_name(self) -> None:
+        body = (WORKFLOWS / "review-verdict-merge-group.yml").read_text(encoding="utf-8")
+        mutated = body.replace("name: review-verdict", "name: >-\n      review-verdict", 1)
+        self.assertTrue(self.problems(mutated, "review-verdict-merge-group.yml"))
+
+    def test_a_producer_job_name_is_checked_even_when_its_file_is_allowlisted(self) -> None:
+        body = (WORKFLOWS / "review-verdict.yml").read_text(encoding="utf-8")
+        mutated = body.replace(
+            "  review-verdict:\n    if:",
+            "  review-verdict:\n    name: ${{ matrix.name }}\n    if:",
+            1,
+        )
+        self.assertTrue(self.problems(mutated, "review-verdict.yml"))
+
     def test_an_expression_name(self) -> None:
         self.assertTrue(self.problems(
             "on:\n  pull_request:\njobs:\n  rv:\n    name: ${{ format('{0}-{1}', 'review', 'verdict') }}\n"
             "    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n"))
+
+    def test_a_reviewed_expression_name_is_checked_against_its_template(self) -> None:
+        body = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
+        mutated = body.replace(
+            "name: validate-sdk-artifacts (${{ matrix.platform }})",
+            "name: ${{ matrix.platform }}",
+            1,
+        )
+        self.assertTrue(self.problems(mutated, "sdk-release.yml"))
 
     def test_a_job_hidden_behind_four_space_indentation(self) -> None:
         self.assertTrue(self.problems(
@@ -4960,6 +5067,21 @@ class ReviewVerdictProducerTests(unittest.TestCase):
             "on:\n  pull_request:\npermissions:\n  checks: write\njobs:\n  post:\n"
             "    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
             '          gh api -X POST "repos/$GITHUB_REPOSITORY/check-runs" -f name="$N"\n'))
+
+    def test_an_allowed_status_poster_cannot_change_its_context(self) -> None:
+        body = (WORKFLOWS / "release-path-review.yml").read_text(encoding="utf-8")
+        mutated = body.replace("-f context=release-path-review", "-f context=\"$CTX\"", 1)
+        self.assertTrue(self.problems(mutated, "release-path-review.yml"))
+
+    def test_an_allowed_status_poster_cannot_add_a_second_route(self) -> None:
+        body = (WORKFLOWS / "framework-trusted-verify.yml").read_text(encoding="utf-8")
+        mutated = body + "\n# planted alternate route\nurl=/statuses/\n"
+        self.assertTrue(self.problems(mutated, "framework-trusted-verify.yml"))
+
+    def test_the_pinned_review_verdict_poster_cannot_gain_a_second_route(self) -> None:
+        body = (WORKFLOWS / "review-verdict.yml").read_text(encoding="utf-8")
+        mutated = body + "\n# planted alternate route\nrun: gh api /statuses/\n"
+        self.assertTrue(self.problems(mutated, "review-verdict.yml"))
 
     def test_an_app_token_in_a_pull_request_workflow(self) -> None:
         self.assertTrue(self.problems(
