@@ -67,6 +67,13 @@ def native_capture(host: str, node: str, design: Path, work: Path, scale: int) -
     return geometry.read_png(capture)
 
 
+def same_size(reference: RgbaImage, actual: RgbaImage, name: str) -> RgbaImage:
+    assert (reference.width, reference.height) == (actual.width, actual.height), (
+        f"{name}: native capture is {actual.width}x{actual.height}, "
+        f"Chrome's screenshot is {reference.width}x{reference.height}")
+    return actual
+
+
 def without_material(design: Path) -> Path:
     document = json.loads(design.read_text(encoding="utf-8"))
     pending = [document["root"]]
@@ -115,20 +122,20 @@ def main() -> int:
         work = Path(temporary)
         envelope, design = geometry.import_case("fixture", node, work)
         reference, scale = chrome_screenshot(envelope)
-        clean, failures = scored("clean", reference,
-                                 native_capture(host, node, design, work / "clean", scale))
+        clean, failures = scored("clean", reference, same_size(
+            reference, native_capture(host, node, design, work / "clean", scale), "clean"))
         assert not failures, (failures, clean)
 
         _, failures = scored("blank", reference, page_coloured(reference))
         assert any("ink coverage" in item for item in failures), failures
 
-        _, failures = scored("no-material", reference, native_capture(
-            host, node, without_material(design), work / "no-material", scale))
+        _, failures = scored("no-material", reference, same_size(reference, native_capture(
+            host, node, without_material(design), work / "no-material", scale), "no-material"))
         assert failures, "an import with no paint or text must not pass"
 
         _, moved_design = geometry.import_case("moved", node, work, css=geometry.MOVE_CSS)
-        moved, failures = scored("moved", reference,
-                                 native_capture(host, node, moved_design, work / "moved", scale))
+        moved, failures = scored("moved", reference, same_size(reference, native_capture(
+            host, node, moved_design, work / "moved", scale), "moved"))
         assert moved["matched_fraction"] < clean["matched_fraction"], (moved, clean)
         assert failures, "a moved element must not pass"
     return 0
