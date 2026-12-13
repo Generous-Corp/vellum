@@ -15,6 +15,7 @@ from vellum_html_source import (
     HTMLSourceError,
     MAX_DEPENDENCIES,
     MAX_DESIGN_SYSTEM_DEPTH,
+    MAX_DESIGN_SYSTEM_DIRECTORIES,
     MAX_SCAN_BYTES,
     MAX_DEPENDENCY_BYTES,
     discover_dependencies,
@@ -310,6 +311,15 @@ class DesignSystemRootTests(unittest.TestCase):
             for index in range(MAX_DESIGN_SYSTEM_DEPTH + 2):
                 deep /= f"d{index}"
             deep.mkdir(parents=True)
+            with self.assertRaises(HTMLSourceError):
+                discover_dependencies(source, fingerprint_html(source))
+
+    def test_the_directory_count_is_bounded(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.write_project(root, 'const dsBase = "_ds/tokens";')
+            for index in range(MAX_DESIGN_SYSTEM_DIRECTORIES + 1):
+                (root / "project" / "_ds" / "tokens" / f"s{index}").mkdir()
             with self.assertRaises(HTMLSourceError):
                 discover_dependencies(source, fingerprint_html(source))
 
