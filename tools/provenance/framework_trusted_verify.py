@@ -273,7 +273,7 @@ def newest_run_decision(runs: object, own_run_id: object, total_count: object = 
     that head. The newest run is the latest `created_at`, ties broken by the
     higher run id. Raises InputError when the list cannot be trusted, so callers
     fail closed: malformed or non-positive ids, timestamps that are not strict
-    UTC, two rows that disagree about one id, a list whose length differs from `total_count`
+    UTC, a run id that appears more than once, a list whose length differs from `total_count`
     (a page was not fetched, or the count is inconsistent), or a list not containing this run.
     """
     own = _positive_id(own_run_id, "this run's id")
@@ -290,8 +290,8 @@ def newest_run_decision(runs: object, own_run_id: object, total_count: object = 
             created = _utc_stamp(run["created_at"], f"run {run['id']!r}'s created_at")
         except KeyError as exc:
             raise InputError(f"the run list is unreadable: missing {exc}") from exc
-        if run_id in seen and seen[run_id] != created:
-            raise InputError(f"run {run_id} appears twice with different created_at")
+        if run_id in seen:
+            raise InputError(f"run {run_id} appears more than once in the run list")
         seen[run_id] = created
     if len(runs) != total_count:
         raise InputError(f"the run list does not match the API's count: {len(runs)} rows, total_count {total_count}")

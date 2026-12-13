@@ -1243,15 +1243,18 @@ class NewestRunGuardTests(unittest.TestCase):
             "impossible date": [ok, self.run_row(11, "2026-13-45T05:05:00Z")],
             "stamp not text": [ok, self.run_row(11, 1789275900)],
             "conflicting duplicate": [ok, self.run_row(10, "2026-11-13T05:09:00Z")],
+            # A stale run duplicated while the newer run (11) is omitted, count preserved.
+            "identical duplicate hiding a newer run": [ok, self.run_row(10, "2026-11-13T05:00:00Z")],
             "non-object row": [ok, "x"],
         }
         for name, runs in bad_lists.items():
             with self.subTest(name), self.assertRaises(trusted.InputError):
                 trusted.newest_run_decision(runs, 10, len(runs))
 
-    def test_identical_duplicate_rows_are_harmless(self):
+    def test_identical_duplicate_rows_are_refused(self):
         runs = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(10, "2026-11-13T05:00:00Z")]
-        self.assertEqual(trusted.newest_run_decision(runs, 10, 2), (True, 10))
+        with self.assertRaises(trusted.InputError):
+            trusted.newest_run_decision(runs, 10, 2)
 
     def test_an_incomplete_page_is_refused(self):
         older = self.run_row(10, "2026-11-13T05:00:00Z")
