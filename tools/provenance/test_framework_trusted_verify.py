@@ -817,7 +817,7 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
             "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) printf '%s\\n' \"$a\" >> "
             f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) cat {self.top}/runs.json; esac; prev=\"$a\"; done\ncat > /dev/null\n",
             encoding="utf-8")
-        (self.top / "runs.json").write_text(json.dumps({"workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
+        (self.top / "runs.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
                                             encoding="utf-8")
         if not shutil.which("timeout"):
             (self.bin / "timeout").write_text("#!/bin/bash\nshift\nexec \"$@\"\n", encoding="utf-8")
@@ -868,7 +868,7 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
                                          ("success", "Passed the base rules")])
 
     def test_an_older_rerun_posts_nothing_and_exits_clean(self):
-        (self.top / "runs.json").write_text(json.dumps({"workflow_runs": [
+        (self.top / "runs.json").write_text(json.dumps({"total_count": 2, "workflow_runs": [
             {"id": 1, "created_at": "2026-11-13T05:00:00Z"}, {"id": 2, "created_at": "2026-11-13T05:05:00Z"}]}),
             encoding="utf-8")
         work = Path(tempfile.mkdtemp(dir=self.top))
@@ -1013,7 +1013,7 @@ def verify_framework(root, *args, **kwargs):
             "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) printf '%s\\n' \"$a\" >> "
             f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) cat {self.top}/runs.json; esac; prev=\"$a\"; done\ncat > /dev/null\n",
             encoding="utf-8")
-        (self.top / "runs.json").write_text(json.dumps({"workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
+        (self.top / "runs.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
                                             encoding="utf-8")
         if not shutil.which("timeout"):
             (self.bin / "timeout").write_text("#!/bin/bash\nshift\nexec \"$@\"\n", encoding="utf-8")
@@ -1262,6 +1262,10 @@ class NewestRunGuardTests(unittest.TestCase):
         # The API says 2 runs exist but only the older one was fetched: it must not look newest.
         with self.assertRaises(trusted.InputError):
             trusted.newest_run_decision([older], 10, 2)
+        # More rows than the API counted is just as inconsistent.
+        for total in (0, 1):
+            with self.subTest(total=total), self.assertRaises(trusted.InputError):
+                trusted.newest_run_decision([older, self.run_row(11, "2026-11-13T05:05:00Z")], 11, total)
 
     def test_the_command_exit_codes(self):
         with tempfile.TemporaryDirectory() as temporary:

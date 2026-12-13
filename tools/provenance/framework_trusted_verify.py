@@ -273,8 +273,8 @@ def newest_run_decision(runs: object, own_run_id: object, total_count: object = 
     that head. The newest run is the latest `created_at`, ties broken by the
     higher run id. Raises InputError when the list cannot be trusted, so callers
     fail closed: malformed or non-positive ids, timestamps that are not strict
-    UTC, two rows that disagree about one id, a list shorter than `total_count`
-    (a page was not fetched), or a list not containing this run.
+    UTC, two rows that disagree about one id, a list whose length differs from `total_count`
+    (a page was not fetched, or the count is inconsistent), or a list not containing this run.
     """
     own = _positive_id(own_run_id, "this run's id")
     if not isinstance(runs, list) or not runs:
@@ -293,8 +293,8 @@ def newest_run_decision(runs: object, own_run_id: object, total_count: object = 
         if run_id in seen and seen[run_id] != created:
             raise InputError(f"run {run_id} appears twice with different created_at")
         seen[run_id] = created
-    if len(runs) < total_count:
-        raise InputError(f"the run list is incomplete: {len(runs)} of {total_count} runs fetched")
+    if len(runs) != total_count:
+        raise InputError(f"the run list does not match the API's count: {len(runs)} rows, total_count {total_count}")
     if own not in seen:
         raise InputError(f"run {own} is not in the run list")
     owner = max((created, run_id) for run_id, created in seen.items())[1]
