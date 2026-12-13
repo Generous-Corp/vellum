@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from unittest import mock
 from pathlib import Path
 import re
 import sys
@@ -9,6 +10,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "cli"))
+import vellum_html_source as html_source
 from vellum_html_source import (
     CLAUDE_SCRIPT_TYPES,
     HTMLSourceError,
@@ -198,6 +200,75 @@ class HTMLSourceTests(unittest.TestCase):
         }
         self.assertTrue(declared)
         self.assertEqual(set(CLAUDE_SCRIPT_TYPES), declared)
+
+
+class ComponentBundleTests(unittest.TestCase):
+    IMPORT = '<dc-import name="Instrument" profile="bowed"></dc-import>'
+
+    def project(self, root: Path, entry: str | None = None) -> Path:
+        (root / "Instrument.dc.html").write_text("<div>component</div>", encoding="utf-8")
+        (root / "_runtime").mkdir()
+        (root / "_runtime" / "support.js").write_text("globalThis.DCLogic = 1;", encoding="utf-8")
+        (root / "sub").mkdir()
+        (root / "sub" / "Deep.dc.html").write_text("<div>deep</div>", encoding="utf-8")
+        (root / "notes.html").write_text("<p>unrelated</p>", encoding="utf-8")
+        (root / "drafts").mkdir()
+        (root / "drafts" / "old.html").write_text("<p>draft</p>", encoding="utf-8")
+        (root / "secret.txt").write_text("do not stage", encoding="utf-8")
+        source = root / "Bowed.dc.html"
+        source.write_text(self.IMPORT if entry is None else entry, encoding="utf-8")
+        return source
+
+    def paths(self, source: Path) -> set[str]:
+        return {item.path for item in discover_dependencies(source, fingerprint_html(source))}
+
+    def test_a_component_import_stages_components_and_the_runtime_only(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = self.project(Path(temporary))
+            self.assertEqual(self.paths(source), {
+                "Instrument.dc.html", "sub/Deep.dc.html", "_runtime/support.js"})
+
+    def test_without_a_component_import_nothing_extra_is_staged(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = self.project(Path(temporary), entry="<p>plain</p>")
+            self.assertEqual(self.paths(source), set())
+
+    def test_an_import_in_a_local_script_stages_the_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.project(root, entry='<script src="boot.js"></script>')
+            (root / "boot.js").write_text(f"document.write('{self.IMPORT}')", encoding="utf-8")
+            self.assertIn("Instrument.dc.html", self.paths(source))
+
+    def test_hidden_files_and_directories_are_not_staged(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.project(root)
+            (root / ".hidden").mkdir()
+            (root / ".hidden" / "X.dc.html").write_text("x", encoding="utf-8")
+            (root / "_runtime" / ".env").write_text("x", encoding="utf-8")
+            self.assertEqual(self.paths(source), {
+                "Instrument.dc.html", "sub/Deep.dc.html", "_runtime/support.js"})
+
+    def test_a_symlinked_directory_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "project"
+            root.mkdir()
+            source = self.project(root)
+            outside = Path(temporary) / "outside"
+            outside.mkdir()
+            (outside / "Evil.dc.html").write_text("x", encoding="utf-8")
+            (root / "link").symlink_to(outside, target_is_directory=True)
+            with self.assertRaises(HTMLSourceError):
+                self.paths(source)
+
+    def test_the_walk_is_bounded(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.project(root)
+            with mock.patch.object(html_source, "MAX_COMPONENT_WALK_ENTRIES", 3):
+                with self.assertRaises(HTMLSourceError):
+                    self.paths(source)
 
 
 class DesignSystemRootTests(unittest.TestCase):

@@ -40,6 +40,14 @@ CSS_URL_RE = re.compile(r"url\(\s*[\"']?([^\)\"'\s]+)", re.IGNORECASE)
 DESIGN_SYSTEM_BASE_RE = re.compile(
     r"""(?:const|let|var)\s+\w*base\w*\s*=\s*["']([^"']*_ds/[^"']+)["']""",
     re.IGNORECASE)
+# A Claude project export can reference sibling components by name
+# (`<dc-import name="...">`); the runtime resolves them from the project
+# bundle, so no src/href leads to them.
+COMPONENT_IMPORT_RE = re.compile(
+    r"""<dc-import\b[^>]*\bname\s*=\s*["'][^"']+["']""", re.IGNORECASE)
+COMPONENT_SUFFIX = ".dc.html"
+COMPONENT_RUNTIME_DIRECTORY = "_runtime"
+MAX_COMPONENT_WALK_ENTRIES = 16384
 
 
 class HTMLSourceError(ValueError):
@@ -277,15 +285,46 @@ def discover_dependencies(source: Path, fingerprint: dict[str, object]) -> list[
                 relative = (Path(folder) / name).relative_to(root).as_posix()
                 add_dependency(relative, _dependency_kind("", relative))
 
+    def add_component_bundle() -> None:
+        # Only `.dc.html` components and the `_runtime/` support files join the
+        # bundle; other pages and project files stay out of the staged tree.
+        def refuse(error: OSError) -> None:
+            raise HTMLSourceError(f"HTML component bundle is not readable: {error}")
+
+        seen = 0
+        for folder, directories, files in os.walk(root, followlinks=False, onerror=refuse):
+            directories.sort()
+            for name in directories:
+                if (Path(folder) / name).is_symlink():
+                    raise HTMLSourceError(
+                        "HTML dependency contains a symbolic link: "
+                        f"{(Path(folder) / name).relative_to(root).as_posix()!r}")
+            directories[:] = [name for name in directories if not name.startswith(".")]
+            for name in sorted(files):
+                seen += 1
+                if seen > MAX_COMPONENT_WALK_ENTRIES:
+                    raise HTMLSourceError(
+                        f"HTML component bundle exceeds {MAX_COMPONENT_WALK_ENTRIES} files")
+                relative = (Path(folder) / name).relative_to(root).as_posix()
+                component = name.endswith(COMPONENT_SUFFIX) and len(name) > len(COMPONENT_SUFFIX)
+                runtime = PurePosixPath(relative).parts[0] == COMPONENT_RUNTIME_DIRECTORY
+                if (component or runtime) and not name.startswith(".") \
+                        and (Path(folder) / name) != source.resolve():
+                    add_dependency(relative, _dependency_kind("", relative))
+
     scanned = [(source, "")]
     for dependency in list(dependencies.values()):
         if dependency.kind == "script":
             parent = PurePosixPath(dependency.path).parent.as_posix()
             scanned.append((root / dependency.path, "" if parent == "." else parent))
+    component_bundle_added = False
     for text_path, base in scanned:
         text = text_path.read_text(encoding="utf-8", errors="ignore")
         for declared in DESIGN_SYSTEM_BASE_RE.findall(text):
             add_design_system_root(declared, base)
+        if not component_bundle_added and COMPONENT_IMPORT_RE.search(text):
+            component_bundle_added = True
+            add_component_bundle()
     # CSS is part of the contained source graph. Discover local url() assets
     # without evaluating CSS or resolving remote URLs.
     for dependency in list(dependencies.values()):
