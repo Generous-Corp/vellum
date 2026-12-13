@@ -1,0 +1,20 @@
+{
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "created_at": "2026-12-10T03:30:51Z",
+  "disposition": "framework-only",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-23079e0c9403f7f40b7562d3bc2dbe9e8cd7eb12",
+  "kind": "resolution",
+  "linked_commits": [],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#990"
+  ],
+  "owner": "@codex-vellum-observatory-dispositions",
+  "rationale": "This test inspects the Mach-O image built by vellum-skia-dawn-provider. It checks that unreachable archive symbols are gone and that the provider's exports, initializers and Objective-C classes remain. Pulp imports Vellum::SkiaDawnProvider through its Vellum SDK integration. Pulp builds and tests its own plug-in modules separately. At Pulp cbeb4043dc756a82182569abcce2ae84943cd8df, git grep -l -F finds zero files for test_provider_dead_strip.py and vellum.provider-dead-strip, and four for check_plugin_module_dead_strip.cmake.",
+  "resolves": "vellum-23079e0c9403f7f40b7562d3bc2dbe9e8cd7eb12",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

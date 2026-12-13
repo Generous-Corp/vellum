@@ -1276,6 +1276,23 @@ def framework_name_debt(root: Path) -> tuple[dict[str, dict[str, int]], list[str
     return counts, undecodable
 
 
+def read_at_history_base(root: Path, base: str, path: str) -> tuple[bytes | None, str | None]:
+    """(`path`'s bytes at `base`, an error). None with no error only when a successful tree read lists nothing.
+
+    A failed tree or object read is an error, never "absent at the base": an unreadable base must not
+    switch off a ratchet or an append-only rule.
+    """
+    listed = subprocess.run(["git", "-C", str(root), "ls-tree", base, "--", path], capture_output=True, check=False)
+    if listed.returncode != 0:
+        return None, f"{path}: cannot list the history base {base}"
+    if not listed.stdout.strip():
+        return None, None
+    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{path}"], capture_output=True, check=False)
+    if shown.returncode != 0:
+        return None, f"{path}: cannot read it at the history base {base}"
+    return shown.stdout, None
+
+
 def framework_debt_baseline_at_base(root: Path) -> tuple[dict | None, list[str]]:
     """The committed name-debt baseline at the history base, or None where there is none to compare."""
     base, error = load_mirror_export_verifier().history_base(root)
@@ -1283,12 +1300,13 @@ def framework_debt_baseline_at_base(root: Path) -> tuple[dict | None, list[str]]
         return None, [f"{FRAMEWORK_NAME_DEBT}: {error}"]
     if base is None:
         return None, []
-    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{FRAMEWORK_NAME_DEBT}"],
-                           capture_output=True, check=False)
-    if shown.returncode != 0:
+    data, read_error = read_at_history_base(root, base, FRAMEWORK_NAME_DEBT)
+    if read_error:
+        return None, [read_error]
+    if data is None:
         return None, []  # the change that introduces the baseline
     try:
-        return json.loads(shown.stdout)["rules"], []
+        return json.loads(data)["rules"], []
     except (ValueError, KeyError) as exc:
         return None, [f"{FRAMEWORK_NAME_DEBT}: unreadable at {base}: {exc}"]
 
@@ -1363,11 +1381,12 @@ def framework_external_errors(root: Path, recorded: dict[str, str]) -> tuple[lis
     if base_error:
         errors.append(f"{FRAMEWORK_EXTERNAL_UPDATES}: {base_error}")
     elif base is not None:
-        shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{FRAMEWORK_EXTERNAL_UPDATES}"],
-                               capture_output=True, check=False)
-        if shown.returncode == 0:
+        shown, read_error = read_at_history_base(root, base, FRAMEWORK_EXTERNAL_UPDATES)
+        if read_error:
+            errors.append(read_error)
+        elif shown is not None:
             try:
-                landed = json.loads(shown.stdout)
+                landed = json.loads(shown)
             except ValueError as exc:
                 landed = None
                 errors.append(f"{FRAMEWORK_EXTERNAL_UPDATES}: unreadable at {base}: {exc}")
@@ -1697,13 +1716,14 @@ def framework_ports_history_errors(root: Path, ports) -> list[str]:
         return [f"{FRAMEWORK_PORTS}: {base_error}"]
     if base is None:
         return []
-    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{FRAMEWORK_PORTS}"],
-                           capture_output=True, check=False)
-    if shown.returncode != 0:
+    shown, read_error = read_at_history_base(root, base, FRAMEWORK_PORTS)
+    if read_error:
+        return [read_error]
+    if shown is None:
         return []  # the change that adds the ledger
     if not (root / FRAMEWORK_PORTS).exists():
         return [f"{FRAMEWORK_PORTS}: present at the merge base and removed; the ledger is append-only"]
-    landed, landed_errors = ports.parse(shown.stdout.decode("utf-8", errors="replace"))
+    landed, landed_errors = ports.parse(shown.decode("utf-8", errors="replace"))
     if landed_errors:
         return [f"{FRAMEWORK_PORTS}: unreadable at {base}: {landed_errors[0]}"]
     try:
@@ -1739,9 +1759,10 @@ def framework_ports_origin_errors(root: Path, ports, transferred: set[str]) -> l
         rows = json.loads((root / FRAMEWORK_PORTS).read_text(encoding="utf-8"))["rows"]
     except (OSError, ValueError, KeyError, TypeError):
         return []  # reported by the ledger's own reading
-    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{FRAMEWORK_PORTS}"],
-                           capture_output=True, check=False)
-    landed = ports.parse(shown.stdout.decode("utf-8", errors="replace"))[0] if shown.returncode == 0 else []
+    shown, read_error = read_at_history_base(root, base, FRAMEWORK_PORTS)
+    if read_error:
+        return [read_error]  # an unreadable base names no landed origins to hold rows to
+    landed = ports.parse(shown.decode("utf-8", errors="replace"))[0] if shown is not None else []
     pulp_paths = set(transferred) | {row["framework_path"] for row in landed if row.get("origin") == "pulp"}
     # Only a row this change adds or edits can move a file; a removal row
     # changes the file set while leaving the removed file's origin intact.
@@ -1938,6 +1959,49 @@ def git_cat_file_batch(root: Path, option: str, requests: bytes) -> subprocess.C
                               stdin=source, capture_output=True, check=False)
 
 
+def mirror_base_origin_records(root: Path) -> tuple[list[dict[str, str]], str | None]:
+    """(the blob-origin records at the history base, an error). A base without the ledger holds none."""
+    base, base_error = load_mirror_export_verifier().history_base(root)
+    if base_error:
+        return [], f"{FRAMEWORK_PORTS}: {base_error}"
+    if base is None:
+        return [], None
+    data, read_error = read_at_history_base(root, base, MIRROR_ORIGIN_RECORDS)
+    if read_error:
+        return [], read_error
+    if data is None:
+        return [], None
+    with tempfile.TemporaryDirectory() as scratch:
+        base_ledger = Path(scratch) / "blob-origins.json"
+        base_ledger.write_bytes(data)
+        records, errors = load_mirror_origin_records(base_ledger)
+    if errors:
+        return [], f"{MIRROR_ORIGIN_RECORDS}: unreadable at {base}: {errors[0]}"
+    return records, None
+
+
+def mirror_origin_ledger_history_errors(root: Path) -> list[str]:
+    """Append-only, judged on its own: every blob-origin record at the history base survives unedited.
+
+    This holds whatever else the change does, with or without native rows to clear.
+    """
+    base_records, base_error = mirror_base_origin_records(root)
+    if base_error:
+        return [base_error]
+    head = root / MIRROR_ORIGIN_RECORDS
+    if not base_records and not (head.exists() or head.is_symlink()):
+        return []
+    # The head ledger is validated whole: a parse that still returns the base's records does not
+    # excuse a changed schema or an invalid appended row.
+    records, ledger_errors = load_mirror_origin_records(head)
+    if ledger_errors:
+        return [f"{MIRROR_ORIGIN_RECORDS}: invalid at the head: {error}" for error in ledger_errors]
+    if any(record not in records for record in base_records):
+        return [f"{MIRROR_ORIGIN_RECORDS}: a record present at the history base was removed or edited; "
+                "the ledger is append-only"]
+    return []
+
+
 def framework_ports_native_errors(root: Path, added: dict[str, dict], pulp_root: Path | None) -> list[str]:
     """A `native` row may not carry Pulp's bytes past the Pulp proof.
 
@@ -1953,31 +2017,35 @@ def framework_ports_native_errors(root: Path, added: dict[str, dict], pulp_root:
             native[path] = git_blob_sha(file.read_bytes())
     if not native:
         return []
-    records, _ = load_mirror_origin_records(root / MIRROR_ORIGIN_RECORDS)
+    records, ledger_errors = load_mirror_origin_records(root / MIRROR_ORIGIN_RECORDS)
+    if ledger_errors and pulp_root is None:
+        # Without a Pulp checkout the ledger is the only evidence: a missing or malformed one clears nothing.
+        return [f"{FRAMEWORK_PORTS}: the mirror origin ledger cannot be trusted to clear native rows: {error}"
+                for error in ledger_errors]
     known = {record["git_blob_sha"] for record in records}
+    # The ledger at the trusted history base is the minimum set of known blobs: the PR's copy may add
+    # records but may not drop one, or a native row could clear bytes the base ledger named as Pulp's.
+    base_records, base_error = mirror_base_origin_records(root)
+    if base_error:
+        return [base_error]
+    if any(record not in records for record in base_records):
+        return [f"{MIRROR_ORIGIN_RECORDS}: a record present at the history base was removed or edited; "
+                "the ledger is append-only"]
+    known |= {record["git_blob_sha"] for record in base_records}
     if pulp_root is not None:
         asked = sorted(set(native.values()))
         batch = git_cat_file_batch(pulp_root, "--batch-check", "".join(f"{blob}\n" for blob in asked).encode())
-        lines = batch.stdout.split(b"\n")
-        failure = [f"{FRAMEWORK_PORTS}: Pulp checkout {pulp_root} could not be asked for the native rows' blobs"]
-        if batch.returncode != 0 or lines[-1] != b"" or len(lines) != len(asked) + 1:
-            return failure
-        for blob, line in zip(asked, lines[:-1]):
-            if line == f"{blob} missing".encode("ascii"):
-                # One batch row is not proof of absence: ask the object store again, on its own.
-                # `cat-file -e` exits 0 for a present object and 1, silently, for an absent one;
-                # anything else, including output on either stream, is indeterminate and fails closed.
-                probe = subprocess.run(["git", "-C", str(pulp_root), "cat-file", "-e", blob],
-                                       capture_output=True, check=False)
-                if probe.returncode == 0:
-                    known.add(blob)
-                elif probe.returncode != 1 or probe.stderr or probe.stdout:
-                    return failure
-                continue
-            match = re.fullmatch(rb"([0-9a-f]{40}) (blob|tree|commit|tag) (0|[1-9][0-9]*)", line)
-            if match is None or match[1] != blob.encode("ascii") or match[2] != b"blob":
-                return failure
-            known.add(blob)
+        # Exact LF-delimited records: splitlines would also accept CR, VT, FF and the like as terminators.
+        lines = batch.stdout.decode("utf-8", errors="replace").split("\n")
+        unreadable = [f"{FRAMEWORK_PORTS}: Pulp checkout {pulp_root} could not be asked for the native rows' blobs"]
+        if batch.returncode != 0 or not batch.stdout.endswith(b"\n") or lines.pop() != "" or len(lines) != len(asked):
+            return unreadable
+        # Every requested ID needs its own well-formed answer: "<id> missing" or "<id> blob <size>".
+        # A mismatched or malformed line proves nothing about whether Pulp holds the blob.
+        for blob, line in zip(asked, lines):
+            if not (line == f"{blob} missing" or re.fullmatch(re.escape(blob) + r" blob (?:0|[1-9][0-9]*)", line)):
+                return unreadable
+        known |= {blob for blob, line in zip(asked, lines) if line.split()[1:2] == ["blob"]}
     known.discard(EMPTY_BLOB_SHA)
     return [f"{FRAMEWORK_PORTS}: {path} is added as native, but its bytes are a Pulp blob ({blob[:12]}); "
             "a row for Pulp content names its Pulp path and commits"
@@ -1993,6 +2061,8 @@ def framework_ports_state(root: Path, transferred: set[str], pulp_root: Path | N
     errors = errors + framework_ports_history_errors(root, ports)
     errors = errors + framework_ports_origin_errors(root, ports, transferred)
     errors = errors + framework_ports_native_errors(root, added, pulp_root)
+    # The origin ledger's own history is judged even when no native row asks it to clear anything.
+    errors = errors + [e for e in mirror_origin_ledger_history_errors(root) if e not in errors]
     checks: dict[str, object] = {"framework_ports_added": sorted(added), "framework_ports_removed": sorted(removed)}
     # Targets no closure builds are declared in the unit manifest, each source
     # also accounted for by its ledger row (framework_ports.units_errors).
@@ -2087,30 +2157,33 @@ def framework_record_texts(root: Path, records: list[dict], paths: set[str]) -> 
     if batch.returncode != 0:
         return {}, [f"{FRAMEWORK_RESPELL}: cannot read the transfer record's blobs"]
     out: dict[str, str] = {}
+    errors: list[str] = []
     data, offset = batch.stdout, 0
+    malformed = f"{FRAMEWORK_RESPELL}: the transfer record's blob batch is malformed"
     for path, blob in wanted:
         failure = [f"{FRAMEWORK_RESPELL}: {path}'s transfer-record blob {blob[:12]} has an invalid batch response"]
         end = data.find(b"\n", offset)
-        if end >= 0 and data[offset:end] == f"{blob} missing".encode("ascii"):
-            return {}, [f"{FRAMEWORK_RESPELL}: {path}'s transfer-record blob {blob[:12]} is not in this repository"]
-        header = re.fullmatch(rb"([0-9a-f]{40}) blob (0|[1-9][0-9]*)", data[offset:end]) if end >= 0 else None
-        if header is None or header[1] != blob.encode("ascii"):
-            return {}, failure
-        try:
-            size = int(header[2])
-        except ValueError:
-            return {}, failure
-        offset = end + 1
-        if size >= len(data) - offset or data[offset + size:offset + size + 1] != b"\n":
-            return {}, failure
-        body = data[offset:offset + size]
-        if git_blob_sha(body) != blob:
-            return {}, failure
-        out[path] = body.decode("utf-8", errors="replace")
-        offset += size + 1
+        header = data[offset:end].split() if end >= 0 else []
+        if len(header) == 2 and header[0] == blob.encode() and header[1] == b"missing":
+            errors.append(f"{FRAMEWORK_RESPELL}: {path}'s transfer-record blob {blob[:12]} is not in this repository")
+            offset = end + 1
+            continue
+        if (len(header) != 3 or header[0] != blob.encode() or header[1] != b"blob"
+                or not re.fullmatch(rb"0|[1-9][0-9]*", header[2]) or len(header[2]) > len(str(len(data)))):
+            return {}, [malformed]
+        size = int(header[2])
+        stop = end + 1 + size
+        if stop >= len(data) or data[stop:stop + 1] != b"\n":
+            return {}, [malformed]
+        payload = data[end + 1:stop]
+        digest = hashlib.sha1 if len(blob) == 40 else hashlib.sha256
+        if digest(b"blob %d\0" % size + payload).hexdigest() != blob:
+            return {}, [malformed]
+        out[path] = payload.decode("utf-8", errors="replace")
+        offset = stop + 1
     if offset != len(data):
-        return {}, [f"{FRAMEWORK_RESPELL}: trailing bytes after the transfer record's blobs"]
-    return out, []
+        return {}, [malformed]
+    return out, errors
 
 
 def framework_respell_base_table(root: Path) -> tuple[str | None, list[dict], list[str]]:
@@ -2121,11 +2194,12 @@ def framework_respell_base_table(root: Path) -> tuple[str | None, list[dict], li
         return None, [], [f"{FRAMEWORK_RESPELL}: {base_error}"]
     if base is None:
         return None, [], []
-    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{FRAMEWORK_RESPELL}"],
-                           capture_output=True, check=False)
-    if shown.returncode != 0:
+    shown, read_error = read_at_history_base(root, base, FRAMEWORK_RESPELL)
+    if read_error:
+        return base, [], [read_error]
+    if shown is None:
         return base, [], []
-    entries, errors = respeller.parse(shown.stdout.decode("utf-8", errors="replace"))
+    entries, errors = respeller.parse(shown.decode("utf-8", errors="replace"))
     return base, entries, [f"{FRAMEWORK_RESPELL}: unreadable at {base}: {error}" for error in errors]
 
 
@@ -2461,6 +2535,7 @@ def verify_framework(root: Path, pulp_root: Path | None, pulp_main_ref: str,
         return errors, checks
     transfer_bytes = (root / FRAMEWORK_TRANSFER_RECORD).read_bytes()
     base = state["base"]
+    rejected_record = False
     if base is not None:
         checks["framework_transfer_introduced"] = state["introduction"]
         if state["introduction"]:
@@ -2469,13 +2544,16 @@ def verify_framework(root: Path, pulp_root: Path | None, pulp_main_ref: str,
             introduction = framework_introduction_errors(root, base, transfer)
             checks["framework_introduction_errors"] = introduction
             errors.extend(f"framework transfer introduction: {e}" for e in introduction)
+            rejected_record = bool(introduction)
         else:
             before = subprocess.run(["git", "-C", str(root), "show", f"{base}:{FRAMEWORK_TRANSFER_RECORD}"],
                                     capture_output=True, check=False)
             if before.returncode != 0:
                 errors.append(f"{FRAMEWORK_TRANSFER_RECORD}: framework/ landed without its record")
+                rejected_record = True
             elif before.stdout != transfer_bytes:
                 errors.append(f"{FRAMEWORK_TRANSFER_RECORD}: changed from the merge base; it is immutable")
+                rejected_record = True
     # The file set is the transfer record's paths, minus the ports ledger's
     # removals, plus its additions (mirror_package.verify_framework_identity
     # holds the same set). A file with neither a record nor a row is an
@@ -2531,8 +2609,24 @@ def verify_framework(root: Path, pulp_root: Path | None, pulp_main_ref: str,
             ["git", "-C", str(root), "cat-file", "-e", f"{tree}^{{tree}}"], capture_output=True).returncode:
         errors.append(f"{FRAMEWORK_TRANSFER_RECORD}: framework_tree {tree!r} is not a tree in this repository")
         return errors, checks
+    if rejected_record:
+        # A record already refused names nothing worth reading: its receipt path is the change's own text.
+        return errors, checks
+    named_receipt = transfer.get("export_receipt")
+    # The boundary is the receipt directory's place under the resolved repository root, never wherever
+    # that directory resolves to: a redirected receipts directory must not make an outside file contained.
+    receipts_dir = root.resolve() / "provenance/mirror/receipts"
     try:
-        receipt = json.loads((root / transfer["export_receipt"]).read_text(encoding="utf-8"))
+        # strict: a loop or a missing target is refused here on every Python, never followed.
+        contained = isinstance(named_receipt, str) and (root / named_receipt).resolve(strict=True).is_relative_to(
+            receipts_dir)
+    except (OSError, ValueError, RuntimeError):  # an embedded NUL, or a loop (RuntimeError before 3.13)
+        contained = False
+    if not contained:
+        errors.append(f"{FRAMEWORK_TRANSFER_RECORD}: export_receipt must name a file under provenance/mirror/receipts/")
+        return errors, checks
+    try:
+        receipt = json.loads((root / named_receipt).read_text(encoding="utf-8"))
     except (OSError, ValueError, KeyError) as exc:
         errors.append(f"{FRAMEWORK_TRANSFER_RECORD}: export receipt unreadable: {exc}")
         return errors, checks

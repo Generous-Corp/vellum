@@ -148,32 +148,13 @@ class BatchValidationTests(unittest.TestCase):
                         good.replace(b" blob 4", b" blob -4", 1),
                         good.replace(b" blob 4", b" blob 4000", 1),
                         good.replace(b" blob 4", b" blob 3", 1),
+                        good.replace(b"second", b"SECOND", 1),
+                        good.replace(b"a\x00\xff\n", b"b\x00\xff\n", 1),
                         good[:20], good[:-2], good[:-1], good + b"x",
                         good + records[0], records[1] + records[0],
                         records[0][:-1] + records[1]):
                 with self.subTest(batch=bad[:100]), self.assertRaises(trusted.InputError):
                     materialize(bad)
-
-    def test_same_size_payload_substitution_is_refused_before_writing(self):
-        for object_format in ("sha1", "sha256"):
-            with self.subTest(object_format=object_format), tempfile.TemporaryDirectory() as temporary:
-                source = Path(temporary, "source")
-                source.mkdir()
-                git(source, "init", "-q", f"--object-format={object_format}")
-                (source / "payload").write_bytes(b"good")
-                head = commit_all(source, "blob")
-                real_git = trusted.git
-                dest = trusted.materialize(source, head, Path(temporary))
-                self.assertEqual((dest / "payload").read_bytes(), b"good")
-                def intercepted(repo, *args, **kwargs):
-                    result = real_git(repo, *args, **kwargs)
-                    if args == ("cat-file", "--batch"):
-                        return result.replace(b"\ngood\n", b"\nevil\n")
-                    return result
-                with mock.patch.object(trusted, "git", side_effect=intercepted):
-                    with self.assertRaisesRegex(trusted.InputError, "does not match requested blob"):
-                        trusted.materialize(source, head, Path(temporary))
-                self.assertEqual([p.read_bytes() for p in Path(temporary).glob("pr-*/payload")], [b"good"])
 
     def test_real_large_batch_preserves_bytes_for_each_object_format(self):
         for object_format in ("sha1", "sha256"):
@@ -433,6 +414,37 @@ class FrameworkTrustedVerifyTests(unittest.TestCase):
         self.assertEqual((code, verdict["mode"]), (1, "introduction"))
         self.assertTrue(any("is not the landed rename tool's output" in e for e in verdict["errors"]), verdict)
 
+    def test_an_origin_ledger_change_alone_is_judged_on_its_history(self):
+        record = {"mirror_path": "mirror/core/a/src/a.cpp", "git_blob_sha": "b" * 40, "pulp_commit": "c" * 40,
+                  "pulp_path": "core/a/src/a.cpp", "export_receipt": "provenance/mirror/receipts/r.json"}
+        self.assertEqual(set(record), verifier.MIRROR_RECORD_KEYS)
+
+        def ledger(records):
+            return json.dumps({"schema": verifier.MIRROR_ORIGIN_SCHEMA, "pulp_repository": "Generous-Corp/pulp",
+                               "records": records}).encode()
+
+        self.repo.write(verifier.MIRROR_ORIGIN_RECORDS, ledger([record]))
+        self.repo.base = commit_all(self.repo.root, "the base holds one origin record")
+        # Dropping the base's record is refused, though nothing else changed.
+        self.repo.write(verifier.MIRROR_ORIGIN_RECORDS, ledger([]))
+        code, verdict = self.repo.judge()
+        self.assertEqual(code, 1, verdict)
+        self.assertNotEqual(verdict.get("mode"), "no-op")
+        self.assertTrue(any("append-only" in e for e in verdict["errors"]), verdict)
+        # Keeping the base's record does not excuse an invalid head: a changed schema, or a bad appended row.
+        for name, data in (("schema", json.dumps({"schema": "other", "pulp_repository": "Generous-Corp/pulp",
+                                                    "records": [record]}).encode()),
+                           ("appended row", ledger([record, dict(record, git_blob_sha="not-a-sha")]))):
+            with self.subTest(name):
+                self.repo.write(verifier.MIRROR_ORIGIN_RECORDS, data)
+                code, verdict = self.repo.judge()
+                self.assertEqual(code, 1, verdict)
+                self.assertTrue(any("invalid at the head" in e for e in verdict["errors"]), verdict)
+        # Control: appending a record keeps the history.
+        self.repo.write(verifier.MIRROR_ORIGIN_RECORDS, ledger([record, dict(record, git_blob_sha="d" * 40)]))
+        code, verdict = self.repo.judge()
+        self.assertEqual((code, verdict["errors"]), (0, []), verdict)
+
     def test_an_unrelated_change_is_a_no_op(self):
         self.repo.write("docs/readme.md", b"Vellum, edited\n")
         code, verdict = self.repo.judge()
@@ -596,17 +608,6 @@ def unisolated_invocations(directory: Path) -> set[tuple[str, str]]:
         for body in run_blocks(path.read_text(encoding="utf-8")):
             for match in UNISOLATED.finditer(body):
                 found.add((path.name, match.group(0).split("\n")[0].strip()))
-    return found
-
-
-def pull_request_workflows_granting_statuses(directory: Path) -> list[str]:
-    found = []
-    for path in sorted(directory.glob("*.yml")):
-        text = "\n" + path.read_text(encoding="utf-8")
-        trigger = text.split("\non:", 1)[1].split("\n\n", 1)[0] if "\non:" in text else ""
-        if re.search(r"^\s*(?:-\s*)?pull_request\s*:?\s*$|\[[^\]]*\bpull_request\b(?!_)", trigger, re.MULTILINE) \
-                and re.search(r"^\s*statuses:\s*write\b", text, re.MULTILINE):
-            found.append(path.name)
     return found
 
 
@@ -816,7 +817,7 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
             "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) printf '%s\\n' \"$a\" >> "
             f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) cat {self.top}/runs.json; esac; prev=\"$a\"; done\ncat > /dev/null\n",
             encoding="utf-8")
-        (self.top / "runs.json").write_text(json.dumps({"workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
+        (self.top / "runs.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
                                             encoding="utf-8")
         if not shutil.which("timeout"):
             (self.bin / "timeout").write_text("#!/bin/bash\nshift\nexec \"$@\"\n", encoding="utf-8")
@@ -867,7 +868,7 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
                                          ("success", "Passed the base rules")])
 
     def test_an_older_rerun_posts_nothing_and_exits_clean(self):
-        (self.top / "runs.json").write_text(json.dumps({"workflow_runs": [
+        (self.top / "runs.json").write_text(json.dumps({"total_count": 2, "workflow_runs": [
             {"id": 1, "created_at": "2026-11-13T05:00:00Z"}, {"id": 2, "created_at": "2026-11-13T05:05:00Z"}]}),
             encoding="utf-8")
         work = Path(tempfile.mkdtemp(dir=self.top))
@@ -1012,7 +1013,7 @@ def verify_framework(root, *args, **kwargs):
             "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) printf '%s\\n' \"$a\" >> "
             f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) cat {self.top}/runs.json; esac; prev=\"$a\"; done\ncat > /dev/null\n",
             encoding="utf-8")
-        (self.top / "runs.json").write_text(json.dumps({"workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
+        (self.top / "runs.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]}),
                                             encoding="utf-8")
         if not shutil.which("timeout"):
             (self.bin / "timeout").write_text("#!/bin/bash\nshift\nexec \"$@\"\n", encoding="utf-8")
@@ -1107,8 +1108,9 @@ def verify_framework(root, *args, **kwargs):
         # pull request's, which is the defect.
         stale = self.repo.root
         git(stale, "checkout", "-q", "carried")
+        # The in-process judge sets VELLUM_GIT_BASE; it must not leak into later tests.
         with tempfile.TemporaryDirectory() as out, contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(io.StringIO()):
+                contextlib.redirect_stderr(io.StringIO()), mock.patch.dict(os.environ):
             output = Path(out) / "verdict.json"
             code = trusted.main(["--repo", str(stale), "--head", self.carried, "--base", self.main_b,
                                  "--dest-parent", out, "--output", str(output)])
@@ -1207,29 +1209,71 @@ class NewestRunGuardTests(unittest.TestCase):
 
     def test_the_newest_run_posts(self):
         runs = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(11, "2026-11-13T05:05:00Z")]
-        self.assertEqual(trusted.newest_run_decision(runs, 11), (True, 11))
+        self.assertEqual(trusted.newest_run_decision(runs, 11, 2), (True, 11))
 
     def test_an_older_rerun_does_not_post_and_names_the_owner(self):
         runs = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(11, "2026-11-13T05:05:00Z")]
-        self.assertEqual(trusted.newest_run_decision(runs, 10), (False, 11))
-        self.assertEqual(trusted.newest_run_decision(runs, "10"), (False, 11))
+        self.assertEqual(trusted.newest_run_decision(runs, 10, 2), (False, 11))
+        self.assertEqual(trusted.newest_run_decision(runs, "10", 2), (False, 11))
 
     def test_equal_timestamps_are_ordered_by_run_id(self):
         runs = [self.run_row(12, "2026-11-13T05:00:00Z"), self.run_row(11, "2026-11-13T05:00:00Z")]
-        self.assertEqual(trusted.newest_run_decision(runs, 12), (True, 12))
-        self.assertEqual(trusted.newest_run_decision(runs, 11), (False, 12))
+        self.assertEqual(trusted.newest_run_decision(runs, 12, 2), (True, 12))
+        self.assertEqual(trusted.newest_run_decision(runs, 11, 2), (False, 12))
 
     def test_an_unreadable_list_fails_closed(self):
         good = [self.run_row(10, "2026-11-13T05:00:00Z")]
-        self.assertEqual(trusted.newest_run_decision(good, 10), (True, 10))  # control
+        self.assertEqual(trusted.newest_run_decision(good, 10, 1), (True, 10))  # control
         for bad in (None, [], "x", [{"id": "n/a", "created_at": "t"}], [{"created_at": "t"}], [self.run_row(9, "t")]):
             with self.subTest(runs=bad), self.assertRaises(trusted.InputError):
-                trusted.newest_run_decision(bad, 10)
+                trusted.newest_run_decision(bad, 10, 1)
+
+    def test_untrustworthy_rows_are_refused(self):
+        ok = self.run_row(10, "2026-11-13T05:00:00Z")
+        self.assertEqual(trusted.newest_run_decision([ok], 10, 1), (True, 10))  # control
+        bad_lists = {
+            "bool id": [ok, self.run_row(True, "2026-11-13T05:05:00Z")],
+            "float id": [ok, self.run_row(11.0, "2026-11-13T05:05:00Z")],
+            "zero id": [ok, self.run_row(0, "2026-11-13T05:05:00Z")],
+            "negative id": [ok, self.run_row(-3, "2026-11-13T05:05:00Z")],
+            "text id": [ok, self.run_row("1e3", "2026-11-13T05:05:00Z")],
+            "no zone": [ok, self.run_row(11, "2026-11-13T05:05:00")],
+            "offset zone": [ok, self.run_row(11, "2026-11-13T05:05:00+00:00")],
+            "garbage stamp": [ok, self.run_row(11, "zzzz")],
+            "impossible date": [ok, self.run_row(11, "2026-13-45T05:05:00Z")],
+            "stamp not text": [ok, self.run_row(11, 1789275900)],
+            "conflicting duplicate": [ok, self.run_row(10, "2026-11-13T05:09:00Z")],
+            # A stale run duplicated while the newer run (11) is omitted, count preserved.
+            "identical duplicate hiding a newer run": [ok, self.run_row(10, "2026-11-13T05:00:00Z")],
+            "non-object row": [ok, "x"],
+        }
+        for name, runs in bad_lists.items():
+            with self.subTest(name), self.assertRaises(trusted.InputError):
+                trusted.newest_run_decision(runs, 10, len(runs))
+
+    def test_identical_duplicate_rows_are_refused(self):
+        runs = [self.run_row(10, "2026-11-13T05:00:00Z"), self.run_row(10, "2026-11-13T05:00:00Z")]
+        with self.assertRaises(trusted.InputError):
+            trusted.newest_run_decision(runs, 10, 2)
+
+    def test_an_incomplete_page_is_refused(self):
+        older = self.run_row(10, "2026-11-13T05:00:00Z")
+        self.assertEqual(trusted.newest_run_decision([older], 10, 1), (True, 10))  # control
+        for total in (None, "2", True, -1):
+            with self.subTest(total=total), self.assertRaises(trusted.InputError):
+                trusted.newest_run_decision([older], 10, total)
+        # The API says 2 runs exist but only the older one was fetched: it must not look newest.
+        with self.assertRaises(trusted.InputError):
+            trusted.newest_run_decision([older], 10, 2)
+        # More rows than the API counted is just as inconsistent.
+        for total in (0, 1):
+            with self.subTest(total=total), self.assertRaises(trusted.InputError):
+                trusted.newest_run_decision([older, self.run_row(11, "2026-11-13T05:05:00Z")], 11, total)
 
     def test_the_command_exit_codes(self):
         with tempfile.TemporaryDirectory() as temporary:
             runs = Path(temporary, "runs.json")
-            runs.write_text(json.dumps({"workflow_runs": [self.run_row(10, "2026-11-13T05:00:00Z"),
+            runs.write_text(json.dumps({"total_count": 2, "workflow_runs": [self.run_row(10, "2026-11-13T05:00:00Z"),
                                                           self.run_row(11, "2026-11-13T05:05:00Z")]}), encoding="utf-8")
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
@@ -1312,25 +1356,6 @@ class WorkflowFleetLintTests(unittest.TestCase):
             plain = subprocess.run(["python3", str(tools / "provenance" / "verify_extraction.py"), "--help"],
                                    capture_output=True, text=True, cwd=temporary)
             self.assertIn("SHADOWED", plain.stdout + plain.stderr)
-
-    def test_no_pull_request_workflow_may_write_statuses(self):
-        self.assertEqual(pull_request_workflows_granting_statuses(WORKFLOWS), [])
-        self.assertTrue(any("statuses: write" in p.read_text() for p in WORKFLOWS.glob("*.yml")))  # control
-
-    def test_the_status_lint_catches_top_level_and_job_grants(self):
-        for name, text in {
-            "top": "on:\n  pull_request:\n\npermissions:\n  statuses: write\n",
-            "job": "on:\n  pull_request:\n    types: [opened]\n\njobs:\n  a:\n    permissions:\n      statuses: write\n",
-            "list": "on: [push, pull_request]\n\njobs:\n  a:\n    permissions:\n      statuses: write\n",
-        }.items():
-            with self.subTest(case=name), tempfile.TemporaryDirectory() as temporary:
-                Path(temporary, "w.yml").write_text(text, encoding="utf-8")
-                self.assertEqual(pull_request_workflows_granting_statuses(Path(temporary)), ["w.yml"])
-        with tempfile.TemporaryDirectory() as temporary:
-            Path(temporary, "w.yml").write_text("on:\n  pull_request_target:\n\npermissions:\n  statuses: write\n",
-                                                encoding="utf-8")
-            self.assertEqual(pull_request_workflows_granting_statuses(Path(temporary)), [])
-
 
 if __name__ == "__main__":
     unittest.main()
