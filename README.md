@@ -8,21 +8,21 @@ natively on the GPU.
 
 Vellum started inside [Pulp](https://github.com/Generous-Corp/pulp), an audio
 DSP framework. Embedding a browser in a plug-in or a sequencer adds latency and
-memory, and we wanted rich interfaces without paying for that. Projects like
-[Visage](https://github.com/VitalAudio/visage) showed what native GPU
-interfaces could look like. The UI layer proved useful beyond audio, so we
-pulled it out into its own framework, built so that importing a design is as
-easy as pointing the CLI at it. It is designed to serve desktop apps, plug-ins,
-the web and mobile from one UI.
+memory, and we wanted rich interfaces without paying for that. We were inspired
+by projects like [Visage](https://github.com/VitalAudio/visage). The UI layer
+proved useful beyond audio, so we pulled it out into its own framework, built
+so that importing a design is as easy as pointing the CLI at it. It aims to
+serve desktop apps, plug-ins, the web and mobile from one UI.
 
 ## Why use it
 
-- **Bring your design as it is.** Import from Figma, Pencil, v0, Stitch,
-  DESIGN.md tokens or SVG.
+- **Bring your design as it is.** Import Figma frames exported by the Pulp
+  Figma plugin. Adapters for Pencil, v0, Stitch, DESIGN.md tokens and SVG are
+  experimental.
 - **Native, not a web page.** Vellum renders with Skia on the GPU, with no
   browser runtime to load or keep in memory.
-- **Web-style authoring.** Write UI in JSX with `@vellum/ui`, or use generated
-  C++ or SwiftUI.
+- **Web-style authoring.** Write UI in JSX with `@vellum/ui`, or generate C++
+  or SwiftUI views from an imported design.
 - **Edit, reimport, keep your changes.** Generated code stays separate from
   yours, so a reimport updates the design without touching your edits.
 - **Check it against the design.** Capture the native render offscreen and
@@ -33,8 +33,8 @@ the web and mobile from one UI.
 
 1. **Import.** `vellum import` reads the design and converts it to Vellum's
    structured design format.
-2. **Generate.** Vellum writes a native view tree as C++, SwiftUI or a
-   `@vellum/ui` script, and keeps your own code separate.
+2. **Generate.** Vellum writes C++ or SwiftUI views from the design and keeps
+   your own code separate.
 3. **Render.** Your app draws the view tree with Skia on the GPU.
 4. **Check.** `vellum capture` renders scenarios offscreen to PNG for
    comparison with the design.
@@ -43,14 +43,15 @@ the web and mobile from one UI.
 
 For HTML/CSS and Claude Design, the importer renders the page once in headless
 Chrome to capture exact layout and styles. Chrome runs only at import time and
-never ships in your app. The [import guide](docs/cli/import-reimport.md) lists
-every route and its status, and [what Vellum includes](docs/features.md) covers
-the rest of the framework.
+never ships in your app. These two routes are not shipped yet. The
+[import guide](docs/cli/import-reimport.md) lists every route and its status,
+and [what Vellum includes](docs/features.md) covers the rest of the framework.
 
 ## Status
 
-Vellum ships for macOS on Apple silicon, and a project can also build a static
-web app. The source on `main` is version 0.2.7. See [platform status](docs/status/platforms.md).
+Vellum ships for macOS on Apple silicon. A project can also build a static web
+app, which draws with Canvas2D rather than the GPU. The source on `main` is
+version 0.2.7. See [platform status](docs/status/platforms.md).
 
 ## Getting started
 
@@ -174,11 +175,12 @@ directory while you use the configured build, since CMake may reconfigure.
 
 ## Vellum and Pulp
 
-Vellum was extracted from Pulp. Pulp is the DSP and plug-in framework, and
-Vellum is its default front end. Vellum owns the retained scene model,
-rendering, layout, design import, scripting, the app shell, the testkit and
-capture tools, and the `vellum` CLI. Pulp owns audio, MIDI, DSP, plug-in
-formats, plug-in hosting, audio widgets and audio DesignIR extensions.
+Vellum was extracted from Pulp, the DSP and plug-in framework.
+
+Vellum owns the retained scene model, rendering, layout, design import,
+scripting, the app shell, the testkit and capture tools, and the `vellum` CLI.
+Pulp owns audio, MIDI, DSP, plug-in formats, plug-in hosting, audio widgets and
+audio DesignIR extensions.
 
 See the [ownership map](provenance/ownership-map.yaml) for the documented
 integration boundary.

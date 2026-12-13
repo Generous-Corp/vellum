@@ -40,34 +40,52 @@ class Tests(unittest.TestCase):
         opening = " ".join(self.readme.split("\n## ", 1)[0].split("\n\n", 1)[1].split())
         self.assertIn("fast GPU graphics", opening)
         self.assertIn("where you don't want a web browser inside your app", opening)
+        above_the_fold = self.readme.split("\n## How it works\n", 1)[0]
+        self.assertNotEqual(above_the_fold, self.readme)
         for internal in ("Graphite", "Dawn", "mirror", "receipt", "observatory"):
             with self.subTest(internal=internal):
-                self.assertNotIn(internal, opening)
+                self.assertNotIn(internal, above_the_fold)
+
+    def test_origin_states_platform_reach_as_an_aim(self) -> None:
+        origin = " ".join(readme_lint.section(self.readme, "Why Vellum exists").split())
+        self.assertIn("It aims to serve desktop apps, plug-ins, the web and mobile", origin)
+        self.assertNotIn("designed to serve", origin)
 
     def test_import_list_names_only_routes_the_support_manifest_offers(self) -> None:
         sys.path.insert(0, str(readme_lint.ROOT / "tools/agent_instructions"))
         from verify import source_channels
         channel = source_channels(readme_lint.ROOT / "product/source-support.yaml")
-        bullet = " ".join(next(
-            item for item in readme_lint.section(self.readme, "Why use it").split("\n- ")
-            if "Bring your design" in item).split())
-        named = {"Figma": "figma", "Pencil": "pencil", "v0": "v0", "Stitch": "stitch",
-                 "DESIGN.md": "designmd", "SVG": "preconverted-svg"}
-        for label, source in named.items():
+        why = " ".join(readme_lint.section(self.readme, "Why use it").split())
+        bullet = next(item for item in why.split(" - ") if "Bring your design" in item)
+        self.assertEqual(channel["figma"], "supported")
+        self.assertIn("Figma frames exported by the Pulp Figma plugin", bullet)
+        experimental = {"Pencil": "pencil", "v0": "v0", "Stitch": "stitch",
+                        "DESIGN.md": "designmd", "SVG": "preconverted-svg"}
+        for label, source in experimental.items():
             with self.subTest(label=label):
                 self.assertIn(label, bullet)
-                self.assertIn(channel[source], {"supported", "experimental"})
-        for label, source in (("HTML", "html"), ("Claude Design", "claude-design"),
-                              ("Illustrator", "illustrator"), ("React", "react-project")):
-            if channel[source] == "unavailable":
-                with self.subTest(label=label):
-                    self.assertNotIn(label, bullet)
+                self.assertEqual(channel[source], "experimental")
+        self.assertIn("are experimental", bullet)
+        unavailable_labels = {"html": "HTML", "claude-design": "Claude Design",
+                              "illustrator": "Illustrator", "react-project": "React",
+                              "figma-rest": "REST", "figma-file": "Figma file"}
+        for source, state in channel.items():
+            if state != "unavailable":
+                continue
+            with self.subTest(source=source):
+                self.assertIn(source, unavailable_labels, "name the README label for this route")
+                self.assertNotIn(unavailable_labels[source], why)
 
-    def test_capture_architecture_does_not_claim_the_route_ships(self) -> None:
+    def test_capture_architecture_says_the_routes_are_not_shipped(self) -> None:
         how = " ".join(readme_lint.section(self.readme, "How it works").split())
         self.assertIn("For HTML/CSS and Claude Design, the importer renders the page once in "
                       "headless Chrome to capture exact layout and styles.", how)
         self.assertIn("Chrome runs only at import time and never ships in your app.", how)
+        sys.path.insert(0, str(readme_lint.ROOT / "tools/agent_instructions"))
+        from verify import source_channels
+        channel = source_channels(readme_lint.ROOT / "product/source-support.yaml")
+        if "unavailable" in (channel["html"], channel["claude-design"]):
+            self.assertIn("These two routes are not shipped yet.", how)
         self.assertIn("[import guide](docs/cli/import-reimport.md)", how)
         guide = (readme_lint.ROOT / "docs/cli/import-reimport.md").read_text(encoding="utf-8")
         illustrator = readme_lint.section(guide, "Illustrator conversion")
@@ -75,6 +93,11 @@ class Tests(unittest.TestCase):
         capture = " ".join(guide.split("## Claude Design and local HTML capture", 1)[1].split())
         self.assertIn("An arbitrary React project has no importer.", capture)
         self.assertIn("until a real browser and native Skia/Dawn output are verified in the same run.", capture)
+
+    def test_status_scopes_the_web_target(self) -> None:
+        status = " ".join(readme_lint.section(self.readme, "Status").split())
+        self.assertIn("macOS on Apple silicon", status)
+        self.assertIn("Canvas2D rather than the GPU", status)
 
     def test_native_output_and_renderer_claims_link_to_sources(self) -> None:
         features = self.features
