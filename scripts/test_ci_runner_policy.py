@@ -1134,6 +1134,68 @@ def tracing_step_run() -> str:
     raise AssertionError(f"gpu-macos.yml has no step named {TRACING_STEP}")
 
 
+REVIEW_VERDICT_PRODUCERS = {"review-verdict.yml", "review-verdict-merge-group.yml"}
+# Workflows that post commit statuses through the API, each with its own context.
+STATUS_POSTERS = {"review-verdict.yml", "framework-trusted-verify.yml", "release-path-review.yml"}
+# Job-level names built from an expression cannot be read statically; each is reviewed.
+EXPRESSION_JOB_NAMES = {("sdk-release.yml", "validate-sdk-artifacts"), ("windows.yml", "windows"),
+                        ("rmlui.yml", "rmlui-cpu")}
+PR_CONTROLLED_EVENTS = {"pull_request", "merge_group"}
+
+
+def strip_yaml_comment(line: str) -> str:
+    """The line without a trailing YAML comment; a `#` inside quotes is text."""
+    quote = None
+    for index, char in enumerate(line):
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (index == 0 or line[index - 1] in " \t"):
+            return line[:index].rstrip()
+    return line
+
+
+def workflow_texts() -> dict[str, str]:
+    return {path.name: path.read_text(encoding="utf-8")
+            for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])}
+
+
+def review_verdict_producer_problems(files: dict[str, str]) -> list[str]:
+    """Every way a workflow outside REVIEW_VERDICT_PRODUCERS could report review-verdict.
+
+    Fails closed: the name in any form outside a comment, a job-level name built from an
+    unreviewed expression, a jobs mapping it cannot split, a status or check-run write
+    outside the reviewed posters, and an App token minted where a pull request controls
+    the workflow's definition are all problems, whether or not they spell the name."""
+    problems = []
+    for name, text in sorted(files.items()):
+        if name in REVIEW_VERDICT_PRODUCERS:
+            continue
+        code = "\n".join(strip_yaml_comment(line) for line in text.splitlines())
+        if re.search(r"review[_-]?verdict", code, re.I):
+            problems.append(f"{name}: names review-verdict")
+        if re.search(r"\bchecks:\s*write\b|\bwrite-all\b", code):
+            problems.append(f"{name}: can write check runs")
+        if re.search(r"/check-runs(?![?/\w.])", code):
+            problems.append(f"{name}: creates a check run through the API")
+        if name not in STATUS_POSTERS and re.search(r"\bstatuses:\s*write\b|/statuses/", code):
+            problems.append(f"{name}: posts a commit status")
+        if "create-github-app-token" in code and workflow_events(text) & PR_CONTROLLED_EVENTS:
+            problems.append(f"{name}: mints an App token in a pull-request-controlled workflow")
+        try:
+            jobs = workflow_jobs(code)
+        except AssertionError as error:
+            problems.append(f"{name}: jobs not readable ({error})")
+            continue
+        for job, body in jobs.items():
+            for line in body.splitlines():
+                if re.match(r"^    name:.*\$\{\{", line) and (name, job) not in EXPRESSION_JOB_NAMES:
+                    problems.append(f"{name}: job {job} has an unreviewed expression name")
+    return problems
+
+
 class ParserUnavailable(RuntimeError):
     """No YAML parser is available, so a workflow cannot be verified."""
 
@@ -1715,14 +1777,8 @@ class RunnerPolicyTests(unittest.TestCase):
         # No condition that could skip it, and no repository code.
         self.assertNotRegex(body, r"(?m)^    if:")
         self.assertNotIn("uses:", body)
-        # Only these two files may produce a check run named review-verdict.
-        producers = sorted(
-            path.name
-            for path in [*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]
-            if re.search(r"(?m)^  review-verdict:\s*$|^    name:\s*['\"]?review-verdict['\"]?\s*$",
-                         path.read_text(encoding="utf-8"))
-        )
-        self.assertEqual(producers, ["review-verdict-merge-group.yml", "review-verdict.yml"])
+        # Only these two files may produce review-verdict, by any route.
+        self.assertEqual(review_verdict_producer_problems(workflow_texts()), [])
 
     def test_workflows_use_their_reviewed_runner_class(self) -> None:
         workflow_paths = sorted(
@@ -4854,6 +4910,67 @@ class BareBracketGuardTests(unittest.TestCase):
         self.assertEqual(explicit.returncode, 1)
         self.assertNotIn("REACHED", explicit.stdout)
 
+
+
+class ReviewVerdictProducerTests(unittest.TestCase):
+    """Each form a workflow could use to report review-verdict is refused."""
+
+    @staticmethod
+    def problems(body: str, name: str = "impostor.yml") -> list[str]:
+        return review_verdict_producer_problems({name: body})
+
+    def test_a_quoted_job_id(self) -> None:
+        self.assertTrue(self.problems(
+            'on:\n  pull_request:\njobs:\n  "review-verdict":\n    runs-on: ubuntu-24.04\n'
+            '    steps:\n      - run: "true"\n'))
+
+    def test_a_flow_style_job(self) -> None:
+        self.assertTrue(self.problems(
+            "on:\n  pull_request:\njobs:\n  rv: {runs-on: ubuntu-24.04, name: review-verdict, "
+            "steps: [{run: 'true'}]}\n"))
+
+    def test_a_name_with_a_trailing_comment(self) -> None:
+        self.assertTrue(self.problems(
+            "on:\n  pull_request:\njobs:\n  rv:\n    name: review-verdict  # looks harmless\n"
+            "    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n"))
+
+    def test_a_folded_name(self) -> None:
+        self.assertTrue(self.problems(
+            "on:\n  pull_request:\njobs:\n  rv:\n    name: >-\n      review-verdict\n"
+            "    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n"))
+
+    def test_an_expression_name(self) -> None:
+        self.assertTrue(self.problems(
+            "on:\n  pull_request:\njobs:\n  rv:\n    name: ${{ format('{0}-{1}', 'review', 'verdict') }}\n"
+            "    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n"))
+
+    def test_a_job_hidden_behind_four_space_indentation(self) -> None:
+        self.assertTrue(self.problems(
+            "on:\n  pull_request:\njobs:\n    rv:\n      name: rv\n      runs-on: ubuntu-24.04\n"
+            "      steps:\n        - run: 'true'\n"))
+
+    def test_a_status_posted_through_the_api(self) -> None:
+        self.assertTrue(self.problems(
+            "on:\n  pull_request:\npermissions:\n  statuses: write\njobs:\n  post:\n"
+            "    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
+            '          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f context="$CTX"\n'))
+
+    def test_a_check_run_created_through_the_api(self) -> None:
+        self.assertTrue(self.problems(
+            "on:\n  pull_request:\npermissions:\n  checks: write\njobs:\n  post:\n"
+            "    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
+            '          gh api -X POST "repos/$GITHUB_REPOSITORY/check-runs" -f name="$N"\n'))
+
+    def test_an_app_token_in_a_pull_request_workflow(self) -> None:
+        self.assertTrue(self.problems(
+            "on:\n  pull_request:\njobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n"
+            "      - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3\n"))
+
+    def test_comments_and_reads_are_not_producers(self) -> None:
+        self.assertEqual(self.problems(
+            "# See Shipyard's docs/review-verdict-status.md.\non:\n  pull_request:\njobs:\n"
+            "  read:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
+            '          gh api "repos/$R/commits/$S/check-runs?per_page=100"\n'), [])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
