@@ -80,12 +80,12 @@ class PanelScoreTests(unittest.TestCase):
         return score_panel(self.render(), actual)
 
     def failures(self, score: dict) -> list[str]:
-        return judge_panel(score, min_matched=0.97, max_median=0.5, min_coverage=0.9)
+        return judge_panel(score, min_matched=0.97, min_coverage=0.9)
 
     def test_identical_render_passes_every_check(self) -> None:
         score = self.score(self.render())
         self.assertEqual(score["matched_fraction"], 1.0)
-        self.assertEqual(score["ink_coverage"], 1.0)
+        self.assertEqual(score["ink_covered"], 1.0)
         self.assertEqual(self.failures(score), [])
 
     def test_one_pixel_shift_is_inside_the_slack(self) -> None:
@@ -100,13 +100,13 @@ class PanelScoreTests(unittest.TestCase):
 
     def test_a_blank_render_fails_coverage_though_most_pixels_match(self) -> None:
         score = self.score(self.render(panel=self.PAGE, ink=self.PAGE))
-        self.assertEqual(score["ink_coverage"], 0.0)
+        self.assertEqual(score["ink_covered"], 0.0)
         self.assertGreater(score["matched_fraction"], 0.5)
         self.assertTrue(any("ink coverage" in item for item in self.failures(score)))
 
     def test_wrong_material_fails_though_the_ink_is_all_there(self) -> None:
         score = self.score(self.render(panel=(30, 40, 60, 255)))
-        self.assertEqual(score["ink_coverage"], 1.0)
+        self.assertEqual(score["ink_covered"], 1.0)
         self.assertTrue(any("matched" in item for item in self.failures(score)))
 
     def test_size_mismatch_and_bad_options_are_refused(self) -> None:
@@ -115,12 +115,27 @@ class PanelScoreTests(unittest.TestCase):
         with self.assertRaises(PngError):
             score_panel(self.render(), self.render(), slack=-1)
 
-    def test_colour_is_compared_in_linear_light(self) -> None:
-        black, white = RgbaImage(1, 1, bytes((0, 0, 0, 255))), RgbaImage(1, 1, bytes((255, 255, 255, 255)))
-        self.assertAlmostEqual(score_panel(black, white, slack=0)["mean_delta_e"], 100.0, places=6)
-        # Mid grey in sRGB is about 21% linear, so it sits near black, not halfway.
-        grey = RgbaImage(1, 1, bytes((128, 128, 128, 255)))
-        self.assertAlmostEqual(score_panel(black, grey, slack=0)["mean_delta_e"], 21.6, delta=0.2)
+    def test_a_colour_offset_fails_calibration_even_when_the_page_is_flat(self) -> None:
+        offset = RgbaImage(self.WIDTH, self.HEIGHT, bytes(
+            min(255, value + 3) if index % 4 < 3 else value
+            for index, value in enumerate(self.render().pixels)))
+        score = self.score(offset)
+        self.assertEqual(score["channel_median_delta"], [3, 3, 3])
+        self.assertTrue(any("calibration" in item for item in self.failures(score)))
+
+    def test_a_flood_of_ink_fails_though_the_ink_is_covered(self) -> None:
+        flood = RgbaImage(self.WIDTH, self.HEIGHT, bytes(self.INK) * (self.WIDTH * self.HEIGHT))
+        score = self.score(flood)
+        self.assertEqual(score["ink_covered"], 1.0)
+        self.assertTrue(any("ink ratio" in item for item in self.failures(score)))
+
+    def test_distance_is_cie76_in_linear_light(self) -> None:
+        from vellum_image_compare import _delta_e
+        self.assertAlmostEqual(_delta_e(bytes((0, 0, 0, 255)), bytes((255, 255, 255, 255))), 100.0, places=2)
+        self.assertEqual(_delta_e(bytes((9, 8, 7, 255)), bytes((9, 8, 7, 0))), 0.0)
+        # sRGB red against white, from the published Lab values of both.
+        self.assertAlmostEqual(_delta_e(bytes((255, 0, 0, 255)), bytes((255, 255, 255, 255))),
+                               114.53, places=1)
 
 
 if __name__ == "__main__":

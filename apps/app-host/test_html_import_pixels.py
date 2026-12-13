@@ -31,7 +31,7 @@ sys.path.insert(0, str(HERE))
 import test_html_import_geometry as geometry  # noqa: E402
 sys.path.pop(0)
 sys.path.insert(0, str(geometry.REPO / "cli"))
-from vellum_image_compare import judge_panel, score_panel  # noqa: E402
+from vellum_image_compare import _modal_colour, judge_panel, score_panel  # noqa: E402
 from vellum_png import RgbaImage, decode_png_bytes  # noqa: E402
 from vellum_web_backend import BackendFailure, chrome_path  # noqa: E402
 sys.path.pop(0)
@@ -40,7 +40,7 @@ import base64  # noqa: E402
 
 # Verdict thresholds. The clean fixture measures well above all three; the
 # controls fall below at least one (see the printed scores).
-THRESHOLDS = {"min_matched": 0.97, "max_median": 0.5, "min_coverage": 0.9}
+THRESHOLDS = {"min_matched": 0.97, "min_coverage": 0.9}
 
 
 def chrome_screenshot(envelope: dict) -> tuple[RgbaImage, int]:
@@ -84,16 +84,16 @@ def without_material(design: Path) -> Path:
 
 
 def page_coloured(reference: RgbaImage) -> RgbaImage:
-    from vellum_image_compare import _modal_pixel
     return RgbaImage(reference.width, reference.height,
-                     _modal_pixel(reference) * (reference.width * reference.height))
+                     bytes((*_modal_colour(reference), 255)) * (reference.width * reference.height))
 
 
 def scored(name: str, reference: RgbaImage, actual: RgbaImage) -> tuple[dict, list[str]]:
     score = score_panel(reference, actual)
     failures = judge_panel(score, **THRESHOLDS)
-    print(f"{name}: matched={score['matched_fraction']:.4f} median={score['median_delta_e']:.3f} "
-          f"mean={score['mean_delta_e']:.3f} coverage={score['ink_coverage']:.4f} "
+    print(f"{name}: matched={score['matched_fraction']:.4f} "
+          f"channelMedian={score['channel_median_delta']} covered={score['ink_covered']:.4f} "
+          f"inkRatio={score['ink_ratio']:.2f} "
           f"verdict={'FAIL: ' + '; '.join(failures) if failures else 'pass'}")
     return score, failures
 

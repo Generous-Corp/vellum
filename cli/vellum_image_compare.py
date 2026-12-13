@@ -101,53 +101,98 @@ def compare_paths(reference_path, actual_path, *, threshold: int = 0,
 #
 # `compare_images` asks whether two images are identical. A native render of a
 # browser page is never byte-identical (glyph rasterisation differs), so this
-# asks the question a person asks: does the panel look the same? Colour is
-# compared in linear light, where blending averages, so an anti-aliased edge
-# pixel sits near the true blend of its neighbours instead of far from both in
-# gamma space. A pixel may match a neighbour within `slack` pixels so a one-pixel
-# anti-aliasing shift is not an error while a moved element still is.
+# asks the question a person asks: does the panel look the same? Distance is
+# CIE76 delta-E computed from linear-light sRGB, where blending averages, so an
+# anti-aliased edge pixel sits near the true blend of its neighbours. A pixel
+# is forgiven only if it has a close match within `slack` pixels in BOTH
+# directions, so a one-pixel edge shift is not an error, a moved element is,
+# and a hairline present on one side only is not forgiven.
+#
+# Three checks, because each catches what the others cannot:
+#   matched   most pixels agree (a blank page still matches a mostly flat one)
+#   calibration  the per-channel median signed difference is zero, so the
+#             colour pipeline is not offset (no tolerance absorbs it)
+#   coverage  the render drew ink where the reference did, and not everywhere
 
 _SRGB_TO_LINEAR = tuple(
     (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
     for c in (value / 255.0 for value in range(256)))
-_DELTA_SCALE = 100.0 / 3 ** 0.5   # black against white is 100
+_D65 = (0.95047, 1.0, 1.08883)
+_EPSILON, _KAPPA = 216.0 / 24389.0, 24389.0 / 27.0
+_INK_THRESHOLD = 8
+_lab_cache: dict[bytes, tuple[float, float, float]] = {}
+
+
+def _lab(pixel: bytes) -> tuple[float, float, float]:
+    """CIE Lab (D65) of an RGBA pixel's colour; alpha is ignored because a
+    browser screenshot and a native capture are both opaque."""
+    key = pixel[:3]
+    found = _lab_cache.get(key)
+    if found is None:
+        r, g, b = (_SRGB_TO_LINEAR[value] for value in key)
+        xyz = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b,
+               0.2126729 * r + 0.7151522 * g + 0.0721750 * b,
+               0.0193339 * r + 0.1191920 * g + 0.9503041 * b)
+        fx, fy, fz = ((t ** (1 / 3) if t > _EPSILON else (_KAPPA * t + 16.0) / 116.0)
+                      for t in (xyz[0] / _D65[0], xyz[1] / _D65[1], xyz[2] / _D65[2]))
+        found = _lab_cache[key] = (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
+    return found
 
 
 def _delta_e(left: bytes, right: bytes) -> float:
-    """Distance between two RGBA pixels in linear-light sRGB, 0 to 100.
-
-    Alpha is ignored: both a browser screenshot and a native capture are
-    opaque, and a transparent pixel has no colour to compare.
-    """
-    lin = _SRGB_TO_LINEAR
-    return _DELTA_SCALE * (
-        (lin[left[0]] - lin[right[0]]) ** 2
-        + (lin[left[1]] - lin[right[1]]) ** 2
-        + (lin[left[2]] - lin[right[2]]) ** 2) ** 0.5
+    a, b = _lab(left), _lab(right)
+    return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2) ** 0.5
 
 
-def _modal_pixel(image: RgbaImage) -> bytes:
-    counts: dict[bytes, int] = {}
+def _modal_colour(image: RgbaImage) -> tuple[int, int, int]:
+    """The most common colour, found on 5-bit buckets and averaged, so the
+    page colour is stable under a gradient or noise."""
+    counts: dict[tuple[int, int, int], list[int]] = {}
     pixels = image.pixels
     for offset in range(0, len(pixels), 4):
-        key = pixels[offset:offset + 3]
-        counts[key] = counts.get(key, 0) + 1
-    return max(counts, key=counts.__getitem__)
+        bucket = (pixels[offset] >> 3, pixels[offset + 1] >> 3, pixels[offset + 2] >> 3)
+        entry = counts.setdefault(bucket, [0, 0, 0, 0])
+        entry[0] += 1
+        entry[1] += pixels[offset]
+        entry[2] += pixels[offset + 1]
+        entry[3] += pixels[offset + 2]
+    top = max(counts.values(), key=lambda entry: entry[0])
+    return (top[1] // top[0], top[2] // top[0], top[3] // top[0])
+
+
+def _is_ink(pixel: bytes, page: tuple[int, int, int]) -> bool:
+    return max(abs(pixel[0] - page[0]), abs(pixel[1] - page[1]),
+               abs(pixel[2] - page[2])) > _INK_THRESHOLD
+
+
+def _median_signed_delta(reference: RgbaImage, actual: RgbaImage) -> list[int]:
+    medians = []
+    for channel in range(3):
+        counts = [0] * 511
+        for offset in range(channel, len(reference.pixels), 4):
+            counts[actual.pixels[offset] - reference.pixels[offset] + 255] += 1
+        half, seen = (len(reference.pixels) // 4) // 2, 0
+        for index, count in enumerate(counts):
+            seen += count
+            if seen > half:
+                medians.append(index - 255)
+                break
+    return medians
 
 
 def score_panel(reference: RgbaImage, actual: RgbaImage, *, tolerance: float = 2.0,
                 slack: int = 1) -> dict[str, Any]:
-    """Score `actual` against `reference` over the whole image.
+    """Score `actual` against the browser screenshot `reference`.
 
-    Reports the fraction of pixels that match within `tolerance` (a pixel may
-    match any reference pixel within `slack`), the median and mean distance,
-    and `ink_coverage`: of the pixels the reference draws over its page colour,
-    the fraction the actual also draws over its own. A blank render matches a
-    plain page almost everywhere but covers none of its ink.
+    Returns the fraction of pixels matching within `tolerance` delta-E (with
+    `slack`), the per-channel median signed difference, and ink coverage: of
+    the reference pixels that differ from its page colour, the fraction the
+    actual also draws over that same page colour (`ink_covered`), and the
+    actual's ink as a multiple of the reference's (`ink_ratio`).
     """
     if reference.width != actual.width or reference.height != actual.height:
         raise PngError("Reference and actual image dimensions differ")
-    if tolerance < 0 or isinstance(slack, bool) or slack < 0:
+    if tolerance < 0 or isinstance(slack, bool) or not isinstance(slack, int) or slack < 0:
         raise PngError("Score tolerance and slack must be non-negative")
     width, height = reference.width, reference.height
     stride = width * 4
@@ -161,63 +206,61 @@ def score_panel(reference: RgbaImage, actual: RgbaImage, *, tolerance: float = 2
             found = cache[key] = _delta_e(left, right)
         return found
 
-    best_distances: list[float] = []
-    matched = 0
-    total = 0.0
-    ref_page, act_page = _modal_pixel(reference), _modal_pixel(actual)
-    ink = covered = 0
+    def nearest(source: bytes, target: bytes, row: int, column: int, fixed: bytes) -> float:
+        """Smallest distance from `fixed` to `source` pixels within the slack."""
+        best = float("inf")
+        for y in range(max(0, row - slack), min(height, row + slack + 1)):
+            for x in range(max(0, column - slack), min(width, column + slack + 1)):
+                offset = (y * width + x) * 4
+                best = min(best, distance(fixed, source[offset:offset + 4]))
+            if best <= tolerance:
+                break
+        return best
+
+    page = _modal_colour(reference)
+    matched = ink = covered = flooded = 0
     for row in range(height):
         start = row * stride
         same_row = ref[start:start + stride] == act[start:start + stride]
         for column in range(width):
             offset = start + column * 4
-            mine = act[offset:offset + 4]
-            theirs = ref[offset:offset + 4]
-            if same_row or mine == theirs:
-                best = 0.0
+            mine, theirs = act[offset:offset + 4], ref[offset:offset + 4]
+            if not same_row and mine != theirs and distance(mine, theirs) > tolerance:
+                worst = max(nearest(ref, act, row, column, mine),
+                            nearest(act, ref, row, column, theirs))
+                matched += worst <= tolerance
             else:
-                best = distance(mine, theirs)
-                if best > tolerance:
-                    for dy in range(-slack, slack + 1):
-                        y = row + dy
-                        if not 0 <= y < height:
-                            continue
-                        for dx in range(-slack, slack + 1):
-                            x = column + dx
-                            if (dx or dy) and 0 <= x < width:
-                                candidate = (y * width + x) * 4
-                                best = min(best, distance(mine, ref[candidate:candidate + 4]))
-                        if best <= tolerance:
-                            break
-            best_distances.append(best)
-            total += best
-            matched += best <= tolerance
-            if theirs[:3] != ref_page[:3]:
-                ink += 1
-                covered += mine[:3] != act_page[:3]
-    best_distances.sort()
-    count = len(best_distances)
+                matched += 1
+            reference_ink = _is_ink(theirs, page)
+            actual_ink = _is_ink(mine, page)
+            ink += reference_ink
+            covered += reference_ink and actual_ink
+            flooded += actual_ink
+    pixels = width * height
     return {
         "schema": "vellum.panel-score.v1",
         "dimensions": {"width": width, "height": height},
         "tolerance": tolerance, "slack": slack,
-        "pixels": count,
-        "matched_fraction": matched / count,
-        "median_delta_e": best_distances[count // 2],
-        "mean_delta_e": total / count,
+        "pixels": pixels,
+        "matched_fraction": matched / pixels,
+        "channel_median_delta": _median_signed_delta(reference, actual),
+        "reference_page_rgb": list(page),
         "ink_pixels": ink,
-        "ink_coverage": (covered / ink) if ink else 1.0,
+        "ink_covered": (covered / ink) if ink else 1.0,
+        "ink_ratio": (flooded / ink) if ink else (0.0 if not flooded else float("inf")),
     }
 
 
-def judge_panel(score: dict[str, Any], *, min_matched: float, max_median: float,
-                min_coverage: float) -> list[str]:
+def judge_panel(score: dict[str, Any], *, min_matched: float, max_median: int = 0,
+                min_coverage: float, max_ink_ratio: float = 2.0) -> list[str]:
     """Return the reasons a panel score fails, empty when it passes."""
     failures = []
     if score["matched_fraction"] < min_matched:
         failures.append(f"matched {score['matched_fraction']:.4f} < {min_matched}")
-    if score["median_delta_e"] > max_median:
-        failures.append(f"median {score['median_delta_e']:.3f} > {max_median}")
-    if score["ink_coverage"] < min_coverage:
-        failures.append(f"ink coverage {score['ink_coverage']:.4f} < {min_coverage}")
+    if any(abs(value) > max_median for value in score["channel_median_delta"]):
+        failures.append(f"calibration: channel median delta {score['channel_median_delta']}")
+    if score["ink_covered"] < min_coverage:
+        failures.append(f"ink coverage {score['ink_covered']:.4f} < {min_coverage}")
+    if score["ink_ratio"] > max_ink_ratio:
+        failures.append(f"ink ratio {score['ink_ratio']:.2f} > {max_ink_ratio}")
     return failures
