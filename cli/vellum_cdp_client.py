@@ -64,7 +64,8 @@ CANVAS_DATA_URLS_EXPRESSION = (
 # renderer cannot decode) is read back at its own box size and device pixel
 # ratio. Only a plain image is captured: padding, border, rounding, object-fit,
 # transform, filter or opacity would change what the browser composites, and
-# such an image stays an ordinary element. A page with more than 128 images
+# such an image stays an ordinary element, and so does one that is not
+# visible (computed `visibility` is inherited, so a hidden ancestor counts). A page with more than 128 images
 # yields an empty list, which pairs with nothing.
 IMAGE_DATA_URLS_EXPRESSION = (
     "(() => { const images = Array.from(document.querySelectorAll('img')); "
@@ -77,7 +78,8 @@ IMAGE_DATA_URLS_EXPRESSION = (
     "if (!plain.every(name => parseFloat(style[name]) === 0) || "
     "style.objectFit !== 'fill' || style.transform !== 'none' || "
     "style.filter !== 'none' || style.opacity !== '1' || "
-    "style.borderRadius !== '0px' || style.clipPath !== 'none') return null; "
+    "style.borderRadius !== '0px' || style.clipPath !== 'none' || "
+    "style.visibility !== 'visible') return null; "
     "const box = image.getBoundingClientRect(), scale = window.devicePixelRatio || 1; "
     "const width = Math.round(box.width * scale), height = Math.round(box.height * scale); "
     "if (width < 1 || height < 1 || width > 4096 || height > 4096) return null; "

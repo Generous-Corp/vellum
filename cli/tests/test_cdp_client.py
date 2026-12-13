@@ -425,11 +425,12 @@ process.stdout.write(JSON.stringify(eval(process.argv[1])));
 const style = (over) => Object.assign({ paddingTop: '0px', paddingRight: '0px', paddingBottom: '0px',
   paddingLeft: '0px', borderTopWidth: '0px', borderRightWidth: '0px', borderBottomWidth: '0px',
   borderLeftWidth: '0px', objectFit: 'fill', transform: 'none', filter: 'none', opacity: '1',
-  borderRadius: '0px', clipPath: 'none' }, over);
+  borderRadius: '0px', clipPath: 'none', visibility: 'visible' }, over);
 const image = (over, complete = true, width = 10) => ({ complete, naturalWidth: width,
   style: style(over), getBoundingClientRect: () => ({ width: 8, height: 4 }) });
 const images = [image({}), image({ objectFit: 'cover' }), image({ borderRadius: '4px' }),
-  image({ paddingTop: '2px' }), image({}, false), image({}, true, 0), image({ opacity: '0.5' })];
+  image({ paddingTop: '2px' }), image({}, false), image({}, true, 0), image({ opacity: '0.5' }),
+  image({ visibility: 'hidden' }), image({ visibility: 'collapse' })];
 let drawn = null;
 globalThis.window = { devicePixelRatio: 2 };
 globalThis.getComputedStyle = (node) => node.style;
@@ -443,7 +444,7 @@ process.stdout.write(JSON.stringify([eval(process.argv[1]), drawn]));
         result = subprocess.run(["node", "-e", script, IMAGE_DATA_URLS_EXPRESSION],
                                 capture_output=True, text=True, timeout=30, check=True)
         urls, drawn = json.loads(result.stdout)
-        self.assertEqual(urls, ["data:image/png;base64,16x8"] + [None] * 6)
+        self.assertEqual(urls, ["data:image/png;base64,16x8"] + [None] * 8)
         self.assertEqual(drawn, [0, 0, 16, 8])
 
     def test_canvas_capture_rejects_non_png_data_urls(self) -> None:
