@@ -80,7 +80,7 @@ class PanelScoreTests(unittest.TestCase):
         return score_panel(self.render(), actual)
 
     def failures(self, score: dict) -> list[str]:
-        return judge_panel(score, min_matched=0.97, min_coverage=0.9)
+        return judge_panel(score, min_matched=0.97, min_edge_matched=0.9, min_coverage=0.9)
 
     def test_identical_render_passes_every_check(self) -> None:
         score = self.score(self.render())
@@ -96,7 +96,7 @@ class PanelScoreTests(unittest.TestCase):
     def test_a_shifted_render_fails(self) -> None:
         score = self.score(self.render(offset=4))
         self.assertLess(score["matched_fraction"], 0.97, score)
-        self.assertTrue(self.failures(score))
+        self.assertTrue(any("edges" in item for item in self.failures(score)))
 
     def test_a_blank_render_fails_coverage_though_most_pixels_match(self) -> None:
         score = self.score(self.render(panel=self.PAGE, ink=self.PAGE))

@@ -110,6 +110,8 @@ def compare_paths(reference_path, actual_path, *, threshold: int = 0,
 #
 # Three checks, because each catches what the others cannot:
 #   matched   most pixels agree (a blank page still matches a mostly flat one)
+#   edge_matched  the pixels on the reference's edges agree, which a mostly
+#             flat page cannot hide: a shifted render moves every edge
 #   calibration  the per-channel median signed difference is zero, so the
 #             colour pipeline is not offset (no tolerance absorbs it)
 #   coverage  the render drew ink where the reference did, and not everywhere
@@ -218,19 +220,25 @@ def score_panel(reference: RgbaImage, actual: RgbaImage, *, tolerance: float = 2
         return best
 
     page = _modal_colour(reference)
-    matched = ink = covered = flooded = 0
+    matched = ink = covered = flooded = edges = edges_matched = 0
     for row in range(height):
         start = row * stride
         same_row = ref[start:start + stride] == act[start:start + stride]
+        below = ref[start + stride:start + 2 * stride] if row + 1 < height else None
         for column in range(width):
             offset = start + column * 4
             mine, theirs = act[offset:offset + 4], ref[offset:offset + 4]
+            agrees = True
             if not same_row and mine != theirs and distance(mine, theirs) > tolerance:
                 worst = max(nearest(ref, act, row, column, mine),
                             nearest(act, ref, row, column, theirs))
-                matched += worst <= tolerance
-            else:
-                matched += 1
+                agrees = worst <= tolerance
+            matched += agrees
+            # An edge pixel differs from the reference pixel to its right or below.
+            if ((column + 1 < width and theirs != ref[offset + 4:offset + 8]) or
+                    (below is not None and theirs != below[column * 4:column * 4 + 4])):
+                edges += 1
+                edges_matched += agrees
             reference_ink = _is_ink(theirs, page)
             actual_ink = _is_ink(mine, page)
             ink += reference_ink
@@ -243,6 +251,8 @@ def score_panel(reference: RgbaImage, actual: RgbaImage, *, tolerance: float = 2
         "tolerance": tolerance, "slack": slack,
         "pixels": pixels,
         "matched_fraction": matched / pixels,
+        "edge_pixels": edges,
+        "edge_matched_fraction": (edges_matched / edges) if edges else 1.0,
         "channel_median_delta": _median_signed_delta(reference, actual),
         "reference_page_rgb": list(page),
         "ink_pixels": ink,
@@ -251,12 +261,15 @@ def score_panel(reference: RgbaImage, actual: RgbaImage, *, tolerance: float = 2
     }
 
 
-def judge_panel(score: dict[str, Any], *, min_matched: float, max_median: int = 0,
-                min_coverage: float, max_ink_ratio: float = 2.0) -> list[str]:
+def judge_panel(score: dict[str, Any], *, min_matched: float, min_edge_matched: float = 0.0,
+                max_median: int = 0, min_coverage: float,
+                max_ink_ratio: float = 2.0) -> list[str]:
     """Return the reasons a panel score fails, empty when it passes."""
     failures = []
     if score["matched_fraction"] < min_matched:
         failures.append(f"matched {score['matched_fraction']:.4f} < {min_matched}")
+    if score["edge_matched_fraction"] < min_edge_matched:
+        failures.append(f"edges {score['edge_matched_fraction']:.4f} < {min_edge_matched}")
     if any(abs(value) > max_median for value in score["channel_median_delta"]):
         failures.append(f"calibration: channel median delta {score['channel_median_delta']}")
     if score["ink_covered"] < min_coverage:

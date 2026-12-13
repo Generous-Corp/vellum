@@ -47,7 +47,7 @@ import base64  # noqa: E402
 # remainder below 1.0 is text anti-aliasing and gradient rasterisation that
 # differ between Chrome and the native renderer; a material family that closes
 # part of it moves `matched` up and the threshold can follow.
-THRESHOLDS = {"min_matched": 0.95, "min_coverage": 0.9}
+THRESHOLDS = {"min_matched": 0.95, "min_edge_matched": 0.0, "min_coverage": 0.9}
 
 
 def chrome_screenshot(envelope: dict) -> tuple[RgbaImage, dict, int]:
@@ -130,7 +130,7 @@ def shifted_right(image: RgbaImage, offset: int, fill: tuple[int, int, int]) -> 
 def scored(name: str, reference: RgbaImage, actual: RgbaImage) -> tuple[dict, list[str]]:
     score = score_panel(reference, actual)
     failures = judge_panel(score, **THRESHOLDS)
-    print(f"{name}: matched={score['matched_fraction']:.4f} "
+    print(f"{name}: matched={score['matched_fraction']:.4f} edges={score['edge_matched_fraction']:.4f} "
           f"channelMedian={score['channel_median_delta']} covered={score['ink_covered']:.4f} "
           f"inkRatio={score['ink_ratio']:.2f} "
           f"verdict={'FAIL: ' + '; '.join(failures) if failures else 'pass'}")
@@ -161,7 +161,7 @@ def main() -> int:
 
         _, failures = scored("shifted", reference,
                              shifted_right(native, 4, _modal_colour(reference)))
-        assert any("matched" in item for item in failures), failures
+        assert any("edges" in item for item in failures), failures
 
         _, failures = scored("blank", reference, page_coloured(reference))
         assert any("ink coverage" in item for item in failures), failures
