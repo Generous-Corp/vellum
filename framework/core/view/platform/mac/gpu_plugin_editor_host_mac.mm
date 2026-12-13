@@ -1008,8 +1008,14 @@ public:
         auto* c = skia_->begin_frame();
         if (!c) { gpu_->end_frame(); return {}; }
         paint_scene(*c);
-        skia_->end_frame(); std::vector<uint8_t> px; uint32_t w=0,h=0;
-        const bool ok = skia_->read_current_rgba(px,w,h); gpu_->end_frame();
+        const auto submitted = skia_->end_frame();
+        std::vector<uint8_t> px;
+        uint32_t w = 0, h = 0;
+        const bool ok = skia_->read_current_rgba(px, w, h);
+        // Present through the surface, so a failed native present is
+        // reported and recovered like any other frame.
+        const auto presented = skia_->present_frame(*gpu_, submitted);
+        if (render::settle_frame(presented).request_repaint) queue_paint();
         if (!ok) return {};
         render::HeadlessSurface::Rgba rgba{std::move(px),w,h};
         return render::HeadlessSurface::encode_png(rgba);
@@ -1207,7 +1213,8 @@ public:
         } else {
             restore_queued_paint();
         }
-        clear_pending_dirty();
+        // A frame that did not reach output keeps its damage for the retry.
+        if (render::settle_frame(outcome).retire_damage) clear_pending_dirty();
         update_frame_link();
         return reached;
     }

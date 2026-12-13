@@ -820,7 +820,8 @@ private:
 
         const auto submitted =
             canvas ? skia_surface_->end_frame() : skia_surface_->last_frame_outcome();
-        if (skia_surface_->present_frame(*gpu_surface_, submitted) == render::FrameOutcome::recreate)
+        const auto presented = skia_surface_->present_frame(*gpu_surface_, submitted);
+        if (render::settle_frame(presented).request_repaint)
             needs_repaint_.store(true, std::memory_order_relaxed);
     }
 

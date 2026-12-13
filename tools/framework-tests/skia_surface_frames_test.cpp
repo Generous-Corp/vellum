@@ -35,6 +35,20 @@ using skia_surface_test::read_drawable;
 using vellum::render::GpuSurface;
 using vellum::render::SkiaSurface;
 
+FRAMEWORK_TEST(frame_settlement_keeps_damage_for_every_non_output_outcome) {
+    using vellum::render::FrameOutcome;
+    using vellum::render::settle_frame;
+    for (const auto outcome : {FrameOutcome::presented, FrameOutcome::offscreen}) {
+        CHECK(settle_frame(outcome).retire_damage);
+        CHECK_FALSE(settle_frame(outcome).request_repaint);
+    }
+    // A retryable submission failure is retried exactly like a lost drawable.
+    for (const auto outcome : {FrameOutcome::recreate, FrameOutcome::failed}) {
+        CHECK_FALSE(settle_frame(outcome).retire_damage);
+        CHECK(settle_frame(outcome).request_repaint);
+    }
+}
+
 FRAMEWORK_TEST(editor_retry_waits_and_stops_after_failed_attempts) {
     using vellum::render::FrameRetry;
     using vellum::render::FrameOutcome;

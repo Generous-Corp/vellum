@@ -163,11 +163,14 @@ public:
         auto* canvas = skia_->begin_frame();
         if (!canvas) { gpu_->end_frame(); return {}; }
         paint_scene(*canvas);
-        skia_->end_frame();
+        const auto submitted = skia_->end_frame();
         std::vector<uint8_t> pixels;
         uint32_t width = 0, height = 0;
         const bool ok = skia_->read_current_rgba(pixels, width, height);
-        gpu_->end_frame();
+        // Present through the surface, so a failed native present is
+        // reported and recovered like any other frame.
+        const auto presented = skia_->present_frame(*gpu_, submitted);
+        if (render::settle_frame(presented).request_repaint) repaint();
         if (!ok) return {};
         return render::HeadlessSurface::encode_png({std::move(pixels), width, height});
     }
@@ -200,7 +203,7 @@ public:
 #if SK_MILESTONE >= 160
         attempt_outcome_ = outcome;
 #endif
-        if (render::frame_reached_output(outcome)) clear_pending_dirty();
+        if (render::settle_frame(outcome).retire_damage) clear_pending_dirty();
         return render::frame_reached_output(outcome);
     }
 

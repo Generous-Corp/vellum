@@ -71,6 +71,38 @@ def retry_contract_errors(source: str) -> list[str]:
     return errors
 
 
+IOS_HOSTS = (
+    "framework/core/view/platform/ios/ios_editor_surface_host.mm",
+    "framework/core/view/platform/ios/ios_window_surface_host.mm",
+)
+CAPTURE_HOSTS = (
+    "framework/core/view/platform/mac/gpu_plugin_editor_host_mac.mm",
+    "framework/core/view/platform/win/gpu_plugin_editor_host_win.cpp",
+)
+
+
+def settlement_errors(source: str, field: str, action: str) -> list[str]:
+    """The host acts on present_frame()'s result only through settle_frame()."""
+    pattern = (r"if \(render::settle_frame\(\w+\)\." + field + r"\)\s*"
+               + re.escape(action))
+    return [] if re.search(pattern, source) else [f"{action} not gated on {field}"]
+
+
+def capture_errors(source: str) -> list[str]:
+    start = source.find("capture_back_buffer_png() override {")
+    if start < 0:
+        return ["no capture path"]
+    body = source[start:source.find("\n    }\n", start)]
+    errors = []
+    if "gpu_->end_frame();" in body[body.find("read_current_rgba"):]:
+        errors.append("presents directly after readback")
+    if not re.search(r"skia_->present_frame\(\*gpu_, submitted\)", body):
+        errors.append("submission outcome not presented through the surface")
+    if not re.search(r"render::settle_frame\(\w+\)\.request_repaint", body):
+        errors.append("failed capture present does not ask for a frame")
+    return errors
+
+
 class GraphitePressureBoundary(unittest.TestCase):
     def test_editor_retries_use_current_status_and_a_delayed_ui_wake(self):
         for name in HOSTS:
@@ -144,6 +176,35 @@ class GraphitePressureBoundary(unittest.TestCase):
                                r"[^{}]*!skia_surface_->requires_full_repaint\(\)")
         self.assertRegex(host, r"(?s)outcome = skia_surface_->present_frame\("
                                r".*?frame_reached_output\(outcome\).*?tracker_\.clear\(\)")
+
+    def test_every_host_settles_damage_by_the_shared_rule(self):
+        mac = (ROOT / "framework/core/view/platform/mac/gpu_plugin_editor_host_mac.mm").read_text()
+        paint = mac[mac.index("    bool paint() {"):mac.index("    void queue_paint() {")]
+        self.assertEqual(settlement_errors(paint, "retire_damage", "clear_pending_dirty()"), [])
+        self.assertEqual(len(re.findall(r"^\s*clear_pending_dirty\(\);", paint, re.M)), 0)
+        for name in IOS_HOSTS:
+            with self.subTest(name=name):
+                source = (ROOT / name).read_text()
+                self.assertEqual(
+                    settlement_errors(source, "request_repaint", "needs_repaint_.store(true"), [])
+                self.assertNotIn("== render::FrameOutcome::recreate", source)
+
+    def test_captures_present_through_the_surface(self):
+        for name in CAPTURE_HOSTS:
+            with self.subTest(name=name):
+                source = (ROOT / name).read_text()
+                self.assertEqual(capture_errors(source), [])
+
+    def test_settlement_audit_rejects_the_unguarded_forms(self):
+        self.assertNotEqual(
+            settlement_errors("        clear_pending_dirty();\n", "retire_damage",
+                              "clear_pending_dirty()"), [])
+        self.assertNotEqual(capture_errors(
+            "capture_back_buffer_png() override {\n"
+            "        skia_->end_frame();\n"
+            "        const bool ok = skia_->read_current_rgba(px, w, h);\n"
+            "        gpu_->end_frame();\n"
+            "    }\n"), [])
 
     def test_audio_and_worker_sources_do_not_reference_render_recovery(self):
         suffixes = {".h", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".mm"}

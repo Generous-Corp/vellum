@@ -52,6 +52,22 @@ constexpr bool frame_reached_output(FrameOutcome outcome) {
            outcome == FrameOutcome::offscreen;
 }
 
+/// What a host does with a frame once present_frame() has reported it.
+///
+/// A frame that reached output retires its damage. Any other outcome,
+/// retryable `failed` as much as `recreate`, keeps the damage and asks for
+/// another frame: a host that has already consumed its repaint request would
+/// otherwise drop the failed frame and stay stale until something else asks.
+struct FrameSettlement {
+    bool retire_damage;
+    bool request_repaint;
+};
+
+constexpr FrameSettlement settle_frame(FrameOutcome outcome) {
+    const bool reached = frame_reached_output(outcome);
+    return {reached, !reached};
+}
+
 // Owned and serviced by the editor's UI thread. No callback retains the owner.
 class FrameRetry {
 public:
