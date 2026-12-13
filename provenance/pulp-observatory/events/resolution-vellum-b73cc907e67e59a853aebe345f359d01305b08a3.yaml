@@ -1,0 +1,21 @@
+{
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "created_at": "2026-12-10T03:44:41Z",
+  "disposition": "port-required",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-b73cc907e67e59a853aebe345f359d01305b08a3",
+  "kind": "resolution",
+  "linked_commits": [],
+  "linked_pull_requests": [
+    "Generous-Corp/pulp#13456",
+    "Generous-Corp/vellum#951"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "The lead ruled that Pulp must bind document and asset reads to one directory handle and use kernel-confined lookup where available. Pulp localize_ir_assets checks paths and then reads or copies by name. Track this scope in https://github.com/Generous-Corp/pulp/issues/13456. Source: https://github.com/Generous-Corp/pulp/blob/cbeb4043dc756a82182569abcce2ae84943cd8df/tools/import-design/sprite_skins.cpp#L467-L595",
+  "resolves": "vellum-b73cc907e67e59a853aebe345f359d01305b08a3",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

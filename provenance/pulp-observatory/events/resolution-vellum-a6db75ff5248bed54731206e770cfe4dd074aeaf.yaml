@@ -1,0 +1,20 @@
+{
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "created_at": "2026-12-10T03:57:00Z",
+  "disposition": "framework-only",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-a6db75ff5248bed54731206e770cfe4dd074aeaf",
+  "kind": "resolution",
+  "linked_commits": [
+    "a6db75ff5248bed54731206e770cfe4dd074aeaf"
+  ],
+  "linked_pull_requests": [],
+  "owner": "@codex-vellum-observatory-dispositions",
+  "rationale": "Vellum's design loader classifies failures using the result of the existing contained read. It removes the diagnostic path recheck and reports oversized in-directory symlink targets as too large. The same directory, lookup rules, byte limit and payload acceptance apply. The test runner also rejects empty case selections.",
+  "resolves": "vellum-a6db75ff5248bed54731206e770cfe4dd074aeaf",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}
