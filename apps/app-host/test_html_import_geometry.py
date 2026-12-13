@@ -194,7 +194,7 @@ def build_and_dump(host: str, node: str, design: Path, work: Path) -> dict:
     return json.loads(dump.read_text(encoding="utf-8"))
 
 
-def chrome_layout(envelope: dict) -> tuple[dict[str, tuple], dict[str, str], set[str]]:
+def chrome_layout(envelope: dict, prefix: str = "html") -> tuple[dict[str, tuple], dict[str, str], set[str]]:
     """Chrome's absolute box for each DOM node it rendered, keyed by anchor;
     each such node's nearest boxed DOM ancestor; and the anchors of the DOM
     nodes Chrome did not render."""
@@ -206,7 +206,7 @@ def chrome_layout(envelope: dict) -> tuple[dict[str, tuple], dict[str, str], set
     for index, node_type in enumerate(nodes["nodeType"]):
         if node_type not in {1, 3}:
             continue
-        anchors[index] = f"html:dom-{index}"
+        anchors[index] = f"{prefix}:dom-{index}"
         if node_type == 1:
             attributes = nodes["attributes"][index]
             for key, value in zip(attributes[::2], attributes[1::2]):
@@ -232,7 +232,7 @@ def chrome_layout(envelope: dict) -> tuple[dict[str, tuple], dict[str, str], set
     return by_anchor, parents, set(anchors.values()) - set(by_anchor)
 
 
-def compare(dump: dict, envelope: dict) -> dict:
+def compare(dump: dict, envelope: dict, prefix: str = "html") -> dict:
     """Native boxes against Chrome's.
 
     ``mismatches`` lists every node whose absolute box is off. ``origins``
@@ -240,7 +240,7 @@ def compare(dump: dict, envelope: dict) -> dict:
     parent's subtracted, so a moved element is reported once rather than with
     every descendant it carried along.
     """
-    chrome, parents, unboxed = chrome_layout(envelope)
+    chrome, parents, unboxed = chrome_layout(envelope, prefix)
     native = {n["anchor"]: n["box"] for n in dump["nodes"] if n.get("anchor")}
     deltas: dict[str, list[float]] = {}
     mismatches, missing = [], []

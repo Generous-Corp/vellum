@@ -114,7 +114,8 @@ def main() -> int:
         assert nodes >= MIN_EXECUTED_NODES and not missing, (nodes, missing)
 
         result = geometry.compare(
-            geometry.build_and_dump(host, node, design, work / "executed" / "native"), envelope)
+            geometry.build_and_dump(host, node, design, work / "executed" / "native"), envelope,
+            "claude-design")
         geometry.report("executed", result)
         assert result["compared"] >= EXPECTED_COMPARED, result
         assert result["mismatches"] == [] and result["missing"] == [], result
