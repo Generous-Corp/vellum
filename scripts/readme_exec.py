@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Fail-closed linter/runner for classified README shell blocks."""
+"""Fail-closed linter/runner for the classified quick-start shell blocks.
+
+The blocks live in docs/getting-started.md, which the README links to. The
+README itself must hold no shell blocks, so no command a reader copies goes
+unclassified or unexecuted.
+"""
 from __future__ import annotations
 import argparse, json, os, platform, re, subprocess, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
+QUICK_START = ROOT / "docs" / "getting-started.md"
 MARKER = re.compile(r"<!-- readme-exec: ([^>]+) -->\s*\n```(sh|powershell)\n")
 FIELDS = re.compile(r"([a-z][a-z0-9-]*)=([A-Za-z0-9._-]+)")
 MANUAL_REASONS = frozenset({
@@ -72,7 +78,7 @@ def execute(blocks: list[dict[str, str]], profile_name: str, evidence: Path) -> 
     timings, status = [], "passed"
     with (evidence/"transcript.log").open("w", encoding="utf-8") as stream:
         for block in chosen:
-            stream.write(f"$ README block {block['id']}\n{block['command']}\n")
+            stream.write(f"$ quick-start block {block['id']}\n{block['command']}\n")
             stream.flush(); started = time.monotonic()
             run = subprocess.run(["bash","-euo","pipefail","-c",block["command"]],
                 cwd=ROOT, env=env, text=True, stdout=stream,
@@ -89,15 +95,18 @@ def execute(blocks: list[dict[str, str]], profile_name: str, evidence: Path) -> 
 
 def main(argv=None) -> int:
     parser=argparse.ArgumentParser()
-    parser.add_argument("--readme",type=Path,default=README)
+    parser.add_argument("--document","--readme",dest="document",type=Path,default=QUICK_START)
     parser.add_argument("--lint",action="store_true")
     parser.add_argument("--execute-profile")
     parser.add_argument("--evidence-dir",type=Path)
     args=parser.parse_args(argv)
     if args.lint == bool(args.execute_profile): parser.error("choose one mode")
     try:
-        blocks=parse(args.readme)
-        if args.lint: print(f"readme-exec: OK ({len(blocks)} blocks)"); return 0
+        blocks=parse(args.document)
+        if args.lint:
+            if args.document == QUICK_START and parse(README):
+                raise Error("README.md has shell blocks; quick-start commands belong in docs/getting-started.md")
+            print(f"readme-exec: OK ({len(blocks)} blocks)"); return 0
         if args.evidence_dir is None: raise Error("--evidence-dir is required")
         return execute(blocks,args.execute_profile,args.evidence_dir)
     except (OSError,Error) as error:

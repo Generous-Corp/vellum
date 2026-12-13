@@ -322,7 +322,7 @@ class RendererLockDriftTest(unittest.TestCase):
         self.edit_json(drift.LOCK, bump)
         self.assert_drift("third-party-lock.json: renderer artifact release_tag")
         self.assert_drift("renderer-attestation.json: artifact release_tag")
-        self.assert_drift("README.md: names chrome/m158")
+        self.assert_drift("docs/getting-started.md: names chrome/m158")
 
     def test_one_changed_archive_digest_is_drift(self) -> None:
         self.edit_json(drift.LOCK, lambda lock: lock["platforms"][drift.PLATFORM]["archives"]
