@@ -71,7 +71,9 @@ def sized_to(design: Path, viewport: dict, work: Path) -> Path:
     document = json.loads(design.read_text(encoding="utf-8"))
     layout = document["root"]["properties"].setdefault("layout", {})
     layout["width"], layout["height"] = viewport["width"], viewport["height"]
-    target = work / "sized" / design.name
+    # Two levels under the project root, as the bundler finds the design's
+    # image files at <root>/assets/generated/<name>/files.
+    target = design.parent.parent / "sized" / design.name
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(document), encoding="utf-8")
     target.with_name("main.bindings.json").write_text(
