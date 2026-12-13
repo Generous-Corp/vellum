@@ -160,6 +160,14 @@ class HTMLSourceTests(unittest.TestCase):
             fingerprint = fingerprint_html(self.write_export(Path(temporary), " __Bundler/Template\t"))
             self.assertEqual(fingerprint["producer"], "claude-design")
 
+    def test_the_first_of_duplicate_type_attributes_decides(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first = self.write_export(root / "first", '__bundler/template" type="module')
+            last = self.write_export(root / "last", 'module" type="__bundler/template')
+            self.assertEqual(fingerprint_html(first)["producer"], "claude-design")
+            self.assertEqual(fingerprint_html(last)["producer"], "generic-html")
+
     def test_any_other_script_type_leaves_the_export_generic(self) -> None:
         # Control for the two tests above: the same document with a different
         # script type carries no Claude sign at all.
@@ -182,7 +190,7 @@ class HTMLSourceTests(unittest.TestCase):
     def test_claude_script_types_match_the_detection_manifest(self) -> None:
         manifest = json.loads(DETECTION_MANIFEST.read_text(encoding="utf-8"))
         declared = {
-            clause["value"].strip(" \t\r\n\f").casefold()
+            clause["value"].strip(" \t\r\n").casefold()
             for detected in manifest["imports"]["claude"]["detected-formats"]
             for clause in detected["fingerprint"]
             if clause.get("kind") == "html-script-type"

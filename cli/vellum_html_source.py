@@ -29,7 +29,7 @@ CLAUDE_GENERATOR_RE = re.compile(r"\bclaude\b|anthropic", re.IGNORECASE)
 CLAUDE_SCRIPT_TYPES = frozenset({"__bundler/template"})
 # The whitespace the native detector trims from a script type before it
 # lowercases and compares it.
-SCRIPT_TYPE_WHITESPACE = " \t\r\n\f"
+SCRIPT_TYPE_WHITESPACE = " \t\r\n"
 LOCAL_ATTRIBUTES = {"audio", "cite", "data", "href", "poster", "src", "srcset"}
 HTML_EXTENSIONS = {".html", ".htm"}
 CSS_URL_RE = re.compile(r"url\(\s*[\"']?([^\)\"'\s]+)", re.IGNORECASE)
@@ -85,7 +85,11 @@ class _ReferenceParser(HTMLParser):
             if value and CLAUDE_GENERATOR_RE.search(value):
                 self.markers.add("value:claude")
         if tag == "script":
-            script_type = values.get("type", "").strip(SCRIPT_TYPE_WHITESPACE).casefold()
+            # HTML keeps the first of duplicate attributes, and so does the
+            # native detector; `values` would keep the last.
+            script_type = next((value for key, value in attrs
+                                if key.casefold() == "type" and value is not None), "")
+            script_type = script_type.strip(SCRIPT_TYPE_WHITESPACE).casefold()
             if script_type in CLAUDE_SCRIPT_TYPES:
                 self.markers.add(f"script-type:{script_type}")
 
