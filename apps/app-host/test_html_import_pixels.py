@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""HTML import looks like Chrome: the whole native panel is scored against
+Chrome's own screenshot of the page.
+
+``test_html_import_geometry.py`` proves every box and selected material values.
+This scores every pixel, so a missing shadow, font or gradient that moves no
+box and no checked value still counts. The page is captured in Chrome, imported,
+built, and painted by the app host at Chrome's viewport and device pixel ratio;
+`vellum_image_compare.score_panel` then compares the two images in linear light
+with a one-pixel slack, and the numbers are printed so a regression shows as a
+number, not a pass.
+
+Controls, each scored against the same Chrome screenshot and each required to
+fail the same verdict the clean render passes:
+- the design with its paint and text groups removed (the import as it was
+  before it carried material);
+- a blank page-coloured image (matches most pixels, covers none of the ink);
+- the fixture with one element moved in its CSS, rendered natively.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import test_html_import_geometry as geometry  # noqa: E402
+sys.path.pop(0)
+sys.path.insert(0, str(geometry.REPO / "cli"))
+from vellum_image_compare import judge_panel, score_panel  # noqa: E402
+from vellum_png import RgbaImage, decode_png_bytes  # noqa: E402
+from vellum_web_backend import BackendFailure, chrome_path  # noqa: E402
+sys.path.pop(0)
+
+import base64  # noqa: E402
+
+# Verdict thresholds. The clean fixture measures well above all three; the
+# controls fall below at least one (see the printed scores).
+THRESHOLDS = {"min_matched": 0.97, "max_median": 0.5, "min_coverage": 0.9}
+
+
+def chrome_screenshot(envelope: dict) -> tuple[RgbaImage, int]:
+    """Chrome's own pixels for the settled page, and its device pixel ratio."""
+    evidence = envelope["root"]["properties"]["captureEvidence"]
+    image = decode_png_bytes(base64.b64decode(evidence["screenshot"]["data"], validate=True))
+    viewport = envelope["viewport"]
+    scale, remainder = divmod(image.width, viewport["width"])
+    assert remainder == 0 and scale in (1, 2), (image.width, viewport)
+    assert image.height == viewport["height"] * scale, (image.height, viewport)
+    return image, scale
+
+
+def native_capture(host: str, node: str, design: Path, work: Path, scale: int) -> RgbaImage:
+    work.mkdir(parents=True, exist_ok=True)
+    entry = work / "main.jsx"
+    entry.write_text(geometry.ENTRY, encoding="utf-8")
+    bundle = work / "bundle.js"
+    geometry.run([node, str(geometry.BUILD), str(entry), str(bundle), str(design)],
+                 cwd=geometry.BUILD.parents[1])
+    capture = work / "capture.png"
+    geometry.run([host, "--bundle", str(bundle), "--capture", str(capture),
+                  "--capture-scale", str(scale)])
+    return geometry.read_png(capture)
+
+
+def without_material(design: Path) -> Path:
+    document = json.loads(design.read_text(encoding="utf-8"))
+    pending = [document["root"]]
+    while pending:
+        current = pending.pop()
+        for group in ("paint", "text"):
+            current["properties"].pop(group, None)
+        pending.extend(current["children"])
+    target = design.parent.parent / "no-material" / design.name
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps(document), encoding="utf-8")
+    (target.with_name("main.bindings.json")).write_text(
+        design.with_name("main.bindings.json").read_text(encoding="utf-8"), encoding="utf-8")
+    return target
+
+
+def page_coloured(reference: RgbaImage) -> RgbaImage:
+    from vellum_image_compare import _modal_pixel
+    return RgbaImage(reference.width, reference.height,
+                     _modal_pixel(reference) * (reference.width * reference.height))
+
+
+def scored(name: str, reference: RgbaImage, actual: RgbaImage) -> tuple[dict, list[str]]:
+    score = score_panel(reference, actual)
+    failures = judge_panel(score, **THRESHOLDS)
+    print(f"{name}: matched={score['matched_fraction']:.4f} median={score['median_delta_e']:.3f} "
+          f"mean={score['mean_delta_e']:.3f} coverage={score['ink_coverage']:.4f} "
+          f"verdict={'FAIL: ' + '; '.join(failures) if failures else 'pass'}")
+    return score, failures
+
+
+def main() -> int:
+    host = sys.argv[1]
+    node = sys.argv[2] if len(sys.argv) > 2 else "node"
+    reason = geometry.live_browser_skip_reason()
+    if reason is not None:
+        print(f"SKIP: {reason}")
+        return 77
+    if not os.environ.get("VELLUM_CHROME_PATH"):
+        try:
+            chrome_path()
+        except BackendFailure as error:
+            print(f"SKIP: {error}")
+            return 77
+    with tempfile.TemporaryDirectory(prefix="vellum-html-pixels-") as temporary:
+        work = Path(temporary)
+        envelope, design = geometry.import_case("fixture", node, work)
+        reference, scale = chrome_screenshot(envelope)
+        clean, failures = scored("clean", reference,
+                                 native_capture(host, node, design, work / "clean", scale))
+        assert not failures, (failures, clean)
+
+        _, failures = scored("blank", reference, page_coloured(reference))
+        assert any("ink coverage" in item for item in failures), failures
+
+        _, failures = scored("no-material", reference, native_capture(
+            host, node, without_material(design), work / "no-material", scale))
+        assert failures, "an import with no paint or text must not pass"
+
+        _, moved_design = geometry.import_case("moved", node, work, css=geometry.MOVE_CSS)
+        moved, failures = scored("moved", reference,
+                                 native_capture(host, node, moved_design, work / "moved", scale))
+        assert moved["matched_fraction"] < clean["matched_fraction"], (moved, clean)
+        assert failures, "a moved element must not pass"
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

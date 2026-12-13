@@ -94,3 +94,130 @@ def compare_paths(reference_path, actual_path, *, threshold: int = 0,
         write_png(diff_path, diff)
         report["diff_png"] = str(diff_path)
     return report
+
+
+# ---------------------------------------------------------------------------
+# Whole-panel score: a native render against a browser screenshot.
+#
+# `compare_images` asks whether two images are identical. A native render of a
+# browser page is never byte-identical (glyph rasterisation differs), so this
+# asks the question a person asks: does the panel look the same? Colour is
+# compared in linear light, where blending averages, so an anti-aliased edge
+# pixel sits near the true blend of its neighbours instead of far from both in
+# gamma space. A pixel may match a neighbour within `slack` pixels so a one-pixel
+# anti-aliasing shift is not an error while a moved element still is.
+
+_SRGB_TO_LINEAR = tuple(
+    (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+    for c in (value / 255.0 for value in range(256)))
+_DELTA_SCALE = 100.0 / 3 ** 0.5   # black against white is 100
+
+
+def _delta_e(left: bytes, right: bytes) -> float:
+    """Distance between two RGBA pixels in linear-light sRGB, 0 to 100.
+
+    Alpha is ignored: both a browser screenshot and a native capture are
+    opaque, and a transparent pixel has no colour to compare.
+    """
+    lin = _SRGB_TO_LINEAR
+    return _DELTA_SCALE * (
+        (lin[left[0]] - lin[right[0]]) ** 2
+        + (lin[left[1]] - lin[right[1]]) ** 2
+        + (lin[left[2]] - lin[right[2]]) ** 2) ** 0.5
+
+
+def _modal_pixel(image: RgbaImage) -> bytes:
+    counts: dict[bytes, int] = {}
+    pixels = image.pixels
+    for offset in range(0, len(pixels), 4):
+        key = pixels[offset:offset + 3]
+        counts[key] = counts.get(key, 0) + 1
+    return max(counts, key=counts.__getitem__)
+
+
+def score_panel(reference: RgbaImage, actual: RgbaImage, *, tolerance: float = 2.0,
+                slack: int = 1) -> dict[str, Any]:
+    """Score `actual` against `reference` over the whole image.
+
+    Reports the fraction of pixels that match within `tolerance` (a pixel may
+    match any reference pixel within `slack`), the median and mean distance,
+    and `ink_coverage`: of the pixels the reference draws over its page colour,
+    the fraction the actual also draws over its own. A blank render matches a
+    plain page almost everywhere but covers none of its ink.
+    """
+    if reference.width != actual.width or reference.height != actual.height:
+        raise PngError("Reference and actual image dimensions differ")
+    if tolerance < 0 or isinstance(slack, bool) or slack < 0:
+        raise PngError("Score tolerance and slack must be non-negative")
+    width, height = reference.width, reference.height
+    stride = width * 4
+    ref, act = reference.pixels, actual.pixels
+    cache: dict[tuple[bytes, bytes], float] = {}
+
+    def distance(left: bytes, right: bytes) -> float:
+        key = (left, right)
+        found = cache.get(key)
+        if found is None:
+            found = cache[key] = _delta_e(left, right)
+        return found
+
+    best_distances: list[float] = []
+    matched = 0
+    total = 0.0
+    ref_page, act_page = _modal_pixel(reference), _modal_pixel(actual)
+    ink = covered = 0
+    for row in range(height):
+        start = row * stride
+        same_row = ref[start:start + stride] == act[start:start + stride]
+        for column in range(width):
+            offset = start + column * 4
+            mine = act[offset:offset + 4]
+            theirs = ref[offset:offset + 4]
+            if same_row or mine == theirs:
+                best = 0.0
+            else:
+                best = distance(mine, theirs)
+                if best > tolerance:
+                    for dy in range(-slack, slack + 1):
+                        y = row + dy
+                        if not 0 <= y < height:
+                            continue
+                        for dx in range(-slack, slack + 1):
+                            x = column + dx
+                            if (dx or dy) and 0 <= x < width:
+                                candidate = (y * width + x) * 4
+                                best = min(best, distance(mine, ref[candidate:candidate + 4]))
+                        if best <= tolerance:
+                            break
+            best_distances.append(best)
+            total += best
+            matched += best <= tolerance
+            if theirs[:3] != ref_page[:3]:
+                ink += 1
+                covered += mine[:3] != act_page[:3]
+    best_distances.sort()
+    count = len(best_distances)
+    return {
+        "schema": "vellum.panel-score.v1",
+        "dimensions": {"width": width, "height": height},
+        "tolerance": tolerance, "slack": slack,
+        "pixels": count,
+        "matched_fraction": matched / count,
+        "median_delta_e": best_distances[count // 2],
+        "mean_delta_e": total / count,
+        "ink_pixels": ink,
+        "ink_coverage": (covered / ink) if ink else 1.0,
+    }
+
+
+def judge_panel(score: dict[str, Any], *, min_matched: float, max_median: float,
+                min_coverage: float) -> list[str]:
+    """Return the reasons a panel score fails, empty when it passes."""
+    failures = []
+    if score["matched_fraction"] < min_matched:
+        failures.append(f"matched {score['matched_fraction']:.4f} < {min_matched}")
+    if score["median_delta_e"] > max_median:
+        failures.append(f"median {score['median_delta_e']:.3f} > {max_median}")
+    if score["ink_coverage"] < min_coverage:
+        failures.append(f"ink coverage {score['ink_coverage']:.4f} < {min_coverage}")
+    return failures
