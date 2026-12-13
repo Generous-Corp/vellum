@@ -77,7 +77,8 @@ def run(arguments: list[str], **options) -> str:
     return done.stdout
 
 
-def capture_and_import(source: Path, work: Path, node: str) -> tuple[dict, Path]:
+def capture_and_import(source: Path, work: Path, node: str,
+                       source_type: str = "html") -> tuple[dict, Path]:
     """Capture the page in Chrome and import it; returns the envelope and the design."""
     staging = work / "staged"
     receipt = stage_html_source(source / "index.html", staging)
@@ -97,7 +98,7 @@ def capture_and_import(source: Path, work: Path, node: str) -> tuple[dict, Path]
         json.dumps({"schema": "vellum.project-lock.v1"}), encoding="utf-8")
     payload = json.loads(run([
         node, str(BACKEND), "import", "--project", str(project), "--json",
-        str(staging / str(receipt["entry"])), "--source-type", "html",
+        str(staging / str(receipt["entry"])), "--source-type", source_type,
         "--capture-envelope", str(envelope_path), "--as", "main"]))
     if payload.get("status") != "imported":
         sys.exit(f"import failed: {payload}")
