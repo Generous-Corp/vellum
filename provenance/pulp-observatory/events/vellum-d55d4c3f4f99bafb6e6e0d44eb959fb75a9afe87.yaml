@@ -1,0 +1,43 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "capture-primitives",
+    "macos-shell"
+  ],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-13T14:02:07Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-d55d4c3f4f99bafb6e6e0d44eb959fb75a9afe87",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "capture-primitives",
+    "macos-shell"
+  ],
+  "mapped_paths": [
+    "apps/app-host/test_html_import_pixels.py"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "7a2bccf8347f486cecd29a51b045a9df272e703a",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "94d4cf085a3f31873af083e5b3bde59acf2a98da",
+    "to_commit": "2b5f7a00e7557643987a8de7e9de8dea74c693ad"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "d55d4c3f4f99bafb6e6e0d44eb959fb75a9afe87",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
