@@ -330,7 +330,10 @@ Existing tests use a stand-in converter.
 
 The bounded capture path accepts a local HTML entry point and its relative
 CSS, JavaScript and assets. Claude Design React exports must satisfy the
-Claude Design fingerprint and provide that entry point. An arbitrary React
+Claude Design fingerprint and provide that entry point. The fingerprint is the
+`<script type="__bundler/template">` tag the export carries, the clause
+`product/source-detection.json` names for Claude, or an explicit Claude
+marker such as a `data-claude-*` attribute or generator tag. An arbitrary React
 project has no importer. Preflight fingerprints the entry and stages a
 bounded local source tree. Remote, `data:` and `blob:` URLs are never copied.
 Traversal, backslash, missing-file, symlink, size, count and total-tree
