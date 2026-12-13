@@ -54,6 +54,7 @@ EXPECTED_RUNNERS = {
     "gpu-proof-guard.yml": ("__hosted__", "ubuntu-latest"),
     "pulp-observatory-watchdog.yml": ("__hosted__", "ubuntu-latest"),
     "review-verdict.yml": ("__hosted__", "ubuntu-24.04"),
+    "review-verdict-merge-group.yml": ("__hosted__", "ubuntu-24.04"),
     "rule-data-split.yml": (
         "VELLUM_LINUX_RUNS_ON_JSON",
         '["ubuntu-latest"]',
@@ -1696,6 +1697,32 @@ class RunnerPolicyTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertFalse((runner / "env").exists() and
                                      "VELLUM_SKIA_ARCHIVE=" in (runner / "env").read_text())
+
+    def test_review_verdict_has_a_producer_in_the_queue_and_none_elsewhere(self) -> None:
+        # main can require review-verdict only if a merge-queue entry also
+        # reports it; otherwise every entry waits out the queue timeout.
+        pr_side = (WORKFLOWS / "review-verdict.yml").read_text(encoding="utf-8")
+        queue = (WORKFLOWS / "review-verdict-merge-group.yml").read_text(encoding="utf-8")
+        self.assertEqual(workflow_events(queue), {"merge_group"})
+        # The pull-request producer must not also run in the queue, or a skipped
+        # job of the same name could shadow the real check.
+        self.assertNotIn("merge_group", workflow_events(pr_side))
+        self.assertRegex(queue, r"(?m)^permissions: \{\}$")
+        jobs = workflow_jobs(queue)
+        self.assertEqual(sorted(jobs), ["review-verdict"])
+        body = jobs["review-verdict"]
+        self.assertRegex(body, r"(?m)^    name: review-verdict$")
+        # No condition that could skip it, and no repository code.
+        self.assertNotRegex(body, r"(?m)^    if:")
+        self.assertNotIn("uses:", body)
+        # Only these two files may produce a check run named review-verdict.
+        producers = sorted(
+            path.name
+            for path in [*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]
+            if re.search(r"(?m)^  review-verdict:\s*$|^    name:\s*['\"]?review-verdict['\"]?\s*$",
+                         path.read_text(encoding="utf-8"))
+        )
+        self.assertEqual(producers, ["review-verdict-merge-group.yml", "review-verdict.yml"])
 
     def test_workflows_use_their_reviewed_runner_class(self) -> None:
         workflow_paths = sorted(
