@@ -2,6 +2,7 @@
 #include <vellum/view/window_host.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
+#include "include/core/SkMilestone.h"
 
 #include <X11/Xlib.h>
 
@@ -61,6 +62,9 @@ public:
     }
 
     ~X11PluginViewHost() override {
+#if SK_MILESTONE >= 160
+        retry_.cancel();
+#endif
         if (display_ && window_) {
             XUnmapWindow(display_, window_);
             XDestroyWindow(display_, window_);
@@ -89,6 +93,9 @@ public:
     bool is_attached() const noexcept override { return attached_; }
 
     void detach() override {
+#if SK_MILESTONE >= 160
+        retry_.cancel();
+#endif
         if (!display_ || !window_ || !attached_) return;
         XUnmapWindow(display_, window_);
         XReparentWindow(display_, window_, DefaultRootWindow(display_), 0, 0);
@@ -148,6 +155,11 @@ public:
 
     float scale_factor() const override { return scale_factor_; }
 
+    void advance_frame(double) override {
+        // Format-owned UI timers service recovery even when X has no events.
+        pump_x_events();
+    }
+
     void pump_x_events() override {
         if (!display_) return;
         while (XPending(display_)) {
@@ -165,6 +177,10 @@ public:
                 }
             }
         }
+#if SK_MILESTONE >= 160
+        if (!attached_) retry_.cancel();
+        else if (retry_.take_due(render::FrameRetry::Clock::now())) paint();
+#endif
     }
 
     void set_resize_callback(std::function<void(uint32_t, uint32_t)> callback) override {
@@ -177,9 +193,23 @@ private:
     }
 
     bool paint() {
+#if SK_MILESTONE >= 160
+        if (retry_.pending()) return false;
+        // Seed from this attempt, never from a previous Skia frame.
+        attempt_outcome_ = render::FrameOutcome::failed;
+        const bool reached_output = paint_once();
+        if (is_attached()) retry_.finish(attempt_outcome_, render::FrameRetry::Clock::now());
+        return reached_output;
+    }
+
+    bool paint_once() {
+#endif
         if (!gpu_ready_ || !gpu_->begin_frame()) return false;
         auto* canvas = skia_->begin_frame();
         if (!canvas) {
+#if SK_MILESTONE >= 160
+            attempt_outcome_ = skia_->last_frame_outcome();
+#endif
             gpu_->end_frame();
             return false;
         }
@@ -200,9 +230,14 @@ private:
                 root_.paint_all(*canvas);
             }
         }
-        const auto outcome = skia_->end_frame();
-        gpu_->end_frame();
-        clear_pending_dirty();
+        const auto outcome = skia_->present_frame(*gpu_, skia_->end_frame());
+#if SK_MILESTONE >= 160
+        attempt_outcome_ = outcome;
+#endif
+#if SK_MILESTONE >= 160
+        if (render::frame_reached_output(outcome))
+#endif
+            clear_pending_dirty();
         return render::frame_reached_output(outcome);
     }
 
@@ -213,6 +248,10 @@ private:
         if (skia_) skia_->resize(size_.width, size_.height, scale_factor_);
     }
 
+#if SK_MILESTONE >= 160
+    render::FrameRetry retry_;
+    render::FrameOutcome attempt_outcome_ = render::FrameOutcome::failed;
+#endif
     View& root_;
     Display* display_ = nullptr;
     Window window_ = 0;

@@ -818,8 +818,10 @@ private:
             }
         }
 
-        skia_surface_->end_frame();
-        gpu_surface_->end_frame();
+        const auto submitted =
+            canvas ? skia_surface_->end_frame() : skia_surface_->last_frame_outcome();
+        if (skia_surface_->present_frame(*gpu_surface_, submitted) == render::FrameOutcome::recreate)
+            needs_repaint_.store(true, std::memory_order_relaxed);
     }
 
     void handle_resize(float width, float height) {

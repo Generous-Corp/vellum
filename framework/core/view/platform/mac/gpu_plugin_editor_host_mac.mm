@@ -34,6 +34,7 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #include "include/core/SkCanvas.h"
+#include "include/core/SkMilestone.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkSurface.h"
@@ -1169,12 +1170,15 @@ public:
                                     "width", static_cast<int64_t>(size_.width),
                                     "height", static_cast<int64_t>(size_.height));
         paint_scene(*c);
-        const auto outcome = skia_->end_frame();
+        auto outcome = skia_->end_frame();
         if (with_transaction) {
             skia_->wait_for_submitted_work();
+#if SK_MILESTONE >= 160
+            outcome = skia_->last_frame_outcome();
+#endif
             layer.presentsWithTransaction = YES;
         }
-        gpu_->end_frame();
+        outcome = skia_->present_frame(*gpu_, outcome);
         if (with_transaction) {
             [CATransaction flush];
             layer.presentsWithTransaction = NO;
