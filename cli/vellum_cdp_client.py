@@ -60,7 +60,34 @@ CANVAS_DATA_URLS_EXPRESSION = (
     "try { return canvas.width > 0 && canvas.height > 0 ? "
     "canvas.toDataURL('image/png') : null; } catch (error) { return null; } })"
 )
-FIXED_EXPRESSIONS = {READINESS_EXPRESSION, CANVAS_DATA_URLS_EXPRESSION}
+# An <img> painted by the browser (SVG in particular, which the native
+# renderer cannot decode) is read back at its own box size and device pixel
+# ratio. Only a plain image is captured: padding, border, rounding, object-fit,
+# transform, filter or opacity would change what the browser composites, and
+# such an image stays an ordinary element. A page with more than 128 images
+# yields an empty list, which pairs with nothing.
+IMAGE_DATA_URLS_EXPRESSION = (
+    "(() => { const images = Array.from(document.querySelectorAll('img')); "
+    "if (images.length > 128) return []; "
+    "const plain = ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', "
+    "'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth']; "
+    "return images.map(image => { try { "
+    "if (!image.complete || image.naturalWidth <= 0) return null; "
+    "const style = getComputedStyle(image); "
+    "if (!plain.every(name => parseFloat(style[name]) === 0) || "
+    "style.objectFit !== 'fill' || style.transform !== 'none' || "
+    "style.filter !== 'none' || style.opacity !== '1' || "
+    "style.borderRadius !== '0px' || style.clipPath !== 'none') return null; "
+    "const box = image.getBoundingClientRect(), scale = window.devicePixelRatio || 1; "
+    "const width = Math.round(box.width * scale), height = Math.round(box.height * scale); "
+    "if (width < 1 || height < 1 || width > 4096 || height > 4096) return null; "
+    "const canvas = document.createElement('canvas'); "
+    "canvas.width = width; canvas.height = height; "
+    "canvas.getContext('2d').drawImage(image, 0, 0, width, height); "
+    "return canvas.toDataURL('image/png'); } catch (error) { return null; } }); })()"
+)
+FIXED_EXPRESSIONS = {READINESS_EXPRESSION, CANVAS_DATA_URLS_EXPRESSION, IMAGE_DATA_URLS_EXPRESSION}
+MAX_IMAGE_CAPTURE_BYTES = 64 * 1024 * 1024
 
 
 class CdpClientError(RuntimeError):
@@ -337,8 +364,23 @@ class CdpClient:
 
         Entries follow document order; an unreadable canvas is None.
         """
+        return self._capture_data_urls(CANVAS_DATA_URLS_EXPRESSION)
+
+    def capture_image_data_urls(self) -> list[dict[str, Any] | None]:
+        """Capture each plain <img> as the browser painted it, in document order.
+
+        An image the expression declines (see IMAGE_DATA_URLS_EXPRESSION) is
+        None. The total of all images is bounded.
+        """
+        captures = self._capture_data_urls(IMAGE_DATA_URLS_EXPRESSION)
+        total = sum(len(item["data"]) * 3 // 4 for item in captures if item is not None)
+        if total > MAX_IMAGE_CAPTURE_BYTES:
+            raise CdpClientError("CDP image capture exceeds the bounded total size")
+        return captures
+
+    def _capture_data_urls(self, expression: str) -> list[dict[str, Any] | None]:
         result = self.command("Runtime.evaluate", {
-            "expression": CANVAS_DATA_URLS_EXPRESSION, "returnByValue": True,
+            "expression": expression, "returnByValue": True,
         }).get("result")
         values = result.get("value") if isinstance(result, dict) else None
         if not isinstance(values, list) or len(values) > 128:
