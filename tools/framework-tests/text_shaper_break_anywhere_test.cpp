@@ -2,6 +2,8 @@
 
 #include <vellum/canvas/text_shaper.hpp>
 
+#include <vellum/canvas/attributed_string.hpp>
+
 #include <string>
 
 using vellum::canvas::BreakMode;
@@ -15,6 +17,22 @@ constexpr float kBox = 200.0f;
 float widest_line(BreakMode mode, const std::string& text) {
     TextShaper shaper;
     const auto prepared = shaper.prepare(text, "system", 14.0f);
+    const auto layout = shaper.layout_with_lines(prepared, kBox, 0, 0, mode);
+    float widest = 0.0f;
+    for (const auto& line : layout.lines)
+        widest = widest > line.width ? widest : line.width;
+    return widest;
+}
+
+// A token made of several joined style spans, each narrow enough alone.
+float widest_rich_line(BreakMode mode) {
+    vellum::canvas::AttributedString text;
+    text.append("child ", vellum::canvas::Color::rgba8(0, 0, 0, 255));
+    for (int i = 0; i < 8; ++i)
+        text.append(std::string(12, 'x'),
+                    vellum::canvas::Color::rgba8(i % 2 ? 255 : 0, 0, 0, 255));
+    TextShaper shaper;
+    const auto prepared = shaper.prepare(text);
     const auto layout = shaper.layout_with_lines(prepared, kBox, 0, 0, mode);
     float widest = 0.0f;
     for (const auto& line : layout.lines)
@@ -37,6 +55,19 @@ FRAMEWORK_TEST(anywhere_splits_an_over_wide_token_after_a_space) {
 FRAMEWORK_TEST(normal_wrap_still_overflows_the_same_token) {
     const std::string text = "child PATH=" + std::string(300, 'x');
     CHECK(widest_line(BreakMode::normal, text) > kBox + 0.5f);
+}
+
+// The soft break moves several joined style spans to a new line; their sum is
+// wider than the box, so the first over-wide run must be sliced there.
+FRAMEWORK_TEST(anywhere_splits_a_mixed_style_token_moved_by_a_soft_break) {
+    CHECK(widest_rich_line(BreakMode::anywhere) <= kBox + 0.5f);
+    CHECK(widest_rich_line(BreakMode::break_word) <= kBox + 0.5f);
+}
+
+// Control: normal wrapping keeps the whole token on one line, so the same text does
+// overflow and the measurement can see it.
+FRAMEWORK_TEST(normal_wrap_overflows_the_same_mixed_style_token) {
+    CHECK(widest_rich_line(BreakMode::normal) > kBox + 0.5f);
 }
 
 int main() { return framework_test::run_all(); }
