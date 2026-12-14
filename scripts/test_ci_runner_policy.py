@@ -1241,7 +1241,8 @@ def _check_run_post_present(code: str) -> bool:
     those allowlisted reads usable while rejecting an explicit POST even when
     the endpoint has query parameters.
     """
-    for line in code.splitlines():
+    normalized = re.sub(r"\\\s*\n\s*", " ", code)
+    for line in normalized.splitlines():
         if "/check-runs" not in line:
             continue
         if re.search(r"(?:^|\s)(?:-X|--request|--method)\s*=?\s*POST\b", line, re.I):
@@ -5113,6 +5114,13 @@ class ReviewVerdictProducerTests(unittest.TestCase):
         self.assertTrue(self.problems(
             "on:\n  pull_request:\njobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n"
             '      - run: curl -XPOST "https://api.github.com/repos/$R/check-runs?query=1"\n'))
+
+    def test_a_line_wrapped_check_run_post_is_still_a_write(self) -> None:
+        self.assertTrue(self.problems(
+            "on:\n  pull_request:\njobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n"
+            "      - run: |\n"
+            "          gh api --method POST \\\n"
+            '            "repos/$R/check-runs?query=1"\n'))
 
     def test_an_allowed_status_poster_cannot_change_its_context(self) -> None:
         body = (WORKFLOWS / "release-path-review.yml").read_text(encoding="utf-8")
