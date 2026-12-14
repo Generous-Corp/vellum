@@ -1083,6 +1083,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(vellum-framework-native-dialog-delivery-test PRIVATE "-framework CoreFoundation")
     set_tests_properties(vellum.framework.native-dialog-delivery PROPERTIES TIMEOUT 15)
 
+    vellum_add_framework_test(child-process-input-session
+        SOURCES child_process_input_session_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    set_tests_properties(vellum.framework.child-process-input-session PROPERTIES TIMEOUT 120)
+
     # A live WKWebView driven by the main run loop, never placed in a window.
     vellum_add_framework_test(web-view
         SOURCES web_view_test.mm
