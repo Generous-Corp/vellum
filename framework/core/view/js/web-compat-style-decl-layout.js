@@ -42,7 +42,9 @@ function _applyLayoutProp(decl, id, key, resolved, value) {
                 // `flex` in Pulp's non-text-flowing layout system. This
                 // matches React Native semantics and the CSS spec for
                 // formatting contexts that don't have inline flow.
-                setVisible(id, true);
+                // A closed <details> keeps its non-summary children hidden.
+                setVisible(id, !(typeof __pulpDetailsChildHidden__ === "function"
+                                 && __pulpDetailsChildHidden__(decl._el)));
                 // CSS web-compat: `display: flex` defaults to flex-direction: row.
                 // Pulp's underlying widgets default to FlexDirection::column (RN
                 // convention), so we explicitly emit a row-direction here unless
