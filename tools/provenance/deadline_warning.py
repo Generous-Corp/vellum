@@ -127,13 +127,14 @@ def render_owner(rows: list[dict[str, object]], subject=None) -> str:
              "classification window and nobody has classified them. Past the deadline each one fails "
              "`provenance-verify` and turns every receiver PR red, and no repair can fix that. Reply "
              "with one line per event, `classify <event id> <disposition>`, where the disposition is "
-             "one of `framework-only`, `not-applicable`, `Pulp-only`, `port-required` or `superseded`.",
+             "one of `framework-only`, `not-applicable`, `Pulp-only`, `port-required` or `superseded`; "
+             "an agent then records it as a resolution event.",
              "", "| event | commit | class | deadline | hours left | ruling line |",
              "| --- | --- | --- | --- | --- | --- |"]
     for row in rows:
         lines.append(f"| {row['event_id']} | {commit_cell(row, subject)} | {row['class']} | "
                      f"{row['deadline']} | {row['hours_left']} | "
-                     f"`classify {row['event_id']} framework-only` |")
+                     f"`classify {row['event_id']} <disposition>` |")
     return "\n".join(lines) + "\n"
 
 
@@ -235,6 +236,12 @@ def main(argv: list[str] | None = None) -> int:
     if not args.dry_run:
         gh("label", "create", LABEL, "--repo", args.repo, "--force",
            "--description", "Needs an agent to act; watched by the escalation ladder")
+        if any(action.get("label") == OWNER_LABEL and action["op"] == "create" for action in actions):
+            try:
+                gh("label", "create", OWNER_LABEL, "--repo", args.repo,
+                   "--description", "Needs a ruling only the owner can give")
+            except subprocess.CalledProcessError:
+                pass  # the label already exists
         apply(actions, args.repo)
     return 0
 

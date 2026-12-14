@@ -247,7 +247,8 @@ class OwnerEscalationTests(unittest.TestCase):
         self.assertEqual([a["op"] for a in actions], ["create"])
         self.assertEqual(actions[0]["label"], "owner-decision")
         self.assertIn(EVENT_ID, actions[0]["body"])
-        self.assertIn(f"`classify {EVENT_ID} framework-only`", actions[0]["body"])
+        self.assertIn(f"`classify {EVENT_ID} <disposition>`", actions[0]["body"])
+        self.assertNotIn("framework-only`", actions[0]["body"].split("|")[-2])
         self.assertIn("@danielraffel", actions[0]["body"])
 
     def test_a_rerun_changes_nothing_and_an_empty_list_closes_the_issue(self) -> None:
