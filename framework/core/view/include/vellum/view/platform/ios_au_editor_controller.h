@@ -22,6 +22,9 @@ typedef BOOL (^VellumAUv3ResizeRequest)(CGSize size);
 @end
 @interface VellumAUv3EditorContainer : UIView
 - (BOOL)openEditorForController:(id<VellumAUv3EditorControllerContract>)controller;
+// Callable from any thread: later resize requests from the session are refused,
+// so the controller can be freed before the editor itself is closed.
+- (void)detachFromController;
 - (void)closeEditor;
 @end
 #endif

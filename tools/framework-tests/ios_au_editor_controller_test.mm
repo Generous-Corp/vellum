@@ -235,6 +235,12 @@ void exercise_release_from_background_while_main_waits() {
     CHECK(returned);
     dispatch_release(released);
 
+    // The editor is still attached until the main queue runs the teardown. A
+    // resize request in that window must be refused, not reach the freed
+    // controller.
+    CHECK(calls.resize != nil);
+    CHECK(!calls.resize(CGSizeMake(720, 540)));
+
     // The editor is closed on the main queue after the release returned.
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2];
     while (calls.detached == 0 && deadline.timeIntervalSinceNow > 0)

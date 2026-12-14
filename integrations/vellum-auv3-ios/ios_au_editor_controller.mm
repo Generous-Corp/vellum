@@ -84,6 +84,9 @@
     AUAudioUnit *unit = _boundUnit;
     _editorView = nil;
     _boundUnit = nil;
+    // Cut the session's pointer back to this controller before it is freed;
+    // only the detach itself waits for the main queue.
+    [view detachFromController];
     void (^teardown)(void) = ^{
         [view closeEditor];
         [view removeFromSuperview];
