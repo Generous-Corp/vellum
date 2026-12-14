@@ -76,13 +76,24 @@
 }
 
 - (void)dealloc {
-    // The session and its display callbacks share the main queue.
-    __unsafe_unretained VellumAUv3EditorController *controller = self;
+    // The session and its display callbacks share the main queue. A release
+    // from another thread hands the editor view and the bound unit to the main
+    // queue instead of waiting for it: the releasing thread may be the one the
+    // main queue is waiting on. The unit outlives the session's detach.
+    VellumAUv3EditorContainer *view = _editorView;
+    AUAudioUnit *unit = _boundUnit;
+    _editorView = nil;
+    _boundUnit = nil;
+    void (^teardown)(void) = ^{
+        [view closeEditor];
+        [view removeFromSuperview];
+        [view release];
+        [unit release];
+    };
     if ([NSThread isMainThread])
-        [controller closeEditor];
+        teardown();
     else
-        dispatch_sync(dispatch_get_main_queue(), ^{ [controller closeEditor]; });
-    [_boundUnit release];
+        dispatch_async(dispatch_get_main_queue(), teardown);
     [super dealloc];
 }
 

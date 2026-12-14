@@ -206,8 +206,47 @@ void exercise_factory_queue() {
     CHECK(calls.live_units == 0);
 }
 
+// A controller released off the main thread must not wait for the main queue:
+// the main thread here is blocked until the release returns, so a
+// dispatch_sync in dealloc would deadlock until the wait times out.
+void exercise_release_from_background_while_main_waits() {
+    Calls calls;
+    // __block: the queued block must not retain the controller, or the last
+    // release would happen when the block is disposed, after the signal.
+    __block IOSAUProofController *controller = nil;
+    @autoreleasepool {
+        controller = [[IOSAUProofController alloc] init];
+        controller.calls = &calls;
+        controller.hasEditor = YES;
+        [controller loadViewIfNeeded];
+        AudioComponentDescription desc{};
+        CHECK([controller createAudioUnitWithComponentDescription:desc error:nullptr] != nil);
+        CHECK(calls.opened == 1);
+    }
+
+    dispatch_semaphore_t released = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        [controller release];
+        dispatch_semaphore_signal(released);
+    });
+    // Block the main thread, not the run loop: the main queue cannot run.
+    const bool returned =
+        dispatch_semaphore_wait(released, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0;
+    CHECK(returned);
+    dispatch_release(released);
+
+    // The editor is closed on the main queue after the release returned.
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (calls.detached == 0 && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:deadline];
+    CHECK(calls.detached == 1);
+    CHECK(calls.resize == nil);
+    CHECK(calls.live_units == 0);
+}
+
 int main() {
     exercise_controller(true, true);
     exercise_controller(false, false);
     exercise_factory_queue();
+    exercise_release_from_background_while_main_waits();
 }
