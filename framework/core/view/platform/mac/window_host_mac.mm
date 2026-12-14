@@ -2881,7 +2881,8 @@ private:
         }
         if (!canvas) {
             fprintf(stderr, "[gpu-host] skia begin_frame returned null\n");
-            gpu_surface_->end_frame();
+            skia_surface_->present_frame(*gpu_surface_, skia_surface_->last_frame_outcome());
+            needs_repaint_.store(true, std::memory_order_relaxed);
             return false;
         }
 
@@ -2901,7 +2902,8 @@ private:
         vellum::view::Rect clip_rect{};
         const vellum::view::Rect* clip = nullptr;
         if (partial_repaint_enabled_ && tracker_.is_dirty() &&
-            !tracker_.needs_full_repaint() && design_viewport_w_ <= 0.0f) {
+            !tracker_.needs_full_repaint() && !skia_surface_->requires_full_repaint() &&
+            design_viewport_w_ <= 0.0f) {
             const auto b = tracker_.bounds();
             const CGFloat cscale = metal_view_.metalLayer.contentsScale;
             const auto decision = vellum::view::compute_effective_damage(
@@ -2951,10 +2953,7 @@ private:
 
         // No host-level span around either end_frame() below: the surfaces emit
         // `gpu_submit` / `gpu_present` themselves, and they emit them on EVERY
-        // path — including the early return above, which presents without ever
-        // reaching this code. Bracketing here would add a second span per stage
-        // on this path only, so the per-frame count would depend on which path
-        // the frame took.
+        // path. Bracketing here would add a second span per stage.
         render::FrameOutcome outcome = skia_surface_->end_frame(); // submit Graphite recording
 
         bool captured = true;
@@ -2962,7 +2961,7 @@ private:
             captured = skia_surface_->read_current_rgba(*capture_pixels, *capture_width, *capture_height);
         }
 
-        gpu_surface_->end_frame(); // present to Metal surface
+        outcome = skia_surface_->present_frame(*gpu_surface_, outcome);
         if (!startup_logged_) {
             startup_logged_ = true;
             startup_report_.surface = gpu_surface_->startup_timings();
@@ -2987,8 +2986,9 @@ private:
         if (reached_output) {
             tracker_.clear();  // next frame starts clean
             if (partial_repaint_enabled_) clear_pending_dirty();  // partial: no paint_root here
-        } else if (partial_repaint_enabled_) {
-            mark_dirty();  // failed present → drawable undefined → repaint in full
+        } else {
+            needs_repaint_.store(true, std::memory_order_relaxed);
+            if (partial_repaint_enabled_) mark_dirty();
         }
         return captured;  // the READBACK result; the present outcome is handled above
     }

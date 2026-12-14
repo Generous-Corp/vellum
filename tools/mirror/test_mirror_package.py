@@ -3525,6 +3525,14 @@ class PlanTargetRefusalTest(unittest.TestCase):
         self.assertRefused("needs #pragma once to carry the guard")
 
 
+class RepositoryInventoryTest(unittest.TestCase):
+    def test_framework_matches_declared_file_set(self) -> None:
+        repo = HERE.parents[1]
+        self.assertTrue(mp.transferred(repo))
+        receipt_path, receipt = mp.newest_receipt(repo)
+        self.assertGreater(mp.verify_framework_identity(repo, receipt_path, receipt), 0)
+
+
 class ConfigureDependsTest(unittest.TestCase):
     """Whatever mirror_package.py reads must retrigger configure when edited."""
 

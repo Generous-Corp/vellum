@@ -620,6 +620,7 @@ private:
 }  // namespace vellum::view
 
 #ifdef VELLUM_HAS_SKIA
+#include "include/core/SkMilestone.h"
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/view/frame_clock.hpp>
@@ -1330,8 +1331,16 @@ private:
             }
         }
 
+#if SK_MILESTONE >= 160
+        const auto submitted =
+            cv ? skia_surface_->end_frame() : skia_surface_->last_frame_outcome();
+        const auto presented = skia_surface_->present_frame(*gpu_surface_, submitted);
+        if (render::settle_frame(presented).request_repaint)
+            needs_repaint_.store(true, std::memory_order_relaxed);
+#else
         skia_surface_->end_frame();
         gpu_surface_->end_frame();
+#endif
     }
 };
 

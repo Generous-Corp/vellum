@@ -7,6 +7,8 @@
 
 #include "skia_surface_test_support.hpp"
 
+#include "include/core/SkMilestone.h"
+
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/canvas/skia_canvas.hpp>
@@ -17,6 +19,7 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 
@@ -31,6 +34,49 @@ using skia_surface_test::pixel_is;
 using skia_surface_test::read_drawable;
 using vellum::render::GpuSurface;
 using vellum::render::SkiaSurface;
+
+FRAMEWORK_TEST(frame_settlement_keeps_damage_for_every_non_output_outcome) {
+    using vellum::render::FrameOutcome;
+    using vellum::render::settle_frame;
+    for (const auto outcome : {FrameOutcome::presented, FrameOutcome::offscreen}) {
+        CHECK(settle_frame(outcome).retire_damage);
+        CHECK_FALSE(settle_frame(outcome).request_repaint);
+    }
+    // A retryable submission failure is retried exactly like a lost drawable.
+    for (const auto outcome : {FrameOutcome::recreate, FrameOutcome::failed}) {
+        CHECK_FALSE(settle_frame(outcome).retire_damage);
+        CHECK(settle_frame(outcome).request_repaint);
+    }
+}
+
+FRAMEWORK_TEST(editor_retry_waits_and_stops_after_failed_attempts) {
+    using vellum::render::FrameRetry;
+    using vellum::render::FrameOutcome;
+    FrameRetry retry;
+    auto now = FrameRetry::Clock::time_point{};
+    for (unsigned attempt = 0; attempt < FrameRetry::limit; ++attempt) {
+        retry.finish(FrameOutcome::recreate, now);
+        REQUIRE(retry.pending());
+        CHECK_FALSE(retry.take_due(now + std::chrono::milliseconds(250)));
+        now += FrameRetry::delay;
+        REQUIRE(retry.take_due(now));
+        CHECK_FALSE(retry.take_due(now));
+    }
+    retry.finish(FrameOutcome::recreate, now);
+    CHECK_FALSE(retry.pending());
+    // A failed retry does not reset the attempt budget.
+    retry.finish(FrameOutcome::failed, now);
+    retry.finish(FrameOutcome::recreate, now);
+    CHECK_FALSE(retry.pending());
+    retry.finish(FrameOutcome::presented, now);
+    retry.finish(FrameOutcome::recreate, now);
+    CHECK(retry.pending());
+    retry.cancel();
+    CHECK_FALSE(retry.take_due(now + FrameRetry::delay));
+    // A retryable submission failure schedules a bounded retry, like a lost drawable.
+    retry.finish(FrameOutcome::failed, now);
+    CHECK(retry.pending());
+}
 
 FRAMEWORK_TEST(creation_needs_an_initialized_gpu_surface) {
     auto gpu = GpuSurface::create_dawn();
@@ -448,6 +494,119 @@ FRAMEWORK_TEST(resize_keeps_frames_working) {
     skia->end_frame();
     gpu->end_frame();
 }
+
+#if SK_MILESTONE >= 160
+FRAMEWORK_TEST(idle_and_live_graphite_cache_limits_fit_the_process_budget) {
+    constexpr std::size_t process_budget = 512U * 1024U * 1024U;
+    auto gpu = GpuSurface::create_dawn();
+    REQUIRE(gpu && gpu->initialize({.width = 16, .height = 16}));
+
+    auto idle = SkiaSurface::create(*gpu, {.width = 16, .height = 16});
+    REQUIRE(idle && idle->gpu_cache_limit() > 0);
+    std::vector<std::unique_ptr<SkiaSurface>> live;
+    std::size_t live_limits = 0;
+    for (int i = 0; i < 8; ++i) {
+        auto skia = SkiaSurface::create(*gpu, {.width = 16, .height = 16});
+        REQUIRE(skia);
+        live_limits += skia->gpu_cache_limit();
+        CHECK(idle->gpu_cache_limit() + live_limits <= process_budget);
+        live.push_back(std::move(skia));
+    }
+    auto& waiting = live.back();
+    REQUIRE(waiting->gpu_cache_limit() == 0);
+    idle.reset();
+
+    REQUIRE(gpu->begin_frame());
+    auto* canvas = waiting->begin_frame();
+    REQUIRE(canvas);
+    canvas->fill_rect(0, 0, 16, 16);
+    REQUIRE(waiting->end_frame() == vellum::render::FrameOutcome::offscreen);
+    CHECK(waiting->gpu_cache_limit() > 0);
+    CHECK(live_limits + waiting->gpu_cache_limit() <= process_budget);
+    gpu->end_frame();
+}
+
+FRAMEWORK_TEST(dawn_pressure_callback_survives_editor_teardown_with_live_device_reference) {
+    auto gpu = GpuSurface::create_dawn();
+    REQUIRE(gpu && gpu->initialize({.width = 32, .height = 32}));
+    auto skia = SkiaSurface::create(*gpu, {.width = 32, .height = 32});
+    REQUIRE(skia);
+    const auto limit = skia->gpu_cache_limit();
+    auto old_device = *static_cast<wgpu::Device*>(gpu->dawn_device_handle());
+    auto old_instance = *static_cast<wgpu::Instance*>(gpu->dawn_instance_handle());
+
+    old_device.InjectError(wgpu::ErrorType::OutOfMemory, "pressure before editor teardown");
+    REQUIRE(gpu->begin_frame());
+    REQUIRE(skia->begin_frame() == nullptr);
+    CHECK(skia->last_frame_outcome() == vellum::render::FrameOutcome::recreate);
+    CHECK(skia->gpu_cache_limit() == limit / 2);
+    skia.reset();
+    gpu.reset();
+
+    auto replacement = GpuSurface::create_dawn();
+    REQUIRE(replacement && replacement->initialize({.width = 32, .height = 32}));
+    auto fresh = SkiaSurface::create(*replacement, {.width = 32, .height = 32});
+    REQUIRE(fresh);
+    std::thread late_error([&] {
+        old_device.InjectError(wgpu::ErrorType::OutOfMemory, "pressure after editor teardown");
+        old_instance.ProcessEvents();
+    });
+    late_error.join();
+    old_device = nullptr;
+    old_instance.ProcessEvents();
+
+    REQUIRE(replacement->begin_frame());
+    auto* canvas = fresh->begin_frame();
+    REQUIRE(canvas);
+    canvas->set_fill_color(vellum::canvas::Color::rgba8(255, 0, 0));
+    canvas->fill_rect(0, 0, 32, 32);
+    REQUIRE(fresh->end_frame() == vellum::render::FrameOutcome::offscreen);
+    replacement->end_frame();
+    std::vector<std::uint8_t> pixels;
+    std::uint32_t width = 0, height = 0;
+    REQUIRE(fresh->read_current_rgba(pixels, width, height));
+    REQUIRE(width == 32 && height == 32);
+    CHECK(pixel_is(pixels, width, 16, 16, 255, 0, 0));
+    CHECK(fresh->gpu_cache_limit() == limit);
+}
+
+FRAMEWORK_TEST(editor_frame_recreates_graphite_after_dawn_device_loss) {
+    auto gpu = GpuSurface::create_dawn();
+    REQUIRE(gpu);
+    GpuSurface::Config config{};
+    config.width = 32;
+    config.height = 32;
+    REQUIRE(gpu->initialize(config));
+    auto skia = SkiaSurface::create(*gpu, {.width = 32, .height = 32});
+    REQUIRE(skia);
+    REQUIRE(skia->set_persistent_scene(true));
+
+    const auto draw = [&] {
+        REQUIRE(gpu->begin_frame());
+        auto* canvas = skia->begin_frame();
+        REQUIRE(canvas);
+        REQUIRE(skia->requires_full_repaint());
+        canvas->set_fill_color(vellum::canvas::Color::rgba8(255, 0, 0));
+        canvas->fill_rect(0, 0, 32, 32);
+        const auto outcome = skia->end_frame();
+        gpu->end_frame();
+        return outcome;
+    };
+    REQUIRE(draw() == vellum::render::FrameOutcome::offscreen);
+    REQUIRE_FALSE(skia->requires_full_repaint());
+    auto* device = static_cast<wgpu::Device*>(gpu->dawn_device_handle());
+    device->ForceLoss(wgpu::DeviceLostReason::Unknown, "editor recovery test");
+    auto* instance = static_cast<wgpu::Instance*>(gpu->dawn_instance_handle());
+    instance->ProcessEvents();
+
+    REQUIRE(draw() == vellum::render::FrameOutcome::offscreen);
+    std::vector<uint8_t> pixels;
+    std::uint32_t width = 0, height = 0;
+    REQUIRE(skia->read_current_rgba(pixels, width, height));
+    REQUIRE(width == 32 && height == 32);
+    REQUIRE(pixel_is(pixels, width, 16, 16, 255, 0, 0));
+}
+#endif
 
 } // namespace
 
