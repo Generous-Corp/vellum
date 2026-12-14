@@ -25,6 +25,7 @@
 #include <vellum/view/theme_contrast.hpp>
 
 #include "design_import_designmd_schema.hpp"
+#include "design_ir_helpers.hpp"
 
 #include <yaml-cpp/yaml.h>
 
@@ -93,7 +94,7 @@ std::optional<float> parse_dimension(const std::string& raw) {
     if (!std::regex_match(raw, m, re)) return std::nullopt;
     float value = 0.0f;
     try {
-        value = std::stof(m[1]);
+        value = static_cast<float>(c_stod(m[1].str()));
     } catch (const std::exception&) {
         return std::nullopt;
     }
@@ -150,7 +151,7 @@ bool parse_color_mix_weight(const std::string& token, bool& is_weight) {
     if (!is_weight) return false;
     if (m[1].length() == 0) return false;
     double pct = 0.0;
-    try { pct = std::stod(token.substr(0, token.size() - 1)); } catch (const std::exception&) { return false; }
+    try { pct = c_stod(token.substr(0, token.size() - 1)); } catch (const std::exception&) { return false; }
     return pct >= 0.0 && pct <= 100.0;
 }
 

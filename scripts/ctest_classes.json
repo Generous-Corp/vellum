@@ -74,6 +74,7 @@
       "vellum.framework.design-frame-host-param",
       "vellum.framework.design-import-designmd",
       "vellum.framework.design-import-jsx-runtime",
+      "vellum.framework.design-import-locale",
       "vellum.framework.design-import-react-runtime",
       "vellum.framework.design-ir-assets",
       "vellum.framework.design-ir-assets-exchange",
