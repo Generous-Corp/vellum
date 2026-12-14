@@ -1,6 +1,8 @@
 // The GPU window host keeps a repaint a view asks for from its own paint(): a
 // view that animates that way gets one frame per vsync instead of freezing
-// after its first frame, and a view that asks for nothing stops painting.
+// after its first frame, and a view that asks for nothing stops painting. Once a
+// window's close callback has run it paints nothing more until its loop runs
+// again.
 //
 // The window is created hidden and never ordered in. Its frames come from the
 // hidden-window frame timer, which drives the same frame callback the display
@@ -14,8 +16,10 @@
 #include <vellum/view/window_host.hpp>
 
 #import <AppKit/AppKit.h>
+#import <objc/message.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -133,6 +137,84 @@ FRAMEWORK_TEST(an_idle_view_stops_painting) {
                 root.paints - settled);
     CHECK(settled >= 1);
     CHECK(root.paints - settled <= 1);
+    host.reset();
+}
+
+// Counts paints, and the ones that land after its owner released it.
+class CloseProbe : public View {
+public:
+    void paint(vellum::canvas::Canvas&) override {
+        ++paints;
+        if (released) ++paints_after_release;
+    }
+    std::atomic<int> paints{0};
+    std::atomic<bool> released{false};
+    std::atomic<int> paints_after_release{0};
+};
+
+FRAMEWORK_TEST(a_closed_window_paints_nothing_until_its_loop_runs_again) {
+    [NSApplication sharedApplication];
+    CloseProbe root;
+    WindowOptions options;
+    options.title = "closed window";
+    options.width = 200;
+    options.height = 100;
+    options.use_gpu = true;
+    options.initially_hidden = true;
+    options.secondary_window = true; // closing it leaves the app loop to the test
+    auto host = WindowHost::create(root, options);
+    CHECK(host != nullptr);
+    if (!host) return;
+    CHECK(host->is_gpu_backed());
+    root.set_bounds({0, 0, 200, 100});
+
+    // The close callback releases the tree's owner, as a standalone's does.
+    CloseProbe* probe = &root;
+    host->set_close_callback([probe] { probe->released = true; });
+    NSWindow* window = (__bridge NSWindow*)host->native_window_handle();
+    id delegate = window.delegate;
+    CHECK(delegate != nil);
+
+    // A repaint request every 20 ms keeps the frame gate open, so only a host
+    // that stopped its frame sources can stay quiet.
+    WindowHost* raw = host.get();
+    NSTimer* requests = [NSTimer scheduledTimerWithTimeInterval:0.02
+                                                        repeats:YES
+                                                          block:^(NSTimer*) { raw->repaint(); }];
+    __block int paints_at_close = -1;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        paints_at_close = probe->paints.load();
+        reinterpret_cast<BOOL (*)(id, SEL, NSWindow*)>(objc_msgSend)(delegate, @selector(windowShouldClose:),
+                                                                      window);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        [requests invalidate];
+        stop_application();
+    });
+    host->run_event_loop_until([] { return true; });
+    [requests invalidate];
+
+    std::printf("closed window: %d paint(s) before close, %d total, %d after release\n", paints_at_close,
+                root.paints.load(), root.paints_after_release.load());
+    CHECK(root.released.load());
+    // Control: the same instrument saw frames paint while the window was open.
+    CHECK(paints_at_close > 0);
+    CHECK(root.paints.load() == paints_at_close);
+    CHECK(root.paints_after_release.load() == 0);
+
+    // Control in the other direction: entering the loop again drives frames
+    // for the same window, so the quiet above was the close's doing.
+    root.released = false;
+    NSTimer* again = [NSTimer scheduledTimerWithTimeInterval:0.02
+                                                     repeats:YES
+                                                       block:^(NSTimer*) { raw->repaint(); }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        [again invalidate];
+        stop_application();
+    });
+    host->run_event_loop_until([] { return true; });
+    [again invalidate];
+    CHECK(root.paints.load() > paints_at_close);
     host.reset();
 }
 
