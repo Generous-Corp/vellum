@@ -576,7 +576,7 @@ bool clip_child_view_in_host(NSView* container,
 
 }  // namespace vellum::view::mac_geometry
 
-// ── PULP_TEST_POINTER_DRAG parsing ───────────────────────────────────────────
+// ── Synthetic pointer-drag parsing ───────────────────────────────────────────
 //
 // Syntax, accepted spellings, and the normalized-coordinate convention are
 // documented on the declaration in window_host_mac_internal.hpp. Kept a free
