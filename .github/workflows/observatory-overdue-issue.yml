@@ -3,8 +3,7 @@
 # kept current with the overdue list, closed once none is overdue. It runs the
 # default branch's code with GITHUB_TOKEN, which can write issues and nothing
 # else in this workflow. It also warns, in a second issue, about events
-# within 24 hours of their deadline, and a third (label owner-decision) naming
-# the unclassified events that have used 75% of their window, with the ruling line.
+# within 24 hours of their deadline.
 name: Observatory overdue issue
 
 on:
