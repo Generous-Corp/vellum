@@ -39,6 +39,8 @@ EXPECTED_RUNNERS = {
         '["ubuntu-latest"]',
     ),
     "observatory-overdue-issue.yml": ("__hosted__", "ubuntu-latest"),
+    "offgate-heartbeat.yml": ("__hosted__", "ubuntu-latest"),
+    "offgate-report.yml": ("__hosted__", "ubuntu-latest"),
     "product-quality.yml": (
         "VELLUM_LINUX_RUNS_ON_JSON",
         '["ubuntu-latest"]',
