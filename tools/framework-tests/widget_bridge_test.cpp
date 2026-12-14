@@ -1048,8 +1048,11 @@ FRAMEWORK_TEST(per_axis_scroll_offsets_read_back_the_native_offset) {
     h.bridge.load_script("scrollToY('s', 10);");
     CHECK(sv->scroll_offset_x() == 30.0f);
     CHECK(sv->scroll_offset_y() == 10.0f);
-    CHECK(h.js_string("getScrollOffset('s').maxX") == "300");
-    CHECK(h.js_string("getScrollOffset('s').maxY") == "900");
+    // A write past the end stops at the end of the content.
+    h.bridge.load_script("scrollToX('s', 99999);");
+    CHECK(sv->scroll_offset_x() == 300.0f);
+    CHECK(sv->scroll_offset_y() == 10.0f);
+    h.bridge.load_script("scrollToX('s', 30);");
 
     // Absolute and relative scrolling still move both axes.
     h.bridge.load_script("scrollTo('s', 5, 6);");
@@ -1059,7 +1062,7 @@ FRAMEWORK_TEST(per_axis_scroll_offsets_read_back_the_native_offset) {
     CHECK(sv->scroll_offset_x() == 6.0f);
     CHECK(sv->scroll_offset_y() == 8.0f);
 
-    CHECK(h.js_string("getScrollOffset('nope')") == "null");
+    CHECK(h.js_string("typeof getScrollOffset('nope')") == "undefined");
 }
 
 // The DOM scrollTop / scrollLeft read the native offset and write one axis.

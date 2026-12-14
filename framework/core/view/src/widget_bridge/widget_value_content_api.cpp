@@ -177,16 +177,14 @@ void BridgeRegistrars::register_widget_value_content_api(WidgetBridge& self) {
         return choc::value::Value();
     });
 
-    // getScrollOffset(id) -> {x, y, maxX, maxY}, or null for an unknown id. A
-    // view that does not scroll reports 0 for all four.
+    // getScrollOffset(id) -> {x, y}, or undefined for an unknown id. A view
+    // that does not scroll reports 0 for both.
     register_bridge_function(api, "getScrollOffset", [scroll_view_of](choc::javascript::ArgumentList args) {
         auto* v = scroll_view_of(args.get<std::string>(0, ""));
         if (!v) return choc::value::Value();
         auto result = choc::value::createObject("");
         result.addMember("x", static_cast<double>(v->scroll_offset_x()));
         result.addMember("y", static_cast<double>(v->scroll_offset_y()));
-        result.addMember("maxX", static_cast<double>(v->max_scroll_offset_x()));
-        result.addMember("maxY", static_cast<double>(v->max_scroll_offset_y()));
         return result;
     });
 
