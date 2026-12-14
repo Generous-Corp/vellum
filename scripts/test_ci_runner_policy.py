@@ -1244,7 +1244,7 @@ def _check_run_post_present(code: str) -> bool:
     for line in code.splitlines():
         if "/check-runs" not in line:
             continue
-        if re.search(r"\b(?:-X|--request|--method)\s*=?\s*POST\b", line, re.I):
+        if re.search(r"(?:^|\s)(?:-X|--request|--method)\s*=?\s*POST\b", line, re.I):
             return True
         if re.search(r"\bPOST\b[^\n]*?/check-runs(?:[?/'\"\s]|$)", line, re.I):
             return True
@@ -5108,6 +5108,11 @@ class ReviewVerdictProducerTests(unittest.TestCase):
         self.assertTrue(self.problems(
             "on:\n  pull_request:\njobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n"
             '      - run: gh api --method POST "repos/$R/check-runs?query=1"\n'))
+
+    def test_a_compact_curl_post_to_a_check_run_endpoint_is_still_a_write(self) -> None:
+        self.assertTrue(self.problems(
+            "on:\n  pull_request:\njobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n"
+            '      - run: curl -XPOST "https://api.github.com/repos/$R/check-runs?query=1"\n'))
 
     def test_an_allowed_status_poster_cannot_change_its_context(self) -> None:
         body = (WORKFLOWS / "release-path-review.yml").read_text(encoding="utf-8")
