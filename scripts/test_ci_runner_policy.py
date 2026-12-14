@@ -1134,29 +1134,89 @@ def tracing_step_run() -> str:
     raise AssertionError(f"gpu-macos.yml has no step named {TRACING_STEP}")
 
 
+class ParserUnavailable(RuntimeError):
+    """No YAML parser is available, so a workflow cannot be verified."""
+
+
+class UnsafeWorkflowYaml(ValueError):
+    """The workflow is valid YAML but uses a form this policy refuses to read."""
+
+
 REVIEW_VERDICT_PRODUCERS = {"review-verdict.yml", "review-verdict-merge-group.yml"}
-# Workflows that may post a commit status, with the exact context each one is
-# allowed to report.  These are checked below; they are not blanket exemptions.
-STATUS_POSTER_CONTEXTS = {
-    "framework-trusted-verify.yml": "framework-trusted-verify",
-    "release-path-review.yml": "release-path-review",
+# The only jobs that hold a credential able to write commit statuses or check
+# runs: GITHUB_TOKEN with workflow- or job-level `statuses: write`,
+# `checks: write`, `write-all`, or no `permissions` at all (the repository
+# default); an App token minted without a scope that rules both out; or any
+# secret other than GITHUB_TOKEN outside the reviewed App-token action's
+# inputs, since this file cannot tell what a secret can do. Each entry pins the sha256 of the job's parsed definition and
+# the workflow-level keys it inherits (see holder_digest), so a holder cannot
+# gain a second status route, a built context or a new client without this
+# table changing in the same diff. A failing digest prints the new value.
+STATUS_OR_CHECK_WRITERS = {
+    ("framework-trusted-verify.yml", "framework-trusted-judge"):
+        "2a9c1a3f6c998e89c7d0aa8811f3056e01b7e1ffe2519c3f8f5f4345434010ed",
+    ("release-path-review.yml", "judge"):
+        "7e660d573096f33bce1ea3c0a21e9a12b4426bee7989e95c5a375637256e8a29",
+    ("authority-activation.yml", "authority-active"):
+        "62f6a9c6ee8d8c9d67583db01954f72162350706984a3ee9153f2113ef4ee50c",
+    ("readme-quick-start.yml", "clean-release"):
+        "92589d40a8337d314e1dc8344ed9f0fc7f32e0b69af3295e45afd6d56ffe0c3d",
+    ("release-tag.yml", "sign-dry-run-tag"):
+        "c43ce47050c98c7dded180f7d627be973cf25af0480f9d408e6d99b88fa4c2c4",
+    ("release-tag.yml", "sign-release-tag"):
+        "92b5f7a772248ebcca07ffb2dd71259d1978ada7210e771795efb1bbcf200c59",
+    ("review-verdict.yml", "review-verdict"):
+        "b208bd77b97b8bee19be4d9640900c6f3994604b16364e4d547370639646c622",
 }
-# The review-verdict workflow delegates its status write to this pinned,
-# reviewed Shipyard script rather than spelling the context in the workflow.
-REVIEW_VERDICT_STATUS_RULE = {
-    "repository: danielraffel/Shipyard",
-    "ref: 44721a9f214e7836073165f66aa7bd9d26ec014d",
-    '"${{ steps.python.outputs.python-path }}" scripts/review_verdict_status.py',
-}
+# Jobs that may call a reusable workflow. A called workflow runs with the
+# caller's token, so none is allowed until it is reviewed here.
+REUSABLE_WORKFLOW_CALLERS: set[tuple[str, str]] = set()
 # Dynamic job names are allowed only when their complete template is reviewed.
-# A set of workflow/job names alone would let a later edit change the expression
-# without being noticed.
 REVIEWED_JOB_NAME_TEMPLATES = {
     ("sdk-release.yml", "validate-sdk-artifacts"): "validate-sdk-artifacts (${{ matrix.platform }})",
     ("windows.yml", "windows"): "Windows MSVC (${{ matrix.arch }})",
     ("rmlui.yml", "rmlui-cpu"): "rmlui CPU renderer (${{ matrix.name }})",
 }
 PR_CONTROLLED_EVENTS = {"pull_request", "merge_group"}
+TOKEN_SCOPES = {
+    "actions", "attestations", "checks", "contents", "deployments", "discussions",
+    "id-token", "issues", "models", "packages", "pages", "pull-requests",
+    "repository-projects", "security-events", "statuses",
+}
+TOKEN_LEVELS = {"read", "write", "none"}
+WRITE_SCOPES = ("statuses", "checks")
+APP_TOKEN_ACTION = "actions/create-github-app-token"
+# The reviewed App-token action. Its `with:` inputs are the only place an App
+# id or key secret may appear without making the job a credential holder; the
+# token it mints is judged by its `permission-*` scope instead.
+APP_TOKEN_USES = f"{APP_TOKEN_ACTION}@1b10c78c7865c340bc4f6099eb2f838309f1e8c3"
+SECRET_REFERENCE = re.compile(r"\bsecrets\b(?:\.([A-Za-z_][A-Za-z0-9_-]*))?", re.I)
+NO_PERMISSIONS = object()
+
+# Psych (Ruby's YAML) is the fallback parser where PyYAML is not installed. It
+# refuses the same forms the PyYAML path refuses, then prints the document as JSON.
+_PSYCH_STRICT_LOAD = r"""
+text = STDIN.read
+stream = Psych.parse_stream(text)
+abort("expected exactly one YAML document") unless stream.children.length == 1
+walk = lambda do |node|
+  abort("YAML alias") if node.is_a?(Psych::Nodes::Alias)
+  abort("YAML anchor") if node.respond_to?(:anchor) && node.anchor
+  abort("explicit YAML tag") if node.respond_to?(:tag) && node.tag
+  if node.is_a?(Psych::Nodes::Mapping)
+    seen = {}
+    node.children.each_slice(2) do |key, _value|
+      abort("non-scalar mapping key") unless key.is_a?(Psych::Nodes::Scalar)
+      abort("YAML merge key") if key.value == "<<" && key.plain
+      abort("duplicate mapping key #{key.value}") if seen[key.value]
+      seen[key.value] = true
+    end
+  end
+  (node.children || []).each { |child| walk.call(child) }
+end
+walk.call(stream.children[0])
+puts JSON.generate(YAML.safe_load(text))
+"""
 
 
 def strip_yaml_comment(line: str) -> str:
@@ -1178,136 +1238,254 @@ def workflow_texts() -> dict[str, str]:
             for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])}
 
 
-def _job_name_lines(job: str) -> list[str]:
-    """Return job-level name lines, including multiline scalar content."""
-    lines = job.splitlines()
-    result: list[str] = []
-    for index, line in enumerate(lines):
-        if not re.match(r"^    name:", line):
+def _normalize_keys(value):
+    """Mapping keys as strings, as Psych prints them (the bare `on` key is
+    the boolean true in YAML 1.1), so both parsers yield the same document."""
+    if isinstance(value, dict):
+        return {(str(key).lower() if isinstance(key, bool) else str(key)): _normalize_keys(item)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize_keys(item) for item in value]
+    return value
+
+
+def _pyyaml_strict_load(yaml, text: str):
+    for event in yaml.parse(text, Loader=yaml.SafeLoader):
+        if isinstance(event, yaml.AliasEvent):
+            raise UnsafeWorkflowYaml("YAML alias")
+        if getattr(event, "anchor", None) is not None:
+            raise UnsafeWorkflowYaml("YAML anchor")
+        if getattr(event, "tag", None) is not None:
+            raise UnsafeWorkflowYaml("explicit YAML tag")
+    nodes = list(yaml.compose_all(text, Loader=yaml.SafeLoader))
+    if len(nodes) != 1:
+        raise UnsafeWorkflowYaml("expected exactly one YAML document")
+    pending = [nodes[0]]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, yaml.MappingNode):
+            seen = set()
+            for key, item in node.value:
+                if not isinstance(key, yaml.ScalarNode):
+                    raise UnsafeWorkflowYaml("non-scalar mapping key")
+                if key.tag == "tag:yaml.org,2002:merge":
+                    raise UnsafeWorkflowYaml("YAML merge key")
+                if key.value in seen:
+                    raise UnsafeWorkflowYaml(f"duplicate mapping key {key.value}")
+                seen.add(key.value)
+                pending.extend((key, item))
+        elif isinstance(node, yaml.SequenceNode):
+            pending.extend(node.value)
+    return yaml.safe_load(text)
+
+
+def load_workflow_strict(text: str, *, allow_pyyaml: bool = True):
+    """The parsed workflow, refusing anchors, aliases, merge keys, explicit tags,
+    duplicate keys and multiple documents: forms that could make what this check
+    reads differ from what Actions runs. Raises ParserUnavailable with no parser,
+    UnsafeWorkflowYaml for a refused form and ValueError for invalid YAML."""
+    yaml = None
+    if allow_pyyaml:
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+    if yaml is not None:
+        try:
+            doc = _pyyaml_strict_load(yaml, text)
+        except yaml.YAMLError as error:
+            raise ValueError(str(error)) from error
+    else:
+        ruby = shutil.which("ruby")
+        if ruby is None:
+            raise ParserUnavailable("neither PyYAML nor ruby is available to parse the workflow")
+        done = subprocess.run([ruby, "-ryaml", "-rjson", "-e", _PSYCH_STRICT_LOAD],
+                              input=text, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            raise UnsafeWorkflowYaml(done.stderr.strip() or "Psych refused the workflow")
+        doc = json.loads(done.stdout)
+    return _normalize_keys(doc)
+
+
+def _grants_write(permissions, where: str) -> tuple[bool, list[str]]:
+    """Whether a GITHUB_TOKEN `permissions` value can write statuses or checks.
+    Anything this cannot read is a problem, never a pass."""
+    if permissions is NO_PERMISSIONS:
+        return True, []  # the repository default, which this file cannot see
+    if permissions == "write-all":
+        return True, []
+    if permissions == "read-all":
+        return False, []
+    if not isinstance(permissions, dict):
+        return True, [f"{where}: unreadable permissions {permissions!r}"]
+    problems = []
+    for scope, level in permissions.items():
+        if scope not in TOKEN_SCOPES or not isinstance(level, str) or level not in TOKEN_LEVELS:
+            problems.append(f"{where}: unreadable permission {scope!r}: {level!r}")
+    if problems:
+        return True, problems
+    return any(permissions.get(scope) == "write" for scope in WRITE_SCOPES), []
+
+
+def _app_token_writers(steps, where: str) -> tuple[bool, list[str]]:
+    """Whether any step mints an App token that could write statuses or checks.
+    A token minted with no `permission-*` input carries every App permission."""
+    if steps is None:
+        return False, []
+    if not isinstance(steps, list):
+        return True, [f"{where}: steps are not a list"]
+    holds, problems = False, []
+    for step in steps:
+        if not isinstance(step, dict):
+            return True, [f"{where}: a step is not a mapping"]
+        if step.get("uses") != APP_TOKEN_USES:
             continue
-        result.append(line)
-        value = line.split(":", 1)[1].strip()
-        if value.startswith(("|", ">")):
-            for following in lines[index + 1:]:
-                if following.strip() and indent_of(following) <= 4:
-                    break
-                result.append(following)
-    return result
+        inputs = step.get("with") or {}
+        if not isinstance(inputs, dict):
+            return True, [f"{where}: App token inputs are not a mapping"]
+        scoped = {key: value for key, value in inputs.items() if key.startswith("permission-")}
+        if not scoped or any(scoped.get(f"permission-{scope}") not in (None, "read", "none")
+                             for scope in WRITE_SCOPES):
+            holds = True
+    return holds, problems
 
 
-def _status_poster_problems(name: str, code: str) -> list[str]:
-    """Validate the exact status context for an explicitly allowed poster."""
-    if name == "review-verdict.yml":
-        missing = sorted(REVIEW_VERDICT_STATUS_RULE - {
-            line.strip() for line in code.splitlines()
-            if line.strip()
-        })
-        problems = [f"{name}: pinned review-verdict poster is missing {item!r}" for item in missing]
-        # This workflow delegates the write to the pinned script.  A direct or
-        # second API route would bypass that reviewed context and is rejected.
-        if re.search(r"/statuses/|/check-runs|\b(?:gh\s+api|curl\b)|\bgraphql\b|create(?:CommitStatus|CheckRun)", code):
-            problems.append(f"{name}: has an unreviewed direct status/check-run route")
-        return problems
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
 
-    expected = STATUS_POSTER_CONTEXTS.get(name)
-    if expected is None:
-        return [f"{name}: posts a commit status"]
-    contexts = re.findall(r'"context"\s*:\s*"([^"]*)"|(?:^|\s)-f\s+context=([^\s\\]+)', code)
-    rendered = [json_value or shell_value for json_value, shell_value in contexts]
-    # A second route, GraphQL mutation, or a shell-built context is outside the
-    # reviewed fixed-context shape even when the expected literal also remains.
-    if rendered != [expected] or code.count("/statuses/") != 1:
-        return [f"{name}: status context must be exactly {expected!r}, got {rendered!r}"]
-    for assignment in re.finditer(r'\bcontext\s*=\s*"?([^"\s\\]+)', code):
-        if not code[max(0, assignment.start() - 4):assignment.start()].endswith("-f "):
-            return [f"{name}: status context must use the reviewed fixed route"]
-    if name == "framework-trusted-verify.yml":
-        if re.search(r"\b(?:gh\s+api|graphql)\b|create(?:CommitStatus|CheckRun)|/check-runs", code):
-            return [f"{name}: has an unreviewed direct status/check-run route"]
-    elif name == "release-path-review.yml":
-        if code.count("gh api --method POST") != 1 or re.search(
-            r"\bcurl\b|\bgraphql\b|create(?:CommitStatus|CheckRun)|/check-runs", code
-        ):
-            return [f"{name}: has an unreviewed direct status/check-run route"]
-    if any("${{" in value or "$" in value for value in rendered):
-        return [f"{name}: status context must not be expression-derived"]
+
+def _secret_holder(doc: dict, body: dict, where: str) -> tuple[bool, list[str]]:
+    """Whether a job can reach a secret other than GITHUB_TOKEN, outside the
+    reviewed App-token action's inputs. Indexed or whole-context reads such as
+    secrets[format(...)] or toJSON(secrets) cannot be resolved: a problem."""
+    scanned = [doc.get("env"), doc.get("defaults")]
+    for key, item in body.items():
+        if key != "steps":
+            scanned.append({key: item})
+    steps = body.get("steps")
+    for step in steps if isinstance(steps, list) else [steps]:
+        if isinstance(step, dict) and step.get("uses") == APP_TOKEN_USES:
+            scanned.append({key: item for key, item in step.items() if key != "with"})
+        else:
+            scanned.append(step)
+    holds, problems = False, []
+    for text in _strings(scanned):
+        for match in SECRET_REFERENCE.finditer(text):
+            if match.group(1) is None:
+                problems.append(f"{where}: reads secrets without naming one ({text.strip()[:60]!r})")
+            elif match.group(1).upper() != "GITHUB_TOKEN":
+                holds = True
+    return holds or bool(problems), problems
+
+
+def holder_digest(doc: dict, job: str) -> str:
+    """sha256 of a job's parsed definition and the workflow keys it inherits."""
+    pinned = {"job": doc["jobs"][job],
+              **{key: doc.get(key) for key in ("true", "on", "permissions", "env", "defaults")}}
+    canonical = json.dumps(pinned, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def status_or_check_writers(doc: dict, name: str) -> tuple[set[tuple[str, str]], list[str]]:
+    """The (workflow, job) pairs holding a credential that can, or might, write
+    statuses or checks."""
+    holders, problems = set(), []
+    workflow_permissions = doc.get("permissions", NO_PERMISSIONS)
+    for job, body in doc["jobs"].items():
+        where = f"{name}: job {job}"
+        token, token_problems = _grants_write(body.get("permissions", workflow_permissions), where)
+        app, app_problems = _app_token_writers(body.get("steps"), where)
+        secret, secret_problems = _secret_holder(doc, body, where)
+        problems += token_problems + app_problems + secret_problems
+        if token or app or secret:
+            holders.add((name, job))
+    return holders, problems
+
+
+def _job_name_problems(name: str, job: str, body: dict) -> list[str]:
+    """The check name a job reports is its `name`, or its id when it has none."""
+    check_name = body.get("name", job)
+    if not isinstance(check_name, str):
+        return [f"{name}: job {job} has a non-string name {check_name!r}"]
+    if name in REVIEW_VERDICT_PRODUCERS:
+        if job != "review-verdict" or body.get("name") != "review-verdict":
+            return [f"{name}: producer job {job} must be named exactly review-verdict"]
+        return []
+    if "${{" in check_name:
+        if REVIEWED_JOB_NAME_TEMPLATES.get((name, job)) != check_name:
+            return [f"{name}: job {job} has an unreviewed expression name"]
+        return []
+    if re.search(r"review[\s_-]*verdict", check_name, re.I):
+        return [f"{name}: job {job} reports a check named {check_name!r}"]
     return []
 
 
-def _check_run_post_present(code: str) -> bool:
-    """Return whether a workflow line posts to the check-runs API.
-
-    Read-only check-run inventory calls commonly carry a query string.  Keep
-    those allowlisted reads usable while rejecting an explicit POST even when
-    the endpoint has query parameters.
-    """
-    normalized = re.sub(r"\\\s*\n\s*", " ", code)
-    for line in normalized.splitlines():
-        if "/check-runs" not in line:
-            continue
-        if re.search(r"(?:^|\s)(?:-X|--request|--method)\s*=?\s*POST\b", line, re.I):
-            return True
-        if re.search(r"\bPOST\b[^\n]*?/check-runs(?:[?/'\"\s]|$)", line, re.I):
-            return True
-    return False
-
-
-def review_verdict_producer_problems(files: dict[str, str]) -> list[str]:
+def review_verdict_producer_problems(files: dict[str, str], *,
+                                     allow_pyyaml: bool = True) -> list[str]:
     """Every way a workflow outside REVIEW_VERDICT_PRODUCERS could report review-verdict.
 
-    Fails closed: the name in any form outside a comment, a job-level name built from an
-    unreviewed expression, a jobs mapping it cannot split, a status or check-run write
-    outside the reviewed posters, and an App token minted where a pull request controls
-    the workflow's definition are all problems, whether or not they spell the name."""
+    Reads each workflow as parsed YAML, so quoting, flow style and layout cannot
+    hide a key. Fails closed: a workflow it cannot read in full, a credential that
+    can write statuses or checks outside STATUS_OR_CHECK_WRITERS (whatever the
+    job's steps do with it), an allowlisted holder whose definition changed, a
+    reusable-workflow call, a job named for the check, and an App token minted
+    where a pull request controls the workflow's definition are all problems."""
     problems = []
     for name, text in sorted(files.items()):
-        is_review_verdict_producer = name in REVIEW_VERDICT_PRODUCERS
         code = "\n".join(strip_yaml_comment(line) for line in text.splitlines())
-        if not is_review_verdict_producer and re.search(r"review[_-]?verdict", code, re.I):
+        if name not in REVIEW_VERDICT_PRODUCERS and re.search(r"review[_-]?verdict", code, re.I):
             problems.append(f"{name}: names review-verdict")
-        if re.search(r"\bchecks:\s*[\"']?write[\"']?\b|\bwrite-all\b", code, re.I):
-            problems.append(f"{name}: can write check runs")
-        if _check_run_post_present(code):
-            problems.append(f"{name}: creates a check run through the API")
-        if re.search(r"\bstatuses:\s*[\"']?write[\"']?\b|/statuses/", code, re.I):
-            problems.extend(_status_poster_problems(name, code))
-        if "create-github-app-token" in code and workflow_events(text) & PR_CONTROLLED_EVENTS:
-            problems.append(f"{name}: mints an App token in a pull-request-controlled workflow")
         try:
-            jobs = workflow_jobs(code)
-        except AssertionError as error:
-            problems.append(f"{name}: jobs not readable ({error})")
+            doc = load_workflow_strict(text, allow_pyyaml=allow_pyyaml)
+        except (ParserUnavailable, ValueError) as error:
+            problems.append(f"{name}: cannot verify the workflow ({error})")
             continue
-        if is_review_verdict_producer and set(jobs) != {"review-verdict"}:
+        jobs = doc.get("jobs") if isinstance(doc, dict) else None
+        if not isinstance(jobs, dict) or not jobs or not all(
+                isinstance(body, dict) for body in jobs.values()):
+            problems.append(f"{name}: jobs are not a mapping of job mappings")
+            continue
+        events = doc.get("on", doc.get("true"))
+        if isinstance(events, str):
+            events = {events}
+        if not isinstance(events, (dict, list, set)):
+            problems.append(f"{name}: triggers are unreadable")
+            continue
+        if APP_TOKEN_ACTION in code and set(events) & PR_CONTROLLED_EVENTS:
+            problems.append(f"{name}: mints an App token in a pull-request-controlled workflow")
+        if name in REVIEW_VERDICT_PRODUCERS and set(jobs) != {"review-verdict"}:
             problems.append(
-                f"{name}: producer jobs must be exactly ['review-verdict'], got {sorted(jobs)!r}"
-            )
+                f"{name}: producer jobs must be exactly ['review-verdict'], got {sorted(jobs)!r}")
+        holders, holder_problems = status_or_check_writers(doc, name)
+        problems += holder_problems
+        for pair in sorted(holders):
+            expected = STATUS_OR_CHECK_WRITERS.get(pair)
+            if expected is None:
+                problems.append(f"{name}: job {pair[1]} holds a credential that can write statuses or check runs")
+            elif holder_digest(doc, pair[1]) != expected:
+                problems.append(f"{name}: job {pair[1]} holds a credential that can write statuses or check runs and "
+                                f"its definition changed; reviewed digest {expected}, "
+                                f"now {holder_digest(doc, pair[1])}")
         for job, body in jobs.items():
-            name_lines = _job_name_lines(body)
-            if is_review_verdict_producer and job == "review-verdict" and not name_lines:
-                problems.append(f"{name}: producer job review-verdict lacks an explicit name")
-            elif is_review_verdict_producer and job == "review-verdict" and len(name_lines) != 1:
-                problems.append(f"{name}: producer job review-verdict must have one explicit name")
-            if not name_lines:
-                continue
-            first = name_lines[0]
-            value = first.split(":", 1)[1].strip()
-            if value.startswith(("|", ">")):
-                problems.append(f"{name}: job {job} has a multiline name")
-                continue
-            if is_review_verdict_producer:
-                if job != "review-verdict" or value != "review-verdict":
-                    problems.append(f"{name}: producer job {job} has an unreviewed name")
-                    continue
-            if "${{" in "\n".join(name_lines):
-                expected = REVIEWED_JOB_NAME_TEMPLATES.get((name, job))
-                if expected is None or value != expected:
-                    problems.append(f"{name}: job {job} has an unreviewed expression name")
+            if "uses" in body and (name, job) not in REUSABLE_WORKFLOW_CALLERS:
+                problems.append(f"{name}: job {job} calls an unreviewed reusable workflow")
+            problems += _job_name_problems(name, job, body)
     return problems
 
 
-class ParserUnavailable(RuntimeError):
-    """No YAML parser is available, so a workflow cannot be verified."""
+def discovered_status_or_check_writers(files: dict[str, str]) -> set[tuple[str, str]]:
+    holders = set()
+    for name, text in files.items():
+        holders |= status_or_check_writers(load_workflow_strict(text), name)[0]
+    return holders
 
 
 class TracingStepTests(unittest.TestCase):
@@ -5022,131 +5200,304 @@ class BareBracketGuardTests(unittest.TestCase):
 
 
 
+HEADER = "on:\n  pull_request:\n"
+READ_ONLY = "permissions:\n  contents: read\n"
+
+
+def one_job(body: str, *, permissions: str = READ_ONLY, job: str = "post") -> str:
+    """A workflow with one job, `body` indented under it."""
+    return (HEADER + permissions + f"jobs:\n  {job}:\n    runs-on: ubuntu-24.04\n"
+            + textwrap.indent(textwrap.dedent(body), "    "))
+
+
+SPLIT_CHECK_RUN_POST = """\
+steps:
+  - run: |
+      endpoint="repos/$GITHUB_REPOSITORY/check-runs"
+      method=POST
+      gh api --method "$method" "$endpoint" -f name="$(printf review-%s verdict)"
+"""
+ALTERNATE_STATUS_CLIENTS = """\
+steps:
+  - run: |
+      python3 -c 'import os,urllib.request as u; u.urlopen(u.Request(os.environ["U"], b"{}", method="P"+"OST"))'
+      node -e 'fetch(process.env.U, {method: "POST", body: "{}"})'
+"""
+
+
 class ReviewVerdictProducerTests(unittest.TestCase):
-    """Each form a workflow could use to report review-verdict is refused."""
+    """Each form a workflow could use to report review-verdict is refused, read
+    from the parsed YAML rather than from how a line happens to be spelled."""
 
     @staticmethod
     def problems(body: str, name: str = "impostor.yml") -> list[str]:
         return review_verdict_producer_problems({name: body})
 
+    def assertRefused(self, body: str, fragment: str, name: str = "impostor.yml") -> None:
+        found = self.problems(body, name)
+        self.assertTrue(any(fragment in problem for problem in found), found)
+
+    # Job names: a job needs no permission to report a check run named after itself.
+
     def test_a_quoted_job_id(self) -> None:
-        self.assertTrue(self.problems(
-            'on:\n  pull_request:\njobs:\n  "review-verdict":\n    runs-on: ubuntu-24.04\n'
-            '    steps:\n      - run: "true"\n'))
+        self.assertRefused(one_job("steps:\n  - run: 'true'\n", job='"review-verdict"'),
+                           "reports a check named")
 
     def test_a_flow_style_job(self) -> None:
-        self.assertTrue(self.problems(
-            "on:\n  pull_request:\njobs:\n  rv: {runs-on: ubuntu-24.04, name: review-verdict, "
-            "steps: [{run: 'true'}]}\n"))
+        self.assertRefused(
+            HEADER + READ_ONLY + "jobs:\n  rv: {runs-on: ubuntu-24.04, name: review-verdict, "
+            "steps: [{run: 'true'}]}\n", "reports a check named")
 
     def test_a_name_with_a_trailing_comment(self) -> None:
-        self.assertTrue(self.problems(
-            "on:\n  pull_request:\njobs:\n  rv:\n    name: review-verdict  # looks harmless\n"
-            "    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n"))
+        self.assertRefused(one_job("name: review-verdict  # looks harmless\nsteps:\n  - run: 'true'\n"),
+                           "reports a check named")
 
     def test_a_folded_name(self) -> None:
-        self.assertTrue(self.problems(
-            "on:\n  pull_request:\njobs:\n  rv:\n    name: >-\n      review-verdict\n"
-            "    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n"))
-
-    def test_a_producer_cannot_gain_a_folded_job_name(self) -> None:
-        body = (WORKFLOWS / "review-verdict-merge-group.yml").read_text(encoding="utf-8")
-        mutated = body.replace("name: review-verdict", "name: >-\n      review-verdict", 1)
-        self.assertTrue(self.problems(mutated, "review-verdict-merge-group.yml"))
-
-    def test_a_producer_job_name_is_checked_even_when_its_file_is_allowlisted(self) -> None:
-        body = (WORKFLOWS / "review-verdict.yml").read_text(encoding="utf-8")
-        mutated = body.replace("    name: review-verdict\n", "    name: ${{ matrix.name }}\n", 1)
-        self.assertTrue(self.problems(mutated, "review-verdict.yml"))
-
-    def test_a_producer_must_keep_its_explicit_job_name(self) -> None:
-        body = (WORKFLOWS / "review-verdict-merge-group.yml").read_text(encoding="utf-8")
-        mutated = body.replace("    name: review-verdict\n", "", 1)
-        self.assertTrue(self.problems(mutated, "review-verdict-merge-group.yml"))
-
-    def test_a_producer_must_keep_exactly_one_job(self) -> None:
-        body = (WORKFLOWS / "review-verdict-merge-group.yml").read_text(encoding="utf-8")
-        mutated = body + "\n  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n"
-        self.assertTrue(self.problems(mutated, "review-verdict-merge-group.yml"))
+        self.assertRefused(one_job("name: >-\n  Review Verdict\nsteps:\n  - run: 'true'\n"),
+                           "reports a check named")
 
     def test_an_expression_name(self) -> None:
-        self.assertTrue(self.problems(
-            "on:\n  pull_request:\njobs:\n  rv:\n    name: ${{ format('{0}-{1}', 'review', 'verdict') }}\n"
-            "    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n"))
+        self.assertRefused(one_job(
+            "name: ${{ format('{0}-{1}', 'review', 'verdict') }}\nsteps:\n  - run: 'true'\n"),
+            "unreviewed expression name")
+
+    def test_a_quoted_name_key_with_an_expression_value(self) -> None:
+        # r3-f1: a quoted `"name":` key is the same key once parsed.
+        self.assertRefused(one_job(
+            "\"name\": ${{ format('{0}-{1}', 'review', 'verdict') }}\nsteps:\n  - run: 'true'\n"),
+            "unreviewed expression name")
+        self.assertRefused(one_job("'name': \"review-verdict\"\nsteps:\n  - run: 'true'\n"),
+                           "reports a check named")
+
+    def test_a_non_string_name(self) -> None:
+        self.assertRefused(one_job("name: [review, verdict]\nsteps:\n  - run: 'true'\n"),
+                           "non-string name")
 
     def test_a_reviewed_expression_name_is_checked_against_its_template(self) -> None:
         body = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
         mutated = body.replace(
-            "name: validate-sdk-artifacts (${{ matrix.platform }})",
-            "name: ${{ matrix.platform }}",
-            1,
-        )
-        self.assertTrue(self.problems(mutated, "sdk-release.yml"))
+            "name: validate-sdk-artifacts (${{ matrix.platform }})", "name: ${{ matrix.platform }}", 1)
+        self.assertNotEqual(body, mutated)
+        self.assertRefused(mutated, "unreviewed expression name", "sdk-release.yml")
 
-    def test_a_job_hidden_behind_four_space_indentation(self) -> None:
-        self.assertTrue(self.problems(
-            "on:\n  pull_request:\njobs:\n    rv:\n      name: rv\n      runs-on: ubuntu-24.04\n"
-            "      steps:\n        - run: 'true'\n"))
+    def test_a_producer_cannot_gain_a_folded_job_name(self) -> None:
+        body = (WORKFLOWS / "review-verdict-merge-group.yml").read_text(encoding="utf-8")
+        mutated = body.replace("name: review-verdict", "name: >-\n      review-verdict-x", 1)
+        self.assertRefused(mutated, "must be named exactly", "review-verdict-merge-group.yml")
 
-    def test_a_status_posted_through_the_api(self) -> None:
-        self.assertTrue(self.problems(
-            "on:\n  pull_request:\npermissions:\n  statuses: write\njobs:\n  post:\n"
-            "    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
-            '          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f context="$CTX"\n'))
+    def test_a_producer_job_name_is_checked_even_when_its_file_is_allowlisted(self) -> None:
+        body = (WORKFLOWS / "review-verdict.yml").read_text(encoding="utf-8")
+        mutated = body.replace("    name: review-verdict\n", "    name: ${{ matrix.name }}\n", 1)
+        self.assertNotEqual(body, mutated)
+        self.assertRefused(mutated, "must be named exactly", "review-verdict.yml")
 
-    def test_a_check_run_created_through_the_api(self) -> None:
-        self.assertTrue(self.problems(
-            "on:\n  pull_request:\npermissions:\n  checks: write\njobs:\n  post:\n"
-            "    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
-            '          gh api -X POST "repos/$GITHUB_REPOSITORY/check-runs" -f name="$N"\n'))
+    def test_a_producer_must_keep_its_explicit_job_name(self) -> None:
+        body = (WORKFLOWS / "review-verdict-merge-group.yml").read_text(encoding="utf-8")
+        mutated = body.replace("    name: review-verdict\n", "", 1)
+        self.assertNotEqual(body, mutated)
+        self.assertRefused(mutated, "must be named exactly", "review-verdict-merge-group.yml")
 
-    def test_a_quoted_check_permission_is_still_write_access(self) -> None:
-        self.assertTrue(self.problems(
-            "on:\n  pull_request:\npermissions:\n  checks: \"write\"\njobs:\n  post:\n"
-            "    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n"))
+    def test_a_producer_must_keep_exactly_one_job(self) -> None:
+        body = (WORKFLOWS / "review-verdict-merge-group.yml").read_text(encoding="utf-8")
+        mutated = body + "\n  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n"
+        self.assertRefused(mutated, "producer jobs must be exactly", "review-verdict-merge-group.yml")
 
-    def test_a_post_to_a_queried_check_run_endpoint_is_still_a_write(self) -> None:
-        self.assertTrue(self.problems(
-            "on:\n  pull_request:\njobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n"
-            '      - run: gh api --method POST "repos/$R/check-runs?query=1"\n'))
+    # Credentials: outside the allowlist no job may hold a token that can write
+    # statuses or check runs, whatever its steps do with it.
 
-    def test_a_compact_curl_post_to_a_check_run_endpoint_is_still_a_write(self) -> None:
-        self.assertTrue(self.problems(
-            "on:\n  pull_request:\njobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n"
-            '      - run: curl -XPOST "https://api.github.com/repos/$R/check-runs?query=1"\n'))
+    def test_quoted_permission_keys_grant_write(self) -> None:
+        # r3-f2, at workflow level, at job level, and in flow style.
+        for scope in ("statuses", "checks"):
+            with self.subTest(scope=scope):
+                self.assertRefused(one_job("steps:\n  - run: 'true'\n",
+                                           permissions=f'permissions:\n  "{scope}": "write"\n'),
+                                   "can write statuses or check runs")
+                self.assertRefused(one_job(f"permissions:\n  '{scope}': write\nsteps:\n  - run: 'true'\n"),
+                                   "can write statuses or check runs")
+                self.assertRefused(one_job("steps:\n  - run: 'true'\n",
+                                           permissions=f'permissions: {{"{scope}": "write"}}\n'),
+                                   "can write statuses or check runs")
 
-    def test_a_line_wrapped_check_run_post_is_still_a_write(self) -> None:
-        self.assertTrue(self.problems(
-            "on:\n  pull_request:\njobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n"
-            "      - run: |\n"
-            "          gh api --method POST \\\n"
-            '            "repos/$R/check-runs?query=1"\n'))
+    def test_write_all_and_the_default_token_grant_write(self) -> None:
+        self.assertRefused(one_job("steps:\n  - run: 'true'\n", permissions="permissions: write-all\n"),
+                           "can write statuses or check runs")
+        self.assertRefused(one_job("permissions: write-all\nsteps:\n  - run: 'true'\n"),
+                           "can write statuses or check runs")
+        # No permissions anywhere: the repository default, which can be write.
+        self.assertRefused(one_job("steps:\n  - run: 'true'\n", permissions=""),
+                           "can write statuses or check runs")
+
+    def test_a_job_level_grant_replaces_a_read_only_workflow(self) -> None:
+        self.assertRefused(one_job("permissions:\n  statuses: write\nsteps:\n  - run: 'true'\n"),
+                           "can write statuses or check runs")
+
+    def test_an_unreadable_permission_fails_closed(self) -> None:
+        for permissions in ("permissions: write\n", "permissions:\n  statuses: admin\n",
+                            "permissions:\n  Statuses: write\n", "permissions:\n  statuses: [write]\n"):
+            with self.subTest(permissions=permissions):
+                self.assertRefused(one_job("steps:\n  - run: 'true'\n", permissions=permissions),
+                                   "unreadable permission")
+
+    def test_a_split_check_run_post_fails_on_its_permission(self) -> None:
+        # r3-f3: the command shape is irrelevant once the token may write...
+        self.assertRefused(one_job("permissions:\n  checks: write\n" + SPLIT_CHECK_RUN_POST),
+                           "can write statuses or check runs")
+        self.assertRefused(one_job(SPLIT_CHECK_RUN_POST, permissions=""),
+                           "can write statuses or check runs")
+        # ...and a token without the permission cannot create the check at all.
+        self.assertEqual(self.problems(one_job(SPLIT_CHECK_RUN_POST)), [])
+
+    def test_alternate_status_clients_fail_on_their_permission(self) -> None:
+        # r3-f4 outside the allowlist: Python, Node and fetch need the same token.
+        self.assertRefused(one_job("permissions:\n  statuses: write\n" + ALTERNATE_STATUS_CLIENTS),
+                           "can write statuses or check runs")
+        self.assertEqual(self.problems(one_job(ALTERNATE_STATUS_CLIENTS)), [])
+
+    def test_an_allowlisted_holder_cannot_gain_an_alternate_client(self) -> None:
+        # r3-f4 inside the allowlist: the holder's whole definition is pinned.
+        body = (WORKFLOWS / "release-path-review.yml").read_text(encoding="utf-8")
+        anchor = "    steps:\n"
+        self.assertIn(anchor, body)
+        planted = anchor + textwrap.indent(
+            "- run: python3 -c 'print(1)'  # stands in for a POST to /statuses/\n", "      ")
+        self.assertRefused(body.replace(anchor, planted, 1), "its definition changed",
+                           "release-path-review.yml")
 
     def test_an_allowed_status_poster_cannot_change_its_context(self) -> None:
         body = (WORKFLOWS / "release-path-review.yml").read_text(encoding="utf-8")
         mutated = body.replace("-f context=release-path-review", "-f context=\"$CTX\"", 1)
-        self.assertTrue(self.problems(mutated, "release-path-review.yml"))
+        self.assertNotEqual(body, mutated)
+        self.assertRefused(mutated, "its definition changed", "release-path-review.yml")
 
-    def test_an_allowed_status_poster_cannot_add_a_second_route(self) -> None:
+    def test_an_allowed_holder_cannot_be_widened_by_its_workflow(self) -> None:
         body = (WORKFLOWS / "framework-trusted-verify.yml").read_text(encoding="utf-8")
-        mutated = body + "\n# planted alternate route\nurl=/statuses/\n"
-        self.assertTrue(self.problems(mutated, "framework-trusted-verify.yml"))
+        mutated = re.sub(r"(?m)^env:\n", "env:\n  EXTRA: x\n", body, count=1)
+        if mutated == body:
+            mutated = body.replace("\njobs:\n", "\nenv:\n  EXTRA: x\njobs:\n", 1)
+        self.assertNotEqual(body, mutated)
+        self.assertRefused(mutated, "its definition changed", "framework-trusted-verify.yml")
 
     def test_the_pinned_review_verdict_poster_cannot_gain_a_second_route(self) -> None:
         body = (WORKFLOWS / "review-verdict.yml").read_text(encoding="utf-8")
-        mutated = body + "\n# planted alternate route\nrun: gh api /statuses/\n"
-        self.assertTrue(self.problems(mutated, "review-verdict.yml"))
+        anchor = "    steps:\n"
+        self.assertIn(anchor, body)
+        mutated = body.replace(anchor, anchor + "      - run: gh api -X POST /statuses/x\n", 1)
+        self.assertRefused(mutated, "its definition changed", "review-verdict.yml")
+
+    def test_an_unscoped_or_writing_app_token_is_a_holder(self) -> None:
+        mint = "steps:\n  - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3\n"
+        workflow = lambda body: one_job(body).replace(HEADER, "on:\n  workflow_dispatch:\n")
+        self.assertRefused(workflow(mint + "    with:\n      app-id: x\n"),
+                           "can write statuses or check runs")
+        self.assertRefused(workflow(mint + "    with:\n      permission-statuses: write\n"),
+                           "can write statuses or check runs")
+        self.assertEqual(self.problems(workflow(mint + "    with:\n      permission-contents: read\n")), [])
+
+    def test_other_secrets_make_a_job_a_holder(self) -> None:
+        # A secret is a credential this file cannot scope, wherever it is read.
+        dispatch = lambda body: one_job(body).replace(HEADER, "on:\n  workflow_dispatch:\n")
+        for label, body in {
+            "personal token": "steps:\n  - env:\n      GH_TOKEN: ${{ secrets.SOME_PAT }}\n    run: gh api x\n",
+            "App key minted by hand": "steps:\n  - env:\n      KEY: ${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}\n"
+                                      "    run: python3 mint.py \"$KEY\"\n",
+            "App key to another action": "steps:\n  - uses: actions/create-github-app-token@v1\n"
+                                         "    with:\n      private-key: ${{ secrets.K }}\n"
+                                         "      permission-contents: read\n",
+            "case-folded context": "steps:\n  - run: echo ${{ SECRETS.SOME_PAT }}\n",
+            "job-level env": "env:\n  T: ${{ secrets.SOME_PAT }}\nsteps:\n  - run: 'true'\n",
+        }.items():
+            with self.subTest(form=label):
+                self.assertRefused(dispatch(body), "can write statuses or check runs")
+        self.assertRefused(
+            "on:\n  workflow_dispatch:\n" + READ_ONLY + "env:\n  T: ${{ secrets.SOME_PAT }}\n"
+            "jobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n",
+            "can write statuses or check runs")
+
+    def test_unnamed_secret_reads_fail_closed(self) -> None:
+        for expression in ("${{ secrets[format('{0}', 'PAT')] }}", "${{ toJSON(secrets) }}"):
+            with self.subTest(expression=expression):
+                self.assertRefused(one_job(f"steps:\n  - run: echo \"{expression}\"\n"),
+                                   "reads secrets without naming one")
+
+    def test_github_token_and_the_reviewed_app_inputs_are_not_holders(self) -> None:
+        dispatch = lambda body: one_job(body).replace(HEADER, "on:\n  workflow_dispatch:\n")
+        self.assertEqual(self.problems(dispatch(
+            "steps:\n  - env:\n      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n    run: gh api x\n"
+            f"  - uses: {APP_TOKEN_USES}\n    with:\n      app-id: ${{{{ secrets.A }}}}\n"
+            "      private-key: ${{ secrets.K }}\n      permission-contents: read\n")), [])
 
     def test_an_app_token_in_a_pull_request_workflow(self) -> None:
-        self.assertTrue(self.problems(
-            "on:\n  pull_request:\njobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n"
-            "      - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3\n"))
+        self.assertRefused(one_job(
+            "steps:\n  - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3\n"
+            "    with:\n      permission-contents: read\n"), "pull-request-controlled")
+
+    def test_a_reusable_workflow_call(self) -> None:
+        for uses in ("./.github/workflows/other.yml", "owner/repo/.github/workflows/x.yml@v1"):
+            with self.subTest(uses=uses):
+                self.assertRefused(HEADER + READ_ONLY + f"jobs:\n  call:\n    uses: {uses}\n",
+                                   "unreviewed reusable workflow")
+
+    # Parsing fails closed on every form that could make this check read
+    # something different from what Actions runs.
+
+    REFUSED_FORMS = {
+        "anchor and alias": HEADER + "x-perms: &p\n  statuses: write\npermissions: *p\n"
+                            "jobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n",
+        "anchor alone": HEADER + READ_ONLY + "jobs:\n  post: &j\n    runs-on: ubuntu-24.04\n"
+                        "    steps:\n      - run: 'true'\n",
+        "merge key": HEADER + "permissions:\n  <<: {statuses: write}\n  contents: read\n"
+                     "jobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n",
+        "duplicate key": HEADER + "permissions:\n  statuses: write\npermissions:\n  contents: read\n"
+                         "jobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n",
+        "explicit tag": HEADER + "permissions: !!map\n  contents: read\n"
+                        "jobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n",
+        "two documents": one_job("steps:\n  - run: 'true'\n") + "---\n" + one_job("steps: []\n"),
+        "invalid YAML": HEADER + "jobs:\n  post:\n    runs-on: [\n",
+        "jobs not a mapping": HEADER + READ_ONLY + "jobs: [post]\n",
+    }
+
+    def test_unsafe_yaml_forms_fail_closed(self) -> None:
+        for label, body in self.REFUSED_FORMS.items():
+            with self.subTest(form=label):
+                found = self.problems(body)
+                self.assertTrue(found, label)
+                if label not in ("jobs not a mapping",):
+                    self.assertTrue(any("cannot verify the workflow" in p for p in found), found)
+
+    def test_the_ruby_fallback_refuses_the_same_forms(self) -> None:
+        if shutil.which("ruby") is None:
+            self.skipTest("ruby is not installed; the PyYAML path is checked above")
+        for label, body in self.REFUSED_FORMS.items():
+            with self.subTest(form=label):
+                self.assertTrue(review_verdict_producer_problems({"impostor.yml": body},
+                                                                 allow_pyyaml=False), label)
+
+    def test_no_parser_fails_closed(self) -> None:
+        with mock.patch.dict(sys.modules, {"yaml": None}), \
+                mock.patch.object(shutil, "which", return_value=None):
+            found = self.problems(one_job("steps:\n  - run: 'true'\n"))
+        self.assertTrue(any("neither PyYAML nor ruby" in p for p in found), found)
+
+    # Controls: what the policy must accept.
 
     def test_comments_and_reads_are_not_producers(self) -> None:
         self.assertEqual(self.problems(
-            "# See Shipyard's docs/review-verdict-status.md.\non:\n  pull_request:\njobs:\n"
-            "  read:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
-            '          gh api "repos/$R/commits/$S/check-runs?per_page=100"\n'), [])
+            "# See Shipyard's docs/review-verdict-status.md.\n" + one_job(
+                "steps:\n  - run: |\n      gh api \"repos/$R/commits/$S/check-runs?per_page=100\"\n")), [])
+
+    def test_the_real_workflows_hold_exactly_the_allowlisted_writers(self) -> None:
+        files = workflow_texts()
+        self.assertEqual(review_verdict_producer_problems(files), [])
+        # A non-empty, exact holder set proves the permissions were actually read.
+        self.assertEqual(discovered_status_or_check_writers(files), set(STATUS_OR_CHECK_WRITERS))
+
+    def test_the_real_workflows_pass_on_the_ruby_fallback(self) -> None:
+        # The gpu-macos runner has no PyYAML, so the same verdicts and digests
+        # must come out of Psych.
+        if shutil.which("ruby") is None:
+            self.skipTest("ruby is not installed; the PyYAML path is checked above")
+        self.assertEqual(review_verdict_producer_problems(workflow_texts(), allow_pyyaml=False), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
