@@ -1,5 +1,5 @@
 {
-  "build_dir": "D:\\a\\pulp\\pulp\\build-closure",
+  "build_dir": null,
   "compile_definitions": [
     "NOMINMAX",
     "PULP_BRIDGE_EXEC_ENABLED=1",
@@ -17,7 +17,7 @@
     "SK_RELEASE",
     "WIN32_LEAN_AND_MEAN"
   ],
-  "configuration": "Debug",
+  "configuration": "Release",
   "configure": {
     "identity": {
       "build_type": "Release",
@@ -54,6 +54,7 @@
       "PULP_DEV_BRIDGE_EXEC": "ON",
       "PULP_DEV_BUILD": "ON",
       "PULP_DEV_SHARED_UI": "OFF",
+      "PULP_EDITOR_AUTOMATION_EXTENSION": "OFF",
       "PULP_ENABLE_AAX": "OFF",
       "PULP_ENABLE_ABLETON_LINK": "OFF",
       "PULP_ENABLE_ARA": "OFF",
@@ -61,6 +62,7 @@
       "PULP_ENABLE_AUTHORING_CAPSULE": "ON",
       "PULP_ENABLE_COVERAGE": "OFF",
       "PULP_ENABLE_DESIGN_IMPORT": "ON",
+      "PULP_ENABLE_DEVICE_PACKAGE": "ON",
       "PULP_ENABLE_DRACO": "OFF",
       "PULP_ENABLE_FUZZING": "OFF",
       "PULP_ENABLE_GPU": "ON",
@@ -71,6 +73,10 @@
       "PULP_ENABLE_PULP_NATIVE": "ON",
       "PULP_ENABLE_PULP_VELLUM": "OFF",
       "PULP_ENABLE_PULP_VELLUM_AUDIO": "OFF",
+      "PULP_ENABLE_PULP_VELLUM_COMPONENTS": "OFF",
+      "PULP_ENABLE_PULP_VELLUM_GRAPH": "OFF",
+      "PULP_ENABLE_PULP_VELLUM_RENDERER3D": "OFF",
+      "PULP_ENABLE_PULP_VELLUM_SCENE": "OFF",
       "PULP_ENABLE_RACK": "OFF",
       "PULP_ENABLE_RMLUI_ADAPTER": "OFF",
       "PULP_ENABLE_RMLUI_IMPORTER_ADAPTER": "OFF",
@@ -124,19 +130,395 @@
       "PULP_TEST_TIMEOUT_SCALE": "",
       "PULP_TEXT_SHAPING": "ON",
       "PULP_TRACING": "OFF",
+      "PULP_UI": "",
+      "PULP_UI_FROM_VELLUM_IN_TREE": "OFF",
       "PULP_USE_CCACHE": "ON",
       "PULP_USE_GPU_RUNTIME": "ON",
       "PULP_USE_SHARED_FETCHCONTENT_SOURCES": "ON",
       "PULP_VALIDATE_V8_PROVIDER_STRICT": "OFF",
+      "PULP_VELLUM": "",
+      "PULP_VELLUM_REFRESH": "OFF",
+      "PULP_VIEW_JS_DIR": "core/view/js",
       "PULP_VULKAN_AVAILABLE": "OFF"
     },
-    "options_sha256": "0f1b8904c20d783f4a5d03e7c1ed9cb8fffd97a815d472966975c5f69089f16c"
+    "options_sha256": "108e84d6d9bdd4a0b561039e9bf722a7eb9f60d28a7af58d2c94840a53e56e36"
   },
   "external_inputs": [
     {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/dawn/dawn_version.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "dd815dad1d14ca49c4072528050dac8ccb2c60666d539ef2e8a3de2f7fd0bedc",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/dawn/webgpu.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "5e5999774f8438825362a29076db625755e846ceecd7df8f1053d97d577d0162",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/dawn/webgpu_cpp.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "d46b7ddce1a7cb6564e048f34eb57afede59735ccacfe98f4232cee455dbc844",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/config/SkUserConfig.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "93b9ef9e7bc3318854cf2c5c92752ac768652928c44a7735f45257e2fd4e7f00",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkAlphaType.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "5b8b956c39925c251c73c6000f5c0d73140b0ee48e5e94c7a0c5e1b46e2a38ca",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkBlendMode.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "6daa51eb079c7d704dce89ac2efb18d9d1c45109dc827a346afe30816aa4729b",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkColor.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "25726af8cb240d76b2e87dd3fe78c2073b15aa61f7d3111cc83cedba2a577787",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkColorSpace.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "ac077ccd41035aa66f6acb2a8b92d292df4227722fb65954c82fbb1a758b4d8c",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkColorType.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "c92d05d3d9d3e6725999af896f36c7333d0a1b40ff31526e315ae3c65f8333fd",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkData.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "ff60c3a24278c3859feaf80583eee084918ed056d45384d90cc1f92f3f0eea43",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkFontStyle.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "ad4a1c5c62a10c790189521ee5562d53d8697bb787598b5776661ad9fff9f43b",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkImage.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "c1e14fc13dafff6e8405082275bfa240ef6f42f24c67cac0a15e8ee415a003f1",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkImageInfo.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "b62e9d97210efbc74cc9273033d6fb32291dd5cdddfe5b74884a1dda76a3a475",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkMatrix.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "78d965f66c7cc8505d3626273147646aee5988805b459aabf90525118fcd1cab",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkPathTypes.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "27555b54ee39da933b29a23307e40f4ed4b8e0a174abdb02ee2ffbb81dbdd29e",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkPixmap.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "d64fd7ec9a58fbe575bf465f50e6fc4c66106473876ac5b7351e9fa60afa201d",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkPoint.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "4328963af93ca63b8b9d5a70bd46c067f5fd47ddf527f89398c37c0de68f80ca",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkPoint3.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "e33d48f72755e257db307e380e5f665e67bfa2fb9ca0b7364f58fc2d36b437d7",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkRect.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "a5bac1bf43cf39b16e0f5e3a7f7eb19b3c73d507ad593d2decdeb5e8455d9dfc",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkRefCnt.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "764d045f1e75ab428f4b3ba7762f27063d9d17b4ee036ef5809ea8c82db6c0ed",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkSamplingOptions.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "fbc4c6f2ba215b1ee3b7338bd8097ecbc9dd505c4c7beebc00ff7cc1b3831603",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkScalar.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "568baebd630fe3054557b184027734c9aa46718c8e39cfe0e480e69161c54fde",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkSize.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "ce0666171bc9bf3c2d22f14c1593d4be036f54f549210889ad547ec7e983f685",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkSpan.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "9ba777b3f3949d6d6cc0bf0a02fc4f46ec631ca9f3425c1e9beeda855c4c3970",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkTypes.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "038ecf014b7995b674cd321824b07a34a409ee0fedb977f32ec91db71b29ac57",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/gpu/GpuTypes.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "fbba2d15fa42d478bfb55ece1b4e99b92fbded35c3a275e85dfaaf5f6f110fb4",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/gpu/graphite/Image.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "75e7c6a24b66f6d943d5f6b85ec0ee0292c8beb108beb8476b7f0d247e5c0b90",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkAPI.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "7c39cc795b48f97feeb4052d25dcff00598f8dece0708e6c313accfd1006eb2d",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkAssert.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "6a412426766b96656ca7aade40cb29686b64ccdb673a18cccf783e06d06a45bd",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkAttributes.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "b93b30f321d13d24db246b8c0f6351d80926cabd7e265e23fde06f868356eea5",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkCPUTypes.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "32320fd45ace737b85d1031e28cc5a8db1be1a9228ac922d599a2485374c7c3d",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkDebug.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "ecf56747b982a3920b0ce90f494c5ad02a4ffeaaa92cc02325a7fa6c1d6ba584",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkFeatures.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "15964a17f24f9a561c63ca9dc5371b6bdaa3aaf119cb79834d32e7f3fd8884d9",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkFixed.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "6a766c4e5993c720529b7e34d1bda5ee6f5cdb4f69ac17acb63d50f6ad5ab479",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkFloatingPoint.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "40f97ea94da3fd016bee1084bf64ebb81d0c96a0a3151d050e2d9dc51e2097ee",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkLoadUserConfig.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "eb36db3c24ef1c14eb8298700d839c4ee39cb7a772381dcfe66c0860fd66a91d",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkLog.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "e8e05ae5375567426e2459b38805471fb426b326ee8e3918ad218b5af86faa3b",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkLogPriority.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "e5c5c3ac8535176990944913cadea85761764bb3cf0e9f913a84d6c64dcf57d2",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkMacros.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "51dda7a31f61d69b91ec5e2b332eceecb12fa32dd75a64de26228e5d9e403279",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkMath.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "daba699f59e8c2ad49048252a1bb614783e9a4310b26248dc8bddbb29475e96d",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkOnce.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "3e63fb640ba937228ca9ac2cc87dbac749068ce494dbf2135ff43b7a50ad2622",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkSafe32.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "a25c9a46ca7b64b14cb42701b4179c4c54df4ffb62c75a43be12ad3fdc60f42c",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkTFitsIn.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "42bc1a683e21d433cc18e4b0860ad43f04e85dd021b48f6b20e62db10e5cc82f",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkTPin.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "b7cdd575ac9c1c67d487920191a6fbcb45cb6754e0a24ca56667e65b1aab0904",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkThreadAnnotations.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "f6ef541e005bb77a1468ea48666eae4eeb8a0e3efb1b0a1f83f12aaf7165d763",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkTo.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "bfab8b83c4149b2c43056aeba1f8fd74f89cfc420c174c82f4fc7e79ab3c4204",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/modules/skcms/skcms.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "475b8d7bf1f9f357d045784f7fe99c69edea813231cfa7627fd1aa61a523dca8",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/modules/skcms/src/skcms_public.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "bae2083ed3a8ec9c76e5a3b4293d74d7345112c9361df45fd3f4e9bb64ea51d1",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/third_party/externals/dawn/include/webgpu/webgpu.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "5316d9fd241e604b3260fa8d4398a458a3dc88ee69c540ac959260b444bdfae3",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/third_party/externals/dawn/include/webgpu/webgpu_cpp.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "1166cea03743213cbd0a7fe04b01c8bcae8aa117d1370c124572c65b24f74aac",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/third_party/externals/dawn/include/webgpu/webgpu_enum_class_bitmasks.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "fd436dc17d050e156ac073b6148d90d388e2585de924ae0274b6aed3067c2a96",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/webgpu/webgpu_cpp_chained_struct.h",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "86c7888b07a1a188f592f2e489bd76bed5bc15c598e31a47fd91b4c922db9384",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/win-gpu/lib/Release/skia.lib",
+      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "sha256": "ba648879b04426a5676ce4fe75d63eeaaac20e11b35703a60b14afba88109083",
+      "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -145,30 +527,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/containers/choc_FIFOReadWritePosition.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/containers/choc_FIFOReadWritePosition.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "c60f40d9c15cd022dda874d036d0370fa5603272ffffd8e445a6de5fc1e3af54",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -177,30 +560,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/containers/choc_SingleReaderSingleWriterFIFO.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/containers/choc_SingleReaderSingleWriterFIFO.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "038bbd0a84c7459bd7c0dbfe7eead53a1bffca356c1c0a0483e722ea8c497c4d",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -209,30 +593,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/containers/choc_Value.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/containers/choc_Value.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "bc627e86c0ae21dd0f6bfa0116777ccc7741b007d7f88a790642305ce9cc8672",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -241,30 +626,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/javascript/choc_javascript.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/javascript/choc_javascript.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "30442e3ff5b6991ccded15a28066d0a5224a9d5c6923e31b2232f50be5298e66",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -273,30 +659,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/javascript/choc_javascript_Console.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/javascript/choc_javascript_Console.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "42cdb45ccc7856650192c163c57d900b57d15d0997065a3a4d81071badf75781",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -305,30 +692,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/javascript/choc_javascript_QuickJS.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/javascript/choc_javascript_QuickJS.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
-      "sha256": "687e9b7fed3512505d0f9e21fac193cad8dace40ae3504d5202f31070f6f0e7a",
+      "sha256": "5df840816eed59b30d2c11344938c239b57c32752f3911a5c7afb53898f40e47",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -337,30 +725,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/javascript/choc_javascript_V8.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/javascript/choc_javascript_V8.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "5416634bc5dffe3b7bedf217f8cd7acef67bfe5fdefbefc029b8b8e6d10a8fa1",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -369,30 +758,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/math/choc_MathHelpers.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/math/choc_MathHelpers.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "b5f92c6f9bc448a018c8992fe43361d2af001fb4bd90f31694d69ae296cf7051",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -401,30 +791,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/platform/choc_Assert.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/platform/choc_Assert.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "3d26633e425cd35f74f740bcbae146a75078d8ffa71b94cc5157078d737fb01e",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -433,30 +824,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/platform/choc_DisableAllWarnings.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/platform/choc_DisableAllWarnings.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "c2796bb603e01b29f1004dc331e55ae63386f1aec7e331356e1abb4f8d275609",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -465,30 +857,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/platform/choc_FileWatcher.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/platform/choc_FileWatcher.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "1142ef3b9f9301ea8607840e41688277e444569501989b0dbecf56eba2951dd5",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -497,30 +890,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/platform/choc_Platform.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/platform/choc_Platform.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "334dd65e920f476816ac0465d229dc17aada42d7b2b49e04906749ff7d6aa9c3",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -529,30 +923,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/platform/choc_ReenableAllWarnings.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/platform/choc_ReenableAllWarnings.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "fe9d4b3f6f7f21acc5b0f30cf936aa471897e39626a61fd336072b6df797d560",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -561,30 +956,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/text/choc_FloatToString.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/text/choc_FloatToString.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "d599b596301c8863c2b270607f14ae239ff1af3c89de995e7202ec691f05e723",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -593,30 +989,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/text/choc_JSON.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/text/choc_JSON.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "261eecfb6e108fdc6bca1267d64990565125f4cfb71efdd88e3587c182954589",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -625,30 +1022,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/text/choc_StringUtilities.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/text/choc_StringUtilities.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "e848fa942feee81cc8f441211a8d8aef50bc7265592cc5a644ae1231a825c063",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -657,30 +1055,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/text/choc_UTF8.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/text/choc_UTF8.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "ff7cf70c90873bfbae08041e37fbb86eb9f072bbb477ae709d7ff36814368a33",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -689,22 +1088,23 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/threading/choc_TaskThread.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/threading/choc_TaskThread.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "86c38549f68643ff4004b494fd45c5e43a526fb6cb366f8c289b7f97317ef1c1",
       "source": "https://github.com/danielraffel/choc.git"
@@ -750,6 +1150,7 @@
     "core/runtime/include/pulp/runtime/crypto.hpp",
     "core/runtime/include/pulp/runtime/exceptions.hpp",
     "core/runtime/include/pulp/runtime/log.hpp",
+    "core/runtime/include/pulp/runtime/reload_capabilities.hpp",
     "core/runtime/include/pulp/runtime/safe_relative_path.hpp",
     "core/runtime/include/pulp/runtime/search_index.hpp",
     "core/runtime/include/pulp/runtime/spsc_queue.hpp",
@@ -791,6 +1192,7 @@
     "core/view/include/pulp/view/design_tokens.hpp",
     "core/view/include/pulp/view/design_update.hpp",
     "core/view/include/pulp/view/drag_drop.hpp",
+    "core/view/include/pulp/view/font_container.hpp",
     "core/view/include/pulp/view/frame_clock.hpp",
     "core/view/include/pulp/view/gap_widgets.hpp",
     "core/view/include/pulp/view/geometry.hpp",
@@ -945,59 +1347,7 @@
     "core/view/src/widget_bridge/widget_value_content_api.cpp",
     "core/view/src/widget_bridge/widget_value_controls_api.cpp",
     "core/view/src/widget_bridge/widget_value_list_api.cpp",
-    "core/view/src/widget_bridge_input.cpp",
-    "external/skia-build/build/include/dawn/dawn_version.h",
-    "external/skia-build/build/include/dawn/webgpu.h",
-    "external/skia-build/build/include/dawn/webgpu_cpp.h",
-    "external/skia-build/build/include/include/config/SkUserConfig.h",
-    "external/skia-build/build/include/include/core/SkAlphaType.h",
-    "external/skia-build/build/include/include/core/SkBlendMode.h",
-    "external/skia-build/build/include/include/core/SkColor.h",
-    "external/skia-build/build/include/include/core/SkColorSpace.h",
-    "external/skia-build/build/include/include/core/SkColorType.h",
-    "external/skia-build/build/include/include/core/SkData.h",
-    "external/skia-build/build/include/include/core/SkFontStyle.h",
-    "external/skia-build/build/include/include/core/SkImage.h",
-    "external/skia-build/build/include/include/core/SkImageInfo.h",
-    "external/skia-build/build/include/include/core/SkMatrix.h",
-    "external/skia-build/build/include/include/core/SkPathTypes.h",
-    "external/skia-build/build/include/include/core/SkPixmap.h",
-    "external/skia-build/build/include/include/core/SkPoint.h",
-    "external/skia-build/build/include/include/core/SkPoint3.h",
-    "external/skia-build/build/include/include/core/SkRect.h",
-    "external/skia-build/build/include/include/core/SkRefCnt.h",
-    "external/skia-build/build/include/include/core/SkSamplingOptions.h",
-    "external/skia-build/build/include/include/core/SkScalar.h",
-    "external/skia-build/build/include/include/core/SkSize.h",
-    "external/skia-build/build/include/include/core/SkSpan.h",
-    "external/skia-build/build/include/include/core/SkTypes.h",
-    "external/skia-build/build/include/include/gpu/GpuTypes.h",
-    "external/skia-build/build/include/include/gpu/graphite/Image.h",
-    "external/skia-build/build/include/include/private/SkAPI.h",
-    "external/skia-build/build/include/include/private/SkAssert.h",
-    "external/skia-build/build/include/include/private/SkAttributes.h",
-    "external/skia-build/build/include/include/private/SkCPUTypes.h",
-    "external/skia-build/build/include/include/private/SkDebug.h",
-    "external/skia-build/build/include/include/private/SkFeatures.h",
-    "external/skia-build/build/include/include/private/SkFixed.h",
-    "external/skia-build/build/include/include/private/SkFloatingPoint.h",
-    "external/skia-build/build/include/include/private/SkLoadUserConfig.h",
-    "external/skia-build/build/include/include/private/SkLog.h",
-    "external/skia-build/build/include/include/private/SkLogPriority.h",
-    "external/skia-build/build/include/include/private/SkMacros.h",
-    "external/skia-build/build/include/include/private/SkMath.h",
-    "external/skia-build/build/include/include/private/SkOnce.h",
-    "external/skia-build/build/include/include/private/SkSafe32.h",
-    "external/skia-build/build/include/include/private/SkTFitsIn.h",
-    "external/skia-build/build/include/include/private/SkTPin.h",
-    "external/skia-build/build/include/include/private/SkThreadAnnotations.h",
-    "external/skia-build/build/include/include/private/SkTo.h",
-    "external/skia-build/build/include/modules/skcms/skcms.h",
-    "external/skia-build/build/include/modules/skcms/src/skcms_public.h",
-    "external/skia-build/build/include/third_party/externals/dawn/include/webgpu/webgpu.h",
-    "external/skia-build/build/include/third_party/externals/dawn/include/webgpu/webgpu_cpp.h",
-    "external/skia-build/build/include/third_party/externals/dawn/include/webgpu/webgpu_enum_class_bitmasks.h",
-    "external/skia-build/build/include/webgpu/webgpu_cpp_chained_struct.h"
+    "core/view/src/widget_bridge_input.cpp"
   ],
   "generated_inputs": [
     {
@@ -1019,9 +1369,12 @@
   ],
   "missing_targets": [],
   "public_include_dirs": [
-    "@build/_deps/pulp-mutable-choc-src",
-    "@build/core/runtime/generated/Debug",
+    "@build/core/runtime/generated/Release",
     "@build/core/view",
+    "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8",
+    "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build",
+    "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include",
+    "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/third_party/externals/dawn/include",
     "core/canvas/include",
     "core/dataplane/include",
     "core/events/include",
@@ -1031,18 +1384,21 @@
     "core/simd/include",
     "core/state/include",
     "core/view/include",
-    "external/skia-build/build",
-    "external/skia-build/build/include",
-    "external/skia-build/build/include/third_party/externals/dawn/include",
-    "external/skia-build/modules/skottie/include",
-    "external/skia-build/modules/skparagraph/include",
-    "external/skia-build/modules/skshaper/include",
-    "external/skia-build/modules/skunicode/include",
-    "external/skia-build/modules/svg/include"
+    "integrations/legacy-platform-hosts/linux/include",
+    "integrations/legacy-platform-hosts/web/include",
+    "integrations/legacy-platform-hosts/win/include"
   ],
   "resources": [],
   "schema": "pulp.vellum.closure.v1",
-  "source_root": "D:\\a\\pulp\\pulp",
+  "source_root": null,
+  "source_roots": {
+    "": "pulp-source",
+    "@build/": "pulp-build",
+    "@build/_deps/": "fetchcontent-build",
+    "@external/<dependency>/<pin>/": "fetchcontent-source",
+    "@external/skia/<pin>/": "renderer-archive",
+    "@system/<package>/<version>/": "system-package"
+  },
   "targets": [
     {
       "compile_definitions": [
@@ -1062,11 +1418,25 @@
         "SK_RELEASE",
         "WIN32_LEAN_AND_MEAN"
       ],
-      "external_link_inputs": [],
+      "external_link_inputs": [
+        {
+          "archive": {
+            "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/win-gpu/lib/Release/skia.lib",
+            "sha256": "ba648879b04426a5676ce4fe75d63eeaaac20e11b35703a60b14afba88109083"
+          },
+          "asset_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+          "dependency": "skia",
+          "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+          "source": "https://skia.googlesource.com/skia.git"
+        }
+      ],
       "include_dirs": [
-        "@build/_deps/pulp-mutable-choc-src",
-        "@build/core/runtime/generated/Debug",
+        "@build/core/runtime/generated/Release",
         "@build/core/view",
+        "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8",
+        "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build",
+        "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include",
+        "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/third_party/externals/dawn/include",
         "core/canvas/include",
         "core/dataplane/include",
         "core/events/include",
@@ -1076,14 +1446,9 @@
         "core/simd/include",
         "core/state/include",
         "core/view/include",
-        "external/skia-build/build",
-        "external/skia-build/build/include",
-        "external/skia-build/build/include/third_party/externals/dawn/include",
-        "external/skia-build/modules/skottie/include",
-        "external/skia-build/modules/skparagraph/include",
-        "external/skia-build/modules/skshaper/include",
-        "external/skia-build/modules/skunicode/include",
-        "external/skia-build/modules/svg/include"
+        "integrations/legacy-platform-hosts/linux/include",
+        "integrations/legacy-platform-hosts/web/include",
+        "integrations/legacy-platform-hosts/win/include"
       ],
       "link_targets": [
         "SDL3-static",

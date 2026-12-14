@@ -1,5 +1,5 @@
 {
-  "build_dir": "D:\\a\\pulp\\pulp\\build-closure",
+  "build_dir": null,
   "compile_definitions": [
     "NOMINMAX",
     "PULP_ENABLE_TEST_SEAMS=0",
@@ -8,7 +8,7 @@
     "PULP_SIMD_HAS_HIGHWAY=1",
     "WIN32_LEAN_AND_MEAN"
   ],
-  "configuration": "Debug",
+  "configuration": "Release",
   "configure": {
     "identity": {
       "build_type": "Release",
@@ -45,6 +45,7 @@
       "PULP_DEV_BRIDGE_EXEC": "ON",
       "PULP_DEV_BUILD": "ON",
       "PULP_DEV_SHARED_UI": "OFF",
+      "PULP_EDITOR_AUTOMATION_EXTENSION": "OFF",
       "PULP_ENABLE_AAX": "OFF",
       "PULP_ENABLE_ABLETON_LINK": "OFF",
       "PULP_ENABLE_ARA": "OFF",
@@ -52,6 +53,7 @@
       "PULP_ENABLE_AUTHORING_CAPSULE": "ON",
       "PULP_ENABLE_COVERAGE": "OFF",
       "PULP_ENABLE_DESIGN_IMPORT": "ON",
+      "PULP_ENABLE_DEVICE_PACKAGE": "ON",
       "PULP_ENABLE_DRACO": "OFF",
       "PULP_ENABLE_FUZZING": "OFF",
       "PULP_ENABLE_GPU": "ON",
@@ -62,6 +64,10 @@
       "PULP_ENABLE_PULP_NATIVE": "ON",
       "PULP_ENABLE_PULP_VELLUM": "OFF",
       "PULP_ENABLE_PULP_VELLUM_AUDIO": "OFF",
+      "PULP_ENABLE_PULP_VELLUM_COMPONENTS": "OFF",
+      "PULP_ENABLE_PULP_VELLUM_GRAPH": "OFF",
+      "PULP_ENABLE_PULP_VELLUM_RENDERER3D": "OFF",
+      "PULP_ENABLE_PULP_VELLUM_SCENE": "OFF",
       "PULP_ENABLE_RACK": "OFF",
       "PULP_ENABLE_RMLUI_ADAPTER": "OFF",
       "PULP_ENABLE_RMLUI_IMPORTER_ADAPTER": "OFF",
@@ -115,19 +121,24 @@
       "PULP_TEST_TIMEOUT_SCALE": "",
       "PULP_TEXT_SHAPING": "ON",
       "PULP_TRACING": "OFF",
+      "PULP_UI": "",
+      "PULP_UI_FROM_VELLUM_IN_TREE": "OFF",
       "PULP_USE_CCACHE": "ON",
       "PULP_USE_GPU_RUNTIME": "ON",
       "PULP_USE_SHARED_FETCHCONTENT_SOURCES": "ON",
       "PULP_VALIDATE_V8_PROVIDER_STRICT": "OFF",
+      "PULP_VELLUM": "",
+      "PULP_VELLUM_REFRESH": "OFF",
+      "PULP_VIEW_JS_DIR": "core/view/js",
       "PULP_VULKAN_AVAILABLE": "OFF"
     },
-    "options_sha256": "0f1b8904c20d783f4a5d03e7c1ed9cb8fffd97a815d472966975c5f69089f16c"
+    "options_sha256": "108e84d6d9bdd4a0b561039e9bf722a7eb9f60d28a7af58d2c94840a53e56e36"
   },
   "external_inputs": [
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -136,30 +147,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/containers/choc_FIFOReadWritePosition.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/containers/choc_FIFOReadWritePosition.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "c60f40d9c15cd022dda874d036d0370fa5603272ffffd8e445a6de5fc1e3af54",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -168,30 +180,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/containers/choc_SingleReaderSingleWriterFIFO.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/containers/choc_SingleReaderSingleWriterFIFO.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "038bbd0a84c7459bd7c0dbfe7eead53a1bffca356c1c0a0483e722ea8c497c4d",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -200,30 +213,31 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/containers/choc_Value.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/containers/choc_Value.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "bc627e86c0ae21dd0f6bfa0116777ccc7741b007d7f88a790642305ce9cc8672",
       "source": "https://github.com/danielraffel/choc.git"
     },
     {
       "base_modification": "",
-      "copy_tree": "05efdc005b80a80c0908b021bc05e434a4f1e00b4989c1314ea7c59c5fe6d99d",
-      "patch": "ee5aa8fbee3c22ac1bad18e2069fcd1b678e9373acd02065aad35f596e8d35ca",
+      "copy_tree": "4be002a7d1356f3e2f5e02f7935f8719f033b0efd16fa37404243567b23c660a",
+      "patch": "a80a617a977669f8a6191439758286e3ca6eff7170afac660f0b2dc9aff98843",
       "patch_recipe": {
         "formula": "sha256(utf8('patch-set:' + patch_set.key + '\\nbase-modification:' + base_modification + '\\ncopy-tree:' + copy_tree + '\\n'))",
         "id": "pulp.vellum.patch-id.v1",
@@ -232,22 +246,23 @@
             "pulp_patch_choc_v8",
             "pulp_patch_choc_json_number_exponent",
             "pulp_patch_choc_json_number_token_hook",
+            "pulp_patch_choc_quickjs_msvc_stack_check",
             "pulp_patch_choc_file_watcher",
             "pulp_patch_choc_wav_extensible_container_bits",
             "pulp_patch_choc_wav_block_align_bounds",
             "pulp_patch_choc_wav_bounded_metadata_reads"
           ],
           "method": "export the pinned commit with `git archive <pin>`; in a CMake -P script, include the patch-set file whose git blob is patch_set_blob and call each name in functions, in order, with the exported tree's root; copy_tree is the digest of the result",
-          "patch_set_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b"
+          "patch_set_blob": "96cb663b03816e3ebf4baa51501950ec1d365662"
         }
       },
       "patch_set": {
-        "key": "67cee0277b7f02eb038e4b121c6893ad7ab160161b5cc25187ef5bd229f9f5c4",
-        "pulp_blob": "9fd8d8e23a5dd4f04dd4e5e512a46557a2b2892b",
+        "key": "ef97933c7b69468e232988b19aca2a6c8bd6c4f9c2e41ba3995006388cc5be83",
+        "pulp_blob": "96cb663b03816e3ebf4baa51501950ec1d365662",
         "pulp_path": "tools/cmake/PulpPatchChoc.cmake"
       },
       "patched": true,
-      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-ee5aa8fbee3c22ac/choc/platform/choc_Assert.h",
+      "path": "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8/choc/platform/choc_Assert.h",
       "pin": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
       "sha256": "3d26633e425cd35f74f740bcbae146a75078d8ffa71b94cc5157078d737fb01e",
       "source": "https://github.com/danielraffel/choc.git"
@@ -278,8 +293,8 @@
   "generated_inputs": [],
   "missing_targets": [],
   "public_include_dirs": [
-    "@build/_deps/pulp-mutable-choc-src",
-    "@build/core/runtime/generated/Debug",
+    "@build/core/runtime/generated/Release",
+    "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8",
     "core/dataplane/include",
     "core/platform/include",
     "core/runtime/include",
@@ -288,7 +303,15 @@
   ],
   "resources": [],
   "schema": "pulp.vellum.closure.v1",
-  "source_root": "D:\\a\\pulp\\pulp",
+  "source_root": null,
+  "source_roots": {
+    "": "pulp-source",
+    "@build/": "pulp-build",
+    "@build/_deps/": "fetchcontent-build",
+    "@external/<dependency>/<pin>/": "fetchcontent-source",
+    "@external/skia/<pin>/": "renderer-archive",
+    "@system/<package>/<version>/": "system-package"
+  },
   "targets": [
     {
       "compile_definitions": [
@@ -301,8 +324,8 @@
       ],
       "external_link_inputs": [],
       "include_dirs": [
-        "@build/_deps/pulp-mutable-choc-src",
-        "@build/core/runtime/generated/Debug",
+        "@build/core/runtime/generated/Release",
+        "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8",
         "core/dataplane/include",
         "core/platform/include",
         "core/runtime/include",
