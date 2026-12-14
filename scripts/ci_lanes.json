@@ -68,6 +68,14 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_check_no_root_next.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/check_no_root_next.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_flake_exoneration.py",
         "isolated": true
       },

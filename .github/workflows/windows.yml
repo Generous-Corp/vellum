@@ -11,50 +11,13 @@ name: Windows
 # Windows covers is visible in the artifact rather than inferred from a green
 # check.
 #
-# Advisory: not a required check.
+# Advisory: not a required check. It runs nightly and on demand, not on
+# pull requests, pushes or merge groups: the mirror closure does not configure
+# on this platform yet, so a per-change run only reports a
+# failure no change caused. The nightly keeps the signal.
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'CMakeLists.txt'
-      - 'cmake/**'
-      - 'foundation/**'
-      - 'runtime/**'
-      - 'components/**'
-      - 'graphics/**'
-      - 'gpu-runtime/**'
-      - 'framework/**'
-      - 'tools/mirror/**'
-      - 'tools/framework-tests/**'
-      - 'provenance/framework/**'
-      - 'provenance/mirror/**'
-      - 'provenance/renderer-attestation.json'
-      - 'provenance/renderer-platform-evidence.json'
-      - 'provenance/third-party-lock.json'
-      - 'apps/minimal-scene/**'
-      - '.gitattributes'
-      - '.github/workflows/windows.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'CMakeLists.txt'
-      - 'cmake/**'
-      - 'foundation/**'
-      - 'runtime/**'
-      - 'components/**'
-      - 'graphics/**'
-      - 'gpu-runtime/**'
-      - 'framework/**'
-      - 'tools/mirror/**'
-      - 'tools/framework-tests/**'
-      - 'provenance/framework/**'
-      - 'provenance/mirror/**'
-      - 'provenance/renderer-attestation.json'
-      - 'provenance/renderer-platform-evidence.json'
-      - 'provenance/third-party-lock.json'
-      - 'apps/minimal-scene/**'
-      - '.gitattributes'
-      - '.github/workflows/windows.yml'
+  schedule:
+    - cron: '7 10 * * *'
   workflow_dispatch:
 
 permissions:

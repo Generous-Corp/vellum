@@ -1811,8 +1811,13 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertNotRegex("  1/3 Test  #1: vellum.view.x11-host ...   Passed    0.02 sec\n",
                             guard.group(1))
         triggers = linux.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        # The mirror closure does not configure here yet, so the lane runs
+        # nightly and on demand only, never per change or in the queue.
+        triggers = "\n" + triggers
         self.assertIn("\n  workflow_dispatch:", triggers)
-        self.assertNotIn("\n  merge_group:", triggers)
+        self.assertIn("\n  schedule:", triggers)
+        for event in ("merge_group", "pull_request", "push"):
+            self.assertNotIn(f"\n  {event}:", triggers)
 
         download = job.split("- name: Download and verify the locked Skia and Dawn archive", 1)[1]
         download = download.split("\n      - name:", 1)[0]
@@ -3541,14 +3546,11 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
         self.assertIn("        if: matrix.mirror_gpu == 'ON'\n", job)
         self.assertIn("      WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}\n", job)
         self.assertIn("      WINDOWS_ARCH: ${{ matrix.arch }}\n", job)
-        self.assertIn("\n  workflow_dispatch:\n", text)
-        self.assertNotIn("\n  merge_group:", text)
-        for path in ("framework/**", "tools/mirror/**", "tools/framework-tests/**",
-                     "gpu-runtime/**", "provenance/framework/**", "provenance/mirror/**",
-                     "provenance/renderer-attestation.json",
-                     "provenance/renderer-platform-evidence.json",
-                     "provenance/third-party-lock.json"):
-            self.assertEqual(text.count(f"      - '{path}'\n"), 2)
+        triggers = "\n" + text.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        self.assertIn("\n  workflow_dispatch:", triggers)
+        self.assertIn("\n  schedule:", triggers)
+        for event in ("merge_group", "pull_request", "push"):
+            self.assertNotIn(f"\n  {event}:", triggers)
 
     def test_configure_passes_and_checks_the_matrix_profile(self) -> None:
         configure = self.step("Configure")

@@ -291,6 +291,10 @@ check_conflict_marker_guard() {
   python3 -I "$CONFLICT_MARKER_GUARD"
 }
 
+check_no_root_next() {
+  python3 -I "$ROOT/scripts/check_no_root_next.py" "$ROOT"
+}
+
 check_product_ui() {
   # CI runs Node 20; a newer npm changes `npm pack --json` output the sterile
   # consumer test parses. Prefer an installed Node 20 when the default differs.
@@ -630,6 +634,7 @@ fi
 
 if [[ $FULL -eq 0 ]]; then PARALLEL=1; fi
 run_check conflict-marker-guard check_conflict_marker_guard
+run_check no-root-next check_no_root_next
 run_check prose-lint check_prose_lint
 run_check product-quality check_product_quality
 if command -v npm >/dev/null; then
