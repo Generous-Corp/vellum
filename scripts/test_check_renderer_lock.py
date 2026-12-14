@@ -423,6 +423,27 @@ class RendererLockDriftTest(unittest.TestCase):
         relative = self.write_platform_record()
         self.assertEqual(self.copies(relative), [])
 
+    def test_an_indexed_record_linking_its_locked_asset_agrees(self) -> None:
+        relative = self.write_platform_record()
+        self.assertEqual([problem for problem in drift.check(self.root)
+                          if problem.startswith(relative)], [])
+
+    def test_a_lock_row_moved_without_re_exporting_its_record_is_drift(self) -> None:
+        relative = self.write_platform_record()
+        moved = "9" * 64
+        self.edit_json(drift.LOCK, lambda lock: lock["platforms"][self.KEY].update(sha256=moved))
+        problems = drift.check(self.root)
+        self.assertTrue(any(problem.startswith(f"{relative}: links renderer asset")
+                            and moved in problem for problem in problems), problems)
+
+    def test_a_lock_row_renamed_without_re_exporting_its_record_is_drift(self) -> None:
+        relative = self.write_platform_record()
+        self.edit_json(drift.LOCK, lambda lock: lock["platforms"][self.KEY]
+                       .update(asset="skia-build-linux-x64-renamed-gpu-release.zip"))
+        problems = drift.check(self.root)
+        self.assertTrue(any(problem.startswith(f"{relative}: links renderer asset")
+                            for problem in problems), problems)
+
     def test_an_unindexed_closure_cannot_copy_its_renderer_asset_digest(self) -> None:
         relative = self.write_platform_record(indexed=False)
         self.assertEqual(len(self.copies(relative)), 1)

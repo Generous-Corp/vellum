@@ -18,6 +18,9 @@ record that must agree with it:
             provenance/renderer-platform-evidence.json, the pinned record of what
             skia-builder published for the row's release (see
             scripts/renderer_platform_evidence.py).
+  records   every platform closure record in provenance/framework/platforms/
+            must link exactly its lock row's asset name and digest, so a row
+            that moves cannot leave its record describing the old asset.
   nowhere   no other tracked file may contain a locked digest, so a new hand
             copy cannot appear unnoticed. Mirror export closures and verifier
             test data are recorded evidence, checked by their own verifiers.
@@ -446,6 +449,37 @@ def check_no_other_copies(root: Path, lock: dict, problems: list[str]) -> None:
             problems.append(f"{relative}: holds locked digest {digest}; read it from {LOCK}")
 
 
+def check_platform_records(root: Path, lock: dict, problems: list[str]) -> None:
+    """Every indexed platform record must link the asset its lock row names.
+
+    A lock row that moves to a new asset leaves the platform's closure record
+    describing the old one until the record is re-exported, and the mirror
+    build refuses that platform only when a CI lane first configures it. This
+    catches the stale record in the same change that moves the row.
+    """
+    try:
+        listed = platform_closures.index(root)
+    except platform_closures.RecordError as error:
+        problems.append(str(error))
+        return
+    for key, relative in sorted(listed.items()):
+        row = lock["platforms"].get(key)
+        if row is None:
+            continue
+        try:
+            record = json.loads((root / relative).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            problems.append(f"{relative}: cannot be read: {error}")
+            continue
+        asset = record.get("renderer_asset") if isinstance(record, dict) else None
+        expected = {"name": row["asset"], "sha256": row["sha256"]}
+        if asset != expected:
+            linked = asset.get("sha256") if isinstance(asset, dict) else asset
+            problems.append(f"{relative}: links renderer asset {linked!r}, but the lock's {key} row "
+                            f"is {row['asset']} {row['sha256']}; re-export the {key} closure "
+                            "against the locked asset")
+
+
 def check_platform_evidence(root: Path, lock: dict, problems: list[str]) -> None:
     """Every non-macOS row must agree with the pinned release evidence."""
     path = root / evidence.EVIDENCE
@@ -459,6 +493,7 @@ def check(root: Path) -> list[str]:
     if lock is None:
         return problems
     check_platform_evidence(root, lock, problems)
+    check_platform_records(root, lock, problems)
     check_readers(root, lock, problems)
     check_cmake_names(root, lock, problems)
     check_third_party_lock(root, lock, problems)
