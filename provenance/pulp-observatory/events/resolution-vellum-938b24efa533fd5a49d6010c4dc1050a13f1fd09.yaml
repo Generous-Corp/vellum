@@ -1,0 +1,24 @@
+{
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "created_at": "2026-12-10T03:44:41Z",
+  "disposition": "superseded",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-938b24efa533fd5a49d6010c4dc1050a13f1fd09",
+  "kind": "resolution",
+  "linked_commits": [
+    "279d8354446ff9654c6edef1428d933977c4e78e",
+    "c56cbac9bc438a201dc7276297d2b12a2dc175ce"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1045"
+  ],
+  "owner": "@codex-vellum-observatory-dispositions",
+  "rationale": "The merge left conflict markers and two watchdog registrations in its sole mapped file, apps/gpu-native/CMakeLists.txt. The linked repair restores that file byte for byte to the merge's first parent.",
+  "resolves": "vellum-938b24efa533fd5a49d6010c4dc1050a13f1fd09",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -1315,6 +1316,29 @@ class CachedCheckoutTest(unittest.TestCase):
 
 
 
+class ChocCheckoutIdentityTest(unittest.TestCase):
+    """Closures pinning different bytes for an edited CHOC header get distinct trees."""
+
+    def entry(self, header_digest: str) -> dict:
+        return {"pin": "c" * 40, "files": {mp.CHOC_QUICKJS_HEADER: header_digest,
+                                           "choc/text/choc_UTF8.h": "1" * 64}}
+
+    def test_distinct_edited_header_pins_use_distinct_checkouts(self) -> None:
+        deps = Path("/deps")
+        darwin = mp.dependency_checkout_dir(deps, "choc", self.entry("a" * 64))
+        linux = mp.dependency_checkout_dir(deps, "choc", self.entry("b" * 64))
+        self.assertNotEqual(darwin, linux)
+        self.assertEqual(darwin, mp.dependency_checkout_dir(deps, "choc", self.entry("a" * 64)))
+        self.assertTrue(darwin.name.startswith(f"choc-{'c' * 40}-"))
+
+    def test_unedited_choc_and_other_dependencies_keep_the_pin_path(self) -> None:
+        deps = Path("/deps")
+        plain = {"pin": "d" * 40, "files": {"choc/text/choc_UTF8.h": "1" * 64}}
+        self.assertEqual(mp.dependency_checkout_dir(deps, "choc", plain), deps / f"choc-{'d' * 40}")
+        other = self.entry("a" * 64)
+        self.assertEqual(mp.dependency_checkout_dir(deps, "yoga", other), deps / f"yoga-{'c' * 40}")
+
+
 class FrameworkTransferTest(unittest.TestCase):
     """The packaged units read from framework/ once the 8b transfer is recorded."""
 
@@ -1740,6 +1764,24 @@ class MacosPlanSnapshotTest(unittest.TestCase):
         self.assertNotEqual(scoped.replace(str(Path(directory).resolve()), "<tmp>"), plan_json)
 
 
+class WindowsAccessibilityPortTest(unittest.TestCase):
+    def test_uia_sources_resolve_to_the_windows_view_core(self) -> None:
+        repo = HERE.parents[1]
+        _, units = mp.platform_closures.load_record(repo, "windows-x64")
+        view_core = next(target for _, closure in units for target in closure["targets"]
+                         if target["name"] == "pulp-view-core")
+        _, added, _, scopes = mp.framework_file_set_scoped(repo)
+        for name in ("accessibility_win.cpp", "text_accessibility_windows.cpp"):
+            source = f"core/view/platform/win/{name}"
+            with self.subTest(source=source):
+                self.assertIn(source, view_core["sources"])
+                path = mp.mirrored(repo, source, confined=True)
+                self.assertTrue(path.is_file(), f"Windows closure source is missing: {source}")
+                port = path.relative_to(repo).as_posix()
+                self.assertEqual(added[port]["target"], "pulp-view-core")
+                self.assertEqual(scopes[port], {"windows-x64", "windows-arm64"})
+
+
 class PlatformRecordPlanTest(unittest.TestCase):
     """A platform other than macOS plans only from its own verified closure record."""
 
@@ -1974,6 +2016,8 @@ class PlatformRecordPlanTest(unittest.TestCase):
         (root / "foundation.json").write_text(json.dumps(closure), encoding="utf-8")
         record = json.loads((root / "record.json").read_text())
         record["units"][0]["closure_sha256"] = mp.sha256_file(root / "foundation.json")
+        record["export"]["manifest_sha256"] = mp.platform_closures.manifest_binding_sha256(
+            record["export"]["artifact_sha256"], record["units"])
         if "options" in closure.get("configure", {}) if isinstance(closure.get("configure"), dict) else False:
             record["configure"]["options_sha256"] = mp.platform_closures.options_sha256(closure["configure"]["options"])
         (root / "record.json").write_text(json.dumps(record), encoding="utf-8")
@@ -2074,6 +2118,184 @@ class PlatformRecordPlanTest(unittest.TestCase):
             self.plan("linux-x64")
         self.assertIn("lists no record for it", str(caught.exception))
 
+    def test_manifests_can_be_staged_before_the_platform_record(self) -> None:
+        pc = mp.platform_closures
+        repo = self.fixture.repo
+        self.write_record()
+        record = repo / pc.ROOT / "linux-x64" / "record.json"
+        index = repo / pc.INDEX
+        index_bytes = index.read_bytes()
+        record_bytes = record.read_bytes()
+        index.unlink()
+
+        self.assertEqual(pc.errors(repo), [f"{pc.ROOT}/linux-x64/ is not listed in {pc.INDEX}"])
+        record.unlink()
+        self.assertEqual(pc.errors(repo), [])
+        manifest = record.with_name("foundation.json")
+        legacy = manifest.read_bytes()
+        closure = json.loads(legacy)
+        manifest.write_text(json.dumps(dict(closure, unit="foundation")), encoding="utf-8")
+        self.assertEqual(pc.errors(repo), [])
+        with self.assertRaisesRegex(mp.PlanError, "lists no record for it"):
+            self.plan("linux-x64")
+        manifest.write_bytes(legacy)
+
+        index.write_bytes(index_bytes)
+        self.assertTrue(pc.errors(repo))
+        record.write_bytes(record_bytes)
+        self.assertEqual(pc.errors(repo), [])
+        self.plan("linux-x64")
+
+    def stage_manifest(self) -> Path:
+        pc = mp.platform_closures
+        self.write_record()
+        repo = self.fixture.repo
+        (repo / pc.INDEX).unlink()
+        platform = repo / pc.ROOT / "linux-x64"
+        (platform / "record.json").unlink()
+        self.assertEqual(pc.errors(repo), [])
+        return platform / "foundation.json"
+
+    def test_staging_refuses_unrelated_files_and_noncanonical_filenames(self) -> None:
+        manifest = self.stage_manifest()
+        for filename, data, fragment in (
+            ("README.md", b"Platform notes", "staged path must be"),
+            ("View-Core.json", manifest.read_bytes(), "staged path must be"),
+            ("export.json", b'{"platform":"linux-x64","pulp_sha":"abc"}', "is not a pulp.vellum.closure.v1"),
+        ):
+            with self.subTest(filename=filename):
+                unrelated = manifest.with_name(filename)
+                unrelated.write_bytes(data)
+                try:
+                    errors = mp.platform_closures.errors(self.fixture.repo)
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn(filename, errors[0])
+                    self.assertIn(fragment, errors[0])
+                finally:
+                    unrelated.unlink()
+
+    def test_staging_refuses_nested_manifests(self) -> None:
+        manifest = self.stage_manifest()
+        nested = manifest.with_name("view-core.json")
+        nested.mkdir()
+        (nested / manifest.name).write_bytes(manifest.read_bytes())
+        errors = mp.platform_closures.errors(self.fixture.repo)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("view-core.json: the closure manifest is missing or not a regular file", errors[0])
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires named pipes")
+    def test_staging_refuses_nonregular_manifest_files(self) -> None:
+        manifest = self.stage_manifest()
+        manifest.unlink()
+        os.mkfifo(manifest)
+        errors = mp.platform_closures.errors(self.fixture.repo)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("foundation.json: the closure manifest is missing or not a regular file", errors[0])
+
+    def test_staging_refuses_malformed_manifests(self) -> None:
+        manifest = self.stage_manifest()
+        closure = json.loads(manifest.read_bytes())
+        configure = closure["configure"]
+        wrong_options = dict(configure["options"], CMAKE_SYSTEM_PROCESSOR="aarch64")
+        for data, fragment in (
+            ("{", "unreadable"),
+            ("[]", "is not a pulp.vellum.closure.v1"),
+            (json.dumps(dict(closure, schema="pulp.vellum.closure.v2")), "is not a pulp.vellum.closure.v1"),
+            (json.dumps(dict(closure, configure=[])), "configure must be an object"),
+            (json.dumps(dict(closure, configure={"identity": configure["identity"]})),
+             "configure options must be an object"),
+            (json.dumps(dict(closure, configure=dict(configure, identity={}))), "is built for Linux x86_64"),
+            (json.dumps(dict(closure, configure=dict(configure, options=wrong_options))), "but linux-x64 is x86_64"),
+            (json.dumps(dict(closure, targets=[dict(closure["targets"][0], sources=["../escape.cpp"])])),
+             "sources must be a list of strings with safe relative paths"),
+            (json.dumps(dict(closure, targets={"name": "pulp-runtime"})), "targets must be a list"),
+        ):
+            with self.subTest(fragment=fragment):
+                manifest.write_text(data, encoding="utf-8")
+                errors = mp.platform_closures.errors(self.fixture.repo)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(manifest.name, errors[0])
+                self.assertIn(fragment, errors[0])
+
+    def test_manifest_unit_must_match_filename_when_present(self) -> None:
+        manifest = self.stage_manifest()
+        closure = json.loads(manifest.read_bytes())
+        for unit in ("view-core", None):
+            with self.subTest(unit=unit):
+                manifest.write_text(json.dumps(dict(closure, unit=unit)), encoding="utf-8")
+                errors = mp.platform_closures.errors(self.fixture.repo)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("unit must be 'foundation'", errors[0])
+
+    def test_indexed_manifest_unit_must_match_filename_when_present(self) -> None:
+        self.rewrite_closure(lambda closure: closure.update(unit="foundation"))
+        self.plan("linux-x64")
+        self.rewrite_closure(lambda closure: closure.update(unit="view-core"))
+        with self.assertRaisesRegex(mp.PlanError, "unit must be 'foundation'"):
+            self.plan("linux-x64")
+
+    def test_staged_platform_paths_must_not_be_symlinks(self) -> None:
+        pc = mp.platform_closures
+        repo = self.fixture.repo
+        self.write_record()
+        platform = repo / pc.ROOT / "linux-x64"
+        manifest = platform / "foundation.json"
+        (repo / pc.INDEX).unlink()
+        (platform / "record.json").unlink()
+        self.assertEqual(pc.errors(repo), [])
+
+        target = repo / "foundation.json"
+        manifest.rename(target)
+        manifest.symlink_to(target)
+        self.assertEqual(pc.errors(repo), [f"{pc.ROOT}/linux-x64/foundation.json: staged path must not be a symlink"])
+        manifest.unlink()
+        platform.rmdir()
+
+        platform.symlink_to(repo / "missing", target_is_directory=True)
+        entry_error = f"{pc.ROOT}/linux-x64: platform entry must not be a symlink"
+        self.assertEqual(pc.errors(repo), [entry_error])
+        platform.unlink()
+
+        self.write_record()
+        target_directory = repo / "linux-x64"
+        platform.rename(target_directory)
+        platform.symlink_to(target_directory, target_is_directory=True)
+        with self.assertRaisesRegex(pc.RecordError, "platform entry must not be a symlink"):
+            pc.load_record(repo, "linux-x64")
+        (repo / pc.INDEX).unlink()
+        self.assertEqual(pc.errors(repo), [entry_error])
+
+    def test_platform_index_refuses_symlinked_ancestors(self) -> None:
+        pc = mp.platform_closures
+        repo = self.fixture.repo
+        root = repo / pc.ROOT
+        self.assertFalse(root.exists())
+        self.assertEqual(pc.index(repo), {})
+        self.assertEqual(pc.errors(repo), [])
+
+        self.write_record()
+        (root / "linux-x64/record.json").unlink()
+        (repo / pc.INDEX).write_text(json.dumps({"schema": pc.INDEX_SCHEMA, "platforms": {}}), encoding="utf-8")
+        self.assertEqual(pc.errors(repo), [])
+
+        target = repo.parent / "relocated"
+        for directory in (root, root.parent, root.parent.parent):
+            relative = directory.relative_to(repo).as_posix()
+            with self.subTest(path=relative):
+                directory.rename(target)
+                directory.symlink_to(target, target_is_directory=True)
+                try:
+                    with self.assertRaisesRegex(pc.RecordError, f"^{relative}: .*symlink$"):
+                        pc.index(repo)
+                    self.assertEqual(pc.errors(repo), [f"{relative}: platform index ancestor must not be a symlink"])
+                finally:
+                    directory.unlink()
+                    target.rename(directory)
+
+        root.rename(target)
+        root.symlink_to(repo / "missing", target_is_directory=True)
+        self.assertEqual(pc.errors(repo), [f"{pc.ROOT}: platform index ancestor must not be a symlink"])
+
     def test_a_closure_source_framework_lacks_must_be_ported_first(self) -> None:
         self.write_record(["core/runtime/src/linux_host.cpp"])
         with self.assertRaises(mp.PlanError) as caught:
@@ -2128,7 +2350,7 @@ class PlatformRecordPlanTest(unittest.TestCase):
 
         self.assertEqual(platform_args("Darwin"), ["--platform", "macos-arm64"])
         self.assertEqual(platform_args("iOS", sysroot="iphonesimulator"),
-                         ["--system", "iOS", "--processor", "arm64", "--apple-sdk", "iphonesimulator"])
+                         ["--system", "iOS", "--processor", "arm64", "--apple-sdk=iphonesimulator"])
         for system in ("tvOS", "visionOS", "watchOS"):
             with self.subTest(system=system):
                 args = platform_args(system, sysroot="appletvos")
@@ -2628,11 +2850,109 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(cwd), *args],
                               check=True, capture_output=True, text=True).stdout.strip()
 
+    def test_quickjs_closure_selects_and_verifies_the_patched_bytes(self) -> None:
+        relative = "choc/javascript/choc_javascript_QuickJS.h"
+        pristine = b"""#include <math.h>
+#include <atomic>
+
+#if ! (defined(EMSCRIPTEN) || CHOC_QUICKJS_NO_STACK_CHECK || _MSC_VER)
+    return (uintptr_t)__builtin_frame_address(0);
+#endif
+"""
+        patched = b"""#include <math.h>
+#include <atomic>
+#if defined(_MSC_VER) && ! defined(__clang__)
+ #include <intrin.h>
+#endif
+
+#if ! (defined(EMSCRIPTEN) || CHOC_QUICKJS_NO_STACK_CHECK)
+#if defined(_MSC_VER) && ! defined(__clang__)
+    return (uintptr_t)_AddressOfReturnAddress();
+#else
+    return (uintptr_t)__builtin_frame_address(0);
+#endif
+#endif
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            header = source / relative
+            header.parent.mkdir(parents=True)
+            header.write_bytes(pristine)
+            json_header = source / "choc/text/choc_JSON.h"
+            json_header.parent.mkdir()
+            json_header.touch()
+            self.git(source, "init", "-q")
+            self.git(source, "add", ".")
+            self.git(source, "commit", "-qm", "QuickJS fixture")
+            pin = self.git(source, "rev-parse", "HEAD")
+            entry = {"pin": pin, "source": str(source), "files": {}}
+            deps_dir = Path(tmp) / "deps"
+            recipe = {**mp.DEPENDENCIES["choc"], "patches": [], "post_patches": []}
+            with mock.patch.dict(mp.DEPENDENCIES, choc=recipe):
+                for expected in (patched, patched, pristine):
+                    entry["files"][relative] = hashlib.sha256(expected).hexdigest()
+                    roots = mp.prepare_dependencies({"choc": entry}, deps_dir, None, None)
+                    self.assertEqual((roots["choc"] / relative).read_bytes(), expected)
+                entry["files"][relative] = "0" * 64
+                with self.assertRaisesRegex(mp.PlanError, "does not match the closure digest"):
+                    mp.prepare_dependencies({"choc": entry}, deps_dir, None, None)
+
+    def test_pinned_choc_matches_linux_records_and_darwin_receipt(self) -> None:
+        source = os.environ.get("VELLUM_TEST_CHOC_ROOT")
+        if not source:
+            self.skipTest("VELLUM_TEST_CHOC_ROOT is not set")
+        repo = HERE.parents[1]
+        _, receipt = mp.newest_receipt(repo)
+        records = [mp.platform_closures.load_record(repo, platform)[1]
+                   for platform in ("linux-x64", "linux-arm64")]
+        records.append(mp.load_closures(repo, receipt))
+        with tempfile.TemporaryDirectory() as tmp:
+            for units in records:
+                choc = mp.external_dependencies(units)["choc"]
+                self.assertEqual(self.git(Path(source), "rev-parse", "HEAD"), choc["pin"])
+                choc["source"] = source
+                mp.prepare_dependencies({"choc": choc}, Path(tmp), None, None)
+
     def test_a_fetch_that_fails_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(mp.PlanError, "fetching fixture-dep failed"):
                 mp.fetch_git("fixture-dep", str(Path(tmp) / "no-such-repository"), "a" * 40,
                              Path(tmp) / "checkout", submodules=False)
+
+    def test_a_fetch_that_stops_answering_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp) / "bin"
+            tools.mkdir()
+            child_pid = Path(tmp) / "child.pid"
+            # Like git-remote-https under git: a child that does not hold git's pipes.
+            (tools / "git").write_text("#!/bin/sh\n"
+                                       "sleep 30 >/dev/null 2>&1 </dev/null &\n"
+                                       f"echo $! > '{child_pid}'\n"
+                                       "exec sleep 30\n")
+            (tools / "git").chmod(0o755)
+            started = time.monotonic()
+            try:
+                with mock.patch.object(mp, "GIT_FETCH_TIMEOUT_SECONDS", 1, create=True), \
+                     mock.patch.dict(os.environ, {"PATH": f"{tools}:/usr/bin:/bin"}), \
+                     self.assertRaisesRegex(mp.PlanError, "fetching fixture-dep timed out after 1s"):
+                    mp.fetch_git("fixture-dep", "https://example.invalid/dep.git", "a" * 40,
+                                 Path(tmp) / "checkout", submodules=False)
+                self.assertLess(time.monotonic() - started, 20)
+                # The timeout ended git's whole process group, not only git.
+                pid = int(child_pid.read_text())
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.1)
+                else:
+                    self.fail(f"git's child {pid} outlived the timeout")
+            finally:
+                if child_pid.exists():
+                    with contextlib.suppress(ProcessLookupError, ValueError):
+                        os.kill(int(child_pid.read_text()), 9)
 
     def test_a_checkout_that_is_not_the_pin_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -3203,6 +3523,14 @@ class PlanTargetRefusalTest(unittest.TestCase):
     def test_a_choke_header_the_guard_cannot_carry_is_refused(self) -> None:
         self.fixture.add_mirror_file(MIRRORED_CHOKE_HEADER, b"#include <gpu_runtime/gpu_surface.hpp>\n")
         self.assertRefused("needs #pragma once to carry the guard")
+
+
+class RepositoryInventoryTest(unittest.TestCase):
+    def test_framework_matches_declared_file_set(self) -> None:
+        repo = HERE.parents[1]
+        self.assertTrue(mp.transferred(repo))
+        receipt_path, receipt = mp.newest_receipt(repo)
+        self.assertGreater(mp.verify_framework_identity(repo, receipt_path, receipt), 0)
 
 
 class ConfigureDependsTest(unittest.TestCase):

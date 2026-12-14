@@ -47,6 +47,7 @@
 #include <cmath>
 
 #include "design_import_internal.hpp"
+#include "design_ir_helpers.hpp"
 #include "import_validation_bridge.hpp"
 
 namespace vellum::view {
@@ -864,7 +865,7 @@ IRNode json_to_ir_node(const choc::value::ValueView& v) {
                     num.pop_back();
                 }
                 if (num.empty()) return std::nullopt;
-                return std::stof(num);
+                return c_stof(num);
             } catch (...) { return std::nullopt; }
         };
         node.style.opacity = try_float("opacity");

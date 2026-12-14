@@ -216,9 +216,15 @@ def release_claims(gpu: bool = True, native: bool = True) -> dict[str, object]:
 class RequireGpuClaimsTest(unittest.TestCase):
     """--require-gpu-claims asserts the claims instead of reading them."""
 
-    def validate_with_claims(self, claims: object, require: bool) -> list[list[str]]:
+    def validate_with_claims(self, claims: object, require: bool, transform=lambda text: text) -> list[list[str]]:
         calls: list[list[str]] = []
-        verification = json.dumps({"claims": claims})
+        verification = json.dumps({"schema": "vellum.sdk-artifact-verification.v1", "ok": True,
+            "artifact": "vellum-sdk-9.8.7-darwin-arm64.tar.gz", "sha256": "a" * 64,
+            "framework_version": "9.8.7", "cli_version": "9.8.7", "source_commit": "b" * 40,
+            "source_tree_clean": True, "target": "darwin-arm64", "claims": claims,
+            "file_count": 3, "contamination_free": True, "contamination_findings": []})
+
+        verification = transform(verification)
 
         def fake_run(command, *args, **kwargs):
             calls.append([str(part) for part in command])
@@ -269,6 +275,16 @@ class RequireGpuClaimsTest(unittest.TestCase):
     def test_complete_claims_proceed_to_installation(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "installation reached"):
             self.validate_with_claims(release_claims(), require=True)
+
+    def test_verifier_receipt_is_checked_before_installation(self) -> None:
+        for transform in (
+            lambda text: text[:-1] + ', "ok": true}',
+            lambda text: text.replace('"gpu_renderer": true', '"gpu_renderer": false, "gpu_renderer": true'),
+            *(lambda text, field=field, bad=bad: json.dumps({**json.loads(text), field: bad})
+              for field in ("ok", "source_tree_clean", "contamination_free") for bad in (False, 1, 1.0)),
+        ):
+            with self.subTest(transform=transform), self.assertRaises(ValueError):
+                self.validate_with_claims(release_claims(), require=True, transform=transform)
 
     def test_command_line_flag_reaches_validate(self) -> None:
         seen: dict[str, object] = {}

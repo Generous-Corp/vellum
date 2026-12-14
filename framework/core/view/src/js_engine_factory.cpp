@@ -8,6 +8,11 @@
 
 namespace vellum::view {
 
+std::uint64_t JsEngine::next_hidden_symbol() {
+    static std::atomic<std::uint64_t> next{0};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
+
 namespace {
 
 std::atomic<uint64_t> g_js_engine_total_creations{0};

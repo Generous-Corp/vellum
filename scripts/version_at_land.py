@@ -48,6 +48,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -57,6 +58,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import retired_release_tags as retired_record  # noqa: E402
 
 CMAKELISTS = "CMakeLists.txt"
+OBJECT_ID = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
 RETIRED_TAGS = retired_record.RELATIVE_PATH
 VERSION = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 # A project(...) call at the start of a line, read only after comments are
@@ -114,11 +116,15 @@ class VersionError(RuntimeError):
     pass
 
 
-def git(root: Path, *args: str, input_bytes: bytes | None = None) -> str:
+def git_bytes(root: Path, *args: str, input_bytes: bytes | None = None) -> bytes:
     result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, input=input_bytes, check=False)
     if result.returncode != 0:
         raise VersionError(f"git {' '.join(args)} failed: {result.stderr.decode('utf-8', 'replace').strip()}")
-    return result.stdout.decode("utf-8", "replace")
+    return result.stdout
+
+
+def git(root: Path, *args: str, input_bytes: bytes | None = None) -> str:
+    return git_bytes(root, *args, input_bytes=input_bytes).decode("utf-8", "replace")
 
 
 def parse_version(text: str) -> tuple[int, int, int]:
@@ -312,7 +318,7 @@ def tag_version(tag: str) -> tuple[int, int, int] | None:
 
 
 def version_of(root: Path, commit: str) -> str | None:
-    """The project VERSION CMakeLists.txt declares at `commit`, or None when it declares none readably."""
+    """The declared project VERSION, or None when the path is absent or declares no valid version."""
     data = blob(root, commit, CMAKELISTS)
     if data is None:
         return None
@@ -320,6 +326,72 @@ def version_of(root: Path, commit: str) -> str | None:
         return project_version(data.decode("utf-8", "replace"))
     except VersionError:
         return None
+
+
+def version_of_object(root: Path, oid: str | None) -> str | None:
+    """The project VERSION in the CMakeLists.txt blob `oid`; None only when the file is absent or declares none.
+
+    An object a batch reported as present that cannot be read is an error, never "no version".
+    """
+    if oid is None:
+        return None
+    result = subprocess.run(["git", "-C", str(root), "cat-file", "blob", oid], capture_output=True, check=False)
+    if result.returncode != 0:
+        raise VersionError(f"cannot read {CMAKELISTS} object {oid}")
+    # The bytes must be the object asked for: hash them as git does and compare with the ID.
+    algorithm = {40: "sha1", 64: "sha256"}.get(len(oid))
+    if algorithm is None or hashlib.new(algorithm, b"blob %d\0" % len(result.stdout) + result.stdout).hexdigest() != oid:
+        raise VersionError(f"the bytes read for {CMAKELISTS} object {oid} do not hash to it")
+    try:
+        return project_version(result.stdout.decode("utf-8", "replace"))
+    except VersionError:
+        return None
+
+
+
+def first_parent_blobs(root: Path, commit: str, chain: list[str]) -> dict[str, str | None]:
+    """Independently read each path identity, including positive path absence, in one Git process."""
+    history = git(root, "log", "--reverse", "--first-parent", "--full-history", "--sparse",
+                  "--format=commit %H", "--raw", "--no-abbrev", "--no-renames", "--no-color",
+                  "--no-ext-diff", "--no-textconv", "--root", "--diff-merges=first-parent",
+                  commit, "--", CMAKELISTS)
+    expected = iter(reversed(chain))
+    blobs: dict[str, str | None] = {}
+    current, previous, previous_mode, changed = None, None, "000000", False
+    for line in history.splitlines():
+        if not line:
+            continue
+        if line.startswith("commit "):
+            current = line.removeprefix("commit ")
+            if current != next(expected, None):
+                raise VersionError("git path history disagrees with the first-parent chain")
+            blobs[current] = previous
+            changed = False
+            continue
+        row = re.fullmatch(
+            rf":(000000|100644|100755) (000000|100644|100755) ({OBJECT_ID}) ({OBJECT_ID}) ([AMD])\t{re.escape(CMAKELISTS)}",
+            line,
+        )
+        if current is None or changed or row is None:
+            raise VersionError("git returned an invalid path history row")
+        old_mode, new_mode, old_id, new_id, status = row.groups()
+        # Each side's mode and object id must agree on presence, and the status must
+        # name the transition they describe: A adds, D removes, M changes a present file.
+        for mode, object_id in ((old_mode, old_id), (new_mode, new_id)):
+            if (mode == "000000") != (set(object_id) == {"0"}):
+                raise VersionError("git path history has a mode and object id that disagree")
+        if (status, old_mode == "000000", new_mode == "000000") not in {
+            ("A", True, False), ("D", False, True), ("M", False, False)}:
+            raise VersionError("git path history has a status that contradicts its modes")
+        old, new = (None if set(value) == {"0"} else value for value in (old_id, new_id))
+        if old != previous or old_mode != previous_mode:
+            raise VersionError("git path history has an inconsistent parent blob")
+        previous, previous_mode = new, new_mode
+        blobs[current] = new
+        changed = True
+    if next(expected, None) is not None or len(blobs) != len(chain):
+        raise VersionError("git returned an incomplete path history")
+    return blobs
 
 
 def version_landing(root: Path, commit: str) -> str:
@@ -333,16 +405,70 @@ def version_landing(root: Path, commit: str) -> str:
     chain = git(root, "rev-list", "--first-parent", commit).split()
     if not chain:
         raise VersionError(f"{commit} has no history")
-    query = "".join(f"{entry}:{CMAKELISTS}\n{entry}^1:{CMAKELISTS}\n" for entry in chain)
-    answer = subprocess.run(["git", "-C", str(root), "cat-file", "--batch-check=%(objectname)"],
-                            input=query, capture_output=True, text=True, check=True).stdout.splitlines()
-    if len(answer) != 2 * len(chain):
+    # rev-list hides parents at a shallow boundary. Only a real root proves
+    # that the oldest entry's first parent is absent.
+    oldest = git(root, "cat-file", "commit", chain[-1]).split("\n\n", 1)[0]
+    if any(line.startswith("parent ") for line in oldest.splitlines()):
+        raise VersionError("history is incomplete: the first-parent chain ends at a shallow boundary; fetch its missing parents")
+    # Each request carries its row number after the spec; %(rest) echoes it back, so
+    # every answer is bound to the request that produced it.
+    specs = [f"{entry}{suffix}:{CMAKELISTS}" for entry in chain for suffix in ("", "^1")]
+    query = "".join(f"{spec} {row}\n" for row, spec in enumerate(specs))
+    # Git can fill stdout before it finishes reading stdin.
+    with tempfile.TemporaryFile() as source:
+        source.write(query.encode("ascii"))
+        source.seek(0)
+        result = subprocess.run(["git", "-C", str(root), "cat-file",
+                                 "--batch-check=%(objectname) %(objecttype) %(rest)"],
+                                stdin=source, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise VersionError(f"git cat-file --batch-check failed: {result.stderr.strip()}")
+    answer = result.stdout.splitlines()
+    if len(answer) != len(specs) or not result.stdout.endswith("\n"):
         raise VersionError("git answered a different number of objects than asked")
+    objects: list[str | None] = []
+    # Rows whose object is not a file (a directory or submodule at that path in an older commit).
+    # They are refused only if the backward search reaches them: a newer bump is found first.
+    not_files: dict[int, str] = {}
+    for row, (spec, line) in enumerate(zip(specs, answer)):
+        if line == f"{spec} missing":
+            objects.append(None)
+        elif match := re.fullmatch(rf"([0-9a-f]{{40}}|[0-9a-f]{{64}}) (blob|tree|commit) {row}", line):
+            objects.append(match[1])
+            if match[2] != "blob":
+                not_files[row] = match[2]
+        else:
+            raise VersionError(f"git answered row {row} ({spec}) with an unexpected line: {line!r}")
+    # First-parent continuity: an entry's parent file is the next chain entry's own file.
+    for index in range(len(chain) - 1):
+        if objects[2 * index + 1] != objects[2 * index + 2]:
+            raise VersionError(f"git's answers break first-parent continuity at {chain[index]}")
+    # An independent reading of which first-parent commits changed the file binds each
+    # equal/unequal pair to its commit: two rows that agree on the wrong object cannot hide a bump.
+    # Compared by blob ID, so a mode-only change to the file is not a change.
+    # It keeps the exact before/after blob IDs, so a batch that swaps in other existing blobs while
+    # keeping every equal/unequal transition is caught, not only one that hides a change.
+    changed: dict[str, tuple[str | None, str | None]] = {}
+    current = ""
+    for line in git(root, "log", "--first-parent", "--diff-merges=first-parent", "--root", "--no-renames", "--raw",
+                    "--no-abbrev", "--format=commit %H", commit, "--", CMAKELISTS).splitlines():
+        if line.startswith("commit "):
+            current = line.split()[1]
+        elif match := re.fullmatch(r":\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) [A-Z]\t" + re.escape(CMAKELISTS), line):
+            if match[1] != match[2]:
+                changed[current] = tuple(None if set(oid) == {"0"} else oid for oid in match.groups())  # type: ignore[assignment]
     for index, entry in enumerate(chain):
-        mine, parent = answer[2 * index], answer[2 * index + 1]
-        if mine.endswith(" missing"):
+        mine, parent = objects[2 * index], objects[2 * index + 1]
+        if mine is None:
             break
-        if mine != parent and version_of(root, entry) != version_of(root, f"{entry}^1"):
+        for row in (2 * index, 2 * index + 1):
+            if row in not_files:
+                raise VersionError(f"{CMAKELISTS} is a {not_files[row]}, not a file, at row {row} ({specs[row]})")
+        if (mine != parent) != (entry in changed):
+            raise VersionError(f"git's answers disagree with its history about whether {entry} changed {CMAKELISTS}")
+        if mine != parent and changed[entry] != (parent, mine):
+            raise VersionError(f"git's answers name different {CMAKELISTS} objects than its history for {entry}")
+        if mine != parent and version_of_object(root, mine) != version_of_object(root, parent):
             return entry
     raise VersionError(f"no commit on the first-parent history of {commit} set its project VERSION")
 
@@ -420,7 +546,7 @@ def plan(root: Path, commit: str, tags: dict[str, str], retired_tags: Any) -> Pl
     change landed ahead of it, or a change with a higher level landed after
     it) counts as used, and the next sufficient version is proposed past it.
     """
-    current = project_version(git(root, "show", f"{commit}:{CMAKELISTS}"))
+    current = project_version(regular_text(root, commit, CMAKELISTS))
     highest = highest_known(tags, retired_tags)
     floor = None
     passed_over = ""
@@ -512,6 +638,13 @@ def apply(root: Path, new: str) -> list[str]:
     """Rewrite every version surface from the current version to `new`; the files written."""
     def read(relative: str) -> bytes | None:
         path = root / relative
+        # A link anywhere on the path, not only at the leaf, would send the read
+        # and the write outside the checkout's own files.
+        walked = root
+        for part in Path(relative).parts:
+            walked = walked / part
+            if walked.is_symlink():
+                raise VersionError(f"{relative} passes through a symbolic link; only regular files are rewritten")
         return path.read_bytes() if path.is_file() else None
 
     written = rewrite(read, new)
@@ -526,10 +659,35 @@ BUMP_BRANCH = "automation/version-bump"
 BUMP_MERGE = re.compile(r"^Merge pull request #[0-9]+ from Generous-Corp/automation/version-bump$")
 
 
+def read_blob(root: Path, oid: str) -> bytes:
+    data = git_bytes(root, "cat-file", "blob", oid)
+    digest = hashlib.new("sha1" if len(oid) == 40 else "sha256")
+    digest.update(f"blob {len(data)}\0".encode("ascii"))
+    digest.update(data)
+    if digest.hexdigest() != oid:
+        raise VersionError(f"git returned bytes that do not match blob {oid}")
+    return data
+
+
 def blob(root: Path, commit: str, path: str) -> bytes | None:
-    result = subprocess.run(["git", "-C", str(root), "cat-file", "blob", f"{commit}:{path}"], capture_output=True,
-                            check=False)
-    return result.stdout if result.returncode == 0 else None
+    entries = git(root, "--literal-pathspecs", "ls-tree", "-z", commit, "--", path).split("\0")
+    if entries == [""]:
+        return None
+    if len(entries) != 2 or entries[-1] != "":
+        raise VersionError(f"git returned ambiguous tree entries for {commit}:{path}")
+    metadata, separator, name = entries[0].partition("\t")
+    match = re.fullmatch(rf"(100644|100755) blob ({OBJECT_ID})", metadata)
+    if not separator or name != path or match is None:
+        raise VersionError(f"{commit}:{path} is not a regular file blob")
+    return read_blob(root, match[2])
+
+
+def regular_text(root: Path, commit: str, path: str) -> str:
+    """The text of a regular file at `commit`; a missing path or a link is an error."""
+    data = blob(root, commit, path)
+    if data is None:
+        raise VersionError(f"{commit}:{path} does not exist")
+    return data.decode("utf-8", "replace")
 
 
 def bot_structure_problem(root: Path, landing: str) -> str | None:
@@ -568,7 +726,7 @@ def verify_bump(root: Path, landing: str, tags: dict[str, str], retired_tags: An
     if problem:
         return problem
     base, head = git(root, "rev-list", "--parents", "-n", "1", landing).split()[1:]
-    version = project_version(git(root, "show", f"{landing}:{CMAKELISTS}"))
+    version = project_version(regular_text(root, landing, CMAKELISTS))
     # The bump is judged against the main it was planned from (its own
     # parent), so a change that lands ahead of it in the queue does not make
     # it unreleasable; the byte check below still compares the merged tree.

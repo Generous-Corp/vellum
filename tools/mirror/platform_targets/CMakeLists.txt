@@ -35,9 +35,16 @@ install(TARGETS vellum-value vellum-skia-dawn-provider EXPORT VellumMirrorTarget
 include("${PROBE_ROOT}/tools/mirror/VellumMirror.cmake")
 
 set(_report "")
-foreach(_target IN ITEMS vellum-mirror-view-core vellum-mirror-view-script vellum-mirror-canvas
-        pulp-view-core pulp-view-script vellum-skia-dawn-provider)
-    foreach(_property IN ITEMS INSTALL_RPATH LINK_OPTIONS OSX_ARCHITECTURES SOURCES
+set(_targets vellum-mirror-view-core vellum-mirror-view-script vellum-mirror-canvas
+    pulp-view-core pulp-view-script vellum-skia-dawn-provider)
+# On macOS a unit's installed file comes from its forwarding image target.
+foreach(_unit IN ITEMS view-core view-script canvas)
+    if(TARGET vellum-mirror-${_unit}-image)
+        list(APPEND _targets vellum-mirror-${_unit}-image)
+    endif()
+endforeach()
+foreach(_target IN LISTS _targets)
+    foreach(_property IN ITEMS TYPE INSTALL_RPATH LINK_OPTIONS OSX_ARCHITECTURES SOURCES
             LINK_LIBRARIES INTERFACE_LINK_LIBRARIES COMPILE_DEFINITIONS)
         get_target_property(_value "${_target}" ${_property})
         if(NOT _value)

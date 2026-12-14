@@ -10,7 +10,9 @@ wrongly, and a caller treats anything but `not-required` as `required`.
 With --early-proof it instead prints `early` or `cheap` for a pull request:
 `early` when any changed path can only be proved on a GPU (GPU_RELEVANT), is
 the source of a framework test the base classes as gpu or does not class yet,
-or the list is empty or malformed, and `cheap` otherwise. A base without this flag exits 2, which the workflow reads as
+matches a glob the base's ctest_classes.json records under gpu-only-coverage
+for a test only the GPU lane runs, or the list is empty or malformed, and
+`cheap` otherwise. A base without this flag exits 2, which the workflow reads as
 `early`. The merge group runs the full proof whatever this says.
 
 The proof is required unless every changed path is observatory evidence that
@@ -125,16 +127,53 @@ def framework_test_needs_gpu(path: str, classes_text: str | None) -> bool:
     return not any(name in names for names in listed.values())
 
 
+def glob_rule(glob: str) -> re.Pattern[str]:
+    """A repository path glob as a pattern: `**` crosses directories, `*` and
+    `?` do not, and everything else is literal."""
+    parts = re.split(r"(\*\*|\*|\?)", glob)
+    pattern = "".join({"**": ".*", "*": "[^/]*", "?": "[^/]"}.get(part, re.escape(part)) for part in parts)
+    return re.compile(pattern)
+
+
+def gpu_only_coverage(classes_text: str | None) -> list[tuple[str, re.Pattern[str]]] | None:
+    """The base's gpu-only-coverage map as (test, path rule) pairs: for each
+    test only the GPU lane runs, the repository paths whose change only that
+    test can catch. Empty when the manifest has no map (test_ctest_classes.py
+    requires one in the repository's manifest); None when the manifest or the
+    map is malformed."""
+    try:
+        document = json.loads(classes_text or "")
+        coverage = document.get("gpu-only-coverage", {})
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(coverage, dict):
+        return None
+    rules: list[tuple[str, re.Pattern[str]]] = []
+    for test, globs in coverage.items():
+        if not isinstance(test, str) or not isinstance(globs, list):
+            return None
+        for glob in globs:
+            if not isinstance(glob, str) or not glob or glob.startswith("/") or ".." in glob.split("/"):
+                return None
+            rules.append((test, glob_rule(glob)))
+    return rules
+
+
 def early_proof(paths: list[str], classes_text: str | None) -> tuple[bool, str]:
     """Return (early, reason): whether a pull request should run the full GPU
     proof now instead of the cheap lane, leaving it to the merge group.
 
     Fails closed on an empty list or a malformed path, on any path in
-    GPU_RELEVANT or ALWAYS, and when the base has no test class manifest with a
-    pr-fast test (`classes_text` is the base's scripts/ctest_classes.json).
+    GPU_RELEVANT or ALWAYS, on any path a gpu-only-coverage glob matches, and
+    when the base has no test class manifest with a pr-fast test or a
+    malformed gpu-only-coverage map (`classes_text` is the base's
+    scripts/ctest_classes.json).
     """
     if not has_pr_fast_tests(classes_text):
         return True, "the base has no test class manifest with a pr-fast test"
+    coverage = gpu_only_coverage(classes_text)
+    if coverage is None:
+        return True, "the base's gpu-only-coverage map is malformed"
     if not paths:
         return True, "no changed paths were supplied"
     for path in paths:
@@ -144,6 +183,9 @@ def early_proof(paths: list[str], classes_text: str | None) -> tuple[bool, str]:
             return True, f"{path} can only be proved on a GPU"
         if framework_test_needs_gpu(path, classes_text):
             return True, f"{path} is a gpu-class framework test only the GPU proof runs"
+        for test, rule in coverage:
+            if rule.fullmatch(path):
+                return True, f"{path} is covered only by {test}, which only the GPU proof runs"
     return False, f"none of the {len(paths)} changed paths needs a GPU adapter"
 
 

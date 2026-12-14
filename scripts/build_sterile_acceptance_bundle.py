@@ -33,6 +33,7 @@ SCRIPT_FILES = (
     "install.sh",
     "install_core.py",
     "select_release.py",
+    "sdk_release_matrix.py",
     "validate_installed_sdk.py",
     "verify_release_assets.py",
     "verify_release_tag_ruleset.py",

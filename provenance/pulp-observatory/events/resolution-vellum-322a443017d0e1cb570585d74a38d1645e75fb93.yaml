@@ -1,0 +1,20 @@
+{
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "created_at": "2026-12-06T03:46:19Z",
+  "disposition": "port-required",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-322a443017d0e1cb570585d74a38d1645e75fb93",
+  "kind": "resolution",
+  "linked_commits": [],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#937"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Vellum#937 replaces check-then-open reads of design-named asset paths with one contained reader: the open is done once without following a symlink, the descriptor's own location is checked, and the bytes read are returned. Pulp's equivalent, pulp::import_design::localize_ir_assets in tools/import-design/sprite_skins.cpp, judges a path with weakly_canonical and then opens it again by name (ifstream, fs::copy_file), the same race. Port the open-once, no-follow, descriptor-checked read to that function with a swapped-symlink test. Owner decision needed on the Pulp follow-up and its deadline. Approved by @danielraffel 2026-12-06 in the lead session.",
+  "resolves": "vellum-322a443017d0e1cb570585d74a38d1645e75fb93",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

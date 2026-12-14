@@ -77,6 +77,7 @@ file(WRITE "${CMAKE_BINARY_DIR}/android-sources.txt" "${_selected_text}\n")
 add_library(vellum-android-framework STATIC ${_sources})
 target_compile_features(vellum-android-framework PUBLIC cxx_std_20)
 target_compile_options(vellum-android-framework PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_compile_definitions(vellum-android-framework PUBLIC VELLUM_RUNTIME_LOG_SHARED_STATE=1)
 target_include_directories(vellum-android-framework PUBLIC
     "${_core}/runtime/include" "${_core}/state/include" "${_core}/events/include"
     "${_core}/dataplane/include" "${_core}/simd/include" "${_core}/platform/include"

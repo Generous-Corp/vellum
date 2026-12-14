@@ -613,7 +613,7 @@ class Attestation(unittest.TestCase):
         root, head = self.fixture()
         data = rr.attestation(root, head, "2026-10-31T12:00:00Z", "v0.1.10")
         self.assertEqual(data["kind"], "vellum-mirror-promotion-attestation")
-        for tag in ("v0.1.11", "v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4", "v0.2.5"):
+        for tag in ("v0.1.11", "v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4", "v0.2.5", "v0.2.6"):
             self.assertEqual(rr.attestation(root, head, "2026-10-31T12:00:00Z", tag)["kind"],
                              "vellum-mirror-promotion-attestation", tag)
         self.assertEqual(data["parity"], "not-proven-deferred-to-matrix-refreeze")
@@ -625,8 +625,8 @@ class Attestation(unittest.TestCase):
 
     def test_without_parity_a_later_tag_refuses_before_signing(self) -> None:
         root, head = self.fixture()
-        # v0.2.5 is the last waived name; its neighbours are not.
-        for tag in ("v0.1.9", "v0.1.12", "v0.2.6", "v0.2.0.1", "v0.2.5.1", "v0.3.0", "v1.0.0"):
+        # v0.2.6 is the last waived name; its neighbours are not.
+        for tag in ("v0.1.9", "v0.1.12", "v0.2.7", "v0.2.0.1", "v0.2.6.1", "v0.3.0", "v1.0.0"):
             with self.subTest(tag=tag), self.assertRaisesRegex(rr.ReleaseRequestError,
                                                                 "needs a parity completion record"):
                 rr.attestation(root, head, "2026-10-31T12:00:00Z", tag)
@@ -1483,6 +1483,142 @@ class Freeze(unittest.TestCase):
     def test_a_malformed_tag_refuses(self) -> None:
         with self.assertRaises(rr.ReleaseRequestError):
             rr.freeze_ruleset("v0.1")
+
+
+POLICY_JOB = re.compile(r"\n  dry-run-policy-check:\n(.*?)\n  sign-dry-run-tag:\n", re.S)
+
+
+def policy_runs_at_the_planned_commit(workflow: str) -> bool:
+    """The dry-run policy job checks the planned commit out before the policy checker runs."""
+    job = POLICY_JOB.search(workflow)
+    if job is None:
+        return False
+    body = job.group(1)
+    checkout = body.find('git checkout --quiet --detach "$commit"')
+    check = body.find("check_release_policy.py check")
+    return 0 <= checkout < check
+
+
+class WaiverDocClaims(unittest.TestCase):
+    """Each enforcement sentence of the release-signing doc's waiver paragraph, executed against the real code."""
+
+    def setUp(self) -> None:
+        sys.path.insert(0, str(rr.ROOT / "tools/provenance"))
+        import verify_authority_expansion as verifier  # noqa: PLC0415
+        import release_dry_run as dry  # noqa: PLC0415
+        self.verifier, self.dry = verifier, dry
+        self.history = History(self)
+
+    def repository(self, files: dict[str, str]) -> tuple[Path, str]:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                        "--allow-empty", "-m", "c"], check=True)
+        commit = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+        return root, commit
+
+    def judge(self, root: Path, commit: str, tag: str | None) -> list[str]:
+        return self.verifier.validate_mirror_promotion_release(root, {"mirror_receipt": "x"}, commit, tag)
+
+    def select(self, commit: str) -> rr.Selection:
+        return rr.select(self.history.root, commit, False, ["v0.1.9"])
+
+    # "A mirror-promotion waiver is the exact tag name in MIRROR_PROMOTION_RELEASE_TAGS."
+    def test_the_waiver_is_an_exact_tag_name(self) -> None:
+        root, commit = self.repository({"a": "a"})
+        listed = self.verifier.MIRROR_PROMOTION_RELEASE_TAGS
+        self.assertIn("v0.2.6", listed)  # control: the set holds real tags
+        for tag in sorted(listed):
+            with self.subTest(tag=tag):
+                self.assertFalse(any("not a mirror-promotion release" in e for e in self.judge(root, commit, tag)))
+        for tag in ("v0.2.7", "v0.2.6.1", "v0.2", "0.2.6", " v0.2.6", None):
+            with self.subTest(tag=tag):
+                self.assertTrue(any("not a mirror-promotion release" in e for e in self.judge(root, commit, tag)))
+
+    # "The verifier takes the tag from a tag ref."
+    def test_the_tag_comes_only_from_a_tag_ref(self) -> None:
+        self.assertEqual(self.verifier.default_release_tag({"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v0.2.6"}),
+                         "v0.2.6")
+        self.assertIsNone(self.verifier.default_release_tag({"GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "v0.2.6"}))
+
+    # "... reads the receipt index and the parity record at the tagged commit, not the working tree."
+    def test_the_receipts_and_parity_record_are_read_at_the_tagged_commit(self) -> None:
+        index = self.verifier.MIRROR_RECEIPT_INDEX_PATH
+        parity = self.verifier.PARITY_COMPLETION_PATH.as_posix()
+        root, commit = self.repository({"a": "a"})
+        (root / index).parent.mkdir(parents=True, exist_ok=True)
+        (root / index).write_text("{}")  # present in the working tree only
+        errors = self.judge(root, commit, "v0.2.6")
+        self.assertTrue(any("index is missing at the release commit" in e for e in errors), errors)
+        (root / parity).parent.mkdir(parents=True, exist_ok=True)
+        (root / parity).write_text("{}")  # also working tree only
+        self.assertFalse(any("parity completion record exists" in e for e in self.judge(root, commit, "v0.2.6")))
+        # Control: the same files, committed, are seen.
+        committed, commit = self.repository({index: "{}", parity: "{}"})
+        errors = self.judge(committed, commit, "v0.2.6")
+        self.assertTrue(any("parity completion record exists at the release commit" in e for e in errors), errors)
+        self.assertTrue(any("malformed or empty" in e for e in errors), errors)
+        self.assertFalse(any("index is missing" in e for e in errors), errors)
+
+    # "If the waiver lands after the commit a reconcile selected, `select` still tags nothing until a reconcile
+    # whose cursor is the bump or later and whose tail is evidence only."
+    def test_a_waiver_landing_after_the_selected_reconcile_waits_for_a_later_reconcile(self) -> None:
+        landed = self.history.bump()
+        selected = self.history.land(self.history.reconcile(landed))
+        self.assertEqual(self.select(selected).tag, "v0.1.10")  # control: the earlier reconcile tags
+        waiver = self.history.change("waiver\n")
+        self.assertIsNone(self.select(waiver).tag)
+        later = self.history.land(self.history.reconcile(waiver))
+        chosen = self.select(later)
+        self.assertEqual((chosen.tag, chosen.version_commit, chosen.cursor), ("v0.1.10", landed, waiver), chosen.reason)
+
+    # "A non-evidence commit after the cursor, such as a product change, stops the tag until a later reconcile
+    # moves the cursor past it."
+    def test_a_product_change_after_the_cursor_stops_the_tag(self) -> None:
+        landed = self.history.bump()
+        self.assertEqual(self.select(self.history.reconcile(landed, start=landed)).tag, "v0.1.10")
+        for name, kwargs in {"product file": dict(extra="src/app.txt"),
+                             "foundation file": dict(extra="foundation/src/core.cpp")}.items():
+            with self.subTest(name):
+                chosen = self.select(self.history.reconcile(landed, start=landed, **kwargs))
+                self.assertIsNone(chosen.tag)
+                self.assertIn("not observatory evidence", chosen.reason)
+        behind = self.history.reconcile(landed)
+        self.history.change()
+        chosen = self.select(self.history.land(behind))
+        self.assertIsNone(chosen.tag)
+        self.assertIn("not an observatory-reconciled commit", chosen.reason)
+
+    # "A manual dry run tags the newest reconciled commit in the last 200 first-parent commits of main."
+    def test_the_dry_run_targets_the_newest_reconciled_commit_within_the_search_limit(self) -> None:
+        self.assertEqual(self.dry.SEARCH_LIMIT, 200)
+        old = self.history.land(self.history.reconcile(self.history.change()))
+        newest = self.history.land(self.history.reconcile(self.history.change("three\n")))
+        tip = self.history.change("four\n")
+        self.assertEqual(self.dry.reconciled_target(self.history.root, tip), newest)
+        self.assertNotEqual(newest, old)
+        with mock.patch.object(self.dry, "SEARCH_LIMIT", 1):
+            with self.assertRaises(self.dry.DryRunError):
+                self.dry.reconciled_target(self.history.root, tip)
+
+    # "The dry run checks that commit out before check_release_policy.py runs, so the policy applied is the
+    # one at that commit."
+    def test_the_dry_run_policy_check_runs_at_the_planned_commit(self) -> None:
+        workflow = (rr.ROOT / ".github/workflows/release-tag.yml").read_text()
+        self.assertTrue(policy_runs_at_the_planned_commit(workflow))
+        swapped = workflow.replace('git checkout --quiet --detach "$commit"\n          "$RUNNER_TEMP"/release-policy-venv'
+                                   '/bin/python3 -I scripts/check_release_policy.py check',
+                                   '"$RUNNER_TEMP"/release-policy-venv/bin/python3 -I scripts/check_release_policy.py '
+                                   'check\n          git checkout --quiet --detach "$commit"')
+        self.assertNotEqual(swapped, workflow)  # control: the reorder took effect
+        self.assertFalse(policy_runs_at_the_planned_commit(swapped))
+        self.assertFalse(policy_runs_at_the_planned_commit("nothing"))
 
 
 if __name__ == "__main__":

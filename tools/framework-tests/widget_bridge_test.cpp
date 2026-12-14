@@ -6,6 +6,7 @@
 
 #include "include/core/SkTypeface.h"
 #include <vellum/canvas/bundled_fonts.hpp>
+#include <vellum/runtime/log_sink.hpp>
 #include <vellum/state/store.hpp>
 #include <vellum/view/design_codegen.hpp>
 #include <vellum/view/design_ir.hpp>
@@ -1021,6 +1022,126 @@ FRAMEWORK_TEST(hosts_skip_an_open_dropdown_under_a_hidden_ancestor) {
     open.group->set_visible(true);
     open.root.set_visible(false);
     CHECK(view::enabled_open_popup_in(open.root) == nullptr);
+}
+
+// A native wheel tick over a scroll view moves its offset; the bridge reads that
+// native offset back and a per-axis write moves only its own axis.
+FRAMEWORK_TEST(per_axis_scroll_offsets_read_back_the_native_offset) {
+    Harness h;
+    h.bridge.load_script("createScrollView('s', '');"
+                         "setScrollContentSize('s', 400, 1000);");
+    auto* sv = dynamic_cast<view::ScrollView*>(h.bridge.widget("s"));
+    CHECK(sv != nullptr);
+    sv->set_bounds({0, 0, 100, 100});
+
+    view::MouseEvent wheel;
+    wheel.is_wheel = true;
+    wheel.scroll_delta_y = 50.0f;
+    CHECK(sv->handle_scroll_wheel(wheel));
+    CHECK(h.js_string("getScrollOffset('s').y") == "50");
+    CHECK(h.js_string("getScrollOffset('s').x") == "0");
+    CHECK(sv->scroll_offset_y() == 50.0f);
+
+    // One axis at a time: the wheel-scrolled axis survives the other write.
+    h.bridge.load_script("scrollToX('s', 30);");
+    CHECK(sv->scroll_offset_x() == 30.0f);
+    CHECK(sv->scroll_offset_y() == 50.0f);
+    h.bridge.load_script("scrollToY('s', 10);");
+    CHECK(sv->scroll_offset_x() == 30.0f);
+    CHECK(sv->scroll_offset_y() == 10.0f);
+    // A write past the end stops at the end of the content.
+    h.bridge.load_script("scrollToX('s', 99999);");
+    CHECK(sv->scroll_offset_x() == 300.0f);
+    CHECK(sv->scroll_offset_y() == 10.0f);
+    h.bridge.load_script("scrollToX('s', 30);");
+
+    // Absolute and relative scrolling still move both axes.
+    h.bridge.load_script("scrollTo('s', 5, 6);");
+    CHECK(sv->scroll_offset_x() == 5.0f);
+    CHECK(sv->scroll_offset_y() == 6.0f);
+    h.bridge.load_script("scrollBy('s', 1, 2, false);");
+    CHECK(sv->scroll_offset_x() == 6.0f);
+    CHECK(sv->scroll_offset_y() == 8.0f);
+
+    CHECK(h.js_string("typeof getScrollOffset('nope')") == "undefined");
+}
+
+// The DOM scrollTop / scrollLeft read the native offset and write one axis.
+FRAMEWORK_TEST(dom_scroll_top_and_left_are_backed_by_the_native_scroll_view) {
+    Harness h;
+    h.bridge.load_script("globalThis.d = document.createElement('div');"
+                         "d.style.overflow = 'scroll';"
+                         "d._ensureNative();"
+                         "setScrollContentSize(d._id, 400, 1000);");
+    auto* sv = dynamic_cast<view::ScrollView*>(h.bridge.widget(h.js_string("d._id")));
+    CHECK(sv != nullptr);
+    if (!sv) return;
+    sv->set_bounds({0, 0, 100, 100});
+
+    view::MouseEvent wheel;
+    wheel.is_wheel = true;
+    wheel.scroll_delta_y = 50.0f;
+    CHECK(sv->handle_scroll_wheel(wheel));
+    CHECK(h.js_string("d.scrollTop") == "50");
+    CHECK(h.js_string("d.scrollLeft") == "0");
+
+    h.bridge.load_script("d.scrollLeft = 30;");
+    CHECK(sv->scroll_offset_x() == 30.0f);
+    CHECK(h.js_string("d.scrollTop") == "50");
+    CHECK(h.js_string("d.scrollLeft") == "30");
+
+    h.bridge.load_script("d.scrollTo({ top: 20 });");
+    CHECK(h.js_string("d.scrollTop + ',' + d.scrollLeft") == "20,30");
+    h.bridge.load_script("d.scrollBy(0, 5);");
+    CHECK(h.js_string("d.scrollTop + ',' + d.scrollLeft") == "25,30");
+}
+
+// Script authors coming from CSS or React write camelCase. Those spellings of
+// the setFlex keys reach the same fields as the snake_case ones.
+FRAMEWORK_TEST(set_flex_accepts_camel_case_and_kebab_case_keys) {
+    Harness h;
+    h.bridge.load_script("createRow('r', '');"
+                         "setFlex('r', 'flexGrow', 2);"
+                         "setFlex('r', 'row-gap', 7);"
+                         "setFlex('r', 'justifyContent', 'center');"
+                         "setFlex('r', 'flexDirection', 'row');");
+    auto* r = h.bridge.widget("r");
+    CHECK(r != nullptr);
+    CHECK(r->flex().flex_grow == 2.0f);
+    CHECK(r->flex().row_gap == 7.0f);
+    CHECK(r->flex().justify_content == view::FlexJustify::center);
+    CHECK(r->flex().direction == view::FlexDirection::row);
+}
+
+FRAMEWORK_TEST(set_grid_accepts_camel_case_and_grid_prefixed_keys) {
+    Harness h;
+    h.bridge.load_script("createRow('g', '');"
+                         "setGrid('g', 'gridTemplateColumns', '1fr 1fr');"
+                         "setGrid('g', 'columnGap', 5);");
+    auto* g = h.bridge.widget("g");
+    CHECK(g != nullptr);
+    CHECK(g->grid().template_columns.size() == 2);
+    CHECK(g->grid().column_gap == 5.0f);
+}
+
+// A key nothing understands is reported, once, naming the key and the element,
+// instead of passing silently.
+FRAMEWORK_TEST(set_flex_and_set_grid_report_an_unknown_key_once) {
+    vellum::runtime::CaptureLogSink capture;
+    vellum::runtime::ScopedLogSink scope(capture.sink());
+    Harness h;
+    h.bridge.load_script("createRow('r', '');"
+                         "setFlex('r', 'flexGrowth', 1);"
+                         "setFlex('r', 'flexGrowth', 1);"
+                         "setGrid('r', 'templateColumnz', '1fr');");
+    int flex_reports = 0;
+    int grid_reports = 0;
+    for (const auto& record : capture.records_at_least(vellum::runtime::LogLevel::Warning)) {
+        if (record.message.find("setFlex('r', 'flex_growth'") != std::string::npos) ++flex_reports;
+        if (record.message.find("setGrid('r', 'template_columnz'") != std::string::npos) ++grid_reports;
+    }
+    CHECK(flex_reports == 1);
+    CHECK(grid_reports == 1);
 }
 
 } // namespace

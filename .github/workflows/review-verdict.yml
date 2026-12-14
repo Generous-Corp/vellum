@@ -3,10 +3,11 @@
 # landings sent through ghapp. The only admission writer is the Shipyard
 # steward tick, which requires an exact-head approval.
 #
-# Report-only: branch protection does not require this status. The rule runs
-# from a pinned Shipyard commit, never from the pull request's code, on
-# triggers that all run the default branch's definition of this file. See
-# Shipyard's docs/review-verdict-status.md.
+# Main's ruleset may require this context; review-verdict-merge-group.yml
+# reports it for merge-queue entries. The rule runs from a pinned Shipyard
+# commit, never from the pull request's code, on triggers that all run the
+# default branch's definition of this file. See Shipyard's
+# docs/review-verdict-status.md.
 name: Review verdict
 
 on:
@@ -35,6 +36,7 @@ concurrency:
 
 jobs:
   review-verdict:
+    name: review-verdict
     if: github.event_name != 'issue_comment' || github.event.issue.pull_request
     runs-on: ubuntu-24.04
     timeout-minutes: 5

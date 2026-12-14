@@ -1,5 +1,9 @@
 #include <vellum/runtime/log_sink.hpp>
 
+#if !defined(VELLUM_RUNTIME_LOG_SHARED_STATE)
+#error "the runtime library defines the shared log registry; build it with VELLUM_RUNTIME_LOG_SHARED_STATE"
+#endif
+
 #include <vellum/platform/special_dir.hpp>
 
 #include <algorithm>
@@ -25,6 +29,22 @@
 #endif
 
 namespace vellum::runtime {
+
+VELLUM_RUNTIME_LOG_STATE_BEGIN
+namespace log_detail {
+
+LogSinkRegistry& log_sink_registry() {
+    static LogSinkRegistry* registry = new LogSinkRegistry;
+    return *registry;
+}
+
+bool& in_log_sink_dispatch() {
+    static thread_local bool flag = false;
+    return flag;
+}
+
+} // namespace log_detail
+VELLUM_RUNTIME_LOG_STATE_END
 
 namespace fs = std::filesystem;
 

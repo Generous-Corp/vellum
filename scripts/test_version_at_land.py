@@ -6,13 +6,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import version_at_land as val  # noqa: E402
@@ -264,6 +267,204 @@ class Plans(unittest.TestCase):
             val.plan(self.repo.root, self.repo.main, {"v0.1.10": "f" * 40}, NO_RETIRED)
 
 
+class VersionLanding(unittest.TestCase):
+    def test_shallow_boundary_does_not_prove_parent_absence(self) -> None:
+        repo = Repo(self)
+        repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        landing = repo.land("release: 0.1.12", {"CMakeLists.txt": CMAKE.format(v="0.1.12")})
+        tip = repo.land("docs: comment", {"CMakeLists.txt": CMAKE.format(v="0.1.12") + "# comment\n"})
+        self.assertEqual(val.version_landing(repo.root, tip), landing)
+        shallow = Path(self.enterContext(tempfile.TemporaryDirectory())) / "shallow"
+        subprocess.run(["git", "clone", "-q", "--depth=1", repo.root.as_uri(), str(shallow)],
+                       capture_output=True, check=True)
+        with self.assertRaisesRegex(val.VersionError, "history is incomplete"):
+            val.version_landing(shallow, tip)
+
+    def test_batch_failure_is_a_version_error(self) -> None:
+        repo = Repo(self)
+        tip = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        real = subprocess.run
+
+        def fail_batch(command, **kwargs):
+            if "--batch-check=%(objectname) %(objecttype) %(rest)" in command:
+                return subprocess.CompletedProcess(command, 128, "", "fatal: unreadable")
+            return real(command, **kwargs)
+
+        with mock.patch.object(subprocess, "run", side_effect=fail_batch):
+            with self.assertRaisesRegex(val.VersionError, "batch-check failed"):
+                val.version_landing(repo.root, tip)
+
+    def test_first_parent_batch_reads_requests_from_a_file(self) -> None:
+        repo = Repo(self)
+        initial = repo.main
+        bumped = CMAKE.format(v="0.1.11")
+        landing = repo.land("release: 0.1.11", {"CMakeLists.txt": bumped})
+        tip = repo.land("build: edit project comment", {"CMakeLists.txt": bumped + "# project\n"})
+        specs = [f"{commit}{suffix}:CMakeLists.txt" for commit in (tip, landing, initial) for suffix in ("", "^1")]
+        expected = "".join(f"{spec} {row}\n" for row, spec in enumerate(specs)).encode("ascii")
+        batch = ["git", "-C", str(repo.root), "cat-file", "--batch-check=%(objectname) %(objecttype) %(rest)"]
+        run_git = subprocess.run
+
+        def inspect_batch(command, **kwargs):
+            if command == batch:
+                self.assertIsNone(kwargs.get("input"), "batch requests must use file-backed stdin")
+                source = kwargs["stdin"]
+                self.assertTrue(stat.S_ISREG(os.fstat(source.fileno()).st_mode))
+                self.assertEqual(source.tell(), 0)
+                self.assertEqual(source.read(), expected)
+                source.seek(0)
+            return run_git(command, **kwargs, timeout=30)
+
+        with mock.patch.object(val.subprocess, "run", side_effect=inspect_batch) as run:
+            self.assertEqual(val.version_landing(repo.root, tip), landing)
+        self.assertEqual(sum(call.args[0] == batch for call in run.call_args_list), 1)
+
+    def test_a_mode_only_change_after_the_bump_still_finds_the_bump(self) -> None:
+        repo = Repo(self)
+        landing = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        os.chmod(repo.root / "CMakeLists.txt", 0o755)
+        repo.git("add", "-A")
+        repo.git("commit", "-q", "-m", "build: mark CMakeLists executable")
+        tip = repo.git("rev-parse", "HEAD")
+        self.assertEqual(val.version_landing(repo.root, tip), landing)
+
+    def test_an_unreadable_present_object_is_an_error_not_no_version(self) -> None:
+        repo = Repo(self)
+        landing = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        # A comment-only edit: the blob changes, the version does not.
+        tip = repo.land("chore: comment", {"CMakeLists.txt": CMAKE.format(v="0.1.11") + "# note\n"})
+        self.assertEqual(val.version_landing(repo.root, tip), landing)  # control
+        run_git = subprocess.run
+        parents = {repo.git("rev-parse", f"{tip}:CMakeLists.txt"), repo.git("rev-parse", f"{tip}^1:CMakeLists.txt")}
+
+        def failing(unreadable):
+            def run(command, **kwargs):
+                if "cat-file" in command and "blob" in command and command[-1] in unreadable:
+                    return subprocess.CompletedProcess(command, 128, b"", b"fatal: unreadable")
+                return run_git(command, **kwargs)
+            return run
+
+        for name, unreadable in {"parent": {repo.git("rev-parse", f"{tip}^1:CMakeLists.txt")},
+                                 "both": parents}.items():
+            with self.subTest(name), mock.patch.object(subprocess, "run", side_effect=failing(unreadable)):
+                with self.assertRaises(val.VersionError):
+                    val.version_landing(repo.root, tip)
+
+    def test_an_older_non_file_entry_does_not_block_a_newer_bump(self) -> None:
+        repo = Repo(self)
+        (repo.root / "CMakeLists.txt").unlink(missing_ok=True)
+        (repo.root / "CMakeLists.txt").mkdir()
+        (repo.root / "CMakeLists.txt/old.txt").write_text("a directory once\n", encoding="utf-8")
+        repo.git("add", "-A")
+        repo.git("commit", "-q", "-m", "an old layout")
+        repo.git("rm", "-q", "-r", "CMakeLists.txt")
+        repo.git("commit", "-q", "-m", "drop the old layout")
+        repo.main = repo.git("rev-parse", "HEAD")
+        self.assertEqual(repo.git("cat-file", "-t", f"{repo.main}^:CMakeLists.txt"), "tree")  # control: a directory once
+        landing = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        tip = repo.land("fix: unrelated", {"foundation/src/core.cpp": "int z;\n"})
+        self.assertEqual(val.version_landing(repo.root, tip), landing)
+
+    def test_a_read_whose_bytes_do_not_hash_to_the_object_is_refused(self) -> None:
+        repo = Repo(self)
+        landing = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        tip = repo.land("chore: comment", {"CMakeLists.txt": CMAKE.format(v="0.1.11") + "# note\n"})
+        self.assertEqual(val.version_landing(repo.root, tip), landing)  # control
+        run_git = subprocess.run
+        current = repo.git("rev-parse", f"{tip}:CMakeLists.txt")
+        # The read succeeds, but its bytes are another version's: they do not hash to the ID asked for.
+        substituted = CMAKE.format(v="0.2.0").encode()
+
+        def substituting(command, **kwargs):
+            if "cat-file" in command and "blob" in command and command[-1] == current:
+                return subprocess.CompletedProcess(command, 0, substituted, b"")
+            return run_git(command, **kwargs)
+
+        with mock.patch.object(subprocess, "run", side_effect=substituting):
+            with self.assertRaisesRegex(val.VersionError, "do not hash to it"):
+                val.version_landing(repo.root, tip)
+
+    def test_a_batch_that_substitutes_other_existing_blobs_is_refused(self) -> None:
+        repo = Repo(self)
+        older = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        newest = repo.land("release: 0.1.12", {"CMakeLists.txt": CMAKE.format(v="0.1.12")})
+        tip = repo.land("fix: unrelated", {"foundation/src/core.cpp": "int y;\n"})
+        self.assertEqual(val.version_landing(repo.root, tip), newest)  # control
+        real = repo.root / "CMakeLists.txt"
+        bump = repo.git("rev-parse", f"{newest}:CMakeLists.txt")
+        # An existing blob that declares the older version, standing in for the newest bump's file.
+        stand_in = subprocess.run(["git", "-C", str(repo.root), "hash-object", "-w", "--stdin"], check=True,
+                                  input=(CMAKE.format(v="0.1.11") + "# stand-in\n").encode(), capture_output=True,
+                                  ).stdout.decode().strip()
+        run_git = subprocess.run
+
+        def run(command, **kwargs):
+            result = run_git(command, **kwargs)
+            if any("--batch-check" in part for part in command):
+                # Every row keeps its number, its first-parent continuity and its equal/unequal transitions.
+                result.stdout = result.stdout.replace(bump, stand_in)
+            return result
+
+        with mock.patch.object(val.subprocess, "run", side_effect=run):
+            with self.assertRaisesRegex(val.VersionError, "different .* objects than its history"):
+                val.version_landing(repo.root, tip)
+        self.assertNotEqual(older, newest)
+        self.assertTrue(real.exists())
+
+    def test_inconsistent_batch_cannot_select_an_older_bump(self) -> None:
+        repo = Repo(self)
+        older = repo.land("release: 0.1.11", {"CMakeLists.txt": CMAKE.format(v="0.1.11")})
+        newest = repo.land("release: 0.1.12", {"CMakeLists.txt": CMAKE.format(v="0.1.12")})
+        tip = repo.land("fix: unrelated", {"foundation/src/core.cpp": "int y;\n"})
+        self.assertEqual(val.version_landing(repo.root, tip), newest)  # control
+        run_git = subprocess.run
+        chain = repo.git("rev-list", "--first-parent", tip).split()
+
+        def answer_with(rewrite):
+            def run(command, **kwargs):
+                result = run_git(command, **kwargs)
+                if any("--batch-check" in part for part in command):
+                    result.stdout = rewrite(result.stdout.splitlines())
+                return result
+            return run
+
+        def forge(lines, rows, oid):
+            # Replace only the object ID, keeping each row's number so the echo still matches.
+            for row in rows:
+                lines[row] = f"{oid} blob {row}"
+            return "\n".join(lines) + "\n"
+
+        def hide_the_newest_bump(lines):
+            # Valid-looking rows, but the newest bump's file is reported unchanged from its parent.
+            index = 2 * chain.index(newest)
+            return forge(lines, [index + 1], lines[index].split()[0])
+
+        def both_rows_wrong(lines):
+            # A forgery that keeps row numbers and first-parent continuity: every row below the tip
+            # reports the newest bump's blob, so no skipped commit looks changed.
+            index = 2 * chain.index(newest)
+            return forge(lines, range(index, len(lines) - 1), lines[index].split()[0])
+
+        def wrong_object_type(lines):
+            lines[0] = lines[0].replace(" blob ", " tree ")
+            return "\n".join(lines) + "\n"
+
+        def swapped_rows(lines):
+            lines[0], lines[1] = lines[1], lines[0]
+            return "\n".join(lines) + "\n"
+
+        for name, rewrite, message in (
+                ("hidden bump", hide_the_newest_bump, "continuity"),
+                ("both rows wrong", both_rows_wrong, "disagree with its history"),
+                ("truncated final row", lambda lines: "\n".join(lines), "different number of objects"),
+                ("wrong type", wrong_object_type, "not a file"),
+                ("rows from the wrong request", swapped_rows, "unexpected line")):
+            with self.subTest(name), mock.patch.object(val.subprocess, "run", side_effect=answer_with(rewrite)):
+                with self.assertRaisesRegex(val.VersionError, message):
+                    val.version_landing(repo.root, tip)
+        self.assertNotEqual(older, newest)
+
+
 class Apply(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -335,6 +536,29 @@ class Repository(unittest.TestCase):
         result = subprocess.run(["shasum", "-a", "256", "-c", "INSTALLER_SHA256SUMS"], cwd=root / "scripts",
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_apply_refuses_a_surface_behind_a_linked_directory(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        top = Path(temporary.name)
+        root, outside = top / "checkout", top / "outside"
+        outside.mkdir()
+        sums = (ROOT / val.INSTALLER_SUMS).read_text().split()
+        needed = {*val.VERSION_SURFACES, val.INSTALLER_SUMS, "scripts/install_core.py",
+                  *(f"scripts/{name}" for name in sums[1::2])}
+        parent = Path(val.INSTALLER_SUMS).parts[0]
+        self.assertGreater(len(Path(val.INSTALLER_SUMS).parts), 1)  # control: the sums sit behind a directory
+        for relative in needed:
+            target = (outside if relative.split("/")[0] == parent else root) / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, target)
+        root.mkdir(exist_ok=True)
+        os.symlink(outside / parent, root / parent)
+        before = {path: path.read_bytes() for path in outside.rglob("*") if path.is_file()}
+        current = val.parse_version(val.project_version((ROOT / "CMakeLists.txt").read_text()))
+        with self.assertRaisesRegex(val.VersionError, "symbolic link"):
+            val.apply(root, val.render(val.bumped(current, "patch")))
+        self.assertEqual(before, {path: path.read_bytes() for path in outside.rglob("*") if path.is_file()})
 
 
 class Workflow(unittest.TestCase):
@@ -614,6 +838,65 @@ class VerifyBump(unittest.TestCase):
     def test_a_changed_file_mode_is_refused(self) -> None:
         self.repo.bot_bump("0.1.11", mode="+x")
         self.assertIn("not mode 100644", self.verify())
+
+    def test_a_symlinked_version_surface_is_not_a_regular_file(self) -> None:
+        # Verification reads the stored link text while apply reads the file it
+        # points to, so a linked surface must be refused by both.
+        root = self.repo.root
+        self.repo.git("checkout", "-q", "--detach", self.repo.main)
+        (root / "CMakeLists.txt").rename(root / "real.cmake")
+        os.symlink("real.cmake", root / "CMakeLists.txt")
+        self.repo.git("add", "-A")
+        self.repo.git("commit", "-qm", "link a surface")
+        head = self.repo.git("rev-parse", "HEAD")
+        with self.assertRaisesRegex(val.VersionError, "not a regular file blob"):
+            val.blob(root, head, "CMakeLists.txt")
+        with self.assertRaisesRegex(val.VersionError, "symbolic link"):
+            val.apply(root, "0.1.11")
+
+    def test_a_symlinked_cmakelists_is_refused_by_history_and_plan(self) -> None:
+        # The first-parent history and the plan must apply the same regular-file
+        # rule as the direct reader, or a link's text could stand for a declaration.
+        root = self.repo.root
+        self.repo.git("checkout", "-q", "--detach", self.repo.main)
+        (root / "CMakeLists.txt").rename(root / "real.cmake")
+        os.symlink("real.cmake", root / "CMakeLists.txt")
+        self.repo.git("add", "-A")
+        self.repo.git("commit", "-qm", "link a surface")
+        head = self.repo.git("rev-parse", "HEAD")
+        chain = self.repo.git("rev-list", "--first-parent", head).split()
+        with self.assertRaisesRegex(val.VersionError, "invalid path history row"):
+            val.first_parent_blobs(root, head, chain)
+        with self.assertRaisesRegex(val.VersionError, "not a regular file blob"):
+            val.plan(root, head, {}, NO_RETIRED)
+
+    def test_contradictory_raw_history_records_are_refused(self) -> None:
+        # Only the raw mode/status columns change; the object ids stay intact, so a
+        # reader that matches the row and then discards them would accept it.
+        # A later modification gives the history an M row whose old mode must match the
+        # mode the preceding record established.
+        self.repo.land("fix: touch the build file", {"CMakeLists.txt": CMAKE.format(v="0.1.10") + "# touched\n"})
+        root = self.repo.root
+        head = self.repo.git("rev-parse", "HEAD")
+        chain = self.repo.git("rev-list", "--first-parent", head).split()
+        real = val.git
+        self.assertIsInstance(val.first_parent_blobs(root, head, chain), dict)  # control
+        edits = {
+            "new side mode zero with a nonzero id": lambda row: re.sub(r"^(:\d+) \d+ ", r"\1 000000 ", row),
+            "added with a present old mode": lambda row: re.sub(r"^:000000 ", ":100644 ", row),
+            "status contradicts modes": lambda row: re.sub(r" [AMD]\t", " D\t", row),
+            "old mode contradicts the preceding record": lambda row: re.sub(r"^:100644 ", ":100755 ", row),
+        }
+        for name, edit in edits.items():
+            def doctored(*args, _edit=edit, **kwargs):
+                out = real(*args, **kwargs)
+                if isinstance(out, bytes):
+                    return b"\n".join(_edit(line.decode()).encode() if line.startswith(b":") else line
+                                      for line in out.split(b"\n"))
+                return "\n".join(_edit(line) if line.startswith(":") else line for line in out.split("\n"))
+            with self.subTest(name), mock.patch.object(val, "git", doctored):
+                with self.assertRaises(val.VersionError):
+                    val.first_parent_blobs(root, head, chain)
 
     def test_a_direct_commit_is_refused(self) -> None:
         self.repo.git("checkout", "-q", "--detach", self.repo.main)

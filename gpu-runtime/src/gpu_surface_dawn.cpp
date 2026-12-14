@@ -21,7 +21,16 @@
 #include "webgpu/webgpu_cpp.h"
 #include <gpu_runtime/gpu_diagnostics.hpp>
 #include <gpu_runtime/gpu_proc_installer.hpp>
+#include "detail/device_release.hpp"
 #include "detail/log.hpp"
+
+#include <cassert>
+#include <memory>
+
+#if GPU_RUNTIME_SKIA_MILESTONE >= 160
+#include <atomic>
+#include "detail/dawn_surface_recovery.hpp"
+#endif
 
 namespace gpu_runtime {
 
@@ -137,17 +146,65 @@ public:
             detail::log_info("GpuSurface: dawn blob cache memory_hits={} disk_hits={} misses={} stores={} disk_writes={} rejected={} memory_bytes={}",
                 s.memory_hits, s.disk_hits, s.misses, s.stores, s.disk_writes, s.rejected_files, s.memory_bytes);
         }
-        // Release in reverse order — native instance last (owns the backend)
-        current_texture_ = nullptr;
-        surface_ = nullptr;
-        queue_ = nullptr;
-        device_ = nullptr;
-        adapter_ = nullptr;
-        instance_ = nullptr;
-        native_instance_.reset();
+        // Order matters. On this thread, which for a plug-in editor is the
+        // host's main thread:
+        //   1. the current texture goes;
+        //   2. the surface is unconfigured, which drops the swapchain and with
+        //      it every reference to the CAMetalLayer and its drawables, so no
+        //      layer or drawable is released off this thread;
+        //   3. the surface goes.
+        // The caller has already destroyed whatever recorded on the device (a
+        // Skia Graphite context borrows it and is destroyed before this
+        // surface). What remains, the queue, device, adapter and instance, is
+        // then released on the device-release queue: the device's destructor
+        // joins Dawn's worker threads, which took about 100 ms per editor close
+        // on the main thread. Nothing else holds these objects after the
+        // handoff, so the background release is the last use of the device.
+        release_device();
     }
 
+private:
+    void release_device() {
+        current_texture_ = nullptr;
+        if (surface_ && surface_configured_) surface_.Unconfigure();
+        surface_ = nullptr;
+        surface_configured_ = false;
+        initialized_ = false;
+        if (!device_) {
+            queue_ = nullptr;
+            adapter_ = nullptr;
+            instance_ = nullptr;
+            native_instance_.reset();
+            return;
+        }
+        // Release in reverse order: the native instance last, because it owns
+        // the backend.
+        auto native = std::shared_ptr<dawn::native::Instance>(std::move(native_instance_));
+        detail::release_device_in_background(
+            [queue = std::move(queue_), device = std::move(device_), adapter = std::move(adapter_),
+             instance = std::move(instance_), native = std::move(native)]() mutable {
+                queue = nullptr;
+                device = nullptr;
+                adapter = nullptr;
+                instance = nullptr;
+                native.reset();
+            });
+        assert(!device_ && !queue_ && !surface_ && !current_texture_ &&
+               "the device-release queue must hold the last reference to the device");
+    }
+
+public:
     bool initialize(const Config& config) override {
+#if GPU_RUNTIME_SKIA_MILESTONE >= 160
+        recovery_config_ = config;
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (config.native_surface_handle) {
+            recovery_x11_ = *static_cast<const X11NativeHandle*>(config.native_surface_handle);
+            recovery_config_.native_surface_handle = &recovery_x11_;
+        }
+#endif
+        signals_ = std::make_shared<DeviceSignals>();
+#endif
         swapchain_ = {};
         swapchain_.request(config.width, config.height);
         swapchain_stats_ = {};
@@ -367,8 +424,29 @@ public:
             device_desc.nextInChain = &toggles_desc;
         }
 
+#if GPU_RUNTIME_SKIA_MILESTONE >= 160
+        // Dawn retires the uncaptured-error callback before releasing the loss closure.
+        device_desc.SetDeviceLostCallback(
+            wgpu::CallbackMode::AllowSpontaneous,
+            [signals = signals_](const wgpu::Device&, wgpu::DeviceLostReason reason,
+                                 wgpu::StringView) {
+                if (reason != wgpu::DeviceLostReason::Destroyed &&
+                    reason != wgpu::DeviceLostReason::CallbackCancelled &&
+                    reason != wgpu::DeviceLostReason::FailedCreation)
+                    signals->lost.store(true, std::memory_order_release);
+            });
+#endif
         device_desc.SetUncapturedErrorCallback(
+#if GPU_RUNTIME_SKIA_MILESTONE >= 160
+            [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView message,
+               DeviceSignals* signals) {
+                if (type == wgpu::ErrorType::OutOfMemory) {
+                    signals->oom.store(true, std::memory_order_release);
+                    return;
+                }
+#else
             [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView message) {
+#endif
                 std::string msg(message.data, message.length);
                 // These two are benign ONLY on the iOS Simulator, where Skia
                 // Graphite's firstInstance>0 instanced draws validate as a
@@ -389,7 +467,13 @@ public:
                 detail::log_error("GpuSurface: WebGPU error ({}): {}",
                     static_cast<int>(type), msg);
                 emit_gpu_diagnostic(GpuDiagnosticSeverity::error, "dawn.uncaptured_error", msg);
-            });
+            }
+#if GPU_RUNTIME_SKIA_MILESTONE >= 160
+            // Dawn retires the error callback before running the loss callback,
+            // which keeps this callback's state alive across device teardown.
+            , signals_.get()
+#endif
+        );
 
         adapter_.RequestDevice(
             &device_desc,
@@ -442,6 +526,45 @@ public:
         return true;
     }
 
+#if GPU_RUNTIME_SKIA_MILESTONE >= 160
+    bool has_oom() const {
+        return signals_ && signals_->oom.load(std::memory_order_acquire);
+    }
+
+    bool consume_oom() {
+        return signals_ && signals_->oom.exchange(false, std::memory_order_acq_rel);
+    }
+
+    bool device_lost() const {
+        return recovery_pending_ ||
+               (signals_ && signals_->lost.load(std::memory_order_acquire));
+    }
+
+    void discard_frame() {
+        current_texture_ = nullptr;
+        if (surface_ && surface_configured_) {
+            // Dawn keeps its own reference to an unpresented drawable.
+            surface_.Unconfigure();
+            surface_configured_ = false;
+            swapchain_.invalidate();
+        }
+    }
+
+    bool recover_device() {
+        const auto now = std::chrono::steady_clock::now();
+        if (now < recovery_after_) return false;
+        recovery_after_ = now + std::chrono::milliseconds(250);
+        auto config = recovery_config_;
+        release_device();
+        if (!initialize(config) || (config.native_surface_handle && !surface_)) {
+            recovery_pending_ = true;
+            return false;
+        }
+        recovery_pending_ = false;
+        return !device_lost();
+    }
+#endif
+
     StartupTimings startup_timings() const override { return timings_; }
 
     // Only records the size. Live resize delivers several events per frame,
@@ -449,9 +572,18 @@ public:
     // only the last size is ever presented; begin_frame() configures once.
     void resize(uint32_t width, uint32_t height) override {
         swapchain_.request(width, height);
+#if GPU_RUNTIME_SKIA_MILESTONE >= 160
+        recovery_config_.width = width;
+        recovery_config_.height = height;
+#endif
     }
 
     bool begin_frame() override {
+#if GPU_RUNTIME_SKIA_MILESTONE >= 160
+        if (instance_) instance_.ProcessEvents();
+        // Let the renderer release its Graphite objects before replacing Dawn.
+        if (device_lost()) return true;
+#endif
         if (!initialized_) return false;
 
         if (surface_) {
@@ -459,8 +591,7 @@ public:
             // Configure rejects a zero dimension. Keep the swapchain at its
             // last size until the window has an area again.
             if (!swapchain_.presentable()) {
-                current_texture_ = nullptr;
-                return false;
+                return failed_acquire();
             }
             // One size check guards every acquire: it configures for a pending
             // resize, and once more when the texture comes back
@@ -493,15 +624,13 @@ public:
                 swapchain_.invalidate();
             }
 
-            if (surface_texture.status != wgpu::SurfaceGetCurrentTextureStatus::SuccessOptimal &&
-                surface_texture.status != wgpu::SurfaceGetCurrentTextureStatus::SuccessSuboptimal) {
-                current_texture_ = nullptr;
-                return false;
+            if ((surface_texture.status != wgpu::SurfaceGetCurrentTextureStatus::SuccessOptimal &&
+                 surface_texture.status != wgpu::SurfaceGetCurrentTextureStatus::SuccessSuboptimal) ||
+                !surface_texture.texture) {
+                return failed_acquire();
             }
 
             current_texture_ = std::move(surface_texture.texture);
-            if (!current_texture_)
-                return false;
             swapchain_.note_frame(configured);
             return true;
         }
@@ -514,7 +643,40 @@ public:
         return true;  // offscreen always ready
     }
 
+    bool failed_acquire() {
+        current_texture_ = nullptr;
+#if GPU_RUNTIME_SKIA_MILESTONE >= 160
+        instance_.ProcessEvents();
+        // Let Graphite handle pressure even when Dawn could not get a drawable.
+        return device_lost() || has_oom();
+#else
+        return false;
+#endif
+    }
+
+#if GPU_RUNTIME_SKIA_MILESTONE >= 160
+    bool present_frame(bool ready) {
+        const detail::TraceScope present_scope("gpu", "gpu_present");
+        if (instance_) instance_.ProcessEvents();
+        if (!ready || device_lost() || has_oom()) {
+            discard_frame();
+            return false;
+        }
+        if (!surface_) return true;
+        if (!current_texture_) return false;
+        const auto status = surface_.Present();
+        current_texture_ = nullptr;
+        instance_.ProcessEvents();
+        if (status == wgpu::Status::Success && !device_lost() && !has_oom()) return true;
+        discard_frame();
+        return false;
+    }
+#endif
+
     void end_frame() override {
+#if GPU_RUNTIME_SKIA_MILESTONE >= 160
+        present_frame(true);
+#else
         // Present the acquired surface texture — the GPU-present stage of the
         // frame pipeline.
         const detail::TraceScope present_scope("gpu", "gpu_present");
@@ -525,6 +687,7 @@ public:
         if (instance_) {
             instance_.ProcessEvents();
         }
+#endif
     }
 
     bool is_initialized() const override { return initialized_; }
@@ -604,6 +767,7 @@ public:
         surface_config.usage =
             wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding;
         surface_.Configure(&surface_config);
+        surface_configured_ = true;
         swapchain_.mark_configured();
         ++swapchain_stats_.configure_count;
         swapchain_stats_.configure_ms += elapsed_ms(start);
@@ -759,6 +923,21 @@ public:
             static_cast<int>(preferred_format_), static_cast<int>(preferred_mode));
     }
 
+#if GPU_RUNTIME_SKIA_MILESTONE >= 160
+    struct DeviceSignals {
+        std::atomic<bool> oom{false};
+        std::atomic<bool> lost{false};
+    };
+
+    std::shared_ptr<DeviceSignals> signals_;
+    Config recovery_config_{};
+#if defined(__linux__) && !defined(__ANDROID__)
+    X11NativeHandle recovery_x11_{};
+#endif
+    bool recovery_pending_ = false;
+    std::chrono::steady_clock::time_point recovery_after_{};
+#endif
+
     // Native instance must outlive all adapters/devices created from it
     std::unique_ptr<dawn::native::Instance> native_instance_;
     wgpu::Instance instance_;
@@ -767,6 +946,7 @@ public:
     wgpu::Queue queue_;
     wgpu::Surface surface_;
     wgpu::Texture current_texture_;
+    bool surface_configured_ = false;
 
     wgpu::TextureFormat preferred_format_ = wgpu::TextureFormat::BGRA8Unorm;
     wgpu::PresentMode preferred_mode_ = wgpu::PresentMode::Fifo;
@@ -775,6 +955,37 @@ public:
     bool initialized_ = false;
     StartupTimings timings_{};
 };
+
+#if GPU_RUNTIME_SKIA_MILESTONE >= 160
+namespace detail {
+
+bool take_dawn_surface_oom(GpuSurface& surface) {
+    auto* dawn = dynamic_cast<DawnGpuSurface*>(&surface);
+    return dawn && dawn->consume_oom();
+}
+
+bool dawn_surface_device_lost(const GpuSurface& surface) {
+    const auto* dawn = dynamic_cast<const DawnGpuSurface*>(&surface);
+    return dawn && dawn->device_lost();
+}
+
+void discard_dawn_surface_frame(GpuSurface& surface) {
+    if (auto* dawn = dynamic_cast<DawnGpuSurface*>(&surface)) dawn->discard_frame();
+}
+
+bool recreate_dawn_surface_device(GpuSurface& surface) {
+    auto* dawn = dynamic_cast<DawnGpuSurface*>(&surface);
+    return dawn && dawn->recover_device();
+}
+
+bool present_dawn_surface_frame(GpuSurface& surface, bool ready) {
+    if (auto* dawn = dynamic_cast<DawnGpuSurface*>(&surface)) return dawn->present_frame(ready);
+    surface.end_frame();
+    return true;
+}
+
+} // namespace detail
+#endif
 
 std::unique_ptr<GpuSurface> GpuSurface::create_dawn() {
     return std::make_unique<DawnGpuSurface>();

@@ -8,6 +8,7 @@
 // click goes through the host view's own -mouseDown: and -mouseUp:, the path
 // AppKit delivers a click on.
 
+#include "frame_timing_environment.hpp"
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
@@ -116,7 +117,10 @@ FRAMEWORK_TEST(an_idle_editor_paints_nothing_after_a_click) {
 
     start = root.paints;
     editor.click(150, 50);
-    run_main_loop_for(0.2);  // the frames the press and release asked for
+    // The frames the press and release asked for: the first, however late,
+    // then time for the rest.
+    framework_test::run_main_loop_until([&] { return root.paints > start; });
+    run_main_loop_for(0.2);
     const int for_click = root.paints - start;
 
     start = root.paints;
@@ -150,29 +154,38 @@ FRAMEWORK_TEST(an_editor_ticked_once_per_frame_keeps_its_rate_after_a_click) {
                                                       }];
     run_main_loop_for(0.1);
 
-    int start = root.paints;
-    int start_ticks = ticks;
-    run_main_loop_for(kIdleSeconds);
-    const int before_click = root.paints - start;
-    const int ticks_before = ticks - start_ticks;
-
+    // Each stretch runs until the timer has fired kTicks times.
+    constexpr int kTicks = 15;
+    const int* fired_so_far = &ticks;  // the timer has its copy of `ticks` already
+    const auto ticked_stretch = [&](int& paints, int& fired) {
+        const int start = root.paints;
+        const int start_ticks = *fired_so_far;
+        const framework_test::Stopwatch watch;
+        framework_test::run_main_loop_until([&] {
+            return *fired_so_far - start_ticks >= kTicks && root.paints - start >= 3;
+        });
+        paints = root.paints - start;
+        fired = *fired_so_far - start_ticks;
+        return watch.seconds();
+    };
+    int before_click = 0, ticks_before = 0, after_click = 0, ticks_after = 0;
+    const double seconds_before = ticked_stretch(before_click, ticks_before);
     editor.click(150, 50);
     run_main_loop_for(0.1);
-
-    start = root.paints;
-    start_ticks = ticks;
-    run_main_loop_for(kIdleSeconds);
-    const int after_click = root.paints - start;
-    const int ticks_after = ticks - start_ticks;
+    const double seconds_after = ticked_stretch(after_click, ticks_after);
     [tick invalidate];
-    std::printf("ticked %.1f s at %.0f fps: %d paint(s) for %d tick(s) before the click, "
-                "%d for %d after it\n",
-                kIdleSeconds, fps, before_click, ticks_before, after_click, ticks_after);
-    CHECK(ticks_before >= 3 && before_click >= 3);  // control: it ticked and painted
+    std::printf("ticked at %.0f fps: %d paint(s) for %d tick(s) in %.2f s before the click, "
+                "%d for %d in %.2f s after it\n",
+                fps, before_click, ticks_before, seconds_before, after_click, ticks_after,
+                seconds_after);
+    // control: it ticked and painted
+    CHECK(ticks_before >= kTicks && before_click >= 3);
+    CHECK(ticks_after >= kTicks && after_click >= 3);
     CHECK(before_click <= ticks_before + 1);
-    // Still at most one paint per tick, and never more than one per refresh.
+    // Still at most one paint per tick, and never more than one per refresh
+    // that passed.
     CHECK(after_click <= ticks_after + 1);
-    CHECK(after_click <= static_cast<int>(fps * kIdleSeconds) + 2);
+    CHECK(after_click <= framework_test::paced_frame_limit(seconds_after));
     run_main_loop_for(0.1);
     editor.close();
 }
@@ -185,6 +198,7 @@ int main() {
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
     if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
+    framework_test::print_frame_timing_environment();
     @autoreleasepool {
         [NSApplication sharedApplication];
         return framework_test::run_all();

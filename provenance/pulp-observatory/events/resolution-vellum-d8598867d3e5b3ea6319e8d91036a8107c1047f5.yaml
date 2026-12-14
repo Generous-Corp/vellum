@@ -1,0 +1,20 @@
+{
+  "contract_tests": [
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "created_at": "2026-12-06T03:46:19Z",
+  "disposition": "not-applicable",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-d8598867d3e5b3ea6319e8d91036a8107c1047f5",
+  "kind": "resolution",
+  "linked_commits": [],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#899"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Vellum#899 ships bin/vellum-gpu-adapter-probe in the macOS SDK. Pulp consumes that binary and does not carry its source: integrations/pulp-vellum/cmake/PulpVellumAdapterProbe.cmake makes an SDK of 0.2.5 or later without it a configure error, and `pulp doctor gpu` reaches it through `vellum diagnose-gpu`. The probe was written for Vellum (namespace vellum::gpu_probe, 0 hits in Pulp at 0d3f524127) against Vellum's own graphics API; Pulp's own probe under tools/cli/gpu_probe is independent. Provenance is recorded in vellum#899 comment 7297200254. Control on the same instrument: `git grep -F vellum-gpu-adapter-probe` at Pulp 0d3f524127 returns 11 files. Pulp's consumption is covered by the pulp-vellum-adapter-probe-configure test. Approved by @danielraffel 2026-12-06 in the lead session.",
+  "resolves": "vellum-d8598867d3e5b3ea6319e8d91036a8107c1047f5",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

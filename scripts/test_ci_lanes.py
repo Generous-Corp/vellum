@@ -163,6 +163,12 @@ def checkout_problem(block: dict, covering_step: dict) -> str | None:
             break
         if source_seen and is_judge_step(step):
             continue
+        if source_seen and step == {
+            "name": "Merge current main into the pull request head",
+            "if": "github.event_name == 'pull_request'",
+            "run": "git fetch --no-tags origin main\ngit merge --no-commit --no-ff origin/main\n",
+        }:
+            continue
         uses = step.get("uses", "")
         inputs = step.get("with", {})
         if uses == SETUP_NODE_ACTION:
@@ -341,6 +347,9 @@ class CiLaneTests(unittest.TestCase):
     def test_release_path_tests_run_in_release_policy(self) -> None:
         scripts = {e.get("script") for e in self.manifest["lanes"]["release-policy"]}
         for path in ("scripts/test_verify_release_tag_ruleset.py",
+                     "scripts/test_sdk_release_draft_lookup.py",
+                     "scripts/test_release_dry_run.py",
+                     "scripts/test_release_path_review.py",
                      "scripts/test_collect_release_tag_rulesets.py",
                      "tools/provenance/test_mint_github_app_jwt.py",
                      "scripts/test_retired_release_tags.py"):
@@ -509,6 +518,15 @@ class CiLaneTests(unittest.TestCase):
                     self.assertTrue(check(transform))
             self.assertEqual(check(lambda t: t.replace(
                 "          fetch-depth: 0", "          ref: ${{ github.sha }}\n          fetch-depth: 0", 1)), [])
+            merge = (
+                "      - name: Merge current main into the pull request head\n"
+                "        if: github.event_name == 'pull_request'\n"
+                "        run: |\n"
+                "          git fetch --no-tags origin main\n"
+                "          git merge --no-commit --no-ff origin/main\n"
+            )
+            self.assertEqual(check(lambda t: t.replace(
+                "      - name: Set up Node.js\n", merge + "      - name: Set up Node.js\n", 1)), [])
 
     def test_source_mutation_before_coverage_is_rejected(self) -> None:
         quality = LANE_WORKFLOWS["product-quality"]

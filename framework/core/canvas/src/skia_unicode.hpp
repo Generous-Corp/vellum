@@ -14,12 +14,16 @@
 // same plugin) share the same singleton without re-init or teardown
 // races. `sk_sp` copy is a cheap ref-count bump on each call.
 
+#include <vellum/canvas/resource_counters.hpp>
 #include "modules/skunicode/include/SkUnicode_icu.h"
 
 namespace vellum::canvas {
 
 inline sk_sp<SkUnicode> shared_sk_unicode() {
-    static sk_sp<SkUnicode> unicode = SkUnicodes::ICU::Make();
+    static const auto unicode = [] {
+        note_text_unicode_initialization();
+        return SkUnicodes::ICU::Make();
+    }();
     return unicode;
 }
 

@@ -34,6 +34,7 @@ RUNTIME_SYMBOL = "TracingMuxer"
 # The package libraries the build tree itself links, at its top level; an SDK a
 # test installs under the tree holds copies of them.
 LIBRARY_GLOBS = ("libvellum-mirror-*.dylib", "libvellum-skia-dawn-provider*.dylib", "libvellum-gpu*.dylib")
+PROVIDER_GLOB = "libvellum-skia-dawn-provider*.dylib"
 # The framework tests' trace consumer: an image other than the foundation that
 # links the foundation library only and traces through its Perfetto, as a
 # plug-in's own objects do (tools/framework-tests/trace_consumer_test.cpp).
@@ -146,39 +147,74 @@ def undefined_symbols(path: Path) -> list[str]:
     return [line.split()[-1] for line in run_nm("-u", path) if line.strip()]
 
 
+def _compile_edges(ninja_text: str):
+    """Yield (object, edge text) for every Ninja C/C++ compile edge.
+
+    Ninja may wrap a long input list onto continuation lines. Keep the whole
+    edge together so source inspection does not depend on where the generator
+    placed the input token.
+    """
+    edges = re.compile(r"(?ms)^build (?P<edge>.*?)(?=^build |\Z)")
+    for match in edges.finditer(ninja_text):
+        edge = match.group("edge")
+        first = edge.splitlines()[0] if edge.splitlines() else ""
+        statement = re.match(r"(?P<object>\S+\.o):\s+\S*COMPILER__\S*(?:\s+.*)?$", first)
+        if statement:
+            yield statement.group("object"), edge
+
+
 def framework_compiles(ninja_text: str) -> list[tuple[str, str]]:
     """(source, DEFINES) of every compile statement of a framework/core source."""
     found = []
-    for block in ninja_text.split("\nbuild ")[1:]:
-        head, _, body = block.partition("\n\n")
-        first = head.splitlines()[0]
-        statement = re.match(r"\S+\.o:\s+\S*COMPILER__\S+\s+(\S*/framework/core/\S+)", first)
-        if not statement:
+    for object_path, edge in _compile_edges(ninja_text):
+        source = re.search(
+            r"(?<!\S)(?P<source>(?:\S*/)?framework/core/\S+\.(?:c|cc|cpp|cxx|m|mm|mxx))(?=\s|\$|$)",
+            edge,
+        )
+        # CMake's Ninja generator can omit an explicit input when the source
+        # is carried by a generated edge variable.  The object path still
+        # preserves the source-relative framework path, so use it as the
+        # checked fallback instead of silently treating the build as empty.
+        if not source:
+            source = re.search(
+                r"(?P<source>framework/core/\S+\.(?:c|cc|cpp|cxx|m|mm|mxx))"
+                r"(?=\.o(?:\s|$)|\s|\$|$)",
+                object_path,
+            )
+        if not source:
             continue
-        defines = re.search(r"^\s*DEFINES = (.*)$", head, re.MULTILINE)
-        found.append((statement.group(1), defines.group(1) if defines else ""))
+        defines = re.search(r"^\s*DEFINES = (.*)$", edge, re.MULTILINE)
+        found.append((source.group("source"), defines.group(1) if defines else ""))
     return found
 
 
 def adapter_errors(ninja_text: str, build: Path) -> list[str]:
-    """The framework's trace adapter must not depend on the renderer."""
-    for block in ninja_text.split("\nbuild ")[1:]:
-        head = block.partition("\n\n")[0]
-        statement = re.match(r"(\S+\.o):\s+\S*COMPILER__\S+\s+\S*/frame_trace_adapter\.cpp", head.splitlines()[0])
-        if not statement:
+    """The framework's trace adapter must not depend on the renderer.
+
+    Every compile edge of the adapter is inspected: a clean instance must not
+    mask a second one compiled with renderer includes or references.
+    """
+    errors: list[str] = []
+    seen = 0
+    for object_path, edge in _compile_edges(ninja_text):
+        if not (
+            re.search(r"(?<!\S)(?:\S*/)?frame_trace_adapter\.cpp(?=\s|\$|$)", edge)
+            or re.search(r"(?:^|/)frame_trace_adapter\.cpp\.o$", object_path)
+        ):
             continue
-        includes = re.search(r"^\s*INCLUDES = (.*)$", head, re.MULTILINE)
-        errors = []
+        seen += 1
+        includes = re.search(r"^\s*INCLUDES = (.*)$", edge, re.MULTILINE)
         if includes and "graphics/include" in includes.group(1):
-            errors.append("the framework trace adapter compiles with the renderer's include directory")
-        obj = build / statement.group(1)
+            errors.append(f"the framework trace adapter ({object_path}) compiles with the renderer's include directory")
+        obj = build / object_path
         try:
             if any("graphics" in symbol for symbol in undefined_symbols(obj)):
-                errors.append("the framework trace adapter object references renderer symbols")
+                errors.append(f"the framework trace adapter object {object_path} references renderer symbols")
         except InspectionError as error:
             errors.append(str(error))
-        return errors
-    return ["build.ninja has no compile of frame_trace_adapter.cpp"]
+    if not seen:
+        return ["build.ninja has no compile of frame_trace_adapter.cpp"]
+    return errors
 
 
 def package_config_value(config_text: str, name: str) -> str | None:
@@ -250,6 +286,33 @@ def consumer_errors(image: Path) -> list[str]:
     return errors
 
 
+def ctest_junit_errors(junit_text: str, names: list[str]) -> list[str]:
+    """Each expected test ran exactly once and passed, per CTest's JUnit report.
+
+    A disabled or skipped test leaves CTest's exit status at success, so the
+    report is read per test name.
+    """
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(junit_text)
+    except ET.ParseError as error:
+        return [f"the CTest JUnit report cannot be read: {error}"]
+    cases: dict[str, list] = {}
+    for case in root.iter("testcase"):
+        cases.setdefault(case.get("name", ""), []).append(case)
+    errors = []
+    for name in names:
+        found = cases.get(name, [])
+        if len(found) != 1:
+            errors.append(f"expected exactly one result for {name}, found {len(found)}")
+            continue
+        case = found[0]
+        bad = [child.tag for child in case if child.tag in ("failure", "error", "skipped")]
+        if case.get("status") != "run" or bad:
+            errors.append(f"{name} did not pass (status={case.get('status')}, {', '.join(bad) or 'no failure element'})")
+    return errors
+
+
 def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
     errors: list[str] = []
     cache = (build / "CMakeCache.txt").read_text(encoding="utf-8")
@@ -275,6 +338,12 @@ def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
         errors.append("the build has no generated VellumConfig.cmake to check")
 
     ninja = build / "build.ninja"
+    if expect == "on" and not ninja.exists():
+        # The tracing-on compile checks below read Ninja's edges; another
+        # generator leaves nothing to read, which must not look like a build
+        # with no compiles. A tracing-off build (the full GPU proof's
+        # build-gpu) may use any generator, as it did before this check.
+        errors.append(f"{ninja} does not exist: configure the build with -G Ninja so the compile edges can be checked")
     text = ninja.read_text(encoding="utf-8", errors="replace") if ninja.exists() else ""
     sources = sorted(path.name for path in (build / "_deps").glob("vellum_perfetto*"))
     libraries = sorted({p for pattern in LIBRARY_GLOBS for p in build.glob(pattern)
@@ -314,15 +383,20 @@ def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
         if not (build / "_deps/vellum_perfetto-src/perfetto.cc").exists():
             errors.append("a tracing-on build has no fetched perfetto.cc")
         compiles = framework_compiles(text)
-        if not compiles:
+        if ninja.exists() and not compiles:
             errors.append("build.ninja holds no compile of a framework source to check")
-        missing = sorted(source for source, defines in compiles if "-DPULP_TRACING_ENABLED=1" not in defines)
+        missing = sorted(source for source, defines in compiles
+                         if "-DPULP_TRACING_ENABLED=1" not in defines.split())
         if missing:
             errors.append(f"{len(missing)} of {len(compiles)} framework compiles lack "
                           f"PULP_TRACING_ENABLED=1, for example {missing[0]}")
-        errors += adapter_errors(text, build)
+        if ninja.exists():
+            errors += adapter_errors(text, build)
         if not libraries:
             errors.append("no built mirror library was found to check; build the unit libraries first")
+        elif not any(library.match(PROVIDER_GLOB) for library in libraries):
+            errors.append("no built Skia/Dawn provider library was found to check; build "
+                          "vellum-skia-dawn-provider so its Perfetto symbols are inspected")
         elif len(runtimes) != 1:
             errors.append(f"exactly one library must define the Perfetto runtime, found {runtimes}")
         tests = re.search(r"^VELLUM_BUILD_TESTS:BOOL=(.*)$", cache, re.MULTILINE)
@@ -344,10 +418,19 @@ def main() -> int:
     built.add_argument("repo", type=Path)
     built.add_argument("build", type=Path)
     built.add_argument("--expect", choices=("off", "on"), required=True)
+    junit = sub.add_parser("ctest")
+    junit.add_argument("report", type=Path)
+    junit.add_argument("names", nargs="+")
     args = parser.parse_args()
 
-    errors = (source_errors(args.repo) if args.mode == "source"
-              else build_errors(args.repo, args.build, args.expect))
+    if args.mode == "ctest":
+        try:
+            errors = ctest_junit_errors(args.report.read_text(encoding="utf-8"), args.names)
+        except OSError as error:
+            errors = [f"the CTest JUnit report cannot be read: {error}"]
+    else:
+        errors = (source_errors(args.repo) if args.mode == "source"
+                  else build_errors(args.repo, args.build, args.expect))
     for error in errors:
         print(f"FAIL {error}", file=sys.stderr)
     if not errors:

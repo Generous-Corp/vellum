@@ -1,0 +1,21 @@
+{
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "created_at": "2026-12-07T20:24:39Z",
+  "disposition": "port-required",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-e2ca124e9d3245d119de2986f2f3968cbc0c4a8e",
+  "kind": "resolution",
+  "linked_commits": [],
+  "linked_pull_requests": [
+    "Generous-Corp/pulp#13456",
+    "Generous-Corp/vellum#951"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Vellum#951 opens the design's directory once, records its device and inode, and refuses any read once the path no longer names that directory, so a directory renamed onto the path after the design was opened cannot be read as the design. Lead ruling, recommended option; Daniel informed after. Owner of record: Daniel. Classified port-required against Pulp's Generous-Corp/pulp#13456 (harden localize_ir_assets in tools/import-design/sprite_skins.cpp), whose scope now includes this change with its tests. Pulp has the same surface unported at origin/main: sprite_skins.cpp judges paths with weakly_canonical and then opens them again by name, and open_design_directory has 0 hits in Pulp (control: weakly_canonical has 4 hits in sprite_skins.cpp on the same instrument). ",
+  "resolves": "vellum-e2ca124e9d3245d119de2986f2f3968cbc0c4a8e",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

@@ -1,0 +1,21 @@
+{
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "created_at": "2026-12-10T03:30:51Z",
+  "disposition": "framework-only",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-6f34e641b93857975d2e6abcf212507d10479529",
+  "kind": "resolution",
+  "linked_commits": [],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#988"
+  ],
+  "owner": "@codex-vellum-observatory-dispositions",
+  "rationale": "Changes the Vellum watchdog test to stall at the first named step, before the app does Dawn bootstrap work. The stall is injected through a Vellum self-test flag. At Pulp cbeb4043dc756a82182569abcce2ae84943cd8df, git grep -l -F finds zero files for vellum-gpu-native and VELLUM_GPU_NATIVE_SELF_TEST_STALL. The same search finds five files for Pulp's own pulp-gpu-wgpu-native-staged-diagnostic.",
+  "resolves": "vellum-6f34e641b93857975d2e6abcf212507d10479529",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

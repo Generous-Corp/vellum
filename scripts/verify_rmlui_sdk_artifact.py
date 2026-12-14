@@ -27,9 +27,9 @@ in; --output writes the verification record the release carries.
     verify_rmlui_sdk_artifact.py --archive <file> --bind-record <record.json>
         --source-commit <sha> --checksum-output <file>
 
-binds the bytes about to be published to the record the validation job wrote:
-the record must name this archive, its SHA-256 and the release commit. It then
-writes the archive's checksum line.
+binds the bytes about to be published to the record the validation job wrote.
+The record must match the archive name, version, target, SHA-256 and release
+commit before the archive's checksum is written.
 """
 
 from __future__ import annotations
@@ -218,15 +218,34 @@ def verify(archive: Path, source_commit: str | None = None,
 RECORD_SCHEMA = "vellum.rmlui-sdk-verification.v1"
 
 
+def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    record = dict(pairs)
+    require(len(record) == len(pairs), "duplicate JSON key in the RmlUi SDK verification record")
+    return record
+
+
 def bind(archive: Path, record_path: Path, source_commit: str) -> str:
     """The checksum line for `archive`, once it matches the validated record."""
+    # The finalizer constructs this name from the release version and validated leg.
+    match = NAME.fullmatch(archive.name)
+    require(match is not None, f"not an RmlUi SDK archive name: {archive.name}")
+    version, target = match.groups()
     try:
-        record = json.loads(record_path.read_text(encoding="utf-8"))
+        record = json.loads(record_path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
     except (OSError, json.JSONDecodeError) as error:
         raise VerificationError(f"cannot read the verification record: {error}") from error
+    require(isinstance(record, dict) and type(record.get("files")) is int and record["files"] > 0,
+            "the record files count is not a positive integer")
+    require(set(record) == {"schema", "archive", "sha256", "version", "target", "source_commit", "files"},
+            "the record fields differ from the verifier")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archived = len(read_members(archive)[0])
+    require(record["files"] == archived,
+            f"the record files count {record['files']} differs from the archive's {archived} regular files")
     require(record.get("schema") == RECORD_SCHEMA, "the record is not an RmlUi SDK verification record")
     require(record.get("archive") == archive.name, f"the record names {record.get('archive')}, not {archive.name}")
+    require(record.get("version") == version, f"the record version differs from {version}")
+    require(record.get("target") == target, f"the record target differs from {target}")
     require(record.get("sha256") == digest, "the archive's bytes differ from the validated record")
     require(record.get("source_commit") == source_commit,
             f"the record was validated for {record.get('source_commit')}, not {source_commit}")

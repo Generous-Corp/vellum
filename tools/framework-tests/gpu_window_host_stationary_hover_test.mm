@@ -14,6 +14,9 @@
 // host, every block freed is filled with a poison pattern and kept, so a later
 // read of a host member yields a poisoned pointer and faults at once, and no
 // new allocation can take the host's place.
+//
+// timing-stress-exempt: the clock only bounds how long each run-loop pass
+// waits; every check is about which frame showed hover, not when.
 
 #include "framework_test.hpp"
 #include "gpu_required.hpp"

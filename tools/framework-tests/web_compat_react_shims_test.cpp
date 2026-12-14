@@ -1023,4 +1023,92 @@ FRAMEWORK_TEST(a_colour_last_box_shadow_still_parses) {
     CHECK(result.rfind("0|2|6|1|", 0) == 0);
 }
 
+// ── <details> hides its non-summary children while closed ───────────────
+
+namespace {
+
+struct DetailsFixture {
+    ScriptEngine engine;
+    View root;
+    StateStore store;
+    WidgetBridge bridge{engine, root, store};
+
+    DetailsFixture() { root.set_bounds({0, 0, 400, 300}); }
+
+    std::string js(const std::string& expr) {
+        auto val = engine.evaluate("String(" + expr + ")");
+        return val.isString() ? std::string(val.getString()) : std::string{};
+    }
+    bool visible(const std::string& element_expr) {
+        auto* view = bridge.widget(js(element_expr + "._id"));
+        require(view != nullptr);
+        return view->visible();
+    }
+};
+
+} // namespace
+
+FRAMEWORK_TEST(a_closed_details_shows_its_summary_and_hides_the_other_children) {
+    DetailsFixture f;
+    f.bridge.load_script(R"(
+        var d = document.createElement('details');
+        var s = document.createElement('summary');
+        var a = document.createElement('div');
+        var b = document.createElement('div');
+        d.appendChild(s); d.appendChild(a); d.appendChild(b);
+        document.body.appendChild(d);
+        globalThis.__toggles = 0;
+        d.addEventListener('toggle', function() { globalThis.__toggles++; });
+    )");
+    CHECK(f.visible("s"));
+    CHECK(!f.visible("a"));
+    CHECK(!f.visible("b"));
+    f.bridge.load_script("d.open = true;");
+    CHECK(f.visible("s"));
+    CHECK(f.visible("a"));
+    CHECK(f.visible("b"));
+    CHECK(f.js("globalThis.__toggles") == "1");
+    f.bridge.load_script("d.open = false;");
+    CHECK(!f.visible("a"));
+    CHECK(f.js("globalThis.__toggles") == "2");
+}
+
+FRAMEWORK_TEST(a_child_added_to_a_closed_details_is_hidden_and_one_added_to_an_open_one_is_not) {
+    DetailsFixture f;
+    f.bridge.load_script(R"(
+        var d = document.createElement('details');
+        var s = document.createElement('summary');
+        d.appendChild(s);
+        document.body.appendChild(d);
+        var late = document.createElement('p');
+        d.appendChild(late);
+        var o = document.createElement('details');
+        o.open = true;
+        document.body.appendChild(o);
+        var os = document.createElement('summary');
+        var oc = document.createElement('p');
+        o.appendChild(os); o.appendChild(oc);
+    )");
+    CHECK(!f.visible("late"));
+    CHECK(f.visible("oc"));
+}
+
+FRAMEWORK_TEST(a_display_rule_does_not_unhide_a_child_of_a_closed_details) {
+    DetailsFixture f;
+    f.bridge.load_script(R"(
+        var st = document.createElement('style');
+        document.body.appendChild(st);
+        st.textContent = '.kid { display: flex; }';
+        var d = document.createElement('details');
+        var s = document.createElement('summary');
+        var k = document.createElement('div');
+        k.className = 'kid';
+        d.appendChild(s); d.appendChild(k);
+        document.body.appendChild(d);
+    )");
+    CHECK(!f.visible("k"));
+    f.bridge.load_script("k.style.display = 'flex';");
+    CHECK(!f.visible("k"));
+}
+
 int main() { return framework_test::run_all(); }

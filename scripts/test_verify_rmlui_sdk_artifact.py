@@ -166,6 +166,11 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
         # Another commit, other bytes, or another record shape is refused.
         with self.assertRaises(verifier.VerificationError):
             verifier.bind(archive, record, "1" * 40)
+        counted = json.loads(record.read_text(encoding="utf-8"))
+        record.write_text(json.dumps({**counted, "files": counted["files"] + 1}), encoding="utf-8")
+        with self.assertRaisesRegex(verifier.VerificationError, "files count"):
+            verifier.bind(archive, record, "0" * 40)
+        record.write_text(json.dumps(counted), encoding="utf-8")
         archive.write_bytes(archive.read_bytes() + b"\0")
         with self.assertRaises(verifier.VerificationError) as caught:
             verifier.bind(archive, record, "0" * 40)
@@ -176,17 +181,20 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
 
     def test_the_release_workflow_steps_validate_and_bind_an_archive(self) -> None:
         # The sdk-release.yml steps themselves, as the release runs them.
-        from test_release_dry_run import step_script
+        from test_release_dry_run import release_matrix, step_script
         hold = step_script("sdk-release.yml", "Hold the RmlUi SDK archive to the release source")
         bind = step_script("sdk-release.yml", "Bind the RmlUi SDK archive to its validated record")
         temp = self.root / "runner-temp"
-        for directory in ("gpu", "trusted"):
+        trusted = temp / "trusted/vellum-trusted-sdk-validation-darwin-arm64"
+        for directory in ("gpu", "gpu/darwin-arm64", trusted):
             (temp / directory).mkdir(parents=True)
         archive = self.archive()
         published = temp / "gpu" / archive.name
         published.write_bytes(archive.read_bytes())
+        (temp / "gpu/darwin-arm64" / archive.name).hardlink_to(published)
         repo = Path(__file__).resolve().parents[1]
         env = dict(os.environ, RUNNER_TEMP=str(temp), SOURCE_COMMIT="0" * 40,
+                   RELEASE_VERSION=VERSION, RELEASE_MATRIX=release_matrix("darwin-arm64"),
                    RELEASE_ARCHIVE=f"vellum-sdk-{VERSION}-darwin-arm64.tar.gz")
 
         def run(script: str, **extra: str) -> subprocess.CompletedProcess:
@@ -197,12 +205,30 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         record = temp / "trusted-rmlui-sdk-verification.json"
         self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["archive"], archive.name)
-        (temp / "trusted" / record.name).write_bytes(record.read_bytes())
+        receipt = trusted / record.name
+        receipt.write_bytes(record.read_bytes())
         done = run(bind)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         digest = hashlib.sha256(published.read_bytes()).hexdigest()
-        self.assertEqual((temp / "trusted/vellum-rmlui-sdk.sha256").read_text(encoding="utf-8"),
-                         f"{digest}  {archive.name}\n")
+        checksum = trusted / "vellum-rmlui-sdk.sha256"
+        self.assertEqual(checksum.read_text(encoding="utf-8"), f"{digest}  {archive.name}\n")
+        valid = receipt.read_text(encoding="utf-8")
+        fields = json.loads(valid)
+        for member, bad_record in (
+            *(("files", json.dumps({k: v for k, v in fields.items() if k != "files"} | edits))
+              for edits in ({}, *({"files": v} for v in (None, False, True, 0, -1, 1.0, "1", fields["files"] - 1, fields["files"] + 1)))),
+            ("target", json.dumps({**fields, "target": "darwin-x64"})),
+            ("version", json.dumps({**fields, "version": "0.2.1"})),
+            ("duplicate JSON key", '{"target": "darwin-x64", ' + valid[1:]),
+        ):
+            with self.subTest(member=member):
+                checksum.unlink(missing_ok=True)
+                receipt.write_text(bad_record, encoding="utf-8")
+                done = run(bind)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn(member, done.stderr)
+                self.assertFalse(checksum.exists())
+        receipt.write_text(valid, encoding="utf-8")
         # The release commit must be the one the archive was built from, and
         # the bytes published must be the bytes validated.
         self.assertNotEqual(run(hold, SOURCE_COMMIT="1" * 40).returncode, 0)

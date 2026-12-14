@@ -39,13 +39,23 @@ jobs:
     env:
       RELEASE_TAG: publish-rehearsal/${{ github.run_id }}-${{ github.run_attempt }}
       RELEASE_NAME: Vellum 0.0.0 experimental SDK (publish rehearsal)
-      RELEASE_ARCHIVE: vellum-sdk-0.0.0-darwin-arm64.tar.gz
+      RELEASE_VERSION: 0.0.0
     steps:
       - name: Check out main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Load the finalizer's release matrix
+        id: platforms
+        run: |
+          set -euo pipefail
+          python3 -I scripts/extract_workflow_step.py \
+            --workflow .github/workflows/sdk-release.yml \
+            --job release-platforms --step "Select release platforms" \
+            --output "$RUNNER_TEMP/release-platforms.sh"
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/release-platforms.sh"
 
       - name: Mint one-repository rehearsal token
         id: token
@@ -109,58 +119,46 @@ jobs:
 
       - name: Stage synthetic release assets
         env:
+          RELEASE_MATRIX: ${{ steps.platforms.outputs.matrix }}
           GH_TOKEN: ${{ steps.token.outputs.token }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/gpu" "$RUNNER_TEMP/trusted" "$RUNNER_TEMP/payload"
+          mkdir -p "$RUNNER_TEMP/trusted" "$RUNNER_TEMP/payload"
           printf 'Vellum publish rehearsal %s: not an SDK.\n' "$RELEASE_TAG" \
             > "$RUNNER_TEMP/payload/README.txt"
-          tar -czf "$RUNNER_TEMP/gpu/$RELEASE_ARCHIVE" -C "$RUNNER_TEMP/payload" README.txt
           cp scripts/install.sh "$RUNNER_TEMP/trusted/install.sh"
           cp scripts/install_core.py "$RUNNER_TEMP/trusted/install_core.py"
-          # SHA256SUMS is written as the finalizer writes it.
-          printf '%s  %s\n' \
-            "$(shasum -a 256 "$RUNNER_TEMP/gpu/$RELEASE_ARCHIVE" | awk '{print $1}')" "$RELEASE_ARCHIVE" \
-            "$(shasum -a 256 "$RUNNER_TEMP/trusted/install.sh" | awk '{print $1}')" install.sh \
-            "$(shasum -a 256 "$RUNNER_TEMP/trusted/install_core.py" | awk '{print $1}')" install_core.py \
-            | LC_ALL=C sort > "$RUNNER_TEMP/trusted/SHA256SUMS"
           # The live immutable-release read, as the finalizer makes it.
           gh api "repos/$GITHUB_REPOSITORY/immutable-releases" > "$RUNNER_TEMP/immutable-releases.json"
           python3 -I scripts/verify_immutable_release_preflight.py \
             --input "$RUNNER_TEMP/immutable-releases.json" \
             --repository "$GITHUB_REPOSITORY" --release-tag v0.0.0 \
             --output "$RUNNER_TEMP/immutable-release-preflight.json"
-          # Every other asset the publish step lists gets a synthetic stand-in,
-          # read from the step's own allowed=( ) list so a new asset is staged
-          # without a change here. The step's text up to that list's closing
-          # parenthesis runs as is, so names it derives first (such as an
-          # archive name built from RELEASE_ARCHIVE) resolve as they do there;
-          # that prefix only checks the mode, writes the notes file and defines
-          # functions. release-tag-protection.json is written by the step's guard.
-          awk '{print} /^allowed=\($/ {p=1} p && /^\)$/ {exit}' "$RUNNER_TEMP/publish-step.sh" \
-            > "$RUNNER_TEMP/publish-step-assets.sh"
-          grep -qx 'allowed=(' "$RUNNER_TEMP/publish-step-assets.sh"
-          cat >> "$RUNNER_TEMP/publish-step-assets.sh" <<'EOF'
-          printf '%s\n' "${allowed[@]}"
-          EOF
-          DRY_RUN=true bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/publish-step-assets.sh" \
-            > "$RUNNER_TEMP/publish-step-assets.txt"
-          mapfile -t allowed < "$RUNNER_TEMP/publish-step-assets.txt"
-          test "${#allowed[@]}" -ge 10
-          for asset in "${allowed[@]}"; do
+          assets="$(python3 -I scripts/sdk_release_matrix.py assets)"
+          while IFS= read -r asset; do
             name="${asset%%=*}" path="${asset#*=}"
             [[ "$path" == "$RUNNER_TEMP"/* ]] || { echo "::error::path has an unexpected form"; exit 1; }
-            if [ "$name" = release-tag-protection.json ] || [ -e "$path" ]; then
+            case "$name" in
+              release-tag-protection.json|SHA256SUMS) continue ;;
+            esac
+            if [ -e "$path" ]; then
               continue
             fi
             mkdir -p "$(dirname "$path")"
-            printf '{"schema": "vellum.publish-rehearsal.synthetic.v1", "tag": "%s", "asset": "%s"}\n' \
-              "$RELEASE_TAG" "$name" > "$path"
+            case "$name" in
+              *.tar.gz)
+                tar -czf "$path" -C "$RUNNER_TEMP/payload" README.txt ;;
+              *)
+                printf '{"schema": "vellum.publish-rehearsal.synthetic.v1", "tag": "%s", "asset": "%s"}\n' \
+                  "$RELEASE_TAG" "$name" > "$path" ;;
+            esac
             echo "synthetic stand-in: $name" >> "$GITHUB_STEP_SUMMARY"
-          done
+          done <<< "$assets"
+          python3 -I scripts/sdk_release_matrix.py checksums
 
       - name: "Pass 1: build and verify the draft, stop before publication"
         env:
+          RELEASE_MATRIX: ${{ steps.platforms.outputs.matrix }}
           GH_TOKEN: ${{ steps.token.outputs.token }}
           TAG_OBJECT_SHA: ${{ steps.tag.outputs.tag-object }}
           DRY_RUN: "true"
@@ -191,6 +189,7 @@ jobs:
 
       - name: "Pass 2: resume the draft, publish it, and run every post-publish check"
         env:
+          RELEASE_MATRIX: ${{ steps.platforms.outputs.matrix }}
           GH_TOKEN: ${{ steps.token.outputs.token }}
           TAG_OBJECT_SHA: ${{ steps.tag.outputs.tag-object }}
           DRY_RUN: publish-rehearsal

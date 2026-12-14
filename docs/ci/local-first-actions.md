@@ -234,8 +234,22 @@ tests the base lists as `cheap-lane-extra` in `scripts/ctest_classes.json`
 need that archive). The list and the script that reads it come from the base,
 so a pull request cannot drop a test from the lane. The full proof runs the
 manifest's `run-first` tests before the rest of ctest, so the tests that most
-often fail end the job early. `sterile-consumer` prints a notice on a hosted runner. The
-merge group runs the full GPU proof and `sterile-consumer` exactly as before,
+often fail end the job early. On a pull request or queue run, the full proof
+then runs the gpu-labelled tests in one ctest process and the pr-fast and slow
+tests in a second, side by side. Each process runs one test at a time, so no
+two gpu-labelled tests ever run at once. The split runs only when the two
+label selections are exactly a partition of the tests by name; otherwise the
+whole pass is serial. Pushes, tags and the nightly run are serial by default.
+The level is chosen in this order: a workflow dispatch's `ctest_parallel`
+input, then the repository variable `VELLUM_CTEST_PARALLEL` (`off`, `split`
+or `on`, for every other event), then that default. The split also needs the
+registry's scheduling constraints to stay on one side: a `RUN_SERIAL` test, a
+`RESOURCE_LOCK` or fixture name used on both sides, or a `DEPENDS` across the
+sides (or metadata that cannot be read) runs the whole pass serially. A serial
+pass over an empty remainder fails (`--no-tests=error`), unless the run-first
+tests were every test.
+
+On the cheap lane only, `sterile-consumer` prints a notice on a hosted runner. The merge group runs the full GPU proof and `sterile-consumer` exactly as before,
 on the merged tree, so `main` keeps its guarantee. The cheap lane writes no
 `vellum-gpu-proof-tree` receipt, so the merge group never reuses a cheap run in
 place of a GPU proof.
@@ -247,10 +261,30 @@ A pull request runs the full proof now, as it did before, when any of these hold
   on a GPU: `graphics/`, `gpu-runtime/`, `apps/`, `packages/vellum-swift/`,
   shader sources, `provenance/third-party-lock.json`, the proof workflow and
   the classifier itself;
+- a changed path is a framework test source
+  (`tools/framework-tests/<name>_test.mm` or `.cpp`) whose test the base
+  classes as `gpu`, or does not class yet, so a pull request runs the GPU
+  test it adds or changes before the merge group does;
 - the pull request carries the `gpu-proof` label (the labels are read when the
   job starts, so add the label and re-run the job);
 - the base has no `--early-proof` flag, the label list cannot be read, or the
   verdict is anything but `cheap`: every doubt takes the full proof.
+
+A test whose result depends on how fast the machine runs (a frame rate,
+frames per run-loop turn, a gap between paints) can pass on its pull request
+and still fail often on a loaded gate VM. The manifest lists those tests under
+`timing`. When a pull request changes one, its full proof runs it 100 times
+beside one busy loop per core (`scripts/stress_test.py`), and a single failure
+fails the proof. The base's list counts too, so a pull request cannot take its
+own test off it. A changed gpu-class framework test that reads a clock must be
+on the list or carry a `timing-stress-exempt: <reason>` comment saying, in at least three
+words, why the clock cannot change its result; `scripts/timing_tests.py check` fails the proof
+otherwise. To stress a test by hand:
+
+```sh
+python3 scripts/stress_test.py --build-dir build-gpu \
+    --regex '^vellum\.framework\.plugin-view-host-reentrant-paint$' --iterations 100 --load 8
+```
 
 The cheap lane runs on the same runner class as the old pull-request proof
 (`VELLUM_LOCAL_MACOS_RUNS_ON_JSON`). No separate build-only class is

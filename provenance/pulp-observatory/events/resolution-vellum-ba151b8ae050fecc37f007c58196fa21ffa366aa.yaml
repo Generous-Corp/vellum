@@ -1,0 +1,20 @@
+{
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "created_at": "2026-12-06T03:46:19Z",
+  "disposition": "not-applicable",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-ba151b8ae050fecc37f007c58196fa21ffa366aa",
+  "kind": "resolution",
+  "linked_commits": [],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#937"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Vellum's native materializer now reports a captured-art-digest-missing diagnostic for an older document's cleaned knob art, and the emit tool passes the node's asset_sha256 so a cleaned disc emits under its digest. This belongs to Vellum's native DesignIR pipeline. Pulp's importer cannot produce an undigested cleaned disc: tools/import-design/browser_knob_sprites.cpp names every cleaned knob and fader body by the sha256 of its encoded bytes (lines 627-630) and writes that path itself, and sprite_skins.cpp already checks declared digests (lines 106-119, 522). The commit also removes the unused file-path image probe in framework/core/canvas, which has no Pulp counterpart to change. Approved by @danielraffel 2026-12-06 in the lead session.",
+  "resolves": "vellum-ba151b8ae050fecc37f007c58196fa21ffa366aa",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

@@ -51,6 +51,7 @@ set -uo pipefail
 
 cd "$(git rev-parse --show-toplevel)" || exit 2
 ROOT="$PWD"
+CONFLICT_MARKER_GUARD="$ROOT/scripts/conflict_marker_check.py"
 FULL=0
 BASE=""
 for arg in "$@"; do
@@ -286,6 +287,10 @@ check_product_quality() {
   python3 -I scripts/run_ci_lane.py --lane product-quality
 }
 
+check_conflict_marker_guard() {
+  python3 -I "$CONFLICT_MARKER_GUARD"
+}
+
 check_product_ui() {
   # CI runs Node 20; a newer npm changes `npm pack --json` output the sterile
   # consumer test parses. Prefer an installed Node 20 when the default differs.
@@ -467,9 +472,14 @@ PY
 }
 
 check_authority_tests() {
+  local docs_python="$WORK/docs-venv/bin/python3"
+  python3 -I -m venv --copies "$WORK/docs-venv"
+  PIP_CONFIG_FILE=/dev/null PIP_CACHE_DIR="$CACHE/pip" "$docs_python" -I -m pip install \
+    --quiet --disable-pip-version-check --no-input --only-binary=:all: \
+    --require-hashes -r tools/provenance/docs_requirements.txt
   python3 -I tools/provenance/test_verify_authority_activation.py
   python3 -I tools/provenance/test_finalize_authority_reconciliation.py
-  python3 -I tools/provenance/test_verify_current_state_docs.py
+  "$docs_python" -I tools/provenance/test_verify_current_state_docs.py
   python3 -I tools/provenance/test_verify_authority_expansion.py
   python3 -I tools/provenance/test_collect_release_evidence.py
   python3 scripts/test_select_exact_provenance_run.py
@@ -491,7 +501,7 @@ check_authority_protocol() {
   fi
   python3 -I tools/provenance/verify_authority_expansion.py "${evidence[@]}" \
     --output "$WORK/authority-expansion-report.json"
-  python3 -I tools/provenance/verify_current_state_docs.py
+  "$WORK/docs-venv/bin/python3" -I tools/provenance/verify_current_state_docs.py
 }
 
 # ---- observatory-verify ----------------------------------------------------
@@ -619,6 +629,7 @@ if wants_check release-policy || wants_check release-policy-base; then
 fi
 
 if [[ $FULL -eq 0 ]]; then PARALLEL=1; fi
+run_check conflict-marker-guard check_conflict_marker_guard
 run_check prose-lint check_prose_lint
 run_check product-quality check_product_quality
 if command -v npm >/dev/null; then

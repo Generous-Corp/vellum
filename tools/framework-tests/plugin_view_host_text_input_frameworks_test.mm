@@ -13,6 +13,7 @@
 // whoever put it there.
 
 #include "framework_test.hpp"
+#include "test_layout.hpp"
 
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/text_editor.hpp>
@@ -76,10 +77,10 @@ FRAMEWORK_TEST(opening_clicking_and_closing_an_editor_load_no_text_input_framewo
         auto knob = std::make_unique<PressCountingKnob>();
         PressCountingKnob* knob_view = knob.get();
         knob->set_focusable(true);
-        knob->set_bounds({0, 0, 100, 100});
+        framework_test::place(*knob, {0, 0, 100, 100});
         root.add_child(std::move(knob));
         auto field = std::make_unique<TextEditor>();
-        field->set_bounds({200, 0, 150, 40});
+        framework_test::place(*field, {200, 0, 150, 40});
         root.add_child(std::move(field));
         root.set_bounds({0, 0, 400, 300});
         PluginViewHost::Options options;

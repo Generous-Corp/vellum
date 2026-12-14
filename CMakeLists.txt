@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(Vellum
-    VERSION 0.2.6
+    VERSION 0.2.7
     DESCRIPTION "Experimental audio-free native application kernel"
     LANGUAGES CXX)
 
@@ -73,7 +73,7 @@ set(VELLUM_MACOS_DEPLOYMENT_TARGET "13.3")
 # Set the deployment target before creating any Vellum target so static
 # objects later linked into the GPU application cannot silently raise the
 # finished binary's minimum OS.
-if(APPLE AND VELLUM_ENABLE_GPU AND
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GPU AND
    (VELLUM_SKIA_ARCHIVE OR VELLUM_SKIA_DIR) AND
    NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "${VELLUM_MACOS_DEPLOYMENT_TARGET}" CACHE STRING
@@ -122,10 +122,15 @@ if(VELLUM_ENABLE_GRAPHICS)
     # damage paths. A configure that builds the GPU backend with tests on but
     # registers none of them would otherwise pass every lane silently.
     if(VELLUM_BUILD_TESTS AND TARGET vellum-gpu)
-        foreach(_vellum_graphics_test IN ITEMS
+        set(_vellum_graphics_tests
                 vellum-layer-cache-gpu-test vellum-render-cache-gpu-test
                 vellum-device-recovery-gpu-test vellum-partial-present-test
-                vellum-scene-capture-harness-test vellum-frame-debug-test)
+                vellum-scene-capture-harness-test)
+        if(APPLE)
+            # Objective-C++ against QuartzCore; graphics/tests defines it only on Apple.
+            list(APPEND _vellum_graphics_tests vellum-frame-debug-test)
+        endif()
+        foreach(_vellum_graphics_test IN LISTS _vellum_graphics_tests)
             if(NOT TARGET ${_vellum_graphics_test})
                 message(FATAL_ERROR
                     "Vellum: VELLUM_BUILD_TESTS is on and the GPU backend is built, "
@@ -145,12 +150,19 @@ if(VELLUM_ENABLE_WEB)
     add_subdirectory(web)
 endif()
 
-if(APPLE AND VELLUM_ENABLE_GRAPHICS AND VELLUM_ENABLE_AUTHORING)
+# The architecture this configure builds for: the one selected explicitly, or
+# the compiler's default when none was.
+set(VELLUM_TARGET_ARCHITECTURE "${CMAKE_OSX_ARCHITECTURES}")
+if(NOT VELLUM_TARGET_ARCHITECTURE)
+    set(VELLUM_TARGET_ARCHITECTURE "${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GRAPHICS AND VELLUM_ENABLE_AUTHORING)
     add_subdirectory(authoring)
 endif()
 
 if(VELLUM_BUILD_SMOKE_NATIVE)
-    if(APPLE AND VELLUM_ENABLE_GRAPHICS)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GRAPHICS)
         add_subdirectory(apps/smoke-native)
     else()
         message(STATUS
@@ -158,7 +170,7 @@ if(VELLUM_BUILD_SMOKE_NATIVE)
     endif()
 endif()
 
-if(APPLE AND TARGET vellum-gpu)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-gpu)
     if(TARGET vellum-authoring)
         add_subdirectory(apps/app-host)
     endif()
@@ -167,10 +179,10 @@ if(APPLE AND TARGET vellum-gpu)
     add_subdirectory(apps/gpu-adapter-probe)
 endif()
 
-if(APPLE AND TARGET vellum-gpu AND TARGET vellum-authoring)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-gpu AND TARGET vellum-authoring)
     add_subdirectory(bindings/c)
 endif()
-if(APPLE AND VELLUM_BUILD_TESTS)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_BUILD_TESTS)
     add_subdirectory(packages/vellum-swift)
 endif()
 
@@ -406,7 +418,6 @@ if(VELLUM_BUILD_TESTS)
         target_link_libraries(vellum-dawn-provider-topology-test PRIVATE
             Vellum::Gpu Vellum::DawnHeaders)
         set_target_properties(vellum-dawn-provider-topology-test PROPERTIES
-            OSX_ARCHITECTURES arm64
             MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
             BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
         add_test(NAME vellum.dawn-provider-bootstrap
@@ -418,6 +429,37 @@ if(VELLUM_BUILD_TESTS)
                 "$<TARGET_FILE:vellum-gpu>"
                 "$<TARGET_FILE:vellum-skia-dawn-provider>")
         if(APPLE)
+            set(_vellum_provider_map_args)
+            foreach(_map IN LISTS VELLUM_PROVIDER_LINK_MAPS)
+                list(APPEND _vellum_provider_map_args "--provider-map=${_map}")
+            endforeach()
+            # Every in-tree consumer of the provider (apps, tools and tests)
+            # finds each symbol it binds or coalesces exported by the built
+            # provider. A coalesced one that is missing would link and load,
+            # and leave the consumer with its own copy of a Vellum singleton.
+            # The provider's definitions come from its link map, so one the
+            # export list let the linker strip still counts.
+            add_test(NAME vellum.provider-exports-in-tree
+                COMMAND "${Python3_EXECUTABLE}" -I
+                    "${CMAKE_CURRENT_SOURCE_DIR}/scripts/provider_exports.py" check
+                    --build-dir "${CMAKE_CURRENT_BINARY_DIR}"
+                    --provider "$<TARGET_FILE:vellum-skia-dawn-provider>"
+                    ${_vellum_provider_map_args}
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+            # Every out-of-line function, constructor, destructor and data the
+            # installed public headers declare, and the provider defines, is
+            # exported, whether or not a known consumer calls it yet. Installs
+            # this build to a scratch prefix to read its headers.
+            add_test(NAME vellum.provider-public-api
+                COMMAND "${Python3_EXECUTABLE}" -I
+                    "${CMAKE_CURRENT_SOURCE_DIR}/scripts/provider_exports.py" public
+                    --install-build "${CMAKE_CURRENT_BINARY_DIR}"
+                    --provider "$<TARGET_FILE:vellum-skia-dawn-provider>"
+                    ${_vellum_provider_map_args}
+                    # Service discovery's own library exports its part of the API.
+                    "$<$<TARGET_EXISTS:vellum-mirror-service-discovery>:--also-exported-by=$<TARGET_FILE:vellum-mirror-service-discovery>>"
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+            set_tests_properties(vellum.provider-public-api PROPERTIES TIMEOUT 900)
             # The provider is dead-stripped against its export list: unreachable
             # archive code is gone, and exports, initializers and Objective-C
             # classes remain.
@@ -433,7 +475,6 @@ if(VELLUM_BUILD_TESTS)
             "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/legacy_include")
         target_link_libraries(vellum-legacy-config-caller-test PRIVATE Vellum::Gpu)
         set_target_properties(vellum-legacy-config-caller-test PROPERTIES
-            OSX_ARCHITECTURES arm64
             MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
             BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
         add_test(NAME vellum.legacy-config-caller
@@ -651,6 +692,12 @@ if(VELLUM_BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}"
             scripts/test_ci_runner_policy.py
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    # Unit tests of scripts/provider_exports.py: fixtures, and on macOS a
+    # provider and consumer the test links itself. The build-tree check is
+    # vellum.provider-exports-in-tree.
+    add_test(NAME vellum.provider-exports
+        COMMAND "${Python3_EXECUTABLE}" -I scripts/test_provider_exports.py
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME vellum.renderer-lock-drift
         COMMAND "${Python3_EXECUTABLE}" -I scripts/check_renderer_lock.py
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -830,6 +877,8 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_MIRROR_DEPS_DIR=${VELLUM_MIRROR_DEPS_DIR}"
                 "-DVELLUM_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
                 "-DPython3_EXECUTABLE=${Python3_EXECUTABLE}"
+                "-DVELLUM_TARGET_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}"
+                "-DVELLUM_PROVIDER_LINK_MAPS=${VELLUM_PROVIDER_LINK_MAPS}"
                 "-DVELLUM_ENABLE_V8=${VELLUM_MIRROR_HAS_V8}"
                 "-DVELLUM_V8_VERSION=${VELLUM_V8_VERSION}"
                 "-DVELLUM_INSTALL_THREEJS=${VELLUM_INSTALL_THREEJS}"
@@ -899,7 +948,6 @@ if(VELLUM_BUILD_TESTS)
         if(_vellum_js_bytecode_generator AND TARGET "${_vellum_js_bytecode_generator}")
             set_target_properties("${_vellum_js_bytecode_generator}" PROPERTIES
                 CXX_STANDARD 20
-                OSX_ARCHITECTURES arm64
                 MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
             if(TARGET vellum-skia-dawn-provider)
                 set_target_properties("${_vellum_js_bytecode_generator}" PROPERTIES

@@ -232,6 +232,12 @@ public:
 protected:
     JsEngine() = default;
 
+    // A process-wide counter that names the temporary globals the two
+    // registrations below install and delete. Defined out of line
+    // (js_engine_factory.cpp), so engines compiled in different images never
+    // reuse a name.
+    static std::uint64_t next_hidden_symbol();
+
     virtual void register_function_impl(const std::string& name, NativeFunction fn) = 0;
 
     virtual void register_host_object_impl(const std::string& name, HostObjectDescriptor descriptor) {
@@ -245,8 +251,6 @@ protected:
             return choc::json::toString(value);
         };
 
-        static uint64_t global_host_symbol = 0;
-
         std::string target = "globalThis[" + quote_string(name) + "]";
         std::string script;
         script.reserve(256 + descriptor.properties.size() * 64 + descriptor.methods.size() * 96);
@@ -259,7 +263,7 @@ protected:
             script += target + "[" + quote_string(property.name) + "] = " + js_literal(property.value) + ";\n";
 
         for (auto& method : descriptor.methods) {
-            auto hidden_name = "__pulp_host_object_" + std::to_string(global_host_symbol++);
+            auto hidden_name = "__pulp_host_object_" + std::to_string(next_hidden_symbol());
             register_function(hidden_name, std::move(method.fn));
             script += target + "[" + quote_string(method.name) + "] = globalThis[" + quote_string(hidden_name) + "];\n";
             script += "delete globalThis[" + quote_string(hidden_name) + "];\n";
@@ -273,8 +277,7 @@ protected:
             return choc::json::toString(choc::value::createString(std::string(text)));
         };
 
-        static uint64_t global_promise_symbol = 0;
-        auto hidden_name = "__pulp_promise_function_" + std::to_string(global_promise_symbol++);
+        auto hidden_name = "__pulp_promise_function_" + std::to_string(next_hidden_symbol());
         register_function(hidden_name, std::move(fn));
 
         std::string quoted_hidden = quote_string(hidden_name);

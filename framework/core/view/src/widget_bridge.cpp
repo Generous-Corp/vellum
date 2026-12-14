@@ -313,6 +313,11 @@ std::unordered_map<View*, WidgetBridge*>& document_navigation_owners() {
 }
 }  // namespace
 
+std::atomic<std::uint64_t>& WidgetBridge::next_anonymous_font_owner() {
+    static std::atomic<std::uint64_t> next{0};
+    return next;
+}
+
 WidgetBridge::WidgetBridge(ScriptEngine& engine, View& root, state::StateStore& store,
                            render::GpuSurface* gpu_surface,
                            CapabilitySet granted_capabilities)

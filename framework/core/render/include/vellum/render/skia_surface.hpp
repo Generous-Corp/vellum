@@ -52,6 +52,52 @@ constexpr bool frame_reached_output(FrameOutcome outcome) {
            outcome == FrameOutcome::offscreen;
 }
 
+/// What a host does with a frame once present_frame() has reported it.
+///
+/// A frame that reached output retires its damage. Any other outcome,
+/// retryable `failed` as much as `recreate`, keeps the damage and asks for
+/// another frame: a host that has already consumed its repaint request would
+/// otherwise drop the failed frame and stay stale until something else asks.
+struct FrameSettlement {
+    bool retire_damage;
+    bool request_repaint;
+};
+
+constexpr FrameSettlement settle_frame(FrameOutcome outcome) {
+    const bool reached = frame_reached_output(outcome);
+    return {reached, !reached};
+}
+
+// Owned and serviced by the editor's UI thread. No callback retains the owner.
+class FrameRetry {
+public:
+    using Clock = std::chrono::steady_clock;
+    static constexpr auto delay = std::chrono::milliseconds(300);
+    static constexpr unsigned limit = 3;
+
+    bool pending() const { return pending_; }
+    bool take_due(Clock::time_point now) {
+        if (!pending_ || now < due_) return false;
+        pending_ = false;
+        return true;
+    }
+    void finish(FrameOutcome outcome, Clock::time_point now) {
+        if (frame_reached_output(outcome)) {
+            cancel();
+        } else if (!pending_ && attempts_ < limit) {
+            ++attempts_;
+            due_ = now + delay;
+            pending_ = true;
+        }
+    }
+    void cancel() { pending_ = false; attempts_ = 0; }
+
+private:
+    Clock::time_point due_{};
+    unsigned attempts_ = 0;
+    bool pending_ = false;
+};
+
 /// GPU bytes held by a surface's Skia resource caches.
 ///
 /// `budgeted` counts every resource charged against the cache budget, whether
@@ -199,14 +245,8 @@ public:
     /// End a frame: submits the Graphite recording to the GPU, and reports
     /// whether the frame reached its intended output.
     ///
-    /// Actual presentation is handled by GpuSurface::end_frame(); this covers
-    /// everything up to and including submission of the drawable's contents, so
-    /// a `presented` result means "the correct texture was drawn into and
-    /// submitted", not "the compositor has shown it".
-    ///
-    /// Hosts must not retire pending damage unless frame_reached_output() is
-    /// true for the returned outcome, or the failed frame's damage is lost and
-    /// the retry paints nothing.
+    /// On a native host, pass this result through present_frame() before
+    /// using frame_reached_output() to decide whether to retire damage.
     virtual FrameOutcome end_frame() = 0;
 
     /// Outcome of the most recent begin_frame()/end_frame() pair. Set by
@@ -368,6 +408,18 @@ public:
     virtual std::uint64_t render_target_allocations() const {
         return 0;
     }
+
+    /// Query after begin_frame(), before clipping paint to the dirty region.
+    virtual bool requires_full_repaint() const { return false; }
+
+    /// Completes native presentation before the host clears pending damage.
+    virtual FrameOutcome present_frame(GpuSurface& gpu, FrameOutcome submitted) {
+        gpu.end_frame();
+        return submitted;
+    }
+
+    /// Combined Graphite context and recorder cache limit in bytes. Render thread only.
+    virtual std::size_t gpu_cache_limit() const { return 0; }
 
 #if !defined(__EMSCRIPTEN__)
     /// Test seam for Graphite recording inserts. When installed, every

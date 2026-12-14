@@ -25,42 +25,18 @@ static std::string indent(int depth, int spaces) {
 }
 
 static std::string cpp_string_escape(std::string_view input) {
-    std::string out;
-    out.reserve(input.size() + 8);
-    for (unsigned char c : input) {
-        switch (c) {
-            case '\\': out += "\\\\"; break;
-            case '"': out += "\\\""; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\0': out += "\\000"; break;
-            default:
-                if (c < 0x20) {
-                    static constexpr char kOctal[] = "01234567";
-                    out += "\\";
-                    out += kOctal[(c >> 6) & 0x7];
-                    out += kOctal[(c >> 3) & 0x7];
-                    out += kOctal[c & 0x7];
-                } else {
-                    out += static_cast<char>(c);
-                }
-                break;
-        }
-    }
-    return out;
+    return cpp_string_escape_text(input);
 }
 
 std::string cpp_string_literal(std::string_view input) {
-    return "\"" + cpp_string_escape(input) + "\"";
+    return emit_cpp_string(input);
 }
 
 std::string format_float(float value) {
-    std::ostringstream out;
-    out << std::setprecision(7) << value;
-    auto text = out.str();
+    // NaN or an infinity would reach the source as `nan`/`inf`, which is not
+    // a C++ literal.
+    if (!std::isfinite(value)) return "0.0f";
+    auto text = format_number(value, std::chars_format::general, 7);
     if (text.find_first_of(".eE") == std::string::npos)
         text += ".0";
     text += "f";
@@ -180,10 +156,12 @@ static std::optional<std::array<unsigned, 4>> parse_rgb_color(std::string_view v
     parts.push_back(cur);
     if (parts.size() < 3) return std::nullopt;
     auto to_u8 = [](const std::string& t, bool* ok) -> unsigned {
-        try { std::size_t idx = 0; double d = std::stod(t, &idx);
-              if (idx != t.size()) { *ok = false; return 0; }
+        try { std::size_t idx = 0; double d = c_stod(t, &idx);
+              // NaN or an infinity is not a channel; refusing it here keeps
+              // it out of the rounding and the conversion to unsigned.
+              if (idx != t.size() || !std::isfinite(d)) { *ok = false; return 0; }
               *ok = true;
-              return static_cast<unsigned>(std::clamp<long>(std::lround(d), 0, 255)); }
+              return static_cast<unsigned>(std::lround(std::clamp(d, 0.0, 255.0))); }
         catch (...) { *ok = false; return 0; }
     };
     bool ok = true;
@@ -192,8 +170,8 @@ static std::optional<std::array<unsigned, 4>> parse_rgb_color(std::string_view v
     unsigned b = to_u8(parts[2], &ok); if (!ok) return std::nullopt;
     unsigned a = 255;
     if (parts.size() >= 4) {
-        try { std::size_t idx = 0; double af = std::stod(parts[3], &idx);
-              if (idx != parts[3].size()) return std::nullopt;
+        try { std::size_t idx = 0; double af = c_stod(parts[3], &idx);
+              if (idx != parts[3].size() || !std::isfinite(af)) return std::nullopt;
               a = static_cast<unsigned>(std::clamp(af, 0.0, 1.0) * 255.0 + 0.5); }
         catch (...) { return std::nullopt; }
     }
@@ -208,7 +186,7 @@ static std::string color_literal_expr(std::string_view value) {
     auto color = parse_hex_color(value);
     if (!color) color = parse_rgb_color(value);
     if (color) {
-        std::ostringstream out;
+        CodeStream out;
         out << "vellum::view::Color::rgba8("
             << (*color)[0] << ", " << (*color)[1] << ", "
             << (*color)[2] << ", " << (*color)[3] << ")";
@@ -223,7 +201,7 @@ static std::optional<float> parse_float(std::string_view value) {
     std::string text(value);
     char* parsed_end = nullptr;
     errno = 0;
-    const float out = std::strtof(text.c_str(), &parsed_end);
+    const float out = c_strtof(text.c_str(), &parsed_end);
     if (parsed_end != text.c_str() + text.size() || errno == ERANGE || !std::isfinite(out))
         return std::nullopt;
     return out;
@@ -357,11 +335,11 @@ void collect_components(const IRNode& node,
         collect_components(node.children[i], resolved.children[i], ctx, node.layout.direction);
 }
 
-void emit_line(std::ostringstream& out, int depth, int spaces, std::string_view text) {
+void emit_line(CodeStream& out, int depth, int spaces, std::string_view text) {
     out << indent(depth, spaces) << text << "\n";
 }
 
-void emit_optional_float(std::ostringstream& out,
+void emit_optional_float(CodeStream& out,
                          int depth,
                          const CppExportOptions& opts,
                          std::string_view target,
@@ -464,12 +442,12 @@ std::optional<std::string> flex_align_value_expr(std::string_view value) {
 }
 
 
-void emit_namespace_open(std::ostringstream& out, std::string_view ns) {
+void emit_namespace_open(CodeStream& out, std::string_view ns) {
     if (!ns.empty())
         out << "namespace " << ns << " {\n\n";
 }
 
-void emit_namespace_close(std::ostringstream& out, std::string_view ns) {
+void emit_namespace_close(CodeStream& out, std::string_view ns) {
     if (!ns.empty())
         out << "}  // namespace " << ns << "\n";
 }
@@ -490,7 +468,7 @@ static std::string token_basename(std::string_view symbol) {
     return std::string(symbol);
 }
 
-void emit_tokens(std::ostringstream& out, const DesignIR& ir, const EmitContext& ctx) {
+void emit_tokens(CodeStream& out, const DesignIR& ir, const EmitContext& ctx) {
     const auto& opts = ctx.opts;
     if (!opts.emit_named_tokens)
         return;
@@ -525,7 +503,7 @@ void emit_tokens(std::ostringstream& out, const DesignIR& ir, const EmitContext&
     out << "}  // namespace tokens\n\n";
 }
 
-void emit_asset_constants(std::ostringstream& out, const IRAssetManifest& manifest, const EmitContext& ctx) {
+void emit_asset_constants(CodeStream& out, const IRAssetManifest& manifest, const EmitContext& ctx) {
     const auto& opts = ctx.opts;
     if (!opts.emit_asset_constants || manifest.assets.empty())
         return;
@@ -540,7 +518,7 @@ void emit_asset_constants(std::ostringstream& out, const IRAssetManifest& manife
     out << "}  // namespace assets\n\n";
 }
 
-void emit_manifest(std::ostringstream& out, const IRAssetManifest& manifest, const EmitContext& ctx) {
+void emit_manifest(CodeStream& out, const IRAssetManifest& manifest, const EmitContext& ctx) {
     const auto& opts = ctx.opts;
     out << "vellum::view::IRAssetManifest bake_asset_manifest() {\n";
     emit_line(out, 1, opts.indent_spaces, "vellum::view::IRAssetManifest manifest;");

@@ -145,6 +145,8 @@ class CaptureLogSink {
     std::shared_ptr<Impl> impl_;
 };
 
+VELLUM_RUNTIME_LOG_STATE_BEGIN
+
 /// Installs `sink` for the lifetime of the object and restores the previous
 /// sink after. Not nestable across threads: another thread installing a sink in
 /// between is overwritten on destruction.
@@ -161,5 +163,7 @@ class ScopedLogSink {
   private:
     LogSink previous_;
 };
+
+VELLUM_RUNTIME_LOG_STATE_END
 
 } // namespace vellum::runtime

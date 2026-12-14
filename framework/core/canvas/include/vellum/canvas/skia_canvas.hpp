@@ -17,6 +17,7 @@ class SkPathBuilder;
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkBlendMode.h"
 #include "include/core/SkMatrix.h"
+#include "include/core/SkMilestone.h"
 // SkSamplingOptions appears as the return type of
 // sampling_options_for_image_smoothing(); without the full type the
 // declaration breaks compilation on consumers that include this
@@ -76,6 +77,13 @@ public:
     /// renderer calls this at the frame boundary — the point at which "never
     /// drawn" first becomes knowable.
     std::size_t prune_abandoned_retained_layers();
+
+#if SK_MILESTONE >= 160
+    void set_gpu_memory_pressure() {
+        omit_optional_effects_ = true;
+        retained_layer_cache_supported_ = false;
+    }
+#endif
 
     /// Retained layers currently resident. Exposed so a test can assert the
     /// cache budget and the pruning actually take effect; a cache whose
@@ -723,6 +731,9 @@ private:
     };
     std::shared_ptr<RetainedLayerStore> retained_layers_;
     bool retained_layer_cache_supported_ = false;
+#if SK_MILESTONE >= 160
+    bool omit_optional_effects_ = false;
+#endif
 
     /// Canvases we redirected away from, innermost last. `canvas_` points at
     /// the layer surface while recording; these are what we put back.

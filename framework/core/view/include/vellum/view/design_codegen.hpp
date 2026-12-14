@@ -8,6 +8,7 @@
 #include <vellum/view/design_ir.hpp>
 #include <vellum/view/design_shortcuts.hpp>  // DetectedShortcut (CodeGenOptions::shortcuts)
 #include <vellum/view/design_fidelity.hpp>   // FidelityIssue + run_fidelity_checks (sink)
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -103,6 +104,13 @@ struct CppExportOptions {
     /// what makes the remaining gaps findable instead of silent.
     /// Non-owning; the caller owns the vector.
     std::vector<FidelityIssue>* fidelity_report = nullptr;
+
+    /// The directory the DesignIR document was loaded from. Code generation
+    /// reads a faithful SVG node's file to embed it, and resolves that file
+    /// relative to this directory: a path that leaves it is refused, not read.
+    /// Empty means no document directory. Last, so positional initialization
+    /// of the fields above keeps its meaning.
+    std::filesystem::path asset_base_directory;
 };
 
 struct CppExportResult {
@@ -115,6 +123,15 @@ struct CppExportResult {
 /// contains a header/source pair: the header declares `function_name()` plus
 /// `bake_asset_manifest()`, and the source constructs the view tree directly
 /// with Pulp View widgets.
+///
+/// Relative asset paths are read beneath a base directory at run time. The
+/// `function_name(const std::filesystem::path&)` overload takes that base;
+/// `function_name()` uses the running build's resource directory
+/// (`platform::SpecialDir::bundle_dir`), never a path from the machine that
+/// generated the code, so the emitted `assets/` directory must be packaged
+/// under that resource root (or the caller must pass a base). A relative
+/// `local_path` that leaves the base (`..`) is refused: generation throws
+/// `std::invalid_argument`.
 CppExportResult generate_pulp_cpp(const DesignIR& ir,
                                   const IRAssetManifest& manifest,
                                   const CppExportOptions& opts = {});

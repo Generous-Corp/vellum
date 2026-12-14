@@ -286,6 +286,22 @@ class BrowserCaptureLoweringTests(unittest.TestCase):
         self.assertEqual(control["kind"], "view")
         self.assertEqual([child["text"] for child in control["children"]], ["fallback"])
 
+    def test_an_img_capture_becomes_an_image_node_and_an_uncaptured_img_stays_a_view(self) -> None:
+        snapshot = self.canvas_snapshot()
+        snapshot["strings"][2] = "IMG"
+        snapshot["documents"][0]["nodes"]["nodeType"][3] = 1  # no text child
+        root, assets, _ = lower_dom_snapshot(
+            snapshot, settled_snapshot=snapshot, screenshot={},
+            canvas_captures={2: {"mimeType": "image/png", "data": self.CANVAS_PNG}},
+        )
+        node = root["children"][0]["children"][0]
+        self.assertEqual(node["kind"], "image")
+        self.assertEqual(node["properties"]["image"],
+                         {"source": assets[0]["contentHash"], "fit": "fill"})
+        bare_root, bare_assets, _ = lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={})
+        self.assertEqual(bare_root["children"][0]["children"][0]["kind"], "view")
+        self.assertEqual(bare_assets, [])
+
     def test_canvas_pairing_skips_unreadable_canvases_and_ambiguous_counts(self) -> None:
         capture = {"mimeType": "image/png", "data": self.CANVAS_PNG}
         self.assertEqual(_pair_canvas_captures([4, 9], [None, capture]), {9: capture})

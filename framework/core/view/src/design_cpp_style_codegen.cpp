@@ -16,7 +16,7 @@
 
 namespace vellum::view::cpp_codegen {
 
-void emit_common_layout(std::ostringstream& out,
+void emit_common_layout(CodeStream& out,
                         int depth,
                         const EmitContext& ctx,
                         std::string_view var,
@@ -293,7 +293,7 @@ void report_unlowered_visual_style(const EmitContext& ctx,
                                    const IRNode& node,
                                    const IRStyle& style);
 
-void emit_visual_style(std::ostringstream& out,
+void emit_visual_style(CodeStream& out,
                        int depth,
                        const EmitContext& ctx,
                        std::string_view var,
@@ -517,7 +517,7 @@ void report_unlowered_visual_style(const EmitContext& ctx,
     // design-import-parity: non-lowering-end
 }
 
-void emit_label_style(std::ostringstream& out,
+void emit_label_style(CodeStream& out,
                       int depth,
                       const EmitContext& ctx,
                       std::string_view var,
@@ -576,12 +576,13 @@ void emit_label_style(std::ostringstream& out,
                       "->set_vertical_align(vellum::canvas::TextVerticalAlign::bottom);");
 }
 
-void emit_svg_paint(std::ostringstream& out,
+void emit_svg_paint(CodeStream& out,
                     int depth,
                     const EmitContext& ctx,
                     std::string_view var,
                     const IRNode& node,
-                    bool supports_fill) {
+                    bool supports_fill,
+                    bool supports_gradients) {
     const auto& opts = ctx.opts;
     if (supports_fill) {
         for (const char* key : {"svg_fill", "fill"}) {
@@ -595,6 +596,7 @@ void emit_svg_paint(std::ostringstream& out,
             }
         }
         for (const char* key : {"svg_fill_gradient", "fillGradient"}) {
+            if (!supports_gradients) break;
             if (auto gradient = attr(node, key)) {
                 if (!gradient->empty()) {
                     emit_line(out, depth, opts.indent_spaces,
@@ -616,6 +618,7 @@ void emit_svg_paint(std::ostringstream& out,
         }
     }
     for (const char* key : {"svg_stroke_gradient", "strokeGradient"}) {
+        if (!supports_gradients) break;
         if (auto gradient = attr(node, key)) {
             if (!gradient->empty()) {
                 emit_line(out, depth, opts.indent_spaces,

@@ -14,6 +14,7 @@
 
 #include "skia_dawn_surface_test_access.hpp"
 #include <gpu_runtime/gpu_diagnostics.hpp>
+#include "../../gpu-runtime/src/detail/graphite_pressure.hpp"
 #include <gpu_runtime/gpu_surface.hpp>
 
 #include "animation_testing.hpp"
@@ -102,6 +103,17 @@
 #include <utility>
 #include <vector>
 
+#if SK_MILESTONE >= 160
+namespace vellum::detail {
+
+GraphiteBudgetPool& graphite_budget_pool() noexcept {
+    static constinit GraphiteBudgetPool pool;
+    return pool;
+}
+
+} // namespace vellum::detail
+#endif
+
 namespace vellum::graphics {
 namespace {
 
@@ -125,6 +137,10 @@ std::atomic<std::uint32_t> failing_device_requests{0U};
 std::atomic<std::uint32_t> failing_plot_draws{0U};
 std::atomic<std::uint32_t> failing_rebuilds{0U};
 std::atomic<std::uint32_t> losing_frames{0U};
+#if SK_MILESTONE >= 160
+std::atomic<std::uint32_t> ooming_submits{0U};
+std::atomic<std::uint32_t> ooming_effect_layers{0U};
+#endif
 std::atomic<testing::RecoveryClock> recovery_clock{nullptr};
 
 std::chrono::steady_clock::time_point recovery_now() {
@@ -2145,10 +2161,27 @@ public:
             device_descriptor.requiredFeatureCount = 1;
             device_descriptor.requiredFeatures = timestamp_feature;
         }
+#if SK_MILESTONE >= 160
+        auto oom = std::make_shared<std::atomic<std::uint64_t>>(0);
+        // Dawn retires the uncaptured-error callback before releasing the loss closure.
+        device_descriptor.SetUncapturedErrorCallback(
+            [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView,
+               std::atomic<std::uint64_t>* epoch) {
+                if (type == wgpu::ErrorType::OutOfMemory)
+                    epoch->fetch_add(1, std::memory_order_relaxed);
+            }, oom.get());
+#endif
         device_descriptor.SetDeviceLostCallback(
             wgpu::CallbackMode::AllowSpontaneous,
-            [state = loss_, generation](const wgpu::Device&, wgpu::DeviceLostReason reason,
-                                        wgpu::StringView message) {
+            [state = loss_, generation
+#if SK_MILESTONE >= 160
+             , oom
+#endif
+            ](const wgpu::Device&, wgpu::DeviceLostReason reason, wgpu::StringView message) {
+#if SK_MILESTONE >= 160
+                // Dawn retires the error callback before delivering device loss.
+                (void)oom;
+#endif
                 if (reason == wgpu::DeviceLostReason::Destroyed ||
                     reason == wgpu::DeviceLostReason::CallbackCancelled ||
                     reason == wgpu::DeviceLostReason::FailedCreation) {
@@ -2187,6 +2220,9 @@ public:
         adapter_ = std::move(adapter);
         device_ = std::move(device);
         queue_ = device_.GetQueue();
+#if SK_MILESTONE >= 160
+        oom_ = std::move(oom);
+#endif
         generation_.store(generation, std::memory_order_relaxed);
         return true;
     }
@@ -2198,6 +2234,12 @@ public:
     std::uint64_t generation() const noexcept {
         return generation_.load(std::memory_order_relaxed);
     }
+
+#if SK_MILESTONE >= 160
+    std::uint64_t oom_epoch() const noexcept {
+        return oom_ ? oom_->load(std::memory_order_relaxed) : 0;
+    }
+#endif
 
     // Whether the current device has been lost.
     bool current_lost() const noexcept {
@@ -2357,6 +2399,9 @@ private:
     wgpu::Queue queue_;
     std::atomic<std::uint64_t> generation_{0};
     std::shared_ptr<LossState> loss_ = std::make_shared<LossState>();
+#if SK_MILESTONE >= 160
+    std::shared_ptr<std::atomic<std::uint64_t>> oom_;
+#endif
     std::uint64_t reported_loss_ = 0;
     std::atomic<std::thread::id> render_thread_{};
     std::uint32_t attempts_in_row_ = 0;
@@ -2379,7 +2424,7 @@ public:
         retained_surface_.reset();
         recorder_.reset();
         if (context_ && !stale()) {
-            context_->submit(skgpu::graphite::SyncToCpu::kYes);
+            submit_graphite(skgpu::graphite::SyncToCpu::kYes);
             context_->checkAsyncWorkCompletion();
         }
         context_.reset();
@@ -2475,18 +2520,22 @@ public:
         skgpu::graphite::ContextOptions context_options;
         context_options.fInternalMultisampleCount =
             skgpu::graphite::ToSampleCount(internal_samples.load());
+#if SK_MILESTONE >= 160
+        pressure_.reserve_budget();
+        context_options.fGpuBudgetInBytes = pressure_.context_budget();
+#endif
         context_ = skgpu::graphite::ContextFactory::MakeDawn(
             backend_context, context_options);
         if (!context_) {
             set_error(error, "Skia Graphite could not use the Dawn device");
             return false;
         }
-        recorder_ = context_->makeRecorder();
-        if (!recorder_) {
-            set_error(error, "Skia Graphite could not create a recorder");
-            return false;
-        }
+        if (!create_recorder(error)) return false;
 
+#if SK_MILESTONE >= 160
+        dawn_oom_seen_ = 0;
+        purge_pending_ = false;
+#endif
         if (surface_ && !configure_surface(error)) {
             return false;
         }
@@ -2676,7 +2725,7 @@ public:
 
     bool finish(std::string* error) {
         if (!ensure_device(error, false)) return false;
-        context_->submit(skgpu::graphite::SyncToCpu::kYes);
+        if (!submit_graphite(skgpu::graphite::SyncToCpu::kYes, error)) return false;
         context_->checkAsyncWorkCompletion();
         core_->instance().ProcessEvents();
         trace_gpu_time();
@@ -2899,7 +2948,7 @@ private:
             set_error(error, "Skia Graphite could not insert the capture recording");
             return false;
         }
-        context_->submit(skgpu::graphite::SyncToCpu::kNo);
+        if (!submit_graphite(skgpu::graphite::SyncToCpu::kNo, error)) return false;
         return read_target_rgba(surface, rgba, error);
     }
 
@@ -2947,6 +2996,9 @@ private:
                               wgpu::TextureUsage::TextureBinding |
                               wgpu::TextureUsage::CopySrc;
         surface_.Configure(&configuration);
+#if SK_MILESTONE >= 160
+        surface_needs_configure_ = false;
+#endif
         evidence_.texture_format = "bgra8unorm";
         return true;
     }
@@ -2964,8 +3016,14 @@ private:
         retained_image_.reset();
         retained_surface_.reset();
         retained_valid_ = false;
-        retained_surface_ = SkSurfaces::RenderTarget(
-            recorder_.get(), retained_info(physical_width(), physical_height()));
+        int width = physical_width();
+        int height = physical_height();
+#if SK_MILESTONE >= 160
+        retained_quality_ = pressure_.policy.offscreen_scale();
+        width = std::max(1, static_cast<int>(width * retained_quality_));
+        height = std::max(1, static_cast<int>(height * retained_quality_));
+#endif
+        retained_surface_ = SkSurfaces::RenderTarget(recorder_.get(), retained_info(width, height));
         if (!retained_surface_) {
             set_error(error, "Skia Graphite could not allocate the retained GPU surface");
             return false;
@@ -2979,6 +3037,17 @@ private:
             }
         }
         return true;
+    }
+
+    bool create_recorder(std::string* error) {
+        skgpu::graphite::RecorderOptions options;
+#if SK_MILESTONE >= 160
+        options.fGpuBudgetInBytes = pressure_.recorder_budget();
+#endif
+        recorder_ = context_->makeRecorder(options);
+        if (recorder_) return true;
+        set_error(error, "Skia Graphite could not create a recorder");
+        return false;
     }
 
     // Whether the surface's device is lost or has been replaced.
@@ -3198,9 +3267,54 @@ private:
     bool draw_frame(const Scene& scene, FullRepaintReason forced,
                     const DamageRegion* damage, std::string* error,
                     bool count_frame = true) {
+#if SK_MILESTONE >= 160
+        oom_retry_ = false;
+        if (draw_frame_once(scene, forced, damage, error, count_frame)) return true;
+        if (!oom_retry_ || stale()) return false;
+        oom_retry_ = false;
+        if (error) error->clear();
+        return draw_frame_once(scene, FullRepaintReason::previous_frame_failed, nullptr, error,
+                               count_frame);
+    }
+
+    bool draw_frame_once(const Scene& scene, FullRepaintReason forced,
+                         const DamageRegion* damage, std::string* error, bool count_frame) {
+#endif
         const auto started = std::chrono::steady_clock::now();
         detail::FrameTraceSlice frame_slice("graphics.frame");
         if (!ensure_device(error, count_frame)) return false;
+#if SK_MILESTONE >= 160
+        if (context_ && (recorder_ || purge_pending_)) {
+            if (purge_pending_) {
+                drop_all_layers(LayerInvalidation::frame_failed);
+                caches_.clear();
+                retained_image_.reset();
+                retained_surface_.reset();
+                // Failed layer allocation can leave partial work in the recorder.
+                recorder_.reset();
+                context_->freeGpuResources();
+                if (!create_recorder(error)) {
+                    poll_graphite_pressure(error);
+                    return false;
+                }
+                purge_pending_ = false;
+            }
+            pressure_.apply_budget(*context_, *recorder_);
+            if (surface_ && surface_needs_configure_ && !configure_surface(error)) {
+                poll_graphite_pressure(error);
+                return false;
+            }
+            if (!retained_surface_ || retained_quality_ != pressure_.policy.offscreen_scale()) {
+                if (!create_retained(error)) {
+                    poll_graphite_pressure(error);
+                    return false;
+                }
+                forced = FullRepaintReason::previous_frame_failed;
+            }
+            if (pressure_.policy.skip_optional_effects() && forced == FullRepaintReason::none)
+                forced = FullRepaintReason::full_render;
+        }
+#endif
         if (!context_ || !recorder_ || !evidence_.available || !retained_surface_) {
             set_error(error, "Skia/Dawn surface is not initialized");
             return false;
@@ -3247,6 +3361,9 @@ private:
             drop_all_layers(LayerInvalidation::frame_failed);
             retained_valid_ = false;
             retained_reason_ = FullRepaintReason::previous_frame_failed;
+#if SK_MILESTONE >= 160
+            poll_graphite_pressure(error);
+#endif
             return false;
         }
 
@@ -3310,12 +3427,20 @@ private:
         const auto fail = [&](int saved) {
             canvas->restoreToCount(saved);
             drop_all_layers(LayerInvalidation::frame_failed);
+#if SK_MILESTONE >= 160
+            poll_graphite_pressure(error);
+#endif
             return false;
         };
         if (full) {
             const int saved = canvas->save();
             canvas->resetMatrix();
             canvas->clear(sk_color(scene.background));
+#if SK_MILESTONE >= 160
+            if (retained_quality_ != 1.0f)
+                canvas->scale(static_cast<float>(retained_surface_->width()) / physical_width(),
+                              static_cast<float>(retained_surface_->height()) / physical_height());
+#endif
             canvas->scale(config_.scale, config_.scale);
             std::size_t recorded = 0;
             const bool batch_rectangles = rectangle_batching.load();
@@ -3431,6 +3556,9 @@ private:
         }
         upload_guard.submitted = true;
         if (count_frame) core_->note_frame(generation_);
+#if SK_MILESTONE >= 160
+        if (count_frame) pressure_.policy.observe(::vellum::detail::GraphiteEvent::clean_frame);
+#endif
         layer_count_ = resources.layers;
         note_frame_presented();
         retained_valid_ = true;
@@ -3550,9 +3678,17 @@ private:
                                std::vector<bool>* drawn, LayerImage& image) {
         image = {};
         if (extent.empty()) return true;
-        auto surface = SkSurfaces::RenderTarget(
-            recorder_.get(),
-            retained_info(static_cast<int>(extent.width()), static_cast<int>(extent.height())));
+        sk_sp<SkSurface> surface;
+#if SK_MILESTONE >= 160
+        if (take_injection(ooming_effect_layers)) {
+            device_.InjectError(wgpu::ErrorType::OutOfMemory, "Vellum effect layer pressure test");
+        } else
+#endif
+        {
+            surface = SkSurfaces::RenderTarget(
+                recorder_.get(),
+                retained_info(static_cast<int>(extent.width()), static_cast<int>(extent.height())));
+        }
         if (!surface) {
             set_error(error, "Skia Graphite could not allocate an effect layer");
             return false;
@@ -3584,6 +3720,22 @@ private:
                            std::size_t begin, std::size_t end,
                            std::vector<ParagraphSlot>& paragraphs, FrameResources& resources,
                            std::string* error, std::size_t* recorded, std::vector<bool>* drawn) {
+#if SK_MILESTONE >= 160
+        if (pressure_.policy.skip_optional_effects()) {
+            const auto& group = commands[begin];
+            if (group.opacity >= 1.0f && group.blend_mode == BlendMode::normal) {
+                return paint_members(canvas, commands, begin + 1U, end - 1U, paragraphs,
+                                     resources, error, recorded, drawn);
+            }
+            const int saved = canvas.getSaveCount();
+            if (!paint_command(canvas, group, config_.font_directory, resources, error,
+                               &paragraphs[begin])) return false;
+            const bool painted = paint_members(canvas, commands, begin + 1U, end - 1U,
+                                               paragraphs, resources, error, recorded, drawn);
+            canvas.restoreToCount(saved);
+            return painted;
+        }
+#endif
         const auto extent = layer_extent(commands, begin + 1U, end - 1U, paragraphs,
                                          effect_input_rect(commands[begin]));
         if (!extent) {
@@ -3608,6 +3760,9 @@ private:
                         std::vector<ParagraphSlot>& paragraphs,
                         FrameResources& resources, std::vector<ActiveLayer>& layers,
                         std::size_t& recorded, std::string* error) {
+#if SK_MILESTONE >= 160
+        if (pressure_.policy.skip_optional_effects()) return true;
+#endif
         const auto planned =
             layer_cache_.plan(commands, ranges, target_rect().area(), options);
         release_dropped_layers();
@@ -3717,15 +3872,29 @@ private:
                 detail::FrameTraceSlice wait_slice("graphics.present_wait");
                 acquired = acquire_frame_surface(error);
             }
-            if (!acquired) return false;
+            if (!acquired) {
+#if SK_MILESTONE >= 160
+                poll_graphite_pressure(error);
+#endif
+                return false;
+            }
             if (stats != nullptr) {
                 stats->present_wait_milliseconds = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - waiting).count();
             }
             SkPaint copy;
             copy.setBlendMode(SkBlendMode::kSrc);
-            frame_surface_->getCanvas()->drawImage(
-                retained_image_, 0.0F, 0.0F, SkSamplingOptions(), &copy);
+#if SK_MILESTONE >= 160
+            if (retained_quality_ != 1.0f) {
+                frame_surface_->getCanvas()->drawImageRect(
+                    retained_image_, SkRect::MakeWH(physical_width(), physical_height()),
+                    SkSamplingOptions(SkFilterMode::kLinear), &copy);
+            } else
+#endif
+            {
+                frame_surface_->getCanvas()->drawImage(
+                    retained_image_, 0.0F, 0.0F, SkSamplingOptions(), &copy);
+            }
             if (damage_overlay_) {
                 draw_damage_overlay(*frame_surface_->getCanvas(), overlay_rects_, overlay_full_);
                 ++overlay_presented_;
@@ -3737,8 +3906,9 @@ private:
             if (overlay_target && shown) {
                 SkPaint copy;
                 copy.setBlendMode(SkBlendMode::kSrc);
-                overlay_target->getCanvas()->drawImage(
-                    shown, 0.0F, 0.0F, SkSamplingOptions(), &copy);
+                overlay_target->getCanvas()->drawImageRect(
+                    shown, SkRect::MakeWH(physical_width(), physical_height()),
+                    SkSamplingOptions(), &copy);
                 draw_damage_overlay(*overlay_target->getCanvas(), overlay_rects_, overlay_full_);
             } else {
                 overlay_target.reset();
@@ -3748,6 +3918,9 @@ private:
         auto recording = recorder_->snap();
         if (!recording) {
             set_error(error, "Skia Graphite produced no recording");
+#if SK_MILESTONE >= 160
+            submit_graphite(skgpu::graphite::SyncToCpu::kNo, error);
+#endif
             current_texture_ = nullptr;
             frame_surface_.reset();
             return false;
@@ -3762,12 +3935,23 @@ private:
         }
         if (!context_->insertRecording(insertion)) {
             set_error(error, "Skia Graphite could not insert the frame recording");
+#if SK_MILESTONE >= 160
+            submit_graphite(skgpu::graphite::SyncToCpu::kNo, error);
+#endif
             current_texture_ = nullptr;
             frame_surface_.reset();
             return false;
         }
-        context_->submit(skgpu::graphite::SyncToCpu::kNo);
+        if (!submit_graphite(skgpu::graphite::SyncToCpu::kNo, error)) return false;
         if (take_injection(losing_frames)) core_->force_loss();
+#if SK_MILESTONE >= 160
+        if (stale()) {
+            set_error(error, "the Dawn device was lost while the frame was submitted");
+            current_texture_ = nullptr;
+            frame_surface_.reset();
+            return false;
+        }
+#endif
 
         if (rgba != nullptr) {
             SkSurface& source = surface_ ? *frame_surface_
@@ -3783,14 +3967,86 @@ private:
         submit_slice.end();
         if (surface_) {
             detail::FrameTraceSlice present_slice("graphics.present");
+#if SK_MILESTONE >= 160
+            if (!poll_graphite_pressure(error)) return false;
+            const auto status = surface_.Present();
+#else
             surface_.Present();
+#endif
             current_texture_ = nullptr;
             frame_surface_.reset();
+#if SK_MILESTONE >= 160
+            if (!poll_graphite_pressure(error)) return false;
+            if (status != wgpu::Status::Success) {
+                surface_.Unconfigure();
+                surface_needs_configure_ = true;
+                set_error(error, "Dawn could not present the native surface texture");
+                return false;
+            }
+#endif
             if (stats != nullptr) stats->presented = true;
         }
         core_->instance().ProcessEvents();
         return true;
     }
+
+    bool submit_graphite(skgpu::graphite::SyncToCpu sync, std::string* error = nullptr) {
+        context_->submit(sync);
+#if SK_MILESTONE >= 160
+        if (take_injection(ooming_submits))
+            device_.InjectError(wgpu::ErrorType::OutOfMemory, "Vellum submit pressure test");
+        return poll_graphite_pressure(error);
+#else
+        (void)error;
+        return true;
+#endif
+    }
+
+#if SK_MILESTONE >= 160
+    bool poll_graphite_pressure(std::string* error) {
+        core_->instance().ProcessEvents();
+        const auto dawn_epoch = core_->oom_epoch();
+        const bool oom = dawn_epoch != dawn_oom_seen_;
+        const auto action = pressure_.poll(
+            *context_, recorder_.get(), oom, stale(), [](auto sample) {
+                char message[192];
+                std::snprintf(message, sizeof(message),
+                              "instance_id=%llu budget_bytes=%zu resource_bytes=%zu",
+                              static_cast<unsigned long long>(sample.instance_id),
+                              sample.budget, sample.resource_bytes);
+                detail::trace_instant("graphics.graphite_oom", message);
+                gpu_runtime::emit_gpu_diagnostic(gpu_runtime::GpuDiagnosticSeverity::warning,
+                                                 "vellum.graphics.graphite_oom", message);
+            });
+        dawn_oom_seen_ = dawn_epoch;
+        if (!action.retry) return true;
+
+        retained_valid_ = false;
+        retained_reason_ = FullRepaintReason::previous_frame_failed;
+        frame_surface_.reset();
+        current_texture_ = nullptr;
+        if (surface_ && !surface_needs_configure_ && !action.rebuild) {
+            surface_.Unconfigure();
+            surface_needs_configure_ = true;
+        }
+        if (action.rebuild) {
+            core_->report_lost(generation_, "Graphite submission saw a lost device");
+            set_error(error, "the Dawn device was lost while submitting Graphite work");
+        } else {
+            oom_retry_ = true;
+            purge_pending_ = action.purge;
+            set_error(error, "Graphite ran out of GPU memory");
+        }
+        return false;
+    }
+
+    ::vellum::detail::GraphitePressure pressure_;
+    std::uint64_t dawn_oom_seen_ = 0;
+    float retained_quality_ = 1.0f;
+    bool surface_needs_configure_ = false;
+    bool oom_retry_ = false;
+    bool purge_pending_ = false;
+#endif
 
     bool read_frame(std::vector<std::uint8_t>& rgba, std::string* error) {
         return submit_frame(nullptr, &rgba, error);
@@ -3850,12 +4106,12 @@ private:
         context_->asyncRescaleAndReadPixels(
             &target,
             image_info,
-            SkIRect::MakeWH(physical_width(), physical_height()),
+            SkIRect::MakeWH(target.width(), target.height()),
             SkImage::RescaleGamma::kSrc,
             SkImage::RescaleMode::kNearest,
             callback,
             callback_state);
-        context_->submit(skgpu::graphite::SyncToCpu::kYes);
+        if (!submit_graphite(skgpu::graphite::SyncToCpu::kYes, error)) return false;
 
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -4170,6 +4426,14 @@ void fail_plot_draws(std::uint32_t count) noexcept { failing_plot_draws = count;
 void fail_surface_rebuilds(std::uint32_t count) noexcept { failing_rebuilds = count; }
 
 void lose_device_during_frames(std::uint32_t count) noexcept { losing_frames = count; }
+
+#if SK_MILESTONE >= 160
+void oom_during_submits(std::uint32_t count) noexcept { ooming_submits = count; }
+
+void oom_during_effect_allocations(std::uint32_t count) noexcept {
+    ooming_effect_layers = count;
+}
+#endif
 
 std::uint32_t internal_sample_count() noexcept { return internal_samples; }
 

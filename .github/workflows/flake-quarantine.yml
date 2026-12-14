@@ -1,0 +1,42 @@
+# Counts the merge-group flake verdicts (scripts/flake_exoneration.py) and
+# opens or expires ci:flake quarantine issues (scripts/flake_quarantine.py,
+# decisions/0018). A failure signature excused by corroboration on 3 or more
+# merge-group runs in 7 days gets a new owner issue; once someone is
+# assigned, the gate reports that exact failure as advisory for at most 14
+# days, after which this sweep removes the `flake-quarantine` label.
+#
+# It runs main's code with a read-only GITHUB_TOKEN. The sweep is observation
+# only until a separately authenticated evidence producer exists.
+name: Flake quarantine
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+
+permissions:
+  actions: read
+  contents: read
+  issues: read
+
+concurrency:
+  group: vellum-flake-quarantine
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    name: sweep
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Sweep verdicts and quarantines
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/flake_quarantine.py sweep --repo "$GITHUB_REPOSITORY" --dry-run

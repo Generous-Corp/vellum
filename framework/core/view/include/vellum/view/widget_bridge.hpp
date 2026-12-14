@@ -570,9 +570,11 @@ private:
     bool allow_unreviewed_file_paths_ = false;
     std::vector<EmbeddedAsset> embedded_assets_;
     std::string storage_identity_;
-    inline static std::atomic<std::uint64_t> next_anonymous_font_owner_{0};
+    // Defined out of line in the view library so hidden inline copies in
+    // separate mirror images still allocate unique persisted-store owners.
+    static std::atomic<std::uint64_t>& next_anonymous_font_owner();
     std::string anonymous_font_owner_ = "bridge/" + std::to_string(
-        next_anonymous_font_owner_.fetch_add(1, std::memory_order_relaxed));
+        next_anonymous_font_owner().fetch_add(1, std::memory_order_relaxed));
 
     /// Per-bridge persisted-store directories (widget storage, style presets),
     /// resolved once per storage identity by the storage registrars so a UI

@@ -5,6 +5,7 @@
 // moves are synthesized and delivered straight to the view's own handler.
 
 #include "framework_test.hpp"
+#include "test_layout.hpp"
 
 #include <vellum/view/native_view_host.hpp>
 #include <vellum/view/plugin_view_host.hpp>
@@ -53,8 +54,8 @@ FRAMEWORK_TEST(native_child_owns_the_cursor_and_vellum_content_sets_it) {
     if (!host)
         return;
     root.set_bounds({0, 0, 400, 300});
-    content_ptr->set_bounds({0, 0, 200, 300});
-    pane->set_bounds({200, 0, 200, 300});
+    framework_test::place(*content_ptr, {0, 0, 200, 300});
+    framework_test::place(*pane, {200, 0, 200, 300});
     pane->update_native_layout();
     CHECK(pane->is_native_attached());
 

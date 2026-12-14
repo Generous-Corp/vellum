@@ -70,6 +70,8 @@
 #include "include/ports/SkFontScanner_FreeType.h"
 #endif
 
+#include <vellum/canvas/resource_counters.hpp>
+
 #include "bundled_font_blobs.hpp"
 #include "coretext_text.hpp"
 #include "font_validation.hpp"
@@ -166,6 +168,7 @@ ensure_registered(SkFontMgr* mgr) {
     std::lock_guard<std::mutex> guard(lock);
     if (initialized || !mgr) return by_family;
 
+    decltype(by_family) loaded;
     for (const auto& blob : bundled_blobs()) {
         if (!blob.data || blob.size == 0) continue;
         // SkData::MakeWithoutCopy is safe here: the array data has static
@@ -188,10 +191,12 @@ ensure_registered(SkFontMgr* mgr) {
         // weight match then misses and a 600 heading falls past the bundle to
         // a platform substitute. Order follows `bundled_blobs()`, so style
         // matching among equally-good candidates is deterministic.
-        by_family[std::string(family.c_str())].push_back(std::move(face));
+        loaded[std::string(family.c_str())].push_back(std::move(face));
     }
 
+    by_family.swap(loaded);
     initialized = true;
+    note_bundled_typeface_cache();
     return by_family;
 }
 
@@ -339,6 +344,7 @@ void bump_generation() noexcept {
 // bundled + platform cascade and measures every string at zero advance.
 sk_sp<SkFontMgr> platform_font_manager() {
     static const sk_sp<SkFontMgr> mgr = []() -> sk_sp<SkFontMgr> {
+        note_platform_font_manager();
 #if defined(__APPLE__)
         return SkFontMgr_New_CoreText(nullptr);
 #elif defined(_WIN32)
