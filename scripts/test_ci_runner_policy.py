@@ -1343,9 +1343,12 @@ def _app_token_writers(steps, where: str) -> tuple[bool, list[str]]:
         inputs = step.get("with") or {}
         if not isinstance(inputs, dict):
             return True, [f"{where}: App token inputs are not a mapping"]
-        scoped = {key: value for key, value in inputs.items() if key.startswith("permission-")}
-        if not scoped or any(scoped.get(f"permission-{scope}") not in (None, "read", "none")
-                             for scope in WRITE_SCOPES):
+        scoped = [(str(key).casefold(), value) for key, value in inputs.items()
+                  if str(key).casefold().startswith("permission-")]
+        if not scoped or any(
+                any(value not in (None, "read", "none")
+                    for key, value in scoped if key == f"permission-{scope}")
+                for scope in WRITE_SCOPES):
             holds = True
     return holds, problems
 
@@ -5392,6 +5395,14 @@ class ReviewVerdictProducerTests(unittest.TestCase):
         self.assertRefused(workflow(mint + "    with:\n      permission-statuses: write\n"),
                            "can write statuses or check runs")
         self.assertEqual(self.problems(workflow(mint + "    with:\n      permission-contents: read\n")), [])
+
+    def test_app_token_permission_input_names_are_case_insensitive(self) -> None:
+        mint = "steps:\n  - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3\n"
+        workflow = lambda body: one_job(body).replace(HEADER, "on:\n  workflow_dispatch:\n")
+        for key in ("Permission-Checks", "PERMISSION-STATUSES"):
+            with self.subTest(key=key):
+                self.assertRefused(workflow(mint + f"    with:\n      permission-contents: read\n      {key}: write\n"),
+                                   "can write statuses or check runs")
 
     def test_other_secrets_make_a_job_a_holder(self) -> None:
         # A secret is a credential this file cannot scope, wherever it is read.
