@@ -1,4 +1,25 @@
 {
   "schema": 1,
-  "lanes": []
+  "lanes": [
+    {
+      "lane": "provenance-observatory-verify",
+      "workflow": "provenance.yml",
+      "job": null,
+      "watch_job": "observatory-verify",
+      "severity": "advisory",
+      "platform": "linux",
+      "area": "release",
+      "max_hours": 168
+    },
+    {
+      "lane": "provenance-verify",
+      "workflow": "provenance.yml",
+      "job": null,
+      "watch_job": "provenance-verify",
+      "severity": "release",
+      "platform": "linux",
+      "area": "release",
+      "max_hours": 168
+    }
+  ]
 }
