@@ -175,20 +175,32 @@
     }
 
     // ── Element.prototype.scrollTop / scrollLeft ─────────────────────────
-    // React dev warnings query scroll positions when reporting input
-    // focus issues. Always returning 0 is safe — we don't model scroll.
+    // Read and written through the native scroll view, so the value is the
+    // offset the content is painted at (after wheel, trackpad or scrollbar
+    // scrolling) and an assignment moves only its own axis. An element with no
+    // native widget yet, or a host without the scroll bridge, reads 0 and
+    // ignores assignments, which is what the React dev warnings that query
+    // these expect.
     if (typeof Element !== "undefined" && Element.prototype) {
+        var nativeScrollOffset = function (el) {
+            if (!el._nativeCreated || typeof getScrollOffset !== "function") return null;
+            return getScrollOffset(el._id) || null;
+        };
         if (!Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")) {
             Object.defineProperty(Element.prototype, "scrollTop", {
-                get: function () { return 0; },
-                set: function () {},
+                get: function () { var o = nativeScrollOffset(this); return o ? o.y : 0; },
+                set: function (v) {
+                    if (this._nativeCreated && typeof scrollToY === "function") scrollToY(this._id, Number(v) || 0);
+                },
                 configurable: true
             });
         }
         if (!Object.getOwnPropertyDescriptor(Element.prototype, "scrollLeft")) {
             Object.defineProperty(Element.prototype, "scrollLeft", {
-                get: function () { return 0; },
-                set: function () {},
+                get: function () { var o = nativeScrollOffset(this); return o ? o.x : 0; },
+                set: function (v) {
+                    if (this._nativeCreated && typeof scrollToX === "function") scrollToX(this._id, Number(v) || 0);
+                },
                 configurable: true
             });
         }
@@ -204,9 +216,31 @@
                 configurable: true
             });
         }
+        // scrollTo(x, y) and scrollTo({left, top}) are absolute; an axis the
+        // caller leaves out keeps its current native offset. scrollBy is
+        // relative. Both are instant, as the DOM default `behavior: "auto"` is.
         if (typeof Element.prototype.scrollTo !== "function") {
             Object.defineProperty(Element.prototype, "scrollTo", {
-                value: function () {},
+                value: function (x, y) {
+                    var left, top;
+                    if (x !== null && typeof x === "object") { left = x.left; top = x.top; }
+                    else { left = x; top = y; }
+                    if (left !== undefined) this.scrollLeft = left;
+                    if (top !== undefined) this.scrollTop = top;
+                },
+                configurable: true,
+                writable: true
+            });
+        }
+        if (typeof Element.prototype.scrollBy !== "function") {
+            Object.defineProperty(Element.prototype, "scrollBy", {
+                value: function (x, y) {
+                    var dx, dy;
+                    if (x !== null && typeof x === "object") { dx = x.left; dy = x.top; }
+                    else { dx = x; dy = y; }
+                    if (this._nativeCreated && typeof scrollBy === "function")
+                        scrollBy(this._id, Number(dx) || 0, Number(dy) || 0, false);
+                },
                 configurable: true,
                 writable: true
             });
