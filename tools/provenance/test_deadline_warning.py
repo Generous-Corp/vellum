@@ -220,8 +220,6 @@ class TrackingIssueTests(unittest.TestCase):
         self.assertIn("pending_warning", summary)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class OwnerEscalationTests(unittest.TestCase):
@@ -267,3 +265,7 @@ class OwnerEscalationTests(unittest.TestCase):
         self.assertIn(deadline_warning.OWNER_TITLE, calls[0])
         self.assertIn("owner-decision", calls[0])
         self.assertNotIn("shipyard:needs-agent", calls[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
