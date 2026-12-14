@@ -1172,7 +1172,8 @@ def lower_dom_snapshot(
                 properties["assetRefs"] = sorted(set(refs))
         elif node_type == 3 and value:
             properties["domNodeIndex"] = index
-        canvas_asset = canvas_assets.get(index) if node_type == 1 and name.lower() == "canvas" else None
+        canvas_asset = (canvas_assets.get(index)
+                        if node_type == 1 and name.lower() in {"canvas", "img"} else None)
         raw: dict[str, Any] = {
             "sourceId": f"dom-{index}",
             "kind": "image" if canvas_asset else ("text" if node_type == 3 else "view"),
@@ -1400,6 +1401,7 @@ def run_chrome_interaction_capture(
                         capture_types = capture_nodes.get("nodeType", [])
                         capture_names = capture_nodes.get("nodeName", [])
                         canvas_indices = []
+                        image_indices = []
                         for node_index, node_type in enumerate(capture_types):
                             if node_type != 1 or node_index >= len(capture_names):
                                 continue
@@ -1409,9 +1411,16 @@ def run_chrome_interaction_capture(
                             ).lower()
                             if node_name == "canvas":
                                 canvas_indices.append(node_index)
+                            elif node_name == "img":
+                                image_indices.append(node_index)
                         canvas_captures = _pair_canvas_captures(
                             canvas_indices, client.capture_canvas_data_urls(),
                         )
+                        # Browser-painted images share the canvas asset path:
+                        # both become hash-named PNG image nodes.
+                        canvas_captures.update(_pair_canvas_captures(
+                            image_indices, client.capture_image_data_urls(),
+                        ))
                     except CdpClientError as error:
                         raise BackendFailure(
                             f"Browser capture failed: {error}", status="test_failed",
