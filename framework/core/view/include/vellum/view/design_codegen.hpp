@@ -123,6 +123,15 @@ struct CppExportResult {
 /// contains a header/source pair: the header declares `function_name()` plus
 /// `bake_asset_manifest()`, and the source constructs the view tree directly
 /// with Pulp View widgets.
+///
+/// Relative asset paths are read beneath a base directory at run time. The
+/// `function_name(const std::filesystem::path&)` overload takes that base;
+/// `function_name()` uses the running build's resource directory
+/// (`platform::SpecialDir::bundle_dir`), never a path from the machine that
+/// generated the code, so the emitted `assets/` directory must be packaged
+/// under that resource root (or the caller must pass a base). A relative
+/// `local_path` that leaves the base (`..`) is refused: generation throws
+/// `std::invalid_argument`.
 CppExportResult generate_pulp_cpp(const DesignIR& ir,
                                   const IRAssetManifest& manifest,
                                   const CppExportOptions& opts = {});

@@ -650,11 +650,17 @@ FRAMEWORK_TEST(baked_cpp_reads_a_faithful_svg_relative_to_the_document_directory
     }
     {
         // From inside the document directory `../outside.svg` names a real
-        // file; it leaves the document, so it is not read.
+        // file; it leaves the document, so generation rejects it.
         WorkingDirectory cwd(document);
         const auto ir = faithful_svg_ir("../outside.svg");
-        CHECK(generate_pulp_cpp(ir, ir.asset_manifest, options).source.find(
-                  vellum::runtime::base64_encode(outside_svg)) == std::string::npos);
+        bool refused = false;
+        try {
+            (void)generate_pulp_cpp(ir, ir.asset_manifest, options);
+        } catch (const std::invalid_argument& error) {
+            refused = std::string(error.what()).find(
+                          "baked asset path leaves the asset base directory") != std::string::npos;
+        }
+        CHECK(refused);
     }
     fs::remove_all(root);
 }
