@@ -19,6 +19,7 @@
 #include <vellum/render/skia_surface.hpp>
 
 #include "webgpu/webgpu_cpp.h"
+#include "include/core/SkMilestone.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -342,6 +343,122 @@ FRAMEWORK_TEST(the_persistent_scene_matches_a_fractional_dpi_swapchains_size) {
         gpu->end_frame();
     }
 }
+
+#if SK_MILESTONE >= 160
+FRAMEWORK_TEST(failed_native_acquisition_drains_dawn_pressure_and_keeps_the_device) {
+    @autoreleasepool {
+        LayerFrames f;
+        REQUIRE(f.open(64, 64));
+        auto device = *static_cast<wgpu::Device*>(f.gpu->dawn_device_handle());
+        const auto limit = f.skia->gpu_cache_limit();
+        REQUIRE(limit > 0);
+
+        f.gpu->resize(0, 0);
+        device.InjectError(wgpu::ErrorType::OutOfMemory, "pressure during drawable acquisition");
+        REQUIRE(f.gpu->begin_frame());
+        REQUIRE_FALSE(*static_cast<wgpu::Texture*>(f.gpu->current_texture_handle()));
+        REQUIRE(f.skia->begin_frame() == nullptr);
+        CHECK(f.skia->last_frame_outcome() == vellum::render::FrameOutcome::recreate);
+        CHECK(f.skia->gpu_cache_limit() == limit / 2);
+
+        f.gpu->resize(64, 64);
+        REQUIRE(f.gpu->begin_frame());
+        auto* canvas = f.skia->begin_frame();
+        REQUIRE(canvas);
+        canvas->fill_rect(0, 0, 64, 64);
+        const auto outcome = f.skia->present_frame(*f.gpu, f.skia->end_frame());
+        CHECK(outcome == vellum::render::FrameOutcome::presented);
+        CHECK(static_cast<wgpu::Device*>(f.gpu->dawn_device_handle())->Get() == device.Get());
+    }
+}
+
+FRAMEWORK_TEST(discarded_native_frames_do_not_restore_pressure_budget) {
+    @autoreleasepool {
+        using vellum::render::FrameOutcome;
+        LayerFrames f;
+        REQUIRE(f.open(32, 32));
+        const auto limit = f.skia->gpu_cache_limit();
+        REQUIRE(limit > 0);
+        auto device = *static_cast<wgpu::Device*>(f.gpu->dawn_device_handle());
+        device.InjectError(wgpu::ErrorType::OutOfMemory, "pressure before failed presentation");
+        REQUIRE(f.gpu->begin_frame());
+        REQUIRE(f.skia->begin_frame() == nullptr);
+        REQUIRE(f.skia->gpu_cache_limit() == limit / 2);
+        for (unsigned frame = 0; frame <= 120; ++frame) {
+            REQUIRE(f.gpu->begin_frame());
+            auto* canvas = f.skia->begin_frame();
+            REQUIRE(canvas);
+            CHECK(f.skia->gpu_cache_limit() == limit / 2);
+            canvas->fill_rect(0, 0, 32, 32);
+            REQUIRE(f.skia->end_frame() == FrameOutcome::presented);
+            // The host discards the submitted frame before native presentation.
+            REQUIRE(f.skia->present_frame(*f.gpu, FrameOutcome::failed) == FrameOutcome::failed);
+        }
+        CHECK(f.skia->gpu_cache_limit() == limit / 2);
+        for (unsigned frame = 0; frame < 120; ++frame) {
+            REQUIRE(f.gpu->begin_frame());
+            auto* canvas = f.skia->begin_frame();
+            REQUIRE(canvas);
+            canvas->fill_rect(0, 0, 32, 32);
+            REQUIRE(f.skia->present_frame(*f.gpu, f.skia->end_frame()) == FrameOutcome::presented);
+            [CATransaction flush];
+        }
+        REQUIRE(f.gpu->begin_frame());
+        REQUIRE(f.skia->begin_frame());
+        CHECK(f.skia->gpu_cache_limit() == limit);
+        f.skia->present_frame(*f.gpu, FrameOutcome::failed);
+    }
+}
+
+FRAMEWORK_TEST(late_native_loss_keeps_damage_and_repaints_the_replaced_scene_in_full) {
+    @autoreleasepool {
+        using vellum::render::FrameOutcome;
+        LayerFrames f;
+        REQUIRE(f.open(64, 64));
+        REQUIRE(f.gpu->begin_frame());
+        auto* canvas = f.skia->begin_frame();
+        REQUIRE(canvas);
+        REQUIRE(f.skia->requires_full_repaint());
+        canvas->set_fill_color(vellum::canvas::Color::rgba8(255, 0, 0));
+        canvas->fill_rect(0, 0, 64, 64);
+        REQUIRE(f.skia->present_frame(*f.gpu, f.skia->end_frame()) == FrameOutcome::presented);
+        [CATransaction flush];
+
+        REQUIRE(f.gpu->begin_frame());
+        canvas = f.skia->begin_frame();
+        REQUIRE(canvas);
+        REQUIRE_FALSE(f.skia->requires_full_repaint());
+        canvas->set_fill_color(vellum::canvas::Color::rgba8(0, 0, 255));
+        canvas->fill_rect(0, 0, 16, 16);
+        const auto submitted = f.skia->end_frame();
+        REQUIRE(submitted == FrameOutcome::presented);
+        auto old_device = *static_cast<wgpu::Device*>(f.gpu->dawn_device_handle());
+        old_device.ForceLoss(wgpu::DeviceLostReason::Unknown, "loss between submit and present");
+        static_cast<wgpu::Instance*>(f.gpu->dawn_instance_handle())->ProcessEvents();
+        REQUIRE(f.skia->present_frame(*f.gpu, submitted) == FrameOutcome::recreate);
+        CHECK(f.skia->last_frame_outcome() == FrameOutcome::recreate);
+
+        REQUIRE(f.gpu->begin_frame());
+        canvas = f.skia->begin_frame();
+        REQUIRE(canvas);
+        if (!f.skia->requires_full_repaint()) canvas->clip_rect(0, 0, 16, 16);
+        canvas->set_fill_color(vellum::canvas::Color::rgba8(255, 0, 0));
+        canvas->fill_rect(0, 0, 64, 64);
+        canvas->set_fill_color(vellum::canvas::Color::rgba8(0, 0, 255));
+        canvas->fill_rect(0, 0, 16, 16);
+        const auto recovered = f.skia->end_frame();
+        std::vector<std::uint8_t> pixels;
+        std::uint32_t width = 0, height = 0;
+        REQUIRE(f.skia->read_current_rgba(pixels, width, height));
+        REQUIRE(width == 64 && height == 64 && pixels.size() == 64U * 64U * 4U);
+        CHECK(pixels[2] == 255 && pixels[3] == 255);
+        const auto outside_damage = (48U * width + 48U) * 4U;
+        CHECK(pixels[outside_damage] == 255 && pixels[outside_damage + 3] == 255);
+        CHECK(f.skia->present_frame(*f.gpu, recovered) == FrameOutcome::presented);
+        CHECK(static_cast<wgpu::Device*>(f.gpu->dawn_device_handle())->Get() != old_device.Get());
+    }
+}
+#endif
 
 } // namespace
 

@@ -10,9 +10,9 @@
   "implementation_authority": "authorized-for-matrix-exact-routes",
   "coordinates": {
     "pulp_repository": "Generous-Corp/pulp",
-    "pulp_acceptance_merge_commit": "1cda31453d1c3b724931c9107ddfcf52edc49b82",
+    "pulp_acceptance_merge_commit": "b241176dd63be153df33ccdc565860441fe7afc2",
     "pulp_acceptance_path": ".github/vellum-expansion-watch/full-design-import-render-v1/exact-boundary-acceptance-1.json",
-    "pulp_acceptance_sha256": "aac2fb408d900697cb6017c623d0958c1711451410ffc6923347692f288deab5",
+    "pulp_acceptance_sha256": "9c88de5910f769771c02957e8347ede2d39f3b06fa6033d42585776fdfdb4cda",
     "vellum_delivery_repository": "danielraffel/vellum",
     "vellum_amendment_merge_commit": "66e3ec523fabaa8b1f33fd0b69660232ba0e898a",
     "amendment_path": "provenance/authority/expansions/full-design-import-render-v1/exact-boundary-amendment-1.json",

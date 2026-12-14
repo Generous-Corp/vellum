@@ -18,7 +18,6 @@ target_link_libraries(vellum-app-host PRIVATE
 
 
 set_target_properties(vellum-app-host PROPERTIES
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-authoring>;$<TARGET_FILE_DIR:vellum-gpu>"
     INSTALL_RPATH "@executable_path/../lib;@executable_path/../Frameworks")
@@ -79,6 +78,22 @@ if(VELLUM_BUILD_TESTS)
                 "$<TARGET_FILE:vellum-app-host>"
                 "${VELLUM_NODE_EXECUTABLE}")
         set_tests_properties(vellum.app-host-html-import-geometry PROPERTIES
+            ENVIRONMENT "MTL_DEBUG_LAYER=0"
+            SKIP_RETURN_CODE 77)
+        add_test(NAME vellum.app-host-claude-design-import
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/test_claude_design_import.py"
+                "$<TARGET_FILE:vellum-app-host>"
+                "${VELLUM_NODE_EXECUTABLE}")
+        set_tests_properties(vellum.app-host-claude-design-import PROPERTIES
+            ENVIRONMENT "MTL_DEBUG_LAYER=0"
+            SKIP_RETURN_CODE 77)
+        add_test(NAME vellum.app-host-html-import-pixels
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/test_html_import_pixels.py"
+                "$<TARGET_FILE:vellum-app-host>"
+                "${VELLUM_NODE_EXECUTABLE}")
+        set_tests_properties(vellum.app-host-html-import-pixels PROPERTIES
             ENVIRONMENT "MTL_DEBUG_LAYER=0"
             SKIP_RETURN_CODE 77)
     endif()

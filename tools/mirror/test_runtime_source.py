@@ -139,7 +139,7 @@ class RuntimeSourceTests(unittest.TestCase):
         for line in (
             'vellum_runtime_source_checked("${_vellum_mirror_target}")',
             "vellum_runtime_source_checked(vellum-skia-dawn-provider)",
-            'vellum_runtime_source_checked("${_library}")',
+            'vellum_runtime_source_checked("${_image}")',
             "vellum_runtime_source_checked(gpu-runtime-device-provider)",
             'vellum_runtime_source_checked("${_provided}")',
         ):

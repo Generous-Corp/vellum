@@ -40,7 +40,9 @@ check     with manifests: fails when one names a symbol the list does not
           build and fails when one needs a symbol the built provider does not
           export, taking the provider's definitions from its link map (kept
           and dead-stripped), so a definition the list let the linker strip
-          still counts.
+          still counts. It also fails when the built provider exports more
+          than MAX_WEAK_EXPORTS weak definitions: dyld coalesces each one
+          across every loaded image when a plug-in loads.
 
 public    lists the out-of-line functions, constructors, destructors and data
           that the installed public headers declare in Vellum's namespaces, from
@@ -73,6 +75,10 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from macho_proof import (InspectionError, MAP_RECORD, architectures, dyld_table, export_rows,
+                         map_header, maps_by_arch, match_map)
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_EXPORTS = ROOT / "cmake" / "skia_dawn_provider.exports"
@@ -111,11 +117,6 @@ HEADER = """\
 # Collecting from the image alone is valid only for a provider linked with
 # the namespace-wide rules.
 """
-
-
-class InspectionError(Exception):
-    """A Mach-O file that should have been read could not be, or read as
-    something this tool does not understand. The check cannot vouch for it."""
 
 
 class UsageError(Exception):
@@ -193,9 +194,9 @@ def owned(symbol: str) -> bool:
     return _name_owned(text)
 
 
-def defined_symbols(provider: Path) -> set[str]:
+def defined_symbols(provider: Path, arch: str) -> set[str]:
     """Every symbol the provider defines, exported or not."""
-    return set(run(["nm", "-U", "-j", str(provider)]).split())
+    return set(run(["nm", "-arch", arch, "-U", "-j", str(provider)]).split())
 
 
 FIXUP_TYPES = ("bind", "rebase")
@@ -213,37 +214,16 @@ def _bind_suffix_ok(kind: str, suffix: list[str]) -> bool:
     return suffix in ([], ["[weak-import]"])
 
 
-def provider_binds(binary: Path) -> tuple[set[str], set[str]]:
-    """(bound from the provider, weak-coalesced) symbols of one Mach-O file.
-
-    The output must be one arm64 image's fixup table: a second slice, another
-    architecture or a line this parser does not recognise is an
-    InspectionError, never "no binds"."""
+def provider_binds(binary: Path, arch: str) -> tuple[set[str], set[str]]:
+    """(bound from the provider, weak-coalesced) symbols of one Mach-O slice."""
     bound: set[str] = set()
     coalesced: set[str] = set()
-    headers = 0
-    table = False
-    columns = False
-    for line in run(["xcrun", "dyld_info", "-fixups", str(binary)]).splitlines():
+    lines = dyld_table(run, binary, "-fixups", arch)
+    if not lines or lines[0].split() != ["segment", "section", "address", "type", "target"]:
+        raise InspectionError(f"{binary}: missing {arch} fixup column header")
+    for line in lines[1:]:
         fields = line.split()
-        if not fields:
-            continue
-        if line.endswith("]:") and "[" in line:
-            headers += 1
-            if not line.endswith("[arm64]:"):
-                raise InspectionError(f"{binary}: not an arm64-only image ({line.strip()})")
-            continue
-        if fields == ["-fixups:"]:
-            if headers != 1 or table:
-                raise InspectionError(f"{binary}: fixup table outside one arm64 image")
-            table = True
-            continue
-        if fields == ["segment", "section", "address", "type", "target"]:
-            if not table or columns:
-                raise InspectionError(f"{binary}: misplaced fixup column header")
-            columns = True
-            continue
-        if columns and len(fields) >= 5 and fields[2].startswith("0x") \
+        if len(fields) >= 5 and fields[2].startswith("0x") \
                 and fields[3] in FIXUP_TYPES and _bind_suffix_ok(fields[3], fields[5:]):
             if fields[3] == "bind":
                 library, separator, symbol = fields[4].partition("/")
@@ -255,10 +235,6 @@ def provider_binds(binary: Path) -> tuple[set[str], set[str]]:
                     coalesced.add(symbol)
             continue
         raise InspectionError(f"{binary}: unrecognised fixup line: {line.strip()[:200]}")
-    # A table with its column header and no records is an image without
-    # fixups; one without the header is output this parser does not know.
-    if headers != 1 or not table or not columns:
-        raise InspectionError(f"{binary}: expected one arm64 fixup table, found {headers} image(s)")
     return bound, coalesced
 
 
@@ -308,25 +284,42 @@ def links_provider(path: Path) -> bool:
 _OTOOL_LIBRARY = re.compile(r"^\t(\S.*?) \(compatibility version [^)]*\)$")
 
 
+_OTOOL_SLICE = re.compile(r"^\S.*?(?: \(architecture ([^)]+)\))?:$")
+
+
 def linked_libraries(path: Path) -> list[str]:
     """The install names a Mach-O file loads, from `otool -L`. Output that is
-    not one or more slice headers each followed by its library lines, or that
-    names no library at all, is an InspectionError: a blank or unrecognised
-    listing is not proof the file does not link the provider."""
+    not one slice header per architecture `lipo` reports, each followed by at
+    least one library line, is an InspectionError: a missing or empty slice
+    listing is not proof that slice does not link the provider, and another
+    slice's rows must not stand in for it."""
+    archs = architectures(run, path)
     libraries: list[str] = []
-    slice_open = False
-    for line in run(["otool", "-L", str(path)]).splitlines():
+    slices: list[tuple[str | None, int]] = []
+    for line in run(["otool", "-arch", "all", "-L", str(path)]).splitlines():
         if not line.strip():
             continue
         match = _OTOOL_LIBRARY.match(line)
-        if match and slice_open:
+        header = None if line.startswith("\t") else _OTOOL_SLICE.match(line)
+        if match and slices:
             libraries.append(match.group(1))
-        elif not line.startswith("\t") and line.endswith(":"):
-            slice_open = True
+            slices[-1] = (slices[-1][0], slices[-1][1] + 1)
+        elif header:
+            slices.append((header.group(1), 0))
         else:
             raise InspectionError(f"{path}: unrecognised otool -L line: {line.strip()[:200]}")
-    if not libraries:
-        raise InspectionError(f"{path}: otool -L listed no libraries")
+    listed = [name for name, _ in slices]
+    if len(archs) > 1:
+        if sorted(name or "" for name in listed) != sorted(archs):
+            raise InspectionError(f"{path}: otool -L listed slices {listed}, expected {sorted(archs)}")
+    elif len(slices) != 1:
+        raise InspectionError(f"{path}: otool -L listed {len(slices)} slices for one architecture")
+    elif slices[0][0] is not None and slices[0][0] != archs[0]:
+        # An explicit label for another architecture can omit the real
+        # provider dependency and leave this consumer out of the scan.
+        raise InspectionError(f"{path}: otool -L listed a {slices[0][0]} slice, expected {archs[0]}")
+    if any(count == 0 for _, count in slices):
+        raise InspectionError(f"{path}: otool -L listed no libraries for a slice")
     return libraries
 
 
@@ -340,7 +333,6 @@ def consumers(paths: list[Path]) -> list[Path]:
     return found
 
 
-_MAP_RECORD = re.compile(r"^(0x[0-9A-F]+|<<dead>>)\t0x[0-9A-F]+\t\[ *(\d+)\] (\S.*)$")
 _MAP_OBJECT = re.compile(r"^\[ *(\d+)\] (\S.*)$")
 _ARCHIVE_MEMBER = re.compile(r"^(.+\.a)\((.+)\)$")
 
@@ -352,7 +344,7 @@ class LinkMap(NamedTuple):
     objects: dict[int, str]       # the link's input files, by index
 
 
-def read_link_map(link_map: Path) -> LinkMap:
+def read_link_map(link_map: Path, arch: str) -> LinkMap:
     """The map ld writes with -map. Every input-file line and every record in
     the symbol sections must parse, and each record must name a listed input;
     a malformed or truncated map is an InspectionError.
@@ -368,11 +360,9 @@ def read_link_map(link_map: Path) -> LinkMap:
     if not text.endswith("\n"):
         raise InspectionError(f"{link_map}: truncated (no final newline)")
     lines = text[:-1].split("\n")
-    if not lines or not lines[0].startswith("# Path: "):
-        raise InspectionError(f"{link_map}: not a linker map (no # Path: line)")
-    output = lines[0][len("# Path: "):].strip()
-    if "# Arch: arm64" not in lines[1:3]:
-        raise InspectionError(f"{link_map}: not an arm64-only link map")
+    output, found = map_header(link_map, lines[0], lines[1] if len(lines) > 1 else "")
+    if found != arch:
+        raise InspectionError(f"{link_map}: expected {arch}, found {found}")
     kept: dict[str, set[int]] = {}
     dead: set[str] = set()
     objects: dict[int, str] = {}
@@ -401,8 +391,8 @@ def read_link_map(link_map: Path) -> LinkMap:
             continue
         if section not in ("kept", "dead") or not line or line.startswith("#"):
             continue
-        match = _MAP_RECORD.match(line)
-        if not match or (match.group(1) == "<<dead>>") != (section == "dead") \
+        match = MAP_RECORD.match(line)
+        if not match or match.group(1).startswith("<<dead>>") != (section == "dead") \
                 or int(match.group(2)) not in objects:
             raise InspectionError(f"{link_map}: malformed symbol record: {line[:200]}")
         if section == "kept":
@@ -422,39 +412,49 @@ class Definitions(set):
     export them, so each image that uses one keeps its own copy by the
     compiler's choice, not by the list's."""
 
-    def __init__(self, symbols=(), hidden=()) -> None:
+    def __init__(self, symbols=(), hidden=(), weak=()) -> None:
         super().__init__(symbols)
         self.hidden = set(hidden)
+        self.weak = set(weak)
+
+    @property
+    def strong(self) -> set[str]:
+        """Default-visibility, non-weak definitions: the provider's link
+        exports each of these whatever the committed list says (link-list)."""
+        return set(self) - self.hidden - self.weak
 
 
 # `nm -m` record of a defined global: "<addr> (<seg>,<sect>) [weak ][private ]external <name>".
-_NM_GLOBAL = re.compile(r"^[0-9a-f]+ \([^)]*\) (?:weak )?(private )?external (\S.*)$")
+# nm marks some definitions before the name ("[cold func]", "[no dead strip]").
+_NM_GLOBAL = re.compile(r"^[0-9a-f]+ \([^)]*\) (weak )?(private )?external (?:\[[^\]]*\] )*(\S.*)$")
 
 
-def _nm_globals(output: str, members: set[str] | None) -> tuple[set[str], set[str]]:
-    """(owned globals, owned private externs) from `nm -m -U` output. For an
-    archive, only the listed `members` count."""
-    defined: set[str] = set()
-    hidden: set[str] = set()
+def _nm_globals(output: str, members: set[str] | None, skip: frozenset[str] = frozenset()) -> Definitions:
+    """Owned globals from `nm -m -U` output, with the private externs in
+    `.hidden` and the weak ones in `.weak`. For an archive, only the listed
+    `members` count; with `members` None, every member not in `skip` does."""
+    found = Definitions()
     current = None
     previous_blank = True
     for line in output.split("\n"):
         if not line:
             previous_blank = True
             continue
-        if members is not None and previous_blank and line.endswith(":"):
+        if previous_blank and line.endswith(":"):
             current = line[:-1]
-        elif members is None or current in members:
+        elif (members is None and current not in skip) or (members is not None and current in members):
             match = _NM_GLOBAL.match(line)
-            if match and owned(match.group(2)):
-                defined.add(match.group(2))
+            if match and owned(match.group(3)):
+                found.add(match.group(3))
+                if match.group(2):
+                    found.hidden.add(match.group(3))
                 if match.group(1):
-                    hidden.add(match.group(2))
+                    found.weak.add(match.group(3))
         previous_blank = False
-    return defined, hidden
+    return found
 
 
-def input_definitions(link_map: Path, objects: dict[int, str]) -> Definitions:
+def input_definitions(link_map: Path, objects: dict[int, str], arch: str) -> Definitions:
     """The Vellum-owned global symbols the link's input files define, read from
     the files themselves with nm: the object files, and of each archive the
     members the map lists as loaded. Those compiled hidden are also in
@@ -481,24 +481,20 @@ def input_definitions(link_map: Path, objects: dict[int, str]) -> Definitions:
             plain.append(path)
     found = Definitions()
     for path, members in [*((p, None) for p in plain), *archives.items()]:
-        defined, hidden = _nm_globals(run(["nm", "-m", "-U", str(path)]), members)
-        found |= defined
-        found.hidden |= hidden
+        part = _nm_globals(run(["nm", "-arch", arch, "-m", "-U", str(path)]), members)
+        found |= part
+        found.hidden |= part.hidden
+        found.weak |= part.weak
     return found
 
 
-def export_offsets(library: Path) -> dict[str, int]:
+def export_offsets(library: Path, arch: str) -> dict[str, int]:
     """The symbols a built image defines and exports, with their offsets.
     Re-exports are left out: another image defines them."""
-    found: dict[str, int] = {}
-    for line in run(["xcrun", "dyld_info", "-exports", str(library)]).splitlines():
-        fields = line.split()
-        if len(fields) >= 2 and fields[0].startswith("0x"):
-            found[fields[1]] = int(fields[0], 16)
-    return found
+    return {name: offset for name, offset, _ in export_rows(run, library, arch) if offset is not None}
 
 
-def map_definitions(link_map: Path, provider: Path) -> set[str]:
+def map_definitions(link_map: Path, provider: Path, arch: str, universal: bool = False) -> Definitions:
     """Every symbol the provider's link defined, kept or dead-stripped, from
     the linker map ld writes with -map. Coalescing is decided by what the
     provider's inputs define, not by what survived the export list under test:
@@ -514,25 +510,17 @@ def map_definitions(link_map: Path, provider: Path) -> set[str]:
     input files define (read from those files, input_definitions) is a kept
     or a dead-stripped record. A map that kept every export but lost a
     dead-stripped record would hide a weak definition a consumer coalesces."""
-    output, kept, dead, objects = read_link_map(link_map)
-    if Path(output).name != provider.name:
-        raise InspectionError(f"{link_map}: map of {Path(output).name}, not of {provider.name}")
-    exports = export_offsets(provider)
-    if not exports:
-        raise InspectionError(f"{provider}: exports nothing")
-    stray = sorted(s for s, offset in exports.items() if offset not in kept.get(s, ()))
-    if stray:
-        raise InspectionError(f"{link_map}: does not match {provider.name}: {len(stray)} export(s) "
-                              f"absent or at another address, e.g. {stray[0]}")
-    inputs = input_definitions(link_map, objects)
+    output, kept, dead, objects = read_link_map(link_map, arch)
+    match_map(link_map, output, provider, arch, universal, export_offsets(provider, arch), kept)
+    inputs = input_definitions(link_map, objects, arch)
     omitted = sorted(inputs - set(kept) - dead)
     if omitted:
         raise InspectionError(f"{link_map}: omits {len(omitted)} Vellum-owned definition(s) its "
                               f"inputs define, e.g. {omitted[0]}")
-    return Definitions(set(kept) | dead, inputs.hidden)
+    return Definitions(set(kept) | dead, inputs.hidden, inputs.weak)
 
 
-def needed(binaries: list[Path], provider: Path, definitions: set[str] | None = None) -> set[str]:
+def needed(binaries: list[Path], provider: Path, arch: str, definitions: set[str] | None = None) -> set[str]:
     """What `binaries` need from the provider: every symbol they bind from it,
     and every Vellum-owned weak symbol they coalesce that the provider also
     defines. `definitions` is that definition set; without it, the symbols the
@@ -541,36 +529,45 @@ def needed(binaries: list[Path], provider: Path, definitions: set[str] | None = 
     A symbol the provider compiles hidden (`Definitions.hidden`) is not
     needed: no list can export it, and the consumer's own copy is what the
     compiler chose (see hidden_coalesced())."""
-    defined = definitions if definitions is not None else defined_symbols(provider)
+    defined = definitions if definitions is not None else defined_symbols(provider, arch)
     hidden = getattr(defined, "hidden", set())
     symbols: set[str] = set()
     for binary in binaries:
-        bound, coalesced = provider_binds(binary)
+        bound, coalesced = provider_binds(binary, arch)
         symbols |= bound
         symbols |= {s for s in coalesced if owned(s) and s in defined and s not in hidden}
     return symbols
 
 
-def hidden_coalesced(binaries: list[Path], definitions: Definitions) -> set[str]:
+def hidden_coalesced(binaries: list[Path], definitions: Definitions, arch: str) -> set[str]:
     """The Vellum-owned weak symbols `binaries` coalesce that the provider
     compiles hidden: each image keeps its own copy. Reported, not failed: it
     follows from how the symbol was compiled, which an export list cannot
     change."""
     found: set[str] = set()
     for binary in binaries:
-        _, coalesced = provider_binds(binary)
+        _, coalesced = provider_binds(binary, arch)
         found |= {s for s in coalesced if owned(s) and s in definitions.hidden}
     return found
 
 
-def image_exports(library: Path) -> set[str]:
+def image_exports(library: Path, arch: str) -> set[str]:
     """The symbols a built image exports, re-exports included."""
-    found: set[str] = set()
-    for line in run(["xcrun", "dyld_info", "-exports", str(library)]).splitlines():
-        fields = line.split()
-        if len(fields) >= 2 and (fields[0].startswith("0x") or fields[0] == "[re-export]"):
-            found.add(fields[1])
-    return found
+    return {name for name, _, _ in export_rows(run, library, arch)}
+
+
+# How many weak definitions the provider may export. Each one makes dyld search
+# every loaded image to coalesce it when a plug-in loads: a namespace-wide list
+# exported about 2,000 and took a plug-in's load from about 3.7 ms to 9 ms,
+# while the consumer-derived list exports under 60.
+MAX_WEAK_EXPORTS = 150
+
+
+def weak_exports(library: Path, arch: str) -> list[str]:
+    """The Vellum-owned weak definitions a built image exports. Perfetto's,
+    exported in a tracing build only, are its own."""
+    return sorted(name for name, _, flags in export_rows(run, library, arch)
+                  if "[weak-def]" in flags and owned(name))
 
 
 def read_symbols(path: Path) -> set[str]:
@@ -639,8 +636,12 @@ def cmd_collect(args: argparse.Namespace) -> int:
     binaries = consumers(args.paths)
     if not binaries:
         raise UsageError("no Mach-O file here links the provider")
-    definitions = map_definitions(args.provider_map, args.provider) if args.provider_map else None
-    text = "".join(f"{s}\n" for s in sorted(needed(binaries, args.provider, definitions)))
+    need = set()
+    for arch, link_map, sliced, universal in build_slices(args.provider, args.provider_map, binaries):
+        definitions = map_definitions(link_map, args.provider, arch, universal) if link_map else None
+        required = needed(sliced, args.provider, arch, definitions)
+        need |= required if definitions is None else required - definitions.strong
+    text = "".join(f"{s}\n" for s in sorted(need))
     if args.out:
         args.out.write_text(text, encoding="utf-8")
     else:
@@ -801,25 +802,60 @@ def cmd_public(args: argparse.Namespace) -> int:
 
 
 def _public(args: argparse.Namespace, compiler: list[str]) -> int:
+    if not args.provider:
+        if args.provider_map:
+            raise UsageError("--provider-map needs --provider")
+        return _public_slice(args, compiler)
+    if not args.provider_map:
+        raise UsageError("--provider needs --provider-map")
+    output = set()
+    status = 0
+    for arch, link_map, _, universal in build_slices(args.provider, args.provider_map):
+        status |= _public_slice(args, [*compiler, "-arch", arch], arch, link_map, universal, output)
+    if args.out and not status:
+        return write_public(args.out, output)
+    return status
+
+
+def _public_slice(args, compiler, arch=None, link_map=None, universal=False, output=None) -> int:
     symbols, failures = public_symbols(args.prefix, args.jobs, compiler)
     for failure in failures:
         print(f"provider_exports: {failure}", file=sys.stderr)
     if failures:
         raise InspectionError(f"{len(failures)} public header(s) could not be read")
-    if args.provider:
-        if not args.provider_map:
-            raise UsageError("--provider needs --provider-map")
-        defined = map_definitions(args.provider_map, args.provider)
-        absent = sorted((symbols & defined) - image_exports(args.provider))
+    if args.provider and not args.out:
+        defined = map_definitions(link_map, args.provider, arch, universal)
+        # A declaration the provider compiles hidden (an inline definition
+        # under -fvisibility-inlines-hidden) cannot be exported; each image
+        # that uses it keeps its own copy.
+        hidden = sorted((symbols & defined) & getattr(defined, "hidden", set()))
+        if hidden:
+            print(f"provider_exports: {len(hidden)} public symbol(s) the provider compiles hidden; "
+                  "each image keeps its own copy:", file=sys.stderr)
+            for symbol in hidden[:20]:
+                print(f"  {symbol}", file=sys.stderr)
+        exported = image_exports(args.provider, arch)
+        for image in args.also_exported_by:
+            exported |= image_exports(image, arch)
+        absent = sorted((symbols & defined) - set(hidden) - exported)
         if absent:
             report("the installed public headers declare", absent)
             return 1
         print(f"provider_exports: {len(symbols & defined)} public symbol(s) the provider defines "
               "are all exported", file=sys.stderr)
         return 0
+    if link_map:
+        symbols -= map_definitions(link_map, args.provider, arch, universal).strong
+    if output is not None:
+        output.update(symbols)
+        return 0
+    return write_public(args.out, symbols)
+
+
+def write_public(out: Path | None, symbols: set[str]) -> int:
     text = HEADER_PUBLIC + "".join(f"{s}\n" for s in sorted(symbols))
-    if args.out:
-        args.out.write_text(text, encoding="utf-8")
+    if out:
+        out.write_text(text, encoding="utf-8")
     else:
         sys.stdout.write(text)
     print(f"provider_exports: {len(symbols)} public symbol(s)", file=sys.stderr)
@@ -829,9 +865,76 @@ def _public(args: argparse.Namespace, compiler: list[str]) -> int:
 HEADER_PUBLIC = """\
 # GENERATED by scripts/provider_exports.py public; do not edit by hand.
 # Out-of-line functions, constructors, destructors and data that Vellum's
-# installed public headers declare. The provider exports the ones it defines,
-# whether or not a known consumer calls them yet.
+# installed public headers declare, less the strong definitions the provider's
+# link exports on its own (link-list). The provider exports the ones it
+# defines, whether or not a known consumer calls them yet.
 """
+
+
+def input_strong(paths: list[Path], skip: frozenset[str] = frozenset()) -> set[str]:
+    """The Vellum-owned, default-visibility, non-weak definitions in object
+    files and archives (every archive member not named in `skip`)."""
+    strong: set[str] = set()
+    for path in paths:
+        if not path.is_file():
+            raise InspectionError(f"{path}: link input is missing")
+        strong |= _nm_globals(run(["nm", "-m", "-U", str(path)]), None, skip).strong
+    return strong
+
+
+def cmd_link_list(args: argparse.Namespace) -> int:
+    """The list the provider links with: the committed rules, then every strong
+    Vellum-owned definition its own inputs carry. A function or method a
+    consumer starts calling is exported without a list edit; weak definitions
+    stay as the committed list names them, because each one exported costs a
+    coalescing search at load. An archive member named with --skip-member is
+    left out: what it defines is not exported, so the link dead-strips it."""
+    try:
+        rules = args.rules.read_text(encoding="utf-8")
+    except OSError as error:
+        raise UsageError(f"{args.rules}: cannot be read: {error}") from error
+    # The provider always links static libraries (its device and graphics
+    # archives at least); none means the build passed the wrong inputs, and a
+    # list built from them would export nothing the consumers need.
+    archives = [path for path in args.inputs if path.is_file() and path.read_bytes()[:8] == b"!<arch>\n"]
+    if not archives:
+        raise InspectionError(f"none of the {len(args.inputs)} link input(s) is a static library")
+    strong = sorted(input_strong(args.inputs, frozenset(args.skip_member)))
+    if not strong:
+        raise InspectionError(f"the {len(args.inputs)} link input(s) define no strong Vellum-owned symbol")
+    # An export list cannot name a symbol with a pattern character or
+    # whitespace literally; such a definition is reported, not exported.
+    listable = [s for s in strong if not any(c in s for c in "*?[]\\") and not any(c.isspace() for c in s)]
+    unlisted = sorted(set(strong) - set(listable))
+    if unlisted:
+        print(f"provider_exports: {len(unlisted)} strong definition(s) not exported, because an export "
+              f"list cannot name them literally:", file=sys.stderr)
+        for symbol in unlisted[:20]:
+            print(f"  {symbol}", file=sys.stderr)
+    text = rules.rstrip("\n") + "\n\n# Strong definitions of the provider's own inputs (link-list).\n" + \
+        "".join(literal_pattern(s) + "\n" for s in listable)
+    if not args.out.is_file() or args.out.read_text(encoding="utf-8") != text:
+        args.out.write_text(text, encoding="utf-8")
+    print(f"provider_exports: {len(listable)} strong definition(s) exported from {len(args.inputs)} input(s)",
+          file=sys.stderr)
+    return 0
+
+
+def cmd_prune(args: argparse.Namespace) -> int:
+    """Drop from the committed manifests every symbol the provider's inputs
+    define strong: link-list exports those."""
+    strong = set.intersection(*(map_definitions(link_map, args.provider, arch, universal).strong
+                                for arch, link_map, _, universal in build_slices(args.provider, args.provider_map)))
+    if not args.manifests.is_dir():
+        raise UsageError(f"{args.manifests}: not a directory of consumer manifests")
+    for file in sorted(args.manifests.glob("*.symbols")):
+        lines = file.read_text(encoding="utf-8").splitlines(keepends=True)
+        kept = [line for line in lines if line.startswith("#") or line.strip() not in strong]
+        if len(kept) != len(lines):
+            file.write_text("".join(kept), encoding="utf-8")
+        print(f"provider_exports: {file.name}: {len(lines) - len(kept)} strong symbol(s) dropped, "
+              f"{len(kept)} line(s) kept", file=sys.stderr)
+    return 0
 
 
 def cmd_write(args: argparse.Namespace) -> int:
@@ -882,26 +985,63 @@ def cmd_check(args: argparse.Namespace) -> int:
         if not args.provider or not args.provider_map:
             raise UsageError("--build-dir needs --provider and --provider-map")
         binaries = consumers([args.build_dir])
-        if not binaries:
-            raise UsageError(f"no consumer of the provider in {args.build_dir}")
-        # Checked against what the built provider actually exports, with the
-        # provider's definitions taken from its link map, before dead-stripping.
-        definitions = map_definitions(args.provider_map, args.provider)
-        need = needed(binaries, args.provider, definitions)
-        private = sorted(hidden_coalesced(binaries, definitions)) if getattr(definitions, "hidden", None) else []
-        if private:
-            print(f"provider_exports: {len(private)} coalesced symbol(s) the provider compiles hidden; "
-                  "each image keeps its own copy:", file=sys.stderr)
-            for symbol in private[:20]:
-                print(f"  {symbol}", file=sys.stderr)
-        absent = sorted(need - image_exports(args.provider))
-        if absent:
-            report(f"the {len(binaries)} in-tree consumer(s) need", absent)
-            print("provider_exports: collect them into cmake/provider-consumers/vellum-in-tree.symbols "
-                  "and run `scripts/provider_exports.py write`", file=sys.stderr)
-            status = 1
-        else:
-            print(f"provider_exports: {len(binaries)} in-tree consumer(s) covered", file=sys.stderr)
+        for arch, link_map, sliced, universal in build_slices(args.provider, args.provider_map, binaries):
+            if not sliced:
+                raise UsageError(f"no {arch} consumer of the provider in {args.build_dir}")
+            status |= check_slice(args, arch, link_map, sliced, universal)
+    return status
+
+
+def build_slices(provider, link_maps, binaries=()):
+    archs = architectures(run, provider)
+    maps = maps_by_arch(link_maps, archs) if link_maps else {}
+    by_arch = {arch: [] for arch in archs}
+    for binary in binaries:
+        for arch in architectures(run, binary):
+            if arch not in by_arch:
+                raise InspectionError(f"{binary}: {arch} has no matching slice in {provider}")
+            by_arch[arch].append(binary)
+    for arch in archs:
+        yield arch, maps.get(arch), by_arch[arch], len(archs) > 1
+
+
+def check_slice(args, arch, link_map, binaries, universal):
+    status = 0
+    definitions = map_definitions(link_map, args.provider, arch, universal)
+    need = needed(binaries, args.provider, arch, definitions)
+    private = sorted(hidden_coalesced(binaries, definitions, arch)) if getattr(definitions, "hidden", None) else []
+    if private:
+        print(f"provider_exports: {len(private)} coalesced symbol(s) the provider compiles hidden; "
+              "each image keeps its own copy:", file=sys.stderr)
+        for symbol in private[:20]:
+            print(f"  {symbol}", file=sys.stderr)
+    absent = sorted(need - image_exports(args.provider, arch))
+    if absent:
+        report(f"the {len(binaries)} in-tree {arch} consumer(s) need", absent)
+        print("provider_exports: collect them into cmake/provider-consumers/vellum-in-tree.symbols "
+              "and run `scripts/provider_exports.py write`", file=sys.stderr)
+        status = 1
+    else:
+        print(f"provider_exports: {len(binaries)} in-tree {arch} consumer(s) covered", file=sys.stderr)
+    weak = weak_exports(args.provider, arch)
+    # dyld_info marks thread-local exports [per-thread], not [weak-def].
+    nm_listing = "\n".join(line for line in run(["nm", "-arch", arch, "-m", "-gU", str(args.provider)]).split("\n")
+                           if "(__DATA,__thread_" not in line)
+    nm_globals = _nm_globals(nm_listing, None)
+    nm_weak = sorted(nm_globals.weak - nm_globals.hidden)
+    if weak != nm_weak:
+        raise InspectionError(f"{args.provider} ({arch}): dyld_info reads {len(weak)} weak export(s), "
+                              f"nm reads {len(nm_weak)}; one listing was not understood")
+    if len(weak) > args.max_weak_exports:
+        print(f"provider_exports: the {arch} provider exports {len(weak)} weak definitions, more than "
+              f"{args.max_weak_exports}; each costs dyld a search of every loaded image at load. "
+              f"A namespace-wide export rule is the usual cause. For example:", file=sys.stderr)
+        for symbol in weak[:10]:
+            print(f"  {symbol}", file=sys.stderr)
+        status = 1
+    else:
+        print(f"provider_exports: {len(weak)} weak {arch} definition(s) exported "
+              f"(ceiling {args.max_weak_exports})", file=sys.stderr)
     return status
 
 
@@ -910,7 +1050,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     collect = sub.add_parser("collect")
     collect.add_argument("--provider", required=True, type=Path)
-    collect.add_argument("--provider-map", type=Path)
+    collect.add_argument("--provider-map", type=Path, action="append")
     collect.add_argument("--out", type=Path)
     collect.add_argument("paths", nargs="+", type=Path)
     write = sub.add_parser("write")
@@ -922,24 +1062,39 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--exports", type=Path, default=DEFAULT_EXPORTS)
     check.add_argument("--build-dir", type=Path)
     check.add_argument("--provider", type=Path)
-    check.add_argument("--provider-map", type=Path)
+    check.add_argument("--provider-map", type=Path, action="append")
+    check.add_argument("--max-weak-exports", type=int, default=MAX_WEAK_EXPORTS)
     public = sub.add_parser("public")
     public.add_argument("--prefix", type=Path, help="an installed Vellum SDK prefix (its headers)")
     public.add_argument("--install-build", type=Path,
                         help="a build tree to install to a scratch prefix and read instead")
     public.add_argument("--out", type=Path)
     public.add_argument("--provider", type=Path)
-    public.add_argument("--provider-map", type=Path)
+    public.add_argument("--provider-map", type=Path, action="append")
+    public.add_argument("--also-exported-by", action="append", default=[], type=Path,
+                        help="another installed image that exports part of the public API")
     public.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 4))
-    args = parser.parse_args(argv)
+    link_list = sub.add_parser("link-list")
+    link_list.add_argument("--rules", required=True, type=Path)
+    link_list.add_argument("--out", required=True, type=Path)
+    link_list.add_argument("--skip-member", action="append", default=[],
+                           help="an archive member (e.g. service_discovery.cpp.o) whose definitions stay unexported")
+    link_list.add_argument("inputs", nargs="*", type=Path)
+    prune = sub.add_parser("prune")
+    prune.add_argument("--provider", required=True, type=Path)
+    prune.add_argument("--provider-map", required=True, type=Path, action="append")
+    prune.add_argument("--manifests", type=Path, default=DEFAULT_MANIFESTS)
+    # A CMake generator expression that selects nothing passes an empty
+    # argument; it means no option, not an empty value.
+    args = parser.parse_args([a for a in (sys.argv[1:] if argv is None else argv) if a != ""])
     command = {"collect": cmd_collect, "write": cmd_write, "check": cmd_check,
-               "public": cmd_public}[args.command]
+               "public": cmd_public, "link-list": cmd_link_list, "prune": cmd_prune}[args.command]
     try:
         return command(args)
     except UsageError as error:
         print(f"provider_exports: {error}", file=sys.stderr)
         return 2
-    except InspectionError as error:
+    except (InspectionError, OSError) as error:
         print(f"provider_exports: cannot inspect: {error}", file=sys.stderr)
         return 2
 

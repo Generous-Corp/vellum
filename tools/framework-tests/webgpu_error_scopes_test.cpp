@@ -7,6 +7,9 @@
 // binding that lets an error escape its scopes lands it in this one, so an
 // empty outer scope is the same fact as a silent uncaptured-error callback.
 // Exits 77 (skipped) when no Dawn adapter is available.
+//
+// timing-stress-exempt: the clock is a 3 s deadline for Dawn to deliver an
+// error scope's result; the checks are about which errors were caught.
 
 #include "framework_test.hpp"
 

@@ -30,10 +30,11 @@ GATE = "steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap
 
 STUB_CTEST = r"""#!/bin/bash
 # A stand-in for ctest: -N lists, -R runs the run-first tests, -L picks a split half.
-listing=false; label=""; first=false
+listing=false; label=""; first=false; json=false
 for a in "$@"; do
   case "$a" in
     -N) listing=true ;;
+    --show-only=json-v1) json=true ;;
     '^gpu$') label=gpu ;;
     '^(pr-fast|slow)$') label=other ;;
   esac
@@ -43,6 +44,14 @@ for a in "$@"; do
   if [ "$prev" = -R ]; then first=true; fi
   prev="$a"
 done
+if [ "$json" = true ]; then
+  if [ -n "${STUB_RUN_SERIAL:-}" ]; then
+    echo '{"tests":[{"name":"a","properties":[{"name":"RUN_SERIAL","value":true}]},{"name":"b"}]}'
+  else
+    echo '{"tests":[{"name":"a"},{"name":"b"}]}'
+  fi
+  exit 0
+fi
 if [ "$listing" = true ]; then
   if [ "$first" = true ]; then echo "Total Tests: 3"; exit 0; fi
   case "$label" in
@@ -189,6 +198,12 @@ class TestsStepTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(status, "gpu 0\nother 8\ncomplete\n")
         self.assertIn("::error::ctest exited 0 (gpu tests) and 8", result.stdout)
+
+    def test_a_scheduling_constraint_across_the_split_runs_serially(self) -> None:
+        result, status = self.run_tests(CTEST_PARALLEL_SETTING="split", STUB_RUN_SERIAL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(status, "serial 0\ncomplete\n")
+        self.assertIn("scheduling constraints cross the split", result.stdout)
 
 
 if __name__ == "__main__":

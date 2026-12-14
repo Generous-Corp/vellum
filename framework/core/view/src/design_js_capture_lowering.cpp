@@ -1,5 +1,6 @@
 #include "design_js_capture_lowering.hpp"
 
+#include "design_ir_helpers.hpp"
 #include "design_ua_form_control_state.hpp"
 
 #include <cmath>
@@ -9,17 +10,13 @@
 
 namespace vellum::view {
 
-// Defined in design_codegen.cpp: escapes text for a single-quoted JS literal.
-std::string js_single_quote_escape(const std::string& s);
-
 namespace {
 
 /// Shortest text that reads back as the same float, so the value the bridge
-/// receives is the one the native lane computed.
+/// receives is the one the native lane computed; "0" for NaN or an infinity.
 std::string js_number(float value) {
-    char buffer[32];
-    std::snprintf(buffer, sizeof(buffer), "%.9g", static_cast<double>(value));
-    return buffer;
+    if (!std::isfinite(value)) return "0";
+    return format_number(value, std::chars_format::general, 9);
 }
 
 std::optional<float> attribute_number(const IRNode& node, const char* key) {
@@ -27,7 +24,7 @@ std::optional<float> attribute_number(const IRNode& node, const char* key) {
     if (it == node.attributes.end() || it->second.empty())
         return std::nullopt;
     char* end = nullptr;
-    const float value = std::strtof(it->second.c_str(), &end);
+    const float value = c_strtof(it->second.c_str(), &end);
     if (end == it->second.c_str())
         return std::nullopt;
     return value;
@@ -35,7 +32,7 @@ std::optional<float> attribute_number(const IRNode& node, const char* key) {
 
 } // namespace
 
-bool emit_js_ua_form_control(std::ostream& out, const IRNode& node, const std::string& indent,
+bool emit_js_ua_form_control(CodeStream& out, const IRNode& node, const std::string& indent,
                              const std::string& id, const std::string& parent) {
     const auto state = ua_form_control_state(node);
     if (!state)
@@ -67,8 +64,8 @@ bool emit_js_ua_form_control(std::ostream& out, const IRNode& node, const std::s
     out << indent << "setUaSkin(" << target << ", 'chromium_refresh', '"
         << ua_color_scheme_name(state->scheme) << "');\n";
     if (state->accent)
-        out << indent << "setAccentColor(" << target << ", '"
-            << js_single_quote_escape(*state->accent) << "');\n";
+        out << indent << "setAccentColor(" << target << ", "
+            << emit_js_string(*state->accent) << ");\n";
     if (range) {
         // As make_ua_range_slider(): the range is set before the step and the
         // value, so neither is quantised against the 0..1 default on the way in.
@@ -89,7 +86,7 @@ bool emit_js_ua_form_control(std::ostream& out, const IRNode& node, const std::s
     return true;
 }
 
-bool emit_js_ua_button_surface(std::ostream& out, const IRNode& node, const std::string& indent,
+bool emit_js_ua_button_surface(CodeStream& out, const IRNode& node, const std::string& indent,
                                const std::string& id, const std::string& parent, bool row) {
     const auto state = ua_form_control_state(node);
     if (!state || state->control != UaFormControlState::Control::button)
@@ -106,7 +103,7 @@ bool emit_js_ua_button_surface(std::ostream& out, const IRNode& node, const std:
     return true;
 }
 
-void emit_js_captured_paint_rect(std::ostream& out, const IRNode& node, const std::string& indent,
+void emit_js_captured_paint_rect(CodeStream& out, const IRNode& node, const std::string& indent,
                                  const std::string& id) {
     const float dpr = attribute_number(node, "browser_box_paint_dpr").value_or(0.0f);
     const float left = attribute_number(node, "browser_box_paint_left_px").value_or(0.0f);

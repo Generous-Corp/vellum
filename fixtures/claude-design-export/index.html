@@ -1,0 +1,66 @@
+<!--
+  Synthetic stand-in for a standalone design export, authored for this
+  repository. It is not a real export: a real one is multi-megabyte and
+  committing one is an owner decision. The word that names the producer is
+  left out of this file on purpose, so only the bundler script tag below can
+  identify it. It keeps the one property that matters to the importer. The static HTML is a small loader shell around an inert
+  `__bundler/template` script, and the visible app only exists after the
+  bundle runs in a browser.
+-->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Revenue board</title>
+<style>
+  :root { color-scheme: light; }
+  body { margin: 0; background: #f5f3ec; color: #1a1a1f; font-family: sans-serif; }
+  #root { width: 720px; margin: 32px auto; }
+  header { padding: 20px 24px; background: #1f2937; color: #f9fafb; border-radius: 10px; }
+  header h1 { margin: 0; font-size: 24px; }
+  header p { margin: 6px 0 0; font-size: 14px; color: #d1d5db; }
+  .stats { display: flex; margin: 16px 0; }
+  .stat { flex: 1; margin-right: 12px; padding: 16px; background: #ffffff;
+          border: 1px solid #d6d3c9; border-radius: 8px; }
+  .stat:last-child { margin-right: 0; }
+  .stat b { display: block; font-size: 26px; color: #0f766e; }
+  .stat span { font-size: 13px; color: #4b5563; }
+  table { width: 100%; border-collapse: collapse; background: #ffffff; }
+  th, td { padding: 8px 12px; text-align: left; border-bottom: 1px solid #e5e2d8; font-size: 14px; }
+  th { background: #e7e4d9; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="__bundler/template">{"title":"Quarterly revenue","subtitle":"Synthetic data for an import proof","stats":[["Revenue","$4.2M"],["Orders","1,284"],["Churn","2.1%"]],"rows":8}</script>
+<script>
+  const spec = JSON.parse(document.querySelector('script[type="__bundler/template"]').textContent);
+  function element(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+  const root = document.getElementById('root');
+  const header = element('header');
+  header.append(element('h1', spec.title), element('p', spec.subtitle));
+  const stats = element('div', undefined, 'stats');
+  for (const [label, value] of spec.stats) {
+    const card = element('div', undefined, 'stat');
+    card.append(element('b', value), element('span', label));
+    stats.append(card);
+  }
+  const table = element('table');
+  const head = element('tr');
+  for (const name of ['Region', 'Quarter', 'Revenue']) head.append(element('th', name));
+  table.append(head);
+  for (let index = 1; index <= spec.rows; index += 1) {
+    const row = element('tr');
+    row.append(element('td', `Region ${index}`), element('td', `Q${(index % 4) + 1}`),
+               element('td', `$${(index * 137) % 900}k`));
+    table.append(row);
+  }
+  root.append(header, stats, table);
+</script>
+</body>
+</html>

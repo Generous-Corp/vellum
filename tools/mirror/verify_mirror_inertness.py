@@ -156,6 +156,13 @@ PLUGIN_VIEW_HOST_EXPORTS = (
     rf"^{_NS}::view::PluginViewHost::has_factory\(",
     rf"^{_NS}::view::register_platform_plugin_view_host\(\)",
 )
+
+
+def has_complete_plugin_view_host_exports(symbols: list[str]) -> bool:
+    return all(any(re.search(pattern, symbol) for symbol in symbols)
+               for pattern in PLUGIN_VIEW_HOST_EXPORTS)
+
+
 # Headers of Pulp's view-audio target and its Pulp-kept siblings: the
 # audio/ subtree, the meter/waveform/spectrum family and the named widgets.
 AUDIO_HEADER = re.compile(
@@ -568,9 +575,12 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
             path for suffix in (".dylib", ".so")
             if (path := prefix / install_libdir / f"libvellum-skia-dawn-provider{suffix}").is_file()
         )
+    images = [image, *libraries]
+    if len({path.name for path in images}) != len(images):
+        raise EvidenceError("SDK mirror inspection has duplicate image basenames")
     symbols = {}
     defined_symbols = {}
-    for path in [image, *libraries]:
+    for path in images:
         names = image_symbols(path)
         if not names:
             raise EvidenceError(f"{path} lists no symbols")
@@ -619,18 +629,13 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
     packaged_symbols = [symbol for names in defined_symbols.values() for symbol in names]
     host_exports = [symbol for symbol in packaged_symbols
                     if any(re.search(pattern, symbol) for pattern in PLUGIN_VIEW_HOST_EXPORTS)]
-    # Every required export must be packaged: one match per pattern, so a
-    # duplicated overload cannot stand in for a missing one.
-    host_exports_ok = all(
-        any(re.search(pattern, symbol) for symbol in host_exports)
-        for pattern in PLUGIN_VIEW_HOST_EXPORTS)
     checks = {
         "no-widgets-gate-definition": not definition,
         "no-audio-headers": not headers,
         "no-audio-symbols": not audio_symbols,
         "name-only-forward-declarations": not forward_symbols,
         "no-pulp-kept-references": not pulp_kept_references,
-        "plugin-view-host-exports": host_exports_ok,
+        "plugin-view-host-exports": has_complete_plugin_view_host_exports(host_exports),
     }
     return {
         "schema": SCHEMA,

@@ -92,18 +92,13 @@ if(VELLUM_SKIA_ARCHIVE)
 endif()
 
 set(VELLUM_HAS_SKIA_DAWN OFF)
-if(APPLE AND CMAKE_OSX_ARCHITECTURES AND
-   NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_OSX_ARCHITECTURES AND
+   NOT CMAKE_OSX_ARCHITECTURES MATCHES "^(arm64|x86_64)$")
     message(FATAL_ERROR
-        "Vellum: the locked first GPU artifact supports only macOS arm64; "
+        "Vellum: the macOS GPU build requires one architecture, arm64 or x86_64; "
         "requested CMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
 endif()
-if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES AND
-   NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
-    message(FATAL_ERROR
-        "Vellum: the locked first GPU artifact supports only macOS arm64")
-endif()
-if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET AND
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_OSX_DEPLOYMENT_TARGET AND
    CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS VELLUM_MACOS_DEPLOYMENT_TARGET)
     message(FATAL_ERROR
         "Vellum: the GPU artifact requires macOS ${VELLUM_MACOS_DEPLOYMENT_TARGET} or newer")
@@ -181,7 +176,7 @@ if(NOT _vellum_skia_sha256 STREQUAL _vellum_expected_skia_sha256 OR
    NOT _vellum_skunicode_icu_sha256 STREQUAL _vellum_expected_skunicode_icu_sha256)
     message(FATAL_ERROR
         "Vellum: extracted Skia/Dawn libraries do not match the locked "
-        "${_vellum_renderer_MILESTONE} macOS universal tuple")
+        "${_vellum_renderer_MILESTONE} ${_vellum_platform} tuple")
 endif()
 
 # This public headers-only target lets an embedding host compile its Dawn
@@ -210,7 +205,23 @@ add_library(vellum-skia-dawn-provider SHARED
     "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.cpp")
 add_library(Vellum::SkiaDawnProvider ALIAS vellum-skia-dawn-provider)
 if(APPLE)
-    set(_vellum_provider_exports "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.exports")
+    set(_vellum_provider_exports_source "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.exports")
+    set(_vellum_provider_export_rules_file "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider.rules")
+    set(_vellum_provider_exports "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider.exports")
+    # The rules the link starts from: the committed list, and in a tracing
+    # build the Perfetto names. The provider holds the runtime unit and with it the
+    # process's one Perfetto, which a plug-in's own trace macros reach through
+    # these exports (the trace-consumer framework test links against them).
+    file(READ "${_vellum_provider_exports_source}" _vellum_provider_export_rules)
+    if(VELLUM_ENABLE_TRACING)
+        string(APPEND _vellum_provider_export_rules
+            "\n# Perfetto, for a tracing build.\n"
+            "__ZN8perfetto*\n__ZN[KRVO]8perfetto*\n__ZNK[RO]8perfetto*\n__ZZN8perfetto*\n__ZZNK8perfetto*\n"
+            "__ZGVZN8perfetto*\n__ZGVZNK8perfetto*\n__ZT[IVS]N8perfetto*\n__ZTh*_N8perfetto*\n"
+            "__ZN9protozero*\n__ZN[KRVO]9protozero*\n__ZNK[RO]9protozero*\n__ZT[IVS]N9protozero*\n")
+    endif()
+    file(CONFIGURE OUTPUT "${_vellum_provider_export_rules_file}" CONTENT "${_vellum_provider_export_rules}" @ONLY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_vellum_provider_exports_source}")
     # Dead-strip against the export list: whole-archive linking pulls every
     # object of the locked archives in, and code no exported symbol,
     # initializer or Objective-C class reaches is dropped (about 12 MB of the
@@ -220,14 +231,99 @@ if(APPLE)
     # dead-stripped; scripts/provider_exports.py reads it to judge what the
     # export list leaves out. One map per configuration, so configurations
     # sharing a build directory do not overwrite each other's.
-    set(VELLUM_PROVIDER_LINK_MAP "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider$<$<BOOL:$<CONFIG>>:-$<CONFIG>>.map")
+    set(_vellum_map_base "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider$<$<BOOL:$<CONFIG>>:-$<CONFIG>>")
+    set(VELLUM_PROVIDER_LINK_MAPS)
+    get_target_property(_vellum_archs vellum-skia-dawn-provider OSX_ARCHITECTURES)
+    list(LENGTH _vellum_archs _vellum_arch_count)
+    if(_vellum_arch_count GREATER 1)
+        foreach(_arch IN LISTS _vellum_archs)
+            set(_map "${_vellum_map_base}-${_arch}.map")
+            list(APPEND VELLUM_PROVIDER_LINK_MAPS "${_map}")
+            target_link_options(vellum-skia-dawn-provider PRIVATE "SHELL:-Xarch_${_arch} '-Wl,-map,${_map}'")
+        endforeach()
+    else()
+        set(VELLUM_PROVIDER_LINK_MAPS "${_vellum_map_base}.map")
+        target_link_options(vellum-skia-dawn-provider PRIVATE "LINKER:-map,${VELLUM_PROVIDER_LINK_MAPS}")
+    endif()
     target_link_options(vellum-skia-dawn-provider PRIVATE
         "LINKER:-exported_symbols_list,${_vellum_provider_exports}"
-        "LINKER:-dead_strip"
-        "LINKER:-map,${VELLUM_PROVIDER_LINK_MAP}")
+        "LINKER:-dead_strip")
     set_property(TARGET vellum-skia-dawn-provider APPEND PROPERTY LINK_DEPENDS
-        "${_vellum_provider_exports}")
+        "${_vellum_provider_export_rules_file}"
+        "${CMAKE_CURRENT_LIST_DIR}/../scripts/provider_exports.py"
+        "${CMAKE_CURRENT_LIST_DIR}/../scripts/macho_proof.py")
+    # The pre-link step completes the list from the rules: every strong
+    # Vellum-owned definition of the provider's own objects and of the static
+    # libraries it links is exported, so a function or method a consumer
+    # starts calling needs no list edit. Weak definitions stay as the
+    # committed list names them; each one exported costs a coalescing search
+    # when a plug-in loads. Added once every library is linked, at the end of
+    # the top-level directory.
+    cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL _vellum_provider_add_link_list)
 endif()
+# The static libraries linked into the provider, followed through their
+# interface links, by target.
+function(_vellum_provider_link_inputs out_var)
+    get_target_property(_pending vellum-skia-dawn-provider LINK_LIBRARIES)
+    set(_seen)
+    set(_archives)
+    while(_pending)
+        list(POP_FRONT _pending _item)
+        # A $<LINK_LIBRARY:feature,a;b> or $<LINK_ONLY:a> entry arrives split
+        # at its list separators: strip the wrapper from each piece.
+        string(REGEX REPLACE "^\\$<LINK_LIBRARY:[^,>]*," "" _item "${_item}")
+        string(REGEX REPLACE "^\\$<LINK_ONLY:" "" _item "${_item}")
+        string(REGEX REPLACE ">+$" "" _item "${_item}")
+        if(NOT TARGET "${_item}")
+            continue()
+        endif()
+        get_target_property(_aliased "${_item}" ALIASED_TARGET)
+        if(_aliased)
+            set(_item "${_aliased}")
+        endif()
+        if(_item IN_LIST _seen)
+            continue()
+        endif()
+        list(APPEND _seen "${_item}")
+        get_target_property(_type "${_item}" TYPE)
+        if(_type STREQUAL "STATIC_LIBRARY")
+            list(APPEND _archives "${_item}")
+        elseif(NOT _type STREQUAL "INTERFACE_LIBRARY")
+            continue()
+        endif()
+        get_target_property(_links "${_item}" INTERFACE_LINK_LIBRARIES)
+        if(_links)
+            list(APPEND _pending ${_links})
+        endif()
+    endwhile()
+    set(${out_var} "${_archives}" PARENT_SCOPE)
+endfunction()
+
+function(_vellum_provider_add_link_list)
+    _vellum_provider_link_inputs(_archives)
+    set(_files "$<TARGET_OBJECTS:vellum-skia-dawn-provider>")
+    foreach(_archive IN LISTS _archives)
+        list(APPEND _files "$<TARGET_FILE:${_archive}>")
+    endforeach()
+    # Service discovery's Bonjour backend imports the DNSService API, which
+    # can raise the Local Network prompt. Where it ships in its own library
+    # (Vellum::MirrorServiceDiscovery, macOS), its objects stay unexported
+    # here and the link strips them; elsewhere the provider exports them.
+    set(_skip)
+    if(TARGET vellum-mirror-service-discovery)
+        set(_skip --skip-member service_discovery.cpp.o --skip-member bonjour_backend.cpp.o)
+    endif()
+    add_custom_command(TARGET vellum-skia-dawn-provider PRE_LINK
+        COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/provider_exports.py" link-list
+            --rules "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider.rules"
+            --out "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider.exports"
+            ${_skip}
+            ${_files}
+        COMMENT "Completing the provider's export list"
+        COMMAND_EXPAND_LISTS
+        VERBATIM)
+endfunction()
+
 file(RELATIVE_PATH _vellum_provider_to_mirror_lib
     "${CMAKE_INSTALL_FULL_LIBDIR}"
     "${CMAKE_INSTALL_PREFIX}/mirror/lib")
@@ -248,8 +344,14 @@ set_target_properties(vellum-skia-dawn-provider PROPERTIES
     INTERFACE_VELLUM_SKIA_DAWN_PROVIDER vellum-skia-dawn-provider)
 if(APPLE)
     set_target_properties(vellum-skia-dawn-provider PROPERTIES
-        MACOSX_RPATH ON
-        OSX_ARCHITECTURES arm64
+        MACOSX_RPATH ON)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set_target_properties(vellum-skia-dawn-provider PROPERTIES
+        OSX_ARCHITECTURES arm64)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set_target_properties(vellum-skia-dawn-provider PROPERTIES
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
 endif()
 set_property(TARGET vellum-skia-dawn-provider APPEND PROPERTY
@@ -279,14 +381,20 @@ target_link_libraries(vellum-skia-dawn-provider PRIVATE
     # above instead of force-loading the embedded duplicate implementations.
     "${_vellum_svg}")
 if(APPLE)
+    set(_vellum_apple_ui "-framework Cocoa")
+    set(_vellum_apple_io "-framework IOKit")
+    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        set(_vellum_apple_ui "-framework UIKit")
+        set(_vellum_apple_io "")
+    endif()
     target_link_libraries(vellum-skia-dawn-provider PRIVATE
     "-framework ImageIO"
-    "-framework Cocoa"
+    ${_vellum_apple_ui}
     "-framework CoreFoundation"
     "-framework CoreGraphics"
     "-framework CoreText"
     "-framework Foundation"
-    "-framework IOKit"
+    ${_vellum_apple_io}
     "-framework IOSurface"
     "-framework Metal"
     "-framework MetalKit"
@@ -315,7 +423,7 @@ endif()
 # SDK carries the duplicate; newer SDKs dropped those re-exports and newer
 # linkers ignore -ld_classic.
 set(_vellum_sdk_path "${CMAKE_OSX_SYSROOT}")
-if(NOT IS_DIRECTORY "${_vellum_sdk_path}")
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT IS_DIRECTORY "${_vellum_sdk_path}")
     execute_process(
         COMMAND xcrun --sdk macosx --show-sdk-path
         OUTPUT_VARIABLE _vellum_sdk_path
@@ -328,7 +436,7 @@ endif()
 set(_vellum_coreservices_tbd
     "${_vellum_sdk_path}/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices.tbd")
 set(_vellum_coreservices_reexports_libm OFF)
-if(_vellum_sdk_path AND EXISTS "${_vellum_coreservices_tbd}")
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND _vellum_sdk_path AND EXISTS "${_vellum_coreservices_tbd}")
     file(STRINGS "${_vellum_coreservices_tbd}" _vellum_coreservices_libm
         REGEX "_(feholdexcept|nextafterf)[^A-Za-z0-9_]")
     if(_vellum_coreservices_libm)
@@ -374,6 +482,12 @@ if(APPLE)
 endif()
 
 set(VELLUM_HAS_SKIA_DAWN ON)
-message(STATUS
-    "Vellum: locked Skia Graphite + Dawn found at ${VELLUM_SKIA_DIR} "
-    "(macOS universal GPU host enabled; minimum macOS ${VELLUM_MACOS_DEPLOYMENT_TARGET})")
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    message(STATUS "Vellum: locked Skia Graphite + Dawn for ${_vellum_platform} found at ${VELLUM_SKIA_DIR}")
+elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    message(STATUS "Vellum: locked Skia Graphite + Dawn for ${_vellum_platform} found at ${VELLUM_SKIA_DIR}")
+else()
+    message(STATUS
+        "Vellum: locked Skia Graphite + Dawn found at ${VELLUM_SKIA_DIR} "
+        "(macOS universal GPU host enabled; minimum macOS ${VELLUM_MACOS_DEPLOYMENT_TARGET})")
+endif()

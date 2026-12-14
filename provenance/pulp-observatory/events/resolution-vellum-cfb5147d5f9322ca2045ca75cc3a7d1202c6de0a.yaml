@@ -1,0 +1,20 @@
+{
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "created_at": "2026-12-07T13:39:41Z",
+  "disposition": "not-applicable",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-cfb5147d5f9322ca2045ca75cc3a7d1202c6de0a",
+  "kind": "resolution",
+  "linked_commits": [],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#883"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Vellum#883 confines content-hash asset recovery: only a bare SHA-256 digest is used as a file name, and a hash-named file is admitted only when its bytes match and it lies inside the root it was found under. Pulp already carries this behaviour: core/view/src/design_ir_helpers.hpp at Pulp origin/main has the bare-SHA-256 stem check (is_sha256_hex, 'if (!is_sha256_hex(stem)) return std::nullopt'), the root-containment and declared-hash check on a hash-named file, and the packaged-asset containment check (verified_packaged_asset_file), landed in Pulp commit 403b2209c0 on 2026-11-29, before this Vellum commit (2026-11-30). Pulp's tests cover recovery by content hash, an out-of-document symlink and a hash mismatch (test/test_design_import_native_common.cpp, test/test_design_import_ir.cpp). Nothing to port. Classified on the evidence above for owner review; the owner of record is @danielraffel.",
+  "resolves": "vellum-cfb5147d5f9322ca2045ca75cc3a7d1202c6de0a",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

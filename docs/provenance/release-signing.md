@@ -66,6 +66,18 @@ A Vellum release tag is signed by CI, never by a person or an agent's host key.
    Any other push tags nothing: the bump merge itself, a reconcile whose cursor predates the bump, or a reconcile
    that landed behind other changes. A later reconcile then tags the release. The job's pre-tag checks
    (`scripts/pretag_checks.py`) then run the tag pipeline's content checks before any tag exists.
+
+   A mirror-promotion waiver is the exact tag name in `MIRROR_PROMOTION_RELEASE_TAGS`
+   (`tools/provenance/verify_authority_expansion.py`); a neighbouring name is refused. The verifier takes the tag
+   from a tag ref (`default_release_tag`), and `validate_mirror_promotion_release` reads the receipt index and the
+   parity record at the tagged commit, not the working tree, so the receipts must be in the tree being tagged.
+   If the waiver lands after the commit a reconcile selected, `select` (`scripts/release_request.py`) tags nothing
+   until a reconcile whose cursor is the bump or later and whose tail is evidence only. A non-evidence commit after
+   the cursor, such as a product change, stops the tag until a later reconcile moves the cursor past it.
+   A manual dry run tags the newest reconciled commit in the last 200 first-parent commits of `main`
+   (`release_dry_run.reconciled_target`) and refuses when there is none. It checks that commit out before
+   `check_release_policy.py` runs (`dry-run-policy-check`), so the policy applied is the one at that commit, not
+   main's tip. `WaiverDocClaims` in `scripts/test_release_request.py` asserts each of these statements.
 4. The `sign-release-tag` job runs only for a selected commit, in the `release` environment. It decides again and
    requires the same answer, then `scripts/release_request.py check` refuses unless all of these hold for the project
    version at that commit:
@@ -187,8 +199,9 @@ accepts exactly one of two closed shapes:
   2026-11-01), may carry it. The owner also waived `v0.2.0`, which carries the same parity state as `v0.1.11`,
   and `v0.2.1` (2026-11-18), `v0.2.2` (2026-11-21), `v0.2.3` (2026-11-25) and `v0.2.4` (2026-11-26), which ship
   the same way while the parity re-freeze remains open. `v0.2.5` ships the same way by a Vellum lead ruling
-  (2026-12-02) under the owner's 2026-11-30 delegation. The list is exact tag names; every later release needs
-  `parity-completion-1.json`.
+  (2026-12-02) under the owner's 2026-11-30 delegation. `v0.2.6` ships the same way by the owner's decision
+  (2026-12-06: the c4a lead recommended "waive v0.2.6" among the owner's pending decisions, and the owner replied
+  "i agree with your recommendations"). The list is exact tag names; every later release needs `parity-completion-1.json`.
   It binds:
   - the promoted commit and tree;
   - the exact-boundary acknowledgement;

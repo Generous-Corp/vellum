@@ -9,9 +9,13 @@ function(vellum_mirror_platform_args out_var)
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         set(${out_var} --platform macos-arm64 PARENT_SCOPE)
     else()
+        set(_processor "${CMAKE_SYSTEM_PROCESSOR}")
+        if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND CMAKE_OSX_ARCHITECTURES)
+            set(_processor "${CMAKE_OSX_ARCHITECTURES}")
+        endif()
         set(${out_var}
-            --system "${CMAKE_SYSTEM_NAME}" --processor "${CMAKE_SYSTEM_PROCESSOR}"
-            --apple-sdk "${CMAKE_OSX_SYSROOT}" PARENT_SCOPE)
+            --system "${CMAKE_SYSTEM_NAME}" --processor "${_processor}"
+            "--apple-sdk=${CMAKE_OSX_SYSROOT}" PARENT_SCOPE)
     endif()
 endfunction()
 
@@ -28,13 +32,16 @@ set(_vellum_mirror_platform_module_dir "${CMAKE_CURRENT_LIST_DIR}")
 # lists in its index.json, whose file exists, carries the closure schema and
 # names the key it is listed under. VELLUM_MIRROR_PLATFORM_RECORD_ROOT
 # replaces that directory.
+# KEYS returns the keys of the indexed records.
 function(vellum_mirror_declared_platforms out_var)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "KEYS" "" "")
     set(_records_root "${_vellum_mirror_platform_module_dir}/../../provenance/framework/platforms")
     if(DEFINED VELLUM_MIRROR_PLATFORM_RECORD_ROOT)
         set(_records_root "${VELLUM_MIRROR_PLATFORM_RECORD_ROOT}")
     endif()
     set(_declared)
-    if(EXISTS "${_vellum_mirror_platform_module_dir}/../../provenance/mirror/receipts/index.json")
+    if(NOT ARG_KEYS AND
+       EXISTS "${_vellum_mirror_platform_module_dir}/../../provenance/mirror/receipts/index.json")
         list(APPEND _declared "Darwin|arm64")
     endif()
     if(EXISTS "${_records_root}/index.json")
@@ -64,7 +71,11 @@ function(vellum_mirror_declared_platforms out_var)
                     endif()
                     if(_schema STREQUAL "vellum.framework-platform-closure.v1" AND
                        _platform STREQUAL _key)
-                        list(APPEND _declared "${_system}|${_processor}")
+                        if(ARG_KEYS)
+                            list(APPEND _declared "${_key}")
+                        else()
+                            list(APPEND _declared "${_system}|${_processor}")
+                        endif()
                     endif()
                 endforeach()
             endif()
@@ -74,6 +85,17 @@ function(vellum_mirror_declared_platforms out_var)
 endfunction()
 
 function(vellum_mirror_require_packaging)
+    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../cmake/VellumSkiaDawnPlatform.cmake")
+        vellum_skia_dawn_ios_key("${CMAKE_SYSTEM_PROCESSOR}" _key)
+        vellum_mirror_declared_platforms(_keys KEYS)
+        if(_key IN_LIST _keys)
+            return()
+        endif()
+        message(FATAL_ERROR
+            "Vellum: mirror packaging for iOS (${CMAKE_OSX_SYSROOT}) requires a verified "
+            "platform closure record")
+    endif()
     vellum_mirror_declared_platforms(_declared)
     set(_declared_systems)
     foreach(_platform IN LISTS _declared)

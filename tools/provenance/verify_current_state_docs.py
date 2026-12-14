@@ -5,19 +5,20 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
+from unicodedata import category
+
+import mistune
+from mistune.util import unescape
 
 
 ROOT = Path(__file__).resolve().parents[2]
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 ACTIVE_REQUIRED = {
     "README.md": (
-        "Source authority for the selected mapped framework slices is active",
-        "published, immutable `v0.1.6`",
-        "`v0.1.7` is retired",
-        "`v0.1.8` and `v0.1.9` are retired too",
+        "Vellum was extracted from Pulp",
     ),
     "docs/ownership.md": (
         "Source authority for the selected mapped framework slices is active",
@@ -46,6 +47,9 @@ ACTIVE_REQUIRED = {
         "Tagged-release installation",
     ),
 }
+# The README links to the documents that carry the authority and release-tag
+# claims. A path only in prose, or only in a link's label, does not count.
+README_LINKS = ("docs/ownership.md", "docs/cli/install-artifact.md")
 ACTIVE_FORBIDDEN = (
     "authority handoff is prepared, not activated",
     "No authority-transfer handshake is active",
@@ -112,6 +116,41 @@ def active_coordinates(root: Path) -> tuple[str, str]:
     return record, pulp
 
 
+def visible_text(text: str) -> bool:
+    # Hangul fillers and Braille Pattern Blank fall outside the filtered categories.
+    return any(
+        category(character)[0] not in "CMZ" and character not in "\u115f\u1160\u2800\u3164\uffa0"
+        for character in text
+    )
+
+
+def visible_label_text(tokens: list[dict]) -> bool:
+    for token in tokens:
+        kind = token["type"]
+        if kind in {"text", "codespan"}:
+            raw = token.get("raw", "")
+            if visible_text(unescape(raw) if kind == "text" else raw):
+                return True
+        if kind in {"emphasis", "strong", "strikethrough"} and visible_label_text(token.get("children", [])):
+            return True
+    return False
+
+
+def markdown_destinations(text: str) -> set[str]:
+    # The syntax tree distinguishes links from code, HTML comments and plain text.
+    parse = mistune.create_markdown(renderer="ast", plugins=["table", "strikethrough"])
+    pending = list(parse(text))
+    destinations = set()
+    while pending:
+        token = pending.pop()
+        if token["type"] == "link" and visible_label_text(token.get("children", [])):
+            destinations.add(token["attrs"]["url"].split("#", 1)[0])
+        if token["type"] == "image":
+            continue
+        pending.extend(token.get("children", []))
+    return destinations
+
+
 def verify_documents(root: Path) -> None:
     record, pulp = active_coordinates(root)
     documents: dict[str, str] = {}
@@ -140,6 +179,10 @@ def verify_documents(root: Path) -> None:
                 raise VerificationError(
                     f"{relative} is missing active-state claim: {phrase!r}"
                 )
+    destinations = markdown_destinations(documents["README.md"])
+    for target in README_LINKS:
+        if target not in destinations:
+            raise VerificationError(f"README.md does not link to {target}")
     for relative in (
         "docs/ownership.md",
         "provenance/authority/README.md",

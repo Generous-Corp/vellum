@@ -69,12 +69,14 @@ DownloadError = _retrying.DownloadError
 DESCRIPTOR_PATH = "provenance/mirror/pulp-view-audio-archive.json"
 INDEX_PATH = "provenance/mirror/receipts/index.json"
 DESCRIPTOR_SCHEMA = "vellum.pulp-view-audio-archive.v1"
+FETCH_SCHEMA = "vellum.pulp-view-audio-archive-fetch.v1"
 MANIFEST_SCHEMA = "pulp.view-audio-archive.v1"
 INDEX_SCHEMA = "vellum.mirror-receipt-index.v1"
 RECEIPT_SCHEMA = "pulp.vellum.export-receipt.v2"
 SIGNER_WORKFLOW_PATH = ".github/workflows/view-audio-archive.yml"
 SHA40 = re.compile(r"^[0-9a-f]{40}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
+EXPORT_RECEIPT_PATH = re.compile(r"provenance/mirror/receipts/[A-Za-z0-9._-]+\.json")
 # Descriptor key -> the six release assets, in Pulp's verify-release contract.
 ASSETS = ("archive", "manifest", "symbol_floor", "symbol_floor_gate", "checksums",
           "attestation_bundle")
@@ -91,28 +93,48 @@ class Mismatch(RuntimeError):
     pass
 
 
-def load_json(path: Path) -> Any:
+def reject_duplicate_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise Unusable(f"duplicate JSON member {key!r}")
+        record[key] = value
+    return record
+
+
+def load_json_document(path: Path) -> tuple[Any, bytes]:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+        data = path.read_bytes()
+        return json.loads(data.decode("utf-8"), object_pairs_hook=reject_duplicate_members), data
+    except (OSError, ValueError, Unusable) as error:
         raise Unusable(f"cannot read {path}: {error}") from error
 
 
-def newest_receipt(root: Path) -> tuple[str, dict[str, Any]]:
-    index = load_json(root / INDEX_PATH)
+def load_json(path: Path) -> Any:
+    return load_json_document(path)[0]
+
+
+def newest_receipt_path(index: Any) -> str:
     receipts = index.get("receipts") if isinstance(index, dict) else None
-    if not isinstance(index, dict) or index.get("schema") != INDEX_SCHEMA or not receipts:
+    if not isinstance(receipts, list) or not receipts or index.get("schema") != INDEX_SCHEMA:
         raise Unusable(f"{INDEX_PATH} names no export receipt")
     relative = receipts[-1]
+    if not isinstance(relative, str) or not EXPORT_RECEIPT_PATH.fullmatch(relative):
+        raise Unusable(f"{INDEX_PATH} has an invalid export receipt path")
+    return relative
+
+
+def newest_receipt(root: Path) -> tuple[str, dict[str, Any]]:
+    relative = newest_receipt_path(load_json(root / INDEX_PATH))
     receipt = load_json(root / relative)
     if not isinstance(receipt, dict) or receipt.get("schema") != RECEIPT_SCHEMA:
         raise Unusable(f"{relative} is not a {RECEIPT_SCHEMA} receipt")
     return relative, receipt
 
 
-def check_descriptor(root: Path, repository: str) -> dict[str, Any]:
-    """The descriptor, once it is fully pinned and agrees with the receipt."""
-    descriptor = load_json(root / DESCRIPTOR_PATH)
+def check_descriptor(root: Path, repository: str) -> tuple[dict[str, Any], str]:
+    """Return the checked descriptor and the SHA-256 of the bytes it came from."""
+    descriptor, data = load_json_document(root / DESCRIPTOR_PATH)
     if not isinstance(descriptor, dict) or descriptor.get("schema") != DESCRIPTOR_SCHEMA:
         raise Unusable(f"{DESCRIPTOR_PATH} is not a {DESCRIPTOR_SCHEMA} descriptor")
     relative, receipt = newest_receipt(root)
@@ -124,7 +146,7 @@ def check_descriptor(root: Path, repository: str) -> dict[str, Any]:
     if descriptor.get("export_receipt") != relative:
         problems.append(f"descriptor names receipt {descriptor.get('export_receipt')!r}, newest is {relative!r}")
     source_sha = descriptor.get("source_sha")
-    if not isinstance(source_sha, str) or not SHA40.match(source_sha):
+    if not isinstance(source_sha, str) or not SHA40.fullmatch(source_sha):
         raise Unusable(f"descriptor source_sha {source_sha!r} is not a full commit")
     if source_sha != receipt.get("pulp_sha"):
         problems.append(f"descriptor source_sha {source_sha} != receipt pulp_sha {receipt.get('pulp_sha')}")
@@ -133,28 +155,34 @@ def check_descriptor(root: Path, repository: str) -> dict[str, Any]:
     if problems:
         raise Mismatch("; ".join(problems))
     unpinned = []
-    for key in ("workflow_run_id", "workflow_sha"):
-        if not descriptor.get(key):
-            unpinned.append(key)
-    if descriptor.get("workflow_sha") and not SHA40.match(str(descriptor["workflow_sha"])):
-        raise Unusable(f"workflow_sha {descriptor['workflow_sha']!r} is not a full commit")
+    run_id = descriptor.get("workflow_run_id")
+    if type(run_id) is not int or run_id <= 0:
+        unpinned.append("workflow_run_id")
+    workflow_sha = descriptor.get("workflow_sha")
+    if workflow_sha is None:
+        unpinned.append("workflow_sha")
+    elif not isinstance(workflow_sha, str) or not SHA40.fullmatch(workflow_sha):
+        raise Unusable(f"workflow_sha {workflow_sha!r} is not a full commit")
     # Pulp's workflow builds the commit it runs on, so the run that signed the
     # archive ran at the archive's source commit.
-    if descriptor.get("workflow_sha") and descriptor["workflow_sha"] != source_sha:
-        raise Mismatch(f"workflow_sha {descriptor['workflow_sha']} != source_sha {source_sha}")
+    if workflow_sha is not None and workflow_sha != source_sha:
+        raise Mismatch(f"workflow_sha {workflow_sha} != source_sha {source_sha}")
     for asset in ASSETS:
         entry = descriptor.get(asset)
-        if not isinstance(entry, dict) or not entry.get("name") or "/" in str(entry.get("name")):
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
             raise Unusable(f"descriptor {asset} has no plain asset name")
-        if not SHA256.match(str(entry.get("sha256") or "")):
+        digest = entry.get("sha256")
+        if not isinstance(digest, str) or not SHA256.fullmatch(digest):
             unpinned.append(f"{asset}.sha256")
-    if not isinstance(descriptor["archive"].get("size"), int):
+    size = descriptor["archive"].get("size")
+    if type(size) is not int or size <= 0:
         unpinned.append("archive.size")
     if unpinned:
         raise Unusable(
             f"{DESCRIPTOR_PATH} is not pinned yet ({', '.join(unpinned)}); a package with a "
             "view unit needs Pulp's published archive for this commit")
-    return descriptor
+    return descriptor, hashlib.sha256(data).hexdigest()
 
 
 def sha256_file(path: Path) -> str:
@@ -196,7 +224,7 @@ def check_floor(manifest: dict[str, Any], paths: dict[str, Path]) -> None:
     if floor.get("sha256") != sha256_file(paths["symbol_floor"]):
         raise Mismatch("symbol floor sha256 differs from the manifest")
     lines = len(paths["symbol_floor"].read_text(encoding="utf-8").splitlines())
-    if lines == 0 or floor.get("symbols") != lines:
+    if lines == 0 or type(floor.get("symbols")) is not int or floor["symbols"] != lines:
         raise Mismatch(f"symbol floor has {lines} symbols, manifest records {floor.get('symbols')!r}")
     gate = manifest.get("symbol_floor_gate") or {}
     if gate.get("sha256") != sha256_file(paths["symbol_floor_gate"]):
@@ -225,7 +253,7 @@ def check_manifest(manifest: Any, descriptor: dict[str, Any], repository: str) -
         value: Any = manifest
         for key in dotted.split("."):
             value = value.get(key) if isinstance(value, dict) else None
-        if value != want:
+        if type(value) is not type(want) or value != want:
             problems.append(f"manifest {dotted} {value!r} != {want!r}")
     if problems:
         raise Mismatch("; ".join(problems))
@@ -257,9 +285,21 @@ def run_attest(gh: str, path: Path, bundle: Path, descriptor: dict[str, Any], re
                           errors="replace", check=False, env=env)
 
 
+def fetch_receipt(descriptor: dict[str, Any], descriptor_sha256: str, output_dir: Path) -> dict[str, Any]:
+    return {
+        "schema": FETCH_SCHEMA,
+        "source_sha": descriptor["source_sha"],
+        "archive": str(output_dir / descriptor["archive"]["name"]),
+        "archive_sha256": descriptor["archive"]["sha256"],
+        "descriptor_sha256": descriptor_sha256,
+        "manifest": str(output_dir / descriptor["manifest"]["name"]),
+        "workflow_run_id": descriptor["workflow_run_id"],
+    }
+
+
 def fetch(root: Path, repository: str, output_dir: Path, gh: str,
           fetcher: Callable[[str, Path], None] = download) -> dict[str, Any]:
-    descriptor = check_descriptor(root, repository)
+    descriptor, descriptor_sha256 = check_descriptor(root, repository)
     output_dir.mkdir(parents=True, exist_ok=True)
     if any(output_dir.iterdir()):
         raise Unusable(f"{output_dir} is not empty; the fetch must hold exactly the six assets")
@@ -288,14 +328,7 @@ def fetch(root: Path, repository: str, output_dir: Path, gh: str,
     check_floor(manifest, paths)
     for asset in ATTESTED:
         attest(gh, paths[asset], paths["attestation_bundle"], descriptor, repository)
-    return {
-        "schema": "vellum.pulp-view-audio-archive-fetch.v1",
-        "source_sha": descriptor["source_sha"],
-        "archive": str(paths["archive"]),
-        "archive_sha256": descriptor["archive"]["sha256"],
-        "manifest": str(paths["manifest"]),
-        "workflow_run_id": descriptor["workflow_run_id"],
-    }
+    return fetch_receipt(descriptor, descriptor_sha256, output_dir)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -309,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.check:
-            descriptor = check_descriptor(args.root.resolve(), args.repository)
+            descriptor, _ = check_descriptor(args.root.resolve(), args.repository)
             result: dict[str, Any] = {"status": "pinned", "source_sha": descriptor["source_sha"]}
         else:
             if args.output_dir is None:

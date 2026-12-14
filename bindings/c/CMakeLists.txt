@@ -8,7 +8,6 @@ set_target_properties(vellum-host-c PROPERTIES
     OUTPUT_NAME vellum-host-c
     MACOSX_RPATH ON
     INSTALL_RPATH "@loader_path"
-    OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON)
@@ -44,7 +43,6 @@ if(VELLUM_BUILD_TESTS)
         C_STANDARD 11
         C_STANDARD_REQUIRED ON
         C_EXTENSIONS OFF
-        OSX_ARCHITECTURES arm64
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
     target_compile_options(vellum-host-c-test PRIVATE -Wall -Wextra -Werror -pedantic)
     target_link_libraries(vellum-host-c-test PRIVATE Vellum::HostC)

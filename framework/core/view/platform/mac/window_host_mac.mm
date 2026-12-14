@@ -28,6 +28,26 @@
 #include "window_host_mac_view.h"
 
 #include <TargetConditionals.h>
+
+// Keeps an Objective-C receiver alive until the end of the enclosing scope. An
+// input method calls into plug-in code, which may close the editor and so
+// release the view's last owner; the method then returns through a view that
+// must still exist.
+namespace {
+struct ScopedKeepAlive {
+#if __has_feature(objc_arc)
+    explicit ScopedKeepAlive(id object) : object_(object) {}
+    __strong id object_;
+#else
+    explicit ScopedKeepAlive(id object) : object_([object retain]) {}
+    ~ScopedKeepAlive() { [object_ release]; }
+    id object_;
+#endif
+    ScopedKeepAlive(const ScopedKeepAlive&) = delete;
+    ScopedKeepAlive& operator=(const ScopedKeepAlive&) = delete;
+};
+} // namespace
+
 #if TARGET_OS_OSX
 
 #include <vellum/canvas/cg_canvas.hpp>
@@ -213,13 +233,17 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (self.trackingArea) [self removeTrackingArea:self.trackingArea];
-    self.trackingArea = [[NSTrackingArea alloc]
+    NSTrackingArea* area = [[NSTrackingArea alloc]
         initWithRect:self.bounds
              options:(NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
                       NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect |
                       NSTrackingCursorUpdate)
                owner:self
             userInfo:nil];
+    self.trackingArea = area;  // the property retains it
+#if !__has_feature(objc_arc)
+    [area release];
+#endif
     [self addTrackingArea:self.trackingArea];
 }
 
@@ -282,6 +306,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)scrollWheel:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     if (!self.rootView) return;
     auto pt = [self localPoint:event];
 
@@ -302,6 +327,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)mouseDown:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     @try {
         try {
             if (!self.rootView) return;
@@ -576,6 +602,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)mouseDragged:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     PULP_TRACE_SCOPE_NAMED("state", "mac_mouse_dragged");
     PULP_TRACE_COUNTER("state", "raw_drag_samples", ++_rawDragSamples);
     @try {
@@ -669,6 +696,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)mouseUp:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     // However this release is routed, the left button is now up. When that ends
     // a press no delivery ended, ask for the frame that settles hover.
     struct LeftButtonUp {
@@ -822,6 +850,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)rightMouseDown:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     @try {
         try {
             if (!self.rootView) return;
@@ -859,6 +888,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 // chord is consumed by the responder chain before View::on_global_key or
 // the script dispatcher, leaving Cmd shortcut listeners silently dead.
 - (BOOL)performKeyEquivalent:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     if (!self.rootView) return NO;
     auto key  = key_code_from_ns(event.keyCode);
     auto mods = modifiers_from_ns_flags(event.modifierFlags);
@@ -899,6 +929,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)keyDown:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     @try {
         try {
             auto key = key_code_from_ns(event.keyCode);
@@ -1070,6 +1101,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 // any view a pointer press is captured by, so Shift pressed mid-drag takes
 // effect without the pointer moving.
 - (void)flagsChanged:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     // Drag motion held for the next frame happened before this key; deliver
     // it first, as mouseUp does, so an older sample cannot arrive after the
     // change and undo the mode it selected.
@@ -1085,6 +1117,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 // importantly musical-typing note-off (without this, computer-keyboard notes
 // stick). Routes the global-key hook (is_down=false) then the focused view.
 - (void)keyUp:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     @try {
         try {
             vellum::view::KeyEvent ke;
@@ -1203,6 +1236,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)mouseMoved:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     @try {
         try {
             if (!self.rootView) return;
@@ -1268,6 +1302,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)mouseExited:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     (void)event;
     // The pointer is off this surface: stop re-resolving for it, and make the
     // first resolve after it returns publish unconditionally.
@@ -1294,6 +1329,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 // ── Trackpad gestures (pinch/rotate) ───────────────────────────────
 
 - (void)magnifyWithEvent:(NSEvent*)event {
+    const ScopedKeepAlive keep_alive(self);
     if (!self.rootView) return;
     auto pt = [self localPoint:event];
     auto* target = vellum::view::route_passive_pointer(*self.rootView, pt).target;  // null when blocked
@@ -1471,6 +1507,16 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     // to call -prepareForTeardown, cancel any still-queued deferred-click
     // blocks here so a dangling block can never outlive this view.
     [self prepareForTeardown];
+#if !__has_feature(objc_arc)
+    // This file is compiled without ARC, so the retained and copied
+    // properties are released here, and [super dealloc] runs last: without it
+    // NSView never deallocates, so the view, its CAMetalLayer and the layer's
+    // drawables outlive every editor that closes.
+    self.animationTimer = nil;
+    self.trackingArea = nil;
+    self.pointTransform = nil;
+    [super dealloc];
+#endif
 }
 
 @end
@@ -1481,94 +1527,6 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 // extracted to window_host_mac_geometry.mm — see
 // window_host_mac_internal.hpp. Reached here via the file-scope
 // `using namespace vellum::view::mac_geometry` above.
-
-// ── PULP_TEST_POINTER_DRAG parsing ───────────────────────────────────────────
-//
-// Syntax, accepted spellings, and the normalized-coordinate convention are
-// documented on the declaration in window_host_mac_internal.hpp. Kept a free
-// function so it is reachable from a plain Catch2 test: nothing about parsing
-// an env var needs an NSWindow, and the drive it feeds cannot be unit-tested.
-
-namespace vellum::view::mac_test_drag {
-namespace {
-
-// Read one comma-separated field. Advances `cursor` past the delimiter.
-// Returns false on a malformed/absent field or trailing garbage inside it.
-bool take_field(const char*& cursor, double& out, bool& more) {
-    if (*cursor == '\0') return false;
-    char* end = nullptr;
-    errno = 0;
-    const double value = std::strtod(cursor, &end);
-    if (end == cursor || errno == ERANGE || !std::isfinite(value)) return false;
-    if (*end == ',') {
-        more = true;
-        cursor = end + 1;
-    } else if (*end == '\0') {
-        more = false;
-        cursor = end;
-    } else {
-        return false;  // e.g. "0.5x" — refuse rather than accept a prefix
-    }
-    out = value;
-    return true;
-}
-
-bool is_unit(double v) { return v >= 0.0 && v <= 1.0; }
-
-// Whole positive integers only: "180" yes, "180.5" / "0" / "-3" no.
-bool as_count(double v, int max, int& out) {
-    if (!(v >= 1.0 && v <= static_cast<double>(max))) return false;
-    if (v != std::floor(v)) return false;
-    out = static_cast<int>(v);
-    return true;
-}
-
-}  // namespace
-
-Spec parse_test_pointer_drag(const char* env) {
-    Spec spec{};
-    if (env == nullptr) return spec;
-
-    // The two legacy spellings keep their exact historical matching rules:
-    // they anchor every measurement taken before the rect form existed, so
-    // neither the accepted strings nor the sample paths may move.
-    if (std::strcmp(env, "minimap") == 0) {
-        spec.mode = Mode::minimap;
-        return spec;
-    }
-    constexpr char kRectPrefix[] = "rect:";
-    constexpr size_t kRectPrefixLen = sizeof(kRectPrefix) - 1;
-    if (std::strncmp(env, kRectPrefix, kRectPrefixLen) == 0) {
-        const char* cursor = env + kRectPrefixLen;
-        double field[6] = {};
-        bool more = false;
-        size_t count = 0;
-        for (; count < 6; ++count) {
-            if (!take_field(cursor, field[count], more)) return Spec{};
-            if (!more) { ++count; break; }
-        }
-        if (more) return Spec{};             // more than six fields
-        if (count != 5 && count != 6) return Spec{};
-        for (size_t i = 0; i < 4; ++i)
-            if (!is_unit(field[i])) return Spec{};
-        int samples = 0;
-        if (!as_count(field[4], 100000, samples)) return Spec{};
-        int repeats = 1;
-        if (count == 6 && !as_count(field[5], 1000, repeats)) return Spec{};
-        spec.mode = Mode::rect;
-        spec.x0 = field[0];
-        spec.y0 = field[1];
-        spec.x1 = field[2];
-        spec.y1 = field[3];
-        spec.samples = samples;
-        spec.repeats = repeats;
-        return spec;
-    }
-    if (env[0] == '1') spec.mode = Mode::bands;
-    return spec;
-}
-
-}  // namespace vellum::view::mac_test_drag
 
 // ── MacWindowHost (CoreGraphics) ─────────────────────────────────────────────
 
@@ -2005,6 +1963,7 @@ public:
     }
 
     void show() override {
+        if (close_state_.reopen()) render_dispatch_queued_.store(false, std::memory_order_release);
         // A standalone shows its window before entering the event loop, so the
         // application object may not exist yet. Establish the foreground role
         // first so this is the only time the window becomes visible.
@@ -2227,7 +2186,12 @@ public:
 
     void set_close_callback(std::function<void()> cb) override {
         close_callback_ = std::move(cb);
-        delegate_.onClose = ^{ if (close_callback_) close_callback_(); };
+        delegate_.onClose = ^{
+            mac_host::CloseState::run_close(close_state_, render_dispatch_alive_, close_callback_, [this] {
+                stop_display_link();
+                render_dispatch_queued_.store(false, std::memory_order_release);
+            });
+        };
     }
 
     // App-level key monitor: route keyDown/keyUp to `handler` before the responder
@@ -2326,6 +2290,7 @@ public:
             // frame callback from the common run loop in that mode so idle
             // work, Inspector publication, and frame-delayed capture remain
             // deterministic. Visible windows stay paced by real vsync.
+            close_state_.reopen(); // a window closed earlier drives frames again
             if (options_initially_hidden_)
                 start_hidden_frame_timer();
             else
@@ -2484,6 +2449,7 @@ private:
     std::atomic<bool> continuous_frames_{false};
     std::atomic<bool> animating_frames_{false}; // HostFrameTick::animating
     std::atomic<bool> render_dispatch_queued_{false};
+    mac_host::CloseState close_state_;
     std::shared_ptr<std::atomic<bool>> render_dispatch_alive_ =
         std::make_shared<std::atomic<bool>>(true);
     // Tracks per-frame invalidations
@@ -2915,7 +2881,8 @@ private:
         }
         if (!canvas) {
             fprintf(stderr, "[gpu-host] skia begin_frame returned null\n");
-            gpu_surface_->end_frame();
+            skia_surface_->present_frame(*gpu_surface_, skia_surface_->last_frame_outcome());
+            needs_repaint_.store(true, std::memory_order_relaxed);
             return false;
         }
 
@@ -2935,7 +2902,8 @@ private:
         vellum::view::Rect clip_rect{};
         const vellum::view::Rect* clip = nullptr;
         if (partial_repaint_enabled_ && tracker_.is_dirty() &&
-            !tracker_.needs_full_repaint() && design_viewport_w_ <= 0.0f) {
+            !tracker_.needs_full_repaint() && !skia_surface_->requires_full_repaint() &&
+            design_viewport_w_ <= 0.0f) {
             const auto b = tracker_.bounds();
             const CGFloat cscale = metal_view_.metalLayer.contentsScale;
             const auto decision = vellum::view::compute_effective_damage(
@@ -2985,10 +2953,7 @@ private:
 
         // No host-level span around either end_frame() below: the surfaces emit
         // `gpu_submit` / `gpu_present` themselves, and they emit them on EVERY
-        // path — including the early return above, which presents without ever
-        // reaching this code. Bracketing here would add a second span per stage
-        // on this path only, so the per-frame count would depend on which path
-        // the frame took.
+        // path. Bracketing here would add a second span per stage.
         render::FrameOutcome outcome = skia_surface_->end_frame(); // submit Graphite recording
 
         bool captured = true;
@@ -2996,7 +2961,7 @@ private:
             captured = skia_surface_->read_current_rgba(*capture_pixels, *capture_width, *capture_height);
         }
 
-        gpu_surface_->end_frame(); // present to Metal surface
+        outcome = skia_surface_->present_frame(*gpu_surface_, outcome);
         if (!startup_logged_) {
             startup_logged_ = true;
             startup_report_.surface = gpu_surface_->startup_timings();
@@ -3021,8 +2986,9 @@ private:
         if (reached_output) {
             tracker_.clear();  // next frame starts clean
             if (partial_repaint_enabled_) clear_pending_dirty();  // partial: no paint_root here
-        } else if (partial_repaint_enabled_) {
-            mark_dirty();  // failed present → drawable undefined → repaint in full
+        } else {
+            needs_repaint_.store(true, std::memory_order_relaxed);
+            if (partial_repaint_enabled_) mark_dirty();
         }
         return captured;  // the READBACK result; the present outcome is handled above
     }
@@ -3033,6 +2999,7 @@ private:
         CVOptionFlags, CVOptionFlags*, void* context)
     {
         auto* self = static_cast<MacGpuWindowHost*>(context);
+        if (self->close_state_.closed()) return kCVReturnSuccess;
         // The link's OWN presentation timestamp. Captured here on the link
         // thread and carried into the main-thread block: the dt every animation
         // integrates must be the interval between the frames the user SEES, not
@@ -3069,7 +3036,7 @@ private:
             // Dispatch rendering to the main thread (required for Cocoa + Metal)
             dispatch_async(dispatch_get_main_queue(), ^{
                 @autoreleasepool {
-                    if (!alive_token || !alive_token->load(std::memory_order_acquire))
+                    if (!alive_token || !alive_token->load(std::memory_order_acquire) || self->close_state_.closed())
                         return;
                     const auto frame_start = vellum::view::HostClock::now();
                     // Nearly every step below runs widget or script callbacks
@@ -3135,7 +3102,7 @@ private:
                     // before we evaluate whether to render this frame.
                     if (self->idle_callback_) {
                         self->idle_callback_();
-                        if (!alive_token || !alive_token->load(std::memory_order_acquire))
+                        if (!alive_token || !alive_token->load(std::memory_order_acquire) || self->close_state_.closed())
                             return;
                     }
 

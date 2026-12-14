@@ -3,9 +3,11 @@
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
+#include <vellum/view/accessibility_provider.hpp>
+#include "include/core/SkMilestone.h"
 #include <vellum/view/window_host.hpp>
 
-#include <windows.h>
+#include "accessibility_win_internal.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -51,11 +53,21 @@ public:
                                 0, 0, static_cast<int>(size_.width),
                                 static_cast<int>(size_.height), nullptr, nullptr,
                                 GetModuleHandleW(nullptr), this);
-        if (!hwnd_)
+        if (hwnd_)
+            accessibility_ = AccessibilityRegistration(init_uia_accessibility(root_, hwnd_, [this] {
+                const double dpi = scale_factor();
+                float sx, sy, tx, ty;
+                if (!design_viewport_transform(sx, sy, tx, ty))
+                    return UiaClientTransform{dpi, dpi};
+                return UiaClientTransform{sx * dpi, sy * dpi, tx * dpi, ty * dpi};
+            }));
+        else
             publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
     }
 
     ~WinPluginViewHost() override {
+        destroying_ = true;
+        cancel_retry();
         if (hwnd_)
             SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
         invalidate_gpu_surface();
@@ -91,6 +103,7 @@ public:
     }
 
     void detach() override {
+        cancel_retry();
         if (!hwnd_) return;
         SetParent(hwnd_, nullptr);
         SetWindowLongPtrW(hwnd_, GWL_STYLE,
@@ -148,26 +161,74 @@ public:
     std::vector<uint8_t> capture_back_buffer_png() override {
         if (!gpu_ready_ || !gpu_->begin_frame()) return {};
         auto* canvas = skia_->begin_frame();
-        if (!canvas) { gpu_->end_frame(); return {}; }
-        paint_scene(*canvas);
-        skia_->end_frame();
+        // No drawable to wrap: settle the frame through the surface, so the
+        // acquired drawable is not presented as ready and a retry is queued.
+        const auto submitted = canvas ? (paint_scene(*canvas), skia_->end_frame())
+                                      : skia_->last_frame_outcome();
         std::vector<uint8_t> pixels;
         uint32_t width = 0, height = 0;
         const bool ok = skia_->read_current_rgba(pixels, width, height);
-        gpu_->end_frame();
+        // Present through the surface, so a failed native present is
+        // reported and recovered like any other frame.
+        const auto presented = skia_->present_frame(*gpu_, submitted);
+        if (render::settle_frame(presented).request_repaint) repaint();
         if (!ok) return {};
         return render::HeadlessSurface::encode_png({std::move(pixels), width, height});
     }
 
     bool paint() {
+#if SK_MILESTONE >= 160
+        if (retry_.pending()) return false;
+        // Seed from this attempt, never from a previous Skia frame.
+        attempt_outcome_ = render::FrameOutcome::failed;
+        const bool reached_output = paint_once();
+        if (is_attached()) retry_.finish(attempt_outcome_, render::FrameRetry::Clock::now());
+        if (retry_.pending() && !SetTimer(hwnd_, retry_timer_id, 300, nullptr))
+            retry_.cancel();
+        return reached_output;
+    }
+
+    bool paint_once() {
+#endif
         if (!gpu_ready_ || !gpu_->begin_frame()) return false;
         auto* canvas = skia_->begin_frame();
-        if (!canvas) { gpu_->end_frame(); return false; }
+        if (!canvas) {
+#if SK_MILESTONE >= 160
+            // Settle through the surface so the unwrapped drawable is
+            // discarded and recovered, not presented as ready.
+            attempt_outcome_ =
+                skia_->present_frame(*gpu_, skia_->last_frame_outcome());
+#else
+            gpu_->end_frame();
+#endif
+            return false;
+        }
         paint_scene(*canvas);
-        const auto outcome = skia_->end_frame();
-        gpu_->end_frame();
-        if (render::frame_reached_output(outcome)) clear_pending_dirty();
+        const auto outcome = skia_->present_frame(*gpu_, skia_->end_frame());
+#if SK_MILESTONE >= 160
+        attempt_outcome_ = outcome;
+#endif
+        if (render::settle_frame(outcome).retire_damage) clear_pending_dirty();
         return render::frame_reached_output(outcome);
+    }
+
+    static constexpr UINT_PTR retry_timer_id = 1;
+
+    void cancel_retry() {
+#if SK_MILESTONE >= 160
+        if (hwnd_) KillTimer(hwnd_, retry_timer_id);
+        retry_.cancel();
+#endif
+    }
+
+    void handle_retry_timer() {
+#if SK_MILESTONE >= 160
+        if (!is_attached()) { cancel_retry(); return; }
+        // Windows may deliver a timer early or leave an old message queued.
+        if (!retry_.take_due(render::FrameRetry::Clock::now())) return;
+        KillTimer(hwnd_, retry_timer_id);
+        paint();
+#endif
     }
 
     void handle_size_message() {
@@ -185,15 +246,26 @@ public:
         repaint();
     }
 
+    LRESULT handle_get_object(HWND hwnd, WPARAM wparam, LPARAM lparam) {
+        return vellum_uia_handle_wm_getobject(accessibility_.get(), hwnd, wparam, lparam);
+    }
+
+    void handle_window_destroyed() {
+        cancel_retry();
+        hwnd_ = nullptr;
+        accessibility_.release();
+    }
+
+    bool is_destroying() const { return destroying_; }
+
 private:
     bool has_design_viewport() const {
         return design_width_ > 0.0f && design_height_ > 0.0f;
     }
 
     float scale_factor() const {
-        const UINT dpi = hwnd_ ? GetDpiForWindow(hwnd_) : USER_DEFAULT_SCREEN_DPI;
-        return static_cast<float>(dpi ? dpi : USER_DEFAULT_SCREEN_DPI) /
-               static_cast<float>(USER_DEFAULT_SCREEN_DPI);
+        const UINT dpi = hwnd_ ? GetDpiForWindow(hwnd_) : 0;
+        return dpi ? static_cast<float>(dpi) / 96.0f : 1.0f;
     }
 
     void ensure_surface() {
@@ -260,12 +332,18 @@ private:
         canvas.restore_to_count(saved);
     }
 
+#if SK_MILESTONE >= 160
+    render::FrameRetry retry_;
+    render::FrameOutcome attempt_outcome_ = render::FrameOutcome::failed;
+#endif
     View& root_;
     HWND hwnd_ = nullptr;
+    AccessibilityRegistration accessibility_;
     Size size_{};
     uint32_t background_rgb_ = kEditorHostClearRgb;
     bool use_gpu_ = false;
     bool gpu_ready_ = false;
+    bool destroying_ = false;
     PresentPolicy present_policy_ = PresentPolicy::nonblocking;
     bool enable_gpu_timing_ = false;
     float design_width_ = 0.0f;
@@ -283,8 +361,16 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         host = static_cast<WinPluginViewHost*>(create->lpCreateParams);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(host));
     }
-    if (host) {
+    if (host && message == WM_NCDESTROY) {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        host->handle_window_destroyed();
+    }
+    if (host && message != WM_NCDESTROY && !host->is_destroying()) {
         switch (message) {
+        case WM_GETOBJECT:
+            if (const auto result = host->handle_get_object(hwnd, wparam, lparam))
+                return result;
+            break;
         case WM_PAINT: {
             PAINTSTRUCT paint{};
             BeginPaint(hwnd, &paint);
@@ -292,6 +378,12 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
             EndPaint(hwnd, &paint);
             return 0;
         }
+        case WM_TIMER:
+            if (wparam == WinPluginViewHost::retry_timer_id) {
+                host->handle_retry_timer();
+                return 0;
+            }
+            break;
         case WM_ERASEBKGND:
             return 1;
         case WM_SIZE:
@@ -300,9 +392,6 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         case WM_DPICHANGED:
             host->handle_dpi_message();
             return 0;
-        case WM_NCDESTROY:
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            break;
         default:
             break;
         }

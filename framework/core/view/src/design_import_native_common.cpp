@@ -87,7 +87,7 @@ std::optional<std::string> css_clip_path_to_svg(const std::string& value,
     auto to_px = [](const std::string& token, float basis) -> std::optional<float> {
         if (token.empty()) return std::nullopt;
         try {
-            const auto number = std::stof(token);
+            const auto number = c_stof(token);
             if (token.find('%') != std::string::npos) return number * 0.01f * basis;
             return number;  // px, or a bare number treated as px
         } catch (const std::exception&) { return std::nullopt; }
@@ -834,7 +834,7 @@ ResolvedNativeNode resolve_node(const IRNode& node,
 std::optional<float> parse_float(std::string_view value) {
     const std::string text(value);
     char* end = nullptr;
-    const float parsed = std::strtof(text.c_str(), &end);
+    const float parsed = c_strtof(text.c_str(), &end);
     if (end == text.c_str()) return std::nullopt;
     while (*end != '\0') {
         if (!std::isspace(static_cast<unsigned char>(*end))) return std::nullopt;
@@ -3047,7 +3047,7 @@ double imported_stepper_step(const IRNode& node) noexcept {
     if (found == node.attributes.end() || found->second.empty()) return 1.0;
     try {
         std::size_t consumed = 0;
-        const double value = std::stod(found->second, &consumed);
+        const double value = c_stod(found->second, &consumed);
         if (consumed == found->second.size() && std::isfinite(value) &&
             value > 0.0)
             return value;

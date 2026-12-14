@@ -84,6 +84,51 @@ class PlatformCmakeTests(unittest.TestCase):
                                       schema="vellum.something-else.v1")
             self.assertNotEqual(self.run_with_root(wrong, "Linux").returncode, 0)
 
+    def test_ios_packaging_requires_the_configured_sdks_record(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for key, sdk, other_sdk in (
+                ("ios-device-arm64", "iphoneos", "iphonesimulator"),
+                ("ios-simulator-arm64", "iphonesimulator", "iphoneos"),
+            ):
+                with self.subTest(key=key):
+                    record = root / key / "record.json"
+                    record.parent.mkdir()
+                    record.write_text(json.dumps({
+                        "schema": "vellum.framework-platform-closure.v1",
+                        "platform": key,
+                        "configure": {"identity": {"system": "iOS", "processor": "arm64"}},
+                    }), encoding="utf-8")
+                    (root / "index.json").write_text(json.dumps({
+                        "schema": "vellum.framework-platform-index.v1",
+                        "platforms": {key: f"provenance/framework/platforms/{key}/record.json"},
+                    }), encoding="utf-8")
+                    configure = (f'set(VELLUM_MIRROR_PLATFORM_RECORD_ROOT "{root}")\n'
+                                 'set(CMAKE_SYSTEM_NAME iOS)\nset(CMAKE_OSX_ARCHITECTURES arm64)\n')
+                    accepted = run_cmake(configure + f"set(CMAKE_OSX_SYSROOT {sdk})\n"
+                                        "vellum_mirror_require_packaging()")
+                    self.assertEqual(accepted.returncode, 0, accepted.stderr)
+                    refused = run_cmake(configure + f"set(CMAKE_OSX_SYSROOT {other_sdk})\n"
+                                       "vellum_mirror_require_packaging()")
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn("requires a verified platform closure", " ".join(refused.stderr.split()))
+
+    def test_ios_planner_arguments_use_the_configured_target_architecture(self) -> None:
+        result = run_cmake('set(CMAKE_SYSTEM_NAME iOS)\nset(CMAKE_SYSTEM_PROCESSOR "")\n'
+                           'set(CMAKE_OSX_ARCHITECTURES arm64)\nset(CMAKE_OSX_SYSROOT iphonesimulator)\n'
+                           'vellum_mirror_platform_args(args)\nmessage(STATUS "ARGS=${args}")')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ARGS=--system;iOS;--processor;arm64;--apple-sdk=iphonesimulator", result.stdout)
+
+    def test_planner_arguments_keep_an_empty_apple_sdk_as_one_argument(self) -> None:
+        # A non-Apple configure has no SDK; a bare "--apple-sdk" followed by an
+        # empty value is dropped by CMake and argparse then rejects the flag.
+        result = run_cmake('set(CMAKE_SYSTEM_NAME Windows)\nset(CMAKE_SYSTEM_PROCESSOR AMD64)\n'
+                           'set(CMAKE_OSX_SYSROOT "")\n'
+                           'vellum_mirror_platform_args(args)\nmessage(STATUS "ARGS=${args}")')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ARGS=--system;Windows;--processor;AMD64;--apple-sdk=", result.stdout)
+
     def test_declared_platforms_name_system_and_processor(self) -> None:
         result = run_cmake('vellum_mirror_declared_platforms(_p)\nmessage(STATUS "P=${_p}")')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -142,22 +187,22 @@ class ConfigureDependsTest(unittest.TestCase):
         )
 
 
-class ExportConsumerScriptTest(unittest.TestCase):
-    def test_script_reaches_the_freebsd_packaging_guard(self) -> None:
-        # A package stand-in exercises the script without building a GPU SDK.
-        # The real platform module must produce the final FreeBSD refusal.
-        repo = MODULE.parents[2]
-        with tempfile.TemporaryDirectory() as tmp:
-            build = Path(tmp)
-            (build / "cmake_install.cmake").write_text('''
+def run_export_consumer(guard: str, host_system: str | None = None) -> subprocess.CompletedProcess:
+    """Runs cmake/RunMirrorExportConsumer.cmake against a package stand-in.
+
+    `guard` is the platform guard at the top of the stand-in VellumConfig.cmake,
+    so a case can model a package that refuses, or fails to refuse, a system.
+    """
+    repo = MODULE.parents[2]
+    with tempfile.TemporaryDirectory() as tmp:
+        build = Path(tmp)
+        (build / "cmake_install.cmake").write_text('''
 file(MAKE_DIRECTORY "${CMAKE_INSTALL_PREFIX}/lib/cmake/Vellum"
     "${CMAKE_INSTALL_PREFIX}/mirror/lib/cmake/VellumMirror")
 file(WRITE "${CMAKE_INSTALL_PREFIX}/mirror/lib/cmake/VellumMirror/VellumMirrorTargets.cmake" "")
 file(WRITE "${CMAKE_INSTALL_PREFIX}/lib/image.stub" "")
 file(WRITE "${CMAKE_INSTALL_PREFIX}/lib/cmake/Vellum/VellumConfig.cmake" [=[
-if(CMAKE_CROSSCOMPILING)
-    message(FATAL_ERROR "unsupported target platform")
-endif()
+''' + guard + '''
 add_library(Vellum::Value INTERFACE IMPORTED)
 add_library(Vellum::SkiaDawnProvider INTERFACE IMPORTED)
 add_library(Vellum::MirrorView_core SHARED IMPORTED)
@@ -169,13 +214,50 @@ set_target_properties(Vellum::MirrorCanvas PROPERTIES
     INTERFACE_LINK_LIBRARIES Vellum::SkiaDawnProvider)
 ]=])
 ''', encoding="utf-8")
-            result = subprocess.run(
-                ["cmake", f"-DVELLUM_BUILD_DIR={build}", "-DVELLUM_INSTALL_LIBDIR=lib",
-                 f"-DVELLUM_SOURCE_DIR={repo}", "-P",
-                 str(repo / "cmake/RunMirrorExportConsumer.cmake")],
-                capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("FreeBSD packaging control: ok", result.stdout)
+        command = ["cmake", f"-DVELLUM_BUILD_DIR={build}", "-DVELLUM_INSTALL_LIBDIR=lib",
+                   f"-DVELLUM_SOURCE_DIR={repo}"]
+        if host_system is not None:
+            command.append(f"-DVELLUM_MIRROR_CONSUMER_HOST_SYSTEM={host_system}")
+        command += ["-P", str(repo / "cmake/RunMirrorExportConsumer.cmake")]
+        return subprocess.run(command, capture_output=True, text=True)
+
+
+REFUSE_EVERY_CROSS_CONSUMER = '''if(CMAKE_CROSSCOMPILING)
+    message(FATAL_ERROR "unsupported target platform")
+endif()'''
+# A package built for Linux accepts a Linux consumer and refuses the rest.
+REFUSE_ALL_BUT_LINUX = '''if(CMAKE_CROSSCOMPILING AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "unsupported target platform")
+endif()'''
+REFUSE_NOTHING = ""
+
+
+class ExportConsumerScriptTest(unittest.TestCase):
+    def test_script_reaches_the_freebsd_packaging_guard(self) -> None:
+        # A package stand-in exercises the script without building a GPU SDK.
+        # The real platform module must produce the final FreeBSD refusal.
+        result = run_export_consumer(REFUSE_EVERY_CROSS_CONSUMER)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("FreeBSD packaging control: ok", result.stdout)
+
+    def test_linux_built_package_accepts_linux_and_refuses_the_others(self) -> None:
+        # Simulates the Linux lane from any host: the Linux platform is the one
+        # the package was built for, so it is not asked to refuse itself.
+        result = run_export_consumer(REFUSE_ALL_BUT_LINUX, host_system="Linux")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("FreeBSD packaging control: ok", result.stdout)
+
+    def test_the_host_system_is_not_asked_to_refuse_itself(self) -> None:
+        # Control: with the Darwin-only skip, a Linux-built package that
+        # accepts Linux consumers is wrongly expected to refuse Linux.
+        result = run_export_consumer(REFUSE_ALL_BUT_LINUX, host_system="Darwin")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not refuse a Linux consumer", result.stdout + result.stderr)
+
+    def test_a_package_that_refuses_nothing_fails_on_a_linux_host(self) -> None:
+        result = run_export_consumer(REFUSE_NOTHING, host_system="Linux")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("package did not refuse a", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

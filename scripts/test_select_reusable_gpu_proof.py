@@ -24,6 +24,11 @@ SPEC = importlib.util.spec_from_file_location("select_reusable_gpu_proof", SCRIP
 assert SPEC and SPEC.loader
 selector = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(selector)
+REPORT_SCRIPT = Path(__file__).with_name("report_gpu_proof_reuse.py")
+REPORT_SPEC = importlib.util.spec_from_file_location("report_gpu_proof_reuse", REPORT_SCRIPT)
+assert REPORT_SPEC and REPORT_SPEC.loader
+reporter = importlib.util.module_from_spec(REPORT_SPEC)
+REPORT_SPEC.loader.exec_module(reporter)
 
 
 REPO = "Generous-Corp/vellum"
@@ -97,10 +102,11 @@ class FakeGitHub:
         assert match, path
         return self.archives[int(match.group(1))]
 
-    def select(self) -> int:
+    def select(self, on_reason=None) -> int:
         return selector.select(
             repository=REPO, tree=TREE, head_sha=HEAD,
             api=self.api, download=self.download, now=lambda: NOW,
+            on_reason=on_reason,
         )
 
 
@@ -113,10 +119,99 @@ class SelectorTests(unittest.TestCase):
     def test_reuses_a_successful_same_tree_pull_request_proof(self) -> None:
         self.assertEqual(FakeGitHub().select(), RUN_ID)
 
+    def test_telemetry_records_acceptance_and_each_declined_candidate(self) -> None:
+        accepted = []
+        self.assertEqual(FakeGitHub().select(accepted.append), RUN_ID)
+        self.assertEqual(accepted, [{"candidate": RUN_ID, "decision": "accept", "reason_code": "reused"}])
+        declined = FakeGitHub()
+        declined.archives[7] = receipt_zip(tree="d" * 40)
+        records = []
+        with self.assertRaises(selector.Decline):
+            declined.select(records.append)
+        self.assertEqual(records, [{
+            "candidate": RUN_ID,
+            "decision": "decline",
+            "reason_code": "receipt_tree_mismatch",
+        }])
+
+    def test_observability_preserves_fixture_decisions(self) -> None:
+        fixtures = (FakeGitHub(), FakeGitHub())
+        fixtures[1].archives[7] = receipt_zip(tree="d" * 40)
+        for github in fixtures:
+            before = None
+            try:
+                before = github.select()
+            except selector.Decline as error:
+                before = (error.code, str(error))
+            after = None
+            try:
+                after = github.select(lambda record: None)
+            except selector.Decline as error:
+                after = (error.code, str(error))
+            self.assertEqual(after, before)
+
     def test_a_different_tree_is_never_reused(self) -> None:
         github = FakeGitHub()
         github.archives[7] = receipt_zip(tree="d" * 40)
         self.assert_declines(github, "receipt tree")
+
+    def test_decline_paths_have_stable_reason_codes(self) -> None:
+        cases = {
+            "fork": ({"head_repository": {"full_name": "someone/vellum"}}, "foreign_head_repository"),
+            "wrong event": ({"event": "merge_group"}, "wrong_event"),
+            "wrong workflow": ({"path": ".github/workflows/other.yml"}, "wrong_workflow"),
+            "wrong head": ({"head_sha": "e" * 40}, "wrong_head"),
+            "old": ({"run_started_at": "2026-11-04T05:59:59Z"}, "age_out_of_range"),
+            "bad job": ({"conclusion": "failure"}, "run_not_successful"),
+        }
+        for name, (change, code) in cases.items():
+            with self.subTest(case=name):
+                github = FakeGitHub()
+                github.runs[0].update(change)
+                records = []
+                with self.assertRaises(selector.Decline):
+                    github.select(records.append)
+                self.assertEqual(records[0]["reason_code"], code)
+
+
+    def test_a_receipt_archive_with_extra_files_is_refused(self) -> None:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as bundle:
+            bundle.writestr(selector.RECEIPT_FILE, "{}")
+            bundle.writestr("other.json", "{}")
+        github = FakeGitHub()
+        github.archives[7] = buffer.getvalue()
+        self.assert_declines(github, "receipt artifact holds")
+
+    def test_the_newest_matching_run_wins_and_older_failures_do_not_block(self) -> None:
+        github = FakeGitHub()
+        older = copy.deepcopy(github.runs[0])
+        older.update(id=RUN_ID - 5, conclusion="failure")
+        github.runs.insert(0, older)
+        self.assertEqual(github.select(), RUN_ID)
+
+    def test_exactly_the_bound_is_still_reused(self) -> None:
+        github = FakeGitHub()
+        github.runs[0]["run_started_at"] = "2026-11-04T06:00:00Z"
+        self.assertEqual(github.select(), RUN_ID)
+
+    def test_other_runs_on_the_head_cannot_page_the_real_one_out(self) -> None:
+        github = FakeGitHub()
+        real = github.runs[0]
+        forks = []
+        for index in range(150):
+            fork = copy.deepcopy(real)
+            fork.update(id=RUN_ID + 1 + index, head_repository={"full_name": "fork/vellum"})
+            forks.append(fork)
+        github.runs = forks + [real]
+        self.assertEqual(github.select(), RUN_ID)
+        self.assertTrue(any("page=2" in query for query in github.queries))
+
+    def test_no_runs_declines(self) -> None:
+        github = FakeGitHub()
+        github.runs = []
+        self.assert_declines(github, "no pull_request run")
+
 
     def test_fork_heads_failed_or_unfinished_runs_are_refused(self) -> None:
         cases = {
@@ -212,43 +307,459 @@ class SelectorTests(unittest.TestCase):
             block = workflow.split(f"      - name: {step}\n", 1)[1].split("\n      - name:", 1)[0]
             self.assertIn("steps.depth.outputs.cheap != 'true'", block, step)
 
-    def test_a_receipt_archive_with_extra_files_is_refused(self) -> None:
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w") as bundle:
-            bundle.writestr(selector.RECEIPT_FILE, "{}")
-            bundle.writestr("other.json", "{}")
-        github = FakeGitHub()
-        github.archives[7] = buffer.getvalue()
-        self.assert_declines(github, "receipt artifact holds")
 
-    def test_the_newest_matching_run_wins_and_older_failures_do_not_block(self) -> None:
+def telemetry_zip(**changes) -> bytes:
+    payload = {
+        "schema": reporter.TELEMETRY_SCHEMA,
+        "event": "merge_group",
+        "repository": REPO,
+        "merge_group_sha": HEAD,
+        "run_id": 99,
+        "run_attempt": 1,
+        "job": "gpu-macos-arm64",
+        "records": [
+            {"candidate": RUN_ID, "decision": "decline", "reason_code": "receipt_missing"},
+            {"candidate": RUN_ID, "decision": "accept", "reason_code": "reused"},
+        ],
+    }
+    payload.update(changes)
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr(reporter.TELEMETRY_FILE, json.dumps(payload))
+    return archive.getvalue()
+
+
+class FakeReportGitHub:
+    """Merge-group runs (newest first) paged like the real endpoint."""
+
+    def __init__(self, runs, artifacts=None, archives=None) -> None:
+        self.runs = runs
+        self.artifacts = artifacts or {}
+        self.archives = archives or {}
+        self.queries: list[str] = []
+
+    def api(self, path):
+        self.queries.append(path)
+        if "workflows/gpu-macos.yml/runs" in path:
+            assert "event=merge_group" in path
+            per_page = int(re.search(r"per_page=(\d+)", path).group(1))
+            assert per_page <= 100, path
+            page = int(re.search(r"[?&]page=(\d+)", path).group(1))
+            return {"workflow_runs": self.runs[(page - 1) * per_page:page * per_page]}
+        run_id = int(re.search(r"/runs/(\d+)/artifacts", path).group(1))
+        found = self.artifacts.get(run_id, [])
+        name = re.search(r"[?&]name=([^&]+)", path)
+        if name:
+            found = [a for a in found if a["name"] == name.group(1)]
+        return {"artifacts": found}
+
+    def download(self, path):
+        return self.archives[int(re.search(r"/artifacts/(\d+)/zip", path).group(1))]
+
+    def report(self, runs=1):
+        return reporter.report(repository=REPO, runs=runs, api=self.api, download=self.download)
+
+
+def merge_run(run_id=99, attempt=1):
+    return {"id": run_id, "run_attempt": attempt, "head_sha": HEAD}
+
+
+def telemetry_artifact(artifact_id, attempt=1, run_id=99, job=reporter.TELEMETRY_JOB):
+    return {
+        "id": artifact_id, "expired": False, "workflow_run": {"id": run_id},
+        "name": f"{reporter.ARTIFACT_PREFIX}{job}-attempt-{attempt}",
+    }
+
+
+class ReportTests(unittest.TestCase):
+    def test_report_tallies_recent_merge_group_artifacts(self) -> None:
+        github = FakeReportGitHub(
+            [merge_run()], {99: [telemetry_artifact(12)]}, {12: telemetry_zip()})
+        result = github.report()
+        self.assertEqual(result["reason_codes"], {"receipt_missing": 1, "reused": 1})
+        self.assertEqual(result["decisions"], {"accept": 1, "decline": 1})
+        self.assertEqual(result["artifacts_read"], 1)
+        self.assertEqual(result["problems"], [])
+
+    def test_a_window_larger_than_one_page_is_read_across_pages(self) -> None:
+        runs = [merge_run(1000 - index) for index in range(250)]
+        github = FakeReportGitHub(runs)
+        result = github.report(runs=135)
+        self.assertEqual(result["runs_read"], 135)
+        self.assertEqual(result["run_ids"], [1000 - index for index in range(135)])
+        run_queries = [q for q in github.queries if "workflows/gpu-macos.yml/runs" in q]
+        self.assertEqual(len(run_queries), 2)
+        self.assertIn("page=2", run_queries[1])
+
+    def test_a_short_history_stops_paging(self) -> None:
+        github = FakeReportGitHub([merge_run(1000 - index) for index in range(120)])
+        self.assertEqual(github.report(runs=500)["runs_read"], 120)
+        self.assertEqual(len([q for q in github.queries if "gpu-macos.yml/runs" in q]), 2)
+
+    def test_a_rerun_that_changed_the_decision_counts_only_the_current_attempt(self) -> None:
+        earlier = telemetry_zip(run_attempt=1, records=[
+            {"candidate": RUN_ID, "decision": "decline", "reason_code": "receipt_missing"}])
+        current = telemetry_zip(run_attempt=2, records=[
+            {"candidate": RUN_ID, "decision": "accept", "reason_code": "reused"}])
+        github = FakeReportGitHub(
+            [merge_run(attempt=2)],
+            {99: [telemetry_artifact(1, attempt=1), telemetry_artifact(2, attempt=2)]},
+            {1: earlier, 2: current},
+        )
+        result = github.report()
+        self.assertEqual(result["reason_codes"], {"reused": 1})
+        self.assertEqual(result["decisions"], {"accept": 1})
+        self.assertEqual(result["artifacts_not_current"], 0)
+
+    def test_a_payload_for_another_repository_run_or_head_is_not_counted(self) -> None:
+        for change in ({"repository": "x/y"}, {"run_id": 5}, {"merge_group_sha": "e" * 40},
+                       {"run_attempt": None}, {"run_attempt": True}, {"run_id": True},
+                       {"job": "decide"}, {"event": "pull_request"}):
+            with self.subTest(change=change):
+                github = FakeReportGitHub(
+                    [merge_run()], {99: [telemetry_artifact(12)]}, {12: telemetry_zip(**change)})
+                result = github.report()
+                self.assertEqual(result["reason_codes"], {})
+                self.assertEqual(result["artifacts_not_current"], 1)
+
+    def test_a_malformed_record_or_artifact_is_named_and_does_not_abort(self) -> None:
+        bad_records = telemetry_zip(records=[
+            "text", {"decision": ["x"], "reason_code": "a"},
+            {"decision": "decline", "reason_code": "receipt_missing", "candidate": "7"},
+            {"candidate": RUN_ID, "decision": "accept", "reason_code": "reused"},
+        ])
+        github = FakeReportGitHub(
+            [merge_run()],
+            {99: [telemetry_artifact(12)], 98: [telemetry_artifact(13, run_id=98)],
+             97: [telemetry_artifact(14, run_id=97)]},
+            {12: bad_records, 13: b"not a zip", 14: telemetry_zip(run_id=97, records=[])},
+        )
+        github.runs = [merge_run(99), merge_run(98), merge_run(97)]
+        result = github.report(runs=3)
+        self.assertEqual(result["reason_codes"], {"reused": 1})
+        self.assertEqual(
+            sorted((p["artifact_id"], p.get("record")) for p in result["problems"]),
+            [(12, 0), (12, 1), (12, 2), (13, None)],
+        )
+
+    def test_a_non_object_artifact_payload_is_a_named_problem(self) -> None:
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr(reporter.TELEMETRY_FILE, "[]")
+        github = FakeReportGitHub([merge_run()], {99: [telemetry_artifact(12)]}, {12: archive.getvalue()})
+        self.assertEqual([p["artifact_id"] for p in github.report()["problems"]], [12])
+
+
+    def test_telemetry_beyond_the_first_artifact_page_is_still_found(self) -> None:
+        # Run 99 holds 150 unrelated artifacts before the telemetry one; the
+        # report asks for the exact current-attempt name, so it is found.
+        noise = [{"id": 1000 + i, "name": f"other-{i}", "expired": False} for i in range(150)]
+        github = FakeReportGitHub(
+            [merge_run()], {99: noise + [telemetry_artifact(12)]}, {12: telemetry_zip()})
+        result = github.report()
+        self.assertEqual(result["reason_codes"], {"receipt_missing": 1, "reused": 1})
+        self.assertEqual(result["runs_without_telemetry"], [])
+
+    def test_a_run_without_current_telemetry_is_listed(self) -> None:
+        github = FakeReportGitHub([merge_run(99), merge_run(98, attempt=2)], {
+            99: [telemetry_artifact(12)], 98: [telemetry_artifact(13, attempt=1, run_id=98)]},
+            {12: telemetry_zip(), 13: telemetry_zip(run_id=98)})
+        result = github.report(runs=2)
+        self.assertEqual(result["runs_without_telemetry"], [98])
+        self.assertEqual(result["artifacts_read"], 1)
+
+    def test_a_missing_collection_is_an_error_not_an_empty_tally(self) -> None:
+        for broken in ("workflows/gpu-macos.yml/runs", "/artifacts"):
+            with self.subTest(broken):
+                github = FakeReportGitHub([merge_run()], {99: [telemetry_artifact(12)]}, {12: telemetry_zip()})
+                original = github.api
+                def api(path, original=original, broken=broken):
+                    return {} if broken in path else original(path)
+                with self.assertRaises(ValueError):
+                    reporter.report(repository=REPO, runs=1, api=api, download=github.download)
+
+    def test_a_duplicate_current_artifact_is_counted_for_neither(self) -> None:
+        github = FakeReportGitHub(
+            [merge_run()], {99: [telemetry_artifact(12), telemetry_artifact(13)]},
+            {12: telemetry_zip(), 13: telemetry_zip()})
+        result = github.report()
+        self.assertEqual(result["reason_codes"], {})
+        self.assertEqual(len(result["problems"]), 1)
+
+    def test_an_unsupported_decision_is_a_named_problem(self) -> None:
+        github = FakeReportGitHub([merge_run()], {99: [telemetry_artifact(12)]}, {12: telemetry_zip(records=[
+            {"candidate": None, "decision": "maybe", "reason_code": "x"}])})
+        result = github.report()
+        self.assertEqual(result["decisions"], {})
+        self.assertEqual([p["record"] for p in result["problems"]], [0])
+
+    def test_a_boolean_run_id_candidate_is_emitted_as_null_and_reported(self) -> None:
         github = FakeGitHub()
+        github.runs[0]["id"] = True
+        records = []
+        with self.assertRaises(selector.Decline):
+            github.select(on_reason=records.append)
+        self.assertEqual(records, [{"candidate": None, "decision": "decline", "reason_code": "invalid_run_id"}])
+        stored = FakeReportGitHub([merge_run()], {99: [telemetry_artifact(12)]},
+                                  {12: telemetry_zip(records=records)})
+        result = stored.report()
+        self.assertEqual(result["reason_codes"], {"invalid_run_id": 1})
+        self.assertEqual(result["problems"], [])
+
+
+class MainTelemetryTests(unittest.TestCase):
+    """Telemetry is best effort: it can never change what the selector decides."""
+
+    def run_main(self, github, telemetry, *, decline=False):
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest import mock
+        stdout, stderr = io.StringIO(), io.StringIO()
+        argv = ["--repository", REPO, "--merge-group-sha", "f" * 40,
+                "--run-id", "7", "--run-attempt", "2", "--job", "gpu-macos-arm64"]
+        if telemetry is not None:
+            argv += ["--telemetry-file", str(telemetry)]
+        with mock.patch.object(selector, "queue_commit", return_value=(TREE, HEAD)), \
+             mock.patch.object(selector, "gh_api", github.api), \
+             mock.patch.object(selector, "gh_download", github.download), \
+             mock.patch.object(selector, "datetime") as clock, \
+             redirect_stdout(stdout), redirect_stderr(stderr):
+            clock.now.return_value = NOW
+            clock.strptime = datetime.strptime
+            status = selector.main(argv)
+        return status, stdout.getvalue()
+
+    def fixtures(self):
+        accept = FakeGitHub()
+        declined = FakeGitHub()
+        declined.archives[7] = receipt_zip(tree="d" * 40)
+        return accept, declined
+
+    def test_an_unwritable_telemetry_destination_keeps_status_and_stdout(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            blocked = Path(directory) / "missing-dir" / "t.json"
+            for github, expected in zip(self.fixtures(), ((0, f"{RUN_ID}\n"), (selector.NO_REUSE, ""))):
+                with self.subTest(expected=expected):
+                    self.assertEqual(self.run_main(github, blocked), expected)
+                    self.assertEqual(self.run_main(github, None), expected)
+                    # A directory where the file should go is just as unwritable.
+                    self.assertEqual(self.run_main(github, Path(directory)), expected)
+
+    def test_telemetry_binds_the_run_attempt_and_records(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "t.json"
+            self.assertEqual(self.run_main(FakeGitHub(), target), (0, f"{RUN_ID}\n"))
+            payload = json.loads(target.read_text())
+            self.assertEqual(
+                (payload["run_id"], payload["run_attempt"], payload["job"], payload["repository"],
+                 payload["merge_group_sha"]), (7, 2, "gpu-macos-arm64", REPO, "f" * 40))
+            self.assertEqual(payload["records"][0]["reason_code"], "reused")
+
+    def test_a_lost_candidate_and_operation_are_recorded_without_reuse(self) -> None:
+        def failing(path, operation):
+            github = FakeGitHub()
+            original = github.api
+            def api(value):
+                if operation in value:
+                    raise RuntimeError("boom")
+                return original(value)
+            github.api = api
+            return github
+        with tempfile.TemporaryDirectory() as directory:
+            for fragment, operation in (("/jobs?", "list_jobs"), ("/artifacts?", "list_artifacts")):
+                with self.subTest(operation=operation):
+                    target = Path(directory) / f"{operation}.json"
+                    self.assertEqual(self.run_main(failing(None, fragment), target), (selector.NO_REUSE, ""))
+                    self.assertEqual(json.loads(target.read_text())["records"], [{
+                        "candidate": RUN_ID, "decision": "decline",
+                        "reason_code": "api_error", "operation": operation}])
+            github = FakeGitHub()
+            def download(path):
+                raise OSError("down")
+            github.download = download
+            target = Path(directory) / "download.json"
+            self.assertEqual(self.run_main(github, target), (selector.NO_REUSE, ""))
+            self.assertEqual(json.loads(target.read_text())["records"], [{
+                "candidate": RUN_ID, "decision": "decline",
+                "reason_code": "api_error", "operation": "download_receipt"}])
+            github = FakeGitHub()
+            github.api = lambda path: (_ for _ in ()).throw(RuntimeError("down"))
+            target = Path(directory) / "runs.json"
+            self.assertEqual(self.run_main(github, target), (selector.NO_REUSE, ""))
+            self.assertEqual(json.loads(target.read_text())["records"], [{
+                "candidate": None, "decision": "decline",
+                "reason_code": "api_error", "operation": "list_runs"}])
+
+    def test_an_undecodable_receipt_is_not_reported_as_an_api_error(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            for name, archive in (("zip", b"not a zip"), ("json", zipped(selector.RECEIPT_FILE, b"{"))):
+                with self.subTest(name):
+                    github = FakeGitHub()
+                    github.archives[7] = archive
+                    target = Path(directory) / f"{name}.json"
+                    self.assertEqual(self.run_main(github, target), (selector.NO_REUSE, ""))
+                    self.assertEqual(json.loads(target.read_text())["records"], [{
+                        "candidate": RUN_ID, "decision": "decline",
+                        "reason_code": "receipt_undecodable", "operation": "decode_receipt"}])
+
+    def test_a_lost_candidate_still_ends_the_selection_as_before(self) -> None:
+        # Decision parity: an operation failure on the newest run must not let
+        # an older run be accepted in its place.
+        github = FakeGitHub()
+        older_id = RUN_ID - 5
         older = copy.deepcopy(github.runs[0])
-        older.update(id=RUN_ID - 5, conclusion="failure")
-        github.runs.insert(0, older)
-        self.assertEqual(github.select(), RUN_ID)
+        older["id"] = older_id
+        github.runs.append(older)
+        github.jobs[older_id] = github.jobs[RUN_ID]
+        # The older candidate has its own artifact and a receipt that names it.
+        github.artifacts[older_id] = [
+            dict(github.artifacts[RUN_ID][0], id=8, workflow_run={"id": older_id})]
+        github.archives[8] = receipt_zip(run_id=older_id)
+        # Positive control: with the newest run gone, the older one is accepted.
+        newest = github.runs.pop(0)
+        self.assertEqual(github.select(), older_id)
+        github.runs.insert(0, newest)
+        original = github.api
+        checked: list[str] = []
+        def api(path):
+            checked.append(path)
+            if f"/runs/{RUN_ID}/jobs" in path:
+                raise RuntimeError("boom")
+            return original(path)
+        github.api = api
+        with self.assertRaises(selector.OperationFailed):
+            github.select()
+        self.assertFalse(any(f"/runs/{older_id}/" in path for path in checked))
 
-    def test_exactly_the_bound_is_still_reused(self) -> None:
-        github = FakeGitHub()
-        github.runs[0]["run_started_at"] = "2026-11-04T06:00:00Z"
-        self.assertEqual(github.select(), RUN_ID)
 
-    def test_other_runs_on_the_head_cannot_page_the_real_one_out(self) -> None:
-        github = FakeGitHub()
-        real = github.runs[0]
-        forks = []
-        for index in range(150):
-            fork = copy.deepcopy(real)
-            fork.update(id=RUN_ID + 1 + index, head_repository={"full_name": "fork/vellum"})
-            forks.append(fork)
-        github.runs = forks + [real]
-        self.assertEqual(github.select(), RUN_ID)
-        self.assertTrue(any("page=2" in query for query in github.queries))
+def zipped(name: str, data: bytes) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        bundle.writestr(name, data)
+    return buffer.getvalue()
 
-    def test_no_runs_declines(self) -> None:
+
+QUEUE_CODES = {
+    "git_error", "head_mismatch", "invalid_merge_group_sha", "malformed_object_id",
+    "wrong_parent_count",
+}
+
+
+class ReasonCodeTests(unittest.TestCase):
+    """Every way a reuse is refused names which key input differed."""
+
+    def code_for(self, github) -> str:
+        records = []
+        with self.assertRaises((selector.Decline, selector.OperationFailed)):
+            github.select(records.append)
+        self.assertTrue(records)
+        return records[-1]["reason_code"]
+
+    def test_each_code_is_emitted_by_its_own_case(self) -> None:
+        def mutate_run(**change):
+            def apply(github):
+                github.runs[0].update(change)
+            return apply
+        def mutate_receipt(**change):
+            def apply(github):
+                github.archives[7] = receipt_zip(**change)
+            return apply
+        def job(**change):
+            def apply(github):
+                github.jobs[RUN_ID][0].update(change)
+            return apply
+        cases = {
+            "no_candidate": lambda g: g.runs.clear(),
+            "invalid_run_id": mutate_run(id=True),
+            "invalid_attempt": mutate_run(run_attempt=True),
+            "invalid_start_time": mutate_run(run_started_at="yesterday"),
+            "age_out_of_range": mutate_run(run_started_at="2026-11-04T05:59:59Z"),
+            "wrong_event": mutate_run(event="merge_group"),
+            "wrong_workflow": mutate_run(path=".github/workflows/other.yml"),
+            "wrong_head": mutate_run(head_sha="e" * 40),
+            "foreign_head_repository": mutate_run(head_repository={"full_name": "x/y"}),
+            "run_not_successful": mutate_run(conclusion="failure"),
+            "proof_job_count": lambda g: g.jobs[RUN_ID].pop(),
+            "proof_job_not_successful": job(conclusion="failure"),
+            "receipt_missing": lambda g: g.artifacts.update({RUN_ID: []}),
+            "receipt_shape": lambda g: g.archives.update({7: zipped("other.json", b"{}")}),
+            "receipt_schema_mismatch": mutate_receipt(schema="v0"),
+            "receipt_event_mismatch": mutate_receipt(event="merge_group"),
+            "receipt_repository_mismatch": mutate_receipt(repository="x/y"),
+            "receipt_run_id_mismatch": mutate_receipt(run_id=1),
+            "receipt_tree_mismatch": mutate_receipt(tree="d" * 40),
+            "receipt_undecodable": lambda g: g.archives.update({7: b"junk"}),
+        }
+        for code, mutate in cases.items():
+            with self.subTest(code=code):
+                github = FakeGitHub()
+                mutate(github)
+                self.assertEqual(self.code_for(github), code)
+        # Every code the source can emit is exercised by a case here or in the
+        # tests named below; a new or renamed code fails this until it is tested.
+        elsewhere = {
+            "api_error", "api_shape", "git_error", "head_mismatch", "invalid_merge_group_sha",
+            "malformed_object_id", "no_reusable_proof", "too_many_candidates",
+            "wrong_parent_count",
+        }
+        source = SCRIPT.read_text(encoding="utf-8")
+        emitted = set(re.findall(r'decline\(\s*"([a-z_]+)"', source))
+        emitted |= {f"receipt_{key}_mismatch" for key in ("schema", "event", "repository", "run_id", "tree")}
+        emitted |= set(re.findall(r'code: str = "([a-z_]+)"', source))
+        emitted |= set(re.findall(r'code="([a-z_]+)"', source))
+        self.assertEqual(emitted - elsewhere, set(cases))
+        self.assertEqual(elsewhere, QUEUE_CODES | {
+            "api_error", "api_shape", "no_reusable_proof", "too_many_candidates"})
+
+    def test_a_malformed_api_response_keeps_the_candidate_and_is_not_an_api_error(self) -> None:
+        for name, mutate, operation in (
+            ("jobs not an object", lambda g: g.jobs.update({RUN_ID: []}), "list_jobs"),
+            ("job not an object", lambda g: g.jobs.update({RUN_ID: ["x"]}), "list_jobs"),
+            ("artifacts not an object", lambda g: g.artifacts.update({RUN_ID: "x"}), "list_artifacts"),
+        ):
+            with self.subTest(name):
+                github = FakeGitHub()
+                mutate(github)
+                original = github.api
+                def api(path, original=original, github=github):
+                    value = original(path)
+                    if "/jobs?" in path and github.jobs[RUN_ID] == []:
+                        return []
+                    if "/artifacts?" in path and github.artifacts[RUN_ID] == "x":
+                        return "x"
+                    return value
+                github.api = api
+                records = []
+                with self.assertRaises(selector.OperationFailed):
+                    github.select(records.append)
+                self.assertEqual(records, [{
+                    "candidate": RUN_ID, "decision": "decline",
+                    "reason_code": "api_shape", "operation": operation}])
+
+    def test_a_malformed_run_listing_is_recorded_as_api_shape(self) -> None:
         github = FakeGitHub()
-        github.runs = []
-        self.assert_declines(github, "no pull_request run")
+        github.runs = ["not a run"]
+        records = []
+        with self.assertRaises(selector.OperationFailed):
+            github.select(records.append)
+        self.assertEqual(records, [{
+            "candidate": None, "decision": "decline",
+            "reason_code": "api_shape", "operation": "list_runs"}])
+
+    def test_too_many_candidates_is_a_code(self) -> None:
+        github = FakeGitHub()
+        github.runs = [dict(github.runs[0], id=RUN_ID + n) for n in range(1000)]
+        records = []
+        with self.assertRaises(selector.Decline) as caught:
+            github.select(records.append)
+        self.assertEqual(caught.exception.code, "too_many_candidates")
+        self.assertEqual(records[-1]["reason_code"], "too_many_candidates")
+
+    def test_a_single_decline_with_other_candidates_ends_in_no_reusable_proof(self) -> None:
+        github = FakeGitHub()
+        github.runs[0]["conclusion"] = "failure"
+        with self.assertRaises(selector.Decline) as caught:
+            github.select()
+        self.assertEqual(caught.exception.code, "no_reusable_proof")
 
 
 class QueueCommitTests(unittest.TestCase):
@@ -296,6 +807,40 @@ class QueueCommitTests(unittest.TestCase):
             selector.queue_commit(self.root, "f" * 40)
         with self.assertRaisesRegex(selector.Decline, "full lowercase SHA"):
             selector.queue_commit(self.root, "HEAD")
+
+    def test_every_queue_commit_refusal_has_its_own_code(self) -> None:
+        from unittest import mock
+        head = self.git("rev-parse", "HEAD")
+        def code(call) -> str:
+            with self.assertRaises(selector.Decline) as caught:
+                call()
+            return caught.exception.code
+        self.assertEqual(code(lambda: selector.queue_commit(self.root, "HEAD")), "invalid_merge_group_sha")
+        self.assertEqual(code(lambda: selector.queue_commit(self.root, "f" * 40)), "head_mismatch")
+        self.assertEqual(code(lambda: selector.queue_commit(self.root, head)), "wrong_parent_count")
+        with tempfile.TemporaryDirectory() as empty:
+            self.assertEqual(code(lambda: selector.queue_commit(Path(empty), head)), "git_error")
+        self.git("merge", "-q", "--no-ff", "-m", "queue", "topic")
+        merged = self.git("rev-parse", "HEAD")
+        real = selector.git
+        def malformed(root, *arguments):
+            return "zz" if arguments[:2] == ("rev-parse", "HEAD^{tree}") else real(root, *arguments)
+        with mock.patch.object(selector, "git", malformed):
+            self.assertEqual(code(lambda: selector.queue_commit(self.root, merged)), "malformed_object_id")
+
+    def test_an_unexpected_error_is_recorded_as_api_error_and_runs_the_full_proof(self) -> None:
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest import mock
+        target = self.root / "telemetry.json"
+        stdout = io.StringIO()
+        with mock.patch.object(selector, "queue_commit", side_effect=RuntimeError("boom")), \
+             redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+            status = selector.main([
+                "--repository", REPO, "--merge-group-sha", "f" * 40,
+                "--telemetry-file", str(target)])
+        self.assertEqual((status, stdout.getvalue()), (selector.NO_REUSE, ""))
+        self.assertEqual(json.loads(target.read_text())["records"], [{
+            "candidate": None, "decision": "decline", "reason_code": "api_error"}])
 
     def test_main_declines_with_exit_3_and_prints_nothing(self) -> None:
         head = self.git("rev-parse", "HEAD")
@@ -362,6 +907,7 @@ UNGATED_GPU_STEPS = {"Fetch and verify the pinned Pulp view-audio archive"}
 # Runs only when a proof is reused: the external-state checks the reused run
 # performed against the world as it was then.
 RECHECK_STEP = "Re-check the external state a reused proof read"
+TELEMETRY_STEP = "Upload GPU proof reuse telemetry"
 AGREE_STEP = "Agree with the early decision"
 STERILE_GATE = (
     "needs.gpu-macos-arm64.outputs.unaffected != 'true' && "
@@ -412,6 +958,7 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
                      list(STERILE_VM_LEADING_STEPS))
     steps = steps[len(STERILE_VM_LEADING_STEPS):]
     names = [name for name, _ in steps]
+    names = [name for name in names if name != TELEMETRY_STEP]
     reuse = names.index("Reuse an identical-tree proof")
     test.assertEqual(
         dict(steps)[names[reuse]],
@@ -427,6 +974,13 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
             continue
         if name == RECHECK_STEP:
             test.assertEqual(condition, "steps.reuse.outputs.run_id != ''", name)
+            continue
+        if name == TELEMETRY_STEP:
+            test.assertEqual(
+                condition,
+                "always() && github.event_name == 'merge_group' && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true'",
+                name,
+            )
             continue
         if name == "Refuse to build off a Mac":
             # Fails a build that would run off a Mac; it proves nothing.
@@ -559,6 +1113,26 @@ class WorkflowWiringTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     assert_sdk_mismatch_wiring(self, mutated)
 
+    def test_a_telemetry_upload_failure_cannot_fail_the_proof_job(self) -> None:
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assert_telemetry_upload_is_nonblocking(text)
+        mutated = text.replace(
+            "        # Telemetry only: an upload failure must never fail the proof job.\n"
+            "        continue-on-error: true\n", "", 1)
+        self.assertNotEqual(mutated, text)
+        with self.assertRaises(AssertionError):
+            self.assert_telemetry_upload_is_nonblocking(mutated)
+
+    def assert_telemetry_upload_is_nonblocking(self, text: str) -> None:
+        block = text.split(f"      - name: {TELEMETRY_STEP}\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("\n        continue-on-error: true\n", "\n" + block)
+        self.assertIn("name: vellum-gpu-proof-reuse-${{ github.job }}-attempt-${{ github.run_attempt }}", block)
+
+    def test_neither_reuse_step_runs_the_selector_from_the_candidate_checkout(self) -> None:
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertNotIn("python3 -I scripts/select_reusable_gpu_proof.py", text)
+        self.assertEqual(text.count('git show "$tip:scripts/select_reusable_gpu_proof.py"'), 2)
+
     def test_every_proof_step_is_skipped_only_by_a_reuse_decision(self) -> None:
         assert_reuse_wiring(self, WORKFLOW.read_text(encoding="utf-8"))
 
@@ -641,51 +1215,124 @@ class WrapperTests(unittest.TestCase):
 
     def run_wrapper(
         self, stdout: str, status: int, event: str = "merge_group",
-        script: str = "select_reusable_gpu_proof.py",
-    ) -> str:
+        script: str = "select_reusable_gpu_proof.py", trusted: bool = True,
+        tip: str = "ancestor", trusted_body: str | None = None,
+    ) -> tuple[str, dict]:
+        """Run the reuse step; return (GITHUB_OUTPUT, details).
+
+        A merge-group selector is read from main's tip. The checkout's own
+        copy always prints a different ID, so a run that used it is visible.
+        """
+        def fake(identifier: str, body_status: int, extra: str = "") -> str:
+            return (
+                "import json, os, sys\n"
+                f"{extra}\n"
+                "open(os.environ['ARGV_LOG'], 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                f"sys.stdout.write({identifier!r})\n"
+                f"sys.exit({body_status})\n"
+            )
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            subprocess.run(["git", "init", "-q", str(root)], check=True)
-            subprocess.run(
-                ["git", "-C", str(root), "-c", "user.email=t@example.invalid", "-c", "user.name=t",
-                 "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x"],
-                check=True,
-            )
-            head = subprocess.run(
-                ["git", "-C", str(root), "rev-parse", "HEAD"],
-                check=True, text=True, capture_output=True,
-            ).stdout.strip()
+            root = Path(directory) / "repo"
+            temp = Path(directory) / "runner-temp"
+            root.mkdir()
+            temp.mkdir()
+
+            def git(*arguments: str) -> str:
+                return subprocess.run(
+                    ["git", "-C", str(root), "-c", "user.email=t@example.invalid", "-c", "user.name=t",
+                     "-c", "commit.gpgsign=false", *arguments],
+                    check=True, text=True, capture_output=True,
+                ).stdout.strip()
+
+            git("init", "-q")
             (root / "scripts").mkdir()
-            (root / "scripts" / script).write_text(
-                "import sys\n"
-                f"sys.stdout.write({stdout!r})\n"
-                f"sys.exit({status})\n"
-            )
-            output = root / "github_output"
+            trusted_text = trusted_body if trusted_body is not None else fake(stdout, status)
+            (root / "scripts" / script).write_text(trusted_text if trusted else "pass\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "main tip")
+            main_tip = git("rev-parse", "HEAD")
+            if tip != "missing":
+                git("update-ref", "refs/remotes/origin/main", main_tip)
+            if event == "merge_group":
+                # The candidate's own checkout carries a different selector.
+                (root / "scripts" / script).write_text(fake("999\n", 0))
+                git("add", "-A")
+            git("commit", "-q", "--allow-empty", "-m", "candidate")
+            if tip == "equal":
+                git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+            elif tip == "unrelated":
+                git("checkout", "-q", "--orphan", "other")
+                git("commit", "-q", "--allow-empty", "-m", "other")
+                git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+                git("checkout", "-q", "-f", "master" if git("branch", "--list", "master") else "main")
+            head = git("rev-parse", "HEAD")
+            output = temp / "github_output"
             output.write_text("")
+            log = temp / "argv.log"
             environment = dict(
-                os.environ, GITHUB_OUTPUT=str(output), GITHUB_SHA=head,
+                os.environ, GITHUB_OUTPUT=str(output), GITHUB_SHA=head, RUNNER_TEMP=str(temp),
                 GITHUB_EVENT_NAME=event, GITHUB_REPOSITORY=REPO, GITHUB_SERVER_URL="https://github.com",
+                GITHUB_JOB="gpu-macos-arm64", GITHUB_RUN_ID="55", GITHUB_RUN_ATTEMPT="3",
+                ARGV_LOG=str(log),
             )
             completed = subprocess.run(
                 ["bash", "-e", "-c", reuse_step_script(WORKFLOW.read_text(encoding="utf-8"))],
                 cwd=root, env=environment, capture_output=True, text=True,
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
-            return output.read_text()
+            telemetry = temp / "gpu-proof-reuse.json"
+            return output.read_text(), {
+                "argv": [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else [],
+                "telemetry": json.loads(telemetry.read_text()) if telemetry.exists() else None,
+                "stdout": completed.stdout,
+            }
 
     def test_one_positive_id_is_the_only_reuse(self) -> None:
-        self.assertEqual(self.run_wrapper("41000\n", 0), "run_id=41000\n")
+        self.assertEqual(self.run_wrapper("41000\n", 0)[0], "run_id=41000\n")
+
+    def test_the_selector_comes_from_main_not_the_candidate_checkout(self) -> None:
+        # The checkout's copy prints 999; only main's copy may decide.
+        self.assertEqual(self.run_wrapper("41000\n", 0)[0], "run_id=41000\n")
+        self.assertEqual(self.run_wrapper("", 3)[0], "")
+
+    def test_without_a_verified_main_tip_the_full_proof_runs(self) -> None:
+        for tip in ("missing", "equal", "unrelated"):
+            with self.subTest(tip=tip):
+                output, details = self.run_wrapper("41000\n", 0, tip=tip)
+                self.assertEqual(output, "")
+                self.assertEqual(details["argv"], [])
+                self.assertEqual(
+                    [r["reason_code"] for r in (details["telemetry"] or {"records": []})["records"]],
+                    ["trusted_selector_unavailable"])
+                self.assertEqual(details["telemetry"]["run_attempt"], 3)
+                self.assertEqual(details["telemetry"]["run_id"], 55)
+
+    def test_telemetry_flags_are_passed_only_to_a_selector_that_has_them(self) -> None:
+        _, old = self.run_wrapper("41000\n", 0)
+        self.assertEqual(len(old["argv"]), 1)
+        self.assertNotIn("--telemetry-file", old["argv"][0])
+        body = (
+            "import json, os, sys\n"
+            "# accepts --telemetry-file --run-id --run-attempt --job\n"
+            "open(os.environ['ARGV_LOG'], 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "sys.stdout.write('41000\\n')\n"
+        )
+        output, new = self.run_wrapper("", 0, trusted_body=body)
+        self.assertEqual(output, "run_id=41000\n")
+        argv = new["argv"][0]
+        for flag, value in (("--run-id", "55"), ("--run-attempt", "3"), ("--job", "gpu-macos-arm64")):
+            self.assertEqual(argv[argv.index(flag) + 1], value)
+        self.assertTrue(argv[argv.index("--telemetry-file") + 1].endswith("gpu-proof-reuse.json"))
 
     def test_a_push_asks_the_merge_group_selector_and_never_the_pull_request_one(self) -> None:
         pushed = dict(event="push", script="select_reusable_merge_group_proof.py")
-        self.assertEqual(self.run_wrapper("41000\n", 0, **pushed), "run_id=41000\n")
+        self.assertEqual(self.run_wrapper("41000\n", 0, **pushed)[0], "run_id=41000\n")
         for stdout, status in (("", 0), ("41000\n", 3), ("garbage", 0), ("0\n", 0)):
             with self.subTest(stdout=stdout, status=status):
-                self.assertEqual(self.run_wrapper(stdout, status, **pushed), "")
+                self.assertEqual(self.run_wrapper(stdout, status, **pushed)[0], "")
         # The pull-request selector is not consulted for a push: with only it
         # present, a push runs the full proof.
-        self.assertEqual(self.run_wrapper("41000\n", 0, event="push"), "")
+        self.assertEqual(self.run_wrapper("41000\n", 0, event="push")[0], "")
 
     def test_anything_else_runs_the_full_proof(self) -> None:
         for stdout, status in (
@@ -694,7 +1341,7 @@ class WrapperTests(unittest.TestCase):
             ("41000\n", 1), ("run_id=1\n", 0), ("1;echo run_id=2\n", 0),
         ):
             with self.subTest(stdout=stdout, status=status):
-                self.assertEqual(self.run_wrapper(stdout, status), "")
+                self.assertEqual(self.run_wrapper(stdout, status)[0], "")
 
 
 if __name__ == "__main__":

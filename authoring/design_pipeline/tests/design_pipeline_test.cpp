@@ -8,6 +8,7 @@
 #include <limits>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <string_view>
 #include <system_error>
 
@@ -129,6 +130,56 @@ void test_emit_options_pass_through() {
     da::EmitResult swift = da::emit_design(*imported.ir, da::EmitTarget::swift, options);
     const std::string* view_source = find_file(swift, "swift.view");
     CHECK(view_source && view_source->find("CustomView") != std::string::npos);
+}
+
+view::DesignIR image_with_asset_path(const std::string& local_path) {
+    view::DesignIR ir;
+    ir.root.type = "image";
+    ir.root.attributes["srcAssetId"] = "art";
+    ir.root.style.width = 4.0f;
+    ir.root.style.height = 4.0f;
+    view::IRAssetRef asset;
+    asset.asset_id = "art";
+    asset.original_uri = "vellum-capture:///art.png";
+    asset.local_path = local_path;
+    asset.mime = "image/png";
+    ir.asset_manifest.assets.push_back(std::move(asset));
+    return ir;
+}
+
+// The generated code joins a relative path onto its base at run time, so a
+// path that leaves the base must never be baked, even by a direct caller that
+// skipped asset localization.
+void test_baked_cpp_refuses_asset_paths_that_leave_the_base() {
+    for (const char* escaping : {"../x.png", "a/../../x.png", "..\\x.png", "assets/../../x.png"}) {
+        const view::DesignIR ir = image_with_asset_path(escaping);
+        da::EmitOptions options;
+        options.asset_manifest = ir.asset_manifest;
+        da::EmitResult emitted = da::emit_design(ir, da::EmitTarget::cpp, options);
+        CHECK(emitted.status == da::Status::failed);
+        CHECK(emitted.files.empty());
+        bool threw = false;
+        try {
+            (void)view::generate_pulp_cpp(ir, ir.asset_manifest);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+    const view::DesignIR contained = image_with_asset_path("assets/art.png");
+    da::EmitOptions options;
+    options.asset_manifest = contained.asset_manifest;
+    CHECK(da::emit_design(contained, da::EmitTarget::cpp, options).status != da::Status::failed);
+}
+
+// The no-argument entry point must not bake the generating machine's source
+// directory into the binary; it reads from the build's own resource directory.
+void test_baked_cpp_default_base_names_no_build_machine_path() {
+    const view::DesignIR ir = image_with_asset_path("assets/art.png");
+    const view::CppExportResult generated = view::generate_pulp_cpp(ir, ir.asset_manifest);
+    CHECK(generated.source.find("__FILE__") == std::string::npos);
+    CHECK(generated.source.find("SpecialDir::bundle_dir") != std::string::npos);
+    CHECK(generated.source.find(VELLUM_DESIGN_FIXTURE_DIR) == std::string::npos);
 }
 
 void test_emit_unknown_target_fails() {
@@ -384,6 +435,8 @@ int main() {
     test_emit_golden();
     test_emit_options_pass_through();
     test_emit_unknown_target_fails();
+    test_baked_cpp_refuses_asset_paths_that_leave_the_base();
+    test_baked_cpp_default_base_names_no_build_machine_path();
     test_json_is_stable_and_versioned();
     test_json_escapes_text();
     test_json_counts_alternate_frames_and_keeps_numbers_finite();

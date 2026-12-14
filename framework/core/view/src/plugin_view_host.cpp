@@ -27,6 +27,9 @@ std::unique_ptr<PluginViewHost> PluginViewHost::create(View& root, Size size) {
 }
 
 std::unique_ptr<PluginViewHost> PluginViewHost::create(View& root, const Options& options) {
+#if defined(__APPLE__) && TARGET_OS_OSX
+    wait_for_plugin_editor_prewarm();
+#endif
     Factory f;
     { std::lock_guard lock(factory_mutex()); f = factory_slot(); }
     auto host = f ? f(root, options) : detail::make_platform_plugin_view_host(root, options);

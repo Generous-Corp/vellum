@@ -293,6 +293,122 @@ FRAMEWORK_TEST(the_host_gives_the_editor_a_frame_clock_and_ticks_its_subscribers
     editor.close();
 }
 
+// Records when each frame's paint ran.
+class TimedRoot : public View {
+public:
+    void paint(vellum::canvas::Canvas&) override {
+        paints.push_back(std::chrono::steady_clock::now());
+    }
+    std::vector<std::chrono::steady_clock::time_point> paints;
+};
+
+// A frame presented now (an open's frame) and a repaint asked for right after
+// it: the repaint waits for the next refresh instead of replacing that frame
+// within the same one.
+FRAMEWORK_TEST(a_repaint_right_after_a_frame_waits_for_the_next_refresh) {
+    // A display that reports no refresh is treated as 60 Hz, as the host
+    // treats it, so the threshold measures what the host does. Above 90 Hz a
+    // refresh can be shorter than a frame's own paint, so a repaint painted
+    // at once could also land a refresh later and the gap could not tell the
+    // two paths apart: fail rather than pass blind.
+    NSScreen* screen = [NSScreen mainScreen];
+    const NSInteger reported = screen ? screen.maximumFramesPerSecond : 0;
+    if (reported > 0)
+        std::printf("display reports %ld Hz\n", static_cast<long>(reported));
+    else
+        std::printf("display reports 0, treated as 60 Hz like the host\n");
+    CHECK(reported <= 90);
+    if (reported > 90) {
+        std::printf("cannot judge repaint spacing at %ld Hz\n", static_cast<long>(reported));
+        return;
+    }
+    TimedRoot root;
+    Editor editor;
+    if (!editor.open(root)) return;
+    const double half_ms = 500.0 / display_fps();
+    constexpr int kCycles = 8;
+    double closest_ms = 1e9;
+    int pairs = 0;
+    for (int cycle = 0; cycle < kCycles; ++cycle) {
+        run_main_loop_for(0.25);
+        root.paints.clear();
+        editor.host->present_first_frame();
+        root.request_repaint();
+        run_main_loop_for(0.1);
+        if (root.paints.size() >= 2) {
+            ++pairs;
+            closest_ms = std::min(
+                closest_ms,
+                std::chrono::duration<double, std::milli>(root.paints[1] - root.paints[0]).count());
+        }
+    }
+    std::printf("%d of %d cycle(s) painted the frame and the repaint; closest %.2f ms apart (half a "
+                "refresh %.2f ms)\n",
+                pairs, kCycles, closest_ms, half_ms);
+    CHECK(pairs == kCycles);  // control: both frames were painted every cycle
+    // The repaint waits for the next refresh, one refresh after the frame's
+    // paint began. Painted at once, it would follow as soon as that paint
+    // ended, which on any host whose paint fits in a refresh is sooner.
+    CHECK(closest_ms >= 2.0 * half_ms - 2.0);
+    editor.close();
+}
+
+// An animating editor whose paint now and then holds the main thread for most
+// of two refreshes: the refresh it overran runs late, and the next one lands a
+// few milliseconds after it. The host keeps those two frames at least half a
+// refresh apart instead of presenting one the window server replaces unseen.
+class StallingRoot : public View {
+public:
+    void paint(vellum::canvas::Canvas&) override {
+        const auto now = std::chrono::steady_clock::now();
+        paints.push_back(now);
+        // Stalls of 1.55 to 1.95 refreshes, so the late refresh lands at
+        // several offsets from the next one rather than one lucky phase.
+        if (refresh_ms > 0 && paints.size() % 5 == 2) {
+            const double stall = refresh_ms * (1.55 + 0.1 * static_cast<double>(stalls % 5));
+            ++stalls;
+            std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(stall));
+        }
+    }
+    std::vector<std::chrono::steady_clock::time_point> paints;
+    double refresh_ms = 0;
+    int stalls = 0;
+};
+
+FRAMEWORK_TEST(a_late_refresh_and_the_next_stay_half_a_refresh_apart) {
+    NSScreen* screen = [NSScreen mainScreen];
+    const NSInteger reported = screen ? screen.maximumFramesPerSecond : 0;
+    const double fps = reported > 0 ? static_cast<double>(reported) : 60.0;
+    StallingRoot root;
+    Editor editor;
+    if (!editor.open(root)) return;
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    const double refresh_ms = 1000.0 / fps;
+    root.refresh_ms = refresh_ms;
+    int ticks = 0;
+    const int id = subscribe_dirtying(*clock, root, ticks);
+    root.request_repaint();
+    run_main_loop_for(2.0);
+    clock->unsubscribe(id);
+    run_main_loop_for(0.1);
+    double closest_ms = 1e9;
+    for (std::size_t i = 1; i < root.paints.size(); ++i)
+        closest_ms = std::min(closest_ms, std::chrono::duration<double, std::milli>(
+                                              root.paints[i] - root.paints[i - 1])
+                                              .count());
+    const int stalls = root.stalls;
+    std::printf("%zu frame(s), %d stall(s) of 1.55-1.95 refreshes; closest two %.2f ms apart (half "
+                "a refresh %.2f ms)\n",
+                root.paints.size(), stalls, closest_ms, refresh_ms / 2);
+    CHECK(stalls >= 10);  // control: the editor animated through every stall length
+    // Main-run-loop wakeups can land a little after the half-refresh boundary
+    // when the preceding paint held the thread across two refreshes.
+    CHECK(closest_ms >= refresh_ms / 2 - 2.0);
+    editor.close();
+}
+
 FRAMEWORK_TEST(a_static_editor_and_an_unchanged_subscriber_present_nothing) {
     Counter root;
     Editor editor;
@@ -539,6 +655,82 @@ FRAMEWORK_TEST(drag_motion_is_delivered_once_per_refresh_while_the_link_runs) {
     CHECK(delivered >= 1 && delivered <= 2);
     run_main_loop_for(0.1);
     editor.close();
+}
+
+// An AU host closes an editor by taking the editor's container out of its
+// window: the editor's view keeps its superview, and the editor lives until the
+// container is released. Nothing it paints there is composited, so an editor
+// that animates stops painting, and paints again once it is back in a window.
+FRAMEWORK_TEST(an_editor_taken_out_of_its_window_with_its_container_stops_painting) {
+    Counter root;
+    PluginViewHost::Options options;
+    options.size = {static_cast<uint32_t>(kWidth), static_cast<uint32_t>(kHeight)};
+    options.use_gpu = true;
+    options.background_rgb = 0x05070A;
+    auto host = PluginViewHost::create(root, options);
+    CHECK(host != nullptr && host->gpu_surface() != nullptr);
+    if (!host || !host->gpu_surface()) return;
+    // Never ordered in: nothing reaches the screen.
+    NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, kWidth, kHeight)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    window.releasedWhenClosed = NO;
+    NSView* container = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kWidth, kHeight)];
+    [window.contentView addSubview:container];
+    host->attach_to_parent((__bridge void*)container);
+    run_main_loop_for(0.1);
+
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) return;
+    int ticks = 0;
+    const int id = subscribe_dirtying(*clock, root, ticks);
+    root.request_repaint();
+    run_main_loop_for(0.1);
+    const int floor = static_cast<int>(display_fps() * kSeconds / 3);
+
+    std::size_t start = host->presented_frame_count();
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        while (static_cast<int>(host->presented_frame_count() - start) < floor &&
+               std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5))
+            run_main_loop_for(0.05);
+    }
+    const auto animating = host->presented_frame_count() - start;
+
+    [container removeFromSuperview];
+    NSView* view = (__bridge NSView*)host->native_handle();
+    CHECK(view.superview == container && view.window == nil);
+    run_main_loop_for(0.1);
+    start = host->presented_frame_count();
+    const int ticks_out = ticks;
+    run_main_loop_for(1.0);
+    const auto out_of_window = host->presented_frame_count() - start;
+    const int ticked_out = ticks - ticks_out;
+
+    [window.contentView addSubview:container];
+    run_main_loop_for(0.1);
+    start = host->presented_frame_count();
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        while (static_cast<int>(host->presented_frame_count() - start) < floor &&
+               std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5))
+            run_main_loop_for(0.05);
+    }
+    const auto back = host->presented_frame_count() - start;
+    std::printf("animating %.1f s: %zu present(s); out of the window 1 s: %zu present(s), "
+                "%d tick(s); back in it %.1f s: %zu present(s)\n",
+                kSeconds, animating, out_of_window, ticked_out, kSeconds, back);
+    CHECK(static_cast<int>(animating) >= floor);  // control: it animates
+    CHECK(out_of_window == 0);
+    CHECK(ticked_out == 0);
+    CHECK(static_cast<int>(back) >= floor);
+
+    clock->unsubscribe(id);
+    host->detach();
+    host.reset();
+    [window close];
 }
 
 // A host opened with defer_presentation presents nothing until it resumes, but
@@ -1018,7 +1210,7 @@ FRAMEWORK_TEST(the_frame_clock_is_cleared_on_detach_and_restored_on_attach) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
@@ -1029,6 +1221,6 @@ int main() {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     @autoreleasepool {
         [NSApplication sharedApplication];
-        return framework_test::run_all();
+        return framework_test::run_all(argc, argv);
     }
 }

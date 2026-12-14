@@ -30,6 +30,9 @@ struct ResourceCounters {
     std::uint64_t scene_records = 0;
     /// Recorded subtree scenes replayed instead of repainting the subtree.
     std::uint64_t scene_replays = 0;
+    std::uint64_t platform_font_managers = 0;
+    std::uint64_t bundled_typeface_caches = 0;
+    std::uint64_t text_unicode_initializations = 0;
 };
 
 namespace detail {
@@ -38,13 +41,19 @@ inline std::atomic<std::uint64_t> gpu_uploads{0};
 inline std::atomic<std::uint64_t> paragraph_builds{0};
 inline std::atomic<std::uint64_t> scene_records{0};
 inline std::atomic<std::uint64_t> scene_replays{0};
+inline std::atomic<std::uint64_t> platform_font_managers{0};
+inline std::atomic<std::uint64_t> bundled_typeface_caches{0};
+inline std::atomic<std::uint64_t> text_unicode_initializations{0};
 } // namespace detail
 
 inline ResourceCounters resource_counters() noexcept {
     constexpr auto relaxed = std::memory_order_relaxed;
     return {detail::image_decodes.load(relaxed), detail::gpu_uploads.load(relaxed),
             detail::paragraph_builds.load(relaxed), detail::scene_records.load(relaxed),
-            detail::scene_replays.load(relaxed)};
+            detail::scene_replays.load(relaxed),
+            detail::platform_font_managers.load(relaxed),
+            detail::bundled_typeface_caches.load(relaxed),
+            detail::text_unicode_initializations.load(relaxed)};
 }
 
 inline void note_image_decode() noexcept {
@@ -61,6 +70,16 @@ inline void note_scene_record() noexcept {
 }
 inline void note_scene_replay() noexcept {
     detail::scene_replays.fetch_add(1, std::memory_order_relaxed);
+}
+
+inline void note_platform_font_manager() noexcept {
+    detail::platform_font_managers.fetch_add(1, std::memory_order_relaxed);
+}
+inline void note_bundled_typeface_cache() noexcept {
+    detail::bundled_typeface_caches.fetch_add(1, std::memory_order_relaxed);
+}
+inline void note_text_unicode_initialization() noexcept {
+    detail::text_unicode_initializations.fetch_add(1, std::memory_order_relaxed);
 }
 
 } // namespace vellum::canvas

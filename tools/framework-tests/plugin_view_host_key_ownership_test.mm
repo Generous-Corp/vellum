@@ -426,6 +426,48 @@ int main(int argc, char** argv) {
     return framework_test::run_all(argc, argv);
 }
 
+// A plug-in may close its editor from inside a key handler. The host's view is
+// still on AppKit's stack then, so the input method keeps it alive until it
+// returns: under NSZombieEnabled (set on this test) a message to a freed view
+// aborts.
+FRAMEWORK_TEST(a_key_handler_that_closes_the_editor_does_not_free_the_view_mid_dispatch) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Fixture f;
+        // Open and settle inside a pool of their own, so nothing the open
+        // autoreleased (the first paint keeps the view alive that way) still
+        // holds the view: the DAW's view and the host are its only owners.
+        @autoreleasepool {
+            CHECK(f.open());
+        }
+        if (!f.editor_view)
+            return;
+        bool closed = false;
+        // The handler closes the editor inside its own autorelease pool, as a
+        // plug-in's close path may. AppKit's removeFromSuperview autoreleases
+        // the view, so without that pool the view would outlive the handler by
+        // AppKit's doing; with it, only the input method's keep-alive does.
+        f.root.on_global_key = [&f, &closed](const KeyEvent&) {
+            @autoreleasepool {
+                f.host->detach();
+                f.host.reset();
+            }
+            closed = true;
+            return true;
+        };
+        NSView* view = f.editor_view;
+        f.editor_view = nil;
+        NSEvent* chord = f.key(NSEventTypeKeyDown, @"w", 13, NSEventModifierFlagCommand);
+        BOOL handled = NO;
+        @autoreleasepool {
+            handled = [view performKeyEquivalent:chord];
+        }
+        // The view may be gone now; it is not messaged again.
+        CHECK(closed);  // control: the handler ran and closed the editor
+        CHECK(handled == YES);
+    }
+}
+
 // The same bare key in each kind of host: a plug-in host hands it to the DAW and
 // never offers it to the root's global hook; a standalone window, which has no
 // DAW, keeps it and offers it to the hook. How many times one press reaches the

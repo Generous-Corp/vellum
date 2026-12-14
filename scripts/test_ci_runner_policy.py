@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib.util
 import io
@@ -14,6 +15,7 @@ import tarfile
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 from pathlib import Path
 
 
@@ -27,19 +29,12 @@ EXPECTED_RUNNERS = {
     "flake-quarantine.yml": ("__hosted__", "ubuntu-latest"),
     "flake-shadow-judge.yml": ("__hosted__", "ubuntu-latest"),
     "framework-trusted-verify.yml": ("__hosted__", "ubuntu-24.04"),
+    "gpu-macos-intel.yml": ("__hosted__", "macos-15-intel"),
     "gpu-macos.yml": (
         "VELLUM_LOCAL_MACOS_RUNS_ON_JSON",
         '["macos-15"]',
     ),
     "linux.yml": (
-        "VELLUM_LINUX_RUNS_ON_JSON",
-        '["ubuntu-latest"]',
-    ),
-    "merge-ahead.yml": (
-        "VELLUM_LINUX_RUNS_ON_JSON",
-        '["ubuntu-latest"]',
-    ),
-    "merge-ahead-report.yml": (
         "VELLUM_LINUX_RUNS_ON_JSON",
         '["ubuntu-latest"]',
     ),
@@ -59,6 +54,7 @@ EXPECTED_RUNNERS = {
     "gpu-proof-guard.yml": ("__hosted__", "ubuntu-latest"),
     "pulp-observatory-watchdog.yml": ("__hosted__", "ubuntu-latest"),
     "review-verdict.yml": ("__hosted__", "ubuntu-24.04"),
+    "review-verdict-merge-group.yml": ("__hosted__", "ubuntu-24.04"),
     "rule-data-split.yml": (
         "VELLUM_LINUX_RUNS_ON_JSON",
         '["ubuntu-latest"]',
@@ -274,7 +270,8 @@ GPU_GUARD = (
 # job's guard is the same guard behind !cancelled(): it runs whatever
 # decide concluded.
 GPU_JOB_GUARD = (
-    "    if: ${{ !cancelled() && (" + GPU_GUARD[len("    if: "):] + ") }}"
+    "    if: ${{ !cancelled() && ("
+    + GPU_GUARD[len("    if: "):] + ") }}"
 )
 # A skip carries down the whole needs chain unless a job names its own status
 # check, so sterile-consumer, below decide, names one too: it runs exactly
@@ -420,7 +417,7 @@ PULP_API_READER_GIT_CALLS = {
 # backslash continuation inside a word, a glued `os.system` argument, a
 # value written to a file for a later step), so any change to the reader is
 # a reviewed change to this digest. The checks below only explain a failure.
-PULP_API_READER_SHA256 = "ed364eefd9665266bbcd8ce4e72d72b4aa7be2032822affd1df13b5b716632e7"
+PULP_API_READER_SHA256 = "465a71eb2f1e7d6047df9b834a36280a8feeccf31b6cdf9a38c6b3b5edace619"
 # The reader reshapes the GitHub responses it fetched through this script, so
 # the script is part of the reader: it is pinned byte for byte like the step
 # and must carry no transport of its own (every read stays a gh call above).
@@ -908,19 +905,25 @@ def workflow_jobs(text: str) -> dict[str, str]:
 
 
 def assert_privileged_release_coordinate_isolation(text: str) -> None:
-    """Keep workflow_run coordinates out of the privileged finalizer steps."""
+    """Allow event identities only as comparison inputs to the coordinate loader."""
     finalizer = workflow_jobs(text).get("finalize-sdk-release")
     if finalizer is None:
         raise AssertionError("sdk-release.yml: finalize-sdk-release is missing")
     _, marker, steps = finalizer.partition("    steps:\n")
     if not marker:
         raise AssertionError("sdk-release.yml: finalizer steps are missing")
-    for coordinate in (
-        "github.event.workflow_run.id",
-        "github.event.workflow_run.head_branch",
-        "github.event.workflow_run.head_sha",
+    loader = steps.split("      - name: Load validated release coordinates\n", 1)[-1].split(
+        "      - name:", 1)[0]
+    for variable, coordinate in (
+        ("TRIGGER_RUN_ID", "github.event.workflow_run.id"),
+        ("TRIGGER_RELEASE_TAG", "github.event.workflow_run.head_branch"),
+        ("TRIGGER_SOURCE_COMMIT", "github.event.workflow_run.head_sha"),
     ):
-        if coordinate in steps:
+        declaration = f"          {variable}: ${{{{ {coordinate} }}}}\n"
+        environment, marker, _ = loader.partition("        run: |\n")
+        if not marker or declaration not in environment:
+            raise AssertionError(f"coordinate loader lacks trusted event identity: {variable}")
+        if steps.count(coordinate) != 1:
             raise AssertionError(
                 "privileged finalizer steps consume untrusted workflow_run "
                 f"coordinate: {coordinate}"
@@ -1131,6 +1134,363 @@ def tracing_step_run() -> str:
     raise AssertionError(f"gpu-macos.yml has no step named {TRACING_STEP}")
 
 
+class ParserUnavailable(RuntimeError):
+    """No YAML parser is available, so a workflow cannot be verified."""
+
+
+class UnsafeWorkflowYaml(ValueError):
+    """The workflow is valid YAML but uses a form this policy refuses to read."""
+
+
+REVIEW_VERDICT_PRODUCERS = {"review-verdict.yml", "review-verdict-merge-group.yml"}
+# The only jobs that hold a credential able to write commit statuses or check
+# runs: GITHUB_TOKEN with workflow- or job-level `statuses: write`,
+# `checks: write`, `write-all`, or no `permissions` at all (the repository
+# default); an App token minted without a scope that rules both out; or any
+# secret other than GITHUB_TOKEN outside the reviewed App-token action's
+# inputs, since this file cannot tell what a secret can do. Each entry pins the sha256 of the job's parsed definition and
+# the workflow-level keys it inherits (see holder_digest), so a holder cannot
+# gain a second status route, a built context or a new client without this
+# table changing in the same diff. A failing digest prints the new value.
+STATUS_OR_CHECK_WRITERS = {
+    ("framework-trusted-verify.yml", "framework-trusted-judge"):
+        "2a9c1a3f6c998e89c7d0aa8811f3056e01b7e1ffe2519c3f8f5f4345434010ed",
+    ("release-path-review.yml", "judge"):
+        "7e660d573096f33bce1ea3c0a21e9a12b4426bee7989e95c5a375637256e8a29",
+    ("authority-activation.yml", "authority-active"):
+        "62f6a9c6ee8d8c9d67583db01954f72162350706984a3ee9153f2113ef4ee50c",
+    ("readme-quick-start.yml", "clean-release"):
+        "92589d40a8337d314e1dc8344ed9f0fc7f32e0b69af3295e45afd6d56ffe0c3d",
+    ("release-tag.yml", "sign-dry-run-tag"):
+        "c43ce47050c98c7dded180f7d627be973cf25af0480f9d408e6d99b88fa4c2c4",
+    ("release-tag.yml", "sign-release-tag"):
+        "92b5f7a772248ebcca07ffb2dd71259d1978ada7210e771795efb1bbcf200c59",
+    ("review-verdict.yml", "review-verdict"):
+        "b208bd77b97b8bee19be4d9640900c6f3994604b16364e4d547370639646c622",
+}
+# Jobs that may call a reusable workflow. A called workflow runs with the
+# caller's token, so none is allowed until it is reviewed here.
+REUSABLE_WORKFLOW_CALLERS: set[tuple[str, str]] = set()
+# Dynamic job names are allowed only when their complete template is reviewed.
+REVIEWED_JOB_NAME_TEMPLATES = {
+    ("sdk-release.yml", "validate-sdk-artifacts"): "validate-sdk-artifacts (${{ matrix.platform }})",
+    ("windows.yml", "windows"): "Windows MSVC (${{ matrix.arch }})",
+    ("rmlui.yml", "rmlui-cpu"): "rmlui CPU renderer (${{ matrix.name }})",
+}
+PR_CONTROLLED_EVENTS = {"pull_request", "merge_group"}
+TOKEN_SCOPES = {
+    "actions", "attestations", "checks", "contents", "deployments", "discussions",
+    "id-token", "issues", "models", "packages", "pages", "pull-requests",
+    "repository-projects", "security-events", "statuses",
+}
+TOKEN_LEVELS = {"read", "write", "none"}
+WRITE_SCOPES = ("statuses", "checks")
+APP_TOKEN_ACTION = "actions/create-github-app-token"
+# The reviewed App-token action. Its `with:` inputs are the only place an App
+# id or key secret may appear without making the job a credential holder; the
+# token it mints is judged by its `permission-*` scope instead.
+APP_TOKEN_USES = f"{APP_TOKEN_ACTION}@1b10c78c7865c340bc4f6099eb2f838309f1e8c3"
+SECRET_REFERENCE = re.compile(r"\bsecrets\b(?:\.([A-Za-z_][A-Za-z0-9_-]*))?", re.I)
+NO_PERMISSIONS = object()
+
+# Psych (Ruby's YAML) is the fallback parser where PyYAML is not installed. It
+# refuses the same forms the PyYAML path refuses, then prints the document as JSON.
+_PSYCH_STRICT_LOAD = r"""
+text = STDIN.read
+stream = Psych.parse_stream(text)
+abort("expected exactly one YAML document") unless stream.children.length == 1
+walk = lambda do |node|
+  abort("YAML alias") if node.is_a?(Psych::Nodes::Alias)
+  abort("YAML anchor") if node.respond_to?(:anchor) && node.anchor
+  abort("explicit YAML tag") if node.respond_to?(:tag) && node.tag
+  if node.is_a?(Psych::Nodes::Mapping)
+    seen = {}
+    node.children.each_slice(2) do |key, _value|
+      abort("non-scalar mapping key") unless key.is_a?(Psych::Nodes::Scalar)
+      abort("YAML merge key") if key.value == "<<" && key.plain
+      abort("duplicate mapping key #{key.value}") if seen[key.value]
+      seen[key.value] = true
+    end
+  end
+  (node.children || []).each { |child| walk.call(child) }
+end
+walk.call(stream.children[0])
+puts JSON.generate(YAML.safe_load(text))
+"""
+
+
+def strip_yaml_comment(line: str) -> str:
+    """The line without a trailing YAML comment; a `#` inside quotes is text."""
+    quote = None
+    for index, char in enumerate(line):
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (index == 0 or line[index - 1] in " \t"):
+            return line[:index].rstrip()
+    return line
+
+
+def workflow_texts() -> dict[str, str]:
+    return {path.name: path.read_text(encoding="utf-8")
+            for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])}
+
+
+def _normalize_keys(value):
+    """Mapping keys as strings, as Psych prints them (the bare `on` key is
+    the boolean true in YAML 1.1), so both parsers yield the same document."""
+    if isinstance(value, dict):
+        return {(str(key).lower() if isinstance(key, bool) else str(key)): _normalize_keys(item)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize_keys(item) for item in value]
+    return value
+
+
+def _pyyaml_strict_load(yaml, text: str):
+    for event in yaml.parse(text, Loader=yaml.SafeLoader):
+        if isinstance(event, yaml.AliasEvent):
+            raise UnsafeWorkflowYaml("YAML alias")
+        if getattr(event, "anchor", None) is not None:
+            raise UnsafeWorkflowYaml("YAML anchor")
+        if getattr(event, "tag", None) is not None:
+            raise UnsafeWorkflowYaml("explicit YAML tag")
+    nodes = list(yaml.compose_all(text, Loader=yaml.SafeLoader))
+    if len(nodes) != 1:
+        raise UnsafeWorkflowYaml("expected exactly one YAML document")
+    pending = [nodes[0]]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, yaml.MappingNode):
+            seen = set()
+            for key, item in node.value:
+                if not isinstance(key, yaml.ScalarNode):
+                    raise UnsafeWorkflowYaml("non-scalar mapping key")
+                if key.tag == "tag:yaml.org,2002:merge":
+                    raise UnsafeWorkflowYaml("YAML merge key")
+                if key.value in seen:
+                    raise UnsafeWorkflowYaml(f"duplicate mapping key {key.value}")
+                seen.add(key.value)
+                pending.extend((key, item))
+        elif isinstance(node, yaml.SequenceNode):
+            pending.extend(node.value)
+    return yaml.safe_load(text)
+
+
+def load_workflow_strict(text: str, *, allow_pyyaml: bool = True):
+    """The parsed workflow, refusing anchors, aliases, merge keys, explicit tags,
+    duplicate keys and multiple documents: forms that could make what this check
+    reads differ from what Actions runs. Raises ParserUnavailable with no parser,
+    UnsafeWorkflowYaml for a refused form and ValueError for invalid YAML."""
+    yaml = None
+    if allow_pyyaml:
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+    if yaml is not None:
+        try:
+            doc = _pyyaml_strict_load(yaml, text)
+        except yaml.YAMLError as error:
+            raise ValueError(str(error)) from error
+    else:
+        ruby = shutil.which("ruby")
+        if ruby is None:
+            raise ParserUnavailable("neither PyYAML nor ruby is available to parse the workflow")
+        done = subprocess.run([ruby, "-ryaml", "-rjson", "-e", _PSYCH_STRICT_LOAD],
+                              input=text, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            raise UnsafeWorkflowYaml(done.stderr.strip() or "Psych refused the workflow")
+        doc = json.loads(done.stdout)
+    return _normalize_keys(doc)
+
+
+def _grants_write(permissions, where: str) -> tuple[bool, list[str]]:
+    """Whether a GITHUB_TOKEN `permissions` value can write statuses or checks.
+    Anything this cannot read is a problem, never a pass."""
+    if permissions is NO_PERMISSIONS:
+        return True, []  # the repository default, which this file cannot see
+    if permissions == "write-all":
+        return True, []
+    if permissions == "read-all":
+        return False, []
+    if not isinstance(permissions, dict):
+        return True, [f"{where}: unreadable permissions {permissions!r}"]
+    problems = []
+    for scope, level in permissions.items():
+        if scope not in TOKEN_SCOPES or not isinstance(level, str) or level not in TOKEN_LEVELS:
+            problems.append(f"{where}: unreadable permission {scope!r}: {level!r}")
+    if problems:
+        return True, problems
+    return any(permissions.get(scope) == "write" for scope in WRITE_SCOPES), []
+
+
+def _app_token_writers(steps, where: str) -> tuple[bool, list[str]]:
+    """Whether any step mints an App token that could write statuses or checks.
+    A token minted with no `permission-*` input carries every App permission."""
+    if steps is None:
+        return False, []
+    if not isinstance(steps, list):
+        return True, [f"{where}: steps are not a list"]
+    holds, problems = False, []
+    for step in steps:
+        if not isinstance(step, dict):
+            return True, [f"{where}: a step is not a mapping"]
+        if step.get("uses") != APP_TOKEN_USES:
+            continue
+        inputs = step.get("with") or {}
+        if not isinstance(inputs, dict):
+            return True, [f"{where}: App token inputs are not a mapping"]
+        scoped = [(str(key).casefold(), value) for key, value in inputs.items()
+                  if str(key).casefold().startswith("permission-")]
+        if not scoped or any(
+                any(value not in (None, "read", "none")
+                    for key, value in scoped if key == f"permission-{scope}")
+                for scope in WRITE_SCOPES):
+            holds = True
+    return holds, problems
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _secret_holder(doc: dict, body: dict, where: str) -> tuple[bool, list[str]]:
+    """Whether a job can reach a secret other than GITHUB_TOKEN, outside the
+    reviewed App-token action's inputs. Indexed or whole-context reads such as
+    secrets[format(...)] or toJSON(secrets) cannot be resolved: a problem."""
+    scanned = [doc.get("env"), doc.get("defaults")]
+    for key, item in body.items():
+        if key != "steps":
+            scanned.append({key: item})
+    steps = body.get("steps")
+    for step in steps if isinstance(steps, list) else [steps]:
+        if isinstance(step, dict) and step.get("uses") == APP_TOKEN_USES:
+            scanned.append({key: item for key, item in step.items() if key != "with"})
+        else:
+            scanned.append(step)
+    holds, problems = False, []
+    for text in _strings(scanned):
+        for match in SECRET_REFERENCE.finditer(text):
+            if match.group(1) is None:
+                problems.append(f"{where}: reads secrets without naming one ({text.strip()[:60]!r})")
+            elif match.group(1).upper() != "GITHUB_TOKEN":
+                holds = True
+    return holds or bool(problems), problems
+
+
+def holder_digest(doc: dict, job: str) -> str:
+    """sha256 of a job's parsed definition and the workflow keys it inherits."""
+    pinned = {"job": doc["jobs"][job],
+              **{key: doc.get(key) for key in ("true", "on", "permissions", "env", "defaults")}}
+    canonical = json.dumps(pinned, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def status_or_check_writers(doc: dict, name: str) -> tuple[set[tuple[str, str]], list[str]]:
+    """The (workflow, job) pairs holding a credential that can, or might, write
+    statuses or checks."""
+    holders, problems = set(), []
+    workflow_permissions = doc.get("permissions", NO_PERMISSIONS)
+    for job, body in doc["jobs"].items():
+        where = f"{name}: job {job}"
+        token, token_problems = _grants_write(body.get("permissions", workflow_permissions), where)
+        app, app_problems = _app_token_writers(body.get("steps"), where)
+        secret, secret_problems = _secret_holder(doc, body, where)
+        problems += token_problems + app_problems + secret_problems
+        if token or app or secret:
+            holders.add((name, job))
+    return holders, problems
+
+
+def _job_name_problems(name: str, job: str, body: dict) -> list[str]:
+    """The check name a job reports is its `name`, or its id when it has none."""
+    check_name = body.get("name", job)
+    if not isinstance(check_name, str):
+        return [f"{name}: job {job} has a non-string name {check_name!r}"]
+    if name in REVIEW_VERDICT_PRODUCERS:
+        if job != "review-verdict" or body.get("name") != "review-verdict":
+            return [f"{name}: producer job {job} must be named exactly review-verdict"]
+        return []
+    if "${{" in check_name:
+        if REVIEWED_JOB_NAME_TEMPLATES.get((name, job)) != check_name:
+            return [f"{name}: job {job} has an unreviewed expression name"]
+        return []
+    if re.search(r"review[\s_-]*verdict", check_name, re.I):
+        return [f"{name}: job {job} reports a check named {check_name!r}"]
+    return []
+
+
+def review_verdict_producer_problems(files: dict[str, str], *,
+                                     allow_pyyaml: bool = True) -> list[str]:
+    """Every way a workflow outside REVIEW_VERDICT_PRODUCERS could report review-verdict.
+
+    Reads each workflow as parsed YAML, so quoting, flow style and layout cannot
+    hide a key. Fails closed: a workflow it cannot read in full, a credential that
+    can write statuses or checks outside STATUS_OR_CHECK_WRITERS (whatever the
+    job's steps do with it), an allowlisted holder whose definition changed, a
+    reusable-workflow call, a job named for the check, and an App token minted
+    where a pull request controls the workflow's definition are all problems."""
+    problems = []
+    for name, text in sorted(files.items()):
+        code = "\n".join(strip_yaml_comment(line) for line in text.splitlines())
+        if name not in REVIEW_VERDICT_PRODUCERS and re.search(r"review[_-]?verdict", code, re.I):
+            problems.append(f"{name}: names review-verdict")
+        try:
+            doc = load_workflow_strict(text, allow_pyyaml=allow_pyyaml)
+        except (ParserUnavailable, ValueError) as error:
+            problems.append(f"{name}: cannot verify the workflow ({error})")
+            continue
+        jobs = doc.get("jobs") if isinstance(doc, dict) else None
+        if not isinstance(jobs, dict) or not jobs or not all(
+                isinstance(body, dict) for body in jobs.values()):
+            problems.append(f"{name}: jobs are not a mapping of job mappings")
+            continue
+        events = doc.get("on", doc.get("true"))
+        if isinstance(events, str):
+            events = {events}
+        if not isinstance(events, (dict, list, set)):
+            problems.append(f"{name}: triggers are unreadable")
+            continue
+        if APP_TOKEN_ACTION in code and set(events) & PR_CONTROLLED_EVENTS:
+            problems.append(f"{name}: mints an App token in a pull-request-controlled workflow")
+        if name in REVIEW_VERDICT_PRODUCERS and set(jobs) != {"review-verdict"}:
+            problems.append(
+                f"{name}: producer jobs must be exactly ['review-verdict'], got {sorted(jobs)!r}")
+        holders, holder_problems = status_or_check_writers(doc, name)
+        problems += holder_problems
+        for pair in sorted(holders):
+            expected = STATUS_OR_CHECK_WRITERS.get(pair)
+            if expected is None:
+                problems.append(f"{name}: job {pair[1]} holds a credential that can write statuses or check runs")
+            elif holder_digest(doc, pair[1]) != expected:
+                problems.append(f"{name}: job {pair[1]} holds a credential that can write statuses or check runs and "
+                                f"its definition changed; reviewed digest {expected}, "
+                                f"now {holder_digest(doc, pair[1])}")
+        for job, body in jobs.items():
+            if "uses" in body and (name, job) not in REUSABLE_WORKFLOW_CALLERS:
+                problems.append(f"{name}: job {job} calls an unreviewed reusable workflow")
+            problems += _job_name_problems(name, job, body)
+    return problems
+
+
+def discovered_status_or_check_writers(files: dict[str, str]) -> set[tuple[str, str]]:
+    holders = set()
+    for name, text in files.items():
+        holders |= status_or_check_writers(load_workflow_strict(text), name)[0]
+    return holders
+
+
 class TracingStepTests(unittest.TestCase):
     def test_the_tracing_configure_generates_ninja_files(self) -> None:
         # tools/tracing/check_tracing.py reads build.ninja; the runner's
@@ -1238,16 +1598,36 @@ class RunnerPolicyTests(unittest.TestCase):
             2,
         )
         self.assertIn("permissions:\n  actions: read\n  contents: read", finalizer)
-        self.assertIn("ref: main", finalizer)
-        self.assertIn("persist-credentials: false", finalizer)
+        jobs = workflow_jobs(finalizer)
+        for job, checkout, upload in (
+            ("validate-sdk-artifacts", "Check out trusted artifact validators",
+             "Retain trusted SDK validation"),
+            ("finalize-sdk-release", "Check out trusted finalizer controls",
+             "Retain immutable SDK release evidence"),
+        ):
+            with self.subTest(job=job):
+                body = jobs[job]
+                self.assertEqual(body.count("uses: actions/checkout@"), 1)
+                step = named_step_body(body, checkout)
+                self.assertIsNotNone(step)
+                self.assertEqual(re.findall(r"^\s+ref: (.+)$", step, re.M),
+                                 ["${{ github.sha }}"])
+                self.assertIn("persist-credentials: false", step)
+                retention = named_step_body(body, upload)
+                if job == "validate-sdk-artifacts":
+                    self.assertNotIn("overwrite:", retention)
+                    self.assertIn("-${{ matrix.platform }}-attempt-${{ github.run_attempt }}", retention)
+                else:
+                    self.assertNotIn("overwrite:", retention)
+                    self.assertIn("format('-attempt-{0}', github.run_attempt)", retention)
         self.assertIn("permission-administration: write", finalizer)
         self.assertIn("permission-contents: write", finalizer)
-        self.assertIn("needs: validate-sdk-artifacts", finalizer)
+        self.assertIn("needs: [release-platforms, validate-sdk-artifacts]", finalizer)
         self.assertIn("trusted-sdk-verification.json", finalizer)
         self.assertIn("trusted-sdk-installed-validation.json", finalizer)
         self.assertIn('git show "$SOURCE_COMMIT:scripts/install.sh"', finalizer)
         self.assertIn('git show "$SOURCE_COMMIT:scripts/install_core.py"', finalizer)
-        self.assertIn('> "$RUNNER_TEMP/trusted/SHA256SUMS"', finalizer)
+        self.assertIn("python3 -I scripts/sdk_release_matrix.py checksums", finalizer)
         self.assertIn("immutable-release-attestation.json", finalizer)
         self.assertIn('python3 -I scripts/verify_release_attestation.py \\\n', finalizer)
         self.assertIn('--tag-object-sha "$TAG_OBJECT_SHA"', finalizer)
@@ -1328,6 +1708,59 @@ class RunnerPolicyTests(unittest.TestCase):
         ):
             assert_privileged_release_coordinate_isolation(mutated)
 
+    def test_coordinate_loader_requires_each_trusted_event_declaration(self) -> None:
+        finalizer = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
+        for coordinate in ("id", "head_branch", "head_sha"):
+            with self.subTest(coordinate=coordinate):
+                mutated = finalizer.replace(
+                    "${{ github.event.workflow_run." + coordinate + " }}", "untrusted-literal")
+                with self.assertRaisesRegex(AssertionError, "lacks trusted event identity"):
+                    assert_privileged_release_coordinate_isolation(mutated)
+
+    def test_windows_workflow_arguments_keep_the_platform_selection_test(self) -> None:
+        workflow = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
+        names = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
+                 "vellum.install-consumer", "gpu-runtime.bootstrap",
+                 "vellum.skia-dawn-platform-selection"] + [f"fixture.{n}" for n in range(14)]
+        tests = [{"name": name, "command": ["cmake", "-P", "fixture.cmake"]} for name in names]
+        tests.append({"name": "fixture.python", "command": ["python3", "fixture.py"]})
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for tool in ("cmake", "ctest"):
+                path = root / tool
+                path.write_text(
+                    "#!/usr/bin/env python3\nimport json, sys\nfrom pathlib import Path\n"
+                    f"root = Path({temp!r})\n"
+                    "if '--show-only=json-v1' in sys.argv:\n"
+                    f"    print({json.dumps({'tests': tests})!r})\n"
+                    "else:\n"
+                    "    (root / (Path(sys.argv[0]).name + '.args')).write_text(json.dumps(sys.argv[1:]))\n")
+                path.chmod(0o755)
+            for arch in ("x64", "ARM64"):
+                env = dict(
+                    os.environ,
+                    PATH=str(root) + os.pathsep + os.environ["PATH"],
+                    RUNNER_TEMP=temp,
+                    WINDOWS_ARCH=arch,
+                    WINDOWS_MIRROR_GPU="OFF",
+                )
+                configure = run_block(workflow, "Configure").replace("${{ matrix.arch }}", arch)
+                done = subprocess.run(["bash", "-c", configure], env=env, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                args = json.loads((root / "cmake.args").read_text())
+                self.assertEqual(args, ["-S", ".", "-B", "build-windows", "-A", arch,
+                                       "-DVELLUM_BUILD_TESTS=ON", "-DVELLUM_ENABLE_MIRROR=OFF",
+                                       "-DVELLUM_ENABLE_GPU=OFF", "-DVELLUM_BUILD_SMOKE_NATIVE=OFF"])
+            done = subprocess.run(["bash", "-c", run_block(workflow, "Test the C++")],
+                                  env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            args = json.loads((root / "ctest.args").read_text())
+            self.assertEqual(args[:5], ["--test-dir", "build-windows", "-C", "Release", "--output-on-failure"])
+            self.assertIn("--no-tests=error", args)
+            pattern = args[args.index("-R") + 1]
+            self.assertRegex("vellum.skia-dawn-platform-selection", pattern)
+            self.assertNotRegex("fixture.python", pattern)
+
     def test_browser_driving_jobs_provision_the_pinned_browser(self) -> None:
         for filename, job_names in BROWSER_JOBS.items():
             jobs = workflow_jobs((WORKFLOWS / filename).read_text(encoding="utf-8"))
@@ -1345,6 +1778,120 @@ class RunnerPolicyTests(unittest.TestCase):
                         body,
                         f"{filename}: {job_name} must export the pinned browser path",
                     )
+
+    def test_linux_x64_builds_the_locked_gpu_mirror_and_runs_host_tests(self) -> None:
+        linux = (WORKFLOWS / "linux.yml").read_text(encoding="utf-8")
+        job = workflow_jobs(linux)["linux"]
+        for option in ("VELLUM_ENABLE_MIRROR", "VELLUM_ENABLE_GPU",
+                       "VELLUM_REQUIRE_GPU", "VELLUM_ENABLE_GRAPHICS"):
+            self.assertRegex(job, rf"-D{option}=ON\b")
+            self.assertNotRegex(job, rf"-D{option}=OFF\b")
+        self.assertIn('-DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE"', job)
+        self.assertIn("xvfb-run -a dbus-run-session -- ctest", job)
+        self.assertIn("-L linux-host --no-tests=error", job)
+        # The installed mirror export and its per-platform refusal run on the
+        # Linux build, where the package is built for Linux.
+        selection = re.search(r"-R '([^']+)'", job.split("- name: Test\n", 1)[1])
+        self.assertIsNotNone(selection, "the Linux test step must select tests by name")
+        self.assertRegex("vellum.mirror-export-targets", selection.group(1))
+        self.assertNotRegex("vellum.mirror-export-targetsX", selection.group(1))
+        # -lvulkan needs the development link input, and a skipped (exit 77)
+        # X11 or AT-SPI host test must fail the step rather than pass it.
+        self.assertRegex(job, r"\blibvulkan-dev\b")
+        hosts = job.split("- name: Test Linux hosts", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("| tee build-linux/linux-host-ctest.log", hosts)
+        self.assertIn("set -euo pipefail", hosts)
+        guard = re.search(r"grep -Eq '([^']+)' build-linux/linux-host-ctest\.log", hosts)
+        self.assertIsNotNone(guard, "the host step must refuse skipped tests")
+        skipped = ("  2/3 Test  #2: vellum.view.x11-host ......***Skipped   0.01 sec\n"
+                   "The following tests did not run:\n")
+        self.assertRegex(skipped, guard.group(1))
+        self.assertNotRegex("  1/3 Test  #1: vellum.view.x11-host ...   Passed    0.02 sec\n",
+                            guard.group(1))
+        triggers = linux.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        self.assertIn("\n  workflow_dispatch:", triggers)
+        self.assertNotIn("\n  merge_group:", triggers)
+
+        download = job.split("- name: Download and verify the locked Skia and Dawn archive", 1)[1]
+        download = download.split("\n      - name:", 1)[0]
+        reader = download.split("<<'PY'\n", 1)[1].split("\n          PY\n", 1)[0]
+        result = subprocess.run([sys.executable, "-I", "-c", textwrap.dedent(reader)],
+                                cwd=ROOT, capture_output=True, text=True, check=True)
+        lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text(encoding="utf-8"))
+        row = lock["platforms"]["linux-x64"]
+        self.assertEqual(result.stdout.split(), [
+            f"{lock['builder']['repository']}/releases/download/{row['release']}/{row['asset']}",
+            row["asset"], row["sha256"],
+        ])
+        self.assertLess(download.index("sha256sum -c -"),
+                        download.index("VELLUM_SKIA_ARCHIVE="))
+
+        # The archive comes from the exact attested release: a row with no
+        # release, or one naming the bare milestone, must stop the step.
+        def read_lock(change) -> subprocess.CompletedProcess:
+            with tempfile.TemporaryDirectory() as tmp:
+                changed = json.loads(json.dumps(lock))
+                change(changed["platforms"]["linux-x64"], changed)
+                target = Path(tmp) / "gpu-runtime/renderer-lock.json"
+                target.parent.mkdir()
+                target.write_text(json.dumps(changed), encoding="utf-8")
+                return subprocess.run([sys.executable, "-I", "-c", textwrap.dedent(reader)],
+                                      cwd=tmp, capture_output=True, text=True)
+
+        def drop_release(platform, _lock):
+            platform.pop("release", None)
+
+        def bare_milestone(platform, whole):
+            platform["release"] = whole["milestone"]
+
+        self.assertEqual(read_lock(lambda platform, whole: None).returncode, 0)
+        self.assertNotEqual(read_lock(drop_release).returncode, 0)
+        self.assertNotEqual(read_lock(bare_milestone).returncode, 0)
+
+    def test_linux_gpu_tests_configure_registers_no_apple_only_targets(self) -> None:
+        # The Linux lane turns on graphics, GPU and tests, so every target
+        # graphics/tests registers is configured there. Objective-C++ sources
+        # and Apple frameworks only build on Apple, and the top-level check
+        # that the GPU tests exist must not demand an Apple-only one off Apple.
+        def apple_guarded_calls(text: str) -> list[tuple[str, str, bool]]:
+            calls: list[tuple[str, str, bool]] = []
+            stack: list[bool] = []
+            for match in re.finditer(r"(?im)^[ \t]*(\w+)\s*\(([^)]*)\)", text):
+                command, args = match.group(1).lower(), match.group(2)
+                if command == "if":
+                    stack.append(bool(re.search(r"(?<!NOT )\bAPPLE\b", args)))
+                elif command in ("else", "elseif"):
+                    stack[-1] = False
+                elif command == "endif":
+                    stack.pop()
+                else:
+                    calls.append((command, args, any(stack)))
+            self.assertEqual(stack, [], "unbalanced if/endif")
+            return calls
+
+        tests = apple_guarded_calls(
+            (ROOT / "graphics/tests/CMakeLists.txt").read_text(encoding="utf-8"))
+        apple_only: set[str] = set()
+        for command, args, guarded in tests:
+            if command == "add_executable" and (
+                    re.search(r"\.mm\b", args) or "-framework" in args):
+                apple_only.add(args.split()[0])
+                self.assertTrue(guarded, f"{args.split()[0]} must be inside if(APPLE)")
+            if command == "target_link_libraries" and "-framework" in args:
+                self.assertTrue(guarded, f"{args.split()[0]} links a framework off Apple")
+        self.assertIn("vellum-partial-present-bench", apple_only)
+        self.assertIn("vellum-frame-debug-test", apple_only)
+        for command, args, guarded in tests:
+            if command == "add_test" and set(args.split()) & apple_only:
+                self.assertTrue(guarded, f"{args} runs an Apple-only target off Apple")
+
+        top = apple_guarded_calls((ROOT / "CMakeLists.txt").read_text(encoding="utf-8"))
+        required = [(args, guarded) for command, args, guarded in top
+                    if command in ("set", "list") and "_vellum_graphics_tests" in args]
+        self.assertTrue(required, "top-level GPU test presence check not found")
+        for args, guarded in required:
+            for target in apple_only & set(args.split()):
+                self.assertTrue(guarded, f"top level requires {target} off Apple")
 
     def test_locked_gpu_archive_download_is_resumable_and_hash_gated(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
@@ -1510,6 +2057,26 @@ class RunnerPolicyTests(unittest.TestCase):
                     self.assertFalse((runner / "env").exists() and
                                      "VELLUM_SKIA_ARCHIVE=" in (runner / "env").read_text())
 
+    def test_review_verdict_has_a_producer_in_the_queue_and_none_elsewhere(self) -> None:
+        # main can require review-verdict only if a merge-queue entry also
+        # reports it; otherwise every entry waits out the queue timeout.
+        pr_side = (WORKFLOWS / "review-verdict.yml").read_text(encoding="utf-8")
+        queue = (WORKFLOWS / "review-verdict-merge-group.yml").read_text(encoding="utf-8")
+        self.assertEqual(workflow_events(queue), {"merge_group"})
+        # The pull-request producer must not also run in the queue, or a skipped
+        # job of the same name could shadow the real check.
+        self.assertNotIn("merge_group", workflow_events(pr_side))
+        self.assertRegex(queue, r"(?m)^permissions: \{\}$")
+        jobs = workflow_jobs(queue)
+        self.assertEqual(sorted(jobs), ["review-verdict"])
+        body = jobs["review-verdict"]
+        self.assertRegex(body, r"(?m)^    name: review-verdict$")
+        # No condition that could skip it, and no repository code.
+        self.assertNotRegex(body, r"(?m)^    if:")
+        self.assertNotIn("uses:", body)
+        # Only these two files may produce review-verdict, by any route.
+        self.assertEqual(review_verdict_producer_problems(workflow_texts()), [])
+
     def test_workflows_use_their_reviewed_runner_class(self) -> None:
         workflow_paths = sorted(
             [*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]
@@ -1595,37 +2162,154 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertIsNotNone(body, f"gpu-macos.yml: {job} is missing")
         assert_gpu_local_runner_policy(gpu)
 
-    def test_merge_ahead_executor_is_read_only_and_credentialless(self) -> None:
-        executor = (WORKFLOWS / "merge-ahead.yml").read_text(encoding="utf-8")
-        self.assertIn("permissions:\n  contents: read\n", executor)
-        self.assertNotIn("statuses: write", executor)
-        self.assertNotIn("secrets.", executor)
-        self.assertNotIn("    env:\n      GH_TOKEN:", executor)
-        self.assertIn("persist-credentials: false", executor)
-        self.assertIn("python3 scripts/test_ctest_classes.py", executor)
-        self.assertIn("tools/provenance/observatory.py", executor)
-        # A depth-limited PR fetch hides the merge base, so the merge with main
-        # would always fail with "unrelated histories".
-        fetches = [line for line in executor.splitlines() if "git fetch" in line and "refs/pull/" in line]
-        self.assertEqual(len(fetches), 1)
-        self.assertNotIn("--depth", fetches[0])
+    @staticmethod
+    def parse_workflow_yaml(text: str):
+        """Parse YAML with PyYAML when present. The gpu-macos runner has none,
+        and this test must run there, so fall back to the system Ruby's Psych
+        (same YAML 1.1 rules). With neither parser the policy cannot be
+        checked, so that is a failure (a ParserUnavailable problem), never a skip."""
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+        if yaml is not None:
+            try:
+                return yaml.safe_load(text)
+            except yaml.YAMLError as error:
+                raise ValueError(str(error)) from error
+        ruby = shutil.which("ruby")
+        if ruby is None:
+            raise ParserUnavailable("neither PyYAML nor ruby is available to parse the workflow")
+        done = subprocess.run(
+            [ruby, "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read))"],
+            input=text, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            raise ValueError(done.stderr.strip())
+        return json.loads(done.stdout)
 
-    def test_merge_ahead_reporter_never_checks_out_pr_code(self) -> None:
-        reporter = (WORKFLOWS / "merge-ahead-report.yml").read_text(encoding="utf-8")
-        self.assertIn("statuses: write", reporter)
-        self.assertNotIn("actions/checkout@", reporter)
-        self.assertNotIn("refs/pull/", reporter)
-        self.assertNotIn("github.event.pull_request", reporter)
-        self.assertIn("actions/download-artifact@", reporter)
+    @staticmethod
+    def dump_mapping(mapping: dict) -> str:
+        """`key: value` lines, booleans lowercase, as yaml.safe_dump writes them."""
+        return "\n".join(
+            f"{key}: {str(value).lower() if isinstance(value, bool) else value}"
+            for key, value in sorted(mapping.items()))
 
-    def test_merge_ahead_workflows_use_the_linux_pr_runner_class(self) -> None:
-        expected = (
-            "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || "
-            "'[\"ubuntu-latest\"]') }}"
-        )
-        for name in ("merge-ahead.yml", "merge-ahead-report.yml"):
-            with self.subTest(workflow=name):
-                self.assertIn(expected, (WORKFLOWS / name).read_text(encoding="utf-8"))
+    INTEL_STEPS = ("Check out Vellum", "Verify the locked renderer archive",
+                   "Build and check Intel binaries", "Run Intel GPU and framework checks")
+
+    @classmethod
+    def intel_workflow_problems(cls, workflow: str) -> list[str]:
+        """Why the Intel qualification workflow could pass without proving
+        anything: a skipped job or step, an ignored failure, or a missing
+        command. Validated on the parsed YAML, so a quoted key, extra
+        whitespace before the colon or flow style cannot hide a condition."""
+        problems = []
+        try:
+            doc = cls.parse_workflow_yaml(workflow)
+        except ParserUnavailable as error:
+            return [f"cannot verify the workflow: {error}"]
+        except ValueError as error:
+            return [f"not valid YAML: {error}"]
+        if not isinstance(doc, dict):
+            return ["workflow is not a mapping"]
+        # YAML 1.1 parses the bare key `on` as the boolean True.
+        # (Ruby's Psych, the fallback parser, names it "true".)
+        triggers = doc.get("on", doc.get(True, doc.get("true")))
+        if not (isinstance(triggers, dict) and set(triggers) == {"workflow_dispatch"}):
+            problems.append("not dispatch-only")
+        if doc.get("permissions") != {"contents": "read"}:
+            problems.append("not read-only permissions")
+        jobs = doc.get("jobs")
+        if not isinstance(jobs, dict) or list(jobs) != ["darwin-x64"]:
+            return problems + [f"jobs are {list(jobs) if isinstance(jobs, dict) else jobs!r}"]
+        intel = jobs["darwin-x64"]
+        # A job or step condition, however written, can skip a required step
+        # and leave the dispatch green; the same goes for ignored failures.
+        for key in ("if", "continue-on-error", "needs", "strategy"):
+            if key in intel:
+                problems.append(f"the job sets {key}")
+        raw_steps = intel.get("steps")
+        if not isinstance(raw_steps, list) or not all(isinstance(step, dict) for step in raw_steps):
+            return problems + ["steps are not a list of mappings"]
+        steps: dict[str, str] = {}
+        for step in raw_steps:
+            name = step.get("name")
+            if name in steps:
+                problems.append(f"step {name!r} is duplicated")
+            for key in ("if", "continue-on-error"):
+                if key in step:
+                    problems.append(f"step {name!r} sets {key}")
+            steps[name] = "\n".join(str(value) for value in (step.get("run"), step.get("with")) if value) \
+                if name != "Check out Vellum" else cls.dump_mapping(step.get("with") or {})
+        for name in cls.INTEL_STEPS:
+            if name not in steps:
+                problems.append(f"step {name!r} is missing")
+        if set(steps) - set(cls.INTEL_STEPS):
+            problems.append(f"unexpected steps {sorted(set(steps) - set(cls.INTEL_STEPS), key=str)}")
+        if problems:
+            return problems
+        required = {
+            "Check out Vellum": ("fetch-depth: 0", "persist-credentials: false"),
+            "Verify the locked renderer archive": ("shasum -a 256 -c -", "set -euo pipefail"),
+            "Build and check Intel binaries": (
+                "-DCMAKE_OSX_ARCHITECTURES=x86_64", "-DVELLUM_REQUIRE_GPU=ON",
+                "-DVELLUM_ENABLE_AUTHORING=OFF", "-DVELLUM_ENABLE_MIRROR=ON",
+                "vellum-mirror-view-core-image", 'test "$archs" = x86_64', "set -euo pipefail"),
+            "Run Intel GPU and framework checks": (
+                "vellum.provider-exports-in-tree", "--no-tests=error", "set -euo pipefail"),
+        }
+        for name, needles in required.items():
+            problems += [f"step {name!r} lacks {needle!r}" for needle in needles if needle not in steps[name]]
+        return problems
+
+    def test_the_intel_check_fails_closed_without_a_yaml_parser(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        with mock.patch.dict(sys.modules, {"yaml": None}), mock.patch.object(shutil, "which", return_value=None):
+            problems = self.intel_workflow_problems(workflow)
+            with self.assertRaises(ParserUnavailable):
+                self.parse_workflow_yaml(workflow)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("cannot verify", problems[0])
+
+    def test_intel_qualification_is_dispatch_only_and_fails_closed(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        self.assertEqual(self.intel_workflow_problems(workflow), [])
+
+    def test_the_intel_check_rejects_a_workflow_that_skips_a_required_step(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        # Negative control: each required step disabled in turn, in each way.
+        for name in self.INTEL_STEPS:
+            for condition in ("if: false", "if: ${{ always() && false }}", "if: github.ref == 'refs/heads/none'"):
+                with self.subTest(step=name, condition=condition):
+                    mutated = workflow.replace(f"      - name: {name}\n",
+                                               f"      - name: {name}\n        {condition}\n", 1)
+                    self.assertNotEqual(mutated, workflow)
+                    self.assertTrue(self.intel_workflow_problems(mutated), mutated)
+            with self.subTest(step=name, continue_on_error=True):
+                mutated = workflow.replace(f"      - name: {name}\n",
+                                           f"      - name: {name}\n        continue-on-error: true\n", 1)
+                self.assertTrue(self.intel_workflow_problems(mutated))
+        for header in ("    if: false\n", "    continue-on-error: true\n"):
+            with self.subTest(job=header):
+                mutated = workflow.replace("    timeout-minutes: 60\n", f"    timeout-minutes: 60\n{header}", 1)
+                self.assertTrue(self.intel_workflow_problems(mutated))
+        # Equivalent YAML spellings of the same condition must be rejected too.
+        for name in self.INTEL_STEPS:
+            for spelling in ('"if": false', "'if' : false", "if : false", "? if\n        : false"):
+                with self.subTest(step=name, spelling=spelling):
+                    mutated = workflow.replace(f"      - name: {name}\n",
+                                               f"      - name: {name}\n        {spelling}\n", 1)
+                    self.assertNotEqual(mutated, workflow)
+                    self.assertTrue(self.intel_workflow_problems(mutated), mutated)
+        for header in ('    "if": false\n', "    if : false\n", '    "continue-on-error": true\n'):
+            with self.subTest(job=header):
+                mutated = workflow.replace("    timeout-minutes: 60\n", f"    timeout-minutes: 60\n{header}", 1)
+                self.assertTrue(self.intel_workflow_problems(mutated))
+        # Control: the unmodified workflow is accepted, and a step removed is not.
+        self.assertEqual(self.intel_workflow_problems(workflow), [])
+        removed = workflow.replace("      - name: Run Intel GPU and framework checks\n",
+                                   "      - name: Run something else\n", 1)
+        self.assertTrue(self.intel_workflow_problems(removed))
 
     def test_gpu_jobs_select_the_merge_group_class_only_when_it_is_set(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
@@ -1845,7 +2529,7 @@ class RunnerPolicyTests(unittest.TestCase):
         names = list(steps)
         # The check runs after both in-job decisions and before any step that
         # builds or re-checks, so a run on decide's runner never builds there.
-        self.assertEqual(names.index(AGREE_STEP), names.index("Reuse an identical-tree proof") + 1)
+        self.assertEqual(names.index(AGREE_STEP), names.index("Reuse an identical-tree proof") + 2)
         self.assertLess(names.index(AGREE_STEP), names.index("Size builds to this runner"))
         block = steps[AGREE_STEP]
         self.assertIn("        if: needs.decide.result == 'success'\n", block)
@@ -1992,6 +2676,92 @@ class RunnerPolicyTests(unittest.TestCase):
                     context = {**base, "vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": local}
                     self.assertEqual(evaluate_actions_expression(sterile_expression, context),
                                      evaluate_actions_expression(gpu_expression, context))
+
+    def test_intel_macos_is_a_standalone_qualification_dispatch(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        qualification = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        self.assertRegex(qualification, r"(?m)^on:\n  workflow_dispatch:\n\npermissions:$")
+        jobs = workflow_jobs(qualification)
+        self.assertEqual(set(jobs), {"darwin-x64"})
+        intel = jobs["darwin-x64"]
+        for line in ("    runs-on: macos-15-intel", "    timeout-minutes: 60"):
+            self.assertIn(line, intel.splitlines())
+        self.assertNotIn("    continue-on-error:", intel)
+        self.assertNotIn("    needs:", intel)
+        self.assertNotIn("    if:", intel)
+        for context in ("gpu-macos-arm64", "sterile-consumer"):
+            self.assertNotIn(context, qualification)
+            self.assertIn(context, workflow_jobs(gpu))
+        self.assertNotIn("darwin-x64", gpu)
+        self.assertNotIn("intel_build", gpu)
+        steps = job_step_blocks(intel)
+        self.assertIn("fetch-depth: 0", steps["Check out Vellum"])
+        self.assertIn("test \"$(uname -m)\" = x86_64", steps["Verify the locked renderer archive"])
+        build = steps["Build and check Intel binaries"]
+        for argument in ("-DCMAKE_OSX_ARCHITECTURES=x86_64", "-DVELLUM_REQUIRE_GPU=ON",
+                         "-DVELLUM_ENABLE_MIRROR=ON", "vellum-gpu", "vellum-mirror-view-core-image"):
+            self.assertIn(argument, build)
+        self.assertIn("vellum-framework-modifier-keys-test", build)
+        self.assertIn("lipo -archs", build)
+        checks = steps["Run Intel GPU and framework checks"]
+        self.assertIn("vellum.provider-exports-in-tree", checks)
+        self.assertIn("vellum.framework.modifier-keys", checks)
+
+    def test_intel_gpu_build_checks_both_default_link_consumers(self) -> None:
+        qualification = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
+        steps = job_step_blocks(workflow_jobs(qualification)["darwin-x64"])
+        build = steps["Build and check Intel binaries"]
+        self.assertIn("-DVELLUM_BUILD_TESTS=ON", build)
+        self.assertIn("vellum-framework-modifier-keys-test", build)
+        checks = steps["Run Intel GPU and framework checks"]
+        for check in ("vellum.dawn-provider-bootstrap", "vellum.dawn-provider-topology",
+                      "vellum.legacy-config-caller", "vellum.provider-exports-in-tree",
+                      "vellum.framework.modifier-keys"):
+            self.assertIn(check, checks)
+        root = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        for target in ("vellum-dawn-provider-topology-test", "vellum-legacy-config-caller-test"):
+            with self.subTest(target=target):
+                self.assertRegex(build, rf"--target[^;]+\b{target}\b")
+                self.assertIn(f"build-intel/{target}", build)
+                self.assertRegex(root, rf"target_link_libraries\({target} PRIVATE\s+Vellum::Gpu")
+                properties = re.search(rf"set_target_properties\({target} PROPERTIES([^)]*)\)", root)
+                self.assertIsNotNone(properties)
+                self.assertNotIn("OSX_ARCHITECTURES", properties[1])
+
+    def test_rmlui_vellum_renderer_test_inherits_the_selected_architecture(self) -> None:
+        cmake = (ROOT / "rmlui/tests/CMakeLists.txt").read_text(encoding="utf-8")
+        target = "vellum-rmlui-vellum-renderer-test"
+        self.assertRegex(cmake, rf"vellum_rmlui_add_test\({target}\s")
+        properties = re.findall(rf"set_target_properties\({target}\s+PROPERTIES([^)]*)\)", cmake)
+        for block in properties:
+            self.assertNotIn("OSX_ARCHITECTURES", block.split())
+
+    def test_provider_audits_use_per_slice_maps_for_an_intel_build(self) -> None:
+        root = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        guard = "        if(APPLE)\n            set(_vellum_provider_map_args)"
+        self.assertIn(guard, root)
+        self.assertIn("set(_vellum_provider_map_args)", root)
+        self.assertIn("foreach(_map IN LISTS VELLUM_PROVIDER_LINK_MAPS)", root)
+        self.assertIn('"--provider-map=${_map}"', root)
+        # The effective architecture falls back to the compiler's default, and
+        # the arm64-pinned design pipeline refuses an x86_64 configure where it is built.
+        self.assertRegex(root, r'if\(NOT VELLUM_TARGET_ARCHITECTURE\)\s+set\(VELLUM_TARGET_ARCHITECTURE "\$\{CMAKE_SYSTEM_PROCESSOR\}"\)')
+        pipeline = (ROOT / "authoring/design_pipeline/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertRegex(pipeline, r'return\(\)\s+endif\(\)\s+(#[^\n]*\n\s*)*if\(VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64"\)\s+message\(FATAL_ERROR\s+"Vellum: the design pipeline is arm64-only')
+        self.assertLess(pipeline.index("the design pipeline is arm64-only"), pipeline.index("add_library(vellum-design-pipeline"))
+        block = root[root.index(guard):]
+        provider_block = block[:block.index("\n        add_executable(vellum-legacy-config-caller-test")]
+        for name in ("vellum.provider-exports-in-tree", "vellum.provider-public-api",
+                     "vellum.provider-dead-strip"):
+            with self.subTest(name):
+                self.assertIn(f"add_test(NAME {name}", provider_block)
+        reverted = root.replace(
+            guard,
+            '        if(APPLE AND NOT VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64")\n'
+            "            set(_vellum_provider_map_args)",
+            1,
+        )
+        self.assertNotIn(guard, reverted)
 
     def test_destroyed_group_cancellation_cannot_skip_or_satisfy_a_proof(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
@@ -2194,7 +2964,11 @@ class RunnerPolicyTests(unittest.TestCase):
         # framework-trusted-verify.yml posts its context as a commit status
         # from the base's copy, on pull_request_target and merge_group.
         required_from_base = {"release-path-review-trigger.yml", "framework-trusted-verify.yml"}
-        for path in sorted(WORKFLOWS.glob("*.yml")):
+        # review-verdict is judged at the pull request's head by
+        # review-verdict.yml (pull_request_target); in the queue a separate
+        # merge_group-only workflow reports it, so neither can shadow the other.
+        queue_only = {"review-verdict-merge-group.yml"}
+        for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]):
             text = path.read_text(encoding="utf-8")
             _, marker, triggers = text.partition("\non:\n")
             self.assertTrue(marker or text.startswith("on:\n"), path.name)
@@ -2207,6 +2981,9 @@ class RunnerPolicyTests(unittest.TestCase):
                         re.search(r"^  pull_request:\s*$", triggers, re.M), path.name
                     )
                 elif path.name in required_from_base:
+                    self.assertTrue(declares, f"{path.name} lacks a merge_group trigger")
+                    self.assertIsNone(re.search(r"^  pull_request:\s*$", triggers, re.M), path.name)
+                elif path.name in queue_only:
                     self.assertTrue(declares, f"{path.name} lacks a merge_group trigger")
                     self.assertIsNone(re.search(r"^  pull_request:\s*$", triggers, re.M), path.name)
                 else:
@@ -2523,15 +3300,37 @@ class RunnerPolicyTests(unittest.TestCase):
         journey = job.index("- name: Rebuild trusted controls and run the complete installed journey")
         self.assertLess(materialize, fetch)
         self.assertLess(fetch, journey)
-        pin = job[materialize:fetch]
-        for path in ("provenance/mirror/pulp-view-audio-archive.json",
-                     "provenance/mirror/receipts/index.json"):
-            self.assertIn(f'git show "$SOURCE_COMMIT:{path}"', pin)
+        self.assertIn("scripts/sdk_release_matrix.py materialize-pin", job[materialize:fetch])
+        finalizer = run_block(release, "Download exact release-shaped artifacts")
+        self.assertLess(finalizer.index("materialize-pin"), finalizer.index("verify-sdk"))
         validation = job[journey:]
         self.assertIn('--view-audio-archive "$view_audio"', validation)
         self.assertIn("--require-gpu-claims", validation)
-        self.assertIn('"gpu_claims_required": True', validation)
+        self.assertIn("verify_sdk_receipts(root,", validation)
+        self.assertIn('record.get("gpu_claims_required") is not True',
+                      (ROOT / "scripts/sdk_release_matrix.py").read_text())
         self.assertIn('cmp "$view_audio" "$input/pulp-view-audio/libpulp-view-audio.a"', validation)
+
+    def test_shared_proof_readers_refuse_repeated_members(self) -> None:
+        workflow = (WORKFLOWS / "sdk-release.yml").read_text()
+        readers = [code for code in re.findall(r"python3 -c '([^']+)'", workflow)
+                   if '"archive_sha256"' in code]
+        self.assertEqual(len(readers), 2)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "proof.json"
+            for code in readers:
+                key, value = "archive_sha256", "a" * 64
+                for repeat in (False, True):
+                    with self.subTest(reader=code, repeat=repeat):
+                        path.write_text(json.dumps({key: value})[:-1] +
+                                        (", " + json.dumps(key) + ": " + json.dumps(value) if repeat else "") + "}")
+                        done = subprocess.run([sys.executable, "-c", code, str(path)], cwd=ROOT,
+                                              capture_output=True, text=True)
+                        self.assertEqual(done.returncode == 0, not repeat, done.stderr)
+                        if repeat:
+                            self.assertIn("duplicate key", done.stderr)
+                        else:
+                            self.assertEqual(done.stdout.strip(), value[-1] if isinstance(value, list) else value)
 
     def test_release_names_follow_the_validated_tag(self) -> None:
         release = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
@@ -2719,6 +3518,184 @@ def run_extracted_step(job: str, step: str, env: dict[str, str]) -> subprocess.C
         return subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", str(script)],
                               env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **env},
                               text=True, capture_output=True, check=False)
+
+
+class WindowsMirrorWorkflowTests(unittest.TestCase):
+    def step(self, name: str) -> str:
+        spec = importlib.util.spec_from_file_location(
+            "extract_workflow_step", ROOT / "scripts/extract_workflow_step.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
+        return module.step_script(text, "windows", name)
+
+    def test_x64_is_the_only_mirror_gpu_leg(self) -> None:
+        text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
+        job = workflow_jobs(text)["windows"]
+        legs = re.findall(r"(?m)^          - arch: (\w+)\n"
+                          r"            runs_on: .+\n"
+                          r"            mirror_gpu: '(ON|OFF)'$", job)
+        self.assertEqual(dict(legs), {"x64": "ON", "ARM64": "OFF"})
+        self.assertIn("        if: matrix.mirror_gpu == 'ON'\n", job)
+        self.assertIn("      WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}\n", job)
+        self.assertIn("      WINDOWS_ARCH: ${{ matrix.arch }}\n", job)
+        self.assertIn("\n  workflow_dispatch:\n", text)
+        self.assertNotIn("\n  merge_group:", text)
+        for path in ("framework/**", "tools/mirror/**", "tools/framework-tests/**",
+                     "gpu-runtime/**", "provenance/framework/**", "provenance/mirror/**",
+                     "provenance/renderer-attestation.json",
+                     "provenance/renderer-platform-evidence.json",
+                     "provenance/third-party-lock.json"):
+            self.assertEqual(text.count(f"      - '{path}'\n"), 2)
+
+    def test_configure_passes_and_checks_the_matrix_profile(self) -> None:
+        configure = self.step("Configure")
+        check = self.step("Check what the configure enabled")
+        for arch, enabled in (("x64", "ON"), ("ARM64", "OFF")):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                archive = str(root / "archive with spaces.zip") if enabled == "ON" else ""
+                cmake = root / "cmake"
+                cmake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+                cmake.chmod(0o755)
+                env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", WINDOWS_ARCH=arch,
+                           WINDOWS_MIRROR_GPU=enabled, VELLUM_SKIA_ARCHIVE=archive)
+                result = subprocess.run(["bash", "-c", configure], cwd=root, env=env,
+                                        capture_output=True, text=True, check=True)
+                args = result.stdout.splitlines()
+                self.assertEqual(args[args.index("-A") + 1], arch)
+                features = ("VELLUM_ENABLE_MIRROR", "VELLUM_ENABLE_GPU")
+                for feature in features:
+                    self.assertIn(f"-D{feature}={enabled}", args)
+                if enabled == "ON":
+                    self.assertIn(f"-DVELLUM_SKIA_ARCHIVE={archive}", args)
+                    self.assertIn("-DCMAKE_BUILD_TYPE=Release", args)
+                else:
+                    self.assertFalse(any(arg.startswith("-DVELLUM_SKIA_ARCHIVE=") for arg in args))
+
+                build = root / "build-windows"
+                build.mkdir()
+                cache = build / "CMakeCache.txt"
+                profile = [f"CMAKE_GENERATOR_PLATFORM:INTERNAL={arch}"]
+                profile.extend(f"{feature}:BOOL={enabled}" for feature in features)
+                cache.write_bytes(("\r\n".join(profile) + "\r\n").encode())
+                subprocess.run(["bash", "-c", check], cwd=root, env=env,
+                               capture_output=True, text=True, check=True)
+                reversed_flag = "OFF" if enabled == "ON" else "ON"
+                cache.write_text("\n".join(profile[:-1] + [f"{features[-1]}:BOOL={reversed_flag}"])
+                                 + "\n", encoding="utf-8")
+                result = subprocess.run(["bash", "-c", check], cwd=root, env=env,
+                                        capture_output=True, text=True, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{features[-1]} must be {enabled}", result.stdout)
+
+    def test_download_uses_and_verifies_the_windows_renderer_pin(self) -> None:
+        step = self.step("Download and verify the locked Skia and Dawn archive")
+        lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text(encoding="utf-8"))
+        row = lock["platforms"]["windows-x64"]
+        url = f"{lock['builder']['repository']}/releases/download/{row['release']}/{row['asset']}"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            renderer = root / "gpu-runtime"
+            renderer.mkdir()
+            runner_temp = root / "runner temp"
+            runner_temp.mkdir()
+            curl = root / "curl"
+            curl.write_text(
+                '#!/bin/sh\nwhile [ "$1" != --output ]; do\n'
+                '  case "$1" in https://*) printf "%s\\n" "$1" ;; esac\n'
+                '  shift\ndone\nprintf "renderer fixture\\n" > "$2"\n', encoding="utf-8")
+            curl.chmod(0o755)
+            cygpath = root / "cygpath"
+            cygpath.write_text('#!/bin/sh\nprintf "%s\\n" "$2"\n', encoding="utf-8")
+            cygpath.chmod(0o755)
+            python = root / "python3"
+            python.write_text(
+                f"#!{sys.executable}\n"
+                "import subprocess, sys\n"
+                "result = subprocess.run([sys.executable, *sys.argv[1:]], stdout=subprocess.PIPE)\n"
+                "sys.stdout.buffer.write(result.stdout.replace(b'\\n', b'\\r\\n'))\n"
+                "sys.exit(result.returncode)\n",
+                encoding="utf-8")
+            python.chmod(0o755)
+            exports = root / "env"
+            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", RUNNER_TEMP=str(runner_temp),
+                       GITHUB_ENV=str(exports))
+            for digest in ("0" * 64, hashlib.sha256(b"renderer fixture\n").hexdigest()):
+                with self.subTest(digest=digest):
+                    row["sha256"] = digest
+                    (renderer / "renderer-lock.json").write_text(json.dumps(lock), encoding="utf-8")
+                    result = subprocess.run(["bash", "-c", step], cwd=root, env=env,
+                                            capture_output=True, text=True, check=False)
+                    self.assertIn(url, result.stdout.splitlines(), result.stderr)
+                    if digest == "0" * 64:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertFalse(exports.exists())
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(exports.read_text(),
+                                         f"VELLUM_SKIA_ARCHIVE={runner_temp / row['asset']}\n")
+            for target, field, invalid in (
+                (lock["builder"], "repository", "https://github.com/example/other"),
+                (row, "release", "chrome/m1"),
+                (row, "asset", "skia-build-win-arm64-gpu-release.zip"),
+            ):
+                with self.subTest(field=field):
+                    exports.unlink(missing_ok=True)
+                    original = target[field]
+                    target[field] = invalid
+                    (renderer / "renderer-lock.json").write_text(json.dumps(lock), encoding="utf-8")
+                    target[field] = original
+                    result = subprocess.run(["bash", "-c", step], cwd=root, env=env,
+                                            capture_output=True, text=True, check=False)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("renderer lock names an unexpected Windows x64 asset",
+                                  result.stderr)
+                    self.assertEqual(result.stdout, "", "curl ran for a rejected lock")
+                    self.assertFalse(exports.exists())
+
+
+    def run_ctest_step(self, mirror_gpu: str, names: list[str]) -> subprocess.CompletedProcess:
+        """Run the extracted 'Test the C++' step against a fake ctest that reports
+        ``names`` as the registered inventory and records the selection it is given."""
+        step = self.step("Test the C++")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner_temp = root / "runner temp"
+            runner_temp.mkdir()
+            inventory = json.dumps({"tests": [{"name": n, "command": [f"/bin/{n}"]} for n in names]})
+            (root / "inventory.json").write_text(inventory, encoding="utf-8")
+            ctest = root / "ctest"
+            ctest.write_text(
+                '#!/bin/sh\n'
+                'for arg in "$@"; do\n'
+                f'  if [ "$arg" = --show-only=json-v1 ]; then cat "{root}/inventory.json"; exit 0; fi\n'
+                'done\n'
+                f'printf "%s\\n" "$@" > "{root}/selection.txt"\n', encoding="utf-8")
+            ctest.chmod(0o755)
+            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
+                       RUNNER_TEMP=str(runner_temp), WINDOWS_MIRROR_GPU=mirror_gpu)
+            result = subprocess.run(["bash", "-c", step], cwd=root, env=env,
+                                    capture_output=True, text=True, check=False)
+            result.selected = (root / "selection.txt").exists()
+            return result
+
+    def test_ctest_selection_requires_the_uia_test_on_the_mirror_leg(self) -> None:
+        base = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
+                "vellum.install-consumer", "gpu-runtime.bootstrap"]
+        base += [f"vellum.filler-{i}" for i in range(20)]
+        uia = "vellum.framework.windows-accessibility"
+        missing = self.run_ctest_step("ON", base)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn(f"{uia} is not registered", missing.stdout + missing.stderr)
+        self.assertFalse(missing.selected, "ctest ran after the guard rejected the inventory")
+        present = self.run_ctest_step("ON", base + [uia])
+        self.assertEqual(present.returncode, 0, present.stdout + present.stderr)
+        self.assertTrue(present.selected)
+        arm64 = self.run_ctest_step("OFF", base)
+        self.assertEqual(arm64.returncode, 0, arm64.stdout + arm64.stderr)
+        self.assertTrue(arm64.selected)
+
 
 
 class NonInteractiveGitTests(unittest.TestCase):
@@ -2976,8 +3953,6 @@ class ReleaseShapeTests(unittest.TestCase):
     executed, so a change to either side is caught here rather than on a
     frozen tag."""
 
-    ARCHIVE = "vellum-sdk-9.8.7-darwin-arm64.tar.gz"
-
     def setUp(self) -> None:
         if not all(shutil.which(tool) for tool in ("bash", "git", "shasum", "cmp")):
             self.skipTest("bash, git, shasum and cmp are required")
@@ -2986,21 +3961,114 @@ class ReleaseShapeTests(unittest.TestCase):
         self.repo = self.root / "repo"
         (self.repo / "scripts").mkdir(parents=True)
         (self.repo / "scripts/install.sh").write_text("#!/bin/sh\necho install\n")
-        (self.repo / "scripts/install_core.py").write_text("print('install core')\n")
+        shutil.copyfile(ROOT / "scripts/install_core.py", self.repo / "scripts/install_core.py")
+        from verify_sdk_artifact import FRAMEWORK_VERSION
+
+        self.tag = f"v{FRAMEWORK_VERSION}"
+        workflow = (WORKFLOWS / "sdk-release.yml").read_text()
+        derive = run_block(workflow, "Derive the release archive from the tag")
+        coordinates = self.root / "validation-coordinates.env"
+        subprocess.run(["bash", "-c", derive], check=True, capture_output=True, text=True,
+                       env={**os.environ, "GITHUB_ENV": str(coordinates), "RELEASE_TAG": self.tag,
+                            "RELEASE_PLATFORM": "darwin-arm64"})
+        derived = dict(line.split("=", 1) for line in coordinates.read_text().splitlines())
+        self.version = derived["RELEASE_VERSION"]
+        self.ARCHIVE = derived["RELEASE_ARCHIVE"]
+        self.assertEqual(self.version, FRAMEWORK_VERSION)
+        descriptor_path = "provenance/mirror/pulp-view-audio-archive.json"
+        descriptor = json.loads((ROOT / descriptor_path).read_text())
+        self.export_path = descriptor["export_receipt"]
+        for name in (descriptor_path, "provenance/mirror/receipts/index.json", self.export_path):
+            output = self.repo / name
+            output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, output)
+        output_dir = (self.root / "runner/pulp-view-audio").resolve()
+        self.fetch_receipt = {
+            "schema": "vellum.pulp-view-audio-archive-fetch.v1",
+            "source_sha": descriptor["source_sha"],
+            "archive": str(output_dir / descriptor["archive"]["name"]),
+            "archive_sha256": descriptor["archive"]["sha256"],
+            "descriptor_sha256": hashlib.sha256((self.repo / descriptor_path).read_bytes()).hexdigest(),
+            "manifest": str(output_dir / descriptor["manifest"]["name"]),
+            "workflow_run_id": descriptor["workflow_run_id"],
+        }
+        self.build_mirror_fixture()
         git = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t",
                "-c", "commit.gpgsign=false"]
         subprocess.run([*git[:3], "init", "-q"], check=True)
-        subprocess.run([*git, "add", "scripts"], check=True)
+        subprocess.run([*git, "add", "scripts", "provenance"], check=True)
         subprocess.run([*git, "commit", "-q", "-m", "fixture"], check=True)
         self.commit = subprocess.run([*git[:3], "rev-parse", "HEAD"], check=True,
                                      capture_output=True, text=True).stdout.strip()
         self.gpu_output = self.root / "gpu-output"
         # The digest the validation job verified; None means the source archive's.
         self.verified_sha: str | None = None
+        # Text for both trust records; None means a complete, matching record.
+        self.trust_text: str | None = None
+        self.receipt_edits: dict[str, object] = {}
+        self.receipt_repeat = False
         self.write_gpu_output()
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
+
+    def build_mirror_fixture(self) -> None:
+        from install_core import RUNTIME_IMAGES_MANIFEST
+
+        spec = importlib.util.spec_from_file_location(
+            "mirror_fixture", ROOT / "tools/mirror/test_verify_mirror_inertness.py")
+        fixture_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture_module)
+        fixture = fixture_module.VerifyTest()
+        fixture.setUp()
+        try:
+            headers = fixture.plant_debt_headers()
+            provenance = fixture.prefix / "mirror/share/provenance"
+            (provenance / "receipt.json").unlink()
+            receipt = provenance / Path(self.export_path).name
+            shutil.copyfile(self.repo / self.export_path, receipt)
+            images = {
+                "provider": "lib/libvellum-skia-dawn-provider-a1b2.dylib",
+                "canvas": "mirror/lib/libvellum-mirror-canvas-a1b2.dylib",
+                "foundation": "mirror/lib/libvellum-mirror-foundation-a1b2.dylib",
+                "state-core": "mirror/lib/libvellum-mirror-state-core-a1b2.dylib",
+            }
+            paths = {unit: fixture.prefix / path for unit, path in images.items()}
+            old_canvas = fixture.prefix / "mirror/lib/libvellum-mirror-canvas.dylib"
+            for original, unit in ((fixture.provider, "provider"), (old_canvas, "canvas")):
+                original.rename(paths[unit])
+                fixture.symbols[paths[unit]] = fixture.symbols.pop(original)
+            exported = json.loads(receipt.read_text())["units"]
+            for unit in [entry["name"] for entry in exported] + ["service-discovery"]:
+                if unit == "canvas":
+                    continue
+                path = fixture.prefix / f"mirror/lib/libvellum-mirror-{unit}-a1b2.dylib"
+                path.write_bytes(b"fixture image")
+                fixture.symbols[path] = fixture.symbols[paths["canvas"]]
+            static = fixture.prefix / "mirror/lib/libvellum-proof.a"
+            static.write_bytes(b"fixture archive")
+            fixture.symbols[static] = fixture.symbols[paths["canvas"]]
+            manifest = fixture.prefix / RUNTIME_IMAGES_MANIFEST
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(json.dumps(images))
+            image = fixture.build / "vellum-mirror-consumer"
+            fixture.image.rename(image)
+            fixture.symbols[image] = fixture.symbols.pop(fixture.image)
+            fixture.image = image
+            depfile = fixture.build / "main.cpp.o.d"
+            depfile.write_text(depfile.read_text().rstrip() + " " + " ".join(map(str, headers)) + "\n")
+            proof = fixture.run_verify(floor=fixture.FLOOR)
+            self.assertTrue(proof["inert"])
+            self.mirror = {
+                "export_id": proof["export_id"], "origin_commit": proof["pulp_sha"],
+                "mirror_sha": proof["mirror_sha"], "consumer_output": "mirror consumer: ok",
+                "debt_probe_includes": sorted(str(p.relative_to(p.parents[2])) for p in headers),
+                "consumer_ran": True, "two_providers_refused": True, "inertness": proof,
+            }
+            self.sdk_tree = self.root / "sdk"
+            shutil.copytree(fixture.prefix, self.sdk_tree)
+        finally:
+            fixture.tearDown()
 
     def write_gpu_output(self) -> None:
         """Run gpu-macos.yml's own checksum script to produce the source artifact."""
@@ -3023,21 +4091,17 @@ class ReleaseShapeTests(unittest.TestCase):
                  "RUNNER_TEMP": str(self.gpu_output)})
         (self.gpu_output / "web-payload.json").write_text(
             json.dumps({**self.manifest, "output": "/runner/web-payload"}))
+        (self.gpu_output / "pulp-view-audio-archive.json").write_text(json.dumps(self.fetch_receipt))
 
-    @staticmethod
-    def write_archive(path: Path, member: str, manifest: dict[str, object]) -> None:
-        """A gzip tarball laid out like build_sdk_artifact.py's: payload at the root."""
-        data = json.dumps(manifest).encode()
+    def write_archive(self, path: Path, member: str, manifest: dict[str, object] | bytes) -> None:
+        data = manifest if isinstance(manifest, bytes) else json.dumps(manifest).encode()
         with tarfile.open(path, "w:gz") as archive:
-            for directory in ("sdk", "web"):
-                info = tarfile.TarInfo(directory)
-                info.type = tarfile.DIRTYPE
-                archive.addfile(info)
+            archive.add(self.sdk_tree, arcname="sdk")
             info = tarfile.TarInfo(member)
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
 
-    def rewrite_gpu_archive(self, member: str, manifest: dict[str, object]) -> None:
+    def rewrite_gpu_archive(self, member: str, manifest: dict[str, object] | bytes) -> None:
         """Replace the source artifact's archive and keep its SHA256SUMS consistent."""
         self.write_archive(self.gpu_output / self.ARCHIVE, member, manifest)
         digest = hashlib.sha256((self.gpu_output / self.ARCHIVE).read_bytes()).hexdigest()
@@ -3054,13 +4118,64 @@ class ReleaseShapeTests(unittest.TestCase):
             "set -euo pipefail",
             "# Whether releases are immutable is read live now", through=False)
         runner = self.root / "runner"
-        (runner / "trusted").mkdir(parents=True)
+        trusted = runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64"
+        trusted.mkdir(parents=True)
         verified = self.verified_sha or hashlib.sha256(
             (self.gpu_output / self.ARCHIVE).read_bytes()).hexdigest()
-        (runner / "trusted/trusted-sdk-verification.json").write_text(
-            json.dumps({"sha256": verified}) + "\n")
-        (runner / "trusted/trusted-sdk-installed-validation.json").write_text(
-            json.dumps({"artifact_sha256": verified}) + "\n")
+        coordinates = {"artifact": self.ARCHIVE, "target": "darwin-arm64", "source_commit": self.commit,
+                       "framework_version": self.version, "cli_version": self.version}
+        import sdk_release_matrix as matrix
+        for name, schema, key in matrix.RECEIPTS:
+            # Check names come from the committed producer, independently of the binder's policy.
+            producer = ast.parse((ROOT / "scripts/validate_installed_sdk.py").read_text())
+            checks = next(n.value for n in ast.walk(producer) if isinstance(n, ast.Assign)
+                          and any(isinstance(t, ast.Name) and t.id == "checks" for t in n.targets))
+            # Evaluate only the producer's return expression, with synthetic successful inputs.
+            cap_tree = ast.parse((ROOT / "scripts/build_sdk_artifact.py").read_text())
+            cap_return = next(n.value for n in ast.walk(cap_tree) if isinstance(n, ast.Return)
+                              and isinstance(n.value, ast.Dict) and any(isinstance(k, ast.Constant)
+                              and k.value == "gpu_renderer" for k in n.value.keys))
+            inputs = dict.fromkeys((n.id for n in ast.walk(cap_return) if isinstance(n, ast.Name)), True)
+            inputs.update(payload=self.repo / "scripts", NATIVE_COMMANDS=("build", "run", "test", "capture", "package"),
+                          WEB_COMMANDS=("build", "run", "test", "capture", "package"),
+                          commands=dict.fromkeys(("build", "run", "test", "capture", "package", "import", "reimport"), True))
+            claims = eval(compile(ast.Expression(cap_return), "build_sdk_artifact.py return fixture", "eval"), inputs)
+            details = ({"file_count": 3, "contamination_free": True, "contamination_findings": []}
+                       if key == "sha256" else {"gpu_claims_required": True,
+                       "checks": dict.fromkeys((k.value for k in checks.keys), True),
+                       "mirror": self.mirror,
+                       "rmlui": {"consumer_ran": True, "consumer_output": "installed VellumRmlUi soft render ok",
+                                 "missing_package_refused": True}})
+            record = {"schema": schema, "ok": True, **coordinates, key: verified,
+                      "source_tree_clean": True, "claims": claims, **details, **self.receipt_edits}
+            text = json.dumps(record)
+            if self.receipt_repeat:
+                text = text[:-1] + ', "ok": true}'
+            (trusted / name).write_text(text)
+        (trusted / "pulp-view-audio-archive.json").write_text(json.dumps(self.fetch_receipt))
+        trust = self.trust_text if self.trust_text is not None else json.dumps({
+            "schema": "vellum.release-trust.v1", "repository": "Generous-Corp/vellum",
+            "tag": self.tag, "source_commit": self.commit, "tag_object_sha": "c" * 40,
+            "peeled_commit": self.commit, "tag_object_type": "tag",
+            "trusted_release_signer": {
+                "principal": matrix.TRUST_PRINCIPAL, "ssh_fingerprint": matrix.TRUST_FINGERPRINT,
+                "verification": f'Good "git" signature for {matrix.TRUST_PRINCIPAL} with ED25519 key '
+                                f'{matrix.TRUST_FINGERPRINT}'},
+            "github_actions_build_attestation": matrix.TRUST_BUILD_ATTESTATION,
+            "github_immutable_release_attestation": matrix.TRUST_IMMUTABLE_ATTESTATION,
+            "retained_controls": matrix.TRUST_CONTROLS})
+        for path in (runner / "release-trust.json", trusted / "validation-release-trust.json"):
+            path.write_text(trust)
+        (trusted / "trusted-release-source.json").write_text(json.dumps({
+            "schema": "vellum.trusted-release-source.v1", "source_run_id": 1,
+            "release_tag": self.tag, "source_commit": self.commit, "tag_object_sha": "c" * 40,
+        }))
+        shutil.copyfile(ROOT / "scripts/sdk_release_matrix.py", self.repo / "scripts/sdk_release_matrix.py")
+        mirror_dir = self.repo / "tools/mirror"
+        mirror_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("verify_mirror_inertness.py", "nm_symbols.py", "rtti_ownership.py",
+                     "fetch_view_audio_archive.py", "retrying_download.py"):
+            shutil.copyfile(ROOT / "tools/mirror" / name, mirror_dir / name)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         # `gh run download ... --dir DIR` delivers the source run's artifact.
@@ -3070,25 +4185,431 @@ class ReleaseShapeTests(unittest.TestCase):
             "  shift\ndone\nexit 1\n")
         (bin_dir / "gh").chmod(0o755)
         self.runner = runner
-        return subprocess.run(
-            ["bash", "-c", script], cwd=self.repo, capture_output=True, text=True,
-            env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-                 "RUNNER_TEMP": str(runner), "RELEASE_ARCHIVE": self.ARCHIVE,
-                 "SOURCE_COMMIT": self.commit, "GPU_OUTPUT": str(self.gpu_output),
-                 "GITHUB_REPOSITORY": "Generous-Corp/vellum", "SOURCE_RUN_ID": "1"})
+        final_coordinates = runner / "finalizer-coordinates.env"
+        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+               "RUNNER_TEMP": str(runner), "GITHUB_ENV": str(final_coordinates),
+               "RELEASE_MATRIX": '{"include":[{"platform":"darwin-arm64",'
+                                 '"source_artifact":"vellum-gpu-macos-arm64-evidence"}]}',
+               "TRIGGER_SOURCE_COMMIT": self.commit, "TRIGGER_RELEASE_TAG": self.tag, "TRIGGER_RUN_ID": "1",
+               "GPU_OUTPUT": str(self.gpu_output), "GITHUB_REPOSITORY": "Generous-Corp/vellum"}
+        loaded = subprocess.run(["bash", "-c", run_block(finalizer, "Load validated release coordinates")],
+                                cwd=self.repo, capture_output=True, text=True, env=env)
+        self.assertEqual(loaded.returncode, 0, loaded.stderr)
+        final = dict(line.split("=", 1) for line in final_coordinates.read_text().splitlines())
+        self.assertEqual(final["RELEASE_VERSION"], self.version)
+        self.assertEqual(final["RELEASE_TAG"], self.tag)
+        self.finalizer_env = {**env, **final}
+        return subprocess.run(["bash", "-c", script], cwd=self.repo, capture_output=True, text=True,
+                              env=self.finalizer_env)
+
+    def test_finalizer_binds_both_receipt_versions_to_the_release(self) -> None:
+        import sdk_release_matrix as matrix
+        result = self.run_finalizer()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        trusted = matrix.trusted_leg(self.runner, "darwin-arm64")
+        matrix.verify_sdk(self.runner, self.version, "darwin-arm64", self.commit)
+        for name, _, _ in matrix.RECEIPTS:
+            path = trusted / name
+            original = path.read_text()
+            for field in ("framework_version", "cli_version"):
+                with self.subTest(receipt=name, field=field):
+                    record = json.loads(original)
+                    record[field] = "0.0.0"
+                    path.write_text(json.dumps(record))
+                    try:
+                        with self.assertRaisesRegex(ValueError, "version differs"):
+                            matrix.verify_sdk(self.runner, self.version, "darwin-arm64", self.commit)
+                    finally:
+                        path.write_text(original)
+
+    def validation_assessment(self):
+        from unittest import mock
+
+        trusted = self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64"
+        body = run_block((WORKFLOWS / "sdk-release.yml").read_text(),
+                         "Rebuild trusted controls and run the complete installed journey")
+        assessments = re.findall(r"python3 - <<'PY'\n(.*?)\nPY", body, re.S)
+        self.assertEqual(len(assessments), 2)
+        validation = self.root / "validation"
+        shutil.copytree(trusted, validation)
+        shutil.copytree(self.repo / "provenance", validation / "release-source-pin/provenance")
+        shutil.copytree(self.gpu_output, validation / "gpu")
+        fetch = dict(self.fetch_receipt)
+        for field in ("archive", "manifest"):
+            fetch[field] = str((validation / "pulp-view-audio").resolve() / Path(fetch[field]).name)
+        (validation / "pulp-view-audio-archive.json").write_text(json.dumps(fetch))
+        env = dict(os.environ, RUNNER_TEMP=str(validation), RELEASE_VERSION=self.version,
+                   RELEASE_PLATFORM="darwin-arm64", RELEASE_ARCHIVE=self.ARCHIVE, SOURCE_COMMIT=self.commit)
+
+        def assess(index):
+            with mock.patch.dict(os.environ, env):
+                exec(compile(assessments[index], "trusted workflow assessment", "exec"), {})
+
+        for index in range(2):
+            assess(index)
+        return validation, assess
+
+    def test_receipt_success_requires_the_producer_checks_and_release_claims(self) -> None:
+        import sdk_release_matrix as matrix
+
+        result = self.run_finalizer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        validation, assess = self.validation_assessment()
+        for receipt_index, (name, _, _) in enumerate(matrix.RECEIPTS):
+            path = matrix.trusted_leg(self.runner, "darwin-arm64") / name
+            original = path.read_text()
+            good = json.loads(original)
+            paths = [("ok",), ("source_tree_clean",), ("claims", "gpu_renderer")]
+            paths += [("claims", "targets", "macos", "commands", k) for k in good["claims"]["targets"]["macos"]["commands"]]
+            paths += ([("contamination_free",)] if "file_count" in good else
+                      [("gpu_claims_required",), *(("checks", k) for k in good["checks"]),
+                       ("mirror", "consumer_ran"), ("mirror", "two_providers_refused"),
+                       ("mirror", "inertness", "inert"),
+                       *(("mirror", "inertness", "checks", k) for k in good["mirror"]["inertness"]["checks"]), ("rmlui", "consumer_ran"), ("rmlui", "missing_package_refused")])
+            cases = [(keys, bad) for keys in paths for bad in (None, False, 1, 1.0, "true")]
+            cases += [(("claims", *keys), bad) for keys in ((), ("targets",), ("targets", "macos"),
+                       ("targets", "macos", "commands")) for bad in (None, False, [], "claims")]
+            cases += ([(("file_count",), bad) for bad in (None, True, 0, -1, 1.0)] +
+                      [(("contamination_findings",), ["failure"])] if "file_count" in good else
+                      [(("mirror", "inertness", "findings", "no-audio-headers"), ["failure"]),
+                       (("mirror", "inertness", "findings", "plugin-view-host-exports"), []),
+                       (("checks", "unknown"), True), (("mirror", "origin_commit"), "d" * 40),
+                       (("mirror", "inertness", "schema"), "other"), (("mirror",), []), (("rmlui",), []),
+                       (("mirror", "consumer_output"), "failed"), (("rmlui", "consumer_output"), "failed"),
+                       (("mirror", "export_id"), None), (("mirror", "mirror_sha"), None),
+                       (("claims", "authoring", "scenario_v1", "maximum_steps"), 1)])
+            if receipt_index == 1:
+                export_path = ("mirror", "inertness", "findings", "plugin-view-host-exports")
+                mirror = good["mirror"]
+                proof = mirror["inertness"]
+                exports = proof["findings"][export_path[-1]]
+                self.assertEqual(len(exports), 6)
+                for index in range(len(exports)):
+                    remaining = exports[:index] + exports[index + 1:]
+                    cases += [(export_path, remaining), (export_path, [*remaining, remaining[0]])]
+                evidence = ("mirror", "inertness", "evidence")
+                cases += [(evidence, None), (evidence + ("compile_commands",), 0),
+                          (evidence + ("compile_commands",), True), (evidence + ("depfiles",), 0),
+                          (evidence + ("images",), {}), (evidence + ("images",), {"consumer": 1, "lib": False}),
+                          (evidence + ("view_headers_in_package",), proof["evidence"]["package_headers"] + 1),
+                          (evidence + ("view_audio_floor_symbols",), False)]
+                debt = ("mirror", "inertness", "debts")
+                cases += [(debt, None), (debt + ("vellum-header-audio-widgets-include", "compiled_by"), []),
+                          (debt + ("vellum-header-audio-widgets-include", "header_in_package"), 1),
+                          (("mirror", "debt_probe_includes"), []),
+                          (("mirror", "inertness", "name_debts"), {}),
+                          (("mirror", "inertness", "packaged_units"), [""]),
+                          (("mirror", "inertness", "symbol_rule"), "unchecked")]
+                wrong_origin = {**mirror, "origin_commit": "d" * 40,
+                                "inertness": {**proof, "pulp_sha": "d" * 40}}
+                cases.append((("mirror",), wrong_origin))
+            for keys, bad in cases:
+                with self.subTest(receipt=name, keys=keys, bad=bad):
+                    record = json.loads(original); target = record
+                    for key in keys[:-1]:
+                        target = target[key]
+                    if bad is None:
+                        del target[keys[-1]]
+                    else:
+                        target[keys[-1]] = bad
+                    path.write_text(json.dumps(record))
+                    (validation / name).write_text(path.read_text())
+                    with self.subTest(phase="finalizer"), self.assertRaises(ValueError):
+                        matrix.verify_sdk(self.runner, self.version, "darwin-arm64", self.commit)
+                    for index in range(receipt_index, 2):
+                        with self.subTest(phase=f"validation-{index}"), self.assertRaises((ValueError, SystemExit)):
+                            assess(index)
+            for duplicate_index, bad in enumerate((original[:-1] + ', "ok": true}', original.replace('"gpu_renderer": true', '"gpu_renderer": false, "gpu_renderer": true'))):
+                path.write_text(bad)
+                (validation / name).write_text(bad)
+                with self.subTest(phase="finalizer", duplicate=duplicate_index), self.assertRaises(ValueError):
+                    matrix.verify_sdk(self.runner, self.version, "darwin-arm64", self.commit)
+                for index in range(receipt_index, 2):
+                    with self.subTest(phase=f"validation-{index}", duplicate=duplicate_index), self.assertRaises((ValueError, SystemExit)):
+                        assess(index)
+            path.write_text(original)
+            (validation / name).write_text(original)
+
+    def test_mirror_reports_must_name_the_committed_units_and_installed_images(self) -> None:
+        import sdk_release_matrix as matrix
+
+        result = self.run_finalizer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        validation, assess = self.validation_assessment()
+        trusted = matrix.trusted_leg(self.runner, "darwin-arm64")
+        name = "trusted-sdk-installed-validation.json"
+        original = json.loads((trusted / name).read_text())
+        proof = original["mirror"]["inertness"]
+        images = proof["evidence"]["images"]
+        units = proof["packaged_units"]
+        cases = {
+            "incomplete units": {"packaged_units": units[:-1]},
+            "duplicate units": {"packaged_units": sorted([*units, units[0]])},
+            "different export": {"export_id": "different-export"},
+            "different mirror commit": {"mirror_sha": "e" * 40},
+            "consumer substituted": {"evidence": {**proof["evidence"], "images": {
+                **{key: val for key, val in images.items() if key != "vellum-mirror-consumer"},
+                "other-consumer": images["vellum-mirror-consumer"],
+            }}},
+            "extra image": {"evidence": {**proof["evidence"], "images": {**images, "extraneous.a": 1}}},
+        }
+        for image in images.keys() - {"vellum-mirror-consumer"}:
+            cases[f"missing {image}"] = {"evidence": {**proof["evidence"], "images": {
+                key: val for key, val in images.items() if key != image
+            }}}
+        for label, changes in cases.items():
+            with self.subTest(label=label):
+                mirror = {**original["mirror"], "inertness": {**proof, **changes}}
+                for key in ("export_id", "mirror_sha"):
+                    if key in changes:
+                        mirror[key] = changes[key]
+                for directory in (trusted, validation):
+                    (directory / name).write_text(json.dumps({**original, "mirror": mirror}))
+                message = "mirror (export identity or units|inspection images)"
+                with self.subTest(stage="finalizer"), self.assertRaisesRegex(ValueError, message):
+                    matrix.verify_sdk(self.runner, self.version, "darwin-arm64", self.commit)
+                with self.subTest(stage="validator"), self.assertRaisesRegex(ValueError, message):
+                    assess(1)
+
+    def test_a_consistent_debt_header_omission_is_refused_in_both_stages(self) -> None:
+        import sdk_release_matrix as matrix
+
+        result = self.run_finalizer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        validation, assess = self.validation_assessment()
+        trusted = matrix.trusted_leg(self.runner, "darwin-arm64")
+        name = "trusted-sdk-installed-validation.json"
+        original = json.loads((trusted / name).read_text())
+        mirror = original["mirror"]
+        shipped = mirror["debt_probe_includes"]
+        self.assertTrue(shipped)
+        for key, spellings in matrix.DEBT_SPELLINGS.items():
+            omitted = [header for header in shipped if header in spellings]
+            if not omitted:
+                continue
+            with self.subTest(debt=key):
+                proof = mirror["inertness"]
+                debts = {**proof["debts"], key: {**proof["debts"][key], "header_in_package": False,
+                                                 "compiled_by": []}}
+                changed = {**mirror, "debt_probe_includes": [h for h in shipped if h not in omitted],
+                           "inertness": {**proof, "debts": debts}}
+                matrix.check_mirror(changed)  # internally consistent, so only the archive can refuse it
+                for directory in (trusted, validation):
+                    (directory / name).write_text(json.dumps({**original, "mirror": changed}))
+                message = "debt probe includes differ"
+                with self.subTest(stage="finalizer"), self.assertRaisesRegex(ValueError, message):
+                    matrix.verify_sdk(self.runner, self.version, "darwin-arm64", self.commit)
+                with self.subTest(stage="validator"), self.assertRaisesRegex(ValueError, message):
+                    assess(1)
+
+    def test_sdk_archive_mirror_must_match_the_export_and_runtime_images(self) -> None:
+        result = self.run_finalizer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        provenance = self.sdk_tree / "mirror/share/provenance" / Path(self.export_path).name
+        export = json.loads(provenance.read_text())
+        export["files"].pop()
+        provider = self.sdk_tree / "lib/libvellum-skia-dawn-provider-a1b2.dylib"
+        duplicate = self.sdk_tree / "mirror/lib" / provider.name
+        for path, replacement, message in (
+            (provenance, json.dumps(export).encode(), "SDK archive mirror export receipt differs"),
+            (provider, None, "SDK mirror inspection images differ"),
+            (duplicate, provider.read_bytes(), "duplicate image basenames"),
+        ):
+            with self.subTest(path=path.name):
+                original = path.read_bytes() if path.exists() else None
+                if replacement is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(replacement)
+                self.rewrite_gpu_archive("web/manifest.json", self.manifest)
+                if original is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(original)
+                for leftover in ("runner", "bin"):
+                    shutil.rmtree(self.root / leftover)
+                result = self.run_finalizer()
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(message, result.stderr)
+
+    def test_view_audio_fetch_receipt_must_match_the_complete_descriptor(self) -> None:
+        import sdk_release_matrix as matrix
+
+        result = self.run_finalizer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        validation, assess = self.validation_assessment()
+        filename = "pulp-view-audio-archive.json"
+        paths = [matrix.trusted_leg(self.runner, "darwin-arm64") / filename, validation / filename]
+        originals = [json.loads(path.read_text()) for path in paths]
+        run_id = self.fetch_receipt["workflow_run_id"]
+        cases = [(key, None) for key in self.fetch_receipt.keys() - {"schema", "source_sha"}]
+        cases += [("archive", "unqualified.a"), ("archive", "/pulp-view-audio/other.a"),
+                  ("archive_sha256", "d" * 64), ("workflow_run_id", str(run_id)),
+                  ("workflow_run_id", run_id + 1), ("workflow_run_id", float(run_id)),
+                  ("workflow_run_id", True), ("manifest", "/other/manifest.json"),
+                  ("extra", "value")]
+        for key, value in cases:
+            with self.subTest(key=key, value=value):
+                for path, original in zip(paths, originals):
+                    changed = dict(original)
+                    if value is None:
+                        del changed[key]
+                    else:
+                        changed[key] = value
+                    path.write_text(json.dumps(changed))
+                with self.subTest(stage="finalizer"), self.assertRaisesRegex(ValueError, "view-audio fetch receipt"):
+                    matrix.verify_sdk(self.runner, self.version, "darwin-arm64", self.commit)
+                with self.subTest(stage="validator"), self.assertRaisesRegex(ValueError, "view-audio fetch receipt"):
+                    assess(1)
+
+    def test_both_fetch_receipts_bind_the_committed_descriptor_bytes(self) -> None:
+        import sdk_release_matrix as matrix
+
+        result = self.run_finalizer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        validation, assess = self.validation_assessment()
+        platform = "darwin-arm64"
+        descriptor_name = "provenance/mirror/pulp-view-audio-archive.json"
+        filename = "pulp-view-audio-archive.json"
+        for root, source, trusted, verify in (
+            (validation, validation / "gpu", validation, lambda: assess(1)),
+            (self.runner, self.runner / "gpu" / platform, matrix.trusted_leg(self.runner, platform),
+             lambda: matrix.verify_sdk(self.runner, self.version, platform, self.commit)),
+        ):
+            with self.subTest(root=root.name):
+                descriptor_path = root / "release-source-pin" / descriptor_name
+                original = descriptor_path.read_bytes()
+                descriptor = json.loads(original)
+                digest = descriptor["manifest"]["sha256"]
+                changed = "0" if digest[0] != "0" else "1"
+                for data in (original.replace(digest.encode(), (changed + digest[1:]).encode()), original + b"\n"):
+                    descriptor_path.write_bytes(data)
+                    with self.assertRaisesRegex(ValueError, "view-audio fetch receipt"):
+                        verify()
+                    for directory in (source, trusted):
+                        path = directory / filename
+                        receipt = path.read_bytes()
+                        path.write_text(json.dumps({
+                            **json.loads(receipt), "descriptor_sha256": hashlib.sha256(data).hexdigest(),
+                        }))
+                        try:
+                            with self.assertRaisesRegex(ValueError, "view-audio fetch receipt"):
+                                verify()
+                        finally:
+                            path.write_bytes(receipt)
+                descriptor_path.write_bytes(original)
+                verify()
+
+    def test_identical_incomplete_trust_records_are_not_verified_trust(self) -> None:
+        for text in ("{}", '{"platforms": []}', '{"schema": "vellum.release-trust.v1"}'):
+            with self.subTest(text):
+                self.trust_text = text
+                for leftover in ("runner", "bin"):
+                    shutil.rmtree(self.root / leftover, ignore_errors=True)
+                result = self.run_finalizer()
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("release trust", result.stderr)
+
+    def test_a_failed_wrongly_schemed_or_repeated_receipt_is_not_published(self) -> None:
+        for name, edits, repeat in (
+            ("failed receipt", {"ok": False}, False),
+            ("no success field", {"ok": None}, False),
+            ("other schema", {"schema": "vellum.other.v1"}, False),
+            ("repeated member", {}, True),
+        ):
+            with self.subTest(name):
+                self.receipt_edits, self.receipt_repeat = edits, repeat
+                for leftover in ("runner", "bin"):
+                    shutil.rmtree(self.root / leftover, ignore_errors=True)
+                result = self.run_finalizer()
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse((self.runner / "trusted/SHA256SUMS").exists())
+
+    def test_repeated_members_in_the_web_evidence_or_manifest_are_refused(self) -> None:
+        evidence = self.gpu_output / "web-payload.json"
+        evidence.write_text(evidence.read_text()[:-1] + ', "backend": "other"}')
+        result = self.run_finalizer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("duplicate key", result.stderr)
+
+    def test_a_repeated_member_in_the_archived_manifest_is_refused(self) -> None:
+        # The repeated values agree, so only the parser can tell it from a clean manifest.
+        text = json.dumps(self.manifest)
+        data = (text[:-1] + ', ' + text[1:text.index(",")]  + "}").encode()
+        self.rewrite_gpu_archive("web/manifest.json", data)
+        result = self.run_finalizer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("duplicate key", result.stderr)
 
     def test_trusted_checksums_match_the_gpu_run_byte_for_byte(self) -> None:
-        source = (self.gpu_output / "SHA256SUMS").read_text()
+        source = (self.gpu_output / "SHA256SUMS").read_bytes()
         # The GPU run covers the archive and both installer files.
         self.assertEqual(
-            sorted(line.split("  ", 1)[1] for line in source.splitlines()),
+            sorted(line.split("  ", 1)[1] for line in source.decode("ascii").splitlines()),
             sorted([self.ARCHIVE, "install.sh", "install_core.py"]))
         result = self.run_finalizer()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((self.runner / "trusted/SHA256SUMS").read_text(), source)
+        self.assertEqual((self.runner / "trusted/SHA256SUMS").read_bytes(), source)
         self.assertEqual(
-            json.loads((self.runner / "trusted/web-payload.json").read_text()),
+            json.loads((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").read_text()),
             {**self.manifest, "output": "/runner/web-payload"})
+
+    def test_validation_materializes_only_a_full_commit_and_a_valid_receipt_path(self) -> None:
+        workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
+        script = run_block(workflow, "Materialize the release source's view-audio pin")
+        (self.repo / "scripts/sdk_release_matrix.py").symlink_to(ROOT / "scripts/sdk_release_matrix.py")
+
+        def materialize(source: str, runner: Path) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                cwd=self.repo, capture_output=True, text=True,
+                env={**os.environ, "SOURCE_COMMIT": source, "RUNNER_TEMP": str(runner)},
+            )
+
+        runner = self.root / "valid-pin"
+        result = materialize(self.commit, runner)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((runner / "release-source-pin" / self.export_path).read_bytes(),
+                         (self.repo / self.export_path).read_bytes())
+
+        runner = self.root / "invalid-commit-pin"
+        result = materialize("HEAD", runner)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("SOURCE_COMMIT is not a full commit", result.stderr)
+        self.assertFalse(runner.exists())
+
+        index_path = Path("provenance/mirror/receipts/index.json")
+        index_file = self.repo / index_path
+        index = json.loads(index_file.read_text())
+        index["receipts"][-1] = "provenance/mirror/pulp-view-audio-archive.json"
+        index_file.write_text(json.dumps(index))
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+             "commit", "-qm", "Set an invalid export receipt path", "--", str(index_path)],
+            cwd=self.repo, check=True,
+        )
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        runner = self.root / "invalid-receipt-pin"
+        result = materialize(commit, runner)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("has an invalid export receipt path", result.stderr)
+        self.assertFalse((runner / "release-source-pin" / index["receipts"][-1]).exists())
+
+    def test_finalizer_materializes_the_export_from_the_validated_commit(self) -> None:
+        export = self.repo / self.export_path
+        committed = export.read_bytes()
+        export.write_text("{}")
+        result = self.run_finalizer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.runner / "release-source-pin" / self.export_path).read_bytes(), committed)
+
+    def test_source_checksums_with_crlf_are_refused(self) -> None:
+        sums = self.gpu_output / "SHA256SUMS"
+        sums.write_bytes(sums.read_bytes().replace(b"\n", b"\r\n"))
+        result = self.run_finalizer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("darwin-arm64 source checksums differ", result.stderr)
+        self.assertFalse((self.runner / "trusted/SHA256SUMS").exists())
 
     def test_an_archive_other_than_the_verified_one_is_refused(self) -> None:
         # The source artifact is self-consistent, but its archive is not the
@@ -3103,6 +4624,17 @@ class ReleaseShapeTests(unittest.TestCase):
         result = self.run_finalizer()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SDK archive web manifest coverage differs", result.stderr)
+
+    def test_a_boolean_web_file_size_cannot_equal_an_integer(self) -> None:
+        evidence = self.gpu_output / "web-payload.json"
+        value = json.loads(evidence.read_text())
+        self.assertIs(type(value["files"]["index.html"]["size"]), int)
+        value["files"]["index.html"]["size"] = True
+        evidence.write_text(json.dumps(value))
+        result = self.run_finalizer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("published web payload evidence differs from SDK archive", result.stderr)
+        self.assertFalse((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").exists())
 
     def test_a_web_manifest_that_differs_from_the_evidence_is_refused(self) -> None:
         self.rewrite_gpu_archive("web/manifest.json", {**self.manifest, "backend": "other"})
@@ -3119,9 +4651,7 @@ class ReleaseShapeTests(unittest.TestCase):
         sums.write_text("\n".join(forged) + "\n")
         result = self.run_finalizer()
         self.assertNotEqual(result.returncode, 0)
-        # Refused by the `cmp` against the trusted copy (it reports on stdout
-        # or stderr), not by setup.
-        self.assertIn(str(self.runner / "trusted/SHA256SUMS"), result.stdout + result.stderr)
+        self.assertIn("darwin-arm64 source checksums differ", result.stderr)
 
     def test_an_archive_only_gpu_checksum_file_is_refused(self) -> None:
         sums = self.gpu_output / "SHA256SUMS"
@@ -3129,23 +4659,13 @@ class ReleaseShapeTests(unittest.TestCase):
         sums.write_text("\n".join(only) + "\n")
         result = self.run_finalizer()
         self.assertNotEqual(result.returncode, 0)
-        # Refused by the `cmp` against the trusted copy, not by setup. The
-        # archive-only file is a prefix of the trusted one, and GNU cmp names
-        # the shorter file ("EOF on ...") where BSD cmp names the other, so
-        # either path proves the comparison ran.
-        output = result.stdout + result.stderr
-        self.assertTrue(
-            any(str(path) in output for path in (
-                self.runner / "trusted/SHA256SUMS", self.runner / "gpu/SHA256SUMS")),
-            output)
+        self.assertIn("darwin-arm64 source checksums differ", result.stderr)
 
     def test_a_changed_installer_is_refused(self) -> None:
         (self.gpu_output / "install_core.py").write_text("print('other')\n")
         result = self.run_finalizer()
         self.assertNotEqual(result.returncode, 0)
-        # Refused by the `cmp` against the trusted copy (it reports on stdout
-        # or stderr), not by setup.
-        self.assertIn(str(self.runner / "trusted/install_core.py"), result.stdout + result.stderr)
+        self.assertIn("darwin-arm64 source installer differs: install_core.py", result.stderr)
 
 
 class DestroyedMergeGroupStepTests(unittest.TestCase):
@@ -3665,7 +5185,7 @@ class BareBracketGuardTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertNotIn("REACHED", done.stdout)
                     self.assertIn("::error::", done.stdout)
-        self.assertEqual(count, 39)
+        self.assertEqual(count, 37)
 
     def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
         # Why the explicit form exists. Runs only where /bin/bash is older
@@ -3686,6 +5206,314 @@ class BareBracketGuardTests(unittest.TestCase):
                                   capture_output=True, text=True, check=False)
         self.assertEqual(explicit.returncode, 1)
         self.assertNotIn("REACHED", explicit.stdout)
+
+
+
+HEADER = "on:\n  pull_request:\n"
+READ_ONLY = "permissions:\n  contents: read\n"
+
+
+def one_job(body: str, *, permissions: str = READ_ONLY, job: str = "post") -> str:
+    """A workflow with one job, `body` indented under it."""
+    return (HEADER + permissions + f"jobs:\n  {job}:\n    runs-on: ubuntu-24.04\n"
+            + textwrap.indent(textwrap.dedent(body), "    "))
+
+
+SPLIT_CHECK_RUN_POST = """\
+steps:
+  - run: |
+      endpoint="repos/$GITHUB_REPOSITORY/check-runs"
+      method=POST
+      gh api --method "$method" "$endpoint" -f name="$(printf review-%s verdict)"
+"""
+ALTERNATE_STATUS_CLIENTS = """\
+steps:
+  - run: |
+      python3 -c 'import os,urllib.request as u; u.urlopen(u.Request(os.environ["U"], b"{}", method="P"+"OST"))'
+      node -e 'fetch(process.env.U, {method: "POST", body: "{}"})'
+"""
+
+
+class ReviewVerdictProducerTests(unittest.TestCase):
+    """Each form a workflow could use to report review-verdict is refused, read
+    from the parsed YAML rather than from how a line happens to be spelled."""
+
+    @staticmethod
+    def problems(body: str, name: str = "impostor.yml") -> list[str]:
+        return review_verdict_producer_problems({name: body})
+
+    def assertRefused(self, body: str, fragment: str, name: str = "impostor.yml") -> None:
+        found = self.problems(body, name)
+        self.assertTrue(any(fragment in problem for problem in found), found)
+
+    # Job names: a job needs no permission to report a check run named after itself.
+
+    def test_a_quoted_job_id(self) -> None:
+        self.assertRefused(one_job("steps:\n  - run: 'true'\n", job='"review-verdict"'),
+                           "reports a check named")
+
+    def test_a_flow_style_job(self) -> None:
+        self.assertRefused(
+            HEADER + READ_ONLY + "jobs:\n  rv: {runs-on: ubuntu-24.04, name: review-verdict, "
+            "steps: [{run: 'true'}]}\n", "reports a check named")
+
+    def test_a_name_with_a_trailing_comment(self) -> None:
+        self.assertRefused(one_job("name: review-verdict  # looks harmless\nsteps:\n  - run: 'true'\n"),
+                           "reports a check named")
+
+    def test_a_folded_name(self) -> None:
+        self.assertRefused(one_job("name: >-\n  Review Verdict\nsteps:\n  - run: 'true'\n"),
+                           "reports a check named")
+
+    def test_an_expression_name(self) -> None:
+        self.assertRefused(one_job(
+            "name: ${{ format('{0}-{1}', 'review', 'verdict') }}\nsteps:\n  - run: 'true'\n"),
+            "unreviewed expression name")
+
+    def test_a_quoted_name_key_with_an_expression_value(self) -> None:
+        # r3-f1: a quoted `"name":` key is the same key once parsed.
+        self.assertRefused(one_job(
+            "\"name\": ${{ format('{0}-{1}', 'review', 'verdict') }}\nsteps:\n  - run: 'true'\n"),
+            "unreviewed expression name")
+        self.assertRefused(one_job("'name': \"review-verdict\"\nsteps:\n  - run: 'true'\n"),
+                           "reports a check named")
+
+    def test_a_non_string_name(self) -> None:
+        self.assertRefused(one_job("name: [review, verdict]\nsteps:\n  - run: 'true'\n"),
+                           "non-string name")
+
+    def test_a_reviewed_expression_name_is_checked_against_its_template(self) -> None:
+        body = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
+        mutated = body.replace(
+            "name: validate-sdk-artifacts (${{ matrix.platform }})", "name: ${{ matrix.platform }}", 1)
+        self.assertNotEqual(body, mutated)
+        self.assertRefused(mutated, "unreviewed expression name", "sdk-release.yml")
+
+    def test_a_producer_cannot_gain_a_folded_job_name(self) -> None:
+        body = (WORKFLOWS / "review-verdict-merge-group.yml").read_text(encoding="utf-8")
+        mutated = body.replace("name: review-verdict", "name: >-\n      review-verdict-x", 1)
+        self.assertRefused(mutated, "must be named exactly", "review-verdict-merge-group.yml")
+
+    def test_a_producer_job_name_is_checked_even_when_its_file_is_allowlisted(self) -> None:
+        body = (WORKFLOWS / "review-verdict.yml").read_text(encoding="utf-8")
+        mutated = body.replace("    name: review-verdict\n", "    name: ${{ matrix.name }}\n", 1)
+        self.assertNotEqual(body, mutated)
+        self.assertRefused(mutated, "must be named exactly", "review-verdict.yml")
+
+    def test_a_producer_must_keep_its_explicit_job_name(self) -> None:
+        body = (WORKFLOWS / "review-verdict-merge-group.yml").read_text(encoding="utf-8")
+        mutated = body.replace("    name: review-verdict\n", "", 1)
+        self.assertNotEqual(body, mutated)
+        self.assertRefused(mutated, "must be named exactly", "review-verdict-merge-group.yml")
+
+    def test_a_producer_must_keep_exactly_one_job(self) -> None:
+        body = (WORKFLOWS / "review-verdict-merge-group.yml").read_text(encoding="utf-8")
+        mutated = body + "\n  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n"
+        self.assertRefused(mutated, "producer jobs must be exactly", "review-verdict-merge-group.yml")
+
+    # Credentials: outside the allowlist no job may hold a token that can write
+    # statuses or check runs, whatever its steps do with it.
+
+    def test_quoted_permission_keys_grant_write(self) -> None:
+        # r3-f2, at workflow level, at job level, and in flow style.
+        for scope in ("statuses", "checks"):
+            with self.subTest(scope=scope):
+                self.assertRefused(one_job("steps:\n  - run: 'true'\n",
+                                           permissions=f'permissions:\n  "{scope}": "write"\n'),
+                                   "can write statuses or check runs")
+                self.assertRefused(one_job(f"permissions:\n  '{scope}': write\nsteps:\n  - run: 'true'\n"),
+                                   "can write statuses or check runs")
+                self.assertRefused(one_job("steps:\n  - run: 'true'\n",
+                                           permissions=f'permissions: {{"{scope}": "write"}}\n'),
+                                   "can write statuses or check runs")
+
+    def test_write_all_and_the_default_token_grant_write(self) -> None:
+        self.assertRefused(one_job("steps:\n  - run: 'true'\n", permissions="permissions: write-all\n"),
+                           "can write statuses or check runs")
+        self.assertRefused(one_job("permissions: write-all\nsteps:\n  - run: 'true'\n"),
+                           "can write statuses or check runs")
+        # No permissions anywhere: the repository default, which can be write.
+        self.assertRefused(one_job("steps:\n  - run: 'true'\n", permissions=""),
+                           "can write statuses or check runs")
+
+    def test_a_job_level_grant_replaces_a_read_only_workflow(self) -> None:
+        self.assertRefused(one_job("permissions:\n  statuses: write\nsteps:\n  - run: 'true'\n"),
+                           "can write statuses or check runs")
+
+    def test_an_unreadable_permission_fails_closed(self) -> None:
+        for permissions in ("permissions: write\n", "permissions:\n  statuses: admin\n",
+                            "permissions:\n  Statuses: write\n", "permissions:\n  statuses: [write]\n"):
+            with self.subTest(permissions=permissions):
+                self.assertRefused(one_job("steps:\n  - run: 'true'\n", permissions=permissions),
+                                   "unreadable permission")
+
+    def test_a_split_check_run_post_fails_on_its_permission(self) -> None:
+        # r3-f3: the command shape is irrelevant once the token may write...
+        self.assertRefused(one_job("permissions:\n  checks: write\n" + SPLIT_CHECK_RUN_POST),
+                           "can write statuses or check runs")
+        self.assertRefused(one_job(SPLIT_CHECK_RUN_POST, permissions=""),
+                           "can write statuses or check runs")
+        # ...and a token without the permission cannot create the check at all.
+        self.assertEqual(self.problems(one_job(SPLIT_CHECK_RUN_POST)), [])
+
+    def test_alternate_status_clients_fail_on_their_permission(self) -> None:
+        # r3-f4 outside the allowlist: Python, Node and fetch need the same token.
+        self.assertRefused(one_job("permissions:\n  statuses: write\n" + ALTERNATE_STATUS_CLIENTS),
+                           "can write statuses or check runs")
+        self.assertEqual(self.problems(one_job(ALTERNATE_STATUS_CLIENTS)), [])
+
+    def test_an_allowlisted_holder_cannot_gain_an_alternate_client(self) -> None:
+        # r3-f4 inside the allowlist: the holder's whole definition is pinned.
+        body = (WORKFLOWS / "release-path-review.yml").read_text(encoding="utf-8")
+        anchor = "    steps:\n"
+        self.assertIn(anchor, body)
+        planted = anchor + textwrap.indent(
+            "- run: python3 -c 'print(1)'  # stands in for a POST to /statuses/\n", "      ")
+        self.assertRefused(body.replace(anchor, planted, 1), "its definition changed",
+                           "release-path-review.yml")
+
+    def test_an_allowed_status_poster_cannot_change_its_context(self) -> None:
+        body = (WORKFLOWS / "release-path-review.yml").read_text(encoding="utf-8")
+        mutated = body.replace("-f context=release-path-review", "-f context=\"$CTX\"", 1)
+        self.assertNotEqual(body, mutated)
+        self.assertRefused(mutated, "its definition changed", "release-path-review.yml")
+
+    def test_an_allowed_holder_cannot_be_widened_by_its_workflow(self) -> None:
+        body = (WORKFLOWS / "framework-trusted-verify.yml").read_text(encoding="utf-8")
+        mutated = re.sub(r"(?m)^env:\n", "env:\n  EXTRA: x\n", body, count=1)
+        if mutated == body:
+            mutated = body.replace("\njobs:\n", "\nenv:\n  EXTRA: x\njobs:\n", 1)
+        self.assertNotEqual(body, mutated)
+        self.assertRefused(mutated, "its definition changed", "framework-trusted-verify.yml")
+
+    def test_the_pinned_review_verdict_poster_cannot_gain_a_second_route(self) -> None:
+        body = (WORKFLOWS / "review-verdict.yml").read_text(encoding="utf-8")
+        anchor = "    steps:\n"
+        self.assertIn(anchor, body)
+        mutated = body.replace(anchor, anchor + "      - run: gh api -X POST /statuses/x\n", 1)
+        self.assertRefused(mutated, "its definition changed", "review-verdict.yml")
+
+    def test_an_unscoped_or_writing_app_token_is_a_holder(self) -> None:
+        mint = "steps:\n  - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3\n"
+        workflow = lambda body: one_job(body).replace(HEADER, "on:\n  workflow_dispatch:\n")
+        self.assertRefused(workflow(mint + "    with:\n      app-id: x\n"),
+                           "can write statuses or check runs")
+        self.assertRefused(workflow(mint + "    with:\n      permission-statuses: write\n"),
+                           "can write statuses or check runs")
+        self.assertEqual(self.problems(workflow(mint + "    with:\n      permission-contents: read\n")), [])
+
+    def test_app_token_permission_input_names_are_case_insensitive(self) -> None:
+        mint = "steps:\n  - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3\n"
+        workflow = lambda body: one_job(body).replace(HEADER, "on:\n  workflow_dispatch:\n")
+        for key in ("Permission-Checks", "PERMISSION-STATUSES"):
+            with self.subTest(key=key):
+                self.assertRefused(workflow(mint + f"    with:\n      permission-contents: read\n      {key}: write\n"),
+                                   "can write statuses or check runs")
+
+    def test_other_secrets_make_a_job_a_holder(self) -> None:
+        # A secret is a credential this file cannot scope, wherever it is read.
+        dispatch = lambda body: one_job(body).replace(HEADER, "on:\n  workflow_dispatch:\n")
+        for label, body in {
+            "personal token": "steps:\n  - env:\n      GH_TOKEN: ${{ secrets.SOME_PAT }}\n    run: gh api x\n",
+            "App key minted by hand": "steps:\n  - env:\n      KEY: ${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}\n"
+                                      "    run: python3 mint.py \"$KEY\"\n",
+            "App key to another action": "steps:\n  - uses: actions/create-github-app-token@v1\n"
+                                         "    with:\n      private-key: ${{ secrets.K }}\n"
+                                         "      permission-contents: read\n",
+            "case-folded context": "steps:\n  - run: echo ${{ SECRETS.SOME_PAT }}\n",
+            "job-level env": "env:\n  T: ${{ secrets.SOME_PAT }}\nsteps:\n  - run: 'true'\n",
+        }.items():
+            with self.subTest(form=label):
+                self.assertRefused(dispatch(body), "can write statuses or check runs")
+        self.assertRefused(
+            "on:\n  workflow_dispatch:\n" + READ_ONLY + "env:\n  T: ${{ secrets.SOME_PAT }}\n"
+            "jobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n",
+            "can write statuses or check runs")
+
+    def test_unnamed_secret_reads_fail_closed(self) -> None:
+        for expression in ("${{ secrets[format('{0}', 'PAT')] }}", "${{ toJSON(secrets) }}"):
+            with self.subTest(expression=expression):
+                self.assertRefused(one_job(f"steps:\n  - run: echo \"{expression}\"\n"),
+                                   "reads secrets without naming one")
+
+    def test_github_token_and_the_reviewed_app_inputs_are_not_holders(self) -> None:
+        dispatch = lambda body: one_job(body).replace(HEADER, "on:\n  workflow_dispatch:\n")
+        self.assertEqual(self.problems(dispatch(
+            "steps:\n  - env:\n      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n    run: gh api x\n"
+            f"  - uses: {APP_TOKEN_USES}\n    with:\n      app-id: ${{{{ secrets.A }}}}\n"
+            "      private-key: ${{ secrets.K }}\n      permission-contents: read\n")), [])
+
+    def test_an_app_token_in_a_pull_request_workflow(self) -> None:
+        self.assertRefused(one_job(
+            "steps:\n  - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3\n"
+            "    with:\n      permission-contents: read\n"), "pull-request-controlled")
+
+    def test_a_reusable_workflow_call(self) -> None:
+        for uses in ("./.github/workflows/other.yml", "owner/repo/.github/workflows/x.yml@v1"):
+            with self.subTest(uses=uses):
+                self.assertRefused(HEADER + READ_ONLY + f"jobs:\n  call:\n    uses: {uses}\n",
+                                   "unreviewed reusable workflow")
+
+    # Parsing fails closed on every form that could make this check read
+    # something different from what Actions runs.
+
+    REFUSED_FORMS = {
+        "anchor and alias": HEADER + "x-perms: &p\n  statuses: write\npermissions: *p\n"
+                            "jobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n",
+        "anchor alone": HEADER + READ_ONLY + "jobs:\n  post: &j\n    runs-on: ubuntu-24.04\n"
+                        "    steps:\n      - run: 'true'\n",
+        "merge key": HEADER + "permissions:\n  <<: {statuses: write}\n  contents: read\n"
+                     "jobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n",
+        "duplicate key": HEADER + "permissions:\n  statuses: write\npermissions:\n  contents: read\n"
+                         "jobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n",
+        "explicit tag": HEADER + "permissions: !!map\n  contents: read\n"
+                        "jobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n",
+        "two documents": one_job("steps:\n  - run: 'true'\n") + "---\n" + one_job("steps: []\n"),
+        "invalid YAML": HEADER + "jobs:\n  post:\n    runs-on: [\n",
+        "jobs not a mapping": HEADER + READ_ONLY + "jobs: [post]\n",
+    }
+
+    def test_unsafe_yaml_forms_fail_closed(self) -> None:
+        for label, body in self.REFUSED_FORMS.items():
+            with self.subTest(form=label):
+                found = self.problems(body)
+                self.assertTrue(found, label)
+                if label not in ("jobs not a mapping",):
+                    self.assertTrue(any("cannot verify the workflow" in p for p in found), found)
+
+    def test_the_ruby_fallback_refuses_the_same_forms(self) -> None:
+        if shutil.which("ruby") is None:
+            self.skipTest("ruby is not installed; the PyYAML path is checked above")
+        for label, body in self.REFUSED_FORMS.items():
+            with self.subTest(form=label):
+                self.assertTrue(review_verdict_producer_problems({"impostor.yml": body},
+                                                                 allow_pyyaml=False), label)
+
+    def test_no_parser_fails_closed(self) -> None:
+        with mock.patch.dict(sys.modules, {"yaml": None}), \
+                mock.patch.object(shutil, "which", return_value=None):
+            found = self.problems(one_job("steps:\n  - run: 'true'\n"))
+        self.assertTrue(any("neither PyYAML nor ruby" in p for p in found), found)
+
+    # Controls: what the policy must accept.
+
+    def test_comments_and_reads_are_not_producers(self) -> None:
+        self.assertEqual(self.problems(
+            "# See Shipyard's docs/review-verdict-status.md.\n" + one_job(
+                "steps:\n  - run: |\n      gh api \"repos/$R/commits/$S/check-runs?per_page=100\"\n")), [])
+
+    def test_the_real_workflows_hold_exactly_the_allowlisted_writers(self) -> None:
+        files = workflow_texts()
+        self.assertEqual(review_verdict_producer_problems(files), [])
+        # A non-empty, exact holder set proves the permissions were actually read.
+        self.assertEqual(discovered_status_or_check_writers(files), set(STATUS_OR_CHECK_WRITERS))
+
+    def test_the_real_workflows_pass_on_the_ruby_fallback(self) -> None:
+        # The gpu-macos runner has no PyYAML, so the same verdicts and digests
+        # must come out of Psych.
+        if shutil.which("ruby") is None:
+            self.skipTest("ruby is not installed; the PyYAML path is checked above")
+        self.assertEqual(review_verdict_producer_problems(workflow_texts(), allow_pyyaml=False), [])
 
 
 if __name__ == "__main__":

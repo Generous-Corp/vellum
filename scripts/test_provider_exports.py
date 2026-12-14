@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import platform
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import provider_exports as pe  # noqa: E402
+from macho_proof import InspectionError, maps_by_arch, match_map  # noqa: E402
 
 VIEW = "__ZN6vellum4view4View8hit_testENS0_5PointE"
 GUARD = "__ZGVZN6vellum7runtime8registryEvE8instance"
@@ -107,7 +109,7 @@ class NeededTests(unittest.TestCase):
                 return "\n".join(sorted(defined)) + "\n"
             return FIXUPS
         with mock.patch.object(pe, "run", side_effect=fake_run):
-            return pe.needed([Path("/tmp/consumer")], Path("/tmp/provider"))
+            return pe.needed([Path("/tmp/consumer")], Path("/tmp/provider"), "arm64")
 
     def test_a_definition_set_replaces_the_provider_image(self) -> None:
         # The provider image no longer defines STATIC (stripped against a
@@ -115,8 +117,8 @@ class NeededTests(unittest.TestCase):
         def fake_run(cmd: list[str]) -> str:
             return f"{VIEW}\n" if cmd[0] == "nm" else FIXUPS
         with mock.patch.object(pe, "run", side_effect=fake_run):
-            self.assertNotIn(STATIC, pe.needed([Path("/tmp/c")], Path("/tmp/p")))
-            self.assertIn(STATIC, pe.needed([Path("/tmp/c")], Path("/tmp/p"), {VIEW, STATIC}))
+            self.assertNotIn(STATIC, pe.needed([Path("/tmp/c")], Path("/tmp/p"), "arm64"))
+            self.assertIn(STATIC, pe.needed([Path("/tmp/c")], Path("/tmp/p"), "arm64", {VIEW, STATIC}))
 
     def test_bound_and_owned_coalesced_symbols_are_needed(self) -> None:
         self.assertEqual(self.needed({VIEW, STATIC, GUARD}), {VIEW, STATIC, GUARD})
@@ -128,8 +130,8 @@ class NeededTests(unittest.TestCase):
     def test_a_coalesced_symbol_the_provider_compiles_hidden_is_not_needed(self) -> None:
         defined = pe.Definitions({VIEW, STATIC, GUARD}, hidden={STATIC})
         with mock.patch.object(pe, "run", return_value=FIXUPS):
-            self.assertEqual(pe.needed([Path("/tmp/c")], Path("/tmp/p"), defined), {VIEW, GUARD})
-            self.assertEqual(pe.hidden_coalesced([Path("/tmp/c")], defined), {STATIC})
+            self.assertEqual(pe.needed([Path("/tmp/c")], Path("/tmp/p"), "arm64", defined), {VIEW, GUARD})
+            self.assertEqual(pe.hidden_coalesced([Path("/tmp/c")], defined, "arm64"), {STATIC})
 
     def test_coalesced_runtime_symbols_are_left_to_the_cpp_runtime(self) -> None:
         self.assertNotIn("__Znwm", self.needed({VIEW, STATIC, GUARD, "__Znwm"}))
@@ -170,9 +172,17 @@ class ConsumerTests(unittest.TestCase):
 
 
 class InspectionTests(unittest.TestCase):
-    def binds(self, output: str):
-        with mock.patch.object(pe, "run", return_value=output):
-            return pe.provider_binds(Path("/tmp/consumer"))
+    def binds(self, output: str, arch: str = "arm64"):
+        with mock.patch.object(pe, "run", return_value=output) as run:
+            result = pe.provider_binds(Path("/tmp/consumer"), arch)
+            run.assert_called_once_with(["xcrun", "dyld_info", "-arch", arch, "-fixups", "/tmp/consumer"])
+            return result
+
+    def test_intel_fixups_use_the_expected_slice(self) -> None:
+        intel = FIXUPS.replace("[arm64]", "[x86_64]").replace("__DATA_CONST", "__DATA      ")
+        self.assertEqual(self.binds(intel, "x86_64")[0], {VIEW})
+        with self.assertRaisesRegex(pe.InspectionError, "expected arm64, found x86_64"):
+            self.binds(intel)
 
     def test_a_well_formed_table_reads(self) -> None:
         bound, coalesced = self.binds(FIXUPS)
@@ -243,8 +253,12 @@ class InspectionTests(unittest.TestCase):
             healthy, broken = Path(tmp) / "a", Path(tmp) / "b"
 
             def fake_run(cmd: list[str]) -> str:
-                if cmd[:2] == ["xcrun", "dyld_info"] and cmd[2] == "-exports":
-                    return f"    0x1000  {VIEW}\n"
+                if cmd[:2] == ["xcrun", "lipo"]:
+                    return "arm64"
+                if "-exports" in cmd:
+                    return f"x [arm64]:\n    -exports:\n        offset symbol\n    0x1000  {VIEW}\n"
+                if cmd[0] == "nm":
+                    return ""
                 if str(broken) in cmd:
                     raise pe.InspectionError("dyld_info failed")
                 return FIXUPS
@@ -274,11 +288,11 @@ class InspectionTests(unittest.TestCase):
                 with self.assertRaises(pe.InspectionError):
                     pe.links_provider(path)
 
-    def otool(self, output: str) -> bool:
+    def otool(self, output: str, archs: str = "arm64") -> bool:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "consumer"
             path.write_bytes(macho())
-            with mock.patch.object(pe, "run", return_value=output):
+            with mock.patch.object(pe, "run", side_effect=lambda cmd: archs if cmd[1] == "lipo" else output):
                 return pe.links_provider(path)
 
     def test_otool_listings_are_read_per_library(self) -> None:
@@ -290,6 +304,35 @@ class InspectionTests(unittest.TestCase):
         self.assertTrue(self.otool("c (architecture arm64):\n" + system + provider))
         # The prefix in the inspected file's own path is not a dependency.
         self.assertFalse(self.otool("/b/libvellum-skia-dawn-provider-x/consumer:\n" + system))
+
+    def test_every_slice_of_a_universal_consumer_must_be_listed(self) -> None:
+        system = "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n"
+        provider = ("\t@rpath/libvellum-skia-dawn-provider-0123456789ab.dylib "
+                    "(compatibility version 0.0.0, current version 0.0.0)\n")
+        both = "arm64 x86_64"
+        listing = lambda arm, intel: (f"c (architecture arm64):\n{arm}c (architecture x86_64):\n{intel}")
+        # A consumer that binds the provider in only one slice is found.
+        self.assertTrue(self.otool(listing(system, system + provider), both))
+        self.assertTrue(self.otool(listing(system + provider, system), both))
+        self.assertFalse(self.otool(listing(system, system), both))
+        # A missing slice, a slice header with no rows, a repeated or unexpected
+        # slice must not be masked by another slice's rows.
+        for output in ("c (architecture arm64):\n" + system + provider,
+                       listing(system + provider, ""),
+                       listing("", system + provider),
+                       "c (architecture arm64):\n" + system + "c (architecture arm64):\n" + system + provider,
+                       "c (architecture arm64):\n" + system + "c (architecture arm64e):\n" + system + provider,
+                       "c:\n" + system + provider):
+            with self.assertRaises(pe.InspectionError, msg=repr(output)):
+                self.otool(output, both)
+        # A thin file whose listing is labelled for another architecture omits
+        # the real provider dependency from the scan.
+        with self.assertRaises(pe.InspectionError):
+            self.otool("c (architecture arm64):\n" + system + provider, "x86_64")
+        self.assertTrue(self.otool("c (architecture x86_64):\n" + system + provider, "x86_64"))
+        # A thin file with a second slice's listing is not what lipo reported.
+        with self.assertRaises(pe.InspectionError):
+            self.otool(listing(system, system + provider), "arm64")
 
     def test_a_blank_or_unrecognised_otool_listing_is_an_error(self) -> None:
         system = "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n"
@@ -306,9 +349,72 @@ class InspectionTests(unittest.TestCase):
                 (Path(tmp) / name).write_bytes(macho())
             healthy = "a:\n\t@rpath/libvellum-skia-dawn-provider-0123456789ab.dylib " \
                       "(compatibility version 0.0.0, current version 0.0.0)\n"
-            with mock.patch.object(pe, "run", side_effect=[healthy, ""]):
+            outputs = iter([healthy, ""])
+            with mock.patch.object(pe, "run", side_effect=lambda cmd: "arm64" if cmd[1] == "lipo" else next(outputs)):
                 with self.assertRaises(pe.InspectionError):
                     pe.consumers([Path(tmp)])
+
+
+class UniversalSliceCommandTests(unittest.TestCase):
+    """collect, public and prune over a two-slice provider: a symbol the
+    provider defines strong in one slice and not in the other is still owed
+    in the other slice, and `prune` may drop only what every slice defines
+    strong."""
+    ONLY_ARM = "__ZN6vellum4view9arm_onlyEv"
+    BOTH = "__ZN6vellum4view4bothEv"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.strong = {"arm64": pe.Definitions({self.ONLY_ARM, self.BOTH}),
+                       "x86_64": pe.Definitions({self.BOTH})}
+        self.consumer = self.root / "consumer"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def slices(self, provider, link_maps, binaries=()):
+        for arch in ("arm64", "x86_64"):
+            yield arch, self.root / f"{arch}.map", list(binaries), True
+
+    def patched(self):
+        class Stack(contextlib.ExitStack):
+            pass
+        stack = Stack()
+        stack.enter_context(mock.patch.object(pe, "build_slices", self.slices))
+        stack.enter_context(mock.patch.object(
+            pe, "map_definitions", lambda link_map, provider, arch, universal=False: self.strong[arch]))
+        stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+        return stack
+
+    def test_collect_unions_what_each_slice_still_needs(self) -> None:
+        out = self.root / "collected"
+        with self.patched(), mock.patch.object(pe, "consumers", return_value=[self.consumer]), \
+                mock.patch.object(pe, "needed", lambda binaries, provider, arch, definitions:
+                                  {self.ONLY_ARM, self.BOTH}):
+            self.assertEqual(pe.main(["collect", "--provider", "/b/p.dylib", "--provider-map", "a.map",
+                                      "--provider-map", "b.map", "--out", str(out), str(self.root)]), 0)
+        # Strong in arm64, needed (so not strong) in x86_64: it must be collected.
+        self.assertEqual(out.read_text(encoding="utf-8").split(), [self.ONLY_ARM])
+
+    def test_public_unions_what_each_slice_still_needs(self) -> None:
+        out = self.root / "public"
+        args = ["public", "--prefix", str(self.root), "--provider", "/b/p.dylib",
+                "--provider-map", "a.map", "--provider-map", "b.map", "--out", str(out)]
+        with self.patched(), mock.patch.object(pe, "public_symbols", lambda *a: ({self.ONLY_ARM, self.BOTH}, [])):
+            self.assertEqual(pe.main(args), 0)
+        self.assertEqual([line for line in out.read_text(encoding="utf-8").split("\n")
+                          if line and not line.startswith("#")], [self.ONLY_ARM])
+
+    def test_prune_keeps_a_symbol_that_is_strong_in_only_one_slice(self) -> None:
+        manifests = self.root / "manifests"
+        manifests.mkdir()
+        (manifests / "a.symbols").write_text(f"# header\n{self.ONLY_ARM}\n{self.BOTH}\n", encoding="utf-8")
+        with self.patched():
+            self.assertEqual(pe.main(["prune", "--provider", "/b/p.dylib", "--provider-map", "a.map",
+                                      "--provider-map", "b.map", "--manifests", str(manifests)]), 0)
+        self.assertEqual((manifests / "a.symbols").read_text(encoding="utf-8"),
+                         f"# header\n{self.ONLY_ARM}\n")
 
 
 class LinkMapTests(unittest.TestCase):
@@ -322,10 +428,92 @@ class LinkMapTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def definitions(self, text: str) -> set[str]:
+    def definitions(self, text: str, arch: str = "arm64") -> set[str]:
         self.map.write_text(text, encoding="utf-8")
-        with mock.patch.object(pe, "run", return_value=self.exports):
-            return pe.map_definitions(self.map, self.provider)
+        with mock.patch.object(pe, "run", return_value=self.exports.replace("[arm64]", f"[{arch}]")):
+            return pe.map_definitions(self.map, self.provider, arch)
+
+    def test_an_intel_map_reads_and_refuses_an_arm_slice(self) -> None:
+        text = link_map_text(self.provider.name, {VIEW: 0x2000, RUNTIME: 0x2008}, dead=(STATIC,))
+        intel = text.replace("# Arch: arm64", "# Arch: x86_64").replace("<<dead>>\t", "<<dead>> \t")
+        self.assertEqual(self.definitions(intel, "x86_64"), {VIEW, RUNTIME, STATIC})
+        with self.assertRaisesRegex(pe.InspectionError, "expected arm64, found x86_64"):
+            self.definitions(intel)
+
+    def test_universal_check_does_not_use_the_other_slices_export(self) -> None:
+        intel = self.map.with_name("vellum-skia-dawn-provider-Release-x86_64.map")
+        self.map = self.map.with_name("vellum-skia-dawn-provider-Release-arm64.map")
+        self.map.write_text(link_map_text("/tmp/ld/libvellum-skia-dawn-provider-0123456789ab-arm64.out", {VIEW: 0x2000, RUNTIME: 0x2008}))
+        intel.write_text(link_map_text("/tmp/ld/libvellum-skia-dawn-provider-0123456789ab-x86_64-a1B2c3.out", {VIEW: 0x2000}, dead=(RUNTIME,))
+                         .replace("# Arch: arm64", "# Arch: x86_64"))
+        rules = self.map.with_name("rules")
+        rules.write_text("__ZN6vellum*\n")
+        consumer = self.map.with_name("consumer")
+
+        def fake_run(cmd):
+            if cmd[1] == "lipo":
+                return "arm64 x86_64\n"
+            if cmd[0] == "nm":
+                return ""
+            arch = cmd[3]
+            if "-fixups" in cmd:
+                table = FIXUPS if arch == "arm64" else FIXUPS.replace(VIEW, RUNTIME)
+                return table.replace("[arm64]", f"[{arch}]")
+            listing = self.exports.replace(" [weak-def]", "")
+            if arch == "x86_64":
+                listing = listing.replace(f"        0x00002008  {RUNTIME}\n", "")
+            return listing.replace("[arm64]", f"[{arch}]")
+
+        argv = ["check", "--exports", str(rules), "--build-dir", self.tmp.name,
+                "--provider", str(self.provider), "--provider-map", str(self.map)]
+        with mock.patch.object(pe, "consumers", return_value=[consumer]), \
+                mock.patch.object(pe, "run", side_effect=fake_run), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(pe.main(argv), 2)
+            self.assertIn("link maps: expected ['arm64', 'x86_64']", err.getvalue())
+            self.assertEqual(pe.main(argv + ["--provider-map", str(intel)]), 1)
+            self.assertIn("in-tree x86_64 consumer(s) need", err.getvalue())
+            self.assertIn(RUNTIME, err.getvalue())
+
+    def test_universal_slice_maps_must_come_from_the_providers_own_link(self) -> None:
+        arm = self.map.with_name("vellum-skia-dawn-provider-Release-arm64.map")
+        intel = self.map.with_name("vellum-skia-dawn-provider-Release-x86_64.map")
+        text = link_map_text("/tmp/ld/provider-arm64.out", {VIEW: 0x2000})
+        intel_text = link_map_text("/tmp/ld/provider-x86_64.out", {VIEW: 0x2000}).replace("# Arch: arm64", "# Arch: x86_64")
+        arm.write_text(text)
+        intel.write_text(intel_text)
+        self.assertEqual(maps_by_arch([arm, intel], ["arm64", "x86_64"]), {"arm64": arm, "x86_64": intel})
+        # Same exports and offsets, but the x86_64 map is another link's output.
+        for other in ("/tmp/other/provider-x86_64.out", "/tmp/ld/unrelated-x86_64.out",
+                      "/tmp/ld/provider-arm64.out", "/tmp/ld/provider.dylib"):
+            with self.subTest(other=other):
+                intel.write_text(intel_text.replace("/tmp/ld/provider-x86_64.out", other))
+                with self.assertRaises(InspectionError):
+                    maps_by_arch([arm, intel], ["arm64", "x86_64"])
+        # Matching exports from a map that is not the provider's own file name.
+        intel.write_text(intel_text)
+        stranger = self.map.with_name("libother-x86_64.map")
+        stranger.write_text(intel_text)
+        with self.assertRaisesRegex(InspectionError, "not the provider's x86_64 link map"):
+            maps_by_arch([arm, stranger], ["arm64", "x86_64"])
+        # The per-slice match needs the slice's own architecture in the output name.
+        with self.assertRaisesRegex(InspectionError, "map of"):
+            match_map(arm, "/tmp/ld/provider-x86_64.out", self.provider, "arm64", True,
+                      {VIEW: 0x2000}, {VIEW: {0x2000}})
+        with self.assertRaisesRegex(InspectionError, "map of"):
+            match_map(arm, "/tmp/ld/other.out", self.provider, "arm64", True,
+                      {VIEW: 0x2000}, {VIEW: {0x2000}})
+
+    def test_a_complete_pair_of_another_images_maps_is_rejected(self) -> None:
+        # Both slices agree with each other and with the exports, but name the
+        # output of a different image than the provider inspected.
+        for arch in ("arm64", "x86_64"):
+            with self.subTest(arch=arch):
+                for stem in ("libother", "libvellum-skia-dawn-provider", "libvellum-skia-dawn-provider-0123"):
+                    with self.assertRaisesRegex(InspectionError, "not of libvellum-skia-dawn-provider"):
+                        match_map(self.map, f"/tmp/ld/{stem}-{arch}-a1B2c3.out", self.provider, arch, True,
+                                  {VIEW: 0x2000}, {VIEW: {0x2000}})
+                match_map(self.map, f"/tmp/ld/libvellum-skia-dawn-provider-0123456789ab-{arch}.out",
+                          self.provider, arch, True, {VIEW: 0x2000}, {VIEW: {0x2000}})
 
     def test_the_providers_own_map_gives_kept_and_dead_definitions(self) -> None:
         text = link_map_text(self.provider.name, {VIEW: 0x2000, RUNTIME: 0x2008, GUARD: 0x2010},
@@ -358,7 +546,7 @@ class LinkMapTests(unittest.TestCase):
                              dead=("literal string: \x0c\x0c",))
         self.map.write_bytes(text.encode("utf-8"))
         with mock.patch.object(pe, "run", return_value=self.exports):
-            found = pe.map_definitions(self.map, self.provider)
+            found = pe.map_definitions(self.map, self.provider, "arm64")
         self.assertIn(literal, found)
         self.assertIn("literal string: \x0c\x0c", found)
 
@@ -377,7 +565,7 @@ class LinkMapTests(unittest.TestCase):
         def fake_run(cmd: list[str]) -> str:
             return nm[cmd[-1]] if cmd[0] == "nm" else self.exports
         with mock.patch.object(pe, "run", side_effect=fake_run):
-            return pe.map_definitions(self.map, self.provider)
+            return pe.map_definitions(self.map, self.provider, "arm64")
 
     def test_a_map_must_record_every_owned_definition_its_inputs_carry(self) -> None:
         obj = Path(self.tmp.name) / "unit.o"
@@ -388,6 +576,85 @@ class LinkMapTests(unittest.TestCase):
         # The map kept every export but lost the dead-stripped STATIC record.
         with self.assertRaisesRegex(pe.InspectionError, "omits 1 Vellum-owned"):
             self.complete((), (str(obj),), nm)
+
+    def test_strong_definitions_leave_out_weak_and_hidden_ones(self) -> None:
+        out = ("\nunit.o:\n"
+               f"0000000000001000 (__TEXT,__text) external {VIEW}\n"
+               f"0000000000001010 (__TEXT,__text) weak external {GUARD}\n"
+               f"0000000000001020 (__DATA,__data) weak private external {STATIC}\n"
+               "0000000000001030 (__TEXT,__text) external __ZN4skia4drawEv\n")
+        found = pe._nm_globals(out, None)
+        self.assertEqual(found.strong, {VIEW})
+        self.assertEqual(found.weak, {GUARD, STATIC})
+        self.assertEqual(found.hidden, {STATIC})
+
+    def test_annotated_definitions_are_read_by_name(self) -> None:
+        # nm prints a cold or no-dead-strip definition with a marker before its
+        # name; the name is what counts.
+        out = ("\nunit.o:\n"
+               f"0000000000001000 (__TEXT,__text) external [cold func] {VIEW}\n"
+               f"0000000000001010 (__TEXT,__text) external [no dead strip] {RUNTIME}\n")
+        found = pe._nm_globals(out, None)
+        self.assertEqual(found.strong, {VIEW, RUNTIME})
+
+    def test_link_list_leaves_out_a_skipped_archive_member(self) -> None:
+        archive = Path(self.tmp.name) / "libevents.a"
+        archive.write_bytes(b"!<arch>\n")
+        rules = Path(self.tmp.name) / "rules"
+        rules.write_text("_vellum_*\n", encoding="utf-8")
+        out = Path(self.tmp.name) / "list"
+        nm = f"\nloop.cpp.o:\n{nm_m(VIEW)}\nservice_discovery.cpp.o:\n{nm_m(RUNTIME)}"
+        with mock.patch.object(pe, "run", return_value=nm):
+            self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out),
+                                      "--skip-member", "service_discovery.cpp.o", str(archive)]), 0)
+        lines = out.read_text(encoding="utf-8").splitlines()
+        self.assertIn(pe.literal_pattern(VIEW), lines)
+        self.assertNotIn(pe.literal_pattern(RUNTIME), lines)
+
+    def link_list_inputs(self) -> tuple[Path, Path, Path, Path]:
+        obj = Path(self.tmp.name) / "unit.o"
+        obj.write_bytes(b"")
+        archive = Path(self.tmp.name) / "libunit.a"
+        archive.write_bytes(b"!<arch>\n")
+        rules = Path(self.tmp.name) / "rules"
+        rules.write_text("_vellum_*\n", encoding="utf-8")
+        return obj, archive, rules, Path(self.tmp.name) / "list"
+
+    def test_link_list_adds_the_strong_definitions_to_the_rules(self) -> None:
+        obj, archive, rules, out = self.link_list_inputs()
+        with mock.patch.object(pe, "run", return_value=nm_m(VIEW, hidden=(STATIC,))):
+            self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out),
+                                      str(obj), str(archive)]), 0)
+        lines = out.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0], "_vellum_*")
+        self.assertIn(pe.literal_pattern(VIEW), lines)
+        self.assertNotIn(pe.literal_pattern(STATIC), lines)
+        missing = Path(self.tmp.name) / "gone.o"
+        self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out),
+                                  str(missing), str(archive)]), 2)
+
+    def test_link_list_fails_without_a_static_library_or_a_strong_definition(self) -> None:
+        obj, archive, rules, out = self.link_list_inputs()
+        with mock.patch.object(pe, "run", return_value=nm_m(VIEW)):
+            # Objects alone: the provider's archives were not passed.
+            self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out), str(obj)]), 2)
+            self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out)]), 2)
+        with mock.patch.object(pe, "run", return_value=nm_m(hidden=(STATIC,))):
+            # Inputs that define nothing exportable.
+            self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out),
+                                      str(obj), str(archive)]), 2)
+        self.assertFalse(out.exists())
+
+    def test_link_list_reports_a_definition_it_cannot_list(self) -> None:
+        obj, archive, rules, out = self.link_list_inputs()
+        odd = "__ZN6vellum4oddsIXadL_Z1fv]EEEvv"
+        with mock.patch.object(pe, "run", return_value=nm_m(VIEW, odd)), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(pe.main(["link-list", "--rules", str(rules), "--out", str(out),
+                                      str(obj), str(archive)]), 0)
+        self.assertIn("1 strong definition(s) not exported", err.getvalue())
+        self.assertIn(odd, err.getvalue())
+        self.assertNotIn(odd, out.read_text(encoding="utf-8"))
 
     def test_a_symbol_compiled_hidden_is_a_definition_marked_hidden(self) -> None:
         obj = Path(self.tmp.name) / "unit.o"
@@ -496,9 +763,12 @@ class ExportListTests(unittest.TestCase):
                 "--build-dir", self.tmp.name, "--provider", "/tmp/provider",
                 "--provider-map", "/tmp/provider.map"]
         with mock.patch.object(pe, "consumers", return_value=[Path("/tmp/consumer")]), \
+                mock.patch.object(pe, "build_slices", return_value=[("arm64", Path("/tmp/provider.map"), [Path("/tmp/consumer")], False)]), \
                 mock.patch.object(pe, "map_definitions", return_value=need), \
                 mock.patch.object(pe, "needed", return_value=need), \
                 mock.patch.object(pe, "image_exports", return_value=exported), \
+                mock.patch.object(pe, "weak_exports", return_value=[]), \
+                mock.patch.object(pe, "run", return_value=""), \
                 mock.patch.object(pe, "DEFAULT_MANIFESTS", default or Path(self.tmp.name) / "absent"):
             return pe.main(argv)
 
@@ -512,6 +782,74 @@ class ExportListTests(unittest.TestCase):
         argv = ["check", *manifests, "--exports", str(self.exports), "--build-dir", self.tmp.name,
                 "--provider", "/tmp/provider"]
         self.assertEqual(pe.main(argv), 2)  # no --provider-map
+
+    def weak_check(self, weak: int, *extra: str, nm_weak: int | None = None, nm_private: int = 0) -> int:
+        exports = "x [arm64]:\n    -exports:\n        offset      symbol\n" + "".join(
+            f"        0x{0x1000 + i:08X}  __ZN6vellum6inline{i}Ev [weak-def]\n" for i in range(weak)) + \
+            f"        0x00000F00  {VIEW}\n"
+        nm = "".join(f"{0x1000 + i:016x} (__TEXT,__text) weak external __ZN6vellum6inline{i}Ev\n"
+                     for i in range(weak if nm_weak is None else nm_weak))
+        nm += "".join(f"{0x2000 + i:016x} (__TEXT,__text) weak private external __ZN6vellum6hidden{i}Ev\n"
+                      for i in range(nm_private))
+        self.write()
+        argv = ["check", "--manifests", str(self.manifests), "--exports", str(self.exports),
+                "--build-dir", self.tmp.name, "--provider", "/tmp/provider",
+                "--provider-map", "/tmp/provider.map", *extra]
+        with mock.patch.object(pe, "consumers", return_value=[Path("/tmp/consumer")]), \
+                mock.patch.object(pe, "build_slices", return_value=[("arm64", Path("/tmp/provider.map"), [Path("/tmp/consumer")], False)]), \
+                mock.patch.object(pe, "map_definitions", return_value={VIEW}), \
+                mock.patch.object(pe, "needed", return_value={VIEW}), \
+                mock.patch.object(pe, "run", side_effect=lambda cmd: nm if cmd[0] == "nm" else exports):
+            return pe.main(argv)
+
+    def test_the_provider_may_export_only_so_many_weak_definitions(self) -> None:
+        self.assertEqual(self.weak_check(58), 0)
+        self.assertEqual(self.weak_check(pe.MAX_WEAK_EXPORTS), 0)
+        # A namespace-wide rule exported about 2,000.
+        self.assertEqual(self.weak_check(pe.MAX_WEAK_EXPORTS + 1), 1)
+        self.assertEqual(self.weak_check(2090), 1)
+        self.assertEqual(self.weak_check(2090, "--max-weak-exports", "3000"), 0)
+
+    def test_the_two_weak_readers_must_agree(self) -> None:
+        # A changed dyld_info listing would read as no weak exports and pass;
+        # nm's view of the same image must agree with it.
+        self.assertEqual(self.weak_check(3, nm_weak=3), 0)
+        self.assertEqual(self.weak_check(0, nm_weak=3), 2)
+        self.assertEqual(self.weak_check(3, nm_weak=0), 2)
+
+    def test_a_weak_private_extern_is_not_an_export(self) -> None:
+        # nm can list a retained weak definition the provider keeps hidden;
+        # dyld_info does not export it, so the two readers still agree.
+        self.assertEqual(self.weak_check(3, nm_private=2), 0)
+        self.assertEqual(self.weak_check(0, nm_private=4), 0)
+        # An exported weak definition nm sees and dyld_info misses still fails.
+        self.assertEqual(self.weak_check(0, nm_weak=1, nm_private=2), 2)
+
+    def test_a_weak_thread_local_is_left_to_dyld_info(self) -> None:
+        # dyld_info lists a thread-local variable as [per-thread], not weak.
+        tlv = "0000000000003000 (__DATA,__thread_vars) weak external __ZN6vellum3tlvE\n"
+        out = ("x [arm64]:\n    -exports:\n        offset      symbol\n"
+               "        0x00003000  __ZN6vellum3tlvE [per-thread]\n"
+               f"        0x00000F00  {VIEW}\n")
+        self.write()
+        argv = ["check", "--manifests", str(self.manifests), "--exports", str(self.exports),
+                "--build-dir", self.tmp.name, "--provider", "/tmp/provider", "--provider-map", "/tmp/provider.map"]
+        with mock.patch.object(pe, "consumers", return_value=[Path("/tmp/consumer")]), \
+                mock.patch.object(pe, "build_slices", return_value=[("arm64", Path("/tmp/provider.map"), [Path("/tmp/consumer")], False)]), \
+                mock.patch.object(pe, "map_definitions", return_value={VIEW}), \
+                mock.patch.object(pe, "needed", return_value={VIEW}), \
+                mock.patch.object(pe, "run", side_effect=lambda cmd: tlv if cmd[0] == "nm" else out):
+            self.assertEqual(pe.main(argv), 0)
+
+    def test_only_weak_definitions_count(self) -> None:
+        out = ("x [arm64]:\n    -exports:\n        offset      symbol\n"
+               "        0x00001000  __ZN6vellum1aEv [weak-def]\n"
+               "        0x00001008  __ZN6vellum1bEv\n"
+               "        0x00001010  __ZN6vellum1cEv [weak-def] [per-thread]\n"
+               "        0x00001018  __ZN6vellum1dEv [per-thread]\n"
+               "        [re-export] _wgpuCreateInstance (from libdawn)\n")
+        with mock.patch.object(pe, "run", return_value=out):
+            self.assertEqual(pe.weak_exports(Path("/tmp/p"), "arm64"), ["__ZN6vellum1aEv", "__ZN6vellum1cEv"])
 
     def test_a_hand_written_list_before_any_manifest_needs_none(self) -> None:
         self.exports.write_text("# Vellum.\n__ZN6vellum*\n", encoding="utf-8")
@@ -569,23 +907,35 @@ class LinkedControlTests(unittest.TestCase):
     """A real provider and consumer that share a Vellum inline static, linked
     with -dead_strip and a link map the way the provider is."""
 
-    def build(self, root: Path, exports: list[str], provider_flags: tuple[str, ...] = ()) -> list[str]:
-        (root / "provider.cpp").write_text(PROVIDER_SOURCE, encoding="utf-8")
-        (root / "consumer.cpp").write_text(CONSUMER_SOURCE, encoding="utf-8")
+    def build(self, root: Path, exports: list[str], provider_flags: tuple[str, ...] = (),
+              generate: bool = False, provider_source: str = PROVIDER_SOURCE,
+              consumer_source: str = CONSUMER_SOURCE, arch: str = platform.machine()) -> list[str]:
+        (root / "provider.cpp").write_text(provider_source, encoding="utf-8")
+        (root / "consumer.cpp").write_text(consumer_source, encoding="utf-8")
         list_file = root / "exports"
         list_file.write_text(pe.render(set(exports)), encoding="utf-8")
+        link_list = list_file
         provider = root / "libvellum-skia-dawn-provider-0123456789ab.dylib"
         link_map = root / "provider.map"
         # Compiled, then linked, as a build does: the map names the object,
         # and the check reads the object's definitions back.
-        subprocess.run(["clang++", "-std=c++17", "-O1", *provider_flags, "-c", str(root / "provider.cpp"),
+        subprocess.run(["clang++", "-arch", arch, "-std=c++17", "-O1", *provider_flags, "-c", str(root / "provider.cpp"),
                         "-o", str(root / "provider.o")], check=True, capture_output=True)
-        subprocess.run(["clang++", "-dynamiclib", str(root / "provider.o"),
+        if generate:
+            # As the provider's pre-link step does: the committed rules plus
+            # the strong definitions of the link's own inputs.
+            link_list = root / "link.exports"
+            # The provider's inputs include static libraries, as a build's do.
+            subprocess.run(["libtool", "-static", "-o", str(root / "libprovider.a"), str(root / "provider.o")],
+                           check=True, capture_output=True)
+            self.assertEqual(pe.main(["link-list", "--rules", str(list_file), "--out", str(link_list),
+                                      str(root / "libprovider.a")]), 0)
+        subprocess.run(["clang++", "-arch", arch, "-dynamiclib", str(root / "provider.o"),
                         "-o", str(provider), "-install_name",
                         "@rpath/libvellum-skia-dawn-provider-0123456789ab.dylib",
-                        "-Wl,-dead_strip", f"-Wl,-exported_symbols_list,{list_file}",
+                        "-Wl,-dead_strip", f"-Wl,-exported_symbols_list,{link_list}",
                         f"-Wl,-map,{link_map}"], check=True, capture_output=True)
-        subprocess.run(["clang++", "-std=c++17", "-O1", str(root / "consumer.cpp"), "-o",
+        subprocess.run(["clang++", "-arch", arch, "-std=c++17", "-O1", str(root / "consumer.cpp"), "-o",
                         str(root / "consumer"), str(provider), f"-Wl,-rpath,{root}"],
                        check=True, capture_output=True)
         manifests = root / "consumers"
@@ -594,11 +944,12 @@ class LinkedControlTests(unittest.TestCase):
         return ["check", "--manifests", str(manifests), "--exports", str(list_file),
                 "--build-dir", str(root), "--provider", str(provider), "--provider-map", str(link_map)]
 
-    def run_check(self, exports: list[str], provider_flags: tuple[str, ...] = ()) -> tuple[int, set[str]]:
+    def run_check(self, exports: list[str], provider_flags: tuple[str, ...] = (),
+                  generate: bool = False) -> tuple[int, set[str]]:
         with tempfile.TemporaryDirectory() as tmp:
-            argv = self.build(Path(tmp), exports, provider_flags)
+            argv = self.build(Path(tmp), exports, provider_flags, generate)
             provider = Path(argv[argv.index("--provider") + 1])
-            return pe.main(argv), pe.image_exports(provider)
+            return pe.main(argv), pe.image_exports(provider, platform.machine())
 
     def test_the_shared_static_exported_passes(self) -> None:
         status, exported = self.run_check([KEEP, STATIC_SYMBOL])
@@ -617,16 +968,17 @@ class LinkedControlTests(unittest.TestCase):
         # The provider strips its copy of the static, so only the map's
         # dead-stripped record shows the consumer coalesces with it. Without
         # that record the check would wrongly pass; the inputs prove it is lost.
-        with tempfile.TemporaryDirectory() as tmp:
-            argv = self.build(Path(tmp), [KEEP])
-            link_map = Path(argv[argv.index("--provider-map") + 1])
-            lines = link_map.read_bytes().split(b"\n")
-            kept = [line for line in lines
-                    if not (line.startswith(b"<<dead>>") and line.endswith(STATIC_SYMBOL.encode()))]
-            self.assertEqual(len(lines) - len(kept), 1)
-            self.assertEqual(pe.main(argv), 1)
-            link_map.write_bytes(b"\n".join(kept))
-            self.assertEqual(pe.main(argv), 2)
+        for arch in ("arm64", "x86_64"):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp:
+                argv = self.build(Path(tmp), [KEEP], arch=arch)
+                link_map = Path(argv[argv.index("--provider-map") + 1])
+                lines = link_map.read_bytes().split(b"\n")
+                kept = [line for line in lines
+                        if not (line.startswith(b"<<dead>>") and line.endswith(STATIC_SYMBOL.encode()))]
+                self.assertEqual(len(lines) - len(kept), 1)
+                self.assertEqual(pe.main(argv), 1)
+                link_map.write_bytes(b"\n".join(kept))
+                self.assertEqual(pe.main(argv), 2)
 
     def test_a_static_the_provider_compiles_hidden_is_reported_not_failed(self) -> None:
         # With inline functions compiled hidden the provider's copy of the
@@ -640,6 +992,37 @@ class LinkedControlTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn("compiles hidden", stderr.getvalue())
         self.assertIn(STATIC_SYMBOL, stderr.getvalue())
+
+    LATER_PROVIDER = PROVIDER_SOURCE.replace("int keep() { return 1; }",
+                                             "int keep() { return 1; }\nint later() { return 2; }")
+    LATER_CONSUMER = """\
+namespace vellum { int keep(); int later(); }
+int main() { return vellum::keep() + vellum::later(); }
+"""
+
+    def test_a_strong_function_a_consumer_starts_calling_exports_without_a_list_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = self.build(Path(tmp), [KEEP], generate=True, provider_source=self.LATER_PROVIDER,
+                              consumer_source=self.LATER_CONSUMER)
+            provider = Path(argv[argv.index("--provider") + 1])
+            self.assertIn("__ZN6vellum5laterEv", pe.image_exports(provider, platform.machine()))
+            self.assertEqual(pe.main(argv), 0)
+
+    def test_without_the_generated_list_that_consumer_does_not_link(self) -> None:
+        # The control for the test above: the committed list alone does not
+        # name later(), so the consumer's link fails.
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.build(Path(tmp), [KEEP], generate=False, provider_source=self.LATER_PROVIDER,
+                           consumer_source=self.LATER_CONSUMER)
+
+    def test_a_weak_static_still_needs_its_list_entry_with_the_generated_list(self) -> None:
+        # The generated list exports strong definitions only: a
+        # default-visibility weak static the consumer coalesces still fails.
+        status, exported = self.run_check([KEEP], generate=True)
+        self.assertIn(BUMP, exported)
+        self.assertNotIn(STATIC_SYMBOL, exported)
+        self.assertEqual(status, 1)
 
     def test_a_shared_static_the_provider_keeps_private_fails(self) -> None:
         # bump() keeps the provider's copy alive but unexported: two copies.
@@ -733,12 +1116,51 @@ class PublicApiTests(unittest.TestCase):
             self.assertEqual(len(failures), 1)
             self.assertEqual(pe.main(["public", "--prefix", str(prefix)]), 2)
 
+    def public_check(self, defined: "pe.Definitions", exported: set[str]) -> tuple[int, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = self.prefix(Path(tmp), {"fixture/api.hpp": FIXTURE_HEADER})
+            argv = ["public", "--prefix", str(prefix), "--provider", "/tmp/p", "--provider-map", "/tmp/m"]
+            stderr = io.StringIO()
+            with mock.patch.object(pe, "build_slices", return_value=[("arm64", Path("/tmp/m"), [], False)]), \
+                    mock.patch.object(pe, "map_definitions", return_value=defined), \
+                    mock.patch.object(pe, "image_exports", return_value=exported), \
+                    contextlib.redirect_stderr(stderr):
+                return pe.main(argv), stderr.getvalue()
+
+    def test_a_public_symbol_another_image_exports_counts(self) -> None:
+        paint = "__ZN6vellum7fixture6Widget5paintEv"
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = self.prefix(Path(tmp), {"fixture/api.hpp": FIXTURE_HEADER})
+            base = ["public", "--prefix", str(prefix), "--provider", "/tmp/p", "--provider-map", "/tmp/m"]
+            exports = {"/tmp/p": set(), "/tmp/sd": {paint}}
+            with mock.patch.object(pe, "build_slices", return_value=[("arm64", Path("/tmp/m"), [], False)]), \
+                    mock.patch.object(pe, "map_definitions", return_value=pe.Definitions({paint})), \
+                    mock.patch.object(pe, "image_exports", side_effect=lambda image, arch: exports[str(image)]), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(pe.main(base), 1)
+                self.assertEqual(pe.main(base + ["--also-exported-by", "/tmp/sd"]), 0)
+
+    def test_a_public_symbol_the_provider_compiles_hidden_is_reported_not_failed(self) -> None:
+        paint = "__ZN6vellum7fixture6Widget5paintEv"
+        status, err = self.public_check(pe.Definitions({paint}, hidden={paint}), set())
+        self.assertEqual(status, 0, err)
+        self.assertIn("compiles hidden", err)
+        self.assertIn(paint, err)
+        # The same symbol at default visibility and not exported still fails.
+        status, err = self.public_check(pe.Definitions({paint}), set())
+        self.assertEqual(status, 1)
+        self.assertIn(paint, err)
+
     def test_type_metadata_is_exported_by_pattern(self) -> None:
         rules = [r for r in pe.render({"__ZN6vellum7fixture13free_functionEi"}).splitlines()
                  if r and not r.startswith("#")]
         for symbol in ("__ZTIN6vellum7fixture5ShapeE", "__ZTVN6vellum7fixture5ShapeE",
                        "__ZTSN11gpu_runtime10GpuSurfaceE"):
             self.assertTrue(any(__import__("fnmatch").fnmatchcase(symbol, r) for r in rules), symbol)
+class CommittedListTests(unittest.TestCase):
+    def test_the_committed_list_matches_the_committed_manifests(self) -> None:
+        self.assertEqual(pe.main(["write", "--check"]), 0)
+        self.assertEqual(pe.main(["check"]), 0)
 
 
 if __name__ == "__main__":

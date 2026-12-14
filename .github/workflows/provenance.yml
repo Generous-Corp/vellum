@@ -553,7 +553,6 @@ jobs:
           set -euo pipefail
           python3 -I tools/provenance/test_verify_authority_activation.py
           python3 -I tools/provenance/test_finalize_authority_reconciliation.py
-          python3 -I tools/provenance/test_verify_current_state_docs.py
           python3 -I tools/provenance/test_verify_authority_expansion.py
           python3 -I tools/provenance/test_collect_release_evidence.py
           python3 scripts/test_select_exact_provenance_run.py
@@ -877,9 +876,18 @@ jobs:
             --output "$report" > /dev/null || true
           python3 -I tools/provenance/pulp_main_drift_annotations.py "$report" "$live_main"
 
+      - name: Test active documentation links
+        if: steps.authority-phase.outputs.phase == 'active'
+        run: |
+          python3 -I -m venv "$RUNNER_TEMP/docs-venv"
+          PIP_CONFIG_FILE=/dev/null "$RUNNER_TEMP/docs-venv/bin/python3" -I -m pip install \
+            --only-binary=:all: --require-hashes -r tools/provenance/docs_requirements.txt
+          "$RUNNER_TEMP/docs-venv/bin/python3" -I tools/provenance/test_verify_current_state_docs.py
+
       - name: Verify active repository documentation
         if: steps.authority-phase.outputs.phase == 'active'
-        run: python3 -I tools/provenance/verify_current_state_docs.py
+        run: |
+          "$RUNNER_TEMP/docs-venv/bin/python3" -I tools/provenance/verify_current_state_docs.py
 
       - name: Verify authority-start control plane
         if: steps.authority-phase.outputs.phase == 'ready'
@@ -1155,8 +1163,14 @@ jobs:
             observatory_now_args=(--now "$(TZ=UTC0 git show -s --format=%cd \
               --date=format-local:%Y-%m-%dT%H:%M:%SZ "$observatory_vellum_target")")
           fi
+          observatory_queue_args=()
           if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
             test "$VELLUM_GIT_BASE" != ""
+            # Every rule but the report rule judges the whole diff against
+            # main's tip. The report rule alone judges this entry's own diff
+            # from the group's first parent, and accepts a report written by an
+            # entry ahead only when that was the receiver's evidence-only commit.
+            observatory_queue_args=(--queue-group)
           fi
           # Overdue and pending-age budgets break with the clock, not with a
           # change: a pull request or queue entry cannot clear them, and
@@ -1202,6 +1216,7 @@ jobs:
             --time-budgets "$observatory_time_budgets" \
             --pending-event-scope "$observatory_pending_event_scope" \
             "${observatory_now_args[@]}" \
+            "${observatory_queue_args[@]}" \
             --output "$RUNNER_TEMP/observatory-health-report.json"
           jq -r '(.reported_time_budget_violations // [])[] |
             "::warning::observatory \(.) (reported, not enforced, on this \(env.GITHUB_EVENT_NAME) run; classify the events, see the open observatory-overdue issue)"' \

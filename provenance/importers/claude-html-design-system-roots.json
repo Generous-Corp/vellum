@@ -1,0 +1,15 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "claude-html-design-system-roots",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "4ba959c2283b75c86aa0f95c29fd1ba78a734d23",
+  "license": "MIT",
+  "policy": "Behavioural reference only. The Vellum code is an independent Python implementation of the same rule (a base declaration naming an _ds/ directory stages that directory), written inside Vellum's own containment and size limits. No Pulp source was copied. Future edits are made in Vellum and do not synchronize back to Pulp.",
+  "files": [
+    {
+      "pulp_path": "tools/import-design/claude_html_dependencies.cpp",
+      "pulp_sha256": "37b141899373978e23b5eeee57a9c69075af7046886d1e8f97c84001dcc9dfef",
+      "vellum_path": "cli/vellum_html_source.py"
+    }
+  ]
+}

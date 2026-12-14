@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -260,6 +261,54 @@ FRAMEWORK_TEST(a_gradient_stroked_svg_path_paints_the_gradient_not_the_solid) {
 }
 
 } // namespace
+
+// A retained layer is allocated at device size, so an extent past the limit
+// must be refused rather than clipped to it while the logical bounds still
+// claim the full size. A refused begin_layer returns an empty handle and
+// leaves drawing on the target, so the caller paints direct.
+FRAMEWORK_TEST(a_retained_layer_past_the_device_limit_is_refused_and_paints_direct) {
+    constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    struct Extent {
+        const char* name;
+        float x, w, h;
+        bool accepted;
+    };
+    const Extent cases[] = {
+        {"8192x32 is the largest accepted extent", 0.0f, 8192.0f, 32.0f, true},
+        {"8193x32 would clip", 0.0f, 8193.0f, 32.0f, false},
+        {"32x8193 would clip", 0.0f, 32.0f, 8193.0f, false},
+        {"1e30 overflows the integer conversion", 0.0f, 1e30f, 32.0f, false},
+        {"NaN width", 0.0f, kNaN, 32.0f, false},
+        {"infinite width", 0.0f, kInf, 32.0f, false},
+        {"NaN height", 0.0f, 32.0f, kNaN, false},
+        {"infinite height", 0.0f, 32.0f, kInf, false},
+        {"NaN origin", kNaN, 32.0f, 32.0f, false},
+    };
+    for (const auto& extent : cases) {
+        bool handle_accepted = false;
+        const Pixel p = render_and_sample(
+            16, 16,
+            [&](Canvas& c) {
+                const auto handle = c.begin_layer({extent.x, 0.0f, extent.w, extent.h},
+                                                  /*cacheable=*/true);
+                handle_accepted = static_cast<bool>(handle);
+                if (handle_accepted) {
+                    c.end_layer();
+                    return;
+                }
+                // Refused: nothing may have redirected the canvas into a layer.
+                c.set_fill_color(rgb(1.0f, 0.0f, 0.0f));
+                c.fill_rect(0.0f, 0.0f, 16.0f, 16.0f);
+            },
+            8, 8);
+        if (handle_accepted != extent.accepted)
+            std::fprintf(stderr, "  %s: accepted=%d\n", extent.name, handle_accepted ? 1 : 0);
+        CHECK(handle_accepted == extent.accepted);
+        if (!extent.accepted)
+            CHECK(p.r > 0.9f && p.g < 0.1f && p.b < 0.1f);
+    }
+}
 
 int main() {
     std::string bootstrap_error;

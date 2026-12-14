@@ -152,6 +152,42 @@ void BridgeRegistrars::register_widget_value_content_api(WidgetBridge& self) {
         return choc::value::Value();
     });
 
+    // PER-AXIS OFFSETS AND TRUTHFUL READBACK.
+    //
+    // scrollTo replaces both axes, so a caller that only knows one (a DOM
+    // `scrollTop = n`) would reset whatever the user wheel-scrolled on the
+    // other. These move one axis and keep the other where the native view
+    // actually is, and getScrollOffset reads that native offset (the one the
+    // content paints at, after any wheel, trackpad or scrollbar scrolling), never
+    // a value cached from authored props.
+    auto scroll_view_of = [&self](const std::string& id) -> View* {
+        if (auto* wrapper = self.scroll_wrapper(id)) return wrapper;
+        return self.widget(id);
+    };
+
+    register_bridge_function(api, "scrollToX", [scroll_view_of](choc::javascript::ArgumentList args) {
+        if (auto* v = scroll_view_of(args.get<std::string>(0, "")))
+            v->set_scroll_offset(static_cast<float>(args.get<double>(1, 0)), v->scroll_offset_y());
+        return choc::value::Value();
+    });
+
+    register_bridge_function(api, "scrollToY", [scroll_view_of](choc::javascript::ArgumentList args) {
+        if (auto* v = scroll_view_of(args.get<std::string>(0, "")))
+            v->set_scroll_offset(v->scroll_offset_x(), static_cast<float>(args.get<double>(1, 0)));
+        return choc::value::Value();
+    });
+
+    // getScrollOffset(id) -> {x, y}, or undefined for an unknown id. A view
+    // that does not scroll reports 0 for both.
+    register_bridge_function(api, "getScrollOffset", [scroll_view_of](choc::javascript::ArgumentList args) {
+        auto* v = scroll_view_of(args.get<std::string>(0, ""));
+        if (!v) return choc::value::Value();
+        auto result = choc::value::createObject("");
+        result.addMember("x", static_cast<double>(v->scroll_offset_x()));
+        result.addMember("y", static_cast<double>(v->scroll_offset_y()));
+        return result;
+    });
+
     register_bridge_function(api, "setScrollContentSize", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto* s = self.scroll_wrapper(id);

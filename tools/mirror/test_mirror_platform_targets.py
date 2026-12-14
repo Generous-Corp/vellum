@@ -100,7 +100,9 @@ def probe(tmp: Path, system: str, processor: str, v8: bool) -> dict[tuple[str, s
     command = ["cmake", "-S", str(PROBE), "-B", str(tmp / "build"),
                f"-DPROBE_ROOT={root}", f"-DPROBE_REPORT={report}",
                f"-DPROBE_V8={'ON' if v8 else 'OFF'}", "-DCMAKE_BUILD_TYPE=Release"]
-    if system != "Darwin":
+    if system == "Darwin":
+        command.append(f"-DCMAKE_OSX_ARCHITECTURES={processor}")
+    else:
         toolchain(system, processor, tmp / "toolchain.cmake")
         command.append(f"-DCMAKE_TOOLCHAIN_FILE={tmp / 'toolchain.cmake'}")
     result = subprocess.run(command, capture_output=True, text=True)
@@ -185,17 +187,34 @@ class MirrorPlatformTargetTests(unittest.TestCase):
         if os.uname().sysname != "Darwin":
             self.skipTest("the Darwin control needs a macOS host")
         props = self.run_platform("Darwin", "arm64")
-        self.assertIn("@loader_path", props[("vellum-mirror-view-core", "INSTALL_RPATH")])
-        self.assertEqual(props[("vellum-mirror-view-core", "OSX_ARCHITECTURES")], "arm64")
+        # The units' objects live in the provider: a unit's package target is
+        # an interface on it, and its installed file is a forwarding image.
+        for unit in ("view-core", "view-script", "canvas"):
+            self.assertEqual(props[(f"vellum-mirror-{unit}", "TYPE")], "INTERFACE_LIBRARY")
+            self.assertIn("Vellum::SkiaDawnProvider",
+                          props[(f"vellum-mirror-{unit}", "INTERFACE_LINK_LIBRARIES")])
+            self.assertEqual(props[(f"vellum-mirror-{unit}-image", "TYPE")], "SHARED_LIBRARY")
+        self.assertIn("pulp-view-core", props[("vellum-skia-dawn-provider", "LINK_LIBRARIES")])
+        self.assertIn("@loader_path", props[("vellum-mirror-view-core-image", "INSTALL_RPATH")])
+        self.assertEqual(props[("vellum-mirror-view-core-image", "OSX_ARCHITECTURES")], "arm64")
         self.assertEqual(v8_provider_path(props), "@rpath/libv8.dylib")
         self.assertIn("exported_symbols_list",
-                      props[("vellum-mirror-canvas", "LINK_OPTIONS")])
+                      props[("vellum-mirror-canvas-image", "LINK_OPTIONS")])
+        self.assertIn("reexport_library",
+                      props[("vellum-mirror-canvas-image", "LINK_OPTIONS")])
 
     def test_an_undeclared_system_is_refused_by_the_module(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(AssertionError) as raised:
                 probe(Path(tmp), "FreeBSD", "amd64", False)
         self.assertIn("requires a verified platform closure", " ".join(str(raised.exception).split()))
+
+    def test_darwin_mirror_images_use_the_requested_intel_architecture(self) -> None:
+        if os.uname().sysname != "Darwin":
+            self.skipTest("the probe needs macOS")
+        props = self.run_platform("Darwin", "x86_64", v8=False)
+        for unit in ("view-core", "view-script", "canvas"):
+            self.assertEqual(props[(f"vellum-mirror-{unit}-image", "OSX_ARCHITECTURES")], "x86_64")
 
 
 if __name__ == "__main__":

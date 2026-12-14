@@ -9,6 +9,52 @@
 
 #include <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include <cstdio>
+#include <objc/runtime.h>
+#include <objc/message.h>
+
+// Metal drops its last reference to a presented drawable from the command
+// buffer's scheduled handler, on a dispatch worker thread, and the drawable's
+// release touches its layer there. That opens an implicit Core Animation
+// transaction on a thread with no run loop: it is never committed, and it
+// keeps the layer, and the surfaces of its drawables, alive until the worker
+// exits, which a busy process may never let happen. Every closed editor left
+// one such layer behind. The drawable's presented handler runs on that same
+// worker after the release, so it commits the transaction there. Metal can
+// still touch the layer on the worker after the handler returns; the next
+// presented handler to run on that worker commits that, so a closed layer
+// can linger until then but closed layers do not accumulate.
+namespace {
+
+id<CAMetalDrawable> next_drawable_committing_on_present(id self, SEL cmd) {
+    objc_super super_layer{self, [CAMetalLayer class]};
+    id<CAMetalDrawable> drawable =
+        reinterpret_cast<id (*)(objc_super*, SEL)>(objc_msgSendSuper)(&super_layer, cmd);
+    // The handler captures nothing, so it cannot keep the drawable alive.
+    [drawable addPresentedHandler:^(id<MTLDrawable>) {
+        [CATransaction flush];
+    }];
+    return drawable;
+}
+
+// One class per image: the name carries this image's address of the method,
+// so two plug-ins' copies of this file never register the same class.
+Class metal_layer_class() {
+    static Class cls = [] {
+        char name[96];
+        std::snprintf(name, sizeof name, "VellumMirrorMetalLayer_%p",
+                      reinterpret_cast<void*>(&next_drawable_committing_on_present));
+        if (Class existing = objc_getClass(name)) return existing;
+        Class c = objc_allocateClassPair([CAMetalLayer class], name, 0);
+        class_addMethod(c, @selector(nextDrawable),
+                        reinterpret_cast<IMP>(next_drawable_committing_on_present), "@@:");
+        objc_registerClassPair(c);
+        return c;
+    }();
+    return cls;
+}
+
+} // namespace
 
 @implementation VellumMirrorMetalView
 
@@ -22,8 +68,15 @@
         self.hostOwnsRootLayout = YES;
         self.wantsLayer = YES;
 
-        CAMetalLayer* layer = [CAMetalLayer layer];
-        if (createsDevice) layer.device = MTLCreateSystemDefaultDevice();
+        CAMetalLayer* layer = [metal_layer_class() layer];
+        if (createsDevice) {
+            id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+            layer.device = device;
+#if !__has_feature(objc_arc)
+            // MTLCreateSystemDefaultDevice returns a +1 reference; the layer holds its own.
+            [device release];
+#endif
+        }
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
         layer.framebufferOnly = NO;
         CGFloat scale =
@@ -41,6 +94,16 @@
     }
     return self;
 }
+
+#if !__has_feature(objc_arc)
+- (void)dealloc {
+    // Compiled without ARC: the copied blocks capture host state and must be
+    // released with the view.
+    self.repaintBlock = nil;
+    self.backingChangedBlock = nil;
+    [super dealloc];
+}
+#endif
 
 - (BOOL)wantsUpdateLayer {
     return YES;

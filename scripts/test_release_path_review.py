@@ -321,6 +321,16 @@ class BaseCopyTests(GateCase):
                      ".shipyard/config.toml", "scripts/verify_release_attestation.py"):
             self.assertIn(path, live)
 
+    def test_a_release_notes_renderer_only_change_needs_two_counted_reviews(self) -> None:
+        codeowners = (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+        root = make_root(codeowners=codeowners)
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        changed = files("scripts/render_release_notes.py")
+        approvals = ProtectedPathTests.two
+        for comments, expected in ((approvals[:1], "failure"), (approvals, "success")):
+            with self.subTest(approvals=len(comments)):
+                self.assertEqual(self.judge(changed, comments, root=root)[0], expected)
+
     def test_the_framework_transfer_judges_and_records_are_release_path(self) -> None:
         # The judges of the Pulp-to-Vellum framework transfer, the mirror
         # tooling they run, and the records they hold the transfer to. The
