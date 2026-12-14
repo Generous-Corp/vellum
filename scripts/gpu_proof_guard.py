@@ -157,22 +157,6 @@ def gpu_only_failures(jobs: list[dict[str, Any]]) -> list[str]:
     return found
 
 
-def main_same_job_failed_recently(
-    main_runs: list[dict[str, Any]],
-    jobs_of: Callable[[int], list[dict[str, Any]]],
-    job_name: str,
-) -> bool:
-    """Whether a recent main run failed the same proof job."""
-    return any(
-        run.get("conclusion") == "failure"
-        and any(
-            job.get("name") == job_name and job.get("conclusion") == "failure"
-            for job in jobs_of(run["id"])
-        )
-        for run in main_runs
-    )
-
-
 def stopped_destroyed_group(jobs: list[dict[str, Any]]) -> bool:
     """Whether a run failed only because its merge group no longer existed."""
     failed = [job for job in jobs if job.get("conclusion") == "failure"]
@@ -217,17 +201,15 @@ def evaluate(queue_runs: list[dict[str, Any]], main_runs: list[dict[str, Any]],
         if run.get("conclusion") != "failure":
             continue
         for failure in gpu_only_failures(jobs(run["id"])):
-            job_name = failure.split(" / ", 1)[0]
-            if job_name not in main_breaks:
+            if failure not in main_breaks:
                 escapes.append(f"run {run['id']}: {failure}")
-                main_breaks.add(job_name)
+                main_breaks.add(failure)
+    # A queue entry that fails exactly what main already reported fails for
+    # a cause the entry did not introduce, so it adds no second alert.
     for run in ejected:
-        found = gpu_only_failures(jobs(run["id"]))
-        for failure in found:
-            job_name = failure.split(" / ", 1)[0]
-            if main_same_job_failed_recently(main_runs, jobs, job_name):
-                continue
-            escapes.append(f"run {run['id']}: {failure}")
+        for failure in gpu_only_failures(jobs(run["id"])):
+            if failure not in main_breaks:
+                escapes.append(f"run {run['id']}: {failure}")
     alarms = []
     if len(ejected) > 1:
         alarms.append(f"{len(ejected)} queue entries were ejected in the window (limit 1)")

@@ -147,7 +147,7 @@ class AlarmTests(unittest.TestCase):
         main = [queue_run(60, "failure")]
         self.assertTrue(self.evaluate(queue[:-1], main=main, jobs={60: gpu[50]})["gpu_only_escapes"])
 
-    def test_queue_failure_is_neutral_when_the_same_job_is_red_on_main(self) -> None:
+    def test_queue_failure_is_neutral_when_main_reported_the_same_failure(self) -> None:
         queue = [queue_run(n, "success") for n in range(1, 10)] + [queue_run(50, "failure")]
         failed = [{"name": "sterile-consumer", "conclusion": "failure", "steps": []}]
         report = self.evaluate(queue, main=[queue_run(60, "failure")],
@@ -155,12 +155,29 @@ class AlarmTests(unittest.TestCase):
         self.assertEqual(report["gpu_only_escapes"], ["run 60: sterile-consumer"])
         self.assertEqual(report["alarms"], ["a GPU-only failure reached the queue or main: run 60: sterile-consumer"])
 
-    def test_repeated_main_breaks_emit_one_alert_per_job(self) -> None:
+    def test_a_main_failure_that_is_not_gpu_only_does_not_hide_a_queue_escape(self) -> None:
+        queue = [queue_run(n, "success") for n in range(1, 10)] + [queue_run(50, "failure")]
+        cheap = [{"name": "gpu-macos-arm64", "conclusion": "failure",
+                  "steps": [{"name": "Run the pr-fast tests", "conclusion": "failure"}]}]
+        gpu = [{"name": "gpu-macos-arm64", "conclusion": "failure", **FAILED_STEP}]
+        report = self.evaluate(queue, main=[queue_run(60, "failure")], jobs={50: gpu, 60: cheap})
+        self.assertEqual(len(report["gpu_only_escapes"]), 1)
+        self.assertTrue(report["gpu_only_escapes"][0].startswith("run 50:"))
+
+    def test_repeated_main_breaks_emit_one_alert_per_failure(self) -> None:
         queue = [queue_run(n, "success") for n in range(1, 10)]
         failed = [{"name": "sterile-consumer", "conclusion": "failure", "steps": []}]
         main = [queue_run(60, "failure"), queue_run(61, "failure")]
         report = self.evaluate(queue, main=main, jobs={60: failed, 61: failed})
         self.assertEqual(report["gpu_only_escapes"], ["run 60: sterile-consumer"])
+
+    def test_different_gpu_only_steps_on_main_are_each_reported(self) -> None:
+        queue = [queue_run(n, "success") for n in range(1, 10)]
+        first = [{"name": "gpu-macos-arm64", "conclusion": "failure", **FAILED_STEP}]
+        other = [{"name": "sterile-consumer", "conclusion": "failure", "steps": []}]
+        report = self.evaluate(queue, main=[queue_run(60, "failure"), queue_run(61, "failure")],
+                               jobs={60: first, 61: other})
+        self.assertEqual(len(report["gpu_only_escapes"]), 2)
 
     STOPPED = {"name": "gpu-macos-arm64", "conclusion": "failure",
                "steps": [{"name": guard.DESTROYED_GROUP_STEP, "conclusion": "failure"}]}
