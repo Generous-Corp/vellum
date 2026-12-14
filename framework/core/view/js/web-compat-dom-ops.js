@@ -380,3 +380,21 @@ if (!Element.prototype.appendChild ||
     };
     Element.prototype.replaceChild.__pulp_dom_ops__ = true;
 }
+
+// A <details> element's children change visibility with its open state, so a
+// child added, moved or removed re-syncs them.
+(function() {
+    ["appendChild", "insertBefore", "removeChild"].forEach(function(name) {
+        var original = Element.prototype[name];
+        if (!original || original.__pulp_details_sync__) return;
+        var wrapped = function() {
+            var result = original.apply(this, arguments);
+            if (this.tagName === "DETAILS" && typeof __pulpSyncDetailsChildren__ === "function")
+                __pulpSyncDetailsChildren__(this);
+            return result;
+        };
+        for (var k in original) wrapped[k] = original[k];
+        wrapped.__pulp_details_sync__ = true;
+        Element.prototype[name] = wrapped;
+    });
+})();
