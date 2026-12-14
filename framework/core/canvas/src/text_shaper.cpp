@@ -483,6 +483,15 @@ static ShapedLayout layout_from_segments(const std::vector<ShapedSegment>& segme
             for (int j = line_start; j <= i; ++j)
                 current_width += segments[j].width;
             last_break = -1;
+            // The soft break moved an over-wide token to the start of its own
+            // line. break-word / anywhere still have to slice it, so process
+            // the token again as the first segment of an empty line.
+            if (has_ws_break && line_start == i && seg.width > max_width &&
+                utf8_codepoint_count(seg.text) > 0 &&
+                (break_mode == BreakMode::break_word || break_mode == BreakMode::anywhere)) {
+                current_width = 0;
+                --i;
+            }
             continue;
         }
 

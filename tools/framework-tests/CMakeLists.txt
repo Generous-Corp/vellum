@@ -118,6 +118,10 @@ vellum_add_framework_test(stationary-hover
     SOURCES stationary_hover_test.cpp
     UNITS Vellum::MirrorView_core)
 
+vellum_add_framework_test(text-shaper-break-anywhere
+    SOURCES text_shaper_break_anywhere_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 # The press, motion and release routing the SDL window host runs, without a
 # window.
 vellum_add_framework_test(host-pointer-session

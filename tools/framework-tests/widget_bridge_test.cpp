@@ -6,6 +6,7 @@
 
 #include "include/core/SkTypeface.h"
 #include <vellum/canvas/bundled_fonts.hpp>
+#include <vellum/runtime/log_sink.hpp>
 #include <vellum/state/store.hpp>
 #include <vellum/view/design_codegen.hpp>
 #include <vellum/view/design_ir.hpp>
@@ -1093,6 +1094,54 @@ FRAMEWORK_TEST(dom_scroll_top_and_left_are_backed_by_the_native_scroll_view) {
     CHECK(h.js_string("d.scrollTop + ',' + d.scrollLeft") == "20,30");
     h.bridge.load_script("d.scrollBy(0, 5);");
     CHECK(h.js_string("d.scrollTop + ',' + d.scrollLeft") == "25,30");
+}
+
+// Script authors coming from CSS or React write camelCase. Those spellings of
+// the setFlex keys reach the same fields as the snake_case ones.
+FRAMEWORK_TEST(set_flex_accepts_camel_case_and_kebab_case_keys) {
+    Harness h;
+    h.bridge.load_script("createRow('r', '');"
+                         "setFlex('r', 'flexGrow', 2);"
+                         "setFlex('r', 'row-gap', 7);"
+                         "setFlex('r', 'justifyContent', 'center');"
+                         "setFlex('r', 'flexDirection', 'row');");
+    auto* r = h.bridge.widget("r");
+    CHECK(r != nullptr);
+    CHECK(r->flex().flex_grow == 2.0f);
+    CHECK(r->flex().row_gap == 7.0f);
+    CHECK(r->flex().justify_content == view::FlexJustify::center);
+    CHECK(r->flex().direction == view::FlexDirection::row);
+}
+
+FRAMEWORK_TEST(set_grid_accepts_camel_case_and_grid_prefixed_keys) {
+    Harness h;
+    h.bridge.load_script("createRow('g', '');"
+                         "setGrid('g', 'gridTemplateColumns', '1fr 1fr');"
+                         "setGrid('g', 'columnGap', 5);");
+    auto* g = h.bridge.widget("g");
+    CHECK(g != nullptr);
+    CHECK(g->grid().template_columns.size() == 2);
+    CHECK(g->grid().column_gap == 5.0f);
+}
+
+// A key nothing understands is reported, once, naming the key and the element,
+// instead of passing silently.
+FRAMEWORK_TEST(set_flex_and_set_grid_report_an_unknown_key_once) {
+    vellum::runtime::CaptureLogSink capture;
+    vellum::runtime::ScopedLogSink scope(capture.sink());
+    Harness h;
+    h.bridge.load_script("createRow('r', '');"
+                         "setFlex('r', 'flexGrowth', 1);"
+                         "setFlex('r', 'flexGrowth', 1);"
+                         "setGrid('r', 'templateColumnz', '1fr');");
+    int flex_reports = 0;
+    int grid_reports = 0;
+    for (const auto& record : capture.records_at_least(vellum::runtime::LogLevel::Warning)) {
+        if (record.message.find("setFlex('r', 'flex_growth'") != std::string::npos) ++flex_reports;
+        if (record.message.find("setGrid('r', 'template_columnz'") != std::string::npos) ++grid_reports;
+    }
+    CHECK(flex_reports == 1);
+    CHECK(grid_reports == 1);
 }
 
 } // namespace
