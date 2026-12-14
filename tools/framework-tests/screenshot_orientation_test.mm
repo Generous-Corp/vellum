@@ -13,6 +13,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -100,7 +102,8 @@ void check_image_view(vellum::view::ScreenshotBackend backend, const char* name)
     CornerMark source;
     const auto source_png = vellum::view::render_to_png(source, kSize, kSize, 1.0f,
                                                         vellum::view::ScreenshotBackend::skia);
-    const auto path = std::filesystem::temp_directory_path() / "vellum-orientation-capture.png";
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("vellum-orientation-capture-" + std::to_string(::getpid()) + ".png");
     {
         std::ofstream out(path, std::ios::binary);
         out.write(reinterpret_cast<const char*>(source_png.data()),
