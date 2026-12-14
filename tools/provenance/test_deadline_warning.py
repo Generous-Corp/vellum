@@ -33,7 +33,7 @@ BUDGETS = """observatory:
 
 
 def summary_at(hours_before_deadline: float, event_class: str = "documentation",
-               api_deltas: list[str] | None = None) -> dict[str, object]:
+               api_deltas: list[str] | None = None, rationale: str = "r") -> dict[str, object]:
     """overdue_events output for one pending event whose deadline is DEADLINE."""
     discovered = DEADLINE - timedelta(days=7 if event_class == "documentation" else 3)
     now = DEADLINE - timedelta(hours=hours_before_deadline)
@@ -48,7 +48,7 @@ def summary_at(hours_before_deadline: float, event_class: str = "documentation",
             "discovered_at": observatory.utc_text(discovered), "disposition": "pending",
             "effort_minutes": 0, "event_id": EVENT_ID, "include_dependency_deltas": [], "kind": "observation",
             "linked_commits": [], "linked_pull_requests": [], "mapped_contracts": [], "mapped_paths": [],
-            "owner": "@danielraffel", "patch_id": None, "rationale": "r", "rename_candidates": [],
+            "owner": "@danielraffel", "patch_id": None, "rationale": rationale, "rename_candidates": [],
             "scan_cursor": {"from_commit": "a" * 40, "to_commit": "b" * 40}, "schema_api_deltas": api_deltas or [],
             "schema_version": 1, "severity": None, "shared_contract_release_blocker": False,
             "source_commit": "c" * 40, "source_repository": "Generous-Corp/pulp", "transitive_paths": [],
@@ -222,3 +222,48 @@ class TrackingIssueTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnerEscalationTests(unittest.TestCase):
+    UNREVIEWED = "Human classification required; discovery is not a port decision."
+
+    def escalation(self, hours_before_deadline: float, rationale: str = UNREVIEWED) -> list[dict[str, object]]:
+        return summary_at(hours_before_deadline, "rendering", rationale=rationale)["owner_escalation"]
+
+    # A rendering event has a 72 hour window (3 days before the deadline); 75% of it has passed at 18 hours left.
+    def test_an_unclassified_event_is_escalated_once_75_percent_of_its_window_has_passed(self) -> None:
+        self.assertEqual([row["event_id"] for row in self.escalation(17)], [EVENT_ID])
+
+    def test_an_event_early_in_its_window_is_not_escalated(self) -> None:
+        self.assertEqual(self.escalation(40), [])
+
+    def test_an_event_a_person_already_reviewed_is_not_escalated(self) -> None:
+        self.assertEqual(self.escalation(17, "Vellum-native build plumbing, reviewed."), [])
+
+    def test_an_overdue_event_is_left_to_the_overdue_issue(self) -> None:
+        self.assertEqual(self.escalation(-1), [])
+
+    def test_the_owner_issue_names_each_event_and_the_one_line_ruling(self) -> None:
+        rows = self.escalation(17)
+        actions = deadline_warning.plan_owner(rows, [])
+        self.assertEqual([a["op"] for a in actions], ["create"])
+        self.assertEqual(actions[0]["label"], "owner-decision")
+        self.assertIn(EVENT_ID, actions[0]["body"])
+        self.assertIn(f"`classify {EVENT_ID} framework-only`", actions[0]["body"])
+        self.assertIn("@danielraffel", actions[0]["body"])
+
+    def test_a_rerun_changes_nothing_and_an_empty_list_closes_the_issue(self) -> None:
+        rows = self.escalation(17)
+        body = deadline_warning.plan_owner(rows, [])[0]["body"]
+        issue = {"number": 7, "title": deadline_warning.OWNER_TITLE, "body": body}
+        self.assertEqual(deadline_warning.plan_owner(rows, [issue]), [])
+        closing = deadline_warning.plan_owner([], [issue])
+        self.assertEqual([(a["op"], a["number"]) for a in closing], [("close", 7)])
+
+    def test_the_owner_issue_is_created_with_its_own_title_and_label(self) -> None:
+        calls: list[tuple[str, ...]] = []
+        deadline_warning.apply(deadline_warning.plan_owner(self.escalation(17), []), "o/r",
+                               run=lambda *a, stdin=None: calls.append(a) or "")
+        self.assertIn(deadline_warning.OWNER_TITLE, calls[0])
+        self.assertIn("owner-decision", calls[0])
+        self.assertNotIn("shipyard:needs-agent", calls[0])
