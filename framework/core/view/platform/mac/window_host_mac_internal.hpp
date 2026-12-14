@@ -17,7 +17,11 @@
 #include <vellum/view/plugin_view_host.hpp> // kEditorHostClear{R,G,B}
 #include <vellum/view/view.hpp>  // View::CursorStyle (set_ns_cursor_for_style)
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
+#include <memory>
+#include <utility>
 
 namespace vellum::view {
 class View;
@@ -454,3 +458,39 @@ inline CGColorRef cg_color_from_rgb(std::uint32_t rgb) {
 }  // namespace vellum::view::mac_host
 
 #endif  // __OBJC__
+
+// ── Frame production after a window closes ───────────────────────────
+//
+// Once a window's close callback has run, its owner may be gone while the
+// window still holds the owner's view tree. The GPU host therefore stops
+// producing frames for that window, and drops the ones already queued, until
+// show() opens it again.
+namespace vellum::view::mac_host {
+
+class CloseState {
+public:
+    /// True between a completed close callback and the next show().
+    bool closed() const { return closed_.load(std::memory_order_acquire); }
+
+    /// show(): clears the closed state; true when it was set.
+    bool reopen() { return closed_.exchange(false, std::memory_order_acq_rel); }
+
+    /// Runs `close_callback`, then marks the window closed and calls
+    /// `stop_frames` unless the callback destroyed the host. `state` and the
+    /// callback live in the host, so nothing of them is touched after the
+    /// callback unless the host's liveness token still holds. The token is
+    /// taken by value before the callback runs.
+    template <class StopFrames>
+    static void run_close(CloseState& state, std::shared_ptr<std::atomic<bool>> alive,
+                          const std::function<void()>& close_callback, StopFrames&& stop_frames) {
+        if (close_callback) close_callback();
+        if (!alive || !alive->load(std::memory_order_acquire)) return;
+        state.closed_.store(true, std::memory_order_release);
+        std::forward<StopFrames>(stop_frames)();
+    }
+
+private:
+    std::atomic<bool> closed_{false};
+};
+
+}  // namespace vellum::view::mac_host
