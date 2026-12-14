@@ -1234,6 +1234,23 @@ def _status_poster_problems(name: str, code: str) -> list[str]:
     return []
 
 
+def _check_run_post_present(code: str) -> bool:
+    """Return whether a workflow line posts to the check-runs API.
+
+    Read-only check-run inventory calls commonly carry a query string.  Keep
+    those allowlisted reads usable while rejecting an explicit POST even when
+    the endpoint has query parameters.
+    """
+    for line in code.splitlines():
+        if "/check-runs" not in line:
+            continue
+        if re.search(r"\b(?:-X|--request|--method)\s*=?\s*POST\b", line, re.I):
+            return True
+        if re.search(r"\bPOST\b[^\n]*?/check-runs(?:[?/'\"\s]|$)", line, re.I):
+            return True
+    return False
+
+
 def review_verdict_producer_problems(files: dict[str, str]) -> list[str]:
     """Every way a workflow outside REVIEW_VERDICT_PRODUCERS could report review-verdict.
 
@@ -1247,11 +1264,11 @@ def review_verdict_producer_problems(files: dict[str, str]) -> list[str]:
         code = "\n".join(strip_yaml_comment(line) for line in text.splitlines())
         if not is_review_verdict_producer and re.search(r"review[_-]?verdict", code, re.I):
             problems.append(f"{name}: names review-verdict")
-        if re.search(r"\bchecks:\s*write\b|\bwrite-all\b", code):
+        if re.search(r"\bchecks:\s*[\"']?write[\"']?\b|\bwrite-all\b", code, re.I):
             problems.append(f"{name}: can write check runs")
-        if re.search(r"/check-runs(?![?/\w.])", code):
+        if _check_run_post_present(code):
             problems.append(f"{name}: creates a check run through the API")
-        if re.search(r"\bstatuses:\s*write\b|/statuses/", code):
+        if re.search(r"\bstatuses:\s*[\"']?write[\"']?\b|/statuses/", code, re.I):
             problems.extend(_status_poster_problems(name, code))
         if "create-github-app-token" in code and workflow_events(text) & PR_CONTROLLED_EVENTS:
             problems.append(f"{name}: mints an App token in a pull-request-controlled workflow")
@@ -1260,8 +1277,16 @@ def review_verdict_producer_problems(files: dict[str, str]) -> list[str]:
         except AssertionError as error:
             problems.append(f"{name}: jobs not readable ({error})")
             continue
+        if is_review_verdict_producer and set(jobs) != {"review-verdict"}:
+            problems.append(
+                f"{name}: producer jobs must be exactly ['review-verdict'], got {sorted(jobs)!r}"
+            )
         for job, body in jobs.items():
             name_lines = _job_name_lines(body)
+            if is_review_verdict_producer and job == "review-verdict" and not name_lines:
+                problems.append(f"{name}: producer job review-verdict lacks an explicit name")
+            elif is_review_verdict_producer and job == "review-verdict" and len(name_lines) != 1:
+                problems.append(f"{name}: producer job review-verdict must have one explicit name")
             if not name_lines:
                 continue
             first = name_lines[0]
@@ -5030,12 +5055,18 @@ class ReviewVerdictProducerTests(unittest.TestCase):
 
     def test_a_producer_job_name_is_checked_even_when_its_file_is_allowlisted(self) -> None:
         body = (WORKFLOWS / "review-verdict.yml").read_text(encoding="utf-8")
-        mutated = body.replace(
-            "  review-verdict:\n    if:",
-            "  review-verdict:\n    name: ${{ matrix.name }}\n    if:",
-            1,
-        )
+        mutated = body.replace("    name: review-verdict\n", "    name: ${{ matrix.name }}\n", 1)
         self.assertTrue(self.problems(mutated, "review-verdict.yml"))
+
+    def test_a_producer_must_keep_its_explicit_job_name(self) -> None:
+        body = (WORKFLOWS / "review-verdict-merge-group.yml").read_text(encoding="utf-8")
+        mutated = body.replace("    name: review-verdict\n", "", 1)
+        self.assertTrue(self.problems(mutated, "review-verdict-merge-group.yml"))
+
+    def test_a_producer_must_keep_exactly_one_job(self) -> None:
+        body = (WORKFLOWS / "review-verdict-merge-group.yml").read_text(encoding="utf-8")
+        mutated = body + "\n  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n"
+        self.assertTrue(self.problems(mutated, "review-verdict-merge-group.yml"))
 
     def test_an_expression_name(self) -> None:
         self.assertTrue(self.problems(
@@ -5067,6 +5098,16 @@ class ReviewVerdictProducerTests(unittest.TestCase):
             "on:\n  pull_request:\npermissions:\n  checks: write\njobs:\n  post:\n"
             "    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n"
             '          gh api -X POST "repos/$GITHUB_REPOSITORY/check-runs" -f name="$N"\n'))
+
+    def test_a_quoted_check_permission_is_still_write_access(self) -> None:
+        self.assertTrue(self.problems(
+            "on:\n  pull_request:\npermissions:\n  checks: \"write\"\njobs:\n  post:\n"
+            "    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n"))
+
+    def test_a_post_to_a_queried_check_run_endpoint_is_still_a_write(self) -> None:
+        self.assertTrue(self.problems(
+            "on:\n  pull_request:\njobs:\n  post:\n    runs-on: ubuntu-24.04\n    steps:\n"
+            '      - run: gh api --method POST "repos/$R/check-runs?query=1"\n'))
 
     def test_an_allowed_status_poster_cannot_change_its_context(self) -> None:
         body = (WORKFLOWS / "release-path-review.yml").read_text(encoding="utf-8")
