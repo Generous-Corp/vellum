@@ -1,5 +1,6 @@
 #include <vellum/view/design_import.hpp>
 #include <vellum/view/anchor_strategy.hpp>
+#include "design_ir_helpers.hpp"
 
 #include <choc/text/choc_StringUtilities.h>
 
@@ -53,7 +54,7 @@ std::optional<float> parse_jsx_css_number(std::string_view raw) {
     if (value.size() > 2 && value.substr(value.size() - 2) == "px")
         value.resize(value.size() - 2);
     char* end = nullptr;
-    const auto out = std::strtof(value.c_str(), &end);
+    const auto out = c_strtof(value.c_str(), &end);
     if (end == value.c_str()) return std::nullopt;
     while (*end != '\0') {
         if (!std::isspace(static_cast<unsigned char>(*end))) return std::nullopt;
