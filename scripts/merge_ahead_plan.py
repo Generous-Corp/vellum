@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from collections.abc import Iterable
@@ -103,6 +104,14 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as error:
         print(f"merge-ahead plan: {error}", file=sys.stderr)
         return 2
+    if args.requested.strip() and not chosen:
+        notice = (f"merge-ahead: pull request {args.requested.strip()} is not eligible "
+                  "(not open against main, a draft, from a fork, held or superseded); nothing to check")
+        print(f"::notice::{notice}", file=sys.stderr)
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as handle:
+                handle.write(notice + "\n")
     if omitted:
         print(f"merge-ahead plan: {omitted} newer pull request(s) left out by the cap of {MAX_PRS}",
               file=sys.stderr)

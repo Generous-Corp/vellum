@@ -5635,6 +5635,80 @@ class MergeAheadPlanTests(unittest.TestCase):
                 capture_output=True, text=True, check=False)
             self.assertEqual(done.returncode, 2)
             self.assertEqual(done.stdout, "")
+    def test_an_ineligible_requested_pull_request_leaves_a_notice(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pulls = Path(tmp) / "pulls.jsonl"
+            pulls.write_text(json.dumps(merge_ahead_row(4, head_repo="x/y")) + "\n", encoding="utf-8")
+            summary = Path(tmp) / "summary.md"
+            done = subprocess.run(
+                [sys.executable, "-I", str(ROOT / "scripts" / "merge_ahead_plan.py"),
+                 "--repo", MERGE_AHEAD_REPO, "--requested", "4", str(pulls)],
+                capture_output=True, text=True, check=False,
+                env={**os.environ, "GITHUB_STEP_SUMMARY": str(summary)})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue(done.stdout.endswith("count=0\n"))
+            self.assertIn("::notice::", done.stderr)
+            self.assertIn("pull request 4 is not eligible", summary.read_text(encoding="utf-8"))
+
+
+def load_merge_ahead_result():
+    spec = importlib.util.spec_from_file_location(
+        "merge_ahead_result", ROOT / "scripts" / "merge_ahead_result.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class MergeAheadResultTests(unittest.TestCase):
+    """The rule a reader applies to a merge-ahead run before trusting a job."""
+
+    reader = load_merge_ahead_result()
+    TIP = "a" * 40
+    HEAD = "b" * 40
+
+    def run_row(self, **changes) -> dict:
+        row = {"event": "push", "head_branch": "main", "head_sha": self.TIP,
+               "path": ".github/workflows/merge-ahead.yml",
+               "head_repository": {"full_name": MERGE_AHEAD_REPO}}
+        row.update(changes)
+        return row
+
+    def job(self, conclusion="success", head=None, status="completed") -> dict:
+        return {"name": f"merge-ahead 7 {head or self.HEAD}", "status": status,
+                "conclusion": conclusion}
+
+    def read(self, run, jobs, pr_head=None):
+        return self.reader.result(run, jobs, repository=MERGE_AHEAD_REPO, main_tip=self.TIP,
+                                  pr=7, pr_head=pr_head or self.HEAD)
+
+    def test_an_honest_run_gives_its_job_conclusion(self) -> None:
+        self.assertEqual(self.read(self.run_row(), [self.job()]), "pass")
+        self.assertEqual(self.read(self.run_row(event="workflow_dispatch"), [self.job("failure")]), "fail")
+
+    def test_a_tag_named_main_is_not_main(self) -> None:
+        # A pushed tag `main` reports event push and head_branch main, at a
+        # commit whose copy of the workflow can hard-code any job name.
+        forged = self.run_row(head_sha="c" * 40)
+        self.assertIsNone(self.read(forged, [self.job()]))
+
+    def test_other_events_paths_and_repositories_are_refused(self) -> None:
+        for changes in ({"event": "pull_request"}, {"event": "merge_group"},
+                        {"path": ".github/workflows/linux.yml"},
+                        {"head_repository": {"full_name": "someone/vellum"}},
+                        {"head_repository": None}):
+            with self.subTest(changes=changes):
+                self.assertIsNone(self.read(self.run_row(**changes), [self.job()]))
+
+    def test_only_the_current_head_counts(self) -> None:
+        self.assertIsNone(self.read(self.run_row(), [self.job(head="d" * 40)]))
+        self.assertIsNone(self.read(self.run_row(), [self.job(), self.job()]))
+        self.assertIsNone(self.read(self.run_row(), []))
+
+    def test_unfinished_cancelled_or_skipped_is_no_result(self) -> None:
+        for job in (self.job("cancelled"), self.job("skipped"), self.job(None, status="in_progress")):
+            with self.subTest(job=job):
+                self.assertIsNone(self.read(self.run_row(), [job]))
+
 
 
 class MergeAheadWorkflowTests(unittest.TestCase):
@@ -5688,6 +5762,31 @@ class MergeAheadWorkflowTests(unittest.TestCase):
             self.assertNotIn("${{", step.get("run", ""), step.get("name"))
         for name in ("ctest classes", "Observatory report edit"):
             self.assertIn("timeout 600 ", self.step("check", name)["run"])
+
+    def test_push_sweeps_are_never_cancelled_and_dispatch_runs_alone(self) -> None:
+        concurrency = self.doc["concurrency"]
+        self.assertIs(concurrency["cancel-in-progress"], False)
+        self.assertEqual(
+            concurrency["group"],
+            "${{ github.event_name == 'workflow_dispatch' && "
+            "format('vellum-merge-ahead-dispatch-{0}', github.run_id) || 'vellum-merge-ahead-push' }}")
+
+    def test_cache_consumers_are_integrity_checked_npm_only(self) -> None:
+        # Pull request code runs here in a push-to-main context and may write
+        # main-scoped cache entries. Each cache reader must check what it
+        # restores; adding one means revisiting merge-ahead.yml.
+        consumers = set()
+        for path in sorted(WORKFLOWS.glob("*.y*ml")):
+            doc = RunnerPolicyTests.parse_workflow_yaml(path.read_text(encoding="utf-8"))
+            for job in (doc.get("jobs") or {}).values():
+                for step in job.get("steps") or []:
+                    uses = str(step.get("uses", ""))
+                    if uses.startswith("actions/cache"):
+                        consumers.add((path.name, "actions/cache"))
+                    elif uses and (step.get("with") or {}).get("cache"):
+                        consumers.add((path.name, f"{uses.split('@')[0]} {step['with']['cache']}"))
+        self.assertEqual(consumers, {("gpu-macos.yml", "actions/setup-node npm"),
+                                     ("product-quality.yml", "actions/setup-node npm")})
 
     def run_fetch(self, remote: Path, head: str, base: str, number: str = "7") -> subprocess.CompletedProcess:
         script = self.step("check", "Fetch the planned head and base by commit id")["run"]
