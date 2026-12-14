@@ -1156,9 +1156,9 @@ STATUS_OR_CHECK_WRITERS = {
     ("framework-trusted-verify.yml", "framework-trusted-judge"):
         "2a9c1a3f6c998e89c7d0aa8811f3056e01b7e1ffe2519c3f8f5f4345434010ed",
     ("release-path-review.yml", "judge"):
-        "7e660d573096f33bce1ea3c0a21e9a12b4426bee7989e95c5a375637256e8a29",
+        "b48022e58523381c32ab879320bd104fa43b507e1b9325f75e410b97025f464c",
     ("authority-activation.yml", "authority-active"):
-        "62f6a9c6ee8d8c9d67583db01954f72162350706984a3ee9153f2113ef4ee50c",
+        "7edaa78ddf2e0f884433cbbb977e94c1e19b370a5cd117790f2c37ece930f4d2",
     ("readme-quick-start.yml", "clean-release"):
         "92589d40a8337d314e1dc8344ed9f0fc7f32e0b69af3295e45afd6d56ffe0c3d",
     ("release-tag.yml", "sign-dry-run-tag"):
