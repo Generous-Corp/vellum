@@ -64,12 +64,9 @@ struct GpuSurfaceLeaseState {
     std::atomic<std::uint64_t> generation{0};
 };
 
-/// A lite editor binary (pulp_add_plugin LITE_EDITOR) is built without the GPU
-/// host. When its editor asks for one anyway (a scripted UI, or a view whose
-/// requires_gpu_host() is true), PluginViewHost::create notes the request here
-/// and opens the CoreGraphics host. The first request in the process logs a
-/// warning naming the fix; every request is counted. Returns true for the
-/// request that logged.
+/// Records an editor request for a GPU host when the current build does not
+/// provide one. The first request logs a diagnostic and every request is
+/// counted. Returns true for the request that logs the diagnostic.
 bool note_lite_host_gpu_request();
 /// Requests noted by note_lite_host_gpu_request() in this process.
 std::size_t lite_host_gpu_request_count() noexcept;
@@ -212,10 +209,9 @@ public:
         /// The editor's own background, 0xRRGGBB. The host paints it wherever
         /// the view tree does not: the native layer before the first frame,
         /// every frame before the editor's document has mounted, and the
-        /// letterbox bars around a pinned design viewport. Format adapters fill
-        /// it from `ViewBridge::editor_background_rgb()`, so the first thing a
-        /// DAW shows is the plug-in's own colour rather than a framework
-        /// default.
+        /// letterbox bars around a pinned design viewport. Format adapters use
+        /// the editor's configured colour so the first frame matches the
+        /// plug-in rather than a framework default.
         std::uint32_t background_rgb = kEditorHostClearRgb;
 
         /// Render offscreen only, for a window that is never shown (a headless
@@ -313,21 +309,16 @@ public:
 
     // Attempt to attach to `parent` and report whether this host ended up
     // attached. The default composes the existing `attach_to_parent()` command
-    // with the `is_attached()` query, so every host gets a success signal for
-    // free; a host can override to report a more precise outcome. Foreign-host
-    // embedders (the flat-C embedding SDK) use this to decide whether to fire
-    // `ViewBridge::notify_attached()` — they must NOT fire it when attach failed,
-    // or the editor open/close lifecycle goes unbalanced. Call on the UI thread.
+    // with the `is_attached()` query. A host can override it to report a more
+    // precise outcome. Call on the UI thread.
     [[nodiscard]] virtual bool try_attach_to_parent(NativeViewHandle parent) {
         attach_to_parent(parent);
         return is_attached();
     }
 
     // True when this host's native view is currently parented (i.e. attach
-    // succeeded and detach has not run). Default is conservative: a host that
-    // has not opted into attachment observability reports false, so callers
-    // never treat an unknown host as attached. Apple hosts override this to
-    // reflect the real native view-hierarchy state. Query on the UI thread.
+    // succeeded and detach has not run). A host that has not opted into
+    // attachment observability reports false. Query on the UI thread.
     virtual bool is_attached() const noexcept { return false; }
 
     // Detach from parent
@@ -338,8 +329,8 @@ public:
 
     // Present one frame of the current tree NOW, before the host shows the
     // view, so the first thing it composites is that frame rather than the
-    // backing layer's colour. `ViewBridge::prepare_first_frame()` calls this
-    // once the document is mounted (content-first open). Main thread only.
+    // backing layer's colour. Call this after the document is mounted.
+    // Main thread only.
     //
     // Returns true when the frame was presented. The macOS GPU host paints
     // synchronously into its CAMetalLayer when its view is in a window, when
@@ -611,8 +602,8 @@ public:
     // Native-frame resize notification. AU v2 has no host size callback — the
     // DAW resizes the returned NSView directly. Hosts invoke this callback
     // when their native view's frame changes (after they have already resized
-    // their own surfaces) so the adapter can forward to `ViewBridge::resize`
-    // (fires Processor::on_view_resized). VST3/CLAP drive resize through their
+    // their own surfaces) so the adapter can forward the resize event to the
+    // editor. VST3/CLAP drive resize through their
     // own host size callbacks and don't need this. Default no-op.
     virtual void set_resize_callback(std::function<void(uint32_t, uint32_t)> cb) {
         (void) cb;
@@ -635,15 +626,13 @@ public:
         (void)timestamp_seconds;
     }
 
-    // Capture the host's current back buffer as a PNG (mirrors
-    // `WindowHost::capture_back_buffer_png`, issue #2001). GPU hosts read
-    // back the rendered Skia frame via `SkiaSurface::read_current_rgba`;
-    // hosts that cannot capture return an empty vector. Used by the
-    // embedded-editor host smoke tests.
+    // Capture the host's current back buffer as a PNG. GPU hosts read
+    // back the rendered frame. Hosts that cannot capture return an empty
+    // vector. Used by embedded-editor host smoke tests.
     virtual std::vector<uint8_t> capture_back_buffer_png() { return {}; }
 
     // Attach/detach a native child view inside the plugin editor host.
-    // Coordinates use Pulp's top-left origin convention, matching WindowHost.
+    // Coordinates use the host's top-left origin convention.
     // Returning false is the canonical unsupported/rejected signal. Non-Apple
     // factory-backed hosts that support native child embedding must override
     // all three methods and should keep attachment state in the concrete host.
@@ -848,8 +837,8 @@ private:
     GpuSurfaceStatus gpu_status_{};
 };
 
-// Install the built-in platform PluginViewHost factory (and matching headless
-// screenshot provider) on non-Apple platforms (#3329 Win/Linux parity).
+// Installs the built-in platform PluginViewHost factory and matching headless
+// screenshot provider on supported non-Apple platforms.
 //
 // Idempotent and thread-safe: the first call registers the platform factory via
 // PluginViewHost::set_factory(); subsequent calls are no-ops. A host that wants
@@ -870,8 +859,8 @@ private:
 // publicly so a host can force-register early (e.g. before its own
 // set_factory()) or in a test.
 //
-// Defined in pulp-view-tooling, not pulp-view-core, like create() and the
-// factory functions above.
+// Implemented by the view tooling layer alongside create() and the factory
+// functions above.
 void register_platform_plugin_view_host();
 
 } // namespace vellum::view
