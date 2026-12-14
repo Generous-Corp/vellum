@@ -118,6 +118,10 @@ vellum_add_framework_test(stationary-hover
     SOURCES stationary_hover_test.cpp
     UNITS Vellum::MirrorView_core)
 
+vellum_add_framework_test(text-shaper-break-anywhere
+    SOURCES text_shaper_break_anywhere_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 # The press, motion and release routing the SDL window host runs, without a
 # window.
 vellum_add_framework_test(host-pointer-session
@@ -167,6 +171,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "${PROJECT_SOURCE_DIR}/framework/core/render/src")
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES canvas_raster_parity_test.cpp)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    vellum_add_framework_test(screenshot-orientation
+        SOURCES screenshot_orientation_test.mm
+        UNITS Vellum::MirrorView_core)
+    # The test decodes the encoded PNG with ImageIO.
+    target_link_libraries(vellum-framework-screenshot-orientation-test PRIVATE
+        "-framework ImageIO" "-framework CoreGraphics" "-framework Foundation")
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES screenshot_orientation_test.mm)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
