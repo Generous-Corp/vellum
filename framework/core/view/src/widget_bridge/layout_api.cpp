@@ -6,18 +6,56 @@
 
 #include "../import_validation_bridge.hpp"
 
+#include <vellum/runtime/log.hpp>
+
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace vellum::view {
 
 namespace {
+
+// The key a script wrote, spelled the way the setFlex / setGrid dispatch reads
+// it. The bridge keys are snake_case; script authors coming from CSS or React
+// write camelCase (`flexGrow`) or kebab-case (`flex-grow`), so those spellings
+// resolve to the same key instead of matching nothing.
+std::string snake_case_key(std::string_view key) {
+    std::string out;
+    out.reserve(key.size() + 4);
+    for (const char c : key) {
+        if (c == '-') {
+            out.push_back('_');
+        } else if (std::isupper(static_cast<unsigned char>(c))) {
+            if (!out.empty() && out.back() != '_') out.push_back('_');
+            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+// A key no branch understands. It is reported once per function and key, with
+// the element it was first used on, so a per-frame style write cannot flood
+// the log.
+void warn_unknown_layout_key(std::string_view function, std::string_view id, const std::string& key) {
+    static std::mutex mutex;
+    static std::set<std::string> reported;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!reported.insert(std::string(function) + ":" + key).second) return;
+    }
+    vellum::runtime::log_warn("WidgetBridge: {}('{}', '{}', ...): unknown key ignored", function, id, key);
+}
 
 bool dimensions_equal(const Dimension& a, const Dimension& b) {
     return a.value == b.value && a.unit == b.unit;
@@ -101,7 +139,10 @@ void BridgeRegistrars::register_layout_grid_api(WidgetBridge& self) {
     // setGrid(id, property, value) — set grid container properties
     register_bridge_function(api, "setGrid", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
-        auto key = args.get<std::string>(1, "");
+        auto key = snake_case_key(args.get<std::string>(1, ""));
+        // CSS spells the container properties with a `grid-` prefix
+        // (`gridTemplateColumns`); the area shorthand keeps its name.
+        if (key.rfind("grid_", 0) == 0 && key != "grid_area") key.erase(0, 5);
         auto* v = self.widget(id);
         if (!v) return choc::value::Value();
         capture_layout_baseline(*v);
@@ -168,6 +209,8 @@ void BridgeRegistrars::register_layout_grid_api(WidgetBridge& self) {
             } else {
                 v->grid().grid_area_name = val;
             }
+        } else {
+            warn_unknown_layout_key("setGrid", id, key);
         }
         return choc::value::Value();
     });
@@ -235,7 +278,8 @@ void BridgeRegistrars::register_layout_flex_api(WidgetBridge& self) {
 
     register_bridge_function(api, "setFlex", [&self, read_dimension](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
-        auto key = args.get<std::string>(1, "");
+        auto key = snake_case_key(args.get<std::string>(1, ""));
+        if (key == "flex_direction") key = "direction";
         View* v = id.empty() ? &self.root_ : self.style_target(id);
         if (!v) return choc::value::Value();
         // Padding is an INNER-box property. A retained scroll container is
@@ -422,7 +466,7 @@ void BridgeRegistrars::register_layout_flex_api(WidgetBridge& self) {
         // a finite positive value pins it. The CSS shim parses both `1.5` and
         // `16/9` before reaching here, and @pulp/react accepts `aspectRatio`
         // directly as a number.
-        else if (key == "aspect_ratio" || key == "aspectRatio") {
+        else if (key == "aspect_ratio") {
             if (val > 0.0 && std::isfinite(val)) f.aspect_ratio = (float)val;
             else f.aspect_ratio.reset();
         }
@@ -719,6 +763,9 @@ void BridgeRegistrars::register_layout_flex_api(WidgetBridge& self) {
             else if (j=="space-around"||j=="space_around")    f.justify_content=FlexJustify::space_around;
             else if (j=="space-evenly"||j=="space_evenly")    f.justify_content=FlexJustify::space_evenly;
             else                                              f.justify_content=FlexJustify::start;
+        }
+        else {
+            warn_unknown_layout_key("setFlex", id, key);
         }
         // Materialized React commits may replay an element's complete style
         // object when only paint state changed. Treating an identical flex
