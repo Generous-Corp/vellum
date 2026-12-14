@@ -152,7 +152,7 @@ bool bxsh_parse_length(const std::string& tok, float& out) {
     if (n.empty()) return false;
     try {
         size_t pos = 0;
-        float v = static_cast<float>(c_stod(n, &pos));
+        float v = c_stof(n, &pos);
         if (pos != n.size()) return false;
         out = v;
         return true;

@@ -865,7 +865,7 @@ IRNode json_to_ir_node(const choc::value::ValueView& v) {
                     num.pop_back();
                 }
                 if (num.empty()) return std::nullopt;
-                return static_cast<float>(c_stod(num));
+                return c_stof(num);
             } catch (...) { return std::nullopt; }
         };
         node.style.opacity = try_float("opacity");

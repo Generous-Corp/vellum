@@ -104,6 +104,19 @@ inline double c_stod(const std::string& text, std::size_t* consumed = nullptr) {
     return value;
 }
 
+// std::stof in the "C" locale: like c_stod, but parsed at float precision, so
+// a value float cannot hold (an overflow or an underflow) throws
+// std::out_of_range as std::stof does instead of narrowing to infinity or zero.
+inline float c_stof(const std::string& text, std::size_t* consumed = nullptr) {
+    char* end = nullptr;
+    errno = 0;
+    const float value = c_strtof(text.c_str(), &end);
+    if (end == text.c_str()) throw std::invalid_argument("c_stof: no number");
+    if (errno == ERANGE) throw std::out_of_range("c_stof: out of range");
+    if (consumed) *consumed = static_cast<std::size_t>(end - text.c_str());
+    return value;
+}
+
 // `value` in printf notation without the locale: `general` with `precision`
 // significant digits is %.<precision>g, `fixed` is %.<precision>f. A value
 // that does not fit (a fixed rendering of a huge number) yields "0"; callers

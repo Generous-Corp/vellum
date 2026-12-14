@@ -94,7 +94,7 @@ std::optional<float> parse_dimension(const std::string& raw) {
     if (!std::regex_match(raw, m, re)) return std::nullopt;
     float value = 0.0f;
     try {
-        value = static_cast<float>(c_stod(m[1].str()));
+        value = c_stof(m[1].str());
     } catch (const std::exception&) {
         return std::nullopt;
     }

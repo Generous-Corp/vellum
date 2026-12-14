@@ -87,7 +87,7 @@ std::optional<std::string> css_clip_path_to_svg(const std::string& value,
     auto to_px = [](const std::string& token, float basis) -> std::optional<float> {
         if (token.empty()) return std::nullopt;
         try {
-            const auto number = static_cast<float>(c_stod(token));
+            const auto number = c_stof(token);
             if (token.find('%') != std::string::npos) return number * 0.01f * basis;
             return number;  // px, or a bare number treated as px
         } catch (const std::exception&) { return std::nullopt; }
