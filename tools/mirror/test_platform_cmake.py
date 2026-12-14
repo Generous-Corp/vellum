@@ -187,22 +187,22 @@ class ConfigureDependsTest(unittest.TestCase):
         )
 
 
-class ExportConsumerScriptTest(unittest.TestCase):
-    def test_script_reaches_the_freebsd_packaging_guard(self) -> None:
-        # A package stand-in exercises the script without building a GPU SDK.
-        # The real platform module must produce the final FreeBSD refusal.
-        repo = MODULE.parents[2]
-        with tempfile.TemporaryDirectory() as tmp:
-            build = Path(tmp)
-            (build / "cmake_install.cmake").write_text('''
+def run_export_consumer(guard: str, host_system: str | None = None) -> subprocess.CompletedProcess:
+    """Runs cmake/RunMirrorExportConsumer.cmake against a package stand-in.
+
+    `guard` is the platform guard at the top of the stand-in VellumConfig.cmake,
+    so a case can model a package that refuses, or fails to refuse, a system.
+    """
+    repo = MODULE.parents[2]
+    with tempfile.TemporaryDirectory() as tmp:
+        build = Path(tmp)
+        (build / "cmake_install.cmake").write_text('''
 file(MAKE_DIRECTORY "${CMAKE_INSTALL_PREFIX}/lib/cmake/Vellum"
     "${CMAKE_INSTALL_PREFIX}/mirror/lib/cmake/VellumMirror")
 file(WRITE "${CMAKE_INSTALL_PREFIX}/mirror/lib/cmake/VellumMirror/VellumMirrorTargets.cmake" "")
 file(WRITE "${CMAKE_INSTALL_PREFIX}/lib/image.stub" "")
 file(WRITE "${CMAKE_INSTALL_PREFIX}/lib/cmake/Vellum/VellumConfig.cmake" [=[
-if(CMAKE_CROSSCOMPILING)
-    message(FATAL_ERROR "unsupported target platform")
-endif()
+''' + guard + '''
 add_library(Vellum::Value INTERFACE IMPORTED)
 add_library(Vellum::SkiaDawnProvider INTERFACE IMPORTED)
 add_library(Vellum::MirrorView_core SHARED IMPORTED)
@@ -214,13 +214,50 @@ set_target_properties(Vellum::MirrorCanvas PROPERTIES
     INTERFACE_LINK_LIBRARIES Vellum::SkiaDawnProvider)
 ]=])
 ''', encoding="utf-8")
-            result = subprocess.run(
-                ["cmake", f"-DVELLUM_BUILD_DIR={build}", "-DVELLUM_INSTALL_LIBDIR=lib",
-                 f"-DVELLUM_SOURCE_DIR={repo}", "-P",
-                 str(repo / "cmake/RunMirrorExportConsumer.cmake")],
-                capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("FreeBSD packaging control: ok", result.stdout)
+        command = ["cmake", f"-DVELLUM_BUILD_DIR={build}", "-DVELLUM_INSTALL_LIBDIR=lib",
+                   f"-DVELLUM_SOURCE_DIR={repo}"]
+        if host_system is not None:
+            command.append(f"-DVELLUM_MIRROR_CONSUMER_HOST_SYSTEM={host_system}")
+        command += ["-P", str(repo / "cmake/RunMirrorExportConsumer.cmake")]
+        return subprocess.run(command, capture_output=True, text=True)
+
+
+REFUSE_EVERY_CROSS_CONSUMER = '''if(CMAKE_CROSSCOMPILING)
+    message(FATAL_ERROR "unsupported target platform")
+endif()'''
+# A package built for Linux accepts a Linux consumer and refuses the rest.
+REFUSE_ALL_BUT_LINUX = '''if(CMAKE_CROSSCOMPILING AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "unsupported target platform")
+endif()'''
+REFUSE_NOTHING = ""
+
+
+class ExportConsumerScriptTest(unittest.TestCase):
+    def test_script_reaches_the_freebsd_packaging_guard(self) -> None:
+        # A package stand-in exercises the script without building a GPU SDK.
+        # The real platform module must produce the final FreeBSD refusal.
+        result = run_export_consumer(REFUSE_EVERY_CROSS_CONSUMER)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("FreeBSD packaging control: ok", result.stdout)
+
+    def test_linux_built_package_accepts_linux_and_refuses_the_others(self) -> None:
+        # Simulates the Linux lane from any host: the Linux platform is the one
+        # the package was built for, so it is not asked to refuse itself.
+        result = run_export_consumer(REFUSE_ALL_BUT_LINUX, host_system="Linux")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("FreeBSD packaging control: ok", result.stdout)
+
+    def test_the_host_system_is_not_asked_to_refuse_itself(self) -> None:
+        # Control: with the Darwin-only skip, a Linux-built package that
+        # accepts Linux consumers is wrongly expected to refuse Linux.
+        result = run_export_consumer(REFUSE_ALL_BUT_LINUX, host_system="Darwin")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not refuse a Linux consumer", result.stdout + result.stderr)
+
+    def test_a_package_that_refuses_nothing_fails_on_a_linux_host(self) -> None:
+        result = run_export_consumer(REFUSE_NOTHING, host_system="Linux")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("package did not refuse a", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
