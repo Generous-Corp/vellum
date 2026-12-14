@@ -630,6 +630,7 @@ fi
 
 if [[ $FULL -eq 0 ]]; then PARALLEL=1; fi
 run_check conflict-marker-guard check_conflict_marker_guard
+run_check no-root-next 'python3 -I scripts/check_no_root_next.py "$ROOT"'
 run_check prose-lint check_prose_lint
 run_check product-quality check_product_quality
 if command -v npm >/dev/null; then
