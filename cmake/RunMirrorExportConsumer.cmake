@@ -1,16 +1,24 @@
 cmake_minimum_required(VERSION 3.24)
 
 # This consumer proves the installed package from a real consumer project:
-# the Darwin export resolves through find_package(Vellum CONFIG REQUIRED), each
-# declared non-Darwin platform is refused by the package's platform guard (the
-# installed binaries are built for one system), and the real packaging gate
-# rejects an undeclared system. The per-platform generated target properties
-# (rpath, provider path, editor host sources) are proved against
-# VellumMirror.cmake itself by tools/mirror/test_mirror_platform_targets.py. No
-# GPU-off platform link is made here: nothing in this script links a closure.
+# the package resolves through find_package(Vellum CONFIG REQUIRED) on the
+# system it was built for, and every other declared platform is refused by the
+# package's platform guard (the installed binaries are built for one system).
+# The real packaging gate also rejects an undeclared system. The per-platform
+# generated target properties (rpath, provider path, editor host sources) are
+# proved against VellumMirror.cmake itself by
+# tools/mirror/test_mirror_platform_targets.py. No GPU-off platform link is made
+# here: nothing in this script links a closure.
+#
+# VELLUM_MIRROR_CONSUMER_HOST_SYSTEM names the system the package was built
+# for. It defaults to the host running this script and exists so a test can
+# exercise the Linux and Windows branches from another host.
 if(NOT DEFINED VELLUM_BUILD_DIR OR NOT DEFINED VELLUM_INSTALL_LIBDIR OR
    NOT DEFINED VELLUM_SOURCE_DIR)
     message(FATAL_ERROR "mirror export consumer paths were not supplied")
+endif()
+if(NOT DEFINED VELLUM_MIRROR_CONSUMER_HOST_SYSTEM OR VELLUM_MIRROR_CONSUMER_HOST_SYSTEM STREQUAL "")
+    set(VELLUM_MIRROR_CONSUMER_HOST_SYSTEM "${CMAKE_HOST_SYSTEM_NAME}")
 endif()
 
 set(_work "${VELLUM_BUILD_DIR}/mirror-export-consumer")
@@ -82,8 +90,9 @@ if(NOT _positive_result EQUAL 0)
         "${_positive_stdout}\n${_positive_stderr}")
 endif()
 
-# Each declared non-Darwin platform: the Darwin-built package refuses it, and
-# says why, instead of importing images of the wrong format.
+# Each declared platform on a system other than the one this package was built
+# for: the package refuses it, and says why, instead of importing images of the
+# wrong format.
 include("${VELLUM_SOURCE_DIR}/tools/mirror/VellumMirrorPlatform.cmake")
 vellum_mirror_declared_platforms(_declared_platforms)
 set(_checked_platforms 0)
@@ -91,7 +100,7 @@ foreach(_platform IN LISTS _declared_platforms)
     string(REPLACE "|" ";" _platform_parts "${_platform}")
     list(GET _platform_parts 0 _system)
     list(GET _platform_parts 1 _processor)
-    if(_system STREQUAL "Darwin")
+    if(_system STREQUAL VELLUM_MIRROR_CONSUMER_HOST_SYSTEM)
         continue()
     endif()
     string(TOLOWER "${_system}" _platform_name)
@@ -110,13 +119,14 @@ find_package(Vellum CONFIG REQUIRED)
         RESULT_VARIABLE _refuse_result OUTPUT_VARIABLE _refuse_stdout ERROR_VARIABLE _refuse_stderr)
     string(REGEX REPLACE "[ \t\r\n]+" " " _refuse_text "${_refuse_stdout} ${_refuse_stderr}")
     if(_refuse_result EQUAL 0 OR NOT _refuse_text MATCHES "unsupported target platform")
-        message(FATAL_ERROR "the Darwin package did not refuse a ${_system} consumer by its "
+        message(FATAL_ERROR "the ${VELLUM_MIRROR_CONSUMER_HOST_SYSTEM} package did not refuse a ${_system} consumer by its "
             "platform guard (${_refuse_result})\n${_refuse_stdout}\n${_refuse_stderr}")
     endif()
     math(EXPR _checked_platforms "${_checked_platforms} + 1")
 endforeach()
 if(_checked_platforms LESS 2)
-    message(FATAL_ERROR "expected the Linux and Windows platforms to be declared; checked ${_checked_platforms}")
+    message(FATAL_ERROR "expected at least two platforms other than ${VELLUM_MIRROR_CONSUMER_HOST_SYSTEM} "
+        "to be declared; checked ${_checked_platforms}")
 endif()
 
 file(WRITE "${_work}/negative/CMakeLists.txt" [=[

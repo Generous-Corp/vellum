@@ -1435,6 +1435,12 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn('-DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE"', job)
         self.assertIn("xvfb-run -a dbus-run-session -- ctest", job)
         self.assertIn("-L linux-host --no-tests=error", job)
+        # The installed mirror export and its per-platform refusal run on the
+        # Linux build, where the package is built for Linux.
+        selection = re.search(r"-R '([^']+)'", job.split("- name: Test\n", 1)[1])
+        self.assertIsNotNone(selection, "the Linux test step must select tests by name")
+        self.assertRegex("vellum.mirror-export-targets", selection.group(1))
+        self.assertNotRegex("vellum.mirror-export-targetsX", selection.group(1))
         # -lvulkan needs the development link input, and a skipped (exit 77)
         # X11 or AT-SPI host test must fail the step rather than pass it.
         self.assertRegex(job, r"\blibvulkan-dev\b")

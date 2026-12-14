@@ -142,7 +142,7 @@ jobs:
         run: |
           set -euo pipefail
           ctest --test-dir build-linux --output-on-failure --no-tests=error \
-            -R '^(vellum\.(foundation|value\..*|runtime|utf8-text)|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
+            -R '^(vellum\.(foundation|value\..*|runtime|utf8-text|mirror-export-targets)|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
 
       - name: Test Linux hosts
         run: |
