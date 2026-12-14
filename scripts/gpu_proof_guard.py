@@ -157,6 +157,22 @@ def gpu_only_failures(jobs: list[dict[str, Any]]) -> list[str]:
     return found
 
 
+def main_same_job_failed_recently(
+    main_runs: list[dict[str, Any]],
+    jobs_of: Callable[[int], list[dict[str, Any]]],
+    job_name: str,
+) -> bool:
+    """Whether a recent main run failed the same proof job."""
+    return any(
+        run.get("conclusion") == "failure"
+        and any(
+            job.get("name") == job_name and job.get("conclusion") == "failure"
+            for job in jobs_of(run["id"])
+        )
+        for run in main_runs
+    )
+
+
 def stopped_destroyed_group(jobs: list[dict[str, Any]]) -> bool:
     """Whether a run failed only because its merge group no longer existed."""
     failed = [job for job in jobs if job.get("conclusion") == "failure"]
@@ -185,21 +201,33 @@ def evaluate(queue_runs: list[dict[str, Any]], main_runs: list[dict[str, Any]],
     """The three alarms over completed queue runs and completed pushes to main."""
     cache: dict[int, list[dict[str, Any]]] = {}
 
-    def jobs(run: dict[str, Any]) -> list[dict[str, Any]]:
-        if run["id"] not in cache:
-            cache[run["id"]] = jobs_of(run["id"])
-        return cache[run["id"]]
+    def jobs(run_id: int) -> list[dict[str, Any]]:
+        if run_id not in cache:
+            cache[run_id] = jobs_of(run_id)
+        return cache[run_id]
 
     stopped = [run for run in queue_runs
-               if run.get("conclusion") == "failure" and stopped_destroyed_group(jobs(run))]
+               if run.get("conclusion") == "failure" and stopped_destroyed_group(jobs(run["id"]))]
     decided = [run for run in queue_runs if run.get("conclusion") == "success"
                or (run.get("conclusion") == "failure" and run not in stopped)]
     ejected = [run for run in decided if run["conclusion"] == "failure"]
     escapes: list[str] = []
-    for run in [*ejected, *(r for r in main_runs if r.get("conclusion") == "failure")]:
-        found = gpu_only_failures(jobs(run))
-        if found:
-            escapes.append(f"run {run['id']}: {found[0]}")
+    main_breaks: set[str] = set()
+    for run in main_runs:
+        if run.get("conclusion") != "failure":
+            continue
+        for failure in gpu_only_failures(jobs(run["id"])):
+            job_name = failure.split(" / ", 1)[0]
+            if job_name not in main_breaks:
+                escapes.append(f"run {run['id']}: {failure}")
+                main_breaks.add(job_name)
+    for run in ejected:
+        found = gpu_only_failures(jobs(run["id"]))
+        for failure in found:
+            job_name = failure.split(" / ", 1)[0]
+            if main_same_job_failed_recently(main_runs, jobs, job_name):
+                continue
+            escapes.append(f"run {run['id']}: {failure}")
     alarms = []
     if len(ejected) > 1:
         alarms.append(f"{len(ejected)} queue entries were ejected in the window (limit 1)")
