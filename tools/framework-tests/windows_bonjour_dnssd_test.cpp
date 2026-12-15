@@ -35,24 +35,26 @@
 #include <thread>
 #include <vector>
 
-namespace vellum::events::detail::dnssd {
-// The fake's reference. The backend only ever holds it as an opaque pointer.
-struct _DNSServiceRef_t {
-    std::string kind;
-    bool live = true;
-    int deallocations = 0;
-    void* context = nullptr;
-    DNSServiceBrowseReply browse = nullptr;
-    DNSServiceResolveReply resolve = nullptr;
-    std::deque<std::function<void(DNSServiceRef)>> pending;
-};
-} // namespace vellum::events::detail::dnssd
 
 namespace {
 
 using namespace vellum::events;
 using namespace vellum::events::detail::dnssd;
 using namespace std::chrono_literals;
+
+// The fake's reference. The backend holds it only as an opaque DNSServiceRef.
+struct FakeRef {
+    std::string kind;
+    bool live = true;
+    int deallocations = 0;
+    void* context = nullptr;
+    DNSServiceBrowseReply browse = nullptr;
+    DNSServiceResolveReply resolve = nullptr;
+    std::deque<std::function<void(FakeRef*)>> pending;
+};
+
+FakeRef* fake(DNSServiceRef ref) { return reinterpret_cast<FakeRef*>(ref); }
+DNSServiceRef handle(FakeRef* ref) { return reinterpret_cast<DNSServiceRef>(ref); }
 
 struct Registration {
     std::string name, type;
@@ -64,7 +66,7 @@ struct Registration {
 struct Fake {
     std::mutex mutex;
     std::condition_variable changed;
-    std::vector<std::unique_ptr<_DNSServiceRef_t>> refs;
+    std::vector<std::unique_ptr<FakeRef>> refs;
     std::vector<Registration> registrations;
     int uses_after_free = 0;
     bool refuse_browse = false;
@@ -81,13 +83,13 @@ struct Fake {
         uses_after_free = 0;
         refuse_browse = hold_processing = holding = false;
     }
-    DNSServiceRef make(const std::string& kind, void* context) {
-        refs.push_back(std::make_unique<_DNSServiceRef_t>());
+    FakeRef* make(const std::string& kind, void* context) {
+        refs.push_back(std::make_unique<FakeRef>());
         refs.back()->kind = kind;
         refs.back()->context = context;
         return refs.back().get();
     }
-    DNSServiceRef find(const std::string& kind) {
+    FakeRef* find(const std::string& kind) {
         std::lock_guard<std::mutex> lock(mutex);
         for (auto& ref : refs)
             if (ref->kind == kind)
@@ -110,10 +112,10 @@ struct Fake {
         return uses_after_free == 0;
     }
     void browse_event(bool add, const std::string& name) {
-        DNSServiceRef ref = find("browse");
+        FakeRef* ref = find("browse");
         std::lock_guard<std::mutex> lock(mutex);
-        ref->pending.push_back([add, name](DNSServiceRef r) {
-            r->browse(r, add ? kDNSServiceFlagsAdd : 0, 1, kDNSServiceErr_NoError, name.c_str(), "_studio._tcp.",
+        ref->pending.push_back([add, name](FakeRef* r) {
+            r->browse(handle(r), add ? kDNSServiceFlagsAdd : 0, 1, kDNSServiceErr_NoError, name.c_str(), "_studio._tcp.",
                       "local.", r->context);
         });
         changed.notify_all();
@@ -127,8 +129,9 @@ DNSServiceErrorType VELLUM_DNSSD_API fake_browse(DNSServiceRef* out, DNSServiceF
     std::lock_guard<std::mutex> lock(g.mutex);
     if (g.refuse_browse)
         return -65537;
-    *out = g.make("browse", context);
-    (*out)->browse = reply;
+    FakeRef* ref = g.make("browse", context);
+    ref->browse = reply;
+    *out = handle(ref);
     return kDNSServiceErr_NoError;
 }
 
@@ -136,15 +139,16 @@ DNSServiceErrorType VELLUM_DNSSD_API fake_resolve(DNSServiceRef* out, DNSService
                                                   const char*, const char*, const char*,
                                                   DNSServiceResolveReply reply, void* context) {
     std::lock_guard<std::mutex> lock(g.mutex);
-    *out = g.make("resolve", context);
-    (*out)->resolve = reply;
+    FakeRef* ref = g.make("resolve", context);
+    ref->resolve = reply;
+    *out = handle(ref);
     const std::string host = g.host;
     const unsigned char be[2] = {static_cast<unsigned char>(g.port >> 8), static_cast<unsigned char>(g.port)};
     std::uint16_t port = 0;
     std::memcpy(&port, be, 2);
     const std::vector<unsigned char> txt = g.txt;
-    (*out)->pending.push_back([host, port, txt](DNSServiceRef r) {
-        r->resolve(r, 0, 1, kDNSServiceErr_NoError, "studio._studio._tcp.local.", host.c_str(), port,
+    ref->pending.push_back([host, port, txt](FakeRef* r) {
+        r->resolve(handle(r), 0, 1, kDNSServiceErr_NoError, "studio._studio._tcp.local.", host.c_str(), port,
                    static_cast<std::uint16_t>(txt.size()), txt.data(), r->context);
     });
     return kDNSServiceErr_NoError;
@@ -162,12 +166,13 @@ DNSServiceErrorType VELLUM_DNSSD_API fake_register(DNSServiceRef* out, DNSServic
     const auto* bytes = static_cast<const unsigned char*>(txt);
     r.txt.assign(bytes, bytes + (bytes ? txt_len : 0));
     g.registrations.push_back(r);
-    *out = g.make("register", nullptr);
+    *out = handle(g.make("register", nullptr));
     return kDNSServiceErr_NoError;
 }
 
-DNSServiceErrorType VELLUM_DNSSD_API fake_process(DNSServiceRef ref) {
-    std::function<void(DNSServiceRef)> event;
+DNSServiceErrorType VELLUM_DNSSD_API fake_process(DNSServiceRef raw) {
+    FakeRef* ref = fake(raw);
+    std::function<void(FakeRef*)> event;
     {
         std::lock_guard<std::mutex> lock(g.mutex);
         if (!ref->live) {
@@ -192,14 +197,16 @@ DNSServiceErrorType VELLUM_DNSSD_API fake_process(DNSServiceRef ref) {
     return kDNSServiceErr_NoError;
 }
 
-void VELLUM_DNSSD_API fake_deallocate(DNSServiceRef ref) {
+void VELLUM_DNSSD_API fake_deallocate(DNSServiceRef raw) {
+    FakeRef* ref = fake(raw);
     std::lock_guard<std::mutex> lock(g.mutex);
     ref->live = false;
     ++ref->deallocations;
     g.changed.notify_all();
 }
 
-int fake_wait(DNSServiceRef ref, int timeout_ms) {
+int fake_wait(DNSServiceRef raw, int timeout_ms) {
+    FakeRef* ref = fake(raw);
     std::unique_lock<std::mutex> lock(g.mutex);
     const bool ready = g.changed.wait_for(lock, std::chrono::milliseconds(timeout_ms),
                                           [ref] { return !ref->live || !ref->pending.empty(); });
@@ -343,7 +350,7 @@ FRAMEWORK_TEST(stopping_while_a_reply_is_processed_frees_the_reference_after_it)
     }
     std::thread stopper([&] { browser.reset(); });
     std::this_thread::sleep_for(50ms);
-    DNSServiceRef ref = g.find("browse");
+    FakeRef* ref = g.find("browse");
     {
         std::lock_guard<std::mutex> lock(g.mutex);
         CHECK(ref->live); // still being processed: not freed under it
@@ -390,8 +397,8 @@ FRAMEWORK_TEST(a_callback_may_stop_or_restart_its_own_browse) {
     calls = 0;
     {
         std::lock_guard<std::mutex> lock(g.mutex);
-        g.refs.back()->pending.push_back([](DNSServiceRef r) {
-            r->browse(r, kDNSServiceFlagsAdd, 1, kDNSServiceErr_NoError, "Studio B", "_studio._tcp.", "local.",
+        g.refs.back()->pending.push_back([](FakeRef* r) {
+            r->browse(handle(r), kDNSServiceFlagsAdd, 1, kDNSServiceErr_NoError, "Studio B", "_studio._tcp.", "local.",
                       r->context);
         });
         g.changed.notify_all();
