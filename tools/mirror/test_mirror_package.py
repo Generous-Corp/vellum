@@ -3555,6 +3555,35 @@ class RepositoryInventoryTest(unittest.TestCase):
         self.assertGreater(mp.verify_framework_identity(repo, receipt_path, receipt), 0)
 
 
+class IndexedRecordGeneratedInputsTest(unittest.TestCase):
+    """The linux-x64 record proves the generated inputs its closures name."""
+
+    def test_linux_record_matches_the_mirrored_build_info_template(self) -> None:
+        repo = HERE.parents[1]
+        _, receipt = mp.newest_receipt(repo)
+        record, units = mp.platform_closures.load_record(repo, "linux-x64")
+        build_receipt = mp.platform_build_receipt(receipt, record)
+        noto = os.environ.get("VELLUM_NOTO_TEST_DEPS")
+        if noto is None:
+            self.skipTest("VELLUM_NOTO_TEST_DEPS (a prepared Noto cache) is not set")
+        with tempfile.TemporaryDirectory() as generated:
+            result = mp.prepare_generated(repo, build_receipt, units, Path(generated),
+                                          noto_deps=Path(noto))
+            self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
+
+    def test_build_info_alone_is_proven_without_the_font(self) -> None:
+        repo = HERE.parents[1]
+        _, receipt = mp.newest_receipt(repo)
+        record, units = mp.platform_closures.load_record(repo, "linux-x64")
+        build_receipt = mp.platform_build_receipt(receipt, record)
+        info_units = [(name, {**closure, "generated_inputs": [
+            row for row in closure.get("generated_inputs", []) if "build_info" in row["path"]]})
+            for name, closure in units]
+        with tempfile.TemporaryDirectory() as generated:
+            result = mp.prepare_generated(repo, build_receipt, info_units, Path(generated))
+            self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
+
+
 class ConfigureDependsTest(unittest.TestCase):
     """Whatever mirror_package.py reads must retrigger configure when edited."""
 
