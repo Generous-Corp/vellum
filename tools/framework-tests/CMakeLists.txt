@@ -299,11 +299,17 @@ target_include_directories(vellum-framework-render-surface-logic-test PRIVATE
 
 # The render unit's runtime hooks name the GPU device layer's environment
 # variables with Vellum's prefix.
-vellum_add_framework_test(gpu-environment-variables
-    SOURCES gpu_environment_variables_test.cpp
-    UNITS Vellum::MirrorRender_2d)
-target_include_directories(vellum-framework-gpu-environment-variables-test PRIVATE
-    "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+# It calls gpu_runtime::runtime_options(), which only the gpu-runtime device
+# layer (macOS) defines.
+if(APPLE)
+    vellum_add_framework_test(gpu-environment-variables
+        SOURCES gpu_environment_variables_test.cpp
+        UNITS Vellum::MirrorRender_2d)
+    target_include_directories(vellum-framework-gpu-environment-variables-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES gpu_environment_variables_test.cpp)
+endif()
 
 # SkpFrameCapture records a frame and serializes a .skp without a GPU.
 vellum_add_framework_test(skp-capture
@@ -1028,6 +1034,11 @@ target_include_directories(vellum-wgsl-validate PRIVATE
 target_compile_definitions(vellum-wgsl-validate PRIVATE
     "$<TARGET_PROPERTY:vellum-mirror-render-2d,INTERFACE_COMPILE_DEFINITIONS>")
 target_link_libraries(vellum-wgsl-validate PRIVATE VellumGpuRuntime::Device VellumGpuRuntime::Dawn)
+if(NOT APPLE AND TARGET Vellum::MirrorGpu_device_api)
+    # Linux and Windows compile Pulp's own device layer, which defines
+    # vellum::render::GpuSurface::create_dawn() that the tool calls.
+    target_link_libraries(vellum-wgsl-validate PRIVATE Vellum::MirrorGpu_device_api)
+endif()
 if(TARGET vellum-tracing)
     target_link_libraries(vellum-wgsl-validate PRIVATE vellum-tracing)
 endif()
