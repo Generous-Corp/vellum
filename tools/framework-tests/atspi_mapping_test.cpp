@@ -48,7 +48,7 @@ TEST_CASE("AtspiRole numbers match the published AT-SPI2 enumeration",
 
 TEST_CASE("expanded roles map to their own AtspiRole numbers", "[a11y][atspi]") {
     // Before the vocabulary expansion, TextButton was TOGGLE_BUTTON (62) and
-    // ComboBox was SLIDER (51) — Orca announced "toggle button" and "slider".
+    // ComboBox was SLIDER (51); Orca announced "toggle button" and "slider".
     REQUIRE(role_to_atspi_role(View::AccessRole::button)       == kRolePushButton);
     REQUIRE(role_to_atspi_role(View::AccessRole::link)         == kRoleLink);
     REQUIRE(role_to_atspi_role(View::AccessRole::checkbox)     == kRoleCheckBox);
@@ -154,7 +154,7 @@ TEST_CASE("AtspiStateType ordinals match the published enumeration",
           "[a11y][atspi]") {
     // The state bit INDICES are the ordinals of AtspiStateType in
     // at-spi2-core's atspi-constants.h (INVALID = 0, ACTIVE = 1, ...). Getting
-    // one wrong does not fail loudly — it sets a DIFFERENT state, and Orca acts
+    // one wrong does not fail loudly: it sets a DIFFERENT state, and Orca acts
     // on it. kStateShowing / kStateVisible carried 26 / 28, which are
     // ATSPI_STATE_SINGLE_LINE and ATSPI_STATE_TRANSIENT: every Vellum accessible
     // told the screen reader it was neither showing nor visible.
@@ -180,7 +180,7 @@ TEST_CASE("check/press state lands in the AT-SPI state bitfield",
           "[a11y][atspi]") {
     // AT-SPI has no "value" for a checkbox: the STATE bits are the announcement.
     // accessibility_linux.cpp folds accessibility_toggle_state() in through this
-    // pure helper, so the bits it will emit are pinned here — that TU never
+    // pure helper, so the bits it will emit are pinned here; that TU never
     // compiles on the macOS gate.
     const StateSet base = default_states();
 
@@ -213,7 +213,7 @@ TEST_CASE("check/press state lands in the AT-SPI state bitfield",
     REQUIRE(none.low == base.low);
     REQUIRE(none.high == base.high);
 
-    // EDITABLE — Orca enters text-entry mode on it.
+    // EDITABLE: Orca enters text-entry mode on it.
     REQUIRE(has_state(with_editable(base, true), kStateEditable));
     REQUIRE_FALSE(has_state(with_editable(base, false), kStateEditable));
 }
