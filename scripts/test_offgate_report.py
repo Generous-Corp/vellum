@@ -410,6 +410,104 @@ class ReviewRepairTests(unittest.TestCase):
         self.assertEqual(og.input_from_env(dict(env, OFFGATE_RUN_URL="https://github.com/o/r/actions/runs/9"))["run_url"],
                          "https://github.com/o/r/actions/runs/9")
 
+    # 1128-r6-f1: an open tracker follows the observed state through its reporter-owned body
+    def heartbeat_plan(self, tracker_body, **fields):
+        inp = dict(self.INPUT, heartbeat=True, workflow="w.yml", job="", **fields)
+        issue = {"number": 5, "title": og.issue_title("l"), "body": tracker_body,
+                 "labels": [{"name": n} for n in og.issue_labels("advisory", "linux", "ci")]}
+        return inp, og.plan(inp, [issue])
+
+    def test_an_open_tracker_is_rewritten_as_the_observed_state_changes(self):
+        lapse = dict(conclusion="missing", detail="last run of w.yml on main was 60h ago (expected every 48h)",
+                     run_url="https://github.com/o/r/actions/workflows/w.yml")
+        failed = dict(conclusion="failure", detail="job Windows build, step Bootstrap",
+                      run_url="https://github.com/o/r/actions/runs/77")
+        opened_for_lapse = og.create_body(dict(self.INPUT, **lapse))
+        # lapse -> the lane resumes and fails: the body now carries the run link and job
+        inp, result = self.heartbeat_plan(opened_for_lapse, **failed)
+        [update] = [a for a in result["actions"] if a["op"] == "update_body"]
+        self.assertIn("https://github.com/o/r/actions/runs/77", update["body"])
+        self.assertIn("job Windows build, step Bootstrap", update["body"])
+        self.assertNotIn("no run", update["body"].lower().replace("no run link", ""))
+        self.assertIn(og.state_line(inp), update["body"])
+        # failed run -> a new lapse: the body says the run is missing again
+        opened_for_failure = og.create_body(dict(self.INPUT, **failed))
+        _, result = self.heartbeat_plan(opened_for_failure, **lapse)
+        [update] = [a for a in result["actions"] if a["op"] == "update_body"]
+        self.assertIn("60h ago", update["body"])
+        # the same state twice writes nothing
+        _, result = self.heartbeat_plan(opened_for_lapse, **lapse)
+        self.assertEqual(result["actions"], [])
+        self.assertFalse(result["writes"])
+        # a different run that fails the same way is a new observation
+        other = dict(failed, run_url="https://github.com/o/r/actions/runs/78")
+        _, result = self.heartbeat_plan(opened_for_failure, **other)
+        self.assertEqual(ops(result), ["update_body"])
+
+    def test_the_body_rewrite_is_a_plain_issue_patch(self):
+        calls = []
+
+        class Recording:
+            def call(self, method, path, body=None, query=None):
+                calls.append((method, path, body))
+
+        self.assertEqual(og.apply([{"op": "update_body", "number": 5, "body": "b"}], Recording()), [])
+        self.assertEqual(calls, [("PATCH", "/issues/5", {"body": "b"})])
+
+    def test_history_is_looked_up_only_when_the_body_will_change(self):
+        looked_up = []
+        manifest = HERE.parent / "scripts" / "offgate-lanes.json"
+        lane = json.loads(manifest.read_text(encoding="utf-8"))["lanes"][0]
+        body = og.create_body(dict(self.INPUT, lane=lane["lane"], conclusion="missing",
+                                   run_url=f"https://github.com/o/r/actions/workflows/{lane['workflow']}"))
+
+        class StubApi:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def call(self, method, path, body=None, query=None):
+                if path.startswith("/actions/workflows") and "status" not in (query or {}):
+                    return {"workflow_runs": [{"created_at": "2000-01-01T00:00:00Z"}]}
+                return {"workflow_runs": [], "jobs": []}
+
+            def last_green(self, workflow, watch_job="", *args, **kwargs):
+                looked_up.append((workflow, watch_job))
+                return {"last_green_searched": True}
+
+            def open_offgate_issues(self):
+                return [{"number": 5, "title": og.issue_title(lane["lane"]), "body": body, "labels": []}]
+
+        original, original_apply = og.Api, og.apply
+        og.Api, og.apply = StubApi, lambda actions, api: []
+        env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REF": og.MAIN_REF}
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                og.cmd_heartbeat(env, manifest, None)
+        finally:
+            og.Api, og.apply = original, original_apply
+        self.assertNotIn((lane["workflow"], lane.get("watch_job", "")), looked_up)  # its tracker already says missing
+        self.assertTrue(looked_up)  # the other lanes have no tracker, so they look history up
+
+    def test_a_watched_lookup_that_could_not_read_jobs_is_incomplete_not_empty(self):
+        api = og.Api("o/r", "t")
+
+        def call(method, path, body=None, query=None):
+            if path.endswith("/runs"):
+                return {"workflow_runs": [{"id": 5, "conclusion": "failure", "head_sha": "a" * 40, "html_url": "u"}]}
+            raise OSError("jobs down")
+
+        api.call = call
+        self.assertEqual(api.last_green("w.yml", "Windows"), {"last_green_unavailable": True})
+
+    def test_reusable_inputs_outside_the_documented_values_are_refused(self):
+        for key, value in (("OFFGATE_LANE", "lane `x` [a](b)"), ("OFFGATE_PLATFORM", "solaris")):
+            env = {"OFFGATE_LANE": "ok-lane", "OFFGATE_SEVERITY": "advisory", "OFFGATE_PLATFORM": "linux",
+                   "OFFGATE_CONCLUSION": "failure", "GITHUB_REF": og.MAIN_REF, **{key: value}}
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(og.cmd_run(env), 0)
+            self.assertIn("skipped", out.getvalue(), key)
+
     # notes: honest history, label retry
     def test_last_green_history_says_when_it_was_not_looked_up_or_unavailable(self):
         self.assertIn("not looked up", "\n".join(og.last_green_lines(dict(self.INPUT))))
@@ -433,10 +531,12 @@ class ReviewRepairTests(unittest.TestCase):
                     raise OSError("labels down")
 
         actions = [{"op": "sync_labels", "number": 5, "add": ["area:ci"], "remove": []},
-                   {"op": "comment", "number": 5, "body": "b"}, {"op": "close", "number": 5}]
+                   {"op": "comment", "number": 5, "body": "closing", "closing": True}, {"op": "close", "number": 5}]
         warnings = og.apply(actions, Failing())
         self.assertFalse([c for c in calls if c[0] == "PATCH"])
+        self.assertFalse([c for c in calls if c[1].endswith("/comments")])  # no closure announcement either
         self.assertTrue(any("close skipped" in w for w in warnings))
+        self.assertTrue(any("comment skipped" in w for w in warnings))
 
     # 1128-r3-f1: a workflow that failed to start has no jobs
     def test_a_workflow_startup_failure_with_no_jobs_is_red_for_its_watched_lane(self):

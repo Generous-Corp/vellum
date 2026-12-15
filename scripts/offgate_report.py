@@ -40,6 +40,7 @@ RED = {"failure", "cancelled", "startup_failure", "timed_out", "missing"}
 GREEN = {"success"}
 SEVERITIES = ("main-broken", "release", "advisory")
 PARKED_PLATFORMS = {"linux", "windows"}
+PLATFORMS = ("macos", "linux", "windows", "any")
 MAIN_REF = "refs/heads/main"
 BASE_LABEL = "ci-offgate"
 TITLE_PREFIX = "off-gate red: "
@@ -123,14 +124,20 @@ def last_green_lines(inp: dict) -> list[str]:
     return out
 
 
-def create_body(inp: dict) -> str:
+def state_line(inp: dict) -> str:
+    """The observed state this issue body describes: one reserved line, compared whole, never parsed."""
+    return f"<!-- offgate-state: {literal(inp.get('conclusion'), 40)} {run_link(inp.get('run_url')) or 'no-run-link'} -->"
+
+
+def create_body(inp: dict, heading: str = "First red") -> str:
     workflow = inp.get("workflow") or "(see scripts/offgate-lanes.json)"
     job = inp.get("job") or inp.get("watch_job") or "(workflow run)"
     lines = [
         f"Off-gate lane `{inp['lane']}` ({inp['severity']}, {inp['platform']}) is red.",
         "",
         "This lane runs off the required gate, so nothing blocks on it. This one issue",
-        "tracks it: each further red run adds a comment, and the next green run closes it.",
+        "tracks it: a lane that reports directly adds a comment for each further red run, the heartbeat",
+        "rewrites this description when what it observes changes, and the next green run closes it.",
         "",
         "## Lane",
         "",
@@ -138,7 +145,7 @@ def create_body(inp: dict) -> str:
         f"- Area: {inp.get('area') or 'unassigned'}",
         f"- Expected cadence: `scripts/offgate-lanes.json`",
         "",
-        "## First red",
+        f"## {heading}",
         "",
         comment_body(inp, "red"),
         "",
@@ -155,6 +162,8 @@ def create_body(inp: dict) -> str:
         "Post a repair-claim comment on this issue before you start, so nobody else does the same work.",
         "Fix the first failing step above and push. The next green run of this lane closes this issue;",
         "do not close it by hand.",
+        "",
+        state_line(inp),
     ]
     return "\n".join(lines)
 
@@ -200,11 +209,15 @@ def plan(inp: dict, open_issues: list[dict]) -> dict:
             out["actions"].append(sync)
     if kind == "red":
         if matches and inp.get("heartbeat"):
-            # The heartbeat re-reads the same newest run every few hours. It reads no comment text, so it
-            # does not repeat itself: an open tracker already says red, and its green closes it.
-            if not out["actions"]:
+            # The heartbeat re-reads the same newest run every few hours and reads no comment text. It
+            # rewrites the issue body, which only the reporter writes, when the observed state changed
+            # (missing run, a failed run, a new lapse); an unchanged state writes nothing.
+            if state_line(inp) not in (matches[0].get("body") or ""):
+                out["actions"].append({"op": "update_body", "number": matches[0]["number"],
+                                       "body": create_body(inp, "Latest red")})
+            elif not out["actions"]:
                 out["writes"] = False
-                out["reason"] = "the heartbeat does not comment on an open tracker"
+                out["reason"] = "the tracker already describes this state"
         elif matches:
             out["actions"].append({"op": "comment", "number": matches[0]["number"], "body": comment_body(inp, "red")})
         else:
@@ -212,7 +225,8 @@ def plan(inp: dict, open_issues: list[dict]) -> dict:
             out["actions"].append({"op": "ensure_labels", "labels": labels})
             out["actions"].append({"op": "create", "title": title, "labels": labels, "body": create_body(inp)})
     elif matches:
-        out["actions"].append({"op": "comment", "number": matches[0]["number"], "body": comment_body(inp, "green")})
+        out["actions"].append({"op": "comment", "number": matches[0]["number"], "body": comment_body(inp, "green"),
+                               "closing": True})
         out["actions"].append({"op": "close", "number": matches[0]["number"]})
     else:
         out["writes"] = False
@@ -358,6 +372,7 @@ class Api:
                              query={"branch": "main", "status": "completed", "per_page": 30})["workflow_runs"]
         except Exception:  # noqa: BLE001
             return {"last_green_unavailable": True}
+        incomplete = False
         for run in runs[:30]:
             if before_run_id is not None and int(run["id"]) >= int(before_run_id):
                 continue
@@ -365,13 +380,14 @@ class Api:
                 try:
                     jobs = self.call("GET", f"/actions/runs/{run['id']}/jobs", query={"per_page": 100})["jobs"]
                 except Exception:  # noqa: BLE001
+                    incomplete = True
                     continue
                 green = conclusion_for(run.get("conclusion", ""), jobs, watch_job) == "success"
             else:
                 green = run.get("conclusion") == "success"
             if green:
                 return {"last_green_sha": run["head_sha"], "last_green_url": run["html_url"]}
-        return {"last_green_searched": True}
+        return {"last_green_unavailable": True} if incomplete else {"last_green_searched": True}
 
 
 def pick_jobs(jobs: list[dict], watch_job: str = "") -> list[dict]:
@@ -416,8 +432,8 @@ def apply(actions: list[dict], api: Api) -> list[str]:
     warnings = []
     label_failed = False
     for act in actions:
-        if act["op"] == "close" and label_failed:
-            warnings.append("close skipped: the label write failed, so the issue stays open to retry")
+        if label_failed and (act["op"] == "close" or act.get("closing")):
+            warnings.append(f"{act['op']} skipped: the label write failed, so the issue stays open to retry")
             continue
         try:
             if act["op"] == "ensure_labels":
@@ -434,6 +450,8 @@ def apply(actions: list[dict], api: Api) -> list[str]:
                             raise
             elif act["op"] == "create":
                 api.call("POST", "/issues", {"title": act["title"], "body": act["body"], "labels": act["labels"]})
+            elif act["op"] == "update_body":
+                api.call("PATCH", f"/issues/{act['number']}", {"body": act["body"]})
             elif act["op"] == "comment":
                 api.call("POST", f"/issues/{act['number']}/comments", {"body": act["body"]})
             elif act["op"] == "close":
@@ -483,8 +501,12 @@ def cmd_run(env: dict) -> int:
     problems = []
     if not inp["lane"]:
         problems.append("lane is empty")
+    elif not re.fullmatch(r"[A-Za-z0-9._-]+", inp["lane"]):
+        problems.append("lane may use only letters, digits, dot, underscore and hyphen")
     if inp["severity"] not in SEVERITIES:
         problems.append(f"severity {inp['severity']!r} is not one of {SEVERITIES}")
+    if inp["platform"] not in PLATFORMS:
+        problems.append(f"platform {inp['platform']!r} is not one of {PLATFORMS}")
     if problems:
         print(f"::warning::off-gate report skipped: {'; '.join(problems)}")
         return 0
@@ -572,9 +594,13 @@ def cmd_heartbeat(env: dict, manifest_path: pathlib.Path, fixture: str | None) -
         if any(a["op"] == "create" for a in result["actions"]):
             open_issues = open_issues + [{"number": -1, "title": issue_title(inp["lane"])}]
 
-    def history(lane: dict, run_id=None) -> dict:
-        """Last-green fields, looked up only when this lane has no open tracker to update."""
-        if fixture or not lane["workflow"] or open_issues_has(open_issues, lane["lane"]):
+    def history(inp: dict, lane: dict, run_id=None) -> dict:
+        """Last-green fields, looked up only when an issue is created or its body will be rewritten."""
+        if fixture or not lane["workflow"]:
+            return {}
+        tracker = min((i for i in open_issues if i.get("title") == issue_title(lane["lane"]) and "pull_request" not in i),
+                      key=lambda i: i["number"], default=None)
+        if tracker and state_line(inp) in (tracker.get("body") or ""):
             return {}
         return api.last_green(lane["workflow"], lane.get("watch_job", ""), run_id)
 
@@ -582,8 +608,9 @@ def cmd_heartbeat(env: dict, manifest_path: pathlib.Path, fixture: str | None) -
     stale_names = {item["lane"]["lane"] for item in stale}
     for item in stale:
         lane = item["lane"]
-        run_plan(heartbeat_input(lane, env, bool(fixture), conclusion="missing", detail=item["detail"], **history(lane)),
-                 item["detail"])
+        inp = heartbeat_input(lane, env, bool(fixture), conclusion="missing", detail=item["detail"])
+        inp.update(history(inp, lane))
+        run_plan(inp, item["detail"])
 
     # A lane whose workflow has no report job is read from its newest completed run,
     # unless it was just reported stale: a stale lane's newest run is old news, and
@@ -624,10 +651,12 @@ def cmd_heartbeat(env: dict, manifest_path: pathlib.Path, fixture: str | None) -
         if classify(conclusion) == "red":
             ctx = {"detail": run.get("detail", "")} if fixture else api._context_from_jobs(jobs, watch)
             fields["detail"] = ctx.get("detail", "")
-            fields.update(history(lane, run.get("id")))
             if fixture:
                 fields.update({k: run[k] for k in ("last_green_sha", "last_green_url") if k in run})
-        run_plan(heartbeat_input(lane, env, bool(fixture), **fields), f"newest run {conclusion}")
+        inp = heartbeat_input(lane, env, bool(fixture), **fields)
+        if classify(conclusion) == "red":
+            inp.update(history(inp, lane, run.get("id")))
+        run_plan(inp, f"newest run {conclusion}")
     print(json.dumps({"stale": [r for r in results if r["why"] != "" and not r["why"].startswith("newest")],
                       "observed": [r for r in results if r["why"].startswith("newest")]}, indent=2, sort_keys=True))
     return 0

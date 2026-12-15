@@ -20,7 +20,7 @@ offgate-report:
 
 `scripts/offgate_report.py` keeps one open issue per lane, titled `off-gate red: <lane>` and labelled `ci-offgate` and `severity:<level>` (plus `PARKED/<platform>` for a Linux or Windows lane).
 
-- A red, cancelled, startup_failure or timed_out run opens the issue, or comments on it with the run link, head sha and first failing step. It never opens a second one.
+- A red, cancelled, startup_failure or timed_out run opens the issue. A lane that calls the report job directly then comments on it for each further red run, with the run link, head sha and first failing step; a lane read by the heartbeat has its issue description rewritten when the observed state changes. Neither opens a second issue.
 - The next green run comments and closes the issue.
 - A skipped run writes nothing.
 
@@ -32,4 +32,4 @@ To check the issue logic without GitHub, run `python3 scripts/offgate_report.py 
 
 The reporter manages four kinds of label and never removes one it does not own: `ci-offgate`, `severity:<level>`, `area:<area>` from the manifest (when the lane has one), and `PARKED/<platform>`, which only a Linux or Windows lane gets. Labels a person adds stay. A label is created only when it is missing. The issue body names the workflow and job, the first failing job and step as one code span (names only, no log text; run and workflow links are checked against GitHub's link shape), the last green sha with a compare link (or says the lookup was unavailable or not made), the repro command if the manifest has one, and a Pick up section.
 
-A lane whose `job` is `null` has no report job yet. The heartbeat reads its newest completed run on main, or only the job named by `watch_job`, and opens, updates and closes the same issue. A run that failed to start (`startup_failure`, no jobs) counts as red for a watched lane. The heartbeat reads no comment text: an open tracker is updated by labels only (it does not repeat itself while the lane stays red), and the next green run closes it. `provenance.yml` is tracked this way.
+A lane whose `job` is `null` has no report job yet. The heartbeat reads its newest completed run on main, or only the job named by `watch_job`, and opens, updates and closes the same issue. A run that failed to start (`startup_failure`, no jobs) counts as red for a watched lane. The heartbeat reads no comment text. For an open tracker it rewrites the issue description, which only the reporter writes, when what it observes changes (a missing run, a failed run with its link and job, a new lapse) and writes nothing while the state is unchanged. It reconciles labels, and the next green run comments and closes the issue; if a label write failed, that announcement and the close wait for the retry. `provenance.yml` is tracked this way.
