@@ -11,13 +11,11 @@ endif()
 
 # The locked Skia and Dawn archives are built against the static MSVC runtime
 # (/MT), as Pulp builds everything that links them. A target on /MD fails to
-# link them (LNK2038), so the Windows build takes the static runtime
-# project-wide unless the caller names one.
-if(MSVC AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
-    set(CMAKE_MSVC_RUNTIME_LIBRARY
-        "MultiThreaded$<$<CONFIG:Debug>:Debug>"
-        CACHE STRING "MSVC runtime library variant (static, as the locked prebuilts)")
-endif()
+# link them (LNK2038), so the Windows build takes the static runtime unless the
+# caller names one. The default is a normal variable, so it covers only this
+# directory and its subdirectories and never the targets of a parent project
+# that adds Vellum with add_subdirectory().
+include(cmake/VellumMsvcRuntime.cmake)
 
 include(CTest)
 include(GNUInstallDirs)
