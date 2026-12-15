@@ -184,3 +184,17 @@ jobs:
           path: ${{ runner.temp }}/windows-ctest.xml
           if-no-files-found: warn
           retention-days: 30
+
+  # A red nightly opens or updates one off-gate issue (docs/ci/offgate-lanes.md).
+  offgate-report:
+    needs: [windows]
+    if: always()
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/offgate-report.yml
+    with:
+      lane: windows
+      severity: advisory
+      platform: windows
+      conclusion: ${{ needs.windows.result }}

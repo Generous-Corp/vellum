@@ -1,4 +1,7 @@
 {
   "schema": 1,
-  "lanes": []
+  "lanes": [
+    {"lane": "linux-x64", "workflow": "linux.yml", "job": "offgate-report", "severity": "advisory", "platform": "linux", "max_hours": 36},
+    {"lane": "windows", "workflow": "windows.yml", "job": "offgate-report", "severity": "advisory", "platform": "windows", "max_hours": 36}
+  ]
 }

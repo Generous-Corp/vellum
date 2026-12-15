@@ -129,3 +129,17 @@ jobs:
             echo "::error::a Linux host test was skipped; this lane requires each to pass" >&2
             exit 1
           fi
+
+  # A red nightly opens or updates one off-gate issue (docs/ci/offgate-lanes.md).
+  offgate-report:
+    needs: [linux]
+    if: always()
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/offgate-report.yml
+    with:
+      lane: linux-x64
+      severity: advisory
+      platform: linux
+      conclusion: ${{ needs.linux.result }}

@@ -179,6 +179,20 @@ class ManifestTests(unittest.TestCase):
             self.assertIn(f"lane: {lane['lane']}\n", job)
             self.assertIn(f"severity: {lane['severity']}\n", job)
 
+    def test_the_nightly_platform_builds_are_reported_lanes(self):
+        # linux.yml and windows.yml run only nightly and on dispatch, so a red
+        # main there blocks nobody; each must report through its own lane.
+        lanes = {lane["workflow"]: lane for lane in json.loads(og.MANIFEST.read_text(encoding="utf-8"))["lanes"]}
+        for workflow, platform in (("linux.yml", "linux"), ("windows.yml", "windows")):
+            with self.subTest(workflow=workflow):
+                self.assertIn(workflow, lanes)
+                self.assertEqual(lanes[workflow]["job"], "offgate-report")
+                self.assertEqual(lanes[workflow]["platform"], platform)
+                self.assertIsNotNone(lanes[workflow]["max_hours"])
+                job = job_block(workflow, "offgate-report")
+                self.assertIn(f"platform: {platform}\n", job)
+                self.assertIn("conclusion: ${{ needs.", job)
+
     def test_an_empty_manifest_is_valid_until_a_lane_moves_off_the_gate(self):
         self.assertEqual(og.validate_manifest({"schema": 1, "lanes": []}), [])
 
