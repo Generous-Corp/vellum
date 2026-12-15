@@ -67,8 +67,10 @@ class GraphicsWindowsSourcesTest(unittest.TestCase):
     def test_the_recorded_header_list_is_for_the_locked_windows_archive(self) -> None:
         listed = json.loads(PORTS_LIST.read_text(encoding="utf-8"))
         platform = json.loads(LOCK.read_text(encoding="utf-8"))["platforms"]["windows-x64"]
-        self.assertEqual((listed["archive_asset"], listed["archive_sha256"]),
-                         (platform["asset"], platform["sha256"]))
+        # The lock's digest is read only from the lock (the drift check forbids copies),
+        # so the list is tied to the lock's release and asset names.
+        self.assertEqual((listed["archive_release"], listed["archive_asset"]),
+                         (platform["release"], platform["asset"]))
 
     def test_windows_graphics_sources_include_only_ports_headers_the_archive_ships(self) -> None:
         shipped = set(json.loads(PORTS_LIST.read_text(encoding="utf-8"))["include_ports"])
