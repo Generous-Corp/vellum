@@ -1433,6 +1433,20 @@
         "linux-x64"
       ],
       "reason": "Source scope for pulp-render on Linux x64 and arm64."
+    },
+    {
+      "framework_path": "framework/core/events/platform/win/bonjour_backend.cpp",
+      "change": "added",
+      "target": "pulp-events",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Bonjour SDK backend for network service discovery on Windows, which the events unit compiles there, with its local calling-convention macro respelled from PULP_DNSSD_API to VELLUM_DNSSD_API."
     }
   ]
 }
