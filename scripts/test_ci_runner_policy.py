@@ -1175,9 +1175,11 @@ STATUS_OR_CHECK_WRITERS = {
 # caller's token, so none is allowed until it is reviewed here.
 # offgate-report.yml holds only `contents: read` and `issues: write`, so it
 # cannot write statuses or checks; each lane workflow calls it from one job.
-REUSABLE_WORKFLOW_CALLERS: set[tuple[str, str]] = {
-    ("linux.yml", "offgate-report"),
-    ("windows.yml", "offgate-report"),
+# Each entry is bound to the exact `uses` target that was reviewed, so the job id alone grants nothing.
+OFFGATE_REPORT_USES = "./.github/workflows/offgate-report.yml"
+REUSABLE_WORKFLOW_CALLERS: dict[tuple[str, str], str] = {
+    ("linux.yml", "offgate-report"): OFFGATE_REPORT_USES,
+    ("windows.yml", "offgate-report"): OFFGATE_REPORT_USES,
 }
 # Dynamic job names are allowed only when their complete template is reviewed.
 REVIEWED_JOB_NAME_TEMPLATES = {
@@ -1486,7 +1488,7 @@ def review_verdict_producer_problems(files: dict[str, str], *,
                                 f"its definition changed; reviewed digest {expected}, "
                                 f"now {holder_digest(doc, pair[1])}")
         for job, body in jobs.items():
-            if "uses" in body and (name, job) not in REUSABLE_WORKFLOW_CALLERS:
+            if "uses" in body and REUSABLE_WORKFLOW_CALLERS.get((name, job)) != body["uses"]:
                 problems.append(f"{name}: job {job} calls an unreviewed reusable workflow")
             problems += _job_name_problems(name, job, body)
     return problems
@@ -5576,19 +5578,31 @@ class ReviewVerdictProducerTests(unittest.TestCase):
             "    with:\n      permission-contents: read\n"), "pull-request-controlled")
 
     def test_the_reviewed_offgate_report_callers_are_the_only_reusable_calls(self) -> None:
-        self.assertEqual(REUSABLE_WORKFLOW_CALLERS,
-                         {("linux.yml", "offgate-report"), ("windows.yml", "offgate-report")})
+        self.assertEqual(REUSABLE_WORKFLOW_CALLERS, {("linux.yml", "offgate-report"): OFFGATE_REPORT_USES,
+                                                     ("windows.yml", "offgate-report"): OFFGATE_REPORT_USES})
         files = workflow_texts()
-        reusable = {(name, job) for name, text in files.items()
+        reusable = {(name, job): body["uses"] for name, text in files.items()
                     for job, body in load_workflow_strict(text)["jobs"].items() if "uses" in body}
-        # The reviewed callers may exist before every one of them is added; none outside the list may.
-        self.assertLessEqual(reusable, REUSABLE_WORKFLOW_CALLERS)
+        # The reviewed callers may exist before every one of them is added; none outside the list, and none
+        # calling another target, may.
+        for pair, uses in reusable.items():
+            self.assertEqual(REUSABLE_WORKFLOW_CALLERS.get(pair), uses, pair)
         called = load_workflow_strict(files["offgate-report.yml"])
         self.assertEqual(status_or_check_writers(called, "offgate-report.yml")[0], set())
 
     def test_a_reviewed_job_name_calling_another_workflow_is_still_refused(self) -> None:
         self.assertRefused(HEADER + READ_ONLY + "jobs:\n  offgate-report:\n    uses: ./.github/workflows/other.yml\n",
                            "unreviewed reusable workflow", name="macos.yml")
+
+    def test_an_allowlisted_caller_pointing_at_another_workflow_is_refused(self) -> None:
+        for name in ("linux.yml", "windows.yml"):
+            for uses in ("./.github/workflows/other.yml", "owner/repo/.github/workflows/offgate-report.yml@v1",
+                         "./.github/workflows/offgate-report.yml@main"):
+                with self.subTest(name=name, uses=uses):
+                    self.assertRefused(HEADER + READ_ONLY + f"jobs:\n  offgate-report:\n    uses: {uses}\n",
+                                       "unreviewed reusable workflow", name=name)
+        ok = self.problems(HEADER + READ_ONLY + f"jobs:\n  offgate-report:\n    uses: {OFFGATE_REPORT_USES}\n", "linux.yml")
+        self.assertFalse(any("unreviewed reusable workflow" in problem for problem in ok), ok)
 
     def test_a_two_space_comment_between_jobs_is_not_a_job_header(self) -> None:
         text = "jobs:\n  a:\n    runs-on: x\n\n  # note\n  b:\n    runs-on: y\n"
