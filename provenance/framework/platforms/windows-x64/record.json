@@ -2,7 +2,7 @@
   "schema": "vellum.framework-platform-closure.v1",
   "platform": "windows-x64",
   "pulp_repository": "Generous-Corp/pulp",
-  "pulp_sha": "5d8ff7496e1df8cdd95ee262486cb7c9b97e1808",
+  "pulp_sha": "bb9f1598ec99ae8bb840d9050330a2bb6b15b3da",
   "tool": {
     "path": "tools/scripts/vellum_closure.py",
     "pulp_blob": "5a3084a36e36ec07378373fefb9153809c70662f"
@@ -30,7 +30,7 @@
     {
       "name": "canvas",
       "closure_manifest": "provenance/framework/platforms/windows-x64/canvas.json",
-      "closure_sha256": "6161fa8cfa776f05d5fc7d38308e89669a113820b1a0396ef274deaaa3d07d3c"
+      "closure_sha256": "554a37edca00002ce29f369824fa52a7aa5af7b20e992cc7f46a1a990074f260"
     },
     {
       "name": "dataplane",
@@ -45,7 +45,7 @@
     {
       "name": "foundation",
       "closure_manifest": "provenance/framework/platforms/windows-x64/foundation.json",
-      "closure_sha256": "ccde599f4d9ac5ae6dc62fee2470abb10b63eb7fb6fe3fc614fed729c9e1b19b"
+      "closure_sha256": "7653e98f35b2eef45cdb5397a0f941c20dc0eb3ff32a7cfdf42a2bcbefb2c45c"
     },
     {
       "name": "gpu-device-api",
@@ -60,7 +60,7 @@
     {
       "name": "state-core",
       "closure_manifest": "provenance/framework/platforms/windows-x64/state-core.json",
-      "closure_sha256": "0cb960406f5ca7f629b31b711f215c60c5aea224b0dc7aabc4952967988719eb"
+      "closure_sha256": "3feb11a6e6f6ad43a72d491b338f4ef1caa595c27fd335f243cdd25078bd3d4b"
     },
     {
       "name": "view-core",
@@ -74,8 +74,8 @@
     }
   ],
   "export": {
-    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/49507997196",
-    "artifact_sha256": "b14631c1ea7053c08d6100c4a4bf8a6b8950a99cf58a2215d9921bd063900ce0",
-    "manifest_sha256": "ca6f5ee888e02fca1e019c3e1cdcaa361e011978c5b3993cea27872adc64c66c"
+    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/49546490901",
+    "artifact_sha256": "4b3f8e384d395b7cefa75b1b9805e79dfd6d644ffe3d0d1a6406862248e694b4",
+    "manifest_sha256": "9c93bb9b052d0d456715ab837f9bb3253abb678986fa2cee81be756e0309548b"
   }
 }

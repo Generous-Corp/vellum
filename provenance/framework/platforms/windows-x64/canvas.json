@@ -2117,7 +2117,7 @@
         "tools/cmake/PulpEmbedData.cmake",
         "tools/cmake/scripts/encode_binary_data.py"
       ],
-      "sha256": "8d1f7c8b5ad08d407b8b4a73c42d770d42798e59ada022094569648d0ce5b438"
+      "sha256": "9945f7c98d69872f872791bf3240c024c9cc4a6a6151ddaf56bb6ae1f8eef849"
     },
     {
       "path": "@build/core/canvas/pulp-bundled-fonts_data_JetBrainsMono_Regular_ttf.cpp",
@@ -2132,7 +2132,7 @@
         "tools/cmake/PulpEmbedData.cmake",
         "tools/cmake/scripts/encode_binary_data.py"
       ],
-      "sha256": "6b94ec12ccda7793350702cbba179b8aef7408a99490267f110385d4741b3758"
+      "sha256": "708df1d4258870ff42752fab8db35ab5bfa57c59e32c2f6cfddc63e0e35f7dc2"
     },
     {
       "path": "@build/core/canvas/pulp-bundled-fonts_data_Jost_Bold_ttf.cpp",
@@ -2147,7 +2147,7 @@
         "tools/cmake/PulpEmbedData.cmake",
         "tools/cmake/scripts/encode_binary_data.py"
       ],
-      "sha256": "74639220ee9fe114e38f3ef115f908f088d1963938672f0d080d4425fd64681a"
+      "sha256": "8690b321c30a208ec86af53fa2160a10ba2df324d1a74363e1edd3f991893c1e"
     },
     {
       "path": "@build/core/canvas/pulp-bundled-fonts_data_Jost_Medium_ttf.cpp",
@@ -2162,7 +2162,7 @@
         "tools/cmake/PulpEmbedData.cmake",
         "tools/cmake/scripts/encode_binary_data.py"
       ],
-      "sha256": "45acb3dc4dc588e49b9b6ab253bd8c1234c18073605e1ad37d6731f7d5e621b1"
+      "sha256": "f3b5fa9fe5a14631453cd0fb6297f037b31de7c37cfa0003a40d5cb7e0ce8cd9"
     },
     {
       "path": "@build/core/canvas/pulp-bundled-fonts_data_Jost_Regular_ttf.cpp",
@@ -2177,7 +2177,7 @@
         "tools/cmake/PulpEmbedData.cmake",
         "tools/cmake/scripts/encode_binary_data.py"
       ],
-      "sha256": "61884088451242305ac571e2e1343f82640e7a6dfc354034057f745612246aa6"
+      "sha256": "8c30a97f5784532f4bb5605ad5744aff5f8788fba76a0134cd4366263b4c57d7"
     },
     {
       "path": "@build/core/canvas/pulp-bundled-fonts_data_Jost_SemiBold_ttf.cpp",
@@ -2192,7 +2192,7 @@
         "tools/cmake/PulpEmbedData.cmake",
         "tools/cmake/scripts/encode_binary_data.py"
       ],
-      "sha256": "ad82b97a6a36c2792f21bc0478f3b1109a573ea5765bdd9ca345eab9c175dca7"
+      "sha256": "7e17bd53fd424d7ab015f993bb8f42cdfce6a6e424be08f69f736e2c99c300a0"
     }
   ],
   "missing_targets": [],
