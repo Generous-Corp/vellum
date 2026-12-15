@@ -3779,5 +3779,15 @@ class LfWritesOnWindowsTest(unittest.TestCase):
             self.assertNotIn(b"\r", header.read_bytes())
 
 
+class CmakePathTest(unittest.TestCase):
+    def test_windows_paths_use_forward_slashes_in_any_shape(self) -> None:
+        self.assertEqual(mp.cmake_path("D:\\a\\vellum\\x.cpp"), '"D:/a/vellum/x.cpp"')
+        self.assertEqual(mp.cmake_path("\\\\host\\share\\x.cpp"), '"//host/share/x.cpp"')
+        self.assertEqual(mp.cmake_path("framework\\core\\x.cpp"), '"framework/core/x.cpp"')
+
+    def test_control_quote_stays_generic_and_escapes_a_regular_expression(self) -> None:
+        self.assertEqual(mp.cmake_quote("/gpu_surface\\.hpp$"), '"/gpu_surface\\\\.hpp\\$"')
+
+
 if __name__ == "__main__":
     unittest.main()
