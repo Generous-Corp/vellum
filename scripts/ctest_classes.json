@@ -61,6 +61,7 @@
       "vellum.framework.accessibility-geometry",
       "vellum.framework.accessibility-provider",
       "vellum.framework.accessibility-tree",
+      "vellum.framework.binary-unique-name",
       "vellum.framework.canvas-raster-parity",
       "vellum.framework.child-process-input-session",
       "vellum.framework.codegen-breakout",

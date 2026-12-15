@@ -1,0 +1,21 @@
+{
+  "schema": "vellum.framework-units.v2",
+  "targets": [
+    {
+      "name": "vellum-skia-chromium-raw-ptr-compat",
+      "type": "STATIC_LIBRARY",
+      "unit": "skia-compat",
+      "sources": [
+        "framework/core/canvas/src/skia_chromium_raw_ptr_compat.cpp"
+      ],
+      "include_dirs": [],
+      "compile_definitions": [],
+      "link_targets": [],
+      "reason": "Chromium raw_ptr compatibility shim the Windows GPU device closure compiles; no closure describes it as a target, only as a link of pulp-canvas.",
+      "platforms": [
+        "windows-x64",
+        "windows-arm64"
+      ]
+    }
+  ]
+}

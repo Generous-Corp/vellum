@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -386,6 +387,26 @@ class ReviewFindings(unittest.TestCase):
         self.assertTrue(ct.ctest_junit_errors(report(ok("a"), ok("b")), names))
         self.assertTrue(ct.ctest_junit_errors(report(ok("a"), ok("a"), ok("b"), ok("c")), names))
         self.assertTrue(ct.ctest_junit_errors("not xml", names))
+
+
+class FrameworkTestTargetsCarryTheTraceSwitch(unittest.TestCase):
+    """A framework test that compiles a framework/core source itself links vellum-tracing.
+
+    Such a target is built outside the mirror closure, so the trace switch
+    reaches it only through that link; without it a tracing build compiles the
+    source without PULP_TRACING_ENABLED=1 and the tracing-ON check refuses it.
+    """
+
+    def test_every_directly_compiled_framework_source_target_links_the_trace_switch(self):
+        text = (Path(__file__).resolve().parents[1] / "framework-tests/CMakeLists.txt").read_text(encoding="utf-8")
+        bare = []
+        for match in re.finditer(r"add_executable\(\s*(\S+)((?:[^()]|\([^)]*\))*)\)", text):
+            name, body = match.group(1), match.group(2)
+            if not re.search(r"framework/core/\S+\.(?:cpp|cc|mm|c)", body):
+                continue
+            if not re.search(r"target_link_libraries\(\s*" + re.escape(name) + r"\b[^)]*vellum-tracing", text):
+                bare.append(name)
+        self.assertEqual(bare, [])
 
 
 if __name__ == "__main__":

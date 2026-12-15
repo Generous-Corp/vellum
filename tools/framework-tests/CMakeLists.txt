@@ -79,6 +79,28 @@ set_tests_properties(vellum.framework.runtime-log-header-consumer PROPERTIES LAB
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     runtime_log_header_consumer_test.cpp)
 
+# The binary-unique name is mirrored only for the Linux and Windows platform
+# closures, so this test compiles it directly and runs on every host.
+add_executable(vellum-framework-binary-unique-name-test
+    binary_unique_name_test.cpp
+    "${PROJECT_SOURCE_DIR}/framework/core/platform/src/binary_unique_name.cpp")
+target_include_directories(vellum-framework-binary-unique-name-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/framework/core/platform/include")
+set_target_properties(vellum-framework-binary-unique-name-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+# It compiles a framework source, so a tracing build compiles it with the trace
+# switch like every other framework object.
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-binary-unique-name-test PRIVATE vellum-tracing)
+endif()
+add_test(NAME vellum.framework.binary-unique-name
+    COMMAND vellum-framework-binary-unique-name-test)
+set_tests_properties(vellum.framework.binary-unique-name PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    binary_unique_name_test.cpp)
+
 # Exercise the non-macOS stub on every test host without linking the native
 # view library, whose detector would otherwise mask a missing stub symbol.
 add_executable(vellum-framework-web-view-backend-stub-test
