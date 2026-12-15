@@ -70,7 +70,8 @@ if(VELLUM_RMLUI_IOS_METAL_RUNTIME_TEST)
         "${vellum_root}/rmlui/tests/metal/cpu_vs_metal_test.mm")
     set_target_properties(vellum-rmlui-metal-ios-runtime PROPERTIES
         OSX_ARCHITECTURES arm64
-        MACOSX_BUNDLE TRUE)
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_GUI_IDENTIFIER "org.vellum.vellum-rmlui-metal-ios-runtime")
     target_compile_features(vellum-rmlui-metal-ios-runtime PRIVATE cxx_std_20)
     target_compile_options(vellum-rmlui-metal-ios-runtime PRIVATE -fobjc-arc)
     target_include_directories(vellum-rmlui-metal-ios-runtime PRIVATE
@@ -133,7 +134,8 @@ if(VELLUM_RMLUI_IOS_METAL_NEGATIVE_CONTROL)
         "${vellum_root}/rmlui/tests/metal/cpu_vs_metal_test.mm")
     set_target_properties(vellum-rmlui-metal-ios-runtime-control PROPERTIES
         OSX_ARCHITECTURES arm64
-        MACOSX_BUNDLE TRUE)
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_GUI_IDENTIFIER "org.vellum.vellum-rmlui-metal-ios-runtime-control")
     target_compile_features(vellum-rmlui-metal-ios-runtime-control PRIVATE cxx_std_20)
     target_compile_options(vellum-rmlui-metal-ios-runtime-control PRIVATE -fobjc-arc)
     target_compile_definitions(vellum-rmlui-metal-ios-runtime-control PRIVATE
