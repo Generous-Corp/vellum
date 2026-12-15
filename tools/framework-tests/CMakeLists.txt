@@ -1006,6 +1006,16 @@ else()
         windows_accessibility_test.cpp)
 endif()
 
+# The Windows editor's pointer, keyboard and surface-lifecycle logic carries no
+# <windows.h>, so these run on every platform rather than only on Windows.
+vellum_add_framework_test(win-plugin-input-router
+    SOURCES win_plugin_input_router_test.cpp
+    UNITS Vellum::MirrorView_core)
+
+vellum_add_framework_test(win-pointer-input
+    SOURCES win_pointer_input_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 vellum_add_framework_test(scripted-ui-param-model
     SOURCES scripted_ui_param_model_test.cpp
     UNITS Vellum::MirrorView_script Vellum::Value)
