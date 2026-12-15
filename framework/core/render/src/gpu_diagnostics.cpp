@@ -107,7 +107,7 @@ void emit_gpu_diagnostic(GpuDiagnosticSeverity severity, const char* source,
     // One interned event name for every GPU diagnostic; severity and source are
     // low-cardinality annotations, so `GROUP BY` on the slice name still works
     // and the variable text rides along as debug.message.
-    VELLUM_TRACE_INSTANT_ARGS("gpu", "gpu.diagnostic", "severity", severity_label, "source", tag,
+    VELLUM_TRACE_INSTANT_EVENT_ARGS("gpu", "gpu.diagnostic", "severity", severity_label, "source", tag,
                             "message", static_cast<const char*>(buffer.data()));
 
     if constexpr (runtime::kTracingEnabled) {
