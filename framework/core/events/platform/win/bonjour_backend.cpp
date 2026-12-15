@@ -1,34 +1,299 @@
 // Bonjour SDK backend for NetworkServiceDiscovery (Windows).
 //
-// Apple ships the Bonjour SDK for Windows under a click-through Apple
-// ID license; it installs `dnssd.dll` plus `dnssd.lib` and an SDK
-// header. The DLL exports the exact same `DNSServiceBrowse` /
-// `DNSServiceResolve` / `DNSServiceRegister` surface that lives in
-// `<dns_sd.h>` on macOS, so this backend is structurally a copy of
-// `platform/mac/bonjour_backend.cpp` with three differences:
+// Apple ships the Bonjour SDK for Windows under a click-through Apple ID
+// license; it installs `dnssd.dll`, which exports the same DNSServiceBrowse /
+// DNSServiceResolve / DNSServiceRegister surface as <dns_sd.h> on macOS. The
+// backend differs from the macOS one in three ways:
 //
-//   1. The DLL is resolved at run-time via
-//      `vellum::runtime::DynamicLibrary`, so Pulp builds and runs on
-//      Windows boxes that have never had the Bonjour SDK installed —
-//      `install_default_backend()` simply returns false there.
-//   2. The fd-driven `select()` worker is replaced with a polling
-//      thread that calls `DNSServiceProcessResult` whenever
-//      `WSAEventSelect` signals readable on the ref's socket. This
-//      keeps the threading model identical to macOS without depending
-//      on POSIX `select` on Windows.
-//   3. We intentionally avoid including `<dns_sd.h>` so the build
-//      does not require the Bonjour SDK to be installed. The handful
-//      of DNS-SD types and constants we touch are declared locally
-//      as the documented public-ABI integers and opaque pointers.
+//   1. The DLL is resolved at run time via `vellum::runtime::DynamicLibrary`,
+//      so the framework builds and runs on Windows machines that have never
+//      had the Bonjour SDK installed: `install_default_backend()` returns
+//      false there.
+//   2. Each reference gets a worker thread that waits for the reference's
+//      socket to turn readable and then calls DNSServiceProcessResult.
+//   3. It does not include <dns_sd.h>; bonjour_dnssd.hpp declares the few
+//      DNS-SD types and constants it uses, and the calls go through that
+//      header's seam so tests can drive the backend with a fake.
 //
-// Layout-compatibility note: the DNS-SD ABI on Windows uses the same
-// `__stdcall`/`__cdecl` calling conventions Apple's docs prescribe.
-// Apple's reference impl declares the callbacks as `DNSSD_API` —
-// which is `__stdcall` on MSVC, plain on everything else. We mirror
-// that with `VELLUM_DNSSD_API` below so the ABI matches the DLL exports
-// on every supported compiler.
+// Lifetimes: a worker owns its reference and deallocates it when its loop
+// ends, so no call can reach a freed reference. Stopping from another thread
+// joins the worker; stopping from inside one of the worker's own callbacks
+// only tells it to finish, and the thread is joined later from another thread.
 
-#include <vellum/events/volume_detector.hpp>
+#include "bonjour_dnssd.hpp"
+
+#include <atomic>
+#include <cstring>
+#include <mutex>
+#include <string_view>
+#include <thread>
+#include <utility>
+
+namespace vellum::events::detail::dnssd {
+
+namespace {
+
+// How long a worker waits for a reply before it checks whether it should stop.
+constexpr int kWaitMs = 250;
+// How long a browse waits for the resolve it starts for a found service.
+constexpr int kResolveWaitMs = 2000;
+
+std::uint16_t to_network_order(std::uint16_t value) {
+    const unsigned char bytes[2] = {static_cast<unsigned char>(value >> 8),
+                                    static_cast<unsigned char>(value & 0xFF)};
+    std::uint16_t out = 0;
+    std::memcpy(&out, bytes, sizeof out);
+    return out;
+}
+
+std::uint16_t from_network_order(std::uint16_t value) {
+    unsigned char bytes[2];
+    std::memcpy(bytes, &value, sizeof bytes);
+    return static_cast<std::uint16_t>((bytes[0] << 8) | bytes[1]);
+}
+
+NetworkServiceDiscovery::TxtRecords decode_txt_record(const unsigned char* txt, std::uint16_t len) {
+    NetworkServiceDiscovery::TxtRecords out;
+    if (!txt || len == 0)
+        return out;
+    std::size_t i = 0;
+    while (i < len) {
+        const std::size_t entry_len = txt[i++];
+        if (i + entry_len > len)
+            break;
+        const std::string entry(reinterpret_cast<const char*>(txt + i), entry_len);
+        i += entry_len;
+        const auto eq = entry.find('=');
+        if (eq == std::string::npos)
+            out.emplace(entry, std::string{});
+        else
+            out.emplace(entry.substr(0, eq), entry.substr(eq + 1));
+    }
+    return out;
+}
+
+class BonjourBackend final : public NetworkServiceDiscovery::Backend {
+  public:
+    BonjourBackend(Api api, std::shared_ptr<void> keep_alive)
+        : api_(std::move(api)), keep_alive_(std::move(keep_alive)) {}
+
+    ~BonjourBackend() override {
+        stop_browse();
+        unregister_service();
+        join_retired();
+    }
+
+    void browse(std::string_view service_type, NetworkServiceDiscovery& owner) override {
+        stop_browse();
+        join_retired();
+        std::lock_guard<std::mutex> lock(mutex_);
+        owner_ = &owner;
+        browse_type_.assign(service_type);
+        DNSServiceRef ref = nullptr;
+        const DNSServiceErrorType err =
+            api_.DNSServiceBrowse(&ref, /*flags*/ 0, kDNSServiceInterfaceIndexAny, browse_type_.c_str(),
+                                  /*domain*/ nullptr, &BonjourBackend::browse_callback, this);
+        if (err != kDNSServiceErr_NoError || ref == nullptr) {
+            owner_ = nullptr;
+            return;
+        }
+        browse_ = start_worker(ref);
+    }
+
+    void stop() override { stop_browse(); }
+
+    bool register_service(std::string_view name, std::string_view type, std::uint16_t port) override {
+        return register_service(name, type, port, NetworkServiceDiscovery::TxtRecords{});
+    }
+
+    bool register_service(std::string_view name, std::string_view type, std::uint16_t port,
+                          const NetworkServiceDiscovery::TxtRecords& txt) override {
+        unregister_service();
+        std::vector<unsigned char> txt_record;
+        if (!encode_txt_record(txt, txt_record))
+            return false;
+        const std::string name_str(name);
+        const std::string type_str(type);
+        DNSServiceRef ref = nullptr;
+        const DNSServiceErrorType err = api_.DNSServiceRegister(
+            &ref, /*flags*/ 0, kDNSServiceInterfaceIndexAny, name_str.c_str(), type_str.c_str(),
+            /*domain*/ nullptr, /*host*/ nullptr, to_network_order(port),
+            static_cast<std::uint16_t>(txt_record.size()), txt_record.empty() ? nullptr : txt_record.data(),
+            /*callback*/ nullptr, /*context*/ nullptr);
+        if (err != kDNSServiceErr_NoError || ref == nullptr)
+            return false;
+        std::lock_guard<std::mutex> lock(mutex_);
+        register_ = start_worker(ref);
+        return true;
+    }
+
+    void unregister_service() override {
+        std::unique_ptr<Worker> worker;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            worker = std::move(register_);
+        }
+        finish(std::move(worker));
+    }
+
+  private:
+    // One reference and the thread processing its replies.
+    struct Worker {
+        std::atomic<bool> running{true};
+        std::thread thread;
+    };
+
+    std::unique_ptr<Worker> start_worker(DNSServiceRef ref) {
+        auto worker = std::make_unique<Worker>();
+        worker->thread = std::thread(&BonjourBackend::process_loop, this, ref, &worker->running);
+        return worker;
+    }
+
+    void stop_browse() {
+        std::unique_ptr<Worker> worker;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            worker = std::move(browse_);
+            owner_ = nullptr;
+        }
+        finish(std::move(worker));
+    }
+
+    // Stop `worker`; its loop deallocates the reference as it ends. From the
+    // worker's own thread (a callback stopping its own browse) the thread
+    // cannot join itself, so it is kept and joined later from another thread.
+    void finish(std::unique_ptr<Worker> worker) {
+        if (!worker)
+            return;
+        worker->running.store(false);
+        if (worker->thread.get_id() == std::this_thread::get_id()) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            retired_.push_back(std::move(worker));
+            return;
+        }
+        worker->thread.join();
+    }
+
+    // Join the workers stopped from their own callbacks, except the calling one.
+    void join_retired() {
+        std::vector<std::unique_ptr<Worker>> retired;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            retired.swap(retired_);
+        }
+        for (auto& worker : retired) {
+            if (worker->thread.get_id() == std::this_thread::get_id()) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                retired_.push_back(std::move(worker));
+                continue;
+            }
+            worker->thread.join();
+        }
+    }
+
+    void process_loop(DNSServiceRef ref, std::atomic<bool>* running) {
+        while (running->load()) {
+            const int ready = api_.wait_readable(ref, kWaitMs);
+            if (ready < 0)
+                break;
+            if (ready > 0 && api_.DNSServiceProcessResult(ref) != kDNSServiceErr_NoError)
+                break;
+        }
+        api_.DNSServiceRefDeallocate(ref);
+    }
+
+    NetworkServiceDiscovery* current_owner() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return owner_;
+    }
+
+    struct ResolveContext {
+        BonjourBackend* self = nullptr;
+        std::string name;
+        std::string type;
+    };
+
+    static void VELLUM_DNSSD_API browse_callback(DNSServiceRef /*ref*/, DNSServiceFlags flags,
+                                                 std::uint32_t interface_index, DNSServiceErrorType err,
+                                                 const char* name, const char* type, const char* domain,
+                                                 void* context) {
+        if (err != kDNSServiceErr_NoError || !name || !type)
+            return;
+        auto* self = static_cast<BonjourBackend*>(context);
+        NetworkServiceDiscovery* owner = self->current_owner();
+        if (!owner)
+            return;
+        if ((flags & kDNSServiceFlagsAdd) == 0) {
+            NetworkServiceDiscovery::Service svc;
+            svc.name = name;
+            svc.type = type;
+            owner->notify_service_lost(svc);
+            return;
+        }
+        ResolveContext ctx{self, name, type};
+        DNSServiceRef resolve_ref = nullptr;
+        const DNSServiceErrorType rerr =
+            self->api_.DNSServiceResolve(&resolve_ref, /*flags*/ 0, interface_index, name, type, domain,
+                                         &BonjourBackend::resolve_callback, &ctx);
+        if (rerr != kDNSServiceErr_NoError || resolve_ref == nullptr)
+            return;
+        if (self->api_.wait_readable(resolve_ref, kResolveWaitMs) > 0)
+            self->api_.DNSServiceProcessResult(resolve_ref);
+        self->api_.DNSServiceRefDeallocate(resolve_ref);
+    }
+
+    static void VELLUM_DNSSD_API resolve_callback(DNSServiceRef /*ref*/, DNSServiceFlags /*flags*/,
+                                                  std::uint32_t /*interface_index*/, DNSServiceErrorType err,
+                                                  const char* /*fullname*/, const char* host_target,
+                                                  std::uint16_t port_network_order, std::uint16_t txt_len,
+                                                  const unsigned char* txt_record, void* context) {
+        auto* ctx = static_cast<ResolveContext*>(context);
+        if (err != kDNSServiceErr_NoError || !ctx || !ctx->self)
+            return;
+        NetworkServiceDiscovery* owner = ctx->self->current_owner();
+        if (!owner)
+            return;
+        NetworkServiceDiscovery::Service svc;
+        svc.name = ctx->name;
+        svc.type = ctx->type;
+        svc.hostname = host_target ? host_target : "";
+        svc.port = from_network_order(port_network_order);
+        svc.txt_records = decode_txt_record(txt_record, txt_len);
+        if (!svc.hostname.empty() && ctx->self->api_.address_of)
+            svc.address = ctx->self->api_.address_of(svc.hostname);
+        owner->notify_service_found(svc);
+    }
+
+    Api api_;
+    std::shared_ptr<void> keep_alive_;
+
+    std::mutex mutex_;
+    NetworkServiceDiscovery* owner_ = nullptr;
+    std::string browse_type_;
+    std::unique_ptr<Worker> browse_;
+    std::unique_ptr<Worker> register_;
+    std::vector<std::unique_ptr<Worker>> retired_;
+};
+
+} // namespace
+
+bool encode_txt_record(const NetworkServiceDiscovery::TxtRecords& txt, std::vector<unsigned char>& out) {
+    out.clear();
+    for (const auto& [key, value] : txt) {
+        const std::string entry = key + "=" + value;
+        if (entry.size() > 255 || out.size() + 1 + entry.size() > kMaxTxtRecordBytes)
+            return false;
+        out.push_back(static_cast<unsigned char>(entry.size()));
+        out.insert(out.end(), entry.begin(), entry.end());
+    }
+    return true;
+}
+
+std::unique_ptr<NetworkServiceDiscovery::Backend> make_backend(Api api, std::shared_ptr<void> keep_alive) {
+    return std::make_unique<BonjourBackend>(std::move(api), std::move(keep_alive));
+}
+
+} // namespace vellum::events::detail::dnssd
 
 #if defined(_WIN32)
 
@@ -39,85 +304,52 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
-#include <atomic>
-#include <cstdint>
-#include <cstring>
-#include <memory>
-#include <mutex>
-#include <string>
-#include <string_view>
-#include <thread>
-#include <utility>
-#include <vector>
-
-#if defined(_MSC_VER)
-#define VELLUM_DNSSD_API __stdcall
-#else
-#define VELLUM_DNSSD_API
-#endif
-
 namespace vellum::events {
 
 namespace {
 
-// ── Minimal DNS-SD ABI mirror ────────────────────────────────────────
-// These mirror the relevant fragments of <dns_sd.h> so we can call
-// `dnssd.dll` without depending on the Bonjour SDK header at build
-// time. The integer values and signatures are public-ABI facts.
+using detail::dnssd::DNSServiceRef;
+using SockFd = SOCKET(VELLUM_DNSSD_API*)(DNSServiceRef);
 
-using DNSServiceFlags = uint32_t;
-using DNSServiceErrorType = int32_t;
-using dnssd_sock_t = SOCKET;
+int wait_on_socket(SockFd sock_fd, DNSServiceRef ref, int timeout_ms) {
+    const SOCKET fd = sock_fd(ref);
+    if (fd == INVALID_SOCKET)
+        return -1;
+    fd_set fds;
+    FD_ZERO(&fds);
+    FD_SET(fd, &fds);
+    timeval tv;
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    const int n = ::select(0, &fds, nullptr, nullptr, &tv);
+    if (n == SOCKET_ERROR)
+        return -1;
+    return n > 0 && FD_ISSET(fd, &fds) ? 1 : 0;
+}
 
-struct _DNSServiceRef_t;
-using DNSServiceRef = _DNSServiceRef_t*;
+std::string address_of(const std::string& host) {
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* res = nullptr;
+    std::string out;
+    if (::getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || res == nullptr)
+        return out;
+    char buf[INET6_ADDRSTRLEN] = {0};
+    void* addr = nullptr;
+    if (res->ai_family == AF_INET)
+        addr = &reinterpret_cast<sockaddr_in*>(res->ai_addr)->sin_addr;
+    else if (res->ai_family == AF_INET6)
+        addr = &reinterpret_cast<sockaddr_in6*>(res->ai_addr)->sin6_addr;
+    if (addr && ::inet_ntop(res->ai_family, addr, buf, sizeof(buf)) != nullptr)
+        out = buf;
+    ::freeaddrinfo(res);
+    return out;
+}
 
-constexpr DNSServiceErrorType kDNSServiceErr_NoError = 0;
-constexpr DNSServiceFlags kDNSServiceFlagsAdd = 0x2;
-constexpr uint32_t kDNSServiceInterfaceIndexAny = 0;
-
-extern "C" {
-using DNSServiceBrowseReply = void(VELLUM_DNSSD_API*)(
-    DNSServiceRef, DNSServiceFlags, uint32_t /*interfaceIndex*/,
-    DNSServiceErrorType, const char* /*serviceName*/,
-    const char* /*regtype*/, const char* /*replyDomain*/,
-    void* /*context*/);
-
-using DNSServiceResolveReply = void(VELLUM_DNSSD_API*)(
-    DNSServiceRef, DNSServiceFlags, uint32_t /*interfaceIndex*/,
-    DNSServiceErrorType, const char* /*fullname*/,
-    const char* /*hosttarget*/, uint16_t /*port (network order)*/,
-    uint16_t /*txtLen*/, const unsigned char* /*txtRecord*/,
-    void* /*context*/);
-
-using DNSServiceRegisterReply = void(VELLUM_DNSSD_API*)(
-    DNSServiceRef, DNSServiceFlags, DNSServiceErrorType,
-    const char* /*name*/, const char* /*regtype*/, const char* /*domain*/,
-    void* /*context*/);
-}  // extern "C"
-
-struct DnsSdApi {
-    DNSServiceErrorType(VELLUM_DNSSD_API* DNSServiceBrowse)(
-        DNSServiceRef*, DNSServiceFlags, uint32_t, const char*, const char*,
-        DNSServiceBrowseReply, void*) = nullptr;
-    DNSServiceErrorType(VELLUM_DNSSD_API* DNSServiceResolve)(
-        DNSServiceRef*, DNSServiceFlags, uint32_t, const char*, const char*,
-        const char*, DNSServiceResolveReply, void*) = nullptr;
-    DNSServiceErrorType(VELLUM_DNSSD_API* DNSServiceRegister)(
-        DNSServiceRef*, DNSServiceFlags, uint32_t, const char*, const char*,
-        const char*, const char*, uint16_t, uint16_t,
-        const void* /*txtRecord*/, DNSServiceRegisterReply,
-        void*) = nullptr;
-    DNSServiceErrorType(VELLUM_DNSSD_API* DNSServiceProcessResult)(
-        DNSServiceRef) = nullptr;
-    void(VELLUM_DNSSD_API* DNSServiceRefDeallocate)(DNSServiceRef) = nullptr;
-    dnssd_sock_t(VELLUM_DNSSD_API* DNSServiceRefSockFD)(DNSServiceRef) = nullptr;
-};
-
-bool load_api(vellum::runtime::DynamicLibrary& lib, DnsSdApi& api) {
+bool load_api(vellum::runtime::DynamicLibrary& lib, detail::dnssd::Api& api, SockFd& sock_fd) {
     auto get = [&](auto& slot, const char* name) {
-        slot = reinterpret_cast<std::remove_reference_t<decltype(slot)>>(
-            lib.find_symbol(name));
+        slot = reinterpret_cast<std::remove_reference_t<decltype(slot)>>(lib.find_symbol(name));
         return slot != nullptr;
     };
     bool ok = true;
@@ -126,323 +358,30 @@ bool load_api(vellum::runtime::DynamicLibrary& lib, DnsSdApi& api) {
     ok &= get(api.DNSServiceRegister, "DNSServiceRegister");
     ok &= get(api.DNSServiceProcessResult, "DNSServiceProcessResult");
     ok &= get(api.DNSServiceRefDeallocate, "DNSServiceRefDeallocate");
-    ok &= get(api.DNSServiceRefSockFD, "DNSServiceRefSockFD");
+    ok &= get(sock_fd, "DNSServiceRefSockFD");
     return ok;
 }
 
-class WindowsBonjourBackend final
-    : public NetworkServiceDiscovery::Backend {
-public:
-    WindowsBonjourBackend(std::unique_ptr<vellum::runtime::DynamicLibrary> lib,
-                          DnsSdApi api)
-        : lib_(std::move(lib)), api_(api) {}
+} // namespace
 
-    ~WindowsBonjourBackend() override {
-        stop();
-        unregister_service();
-    }
-
-    void browse(std::string_view service_type,
-                NetworkServiceDiscovery& owner) override {
-        stop_browse();
-
-        std::lock_guard<std::mutex> lock(state_mutex_);
-        owner_ = &owner;
-        browse_type_.assign(service_type);
-
-        DNSServiceRef ref = nullptr;
-        const DNSServiceErrorType err = api_.DNSServiceBrowse(
-            &ref,
-            /*flags*/ 0,
-            kDNSServiceInterfaceIndexAny,
-            browse_type_.c_str(),
-            /*domain*/ nullptr,
-            &WindowsBonjourBackend::browse_callback,
-            this);
-        if (err != kDNSServiceErr_NoError || ref == nullptr) {
-            owner_ = nullptr;
-            return;
-        }
-        browse_ref_ = ref;
-        browse_running_.store(true);
-        browse_thread_ = std::thread(&WindowsBonjourBackend::process_loop,
-                                     this, browse_ref_, &browse_running_);
-    }
-
-    void stop() override { stop_browse(); }
-
-    bool register_service(std::string_view name,
-                          std::string_view type,
-                          uint16_t port) override {
-        return register_service(name, type, port,
-                                NetworkServiceDiscovery::TxtRecords{});
-    }
-
-    bool register_service(std::string_view name,
-                          std::string_view type,
-                          uint16_t port,
-                          const NetworkServiceDiscovery::TxtRecords& txt) override {
-        unregister_service();
-
-        std::vector<unsigned char> txt_record;
-        if (!encode_txt_record(txt, txt_record)) return false;
-
-        std::string name_str(name);
-        std::string type_str(type);
-
-        DNSServiceRef ref = nullptr;
-        const DNSServiceErrorType err = api_.DNSServiceRegister(
-            &ref,
-            /*flags*/ 0,
-            kDNSServiceInterfaceIndexAny,
-            name_str.c_str(),
-            type_str.c_str(),
-            /*domain*/ nullptr,
-            /*host*/ nullptr,
-            htons(port),
-            static_cast<uint16_t>(txt_record.size()),
-            txt_record.empty() ? nullptr : txt_record.data(),
-            /*callback*/ nullptr,
-            /*context*/ nullptr);
-        if (err != kDNSServiceErr_NoError || ref == nullptr) return false;
-
-        std::lock_guard<std::mutex> lock(state_mutex_);
-        register_ref_ = ref;
-        register_running_.store(true);
-        register_thread_ = std::thread(&WindowsBonjourBackend::process_loop,
-                                       this, register_ref_, &register_running_);
-        return true;
-    }
-
-    void unregister_service() override {
-        DNSServiceRef ref = nullptr;
-        std::thread joiner;
-        {
-            std::lock_guard<std::mutex> lock(state_mutex_);
-            ref = register_ref_;
-            register_ref_ = nullptr;
-            register_running_.store(false);
-            joiner = std::move(register_thread_);
-        }
-        if (ref) api_.DNSServiceRefDeallocate(ref);
-        if (joiner.joinable()) joiner.join();
-    }
-
-private:
-    void stop_browse() {
-        DNSServiceRef ref = nullptr;
-        std::thread joiner;
-        {
-            std::lock_guard<std::mutex> lock(state_mutex_);
-            ref = browse_ref_;
-            browse_ref_ = nullptr;
-            browse_running_.store(false);
-            joiner = std::move(browse_thread_);
-            owner_ = nullptr;
-        }
-        if (ref) api_.DNSServiceRefDeallocate(ref);
-        if (joiner.joinable()) joiner.join();
-    }
-
-    static bool encode_txt_record(
-        const NetworkServiceDiscovery::TxtRecords& txt,
-        std::vector<unsigned char>& out) {
-        out.clear();
-        for (const auto& [k, v] : txt) {
-            std::string entry = k + "=" + v;
-            if (entry.size() > 255) return false;
-            out.push_back(static_cast<unsigned char>(entry.size()));
-            out.insert(out.end(), entry.begin(), entry.end());
-        }
-        return true;
-    }
-
-    static void process_loop(WindowsBonjourBackend* self,
-                             DNSServiceRef ref,
-                             std::atomic<bool>* running) {
-        // Mirror the macOS strategy: block on select() with a 250ms
-        // timeout so stop() can unwedge us promptly via
-        // DNSServiceRefDeallocate.
-        const SOCKET fd = self->api_.DNSServiceRefSockFD(ref);
-        if (fd == INVALID_SOCKET) return;
-        while (running->load()) {
-            fd_set fds;
-            FD_ZERO(&fds);
-            FD_SET(fd, &fds);
-            timeval tv;
-            tv.tv_sec = 0;
-            tv.tv_usec = 250 * 1000;
-            const int n = ::select(0, &fds, nullptr, nullptr, &tv);
-            if (n > 0 && FD_ISSET(fd, &fds)) {
-                if (self->api_.DNSServiceProcessResult(ref) != kDNSServiceErr_NoError)
-                    break;
-            } else if (n == SOCKET_ERROR) {
-                break;
-            }
-        }
-    }
-
-    struct ResolveContext {
-        WindowsBonjourBackend* self = nullptr;
-        std::string name;
-        std::string type;
-        std::string domain;
-    };
-
-    static void VELLUM_DNSSD_API browse_callback(
-        DNSServiceRef /*ref*/, DNSServiceFlags flags, uint32_t interface_index,
-        DNSServiceErrorType err, const char* name, const char* type,
-        const char* domain, void* context) {
-        if (err != kDNSServiceErr_NoError) return;
-        auto* self = static_cast<WindowsBonjourBackend*>(context);
-        NetworkServiceDiscovery* owner = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(self->state_mutex_);
-            owner = self->owner_;
-        }
-        if (!owner || !name || !type) return;
-
-        if ((flags & kDNSServiceFlagsAdd) == 0) {
-            NetworkServiceDiscovery::Service svc;
-            svc.name = name;
-            svc.type = type;
-            owner->notify_service_lost(svc);
-            return;
-        }
-
-        auto* ctx = new ResolveContext{self, std::string(name),
-                                       std::string(type),
-                                       std::string(domain ? domain : "")};
-        DNSServiceRef resolve_ref = nullptr;
-        const DNSServiceErrorType rerr = self->api_.DNSServiceResolve(
-            &resolve_ref,
-            /*flags*/ 0,
-            interface_index,
-            name,
-            type,
-            domain,
-            &WindowsBonjourBackend::resolve_callback,
-            ctx);
-        if (rerr != kDNSServiceErr_NoError || resolve_ref == nullptr) {
-            delete ctx;
-            return;
-        }
-
-        const SOCKET fd = self->api_.DNSServiceRefSockFD(resolve_ref);
-        if (fd != INVALID_SOCKET) {
-            fd_set fds;
-            FD_ZERO(&fds);
-            FD_SET(fd, &fds);
-            timeval tv;
-            tv.tv_sec = 2;
-            tv.tv_usec = 0;
-            if (::select(0, &fds, nullptr, nullptr, &tv) > 0 && FD_ISSET(fd, &fds))
-                self->api_.DNSServiceProcessResult(resolve_ref);
-        }
-        self->api_.DNSServiceRefDeallocate(resolve_ref);
-        delete ctx;
-    }
-
-    static void VELLUM_DNSSD_API resolve_callback(
-        DNSServiceRef /*ref*/, DNSServiceFlags /*flags*/,
-        uint32_t /*interface_index*/, DNSServiceErrorType err,
-        const char* /*fullname*/, const char* host_target,
-        uint16_t port_network_byte_order, uint16_t txt_len,
-        const unsigned char* txt_record, void* context) {
-        if (err != kDNSServiceErr_NoError) return;
-        auto* ctx = static_cast<ResolveContext*>(context);
-        if (!ctx || !ctx->self) return;
-        WindowsBonjourBackend* self = ctx->self;
-        NetworkServiceDiscovery* owner = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(self->state_mutex_);
-            owner = self->owner_;
-        }
-        if (!owner) return;
-
-        NetworkServiceDiscovery::Service svc;
-        svc.name = ctx->name;
-        svc.type = ctx->type;
-        svc.hostname = host_target ? host_target : "";
-        svc.port = ntohs(port_network_byte_order);
-        svc.txt_records = decode_txt_record(txt_record, txt_len);
-
-        if (!svc.hostname.empty()) {
-            addrinfo hints{};
-            hints.ai_family = AF_UNSPEC;
-            hints.ai_socktype = SOCK_STREAM;
-            addrinfo* res = nullptr;
-            if (::getaddrinfo(svc.hostname.c_str(), nullptr, &hints, &res) == 0
-                && res != nullptr) {
-                char buf[INET6_ADDRSTRLEN] = {0};
-                void* addr_ptr = nullptr;
-                if (res->ai_family == AF_INET) {
-                    addr_ptr = &reinterpret_cast<sockaddr_in*>(res->ai_addr)->sin_addr;
-                } else if (res->ai_family == AF_INET6) {
-                    addr_ptr = &reinterpret_cast<sockaddr_in6*>(res->ai_addr)->sin6_addr;
-                }
-                if (addr_ptr
-                    && ::inet_ntop(res->ai_family, addr_ptr, buf, sizeof(buf)) != nullptr) {
-                    svc.address = buf;
-                }
-                ::freeaddrinfo(res);
-            }
-        }
-
-        owner->notify_service_found(svc);
-    }
-
-    static NetworkServiceDiscovery::TxtRecords decode_txt_record(
-        const unsigned char* txt, uint16_t len) {
-        NetworkServiceDiscovery::TxtRecords out;
-        if (!txt || len == 0) return out;
-        uint16_t i = 0;
-        while (i < len) {
-            const uint8_t entry_len = txt[i++];
-            if (i + entry_len > len) break;
-            const std::string entry(
-                reinterpret_cast<const char*>(txt + i), entry_len);
-            i += entry_len;
-            const auto eq = entry.find('=');
-            if (eq == std::string::npos) {
-                out.emplace(entry, std::string{});
-            } else {
-                out.emplace(entry.substr(0, eq), entry.substr(eq + 1));
-            }
-        }
-        return out;
-    }
-
-    std::unique_ptr<vellum::runtime::DynamicLibrary> lib_;
-    DnsSdApi api_;
-
-    std::mutex state_mutex_;
-    NetworkServiceDiscovery* owner_ = nullptr;
-    std::string browse_type_;
-
-    DNSServiceRef browse_ref_ = nullptr;
-    std::atomic<bool> browse_running_{false};
-    std::thread browse_thread_;
-
-    DNSServiceRef register_ref_ = nullptr;
-    std::atomic<bool> register_running_{false};
-    std::thread register_thread_;
-};
-
-}  // namespace
-
-// Returns nullptr when dnssd.dll is not present (no Bonjour SDK
-// installed). install_default_backend then reports "no mDNS available"
-// to the caller — same contract as Linux when avahi-daemon isn't
-// running.
+// Returns nullptr when dnssd.dll is not present (no Bonjour SDK installed).
+// install_default_backend then reports "no mDNS available" to the caller, the
+// same contract as Linux when avahi-daemon is not running.
 std::unique_ptr<NetworkServiceDiscovery::Backend> make_windows_bonjour_backend() {
-    auto lib = std::make_unique<vellum::runtime::DynamicLibrary>();
-    if (!lib->open("dnssd.dll")) return nullptr;
-    DnsSdApi api;
-    if (!load_api(*lib, api)) return nullptr;
-    return std::make_unique<WindowsBonjourBackend>(std::move(lib), api);
+    auto lib = std::make_shared<vellum::runtime::DynamicLibrary>();
+    if (!lib->open("dnssd.dll"))
+        return nullptr;
+    detail::dnssd::Api api;
+    SockFd sock_fd = nullptr;
+    if (!load_api(*lib, api, sock_fd))
+        return nullptr;
+    api.wait_readable = [sock_fd](DNSServiceRef ref, int timeout_ms) {
+        return wait_on_socket(sock_fd, ref, timeout_ms);
+    };
+    api.address_of = &address_of;
+    return detail::dnssd::make_backend(std::move(api), std::move(lib));
 }
 
-}  // namespace vellum::events
+} // namespace vellum::events
 
-#endif  // _WIN32
+#endif // _WIN32
