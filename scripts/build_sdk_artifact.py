@@ -759,6 +759,10 @@ def normalize_pe_binary(path: Path, relative: str, commit: str, target: str) -> 
         raise ArtifactError(f"installed PE file has a malformed section table: {path}")
     sections = [struct.unpack_from("<IIII", data, section_table + index * 40 + 8)
                 for index in range(section_count)]
+    if directory_count > 4 and any(struct.unpack_from("<II", data, optional + 112 + 4 * 8)):
+        # A signed image is someone else's binary; rewriting it would break
+        # its Authenticode signature.
+        raise ArtifactError(f"installed PE file carries a signature and is not Vellum's to rewrite: {path}")
 
     def file_offset(rva: int, size: int) -> int:
         for virtual_size, address, raw_size, raw_offset in sections:
@@ -810,6 +814,12 @@ def normalize_native_binaries(install_tree: Path, commit: str, target: str) -> l
     if operating_system not in ("linux", "windows"):
         raise ArtifactError(f"no ELF or PE normalization for target {target!r}")
     target_architecture(target)
+    if operating_system == "windows":
+        # The CodeView GUID is rewritten, so a shipped PDB would no longer
+        # match its image.
+        if pdbs := sorted(path.relative_to(install_tree).as_posix()
+                          for path in install_tree.rglob("*.pdb")):
+            raise ArtifactError(f"{target} install tree carries program databases: {', '.join(pdbs)}")
     normalized = []
     for path in sorted(install_tree.rglob("*"), key=lambda item: item.as_posix()):
         if path.is_symlink() or not path.is_file():

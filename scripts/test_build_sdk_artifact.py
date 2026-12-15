@@ -384,6 +384,12 @@ class NormalizePe(unittest.TestCase):
         with self.assertRaisesRegex(builder.ArtifactError, "PE32\\+"):
             self.normalized(make_pe(magic=0x10B))
 
+    def test_a_signed_file_is_refused(self):
+        data = bytearray(make_pe())
+        struct.pack_into("<II", data, 0x58 + 112 + 4 * 8, 0x300, 0x100)
+        with self.assertRaisesRegex(builder.ArtifactError, "carries a signature"):
+            self.normalized(bytes(data))
+
     def test_a_malformed_codeview_record_is_refused(self):
         data = bytearray(make_pe())
         data[0x280:0x284] = b"NB10"
@@ -409,6 +415,13 @@ class NormalizeNativeBinaries(unittest.TestCase):
                 write(Path(text), relative, data)
                 with self.assertRaisesRegex(builder.ArtifactError, "carries an? (ELF|PE) file"):
                     builder.normalize_native_binaries(Path(text), COMMIT, target)
+
+    def test_a_windows_tree_with_a_program_database_is_refused(self):
+        with tempfile.TemporaryDirectory() as text:
+            write(Path(text), "bin/vellum-gpu.dll", make_pe())
+            touch(Path(text), "bin/vellum-gpu.pdb")
+            with self.assertRaisesRegex(builder.ArtifactError, "program databases: bin/vellum-gpu.pdb"):
+                builder.normalize_native_binaries(Path(text), COMMIT, "windows-x64")
 
     def test_a_target_without_elf_or_pe_binaries_is_refused(self):
         for target in ("darwin-arm64", "linux-riscv64"):
