@@ -1881,6 +1881,12 @@
       "pulp_commits": [
         "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
       ],
+      "framework_path": "framework/core/view/src/widget_bridge/gpu_error_scopes.cpp",
+      "change": "scoped",
+      "target": "pulp-view-script",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
       "framework_blob": null,
       "platforms": [
         "macos-arm64",
@@ -2482,6 +2488,7 @@
         "windows-arm64"
       ],
       "reason": "Skia raster screenshot backend for Linux and Windows, with Pulp build switches under their Vellum spellings."
+      "reason": "Compile the script-visible WebGPU error scopes beside gpu_api.cpp, which calls them, on Linux and Windows as on macOS."
     }
   ]
 }
