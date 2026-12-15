@@ -1366,6 +1366,17 @@ else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES host_run_loop_test.cpp)
 endif()
 
+# The same scope and timer on Windows with no host loop registered: a message-only
+# window on the creating thread (main_thread_win32.cpp), pumped by the test.
+if(WIN32 AND TARGET Vellum::MirrorFoundation)
+    vellum_add_framework_test(win32-main-thread
+        SOURCES win32_main_thread_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    set_tests_properties(vellum.framework.win32-main-thread PROPERTIES TIMEOUT 60)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES win32_main_thread_test.cpp)
+endif()
+
 # Every test file here must be registered above. A test file that no
 # vellum_add_framework_test() names would build nothing and run nothing while
 # the lane stays green, so configure refuses it.

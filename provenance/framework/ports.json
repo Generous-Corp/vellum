@@ -2190,6 +2190,48 @@
         "linux-x64"
       ],
       "reason": "MainThreadScope and MainThreadTimer where the main thread is a host's, ported from Pulp core/platform/src/main_thread_host.cpp at 1caff65075: scopes and timers run through the HostRunLoop an adapter registers. Native because its local wake-pipe macro is respelled VELLUM_ and two comment lines no longer name plug-in SDKs, so the framework name debt does not rise. Windows joins with its message-window fallback."
+    },
+    {
+      "framework_path": "framework/core/platform/src/main_thread_win32.cpp",
+      "change": "added",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/main_thread_win32.cpp",
+      "pulp_commits": [
+        "1caff65075ae3c1fd32fe5bd40b43c8f0c59fe43",
+        "3a5e1b4e7d67fac85c5ff37f156d13b1b0b48099"
+      ],
+      "framework_blob": "bc59cdd0cd7bbc3b77dbdb4889a7d191fbdaa89b",
+      "platforms": [
+        "windows-x64"
+      ],
+      "reason": "Windows message-window fallback behind the main-thread scope and timer when no host run loop is registered."
+    },
+    {
+      "framework_path": "framework/core/platform/src/main_thread_win32.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/main_thread_win32.hpp",
+      "pulp_commits": [
+        "1caff65075ae3c1fd32fe5bd40b43c8f0c59fe43"
+      ],
+      "framework_blob": "0326a5959e3cd7104b80f19cd8cfa6a96c3f7c8d",
+      "reason": "Declares the Windows message-window fallback loop that main_thread_win32.cpp defines and main_thread_host.cpp drives."
+    },
+    {
+      "framework_path": "framework/core/platform/src/main_thread_host.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "linux-x64",
+        "windows-x64"
+      ],
+      "reason": "Pulp compiles the host run-loop source on Windows too, where it falls back to the message window when no host loop is registered."
     }
   ]
 }
