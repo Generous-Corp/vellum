@@ -341,6 +341,11 @@ class SymbolInspection(unittest.TestCase):
             "FLAGS -I": "  INCLUDES = -Iframework/core/include\n  FLAGS = -O2 -Igraphics/include\n",
             "separated -I": "  INCLUDES = -I graphics/include\n",
             "-isystem": "  FLAGS = -isystem graphics/include\n",
+            "joined -isystem": "  FLAGS = -isystemgraphics/include\n",
+            "-iquote": "  FLAGS = -iquote graphics/include\n",
+            "joined -iquote": "  FLAGS = -iquotegraphics/include\n",
+            "-idirafter": "  FLAGS = -idirafter graphics/include\n",
+            "joined -idirafter": "  FLAGS = -idiraftergraphics/include\n",
             "wrapped": "  INCLUDES = -Ia $\n      -Igraphics/include\n",
         }.items():
             with self.subTest(case=label):
@@ -352,6 +357,12 @@ class SymbolInspection(unittest.TestCase):
         # Controls: no renderer path, and a path that only looks similar.
         self.assertEqual(errors("  INCLUDES = -Iframework/core/include -Igraphics/include_not\n"), [])
         self.assertEqual(errors("  INCLUDES = -Iframework/core/include\n  FLAGS = -O2\n"), [])
+        for form in ("-isystemframework/core/include", "-iquoteframework/core/include",
+                     "-idirafterframework/core/include", "-isystem framework/core/include"):
+            with self.subTest(control=form):
+                self.assertEqual(errors(f"  FLAGS = {form}\n"), [])
+        # -isystem-after is a different option, not -isystem with a directory named -after.
+        self.assertTrue(any("cannot read" in e for e in errors("  FLAGS = -isystem-after graphics/include\n")))
 
 
 PIN = {"version": "v57.2", "sha256": "c" * 64}

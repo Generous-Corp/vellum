@@ -189,7 +189,8 @@ DEFINE_BODY = re.compile(r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:=(?P<value>.*))?",
 # response file, anything forwarded to the preprocessor, a forced include or a
 # macro file, -undef. Refusing them is the contract, not a gap to patch later.
 REFUSED_FORMS = re.compile(
-    r"^(?:@.*|-Wp,.*|-Xclang|-Xpreprocessor|-imacros.*|-include.*|-undef|-Wl,.*@.*)$")
+    r"^(?:@.*|-Wp,.*|-Xclang|-Xpreprocessor|-imacros.*|-include.*|-undef|-Wl,.*@.*"
+    r"|-isystem-after.*)$")
 INCLUDE_SEPARATED = ("-isystem", "-iquote", "-idirafter")
 
 
@@ -300,6 +301,11 @@ def parse_arguments(arguments: str) -> Arguments:
             macros.append((token[2:], None))
         elif token.startswith("-I"):
             includes.append(token[2:])
+        else:
+            for option in INCLUDE_SEPARATED:
+                if token.startswith(option) and len(token) > len(option):
+                    includes.append(token[len(option):])  # the joined form: -isystemDIR
+                    break
     return Arguments(macros, includes)
 
 
