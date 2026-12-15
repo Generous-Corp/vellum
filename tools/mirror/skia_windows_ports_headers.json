@@ -1,0 +1,29 @@
+{
+  "schema": "vellum.skia-ports-headers.v1",
+  "platform": "windows-x64",
+  "archive_asset": "skia-build-win-x64-gpu-release.zip",
+  "archive_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
+  "note": "include/ports headers in the locked archive, listed from its central directory; update with the lock.",
+  "include_ports": [
+    "SkCFObject.h",
+    "SkFontConfigInterface.h",
+    "SkFontMgr_FontConfigInterface.h",
+    "SkFontMgr_Fontations.h",
+    "SkFontMgr_android.h",
+    "SkFontMgr_android_ndk.h",
+    "SkFontMgr_data.h",
+    "SkFontMgr_directory.h",
+    "SkFontMgr_empty.h",
+    "SkFontMgr_fontconfig.h",
+    "SkFontMgr_fuchsia.h",
+    "SkFontMgr_mac_ct.h",
+    "SkFontScanner_Fontations.h",
+    "SkFontScanner_FreeType.h",
+    "SkImageGeneratorCG.h",
+    "SkImageGeneratorNDK.h",
+    "SkImageGeneratorWIC.h",
+    "SkTypeface_fontations.h",
+    "SkTypeface_mac.h",
+    "SkTypeface_win.h"
+  ]
+}
