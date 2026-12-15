@@ -1730,6 +1730,29 @@
         "65e6e85c244250fd0163cafe81707fb12c7792dd"
       ],
       "framework_blob": "2db1934c316cf3c6597cf644b6fac2f51b480fc3",
+      "framework_path": "framework/core/state/include/vellum/state/preset_program_map.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/preset_program_map.hpp",
+      "pulp_commits": [
+        "824e2c42167a1661b0f25dd96d16d95089eda682",
+        "f5170f669a4350e689ec014392b59d0d388c1797"
+      ],
+      "framework_blob": "428e517e7645774b7ae5f9398506f2829bc1c604",
+      "reason": "Declares the preset program map preset_program_map.cpp defines."
+    },
+    {
+      "framework_path": "framework/core/state/src/preset_program_map.cpp",
+      "change": "added",
+      "target": "pulp-state",
+      "origin": "pulp",
+      "pulp_path": "core/state/src/preset_program_map.cpp",
+      "pulp_commits": [
+        "824e2c42167a1661b0f25dd96d16d95089eda682",
+        "f5170f669a4350e689ec014392b59d0d388c1797"
+      ],
+      "framework_blob": "9e1b8934ab30d92833c13d00def50ec89afdfca3",
       "platforms": [
         "linux-x64",
         "linux-arm64",
@@ -2079,6 +2102,7 @@
       ],
       "framework_blob": "3cf680637bfe79e846684c345f03ece860f6723b",
       "reason": "Interaction router the Linux and Windows foundation closures list."
+      "reason": "Preset program map the state unit compiles on Linux and Windows."
     }
   ]
 }
