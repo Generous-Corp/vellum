@@ -20,9 +20,15 @@ def branch_calls_the_export_list(text: str, branch_start: str, branch_end: str, 
 
 
 def mirror_branches(text: str) -> dict[str, bool]:
+    call = "vellum_mirror_windows_export_def(vellum-skia-dawn-provider"
+    skia = text[text.index("    elseif(_skia)"):text.index("    else()\n        target_link_libraries")]
+    loop_end = text.index("endforeach()\n\n", text.index("    elseif(_skia)"))
     return {
-        "skia provider": branch_calls_the_export_list(text, "    elseif(_skia)", "    else()\n        target_link_libraries",
-                                                      "vellum-skia-dawn-provider"),
+        # Each Skia unit only collects its archives: a second add_custom_command
+        # for the one provider output is a configure error (hosted run 49603163221).
+        "skia units collect, never call": "_vellum_provider_export_targets ${_provider_whole}" in skia
+        and call not in skia,
+        "provider list made once after the loop": text.count(call) == 1 and text.index(call) > loop_end,
         "unit image": branch_calls_the_export_list(text, "    else()\n        target_link_libraries",
                                                    "    # VELLUM_ENABLE_TRACING: the runtime target holds", '"${_image}"'),
     }
@@ -31,7 +37,8 @@ def mirror_branches(text: str) -> dict[str, bool]:
 class MirrorWindowsExportsTest(unittest.TestCase):
     def test_every_unit_image_and_the_skia_provider_get_a_generated_export_list(self) -> None:
         self.assertEqual(mirror_branches(CMAKE.read_text(encoding="utf-8")),
-                         {"skia provider": True, "unit image": True})
+                         {"skia units collect, never call": True,
+                          "provider list made once after the loop": True, "unit image": True})
 
     def test_the_function_attaches_a_def_built_by_windows_exports(self) -> None:
         text = FUNCTION.read_text(encoding="utf-8")
@@ -46,12 +53,15 @@ class MirrorWindowsExportsTest(unittest.TestCase):
         # The image has no objects of its own, so that property exports nothing.
         self.assertNotIn("WINDOWS_EXPORT_ALL_SYMBOLS", CMAKE.read_text(encoding="utf-8"))
 
-    def test_the_check_refuses_a_branch_without_the_generated_list(self) -> None:
-        # Control: the Skia branch as it was before the fix.
-        text = ("    elseif(_skia)\n        if(WIN32)\n        endif()\n    else()\n        target_link_libraries(a)\n"
-                '        if(WIN32)\n            vellum_mirror_windows_export_def("${_image}" n)\n        endif()\n'
-                "    # VELLUM_ENABLE_TRACING: the runtime target holds\n")
-        self.assertEqual(mirror_branches(text), {"skia provider": False, "unit image": True})
+    def test_the_check_refuses_the_per_unit_provider_call(self) -> None:
+        # Control: the first repair called the function once per Skia unit.
+        text = ("    elseif(_skia)\n        vellum_mirror_windows_export_def(vellum-skia-dawn-provider x)\n"
+                "    else()\n        target_link_libraries(a)\n        if(WIN32)\n"
+                '            vellum_mirror_windows_export_def("${_image}" n)\n        endif()\n'
+                "    # VELLUM_ENABLE_TRACING: the runtime target holds\nendforeach()\n\n# Service discovery\n")
+        result = mirror_branches(text)
+        self.assertFalse(result["skia units collect, never call"])
+        self.assertFalse(result["provider list made once after the loop"])
 
 
 if __name__ == "__main__":
