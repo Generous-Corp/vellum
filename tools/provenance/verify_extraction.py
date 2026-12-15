@@ -1754,6 +1754,80 @@ def framework_ports_history_errors(root: Path, ports) -> list[str]:
     return []
 
 
+def framework_row_files_at_base(root: Path, base: str, ports) -> tuple[dict[str, bytes], list[str]]:
+    """{file name: bytes} for ports.d/ at the history base; a failed read is an error, never "no files"."""
+    listed = subprocess.run(["git", "-C", str(root), "ls-tree", "-z", f"{base}:{ports.ROW_DIR}"],
+                            capture_output=True, check=False)
+    if listed.returncode != 0:
+        present = subprocess.run(["git", "-C", str(root), "ls-tree", base, "--", ports.ROW_DIR],
+                                 capture_output=True, check=False)
+        if present.returncode == 0 and not present.stdout.strip():
+            return {}, []  # no row files at the base
+        return {}, [f"{ports.ROW_DIR}: cannot list it at the history base {base}"]
+    files: dict[str, bytes] = {}
+    for record in listed.stdout.decode("utf-8", errors="surrogateescape").split("\0"):
+        if not record:
+            continue
+        meta, name = record.split("\t", 1)
+        mode, kind, _ = meta.split(" ")
+        if kind != "blob" or mode not in ("100644", "100755"):
+            return {}, [f"{ports.ROW_DIR}/{name}: not a regular file at the history base {base}"]
+        shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{ports.ROW_DIR}/{name}"],
+                               capture_output=True, check=False)
+        if shown.returncode != 0:
+            return {}, [f"{ports.ROW_DIR}/{name}: cannot read it at the history base {base}"]
+        files[name] = shown.stdout
+    return files, []
+
+
+def framework_row_files_history_errors(root: Path, ports) -> list[str]:
+    """Append-only for ports.d/: every row file at the history base is still here, byte for byte."""
+    base, base_error = load_mirror_export_verifier().history_base(root)
+    if base_error or base is None:
+        return []  # the ledger's history check reports an unavailable base
+    landed, read_errors = framework_row_files_at_base(root, base, ports)
+    if read_errors:
+        return read_errors
+    head, _ = ports.read_row_files(root)  # head errors are the loader's, reported with the file set
+    gone = sorted(name for name in landed if name not in head)
+    edited = sorted(name for name in landed if name in head and head[name] != landed[name])
+    errors = [f"{ports.ROW_DIR}/{name}: present at the merge base and removed or renamed; row files are "
+              "append-only" for name in gone]
+    errors += [f"{ports.ROW_DIR}/{name}: edited after it landed; row files are append-only" for name in edited]
+    return errors
+
+
+def framework_ports_base_entries(root: Path, ports) -> tuple[list[tuple[str, dict]], list[str]]:
+    """Every row the history base holds, with its id, in the base's replay order; none without a base."""
+    base, base_error = load_mirror_export_verifier().history_base(root)
+    if base_error or base is None:
+        return [], []
+    shown, read_error = read_at_history_base(root, base, FRAMEWORK_PORTS)
+    if read_error:
+        return [], [read_error]
+    ledger = ports.parse(shown.decode("utf-8", errors="replace"))[0] if shown is not None else []
+    files, file_errors = framework_row_files_at_base(root, base, ports)
+    if file_errors:
+        return [], file_errors
+    row_files, _ = ports.parse_row_files(files)
+    return ports.entries_of(ledger, row_files), []
+
+
+def framework_ports_ordered(root: Path, ports, entries: list[tuple[str, dict]]) -> tuple[list[dict], int]:
+    """(rows, landed): this checkout's rows with the ones the history base holds first, in the base's order.
+
+    Row files sort by path, so a row file a later change adds can sort before
+    one that already landed. Replay judges each path on its own and keeps each
+    path's own order, so moving the landed rows to the front changes no
+    result, and the checks keyed on "the first `landed` rows" keep their meaning.
+    """
+    base_entries, _ = framework_ports_base_entries(root, ports)  # an unreadable base is the history check's
+    order = {ident: index for index, (ident, _) in enumerate(base_entries)}
+    landed = sorted((entry for entry in entries if entry[0] in order), key=lambda entry: order[entry[0]])
+    appended = [entry for entry in entries if entry[0] not in order]
+    return [row for _, row in landed + appended], len(landed)
+
+
 # A change that gives a Pulp-origin file another origin fails on every event, judged against the event's base
 # (VELLUM_GIT_BASE: a pull request's base, a merge group's base_sha). There is no waiver label: a genuine
 # owner-approved change goes through an owner decision with a ruleset bypass. The one exception is the push
@@ -1773,14 +1847,13 @@ def framework_ports_origin_errors(root: Path, ports, transferred: set[str]) -> l
     base, base_error = load_mirror_export_verifier().history_base(root)
     if base_error or base is None:
         return []  # the history check reports an unavailable base
-    try:
-        rows = json.loads((root / FRAMEWORK_PORTS).read_text(encoding="utf-8"))["rows"]
-    except (OSError, ValueError, KeyError, TypeError):
+    rows, row_errors = ports.load(root)
+    if row_errors:
         return []  # reported by the ledger's own reading
-    shown, read_error = read_at_history_base(root, base, FRAMEWORK_PORTS)
-    if read_error:
-        return [read_error]  # an unreadable base names no landed origins to hold rows to
-    landed = ports.parse(shown.decode("utf-8", errors="replace"))[0] if shown is not None else []
+    base_entries, read_errors = framework_ports_base_entries(root, ports)
+    if read_errors:
+        return read_errors  # an unreadable base names no landed origins to hold rows to
+    landed = [row for _, row in base_entries]
     pulp_paths = set(transferred) | {row["framework_path"] for row in landed if row.get("origin") == "pulp"}
     # Only a row this change adds or edits can move a file; a removal row
     # changes the file set while leaving the removed file's origin intact.
@@ -1793,18 +1866,6 @@ def framework_ports_origin_errors(root: Path, ports, transferred: set[str]) -> l
     return [f"{FRAMEWORK_PORTS}: origin is not `pulp` for {len(moved)} path(s) that came from Pulp ({moved[:5]}); "
             "a Pulp-origin file stays Pulp's and is changed in Pulp; an owner-approved exception needs an owner "
             "decision with a ruleset bypass"]
-
-
-def framework_ports_landed(root: Path, ports) -> int:
-    """How many ledger rows the history base already holds; 0 when there is no base or no ledger there."""
-    base, base_error = load_mirror_export_verifier().history_base(root)
-    if base_error or base is None:
-        return 0
-    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{FRAMEWORK_PORTS}"],
-                           capture_output=True, check=False)
-    if shown.returncode != 0:
-        return 0
-    return len(ports.parse(shown.stdout.decode("utf-8", errors="replace"))[0])
 
 
 def framework_ports_joining_errors(root: Path, rows: list[dict], added: dict[str, dict], landed: int) -> list[str]:
@@ -2077,6 +2138,7 @@ def framework_ports_state(root: Path, transferred: set[str], pulp_root: Path | N
     ports = load_framework_ports()
     expected, added, removed, errors = ports.file_set(root, transferred)
     errors = errors + framework_ports_history_errors(root, ports)
+    errors = errors + framework_row_files_history_errors(root, ports)
     errors = errors + framework_ports_origin_errors(root, ports, transferred)
     errors = errors + framework_ports_native_errors(root, added, pulp_root)
     # The origin ledger's own history is judged even when no native row asks it to clear anything.
@@ -2088,9 +2150,19 @@ def framework_ports_state(root: Path, transferred: set[str], pulp_root: Path | N
     declared, unit_errors = ports.declared_units(root, added, scopes)
     errors = errors + unit_errors
     checks["framework_units_declared"] = [target["name"] for target in declared]
-    rows, row_errors = ports.load(root)
+    entries, row_errors = ports.load_entries(root)
+    rows, landed = framework_ports_ordered(root, ports, entries) if not row_errors else ([], 0)
     if not row_errors:
-        errors.extend(framework_ports_joining_errors(root, rows, added, framework_ports_landed(root, ports)))
+        errors.extend(framework_ports_joining_errors(root, rows, added, landed))
+        # Rows appended to ports.json still pass while pull requests that append there are open, but a
+        # new row belongs in its own ports.d/ file, which a concurrent port cannot conflict with.
+        base_ids = {ident for ident, _ in framework_ports_base_entries(root, ports)[0]}
+        grown = [ident for ident, _ in entries if ident.startswith(f"{FRAMEWORK_PORTS} ") and ident not in base_ids]
+        checks["framework_ports_ledger_appended"] = len(grown)
+        if grown:
+            print(f"warning: {FRAMEWORK_PORTS}: {len(grown)} row(s) appended; write each new row to its own "
+                  f"{ports.ROW_DIR}/ file instead (python3 tools/mirror/framework_ports.py name <framework_path>)",
+                  file=sys.stderr)
     pulp_rows = [row for row in rows if row["origin"] == "pulp"] if not row_errors else []
     if not pulp_rows:
         checks["framework_ports_proved"] = not row_errors
@@ -2104,7 +2176,6 @@ def framework_ports_state(root: Path, transferred: set[str], pulp_root: Path | N
     errors.extend(table_errors)
     base, base_table, base_errors = framework_respell_base_table(root)
     errors.extend(base_errors)
-    landed = framework_ports_landed(root, ports) if not row_errors else 0
     landed_rows = [row for row in rows[:landed] if row["origin"] == "pulp" and row["change"] == "added"]
     appended_rows = [row for row in rows[landed:] if row["origin"] == "pulp" and row["change"] == "added"]
     # Each ported source's Pulp bytes after the rename, when a Pulp checkout

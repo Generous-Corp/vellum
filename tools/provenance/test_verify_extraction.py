@@ -1428,6 +1428,112 @@ class VerifyExtractionTests(unittest.TestCase):
             self.write_ports(root, [first_row, self.ports_row(self.PORTED, "removed")])
             self.assertEqual(self.ports_verdict(root)[0], [])
 
+    def write_row_file(self, root: Path, row: dict, n: int = 1) -> Path:
+        ports = verify_extraction.load_framework_ports()
+        path = root / ports.ROW_DIR / ports.row_file_name(row["framework_path"], n)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(row), encoding="utf-8")
+        return path
+
+    def row_file_verdict(self, root: Path) -> list[str]:
+        """verify_framework's errors about the file set, the ledger and its row files."""
+        ports = verify_extraction.load_framework_ports()
+        errors, _ = verify_extraction.verify_framework(root, None, "origin/main", defer_identity=True)
+        return [e for e in errors if "file set" in e or verify_extraction.FRAMEWORK_PORTS in e or ports.ROW_DIR in e]
+
+    def test_row_files_are_append_only(self) -> None:
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            second = "framework/core/a/src/second.cpp"
+            self.framework_fixture(root, {"framework/core/a/src/a.cpp": b"int a;\n", self.PORTED: b"int n;\n"})
+            record = json.loads((root / verify_extraction.FRAMEWORK_TRANSFER_RECORD).read_text(encoding="utf-8"))
+            record["records"] = [r for r in record["records"] if r["framework_path"].endswith("/a.cpp")]
+            (root / verify_extraction.FRAMEWORK_TRANSFER_RECORD).write_text(json.dumps(record), encoding="utf-8")
+            landed = self.write_row_file(root, self.ports_row(self.PORTED))
+            base = self.git_commit_all(root, "a port landed as a row file")
+            os.environ["VELLUM_GIT_BASE"] = base
+            append_only = "row files are append-only"
+            # Control: the landed row file, unchanged, passes.
+            self.assertEqual(self.row_file_verdict(root), [])
+            # Adding a row file, with its file, passes.
+            (root / second).write_bytes(b"int s;\n")
+            added = self.write_row_file(root, self.ports_row(second))
+            self.assertEqual(self.row_file_verdict(root), [])
+            # Editing a landed row file fails, even when only its bytes change.
+            text = landed.read_text(encoding="utf-8")
+            for edited in (json.dumps(dict(self.ports_row(self.PORTED), reason="rewritten")), text + "\n"):
+                landed.write_text(edited, encoding="utf-8")
+                errors = self.row_file_verdict(root)
+                self.assertTrue(any(append_only in e for e in errors), errors)
+            landed.write_text(text, encoding="utf-8")
+            # Deleting it with its file fails, though the file set then agrees.
+            landed.unlink()
+            (root / self.PORTED).unlink()
+            errors = self.row_file_verdict(root)
+            self.assertTrue(any("removed or renamed" in e for e in errors), errors)
+            # So does renaming it.
+            (root / self.PORTED).write_bytes(b"int n;\n")
+            landed.parent.joinpath("renamed.json").write_text(text, encoding="utf-8")
+            self.assertTrue(any("removed or renamed" in e for e in self.row_file_verdict(root)))
+            landed.parent.joinpath("renamed.json").unlink()
+            landed.write_text(text, encoding="utf-8")
+            # The recorded way to take the file out is a second row file.
+            added.unlink()
+            (root / second).unlink()
+            (root / self.PORTED).unlink()
+            self.write_row_file(root, self.ports_row(self.PORTED, "removed"), 2)
+            self.assertEqual(self.row_file_verdict(root), [])
+
+    def test_ports_json_still_accepts_appended_rows_beside_row_files(self) -> None:
+        # Open pull requests that append to ports.json must not need another merge of main.
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            second = "framework/core/a/src/second.cpp"
+            self.framework_fixture(root, {"framework/core/a/src/a.cpp": b"int a;\n", self.PORTED: b"int n;\n"})
+            record = json.loads((root / verify_extraction.FRAMEWORK_TRANSFER_RECORD).read_text(encoding="utf-8"))
+            record["records"] = [r for r in record["records"] if r["framework_path"].endswith("/a.cpp")]
+            (root / verify_extraction.FRAMEWORK_TRANSFER_RECORD).write_text(json.dumps(record), encoding="utf-8")
+            self.write_ports(root, [self.ports_row(self.PORTED)])
+            os.environ["VELLUM_GIT_BASE"] = self.git_commit_all(root, "a landed ledger row")
+            (root / second).write_bytes(b"int s;\n")
+            self.write_ports(root, [self.ports_row(self.PORTED), self.ports_row(second)])
+            errors, checks = verify_extraction.verify_framework(root, None, "origin/main", defer_identity=True)
+            self.assertEqual([e for e in errors if "ports" in e or "file set" in e], [])
+            self.assertEqual(checks["framework_ports_ledger_appended"], 1)
+            # A row file for the same path as an appended ledger row is a second add, and fails.
+            self.write_row_file(root, self.ports_row(second))
+            self.assertTrue(any("already added" in e for e in self.row_file_verdict(root)))
+
+    def test_a_new_row_file_that_sorts_before_a_landed_one_is_judged_as_new(self) -> None:
+        # Row files sort by path, so a later port can sort first. The joining
+        # blob check must still treat it as appended, and the landed row as landed.
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            early, late = "framework/core/a/src/aa_early.cpp", "framework/core/a/src/zz_late.cpp"
+            self.framework_fixture(root, {"framework/core/a/src/a.cpp": b"int a;\n", late: b"int z;\n"})
+            record = json.loads((root / verify_extraction.FRAMEWORK_TRANSFER_RECORD).read_text(encoding="utf-8"))
+            record["records"] = [r for r in record["records"] if r["framework_path"].endswith("/a.cpp")]
+            (root / verify_extraction.FRAMEWORK_TRANSFER_RECORD).write_text(json.dumps(record), encoding="utf-8")
+            self.write_row_file(root, self.ports_row(late))
+            os.environ["VELLUM_GIT_BASE"] = self.git_commit_all(root, "a landed row file")
+            (root / early).write_bytes(b"int e;\n")
+            right = verify_extraction.git_blob_sha(b"int e;\n")
+            row = self.ports_row(early, commits=["c" * 40], blob=right)
+            self.write_row_file(root, row)
+            ports = verify_extraction.load_framework_ports()
+            entries, errors = ports.load_entries(root)
+            self.assertEqual(errors, [])
+            self.assertEqual([r["framework_path"] for _, r in entries], [early, late])  # sorts first
+            rows, landed = verify_extraction.framework_ports_ordered(root, ports, entries)
+            self.assertEqual(([r["framework_path"] for r in rows], landed), ([late, early], 1))
+            self.assertEqual(self.row_file_verdict(root), [])
+            # Control: the same row with a wrong blob is refused as a joining file.
+            self.write_row_file(root, dict(row, framework_blob="d" * 40))
+            self.assertTrue(any("joins as Pulp" in e for e in self.row_file_verdict(root)))
+
     def write_ports_v2(self, root: Path, rows: list[dict]) -> None:
         path = root / verify_extraction.FRAMEWORK_PORTS
         path.parent.mkdir(parents=True, exist_ok=True)
