@@ -549,5 +549,24 @@ class PlatformScopeTest(unittest.TestCase):
         self.assertTrue(any("needs schema" in e for e in fp.parse_units(v1)[1]))
 
 
+class CheckedInLedgerIsAppendOnlyTest(unittest.TestCase):
+    """The judge's append-only rule, run before CI: the ledger parses and keeps the merge base's rows first."""
+
+    def test_the_checked_in_ledger_parses_and_is_append_only_against_origin_main(self) -> None:
+        import subprocess
+        import sys
+        root = HERE.parents[1]
+        text = (root / fp.LEDGER).read_text(encoding="utf-8")
+        self.assertEqual(fp.parse(text)[1], [], "the ledger must parse; if a merge broke it, run "
+                         "tools/mirror/ports_ledger_merge.py --merge --write")
+        probe = subprocess.run(["git", "-C", str(root), "merge-base", "HEAD", "origin/main"],
+                               capture_output=True, text=True, check=False)
+        if probe.returncode:
+            self.skipTest("no origin/main to compare against")
+        done = subprocess.run([sys.executable, str(HERE / "ports_ledger_merge.py"), "--root", str(root), "--check"],
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
