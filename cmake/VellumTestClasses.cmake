@@ -115,3 +115,18 @@ function(vellum_apply_test_classes manifest)
             "scripts/ctest_classes.json:\n${_report}")
     endif()
 endfunction()
+
+# ctest runs every registered test with VELLUM_TEST_OFFSCREEN=1, so window hosts
+# and test fixtures that follow platform/test_visibility.hpp never put a window
+# on the screen. A person watching a run sets VELLUM_TEST_SHOW_WINDOWS=1, which
+# the helpers honour over it.
+function(vellum_apply_test_offscreen)
+    _vellum_collect_directories("${CMAKE_CURRENT_SOURCE_DIR}" _directories)
+    foreach(_directory IN LISTS _directories)
+        get_property(_tests DIRECTORY "${_directory}" PROPERTY TESTS)
+        foreach(_test IN LISTS _tests)
+            set_property(TEST "${_test}" DIRECTORY "${_directory}"
+                APPEND PROPERTY ENVIRONMENT "VELLUM_TEST_OFFSCREEN=1")
+        endforeach()
+    endforeach()
+endfunction()

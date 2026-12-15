@@ -147,6 +147,8 @@ class CapabilitySet {
     /// Parse a declared-capability name list (from the signed manifest). Returns
     /// false if any token is unknown (fail closed: reject the whole set).
     static bool parse(const std::vector<std::string>& names, CapabilitySet& out) {
+        // Whatever the caller's set held, a parse that fails leaves nothing granted.
+        out = CapabilitySet{};
         CapabilitySet s;
         for (const auto& n : names) {
             ReloadCapability c;
