@@ -46,7 +46,16 @@ function(vellum_mirror_windows_export_def image library_name reserved)
         list(PREPEND c_api_args --c-api-prefix "${ARG_C_API_PREFIX}")
     endif()
     get_filename_component(linker_dir "${CMAKE_LINKER}" DIRECTORY)
-    find_program(VELLUM_DUMPBIN dumpbin HINTS "${linker_dir}" REQUIRED)
+    find_program(VELLUM_DUMPBIN dumpbin HINTS "${linker_dir}")
+    if(NOT VELLUM_DUMPBIN)
+        if(CMAKE_HOST_WIN32)
+            message(FATAL_ERROR "dumpbin not found next to the linker (${linker_dir}); "
+                "it lists the symbols each Windows mirror image exports")
+        endif()
+        # Configuring for Windows from another host (the platform probe does):
+        # nothing builds here, so the tool is named and resolved when it runs.
+        set(VELLUM_DUMPBIN dumpbin)
+    endif()
     set(export_def "${CMAKE_CURRENT_BINARY_DIR}/${image}.def")
     add_custom_command(OUTPUT "${export_def}"
         COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/mirror/windows_exports.py"
