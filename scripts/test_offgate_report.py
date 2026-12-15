@@ -166,6 +166,40 @@ class PlanTests(unittest.TestCase):
             issue["pull_request"] = {}
         self.assertEqual(ops(og.plan(fixture["input"], fixture["open_issues"])), ["ensure_labels", "create"])
 
+    def test_the_issue_listing_never_returns_a_pull_request(self):
+        pages = [[{"number": 1, "title": "t"}, {"number": 2, "title": "t", "pull_request": {}}]]
+        api = og.Api("o/r", "tok")
+        api.call = lambda method, path, body=None, query=None: pages.pop(0)
+        self.assertEqual([i["number"] for i in api.open_offgate_issues()], [1])
+
+    def test_a_pull_request_titled_like_the_lane_does_not_feed_the_heartbeat_known_text(self):
+        manifest = HERE.parent / "scripts" / "offgate-lanes.json"
+        lane = json.loads(manifest.read_text(encoding="utf-8"))["lanes"][0]
+        title = og.issue_title(lane["lane"])
+        fetched = []
+
+        class StubApi:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def call(self, method, path, body=None, query=None):
+                fetched.append(path)
+                if path.startswith("/actions/workflows") and "status" not in (query or {}):
+                    return {"workflow_runs": [{"created_at": "2000-01-01T00:00:00Z"}]}
+                return {"workflow_runs": [], "jobs": []}
+
+            def open_offgate_issues(self):
+                return [{"number": 99, "title": title, "pull_request": {}, "body": "marker"}]
+
+        original = og.Api
+        og.Api = StubApi
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                og.cmd_heartbeat({"GITHUB_REPOSITORY": "o/r"}, manifest, None)
+        finally:
+            og.Api = original
+        self.assertNotIn("/issues/99/comments", fetched)
+
     def test_duplicates_resolve_to_the_oldest_issue(self):
         fixture = load("second_red_comments.json")
         fixture["open_issues"].append({"number": 5, "title": "off-gate red: dsp-throughput-bench"})

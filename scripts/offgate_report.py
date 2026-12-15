@@ -299,7 +299,8 @@ class Api:
         found: list[dict] = []
         for page in range(1, 6):
             batch = self.call("GET", "/issues", query={"state": "open", "labels": BASE_LABEL, "per_page": 100, "page": page})
-            found.extend(batch)
+            # /issues also lists pull requests; a pull request is never a tracker.
+            found.extend(item for item in batch if "pull_request" not in item)
             if len(batch) < 100:
                 break
         return found
@@ -552,7 +553,8 @@ def cmd_heartbeat(env: dict, manifest_path: pathlib.Path, fixture: str | None) -
 
     def run_plan(inp: dict, why: str) -> None:
         nonlocal open_issues
-        existing = next((i for i in open_issues if i.get("title") == issue_title(inp["lane"])), None)
+        existing = next((i for i in open_issues
+                         if i.get("title") == issue_title(inp["lane"]) and "pull_request" not in i), None)
         if existing and not fixture:
             try:
                 comments = api.call("GET", f"/issues/{existing['number']}/comments", query={"per_page": 100})
