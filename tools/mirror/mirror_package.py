@@ -1036,6 +1036,7 @@ THIRD_PARTY_LOCK = "provenance/third-party-lock.json"
 # against, keyed by that archive's sha256. A closure is accepted against
 # another archive only when the new archive's whole header tree is this one.
 CLOSURE_RENDERER_HEADERS = "tools/mirror/closure_renderer_headers.json"
+RENDERER_LOCK = "gpu-runtime/renderer-lock.json"
 CLOSURE_RENDERER_HEADERS_SCHEMA = "vellum.mirror-closure-renderer-headers.v1"
 
 
@@ -1300,6 +1301,37 @@ def archive_mismatch(name: str, entry: dict[str, Any], skia_asset_sha256: str,
                   "header_file_count": count}
 
 
+def flattened_archive_member(repo: Path | None, asset_sha256: str | None, relative: str,
+                             digest: str) -> str | None:
+    """Where the locked archive holds a library a closure names at its flattened path, or None.
+
+    Pulp's Skia fetcher moves the static libraries out of the archive's
+    architecture directory (lib/Release/x64/libskia.a becomes
+    lib/Release/libskia.a), so a closure exported from Pulp's cache names the
+    flattened path. The archive itself keeps the directory, which the renderer
+    lock records as the platform's archive_root. A path maps only to that root,
+    one directory below the recorded one, and only for a library the lock pins
+    for this exact asset with the digest the closure recorded.
+    """
+    if repo is None or not asset_sha256:
+        return None
+    try:
+        platforms = json.loads((repo / RENDERER_LOCK).read_text(encoding="utf-8"))["platforms"]
+        rows = [row for row in platforms.values() if row.get("sha256") == asset_sha256]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if len(rows) != 1:
+        return None
+    archive_root, archives = rows[0].get("archive_root"), rows[0].get("archives")
+    if not (isinstance(archive_root, str) and platform_closures.safe_relative_path(archive_root)
+            and isinstance(archives, dict)):
+        return None
+    parent, _, name = relative.rpartition("/")
+    if not parent or parent != archive_root.rpartition("/")[0] or archives.get(name) != digest:
+        return None
+    return f"{archive_root}/{name}"
+
+
 def prepare_dependencies(deps: dict[str, dict[str, Any]], deps_dir: Path, skia_dir: Path | None,
                          skia_asset_sha256: str | None, repo: Path | None = None,
                          content_equivalence: list[dict[str, Any]] | None = None) -> dict[str, Path]:
@@ -1352,6 +1384,10 @@ def prepare_dependencies(deps: dict[str, dict[str, Any]], deps_dir: Path, skia_d
                 apply_patch(name, patch, root)
         for relative, digest in sorted(entry["files"].items()):
             candidate = root / relative
+            if recipe["kind"] == "archive" and not candidate.is_file():
+                member = flattened_archive_member(repo, skia_asset_sha256, relative, digest)
+                if member is not None:
+                    candidate = root / member
             try:
                 candidate.resolve().relative_to(root.resolve())
             except ValueError:
