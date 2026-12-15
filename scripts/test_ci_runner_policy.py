@@ -1763,6 +1763,84 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertRegex("vellum.skia-dawn-platform-selection", pattern)
             self.assertNotRegex("fixture.python", pattern)
 
+    def test_windows_ci_sdk_artifacts_follow_each_platform_matrix_leg(self) -> None:
+        workflow = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
+        job = workflow_jobs(workflow)["windows"]
+        self.assertIn("platform: windows-x64", job)
+        self.assertIn("platform: windows-arm64", job)
+        self.assertIn("VELLUM_CI_SDK_PLATFORM: ${{ matrix.platform }}", job)
+        self.assertIn("--platform \"$VELLUM_CI_SDK_PLATFORM\"", job)
+        self.assertIn("--vellum-sha \"$GITHUB_SHA\"", job)
+        self.assertIn("name: vellum-ci-sdk-${{ matrix.platform }}", job)
+        install = job.index("- name: Install the CI SDK")
+        tests = job.index("- name: Test the C++")
+        upload = job.index("- name: Upload the CI SDK")
+        self.assertGreater(install, tests)
+        self.assertGreater(upload, install)
+        upload_block = job[upload:].split("\n      - name:", 1)[0]
+        self.assertNotIn("if:", upload_block)
+
+    def test_linux_ci_sdk_artifact_follows_both_test_steps(self) -> None:
+        workflow = (WORKFLOWS / "linux.yml").read_text(encoding="utf-8")
+        job = workflow_jobs(workflow)["linux"]
+        self.assertIn("VELLUM_CI_SDK_PLATFORM: linux-x64", job)
+        self.assertIn("--platform \"$VELLUM_CI_SDK_PLATFORM\"", job)
+        self.assertIn("--vellum-sha \"$GITHUB_SHA\"", job)
+        self.assertIn("name: vellum-ci-sdk-${{ env.VELLUM_CI_SDK_PLATFORM }}", job)
+        install = job.index("- name: Install the CI SDK")
+        upload = job.index("- name: Upload the CI SDK")
+        self.assertGreater(install, job.index("- name: Test Linux hosts"))
+        self.assertGreater(upload, install)
+        upload_block = job[upload:].split("\n      - name:", 1)[0]
+        self.assertNotIn("if:", upload_block)
+
+    def test_ci_sdk_manifest_script_accepts_tree_and_rejects_bad_inputs(self) -> None:
+        script = ROOT / "scripts" / "write_ci_sdk_artifact_manifest.py"
+        with tempfile.TemporaryDirectory() as temp:
+            tree = Path(temp) / "install"
+            cmake = tree / "lib" / "cmake" / "Vellum"
+            cmake.mkdir(parents=True)
+            for name in ("VellumConfig.cmake", "VellumTargets.cmake"):
+                (cmake / name).write_text("# test\n", encoding="utf-8")
+            command = [sys.executable, "-I", str(script), "--install-tree", str(tree),
+                       "--platform", "linux-x64", "--vellum-sha", "a" * 40]
+            done = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads((tree / "vellum-artifact.json").read_text()), {
+                "schema": "vellum.ci-sdk-artifact.v1",
+                "platform": "linux-x64",
+                "vellum_sha": "a" * 40,
+            })
+            for args, message in (
+                (("--platform", "unknown"), "unknown platform"),
+                (("--install-tree", str(Path(temp) / "missing")), "install tree does not exist"),
+            ):
+                mutated = command.copy()
+                if args[0] == "--platform":
+                    mutated[mutated.index("--platform") + 1] = args[1]
+                else:
+                    mutated[mutated.index("--install-tree") + 1] = args[1]
+                failed = subprocess.run(mutated, capture_output=True, text=True)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn(message, failed.stderr)
+
+    def test_ci_sdk_upload_revert_control(self) -> None:
+        for filename, job_name, marker in (
+            ("windows.yml", "windows", "- name: Upload the CI SDK"),
+            ("linux.yml", "linux", "- name: Upload the CI SDK"),
+        ):
+            workflow = (WORKFLOWS / filename).read_text(encoding="utf-8")
+            job = workflow_jobs(workflow)[job_name]
+            self.assertIn(marker, job)
+            reverted = re.sub(
+                r"\n      - name: Upload the CI SDK\n.*?(?=\n      - name:|\Z)",
+                "",
+                job,
+                flags=re.S,
+            )
+            self.assertNotIn(marker, reverted)
+            self.assertNotIn("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a\n        with:\n          name: vellum-ci-sdk-", reverted)
+
     def test_browser_driving_jobs_provision_the_pinned_browser(self) -> None:
         for filename, job_names in BROWSER_JOBS.items():
             jobs = workflow_jobs((WORKFLOWS / filename).read_text(encoding="utf-8"))
