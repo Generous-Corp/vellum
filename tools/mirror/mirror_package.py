@@ -1830,7 +1830,8 @@ def system_include(path: str, *, system: str | None = None, query=run_dpkg_query
     version, another owner, or a host with no dpkg database is refused.
     Every approved root is searched before a mismatch is reported. A
     candidate is resolved through its symlinks first: the resolved directory
-    must stay inside an approved root, and dpkg must name the recorded package
+    must stay inside one of the fixed approved roots (never a resolved
+    spelling of them), and dpkg must name the recorded package
     as the owner of the resolved path, so a package-owned symlink cannot
     redirect the compiler outside the approved roots.
     """
@@ -1848,9 +1849,11 @@ def system_include(path: str, *, system: str | None = None, query=run_dpkg_query
         candidate = f"{base}/{relative}" if relative else base
         if not is_dir(candidate):
             continue
-        real_base = resolve(base)
         real = resolve(candidate)
-        if real != real_base and not real.startswith(real_base + "/"):
+        # Compare with the fixed roots, not their resolved spelling: a root (or
+        # an ancestor of one) that is itself a symlink would otherwise move
+        # the boundary with it.
+        if not any(real == root or real.startswith(root + "/") for root in SYSTEM_INCLUDE_ROOTS):
             mismatch = mismatch or (f"include directory {path}: {candidate} resolves to {real}, "
                                     f"outside {' and '.join(SYSTEM_INCLUDE_ROOTS)}")
             continue
