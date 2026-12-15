@@ -2063,23 +2063,17 @@
       "framework_path": "framework/core/state/src/preset_metadata_store.cpp",
       "change": "added",
       "target": "pulp-state",
-      "origin": "pulp",
-      "pulp_path": "core/state/src/preset_metadata_store.cpp",
-      "pulp_commits": [
-        "ba9856bccfa1668f669f16bb86b036e9fe3c6346",
-        "824e2c42167a1661b0f25dd96d16d95089eda682",
-        "7df027494039247fcab4c1fd75f003f1b742a288",
-        "e31d2472403eb1f7a8d01bb28674562770e87b06",
-        "65e6e85c244250fd0163cafe81707fb12c7792dd"
-      ],
-      "framework_blob": "2db1934c316cf3c6597cf644b6fac2f51b480fc3",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
       "platforms": [
         "linux-x64",
         "linux-arm64",
         "windows-x64",
         "windows-arm64"
       ],
-      "reason": "Preset metadata store the state unit compiles on Linux and Windows."
+      "reason": "Preset metadata store the state unit compiles on Linux and Windows, with the program-map clear, tombstone revival, stale existence check and tag aliasing repaired."
     },
     {
       "framework_path": "framework/core/runtime/include/vellum/runtime/interaction_event.hpp",
