@@ -9,8 +9,8 @@
 // Timers are the host's periodic timers; a one-shot removes itself when it
 // fires.
 //
-// On Windows a host has no such loop to lend (VST3 has no IRunLoop there, and
-// many CLAP hosts offer no timer-support). When none is registered, a scope
+// On Windows a host often has no such loop to lend (the plug-in APIs offer no
+// run loop there, and many hosts no timer support). When none is registered, a scope
 // falls back to a message-only window on the creating thread
 // (main_thread_win32.cpp), driven through the same HostRunLoop seam. A
 // registered host loop always wins.
@@ -36,7 +36,7 @@
 #if defined(__unix__) || defined(__linux__)
 #include <fcntl.h>
 #include <unistd.h>
-#define PULP_MAIN_THREAD_HAS_WAKE_PIPE 1
+#define VELLUM_MAIN_THREAD_HAS_WAKE_PIPE 1
 #endif
 
 namespace vellum::platform {
@@ -120,7 +120,7 @@ struct MainThreadScopeState : std::enable_shared_from_this<MainThreadScopeState>
             });
         }
 #endif
-#if defined(PULP_MAIN_THREAD_HAS_WAKE_PIPE)
+#if defined(VELLUM_MAIN_THREAD_HAS_WAKE_PIPE)
         if (wake_write >= 0) {
             const char byte = 1;
             // A full pipe already has a wake pending.
@@ -136,7 +136,7 @@ struct MainThreadScopeState : std::enable_shared_from_this<MainThreadScopeState>
         g_callouts.fetch_add(1, std::memory_order_relaxed);
         // A task may destroy the scope; keep the state alive for this pass.
         std::shared_ptr<MainThreadScopeState> self = shared_from_this();
-#if defined(PULP_MAIN_THREAD_HAS_WAKE_PIPE)
+#if defined(VELLUM_MAIN_THREAD_HAS_WAKE_PIPE)
         if (wake_read >= 0) {
             char sink[64];
             while (::read(wake_read, sink, sizeof sink) > 0) {
@@ -264,7 +264,7 @@ void MainThreadScopeState::release_host_resources() {
     }
     fd_id = 0;
     poll_id = 0;
-#if defined(PULP_MAIN_THREAD_HAS_WAKE_PIPE)
+#if defined(VELLUM_MAIN_THREAD_HAS_WAKE_PIPE)
     if (wake_read >= 0)
         ::close(wake_read);
     if (wake_write >= 0)
@@ -410,7 +410,7 @@ MainThreadScope::MainThreadScope() : state_(std::make_shared<detail::MainThreadS
         if (auto state = weak.lock())
             state->drain();
     };
-#if defined(PULP_MAIN_THREAD_HAS_WAKE_PIPE)
+#if defined(VELLUM_MAIN_THREAD_HAS_WAKE_PIPE)
     int fds[2] = {-1, -1};
     if (::pipe(fds) == 0) {
         for (int fd : fds) {
