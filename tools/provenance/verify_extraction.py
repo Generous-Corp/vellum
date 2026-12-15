@@ -383,7 +383,8 @@ def active_files(root: Path, roots: Iterable[str]) -> Iterable[Path]:
         for path in files:
             if path in seen:
                 continue
-            if any(part in {"node_modules", "__pycache__", ".git"} for part in path.parts):
+            if (path.name == ".DS_Store" or path.name.startswith("._") or
+                    any(part in {"node_modules", "__pycache__", ".git"} for part in path.parts)):
                 continue
             seen.add(path)
             yield path
@@ -2573,7 +2574,8 @@ def verify_framework(root: Path, pulp_root: Path | None, pulp_main_ref: str,
                             capture_output=True, check=False)
     present = {entry.split("\t", 1)[1] for entry in staged.stdout.decode("utf-8", errors="surrogateescape").split("\0")
                if entry.startswith("160000 ")}
-    present |= {p.relative_to(root).as_posix() for p in framework.rglob("*") if p.is_file() or p.is_symlink()}
+    present |= {p.relative_to(root).as_posix() for p in framework.rglob("*")
+                if (p.is_file() or p.is_symlink()) and p.name != ".DS_Store" and not p.name.startswith("._")}
     unrecorded, missing = sorted(present - recorded), sorted(recorded - present)
     checks["framework_external_unrecorded"] = [p for p in unrecorded if p.startswith(FRAMEWORK_ROOT + "external/")]
     checks["framework_unrecorded_files"] = unrecorded

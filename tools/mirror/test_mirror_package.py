@@ -1408,6 +1408,9 @@ class FrameworkTransferTest(unittest.TestCase):
             (root / mp.FRAMEWORK_TRANSFER).parent.mkdir(parents=True)
             (root / mp.FRAMEWORK_TRANSFER).write_text(json.dumps(record), encoding="utf-8")
             self.assertEqual(mp.verify_framework_identity(root, "provenance/mirror/receipts/r.json", receipt), 2)
+            (root / "framework/.DS_Store").write_bytes(b"finder\n")
+            (root / "framework/._a.cpp").write_bytes(b"appledouble\n")
+            self.assertEqual(mp.verify_framework_identity(root, "provenance/mirror/receipts/r.json", receipt), 2)
             with self.assertRaisesRegex(mp.PlanError, "newest receipt"):
                 mp.verify_framework_identity(root, "provenance/mirror/receipts/other.json", receipt)
             self.assertEqual(mp.framework_native_edits(root), [])
