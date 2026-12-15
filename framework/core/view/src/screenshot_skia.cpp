@@ -36,6 +36,8 @@
 #include "include/core/SkSurfaceProps.h"
 #include "include/encode/SkPngEncoder.h"
 
+#include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <mutex>
 #include <utility>
@@ -77,9 +79,18 @@ void paint_root(SkCanvas* sk_canvas, View& root, uint32_t width,
 std::vector<uint8_t> raster_render(View& root, uint32_t width, uint32_t height, float scale,
                                    SkColorType color_type, uint32_t* out_w, uint32_t* out_h,
                                    canvas::TextRasterPolicy text_raster) {
-    const uint32_t pixel_w = static_cast<uint32_t>(width * scale);
-    const uint32_t pixel_h = static_cast<uint32_t>(height * scale);
-    if (pixel_w == 0 || pixel_h == 0) return {};
+    // Validate in floating point before either integer cast: converting a
+    // nonfinite or out-of-range value to an integer is undefined. Skia's
+    // dimensions are positive signed 32-bit values.
+    const float scaled_w = static_cast<float>(width) * scale;
+    const float scaled_h = static_cast<float>(height) * scale;
+    // 2147483648.0f is 2^31, the first value above the signed 32-bit range.
+    constexpr float kDimensionLimit = 2147483648.0f;
+    if (!std::isfinite(scaled_w) || !std::isfinite(scaled_h)) return {};
+    if (scaled_w < 1.0f || scaled_h < 1.0f) return {};
+    if (scaled_w >= kDimensionLimit || scaled_h >= kDimensionLimit) return {};
+    const uint32_t pixel_w = static_cast<uint32_t>(scaled_w);
+    const uint32_t pixel_h = static_cast<uint32_t>(scaled_h);
 
     auto color_space = SkColorSpace::MakeSRGB();
     SkImageInfo info = SkImageInfo::Make(pixel_w, pixel_h, color_type,
@@ -155,7 +166,10 @@ bool render_to_file(View& root, uint32_t width, uint32_t height, const std::stri
     if (!out) return false;
     out.write(reinterpret_cast<const char*>(png.data()),
               static_cast<std::streamsize>(png.size()));
-    return out.good();
+    // The bytes are still buffered here: a failure flushing them surfaces when
+    // the stream closes, so close before reading its state.
+    out.close();
+    return !out.fail();
 }
 
 std::vector<uint8_t> render_to_rgba(View& root, uint32_t width, uint32_t height, float scale,
