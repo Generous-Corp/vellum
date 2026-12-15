@@ -2640,6 +2640,180 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+  gpu-package-offslot:
+    name: gpu-package-offslot
+    # Measures moving the relocatable half of a queue proof off its macOS VM
+    # slot. Apple's licence allows two macOS VMs per host and every gate
+    # shares them, but the browser payload and the reproducible SDK pair need
+    # no GPU: they compile with ccache disabled on purpose and leave archives
+    # that do not name the build directory. This job runs those steps of
+    # gpu-macos-arm64 on a runner that holds no VM slot, reading each script
+    # from that job with scripts/extract_workflow_step.py so the two cannot
+    # drift, and uploads the outputs with a receipt
+    # (scripts/gpu_package_receipt.py) whose digest is this job's output.
+    #
+    # Off unless the repository variable VELLUM_GPU_COMPILE_SPLIT is `shadow`
+    # or `on`. Both modes only build and upload here; nothing reads the
+    # package yet, so the proof job runs exactly as before and this job can
+    # never change its result. It runs only for a merge group that decide did
+    # not route to a report, where the full proof always builds, and never for
+    # a fork. VELLUM_GPU_PACKAGE_RUNS_ON_JSON (a JSON label list) picks the
+    # runner; unset, hosted macos-15.
+    needs: decide
+    if: ${{ !cancelled() && (vars.VELLUM_GPU_COMPILE_SPLIT == 'shadow' || vars.VELLUM_GPU_COMPILE_SPLIT == 'on') && github.event_name == 'merge_group' && !(needs.decide.result == 'success' && (needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '')) }}
+    runs-on: ${{ fromJSON(vars.VELLUM_GPU_PACKAGE_RUNS_ON_JSON || '["macos-15"]') }}
+    timeout-minutes: 60
+    # A measurement: a failure here must not redden the run, which a later
+    # push reads before it may reuse this run's proof.
+    continue-on-error: true
+    permissions:
+      contents: read
+    outputs:
+      receipt_sha256: ${{ steps.receipt.outputs.sha256 }}
+    env:
+      VELLUM_PROOF_JOB: gpu-macos-arm64
+    steps:
+      - name: Check out full preserved Vellum history without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Each later step runs one gpu-macos-arm64 step's script as written.
+      # The helper refuses a step that is missing, repeated, or uses an
+      # expression only Actions can expand.
+      - name: Record the packaging toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/gpu-package"
+          python3 -I scripts/gpu_package_receipt.py toolchain > "$RUNNER_TEMP/gpu-package/toolchain.json"
+          cat "$RUNNER_TEMP/gpu-package/toolchain.json"
+          cat > "$RUNNER_TEMP/run-proof-step.sh" <<'SH'
+          #!/bin/bash
+          set -euo pipefail
+          script="$(mktemp "$RUNNER_TEMP/proof-step.XXXXXX")"
+          python3 -I scripts/extract_workflow_step.py --workflow .github/workflows/gpu-macos.yml \
+            --job "$VELLUM_PROOF_JOB" --step "$1" --output "$script"
+          started=$SECONDS
+          bash --noprofile --norc -e -o pipefail "$script"
+          echo "$1: $((SECONDS - started)) s" | tee -a "$RUNNER_TEMP/gpu-package/step-seconds.txt"
+          SH
+          chmod +x "$RUNNER_TEMP/run-proof-step.sh"
+
+      - name: Derive the release identity from CMakeLists.txt
+        id: release-identity
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Derive the release identity from CMakeLists.txt"
+
+      - name: Size builds to this runner
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Size builds to this runner"
+
+      - name: Download and verify the locked Skia and Dawn archive
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Download and verify the locked Skia and Dawn archive"
+
+      - name: Set up the authoring toolchain
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: packages/vellum-ui/package-lock.json
+
+      # The browser payload's check of the authoring fixture builds it with the
+      # packages this step installs.
+      - name: Build the installed TypeScript and JSX Phase 3 fixture
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Build the installed TypeScript and JSX Phase 3 fixture"
+
+      - name: Install the pinned Emscripten SDK
+        timeout-minutes: 60
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Install the pinned Emscripten SDK"
+
+      - name: Install the pinned Chrome browser
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd
+        with:
+          chrome-version: 151.0.7922.47
+
+      - name: Export the pinned Chrome browser path
+        shell: bash
+        env:
+          CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Export the pinned Chrome browser path"
+
+      - name: Record exact Chrome browser provenance
+        shell: bash
+        env:
+          CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Record exact Chrome browser provenance"
+
+      - name: Build the source-matched browser payload
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Build the source-matched browser payload"
+
+      - name: Prove the installed SDK artifact is reproducible
+        timeout-minutes: 40
+        shell: bash
+        env:
+          # A byte comparison must never compare a cached object with itself.
+          CCACHE_DISABLE: "1"
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Prove the installed SDK artifact is reproducible"
+
+      - name: Scan the SDK archive for the builder's own paths
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Scan the SDK archive for the builder's own paths"
+
+      # The receipt names the commit, the toolchain and every file's sha256.
+      # Its own sha256 leaves only through this job's outputs, so a consumer
+      # never trusts a digest that travelled inside the artifact it checks.
+      - name: Write the package receipt
+        id: receipt
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.release-identity.outputs.archive }}
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/gpu-package"
+          [[ "$ARCHIVE" =~ ^vellum-sdk-[0-9]+\.[0-9]+\.[0-9]+-darwin-arm64\.tar\.gz$ ]] || { echo "::error::archive has an unexpected form"; exit 1; }
+          for file in "$ARCHIVE" SHA256SUMS install.sh install_core.py \
+              vellum-sdk.sha256 sdk-verification.json node-provenance.json \
+              vellum-sterile-acceptance.tar.gz sterile-acceptance-bundle.json \
+              sdk-builder-paths.json web-payload.json phase3-browser-evidence.json \
+              browser-provenance.json; do
+            cp "$RUNNER_TEMP/$file" "$package/$file"
+          done
+          cp -R "$RUNNER_TEMP/web-payload" "$package/web-payload"
+          sha256="$(python3 -I scripts/gpu_package_receipt.py write --dir "$package" \
+            --source-sha "$GITHUB_SHA" --event "$GITHUB_EVENT_NAME" \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --toolchain-json "$package/toolchain.json")"
+          python3 -I scripts/gpu_package_receipt.py verify --dir "$package" \
+            --expected-sha256 "$sha256" --source-sha "$GITHUB_SHA"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          echo "::notice title=gpu-package receipt::$sha256 ($(du -sh "$package" | cut -f1))"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-gpu-package-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gpu-package/
+          if-no-files-found: error
+          retention-days: 3
+
   cancel-destroyed-groups:
     name: cancel-destroyed-groups
     # A merge group GitHub rebuilt for the same entry destroys the old one,

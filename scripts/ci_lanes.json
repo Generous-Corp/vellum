@@ -780,6 +780,10 @@
       {
         "script": "scripts/test_sdk_repro_inputs.py",
         "isolated": true
+      },
+      {
+        "script": "scripts/test_gpu_package_receipt.py",
+        "isolated": true
       }
     ]
   },
