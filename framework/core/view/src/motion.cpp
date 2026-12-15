@@ -33,11 +33,12 @@ struct MetricBase {
     std::string name;
     int precision = 3;
     double epsilon = 0.0001;
-    virtual ~MetricBase() = default;
+    virtual ~MetricBase();
     virtual std::vector<std::pair<std::string, double>> sample() const = 0;
 };
 
 struct ValueMetric : MetricBase {
+    ~ValueMetric() override;
     std::vector<std::pair<std::string, TraceBuilder::ValueSampler>> components;
     std::vector<std::pair<std::string, double>> sample() const override {
         std::vector<std::pair<std::string, double>> out;
@@ -50,6 +51,7 @@ struct ValueMetric : MetricBase {
 };
 
 struct GeometryMetric : MetricBase {
+    ~GeometryMetric() override;
     vellum::view::View* target = nullptr;
     std::vector<GeometryProperty> props;
     GeometrySpace space = GeometrySpace::Window;
@@ -66,6 +68,7 @@ struct GeometryMetric : MetricBase {
 };
 
 struct ScrollGeometryMetric : MetricBase {
+    ~ScrollGeometryMetric() override;
     vellum::view::ScrollView* target = nullptr;
     std::vector<ScrollProperty> props;
     std::vector<std::pair<std::string, double>> sample() const override {
@@ -79,6 +82,12 @@ struct ScrollGeometryMetric : MetricBase {
         return out;
     }
 };
+
+// Out of line so each spec's vtable and typeinfo are defined once, here.
+MetricBase::~MetricBase() = default;
+ValueMetric::~ValueMetric() = default;
+GeometryMetric::~GeometryMetric() = default;
+ScrollGeometryMetric::~ScrollGeometryMetric() = default;
 
 struct TraceBuilder::Spec {
     std::string view_name;

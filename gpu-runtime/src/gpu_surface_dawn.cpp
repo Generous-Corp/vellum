@@ -140,28 +140,7 @@ bool dawn_blob_cache_enabled() {
 
 class DawnGpuSurface : public GpuSurface {
 public:
-    ~DawnGpuSurface() override {
-        if (device_ && dawn_blob_cache_enabled()) {
-            const auto s = detail::DawnBlobCache::process().stats();
-            detail::log_info("GpuSurface: dawn blob cache memory_hits={} disk_hits={} misses={} stores={} disk_writes={} rejected={} memory_bytes={}",
-                s.memory_hits, s.disk_hits, s.misses, s.stores, s.disk_writes, s.rejected_files, s.memory_bytes);
-        }
-        // Order matters. On this thread, which for a plug-in editor is the
-        // host's main thread:
-        //   1. the current texture goes;
-        //   2. the surface is unconfigured, which drops the swapchain and with
-        //      it every reference to the CAMetalLayer and its drawables, so no
-        //      layer or drawable is released off this thread;
-        //   3. the surface goes.
-        // The caller has already destroyed whatever recorded on the device (a
-        // Skia Graphite context borrows it and is destroyed before this
-        // surface). What remains, the queue, device, adapter and instance, is
-        // then released on the device-release queue: the device's destructor
-        // joins Dawn's worker threads, which took about 100 ms per editor close
-        // on the main thread. Nothing else holds these objects after the
-        // handoff, so the background release is the last use of the device.
-        release_device();
-    }
+    ~DawnGpuSurface() override;
 
 private:
     void release_device() {
@@ -955,6 +934,29 @@ public:
     bool initialized_ = false;
     StartupTimings timings_{};
 };
+
+DawnGpuSurface::~DawnGpuSurface() {
+    if (device_ && dawn_blob_cache_enabled()) {
+        const auto s = detail::DawnBlobCache::process().stats();
+        detail::log_info("GpuSurface: dawn blob cache memory_hits={} disk_hits={} misses={} stores={} disk_writes={} rejected={} memory_bytes={}",
+            s.memory_hits, s.disk_hits, s.misses, s.stores, s.disk_writes, s.rejected_files, s.memory_bytes);
+    }
+    // Order matters. On this thread, which for a plug-in editor is the
+    // host's main thread:
+    //   1. the current texture goes;
+    //   2. the surface is unconfigured, which drops the swapchain and with
+    //      it every reference to the CAMetalLayer and its drawables, so no
+    //      layer or drawable is released off this thread;
+    //   3. the surface goes.
+    // The caller has already destroyed whatever recorded on the device (a
+    // Skia Graphite context borrows it and is destroyed before this
+    // surface). What remains, the queue, device, adapter and instance, is
+    // then released on the device-release queue: the device's destructor
+    // joins Dawn's worker threads, which took about 100 ms per editor close
+    // on the main thread. Nothing else holds these objects after the
+    // handoff, so the background release is the last use of the device.
+    release_device();
+}
 
 #if GPU_RUNTIME_SKIA_MILESTONE >= 160
 namespace detail {
