@@ -90,6 +90,11 @@ target_include_directories(vellum-framework-binary-unique-name-test PRIVATE
 set_target_properties(vellum-framework-binary-unique-name-test PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON)
+# It compiles a framework source, so a tracing build compiles it with the trace
+# switch like every other framework object.
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-binary-unique-name-test PRIVATE vellum-tracing)
+endif()
 add_test(NAME vellum.framework.binary-unique-name
     COMMAND vellum-framework-binary-unique-name-test)
 set_tests_properties(vellum.framework.binary-unique-name PROPERTIES LABELS framework)
