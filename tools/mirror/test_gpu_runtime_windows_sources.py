@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import re
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 
 REPO = Path(__file__).resolve().parent.parent.parent
 GPU_RUNTIME = REPO / "gpu-runtime"
 # Built only under if(APPLE) in gpu-runtime/CMakeLists.txt (it dlopens a module).
 APPLE_ONLY_SOURCES = {"gpu-runtime/tests/device_release_unload_test.cpp"}
 POSIX_ONLY_HEADERS = re.compile(r"^\s*#\s*include\s*<(unistd|sys/[a-z_]+|pthread|dlfcn|poll)\.h>", re.M)
+
+
+def repo_relative(path: PurePath, root: PurePath) -> str:
+    """The repo-relative path with forward slashes, whatever the host's path flavour."""
+    return path.relative_to(root).as_posix()
 
 
 def posix_only_includes(text: str) -> list[str]:
@@ -30,11 +35,18 @@ def posix_only_includes(text: str) -> list[str]:
 class GpuRuntimeWindowsSourcesTest(unittest.TestCase):
     def test_no_source_includes_a_posix_only_header_unguarded(self) -> None:
         offenders = {
-            str(path.relative_to(REPO)): posix_only_includes(path.read_text(encoding="utf-8"))
+            repo_relative(path, REPO): posix_only_includes(path.read_text(encoding="utf-8"))
             for path in sorted(GPU_RUNTIME.rglob("*.cpp"))
-            if str(path.relative_to(REPO)) not in APPLE_ONLY_SOURCES
+            if repo_relative(path, REPO) not in APPLE_ONLY_SOURCES
         }
         self.assertEqual({k: v for k, v in offenders.items() if v}, {})
+
+    def test_the_apple_only_exclusion_matches_under_windows_path_semantics(self) -> None:
+        root = PureWindowsPath("C:/repo")
+        unload = root / "gpu-runtime" / "tests" / "device_release_unload_test.cpp"
+        self.assertIn(repo_relative(unload, root), APPLE_ONLY_SOURCES)
+        # Control: str() of a Windows path has backslashes and would not match.
+        self.assertNotIn(str(unload.relative_to(root)), APPLE_ONLY_SOURCES)
 
     def test_the_posix_check_flags_an_unguarded_include(self) -> None:
         # Control: the check reports what it is meant to report.
