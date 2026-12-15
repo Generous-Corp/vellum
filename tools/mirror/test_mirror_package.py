@@ -1840,8 +1840,9 @@ class MacosPlanSnapshotTest(unittest.TestCase):
 class WindowsAccessibilityPortTest(unittest.TestCase):
     def test_uia_sources_resolve_to_the_windows_view_core(self) -> None:
         repo = HERE.parents[1]
-        closure = json.loads((repo / "provenance/framework/platforms/windows-x64/view-core.json").read_text())
-        view_core = next(target for target in closure["targets"] if target["name"] == "pulp-view-core")
+        _, units = mp.platform_closures.load_record(repo, "windows-x64")
+        view_core = next(target for _, closure in units for target in closure["targets"]
+                         if target["name"] == "pulp-view-core")
         _, added, _, scopes = mp.framework_file_set_scoped(repo)
         for name in ("accessibility_win.cpp", "text_accessibility_windows.cpp"):
             source = f"core/view/platform/win/{name}"
