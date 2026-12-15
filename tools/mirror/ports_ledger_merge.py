@@ -81,23 +81,24 @@ def extra(rows: list[Any], taken: list[Any]) -> list[Any]:
     return left
 
 
-def keeps_every_occurrence(base_rows: list[Any], rows: list[Any]) -> bool:
-    return not extra(base_rows, rows)
+def keeps_base_prefix(base_rows: list[Any], rows: list[Any]) -> bool:
+    """The base's rows are the first rows, in order and unchanged: reordering is as bad as removal."""
+    return rows[:len(base_rows)] == base_rows
 
 
 def merge_rows(base_rows: list[Any], main_rows: list[Any], head_rows: list[Any],
                working_rows: list[Any] | None = None) -> list[Any]:
     """The reference's rows unchanged and in order, then the occurrences only this branch added."""
-    for name, rows in (("this branch", head_rows), ("the working file", working_rows)):
-        if rows is not None and not keeps_every_occurrence(base_rows, rows):
-            lost = extra(base_rows, rows)[0]
-            raise LedgerMergeError(f"{name} removed or edited a row present at the merge base, first for "
-                                   f"{lost.get('framework_path') if isinstance(lost, dict) else lost!r}; "
+    for name, rows in (("the reference", main_rows), ("this branch", head_rows),
+                       ("the working file", working_rows)):
+        if rows is not None and not keeps_base_prefix(base_rows, rows):
+            raise LedgerMergeError(f"{name} removed, reordered or edited a row present at the merge base; "
                                    "the ledger is append-only")
-    added = extra(head_rows, base_rows)
+    size = len(base_rows)
+    added = head_rows[size:]
     if working_rows is not None:
-        added += extra(extra(working_rows, main_rows), added)
-    return main_rows + extra(added, extra(main_rows, base_rows))
+        added += extra(extra(working_rows[size:], main_rows[size:]), added)
+    return main_rows + extra(added, main_rows[size:])
 
 
 def render(template_text: str, rows: list[Any]) -> str:
@@ -116,16 +117,20 @@ def git(root: Path, *args: str) -> str:
         raise LedgerMergeError(f"git {' '.join(args)}: output is not UTF-8: {error}") from error
 
 
-def ledger_path(root: Path) -> Path:
-    """The ledger inside the checkout as a regular file: no symlink on the way to it or at it."""
+def in_tree_path(root: Path, relative: str) -> Path:
+    """A path inside the checkout as a regular file: no symlink on the way to it or at it."""
     current = root
-    for part in Path(LEDGER).parts:
+    for part in Path(relative).parts:
         current = current / part
         if current.is_symlink():
-            raise LedgerMergeError(f"{LEDGER}: {current.relative_to(root).as_posix()} is a symlink")
+            raise LedgerMergeError(f"{relative}: {current.relative_to(root).as_posix()} is a symlink")
     if current.exists() and not current.is_file():
-        raise LedgerMergeError(f"{LEDGER}: is not a regular file")
+        raise LedgerMergeError(f"{relative}: is not a regular file")
     return current
+
+
+def ledger_path(root: Path) -> Path:
+    return in_tree_path(root, LEDGER)
 
 
 def read_working(root: Path) -> str:
@@ -139,8 +144,9 @@ def read_working(root: Path) -> str:
 
 
 def transferred_paths(root: Path) -> set[str]:
+    path = in_tree_path(root, TRANSFER)  # raises on a symlink: the records steer replay validation
     try:
-        records = json.loads((root / TRANSFER).read_text(encoding="utf-8"))["records"]
+        records = json.loads(path.read_text(encoding="utf-8"))["records"]
         return {r["framework_path"] for r in records}
     except (OSError, ValueError, KeyError, TypeError):
         return set()

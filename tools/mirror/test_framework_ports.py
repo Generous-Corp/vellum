@@ -564,8 +564,9 @@ class CheckedInLedgerIsAppendOnlyTest(unittest.TestCase):
                          "tools/mirror/ports_ledger_merge.py --merge --write")
         ref = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "origin/main"],
                              capture_output=True, text=True, check=False)
-        if ref.returncode:
+        if ref.returncode == 1:  # rev-parse --verify --quiet: 1 means the ref is absent
             self.skipTest("no origin/main to compare against")
+        self.assertEqual(ref.returncode, 0, f"git rev-parse origin/main failed: {ref.stderr.strip()}")
         probe = subprocess.run(["git", "-C", str(root), "merge-base", "HEAD", "origin/main"],
                                capture_output=True, text=True, check=False)
         self.assertEqual(probe.returncode, 0, f"origin/main exists but git merge-base failed: {probe.stderr.strip()}")

@@ -62,6 +62,14 @@ class PureRulesTest(unittest.TestCase):
         with self.assertRaises(plm.LedgerMergeError):
             plm.merge_rows(base, base, [added, removed, row("x")])
 
+    def test_reordered_base_rows_are_refused_for_every_input(self) -> None:
+        base = [row("a"), row("b")]
+        reordered = [base[1], base[0], row("x")]
+        for args in ((base, base, reordered), (base, base, base + [row("x")], reordered),
+                     (base, reordered, base + [row("x")])):
+            with self.assertRaises(plm.LedgerMergeError, msg=args):
+                plm.merge_rows(*args)
+
     def test_a_working_file_that_kept_only_mains_rows_does_not_lose_the_branchs_additions(self) -> None:
         base, main_only, mine = [row("a")], [row("m")], [row("x")]
         merged = plm.merge_rows(base, base + main_only, base + mine, base + main_only)
@@ -151,6 +159,27 @@ class GitMergeTest(unittest.TestCase):
         for argv in (["--merge", "--write"], ["--check"]):
             self.assertEqual(plm.main(["--root", str(self.root), *argv]), 1, argv)
         self.assertEqual(outside.read_text(encoding="utf-8"), "untouched")
+
+    def test_a_symlinked_transfer_record_is_refused_and_never_read(self) -> None:
+        outside = Path(self.temporary.name + "-transfer.json")
+        outside.write_text(json.dumps({"records": [{"framework_path": "framework/x.txt"}]}), encoding="utf-8")
+        self.addCleanup(lambda: outside.unlink(missing_ok=True))
+        self.git("merge", "-q", "origin/main", check=False)
+        self.write([row("a"), row("b"), row("m"), row("x")])
+        link = self.root / plm.TRANSFER
+        link.symlink_to(outside)
+        with self.assertRaises(plm.LedgerMergeError):
+            plm.transferred_paths(self.root)
+        before = (self.root / plm.LEDGER).read_bytes()
+        for argv in (["--check"], ["--merge", "--write"]):
+            self.assertEqual(plm.main(["--root", str(self.root), *argv]), 1, argv)
+        self.assertEqual((self.root / plm.LEDGER).read_bytes(), before)
+
+    def test_a_branch_that_reordered_base_rows_is_refused_by_the_command(self) -> None:
+        self.write([row("b"), row("a"), row("x")])
+        self.commit("reorder base rows")
+        self.git("merge", "-q", "origin/main", check=False)
+        self.assertEqual(plm.main(["--root", str(self.root), "--merge", "--write"]), 1)
 
     def test_check_rejects_a_document_the_ledger_parser_rejects(self) -> None:
         document = json.loads(ledger([row("a"), row("b"), row("m")]))
