@@ -3,7 +3,8 @@
 
   preflight                  an available iPhone simulator device exists
   platform LIB...            every static library targets the iOS simulator
-  results JUNIT              each required test ran, and none was skipped
+  results JUNIT              each required test ran, none was skipped, and the runtime
+                             tests' output shows the Metal device and a loaded document
 
 Each exits 0 when the check holds and 1 when it does not. The tests in
 scripts/test_ios_simulator_checks.py run the real command line against fixtures,
@@ -58,6 +59,23 @@ def unrun_tests(junit_xml: str, required: tuple[str, ...] = REQUIRED_TESTS) -> l
     return problems
 
 
+# Lines the harness prints once it has a Metal device and has loaded a fixture. CTest's JUnit
+# output keeps the start of each test's output, so these appear there even when it is cut.
+RUNTIME_TESTS = ("vellum.rmlui.metal-ios-runtime", "vellum.rmlui.metal-ios-runtime-control")
+RUNTIME_MARKERS = ("progress: Metal device created", "progress: document loaded")
+
+
+def missing_markers(junit_xml: str) -> list[str]:
+    """One line per runtime test whose output lacks a marker: it exited 0 or 1 without running."""
+    cases = {c.get("name"): c for c in ET.fromstring(junit_xml).iter("testcase")}
+    problems = []
+    for name in RUNTIME_TESTS:
+        case = cases.get(name)
+        output = (case.findtext("system-out") or "") if case is not None else ""
+        problems += [f"{name}: output has no '{m}'" for m in RUNTIME_MARKERS if m not in output]
+    return problems
+
+
 def _run(command: list[str]) -> str:
     return subprocess.run(command, check=True, capture_output=True, text=True).stdout
 
@@ -102,7 +120,8 @@ def main(argv: list[str] | None = None) -> int:
                 bad = True
         return 1 if bad else 0
 
-    problems = unrun_tests(args.junit.read_text(encoding="utf-8"))
+    text = args.junit.read_text(encoding="utf-8")
+    problems = unrun_tests(text) or missing_markers(text)
     for line in problems:
         print(f"::error::{line}")
     return 1 if problems else 0

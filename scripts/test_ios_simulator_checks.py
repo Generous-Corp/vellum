@@ -23,11 +23,14 @@ def inventory(*devices, runtime="com.apple.CoreSimulator.SimRuntime.iOS-18-0"):
         {"name": name, "isAvailable": available} for name, available in devices]}})
 
 
-def junit(cases):
+RAN = "progress: Metal device created\nprogress: document loaded x.rml\n"
+
+
+def junit(cases, output=RAN):
     body = ""
     for name, outcome in cases.items():
         inner = {"pass": "", "skip": "<skipped/>", "fail": "<failure/>"}[outcome]
-        body += f'<testcase name="{name}">{inner}</testcase>'
+        body += f'<testcase name="{name}">{inner}<system-out>{output}</system-out></testcase>'
     return f"<testsuite>{body}</testsuite>"
 
 
@@ -101,6 +104,21 @@ class ResultsTests(Fixture):
     def test_a_failed_test_fails(self):
         cases = dict(ALL, **{COMPILE: "fail"})
         self.assertEqual(run("results", self.write("j.xml", junit(cases)))[0], 1)
+
+
+class RuntimeOutputTests(Fixture):
+    def test_output_that_shows_the_runtime_ran_passes(self):
+        self.assertEqual(run("results", self.write("j.xml", junit(ALL)))[0], 0)
+
+    def test_a_passing_runtime_test_with_no_output_fails(self):
+        # CTest exit 0 and not skipped, yet the harness never reached a Metal device.
+        self.assertEqual(run("results", self.write("j.xml", junit(ALL, output="")))[0], 1)
+
+    def test_each_marker_is_required_for_each_runtime_test(self):
+        for marker in checks.RUNTIME_MARKERS:
+            with self.subTest(marker=marker):
+                xml = junit(ALL, output=RAN.replace(marker, "other"))
+                self.assertEqual(run("results", self.write("j.xml", xml))[0], 1)
 
 
 class WorkflowConfigureTest(unittest.TestCase):
