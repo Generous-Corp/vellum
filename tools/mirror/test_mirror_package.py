@@ -1869,7 +1869,7 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.temporary.cleanup()
 
     def write_record(self, extra_sources: list[str] | None = None, edit_options=None,
-                     record_platform: str = "linux-x64", **overrides) -> dict:
+                     record_platform: str = "linux-x64", link_audio: bool = False, **overrides) -> dict:
         system, processor = mp.platform_closures.IDENTITIES[record_platform]
         closure = json.loads(json.dumps(self.fixture.closure))
         options = {"CMAKE_SYSTEM_NAME": system, "CMAKE_SYSTEM_PROCESSOR": processor, "CMAKE_BUILD_TYPE": "Release",
@@ -1880,6 +1880,7 @@ class PlatformRecordPlanTest(unittest.TestCase):
             edit_options(options)
         closure["configure"] = {"options": options, "identity": identity}
         closure["targets"][0]["sources"] += extra_sources or []
+        closure["targets"][0]["link_targets"] += ["pulp-view-audio"] if link_audio else []
         root = self.fixture.repo / f"provenance/framework/platforms/{record_platform}"
         root.mkdir(parents=True, exist_ok=True)
         (root / "foundation.json").write_text(json.dumps(closure), encoding="utf-8")
@@ -1930,19 +1931,23 @@ class PlatformRecordPlanTest(unittest.TestCase):
         sources = self.sources(plan)
         self.assertEqual(sources.count(self.planned(self.LINUX_HOST)), 1)  # once, though closure and row both name it
 
-    def test_nonmac_view_audio_row_is_refused_and_revert_control_passes(self) -> None:
-        self.write_record(["core/view/src/midi_learn_menu.cpp"])
-        with self.assertRaisesRegex(mp.platform_closures.RecordError, "carries view-audio files"):
+    def test_a_nonmac_closure_carrying_the_view_audio_target_is_refused(self) -> None:
+        # A view-core source whose name looks like audio is still view-core's.
+        self.write_record(["core/view/src/midi_learn_menu.cpp", "core/view/src/widgets/visualizers.cpp"])
+        mp.platform_closures.load_record(self.fixture.repo, "linux-x64")
+        self.write_record(link_audio=True)
+        with self.assertRaisesRegex(mp.platform_closures.RecordError, "carries pulp-view-audio"):
             mp.platform_closures.load_record(self.fixture.repo, "linux-x64")
 
-        self.write_record(["core/runtime/src/ordinary.cpp"])
-        mp.platform_closures.load_record(self.fixture.repo, "linux-x64")
-
-    def test_mac_view_audio_behavior_is_unchanged(self) -> None:
-        self.write_record(["core/view/src/midi_learn_menu.cpp"], record_platform="macos-arm64")
-        manifest = self.fixture.repo / "provenance/framework/platforms/macos-arm64/foundation.json"
-        mp.platform_closures._load_closure(self.fixture.repo, manifest.relative_to(self.fixture.repo).as_posix(),
-                                           "macos-arm64", "foundation")
+    def test_the_recorded_view_core_closures_carry_no_view_audio(self) -> None:
+        repo = HERE.parents[1]
+        receipt = sorted((repo / "provenance/mirror/closures").iterdir())[-1]
+        for path in (repo / "provenance/framework/platforms/linux-x64/view-core.json", receipt / "view-core.json"):
+            with self.subTest(path=path.relative_to(repo).as_posix()):
+                closure = json.loads(path.read_text(encoding="utf-8"))
+                self.assertIn("pulp-view-core", [target["name"] for target in closure["targets"]])
+                self.assertFalse(mp.platform_closures.carries_view_audio(closure))
+        mp.platform_closures.load_record(repo, "linux-x64")
 
     def test_platform_only_closure_source_gets_its_recorded_compile_options(self) -> None:
         source = "framework/core/runtime/src/linux_only.cpp"

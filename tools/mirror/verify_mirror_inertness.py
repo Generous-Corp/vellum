@@ -64,9 +64,6 @@ import sys
 from pathlib import Path
 from typing import Any, Iterable
 
-sys.path.append(str(Path(__file__).resolve().parent))
-from view_audio_paths import audio_header_pattern  # noqa: E402
-
 
 SCHEMA = "vellum.mirror-inertness-proof.v1"
 # The namespaces and include roots the mirrored units are spelled with. Every
@@ -166,7 +163,15 @@ def has_complete_plugin_view_host_exports(symbols: list[str]) -> bool:
                for pattern in PLUGIN_VIEW_HOST_EXPORTS)
 
 
-AUDIO_HEADER = audio_header_pattern(MIRROR_ROOTS["include"])
+# Headers of Pulp's view-audio target and its Pulp-kept siblings: the
+# audio/ subtree, the meter/waveform/spectrum family and the named widgets.
+AUDIO_HEADER = re.compile(
+    rf"(?:^|/){_INC}/view/(?:audio/|(?:widgets/)?(?:"
+    r"audio\w*|meter\w*|level_display\w*|spectrum\w*|visuali[sz]\w*|waveform\w*"
+    r"|eq_curve_view|midi_\w+|musical_typing_keyboard\w*|plugin_manager_panel"
+    r"|sample_asset_drop_target|step_grid_view|graph_editor_view"
+    r"|register_audio_widgets|hosted_editor_attachment)\.h\w*\Z)"
+)
 VIEW_HEADER = re.compile(rf"(?:^|/){_INC}/view/")
 # Demangled view-audio symbols: the widget classes and their registration.
 AUDIO_SYMBOL = re.compile(
