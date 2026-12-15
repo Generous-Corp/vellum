@@ -1445,6 +1445,23 @@
       "reason": "Serial arithmetic that drops a stale ConfigureNotify echo of an earlier set_size(), so the X11 editor host keeps the latest size. Behaviour taken from Pulp's legacy Linux host."
     },
     {
+      "framework_path": "framework/core/view/src/widget_bridge/gpu_error_scopes.cpp",
+      "change": "scoped",
+      "target": "pulp-view-script",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile the script-visible WebGPU error scopes beside gpu_api.cpp, which calls them, on Linux and Windows as on macOS."
+    },
+    {
       "framework_path": "framework/core/platform/src/alert.cpp",
       "change": "scoped",
       "target": "pulp-platform",

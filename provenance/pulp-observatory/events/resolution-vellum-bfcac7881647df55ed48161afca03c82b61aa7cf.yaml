@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-bfcac7881647df55ed48161afca03c82b61aa7cf",
+  "kind": "resolution",
+  "created_at": "2026-12-14T22:33:41Z",
+  "resolves": "vellum-bfcac7881647df55ed48161afca03c82b61aa7cf",
+  "disposition": "framework-only",
+  "rationale": "Vellum build registration only: the Objective-C++ GPU test targets vellum-partial-present-bench and vellum-frame-debug-test, and their presence check, are registered only on Apple so the Linux configure completes, with a runner-policy test that refuses them off Apple. No product code or shared framework contract changes, and Pulp has no counterpart for Vellum's graphics test registration. Proposed framework-only by the cutover agent; it lands only with the owner's approval of this change.",
+  "owner": "@danielraffel",
+  "linked_commits": [
+    "bfcac7881647df55ed48161afca03c82b61aa7cf"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1064"
+  ],
+  "contract_tests": [
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}
