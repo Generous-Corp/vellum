@@ -1,52 +1,31 @@
 // Link-level contract of the Skia raw_ptr compatibility shim: every symbol the
 // shim defines is referenced here, so removing or renaming one leaves this
-// executable unlinkable. The declarations repeat the shim's own, with the
-// members made public so the test can name them; the layout and the symbol
-// names are identical.
+// executable unlinkable. The types come from the shim's own header, so the test
+// and the shim never declare them differently; the Probe friend reaches the
+// private members without a second declaration.
 
 #include "framework_test.hpp"
 
+#include "../../framework/core/canvas/src/skia_chromium_raw_ptr_compat.hpp"
+
 #include <cstdint>
 
-namespace partition_alloc::internal {
+namespace vellum_raw_ptr_compat {
 
-class PartitionAddressSpace {
-public:
-    struct alignas(64) PoolSetup {
-        std::uintptr_t regular_pool_base_address_;
-        std::uintptr_t brp_pool_base_address_;
-        std::uintptr_t configurable_pool_base_address_;
-        std::uintptr_t thread_isolated_pool_base_address_;
-        std::uintptr_t core_pools_base_mask_;
-        std::uintptr_t glued_pools_base_mask_;
-        std::uintptr_t configurable_pool_base_mask_;
-        std::uintptr_t reserved_;
-    };
-    static PoolSetup setup_;
+struct Probe {
+    using Space = partition_alloc::internal::PartitionAddressSpace;
+    using Impl = base::internal::RawPtrBackupRefImpl<false>;
+    static const Space::PoolSetup& setup() { return Space::setup_; }
+    static void acquire(std::uintptr_t address) { Impl::AcquireInternal(address); }
+    static void release(std::uintptr_t address) { Impl::ReleaseInternal(address); }
 };
 
-}  // namespace partition_alloc::internal
-
-namespace base::internal {
-
-template <bool AllowDangling>
-class RawPtrBackupRefImpl {
-public:
-    static void AcquireInternal(std::uintptr_t address);
-    static void ReleaseInternal(std::uintptr_t address);
-};
-
-template <>
-void RawPtrBackupRefImpl<false>::AcquireInternal(std::uintptr_t);
-template <>
-void RawPtrBackupRefImpl<false>::ReleaseInternal(std::uintptr_t);
-
-}  // namespace base::internal
+}  // namespace vellum_raw_ptr_compat
 
 namespace {
 
 FRAMEWORK_TEST(the_pool_setup_reports_every_pool_as_uninitialized) {
-    const auto& setup = partition_alloc::internal::PartitionAddressSpace::setup_;
+    const auto& setup = vellum_raw_ptr_compat::Probe::setup();
     const auto uninitialized = static_cast<std::uintptr_t>(-1);
     CHECK(setup.regular_pool_base_address_ == uninitialized);
     CHECK(setup.brp_pool_base_address_ == uninitialized);
@@ -60,11 +39,11 @@ FRAMEWORK_TEST(the_pool_setup_reports_every_pool_as_uninitialized) {
 }
 
 FRAMEWORK_TEST(backup_ref_acquire_and_release_are_no_ops) {
-    using Impl = base::internal::RawPtrBackupRefImpl<false>;
-    Impl::AcquireInternal(0);
-    Impl::AcquireInternal(0x1000);
-    Impl::ReleaseInternal(0x1000);
-    Impl::ReleaseInternal(0);
+    using vellum_raw_ptr_compat::Probe;
+    Probe::acquire(0);
+    Probe::acquire(0x1000);
+    Probe::release(0x1000);
+    Probe::release(0);
     CHECK(true);
 }
 
