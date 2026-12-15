@@ -1433,6 +1433,73 @@
         "linux-x64"
       ],
       "reason": "Source scope for pulp-render on Linux x64 and arm64."
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/midi_decode.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/midi_decode.hpp",
+      "pulp_commits": [
+        "6a3d6949fde212e2670a9f0dbb46dd7ad122f5ae",
+        "83f25cf6c292253c45d725a1282fa6acd42a48de",
+        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f",
+        "0d574143d529af77fd2c11491dab4a105b68cd9b"
+      ],
+      "framework_blob": "5e49d98fe47d334f2a41946c2180687761637377",
+      "reason": "Header the Linux and Windows state-core closures list."
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/midi_learn.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/midi_learn.hpp",
+      "pulp_commits": [
+        "6a3d6949fde212e2670a9f0dbb46dd7ad122f5ae",
+        "83f25cf6c292253c45d725a1282fa6acd42a48de"
+      ],
+      "framework_blob": "d6703324ca99f538559c10e91e6536018cb44f9c",
+      "reason": "Header the Linux and Windows state-core closures list."
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/midi_map_scale.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/midi_map_scale.hpp",
+      "pulp_commits": [
+        "8a457b38799e6d0fa526c0520df930752ddcf01a",
+        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f"
+      ],
+      "framework_blob": "c12d76f3ede31ee5d69124a0c9694e71f83f55d5",
+      "reason": "Header the Linux and Windows state-core closures list."
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/midi_mapping.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/midi_mapping.hpp",
+      "pulp_commits": [
+        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f"
+      ],
+      "framework_blob": "7aebc8c9d55239f2254597b1c26f7f4d90def768",
+      "reason": "Header the Linux and Windows state-core closures list."
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/midi_source.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/midi_source.hpp",
+      "pulp_commits": [
+        "6a3d6949fde212e2670a9f0dbb46dd7ad122f5ae",
+        "83f25cf6c292253c45d725a1282fa6acd42a48de",
+        "0d574143d529af77fd2c11491dab4a105b68cd9b"
+      ],
+      "framework_blob": "a0ad01017257518a6e309024903601911c760995",
+      "reason": "Header the Linux and Windows state-core closures list."
     }
   ]
 }
