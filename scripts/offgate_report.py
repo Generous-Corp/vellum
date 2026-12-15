@@ -75,33 +75,46 @@ MARKER = "<!-- offgate:{url}:{conclusion} -->"
 
 
 def literal(text: object, limit: int = 200) -> str:
-    """Diagnostic text that cannot start markup: one line, no backticks, angle brackets or link syntax.
+    """Diagnostic text reduced to characters that cannot start markup, a link or a mention.
 
-    Job and step names, and any detail a caller passes, are repository- or
-    run-controlled; they appear in a public issue only through this."""
+    Job and step names and any detail a caller passes are repository- or run-controlled; they
+    appear in a public issue only through this, inside one code span."""
     one_line = " ".join(str(text or "").split())
-    return re.sub(r"[`<>\[\]]", "'", one_line)[:limit]
+    return re.sub(r"[^A-Za-z0-9 ._()/:+#,=-]", "?", one_line)[:limit]
+
+
+RUN_LINK = re.compile(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/actions/(?:runs/\d+|workflows/[A-Za-z0-9._-]+)")
+
+
+def run_link(url: object) -> str:
+    """The run or workflow link, only when it has the shape GitHub gives one; otherwise nothing."""
+    return url if isinstance(url, str) and RUN_LINK.fullmatch(url) else ""
 
 
 def comment_body(inp: dict, kind: str) -> str:
     lines = [
         f"**{'Red' if kind == 'red' else 'Green'}:** `{inp['lane']}` finished `{inp['conclusion']}`.",
         "",
-        f"- Run: {inp.get('run_url') or '(no run link)'}",
+        f"- Run: {run_link(inp.get('run_url')) or '(no run link)'}",
         f"- Head: `{inp.get('sha') or 'unknown'}`",
     ]
     if kind == "red":
-        lines.append(f"- First failure: {literal(inp.get('detail')) or 'not recorded; open the run'}")
+        detail = literal(inp.get("detail"))
+        lines.append(f"- First failure: `{detail}`" if detail else "- First failure: not recorded; open the run")
     else:
         lines.append("- This issue closes; the lane is passing again.")
-    lines.append(MARKER.format(url=inp.get("run_url", ""), conclusion=inp.get("conclusion", "")))
+    lines.append(MARKER.format(url=run_link(inp.get("run_url")), conclusion=literal(inp.get("conclusion"), 40)))
     return "\n".join(lines)
 
 
 def last_green_lines(inp: dict) -> list[str]:
     last = inp.get("last_green_sha") or ""
     if not last:
-        return ["- Last green: none found on main"]
+        if inp.get("last_green_unavailable"):
+            return ["- Last green: lookup unavailable; see the workflow's run list"]
+        if inp.get("last_green_searched"):
+            return ["- Last green: none found on main"]
+        return ["- Last green: not looked up; see the workflow's run list"]
     out = [f"- Last green: `{last}` ({inp.get('last_green_url') or 'run link unavailable'})"]
     sha, repo = inp.get("sha") or "", inp.get("repo") or ""
     if sha and repo:
@@ -146,20 +159,6 @@ def create_body(inp: dict) -> str:
     return "\n".join(lines)
 
 
-REPORTER_LOGIN = "github-actions[bot]"
-
-
-def trusted_known_text(issue: dict, comments: list[dict], reporter: str = REPORTER_LOGIN) -> str:
-    """The tracker text the reporter itself wrote: its own issue body and its own comments.
-
-    A marker anyone else posts must not make a run look recorded."""
-    def by_reporter(item: dict) -> bool:
-        return ((item.get("user") or {}).get("login") or "") == reporter
-    parts = [issue.get("body") or ""] if by_reporter(issue) else []
-    parts.extend(c.get("body") or "" for c in comments if by_reporter(c))
-    return "\n".join(parts)
-
-
 MANAGED_LABEL = re.compile(r"(severity:.*|area:.*|PARKED/.*)")
 
 
@@ -190,8 +189,6 @@ def plan(inp: dict, open_issues: list[dict]) -> dict:
         out["reason"] = f"conclusion {inp.get('conclusion')!r} is neither red nor green"
         return out
     title = issue_title(inp["lane"])
-    marker = MARKER.format(url=inp.get("run_url", ""), conclusion=inp.get("conclusion", ""))
-    recorded = marker in (inp.get("known_text") or "")
     matches = sorted(
         (i for i in open_issues if i.get("title") == title and "pull_request" not in i),
         key=lambda i: i["number"],
@@ -201,16 +198,14 @@ def plan(inp: dict, open_issues: list[dict]) -> dict:
         sync = label_sync(matches[0], issue_labels(inp["severity"], inp["platform"], inp.get("area", "")))
         if sync:
             out["actions"].append(sync)
-    if recorded:
-        # The comment is already there. A failed close or label write the last time must still be retried.
-        if kind == "green" and matches:
-            out["actions"].append({"op": "close", "number": matches[0]["number"]})
-        if not out["actions"]:
-            out["writes"] = False
-            out["reason"] = "this run is already recorded on the issue"
-        return out
     if kind == "red":
-        if matches:
+        if matches and inp.get("heartbeat"):
+            # The heartbeat re-reads the same newest run every few hours. It reads no comment text, so it
+            # does not repeat itself: an open tracker already says red, and its green closes it.
+            if not out["actions"]:
+                out["writes"] = False
+                out["reason"] = "the heartbeat does not comment on an open tracker"
+        elif matches:
             out["actions"].append({"op": "comment", "number": matches[0]["number"], "body": comment_body(inp, "red")})
         else:
             labels = issue_labels(inp["severity"], inp["platform"], inp.get("area", ""))
@@ -349,7 +344,7 @@ class Api:
         for job in pick_jobs(jobs, watch_job):
             if job.get("conclusion") in ("failure", "cancelled", "timed_out", "startup_failure"):
                 step = next((st for st in job.get("steps", []) if st.get("conclusion") == "failure"), None)
-                detail = f"job '{literal(job.get('name'), 120)}'" + (f", step '{literal(step['name'], 120)}'" if step else "")
+                detail = f"job {literal(job.get('name'), 120)}" + (f", step {literal(step['name'], 120)}" if step else "")
                 return {"detail": detail}
         return {}
 
@@ -362,7 +357,7 @@ class Api:
             runs = self.call("GET", f"/actions/workflows/{workflow}/runs",
                              query={"branch": "main", "status": "completed", "per_page": 30})["workflow_runs"]
         except Exception:  # noqa: BLE001
-            return {}
+            return {"last_green_unavailable": True}
         for run in runs[:30]:
             if before_run_id is not None and int(run["id"]) >= int(before_run_id):
                 continue
@@ -376,7 +371,7 @@ class Api:
                 green = run.get("conclusion") == "success"
             if green:
                 return {"last_green_sha": run["head_sha"], "last_green_url": run["html_url"]}
-        return {}
+        return {"last_green_searched": True}
 
 
 def pick_jobs(jobs: list[dict], watch_job: str = "") -> list[dict]:
@@ -419,7 +414,11 @@ def ensure_labels(labels: list[str], api: Api) -> None:
 def apply(actions: list[dict], api: Api) -> list[str]:
     """Run each write; a failed write is returned as a warning, never raised."""
     warnings = []
+    label_failed = False
     for act in actions:
+        if act["op"] == "close" and label_failed:
+            warnings.append("close skipped: the label write failed, so the issue stays open to retry")
+            continue
         try:
             if act["op"] == "ensure_labels":
                 ensure_labels(act["labels"], api)
@@ -440,6 +439,7 @@ def apply(actions: list[dict], api: Api) -> list[str]:
             elif act["op"] == "close":
                 api.call("PATCH", f"/issues/{act['number']}", {"state": "closed", "state_reason": "completed"})
         except Exception as err:  # noqa: BLE001 - best effort by contract
+            label_failed = label_failed or act["op"] in ("sync_labels", "ensure_labels")
             warnings.append(f"{act['op']} failed: {err}")
     return warnings
 
@@ -453,10 +453,11 @@ def _truthy(value: str | None, default: bool = True) -> bool:
 
 
 def input_from_env(env: dict) -> dict:
-    run_url = env.get("OFFGATE_RUN_URL") or (
-        f"{env.get('GITHUB_SERVER_URL', 'https://github.com')}/{env.get('GITHUB_REPOSITORY', '')}"
-        f"/actions/runs/{env.get('GITHUB_RUN_ID', '')}"
-    )
+    base = f"{env.get('GITHUB_SERVER_URL', 'https://github.com')}/{env.get('GITHUB_REPOSITORY', '')}/actions/"
+    derived = f"{base}runs/{env.get('GITHUB_RUN_ID', '')}"
+    given = env.get("OFFGATE_RUN_URL", "")
+    # A caller-supplied link is used only when it is a run or workflow link of this repository.
+    run_url = given if run_link(given) and given.startswith(base) else derived
     return {
         "lane": env.get("OFFGATE_LANE", ""),
         "severity": env.get("OFFGATE_SEVERITY", "advisory"),
@@ -540,11 +541,10 @@ def cmd_heartbeat(env: dict, manifest_path: pathlib.Path, fixture: str | None) -
     api = Api(env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_TOKEN", ""), env.get("GITHUB_API_URL", "https://api.github.com"))
     latest: dict = {}
     completed: dict = {}
-    known: dict = {}
     if fixture:
         recorded = json.loads(pathlib.Path(fixture).read_text(encoding="utf-8"))
         latest, open_issues = recorded["latest_run"], recorded.get("open_issues", [])
-        completed, known = recorded.get("completed", {}), recorded.get("known_text", {})
+        completed = recorded.get("completed", {})
         now = dt.datetime.fromisoformat(recorded["now"].replace("Z", "+00:00"))
     else:
         for wf in {lane["workflow"] for lane in data["lanes"]}:
@@ -563,17 +563,7 @@ def cmd_heartbeat(env: dict, manifest_path: pathlib.Path, fixture: str | None) -
 
     def run_plan(inp: dict, why: str) -> None:
         nonlocal open_issues
-        # The oldest same-title issue, as plan() selects it, so the marker is read from the issue plan() writes to.
-        existing = min((i for i in open_issues
-                        if i.get("title") == issue_title(inp["lane"]) and "pull_request" not in i),
-                       key=lambda i: i["number"], default=None)
-        if existing and not fixture:
-            try:
-                comments = api.call("GET", f"/issues/{existing['number']}/comments", query={"per_page": 100})
-                known[inp["lane"]] = trusted_known_text(existing, comments)
-            except Exception:  # noqa: BLE001
-                pass
-        inp["known_text"] = known.get(inp["lane"], "")
+        inp["heartbeat"] = True
         result = plan(inp, open_issues)
         results.append({"lane": inp["lane"], "why": why, "ops": [a["op"] for a in result["actions"]]})
         if not fixture:
@@ -582,11 +572,18 @@ def cmd_heartbeat(env: dict, manifest_path: pathlib.Path, fixture: str | None) -
         if any(a["op"] == "create" for a in result["actions"]):
             open_issues = open_issues + [{"number": -1, "title": issue_title(inp["lane"])}]
 
+    def history(lane: dict, run_id=None) -> dict:
+        """Last-green fields, looked up only when this lane has no open tracker to update."""
+        if fixture or not lane["workflow"] or open_issues_has(open_issues, lane["lane"]):
+            return {}
+        return api.last_green(lane["workflow"], lane.get("watch_job", ""), run_id)
+
     stale = stale_lanes(lanes, latest, now)
     stale_names = {item["lane"]["lane"] for item in stale}
     for item in stale:
         lane = item["lane"]
-        run_plan(heartbeat_input(lane, env, bool(fixture), conclusion="missing", detail=item["detail"]), item["detail"])
+        run_plan(heartbeat_input(lane, env, bool(fixture), conclusion="missing", detail=item["detail"], **history(lane)),
+                 item["detail"])
 
     # A lane whose workflow has no report job is read from its newest completed run,
     # unless it was just reported stale: a stale lane's newest run is old news, and
@@ -627,8 +624,7 @@ def cmd_heartbeat(env: dict, manifest_path: pathlib.Path, fixture: str | None) -
         if classify(conclusion) == "red":
             ctx = {"detail": run.get("detail", "")} if fixture else api._context_from_jobs(jobs, watch)
             fields["detail"] = ctx.get("detail", "")
-            if not fixture and lane["workflow"]:
-                fields.update(api.last_green(lane["workflow"], watch, run.get("id")))
+            fields.update(history(lane, run.get("id")))
             if fixture:
                 fields.update({k: run[k] for k in ("last_green_sha", "last_green_url") if k in run})
         run_plan(heartbeat_input(lane, env, bool(fixture), **fields), f"newest run {conclusion}")
