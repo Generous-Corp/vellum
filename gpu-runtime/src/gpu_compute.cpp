@@ -1004,25 +1004,7 @@ class DawnGpuCompute : public GpuCompute {
         callback_state_->initialized = &initialized_;
     }
 
-    ~DawnGpuCompute() override {
-        // Close callback publication before teardown. The callback state is
-        // shared with backend callbacks and outlives this object if Dawn reports
-        // a destroyed device as lost during teardown.
-        // Synchronize with publish_loss() before invalidating the pointer into
-        // this object's initialized_ flag. A backend callback may have already
-        // observed alive=true and be waiting to enter the loss mutex.
-        {
-            std::lock_guard<std::mutex> lock(callback_state_->loss_mutex);
-            callback_state_->alive.store(false, std::memory_order_release);
-            callback_state_->initialized = nullptr;
-        }
-        destroying_ = true;
-        // The async contract requires every accepted request to complete exactly
-        // once, including when destruction is what terminates the request. The
-        // deferred callback owns no reference back to this object, so it remains
-        // safe to invoke after the Dawn handles have been detached below.
-        release_device_resources(true);
-    }
+    ~DawnGpuCompute() override;
 
     void release_device_resources(bool invoke_callbacks = true) {
         std::vector<DeferredCompletion> deferred;
@@ -4953,6 +4935,26 @@ private:
     }
 #endif  // !__EMSCRIPTEN__
 };
+
+DawnGpuCompute::~DawnGpuCompute() {
+    // Close callback publication before teardown. The callback state is
+    // shared with backend callbacks and outlives this object if Dawn reports
+    // a destroyed device as lost during teardown.
+    // Synchronize with publish_loss() before invalidating the pointer into
+    // this object's initialized_ flag. A backend callback may have already
+    // observed alive=true and be waiting to enter the loss mutex.
+    {
+        std::lock_guard<std::mutex> lock(callback_state_->loss_mutex);
+        callback_state_->alive.store(false, std::memory_order_release);
+        callback_state_->initialized = nullptr;
+    }
+    destroying_ = true;
+    // The async contract requires every accepted request to complete exactly
+    // once, including when destruction is what terminates the request. The
+    // deferred callback owns no reference back to this object, so it remains
+    // safe to invoke after the Dawn handles have been detached below.
+    release_device_resources(true);
+}
 
 std::unique_ptr<GpuCompute> GpuCompute::create() {
     return std::make_unique<DawnGpuCompute>();
