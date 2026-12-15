@@ -1646,7 +1646,15 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                 last = next(i for i, step in enumerate(steps) if step.get("name") == entry["proof_step"])
                 runs = "\n".join(str(step.get("run", "")) for step in steps[:last + 1])
                 scripts = sorted(set(re.findall(r"(?:tools|scripts)/[A-Za-z0-9_./-]+\.py", runs)))
-                needed = python_reach(scripts) | {".github/workflows/provenance.yml"}
+                reached = python_reach(scripts)
+                # Data files the reached scripts name, plus the index the declaration resolves through.
+                data = {"provenance/framework/platforms/index.json"}
+                for relative in reached:
+                    text = (ROOT / relative).read_text(encoding="utf-8")
+                    for name in re.findall(r"[\"'](provenance/[A-Za-z0-9_./-]+\.json)[\"']", text):
+                        if (ROOT / name).is_file():
+                            data.add(name)
+                needed = reached | data | {".github/workflows/provenance.yml"}
                 self.assertEqual(sorted(needed - set(entry["proof_inputs"])), [])
                 for path in entry["proof_inputs"]:
                     self.assertTrue((ROOT / path).is_file(), path)
