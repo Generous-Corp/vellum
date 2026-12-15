@@ -109,6 +109,7 @@ class CapabilitySet {
     }
 
     void grant(ReloadCapability c) {
+        legacy_default_ = false;
         bits_ |= bit(c);
     }
     bool has(ReloadCapability c) const {
