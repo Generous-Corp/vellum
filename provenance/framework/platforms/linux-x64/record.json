@@ -2,10 +2,10 @@
   "schema": "vellum.framework-platform-closure.v1",
   "platform": "linux-x64",
   "pulp_repository": "Generous-Corp/pulp",
-  "pulp_sha": "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d",
+  "pulp_sha": "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8",
   "tool": {
     "path": "tools/scripts/vellum_closure.py",
-    "pulp_blob": "d05cc0c027719b8e58690574671c805db8ef8add"
+    "pulp_blob": "5a3084a36e36ec07378373fefb9153809c70662f"
   },
   "configure": {
     "identity": {
@@ -16,7 +16,7 @@
       "system": "Linux",
       "text_shaping": true
     },
-    "options_sha256": "86628216f6282490a7c16e9f9bb94b5104d5ba7e529397ef9138f79fc5b5b669"
+    "options_sha256": "1764bde4323e808f00f9a23d327059e09eb9a16397111f6f62d34a41c8f00fe9"
   },
   "runner_image": {
     "name": "ubuntu-26.04",
@@ -30,52 +30,52 @@
     {
       "name": "canvas",
       "closure_manifest": "provenance/framework/platforms/linux-x64/canvas.json",
-      "closure_sha256": "27bb341883143c2815321e21ad4bb8c78b837c21da8b3e70a9534136d6f5bccf"
+      "closure_sha256": "7d2709af673c2b3a24a80fb9e53f31b47cac117d71c2c291def20c347bbecb9b"
     },
     {
       "name": "dataplane",
       "closure_manifest": "provenance/framework/platforms/linux-x64/dataplane.json",
-      "closure_sha256": "27681d20cdc783a5a8d7c096b59daa8507c3ff6012daa16cee8af0fceb251cd3"
+      "closure_sha256": "cb949545795d24b673f4c714c8ae018ec838736541d6fab094c0f7ba9ca31b69"
     },
     {
       "name": "design-import",
       "closure_manifest": "provenance/framework/platforms/linux-x64/design-import.json",
-      "closure_sha256": "a19c692456aa54cad22b29cd9de9cbd6dd030bb010c6143f30f78c6dd4def451"
+      "closure_sha256": "7d3b58e453b0a2f3583c55ce55087c3a0cfec2c2d56ec7823486e6cba0144d73"
     },
     {
       "name": "foundation",
       "closure_manifest": "provenance/framework/platforms/linux-x64/foundation.json",
-      "closure_sha256": "4dd296e42abe92cc714f3dca50ef9ad65116b5f3027791737baafdc10fa8d0d1"
+      "closure_sha256": "234e778e443c684fde7cc135b5eb3d9194232bdc1b6a8b2a098878519689b71a"
     },
     {
       "name": "gpu-device-api",
       "closure_manifest": "provenance/framework/platforms/linux-x64/gpu-device-api.json",
-      "closure_sha256": "99ad401f29707f0ef97216a468373d3f369e0f0ff84941bb9eb22a6353c55c2b"
+      "closure_sha256": "ce006829353ffd1d4856ff8186676ea322b90289bfe0d4c4e611b83640635fbf"
     },
     {
       "name": "render-2d",
       "closure_manifest": "provenance/framework/platforms/linux-x64/render-2d.json",
-      "closure_sha256": "4f7e5a305dbc63b0675fd1610a4296929c8c9325d2ba8ed66a95991f3ce88576"
+      "closure_sha256": "109f1f9184e0fc3d58124286ec0edbc654b5d401391b8aaf625703b51f14b171"
     },
     {
       "name": "state-core",
       "closure_manifest": "provenance/framework/platforms/linux-x64/state-core.json",
-      "closure_sha256": "8e28eb3ee56926089479b6489d4b8c9e7aad9ca221d24aa939baecdc6ae55edf"
+      "closure_sha256": "c163405466eb2b72b92f66ba434999aac9e12c78937f090986f334fd123036bf"
     },
     {
       "name": "view-core",
       "closure_manifest": "provenance/framework/platforms/linux-x64/view-core.json",
-      "closure_sha256": "fc2772aef0d09e86d59adf7a731e988be17162384c1583d2485fc74487a4f8e7"
+      "closure_sha256": "67c89f2faa5f644951603074caff4ce5c8106983a98f12c33c7709df270f8f1a"
     },
     {
       "name": "view-script",
       "closure_manifest": "provenance/framework/platforms/linux-x64/view-script.json",
-      "closure_sha256": "b7978ff2db52b9d8284ff0f8d1baaf875fe2a36ca67b4ccb59f957b7ac4dfdfa"
+      "closure_sha256": "4cdb797c6816cea9c64ae4166dc9d636e121ef0561da1aa2adf85bc79438c9c0"
     }
   ],
   "export": {
-    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/48203870184",
-    "artifact_sha256": "1dd4b0613041e6a84d1e240eadbb011a570dcc2350046a560612836d07d792ab",
-    "manifest_sha256": "3a572b38f6dee4192a336ddd2892790158e11efd7e1a9d35a59e0589c4e003b7"
+    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/49341707347",
+    "artifact_sha256": "f06bf2cf091f7ea237e5ab1e7bda9ccb3a867c610e636a9c2338db21b4f2b4be",
+    "manifest_sha256": "fd8a6d6f942f6e58d629fcf36d4b74b73bdc8892a68033bceeac377a3e47faca"
   }
 }
