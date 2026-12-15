@@ -549,5 +549,26 @@ class PlatformScopeTest(unittest.TestCase):
         self.assertTrue(any("needs schema" in e for e in fp.parse_units(v1)[1]))
 
 
+class CheckedInLedgerTargetsTest(unittest.TestCase):
+    """Every compiled row of the checked-in ledger names a target the build can plan."""
+
+    REPO = HERE.parents[1]
+
+    def test_every_compiled_row_names_a_closure_target_or_a_declared_one(self) -> None:
+        rows, errors = fp.load(self.REPO)
+        self.assertEqual(errors, [])
+        declared, errors = fp.load_units(self.REPO)
+        self.assertEqual(errors, [])
+        known = {target["name"] for target in declared}
+        for record in (self.REPO / "provenance/framework/platforms").glob("*/*.json"):
+            document = json.loads(record.read_text(encoding="utf-8"))
+            if isinstance(document, dict):
+                known.update(target["name"] for target in document.get("targets", []) if isinstance(target, dict))
+        unknown = sorted(f"{r['framework_path']} -> {r['target']}" for r in rows
+                         if r["change"] == "added" and fp.compiled(r["framework_path"])
+                         and r["target"] is not None and r["target"] not in known)
+        self.assertEqual(unknown, [])
+
+
 if __name__ == "__main__":
     unittest.main()

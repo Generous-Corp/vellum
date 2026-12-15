@@ -1604,7 +1604,7 @@
     {
       "framework_path": "framework/core/canvas/src/skia_chromium_raw_ptr_compat.cpp",
       "change": "added",
-      "target": "pulp-skia-chromium-raw-ptr-compat",
+      "target": "vellum-skia-chromium-raw-ptr-compat",
       "origin": "pulp",
       "pulp_path": "core/canvas/src/skia_chromium_raw_ptr_compat.cpp",
       "pulp_commits": [
