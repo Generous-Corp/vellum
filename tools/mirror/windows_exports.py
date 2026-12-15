@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Writes the module-definition (.def) file a Windows mirror unit image links with.
+
+A Windows DLL exports nothing by default, and a mirror unit image holds no
+object of its own: its code arrives from whole-archived static libraries, which
+CMake's WINDOWS_EXPORT_ALL_SYMBOLS does not scan. This tool lists the external
+symbols the archives define (`dumpbin /symbols`) and writes them as exports, so
+the image has the import library its dependents link.
+
+  windows_exports.py --dumpbin <dumpbin.exe> --library <name> --output <x.def> <archive>...
+
+Functions are exported by name. Data symbols are exported with DATA, so the
+import library carries them; a consumer reads one only through a declaration
+marked dllimport. A DLL holds at most 65535 exports; a unit over the limit is
+refused, not truncated.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+EXPORT_LIMIT = 65535
+
+# A defined external symbol: `007 00000000 SECT3  notype ()    External     | name (demangled)`.
+SYMBOL = re.compile(
+    r"^\s*[0-9A-F]+\s+[0-9A-F]{8}\s+SECT[0-9A-F]+\s+notype\s*(?P<function>\(\))?\s+External\s+\|\s+(?P<name>\S+)",
+    re.M)
+
+# Compiler- and linker-internal names that are not part of a unit's interface.
+INTERNAL_PREFIXES = (
+    "__imp_", "??_C@", "__real@", "__xmm@", "__ymm@", "__zmm@", "_RTC_", "__local_stdio",
+    "_fltused", "??_R", "??_S", "_TI", "_CT", "__ehvec", "__sse2", "__GSHandler", "__security",
+    "__chkstk", "$", "?__", "__vcrt", "__acrt",
+)
+INTERNAL_NAMES = {"main", "wmain", "WinMain", "wWinMain", "DllMain", "_DllMainCRTStartup"}
+
+
+def parse_symbols(dump: str) -> tuple[set[str], set[str]]:
+    """The exportable (functions, data) a `dumpbin /symbols` listing defines."""
+    functions: set[str] = set()
+    data: set[str] = set()
+    for match in SYMBOL.finditer(dump):
+        name = match.group("name")
+        if name in INTERNAL_NAMES or name.startswith(INTERNAL_PREFIXES):
+            continue
+        (functions if match.group("function") else data).add(name)
+    return functions, data
+
+
+def render_def(library: str, functions: set[str], data: set[str]) -> str:
+    """The .def text: sorted, so the file is a pure function of the symbols."""
+    total = len(functions) + len(data)
+    if total > EXPORT_LIMIT:
+        raise ValueError(f"{library}: {total} exports exceed the {EXPORT_LIMIT} a DLL can hold")
+    lines = [f"LIBRARY {library}", "EXPORTS"]
+    lines += [f"    {name}" for name in sorted(functions)]
+    lines += [f"    {name} DATA" for name in sorted(data - functions)]
+    return "\n".join(lines) + "\n"
+
+
+def dump(dumpbin: str, archive: str) -> str:
+    result = subprocess.run([dumpbin, "/NOLOGO", "/SYMBOLS", archive], capture_output=True, text=True,
+                            errors="replace", check=False)
+    if result.returncode != 0:
+        raise RuntimeError(f"dumpbin failed on {archive}: {result.stdout[-400:]}{result.stderr[-400:]}")
+    return result.stdout
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--dumpbin", required=True)
+    parser.add_argument("--library", required=True)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("archives", nargs="+")
+    args = parser.parse_args(argv)
+    functions: set[str] = set()
+    data: set[str] = set()
+    for archive in args.archives:
+        found_functions, found_data = parse_symbols(dump(args.dumpbin, archive))
+        functions |= found_functions
+        data |= found_data
+    text = render_def(args.library, functions, data)
+    args.output.write_text(text, encoding="utf-8", newline="\n")
+    print(f"{args.library}: {len(functions)} functions, {len(data - functions)} data exports")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (ValueError, RuntimeError) as error:
+        print(f"windows_exports: {error}", file=sys.stderr)
+        sys.exit(1)
