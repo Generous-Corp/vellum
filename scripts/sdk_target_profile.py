@@ -10,7 +10,8 @@ authoring runtime or the native application, so it needs no packaged Node or
 
 A signed binary from another vendor cannot be normalized without breaking its
 signature, so it is installed verbatim; SIGNED_VENDOR_BINARIES names each one a
-target may carry, by install path and SHA-256.
+target may carry, by install path and SHA-256. Without that file no target
+carries one.
 """
 
 from __future__ import annotations
@@ -78,19 +79,37 @@ def sdk_profile(target: str) -> SdkProfile:
     return profile
 
 
+def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """A JSON object whose keys are all distinct; a repeated key is ambiguous."""
+
+    keys = [key for key, _ in pairs]
+    if repeated := sorted({key for key in keys if keys.count(key) > 1}):
+        raise ArtifactError(f"the signed vendor binary list repeats the key {', '.join(repeated)}")
+    return dict(pairs)
+
+
 def signed_vendor_binaries(target: str, path: Path = SIGNED_VENDOR_BINARIES) -> dict[str, str]:
-    """The signed vendor binaries a target's install tree may carry: install path to SHA-256."""
+    """The signed vendor binaries a target's install tree may carry: install path to SHA-256.
+
+    An absent list names none. A present list is validated whole, every row of
+    every target, before the target's rows are selected.
+    """
 
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError) as error:
         raise ArtifactError(f"cannot read the signed vendor binary list: {error}") from error
-    rows = record.get("binaries") if isinstance(record, dict) else None
-    if set(record) != {"schema", "binaries"} or record["schema"] != SIGNED_VENDOR_SCHEMA \
-            or not isinstance(rows, list):
+    try:
+        record = json.loads(text, object_pairs_hook=unique_object)
+    except json.JSONDecodeError as error:
+        raise ArtifactError(f"cannot read the signed vendor binary list: {error}") from error
+    if not isinstance(record, dict) or set(record) != {"schema", "binaries"} \
+            or record["schema"] != SIGNED_VENDOR_SCHEMA or not isinstance(record["binaries"], list):
         raise ArtifactError("the signed vendor binary list is malformed")
-    allowed: dict[str, str] = {}
-    for row in rows:
+    listed: dict[tuple[str, str], str] = {}
+    for row in record["binaries"]:
         if (
             not isinstance(row, dict)
             or set(row) != {"target", "path", "sha256", "publisher", "source"}
@@ -100,9 +119,7 @@ def signed_vendor_binaries(target: str, path: Path = SIGNED_VENDOR_BINARIES) -> 
             or row["path"].startswith("/") or ".." in row["path"].split("/")
         ):
             raise ArtifactError(f"the signed vendor binary list has a malformed row: {row!r}")
-        if row["target"] != target:
-            continue
-        if row["path"] in allowed:
-            raise ArtifactError(f"the signed vendor binary list repeats {row['path']}")
-        allowed[row["path"]] = row["sha256"]
-    return allowed
+        if (row["target"], row["path"]) in listed:
+            raise ArtifactError(f"the signed vendor binary list repeats {row['path']} for {row['target']}")
+        listed[(row["target"], row["path"])] = row["sha256"]
+    return {path: digest for (row_target, path), digest in listed.items() if row_target == target}
