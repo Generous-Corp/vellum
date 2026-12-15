@@ -217,3 +217,5 @@ TEST_CASE("check/press state lands in the AT-SPI state bitfield",
     REQUIRE(has_state(with_editable(base, true), kStateEditable));
     REQUIRE_FALSE(has_state(with_editable(base, false), kStateEditable));
 }
+
+int main() { return framework_test::run_all(); }

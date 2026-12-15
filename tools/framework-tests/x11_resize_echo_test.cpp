@@ -35,3 +35,5 @@ TEST_CASE("X11 resize echo compares serials across wraparound", "[x11-resize-ech
     CHECK_FALSE(echo.is_stale(2));
     CHECK_FALSE(echo.is_stale(7));
 }
+
+int main() { return framework_test::run_all(); }
