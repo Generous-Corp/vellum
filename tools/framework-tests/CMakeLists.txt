@@ -1353,6 +1353,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 endif()
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES accessibility_geometry_test.mm)
 
+# integration-only: sources whose owning branch registers them on a host this plan does not run.
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    child_process_input_session_test.cpp durable_file_replacement_test.cpp host_run_loop_test.cpp
+    macos_view_accessibility_install_test.mm win32_main_thread_test.cpp)
+
 # Every test file here must be registered above. A test file that no
 # vellum_add_framework_test() names would build nothing and run nothing while
 # the lane stays green, so configure refuses it.
