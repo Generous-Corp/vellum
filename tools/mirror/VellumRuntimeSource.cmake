@@ -22,6 +22,22 @@
 # "source=<revision>|modified=<sha256>" for a tree with uncommitted changes.
 # <python> is a Python 3 interpreter; it lists untracked files byte-safely.
 function(vellum_runtime_source_identity source_dir python out_var)
+    # Windows drops an environment variable whose value is empty when it starts
+    # a build command, so GIT_CONFIG_COUNT=1 can arrive without its
+    # GIT_CONFIG_VALUE_0 and git refuses to run. Git config handed in through the
+    # environment cannot change what these read-only commands report.
+    if(DEFINED ENV{GIT_CONFIG_COUNT} AND NOT ENV{GIT_CONFIG_COUNT} MATCHES "^[0-9]+$")
+        unset(ENV{GIT_CONFIG_COUNT})
+    endif()
+    if(DEFINED ENV{GIT_CONFIG_COUNT} AND ENV{GIT_CONFIG_COUNT} GREATER 0)
+        math(EXPR last "$ENV{GIT_CONFIG_COUNT} - 1")
+        foreach(index RANGE 0 ${last})
+            if(NOT DEFINED ENV{GIT_CONFIG_KEY_${index}} OR NOT DEFINED ENV{GIT_CONFIG_VALUE_${index}})
+                unset(ENV{GIT_CONFIG_COUNT})
+                break()
+            endif()
+        endforeach()
+    endif()
     execute_process(
         COMMAND git -C "${source_dir}" rev-parse HEAD
         OUTPUT_VARIABLE revision
