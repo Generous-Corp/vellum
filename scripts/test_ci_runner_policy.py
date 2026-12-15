@@ -1156,7 +1156,7 @@ REVIEW_VERDICT_PRODUCERS = {"review-verdict.yml", "review-verdict-merge-group.ym
 # table changing in the same diff. A failing digest prints the new value.
 STATUS_OR_CHECK_WRITERS = {
     ("framework-trusted-verify.yml", "framework-trusted-judge"):
-        "2a9c1a3f6c998e89c7d0aa8811f3056e01b7e1ffe2519c3f8f5f4345434010ed",
+        "a85e9b666c77c3afcb21bd4f9eba0a55904996c97f76d614d85a5e5578950682",
     ("release-path-review.yml", "judge"):
         "7e660d573096f33bce1ea3c0a21e9a12b4426bee7989e95c5a375637256e8a29",
     ("authority-activation.yml", "authority-active"):
