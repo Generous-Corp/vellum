@@ -69,6 +69,14 @@ jobs:
       WINDOWS_ARCH: ${{ matrix.arch }}
       WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}
     steps:
+      - name: Keep line endings as committed
+        shell: bash
+        run: |
+          # The runner image sets core.autocrlf=true, so a dependency the mirror
+          # fetches would hold CRLF bytes and miss the digests the closure
+          # record pins from the committed blobs.
+          git config --global core.autocrlf false
+
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
