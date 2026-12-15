@@ -450,7 +450,12 @@ def check_platform_evidence(root: Path, lock: dict, problems: list[str]) -> None
     """Every non-macOS row must agree with the pinned release evidence."""
     path = root / evidence.EVIDENCE
     text = path.read_text(encoding="utf-8") if path.is_file() else None
-    evidence.check_rows(lock, text, evidence.platform_keys(root), LOCK, problems)
+    try:
+        record = json.loads((root / RECORDS[1]).read_text(encoding="utf-8"))
+        bundle = record["build_provenance"]["bundle"]["sha256"]
+    except (OSError, ValueError, KeyError, TypeError):
+        bundle = None
+    evidence.check_rows(lock, text, evidence.platform_keys(root), LOCK, bundle, problems)
 
 
 def check(root: Path) -> list[str]:

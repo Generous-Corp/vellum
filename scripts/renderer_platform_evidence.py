@@ -21,9 +21,12 @@ release the row names, field by field:
             the committed file. It needs network access and is not part of the
             offline gates; run it when evidence or a row changes.
 
-The statement's Sigstore signature is verified for the macOS asset by
-tools/provenance/verify_renderer_dependency.py; this module reads the statement
-as published and does not verify the signature.
+The statement's Sigstore signature is verified by
+tools/provenance/verify_renderer_dependency.py for the bundle that
+provenance/renderer-attestation.json names; this module reads statements as
+published and does not verify signatures. The iOS assets are covered by that
+same bundle, so check_rows() requires each iOS attestation digest to equal the
+verified bundle digest: a changed digest cannot pass the offline gate.
 
 Usage:
   renderer_platform_evidence.py derive --release chrome/m158-attested.2 --out <file>
@@ -139,8 +142,14 @@ def check_evidence_record(key: str, record: object, problems: list[str]) -> None
 
 
 def check_rows(lock: dict, evidence_text: str | None, keys: set[str], lock_path: str,
-               problems: list[str]) -> None:
-    """Compare every non-macOS row of `lock` with the pinned evidence."""
+               verified_bundle: str | None, problems: list[str]) -> None:
+    """Compare every non-macOS row of `lock` with the pinned evidence.
+
+    `verified_bundle` is the digest of the build-provenance bundle that
+    tools/provenance/verify_renderer_dependency.py verifies with Sigstore for
+    the macOS row (provenance/renderer-attestation.json). The iOS assets are
+    built by the same run, so their separate attestation must be that bundle.
+    """
     platforms = lock.get("platforms") or {}
     rows = {key: row for key, row in platforms.items() if key != MACOS}
     for key in sorted(rows):
@@ -184,6 +193,13 @@ def check_rows(lock: dict, evidence_text: str | None, keys: set[str], lock_path:
             problems.append(f"{EVIDENCE}: {key} is not a non-macOS platform cmake selects")
         else:
             check_evidence_record(key, record, problems)
+    for key in sorted(SEPARATE_ATTESTATION_PLATFORMS & set(records)):
+        record = records[key]
+        bound = (record.get("attestation") or evidence["attestation"]).get("sha256") \
+            if isinstance(record, dict) else None
+        if bound != verified_bundle:
+            problems.append(f"{EVIDENCE}: {key} attestation digest is {bound!r}, not the "
+                            f"Sigstore-verified bundle {verified_bundle!r} of the macOS row")
     for key in sorted(set(records) - set(rows)):
         problems.append(f"{EVIDENCE}: {key} has evidence but the lock has no {key} row")
     for key in sorted(set(rows) - set(records)):

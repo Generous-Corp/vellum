@@ -82,12 +82,56 @@ class RowsAgainstEvidenceTest(unittest.TestCase):
                     digest = values[name]
                     values[name] = self.flip(digest)
                     problems = []
-                    evidence.check_rows(lock, pinned, keys, drift.LOCK, problems)
+                    evidence.check_rows(lock, pinned, keys, drift.LOCK, self.verified_bundle(), problems)
                     values[name] = digest
                     self.assertEqual(len(problems), 1, problems)
                     self.assertIn(f"{key} {label} digest", problems[0])
 
+    def test_ios_attestation_digests_must_be_the_sigstore_verified_bundle(self) -> None:
+        lock = json.loads((ROOT / drift.LOCK).read_text())
+        pinned = json.loads((ROOT / evidence.EVIDENCE).read_text())
+        keys = evidence.platform_keys(ROOT)
+        bundle = self.verified_bundle()
+        problems = []
+        evidence.check_rows(lock, json.dumps(pinned), keys, drift.LOCK, bundle, problems)
+        self.assertEqual(problems, [])
+        for key in ("ios-device-arm64", "ios-simulator-arm64"):
+            with self.subTest(key=key, change="record digest"):
+                mutated = copy.deepcopy(pinned)
+                mutated["platforms"][key]["attestation"]["sha256"] = self.flip(bundle)
+                problems = []
+                evidence.check_rows(lock, json.dumps(mutated), keys, drift.LOCK, bundle, problems)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"{key} attestation digest", problems[0])
+        with self.subTest(change="verified bundle"):
+            problems = []
+            evidence.check_rows(lock, json.dumps(pinned), keys, drift.LOCK, self.flip(bundle),
+                                problems)
+            self.assertEqual(len(problems), 2, problems)
+        with self.subTest(change="no verified bundle"):
+            problems = []
+            evidence.check_rows(lock, json.dumps(pinned), keys, drift.LOCK, None, problems)
+            self.assertEqual(len(problems), 2, problems)
+
+    def test_the_committed_bundle_digest_reaches_the_gate(self) -> None:
+        # The gate reads the bundle digest from the macOS attestation record.
+        for relative in (drift.LOCK, evidence.EVIDENCE):
+            shutil.copyfile(ROOT / relative, self.root / relative)
+        record = self.root / drift.RECORDS[1]
+        data = json.loads(record.read_text())
+        data["build_provenance"]["bundle"]["sha256"] = self.flip(
+            data["build_provenance"]["bundle"]["sha256"])
+        record.write_text(json.dumps(data))
+        problems = []
+        drift.check_platform_evidence(self.root, json.loads((self.root / drift.LOCK).read_text()),
+                                      problems)
+        self.assertTrue(any("Sigstore-verified bundle" in p for p in problems), problems)
+
     # -- helpers ---------------------------------------------------------
+    def verified_bundle(self) -> str:
+        record = json.loads((ROOT / drift.RECORDS[1]).read_text())
+        return record["build_provenance"]["bundle"]["sha256"]
+
     def corrected(self) -> dict:
         rows = copy.deepcopy(self.rows)
         for key, row in rows.items():
