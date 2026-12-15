@@ -1442,9 +1442,6 @@
       "pulp_path": null,
       "pulp_commits": [],
       "framework_blob": null,
-      "platforms": [
-        "linux-x64"
-      ],
       "reason": "Serial arithmetic that drops a stale ConfigureNotify echo of an earlier set_size(), so the X11 editor host keeps the latest size. Behaviour taken from Pulp's legacy Linux host."
     }
   ]
