@@ -41,6 +41,13 @@ class GpuRuntimeWindowsSourcesTest(unittest.TestCase):
         self.assertEqual(posix_only_includes("#include <unistd.h>\n"), ["#include <unistd.h>"])
         self.assertEqual(posix_only_includes("#ifndef _WIN32\n#include <unistd.h>\n#endif\n"), [])
 
+    def test_a_source_calling_a_posix_only_function_includes_its_header(self) -> None:
+        # _exit comes from <unistd.h>: dropping the include breaks the build where it is a call.
+        for path in sorted(GPU_RUNTIME.rglob("*.cpp")):
+            text = path.read_text(encoding="utf-8")
+            if re.search(r"(?<![\w:])_exit\(", text) and "<unistd.h>" not in text:
+                self.fail(f"{path.relative_to(REPO)} calls _exit without <unistd.h>; use std::_Exit")
+
     def test_a_source_that_calls_setenv_defines_a_windows_shim(self) -> None:
         # MSVC has no setenv/unsetenv.
         for path in sorted(GPU_RUNTIME.rglob("*.cpp")):

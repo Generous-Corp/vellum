@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -162,7 +163,7 @@ int a_handoff_racing_shutdown_is_drained_or_inline() {
         std::fprintf(stderr,
                      "FAIL: shutdown drained the queue while a handoff that saw it open had not submitted\n");
         std::fflush(stderr);
-        _exit(1);
+        std::_Exit(1);
     }
     open_gate(overlap.handoff_may_submit);
     closing.join();
