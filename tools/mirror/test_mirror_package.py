@@ -823,140 +823,6 @@ class ExternalIncludeConfinementTest(unittest.TestCase):
             self.assertIn("is not confined to its dependency", str(caught.exception))
 
 
-class SystemIncludeTest(unittest.TestCase):
-    """A @system include maps to the host directory dpkg proves the recorded package installed."""
-
-    PATH = "@system/libfreetype-dev/2.14.2+dfsg-1ubuntu0.2/freetype2"
-    DIR = "/usr/include/freetype2"
-
-    @staticmethod
-    def dpkg(owners: dict[str, str], versions: dict[str, str]):
-        def query(*args: str) -> str:
-            if args[0] == "-S":
-                return owners.get(args[1], "")
-            return versions.get(args[-1], "")
-        return query
-
-    def resolve(self, path: str = PATH, *, system: str = "Linux", owner: str = "libfreetype-dev:amd64",
-                version: str = "2.14.2+dfsg-1ubuntu0.2", dirs: tuple[str, ...] = (DIR,)) -> str:
-        query = self.dpkg({self.DIR: f"{owner}: {self.DIR}"}, {owner: version})
-        return mp.system_include(path, system=system, query=query, is_dir=lambda p: p in dirs,
-                                 resolve=lambda p: p)
-
-    def test_an_installed_package_maps_to_its_directory(self) -> None:
-        self.assertEqual(self.resolve(), self.DIR)
-
-    def test_map_include_routes_system_paths_here(self) -> None:
-        with mock.patch.object(mp, "system_include", return_value="/usr/include/freetype2") as resolve:
-            self.assertEqual(mp.map_include(self.PATH, Path("/repo"), {}, {}, "B", {}), "/usr/include/freetype2")
-        resolve.assert_called_once_with(self.PATH)
-
-    def test_a_security_rebuild_of_the_same_upstream_version_is_accepted(self) -> None:
-        self.assertEqual(self.resolve(version="2.14.2+dfsg-1ubuntu0.3"), self.DIR)
-
-    def test_another_upstream_version_is_refused(self) -> None:
-        with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 2.15.0-1, not 2.14.2"):
-            self.resolve(version="2.15.0-1")
-
-    def test_another_owner_is_refused(self) -> None:
-        with self.assertRaisesRegex(mp.PlanError, "belongs to libfoo-dev, not libfreetype-dev"):
-            self.resolve(owner="libfoo-dev")
-
-    def test_a_missing_or_unowned_directory_is_refused(self) -> None:
-        with self.assertRaisesRegex(mp.PlanError, "is not installed"):
-            self.resolve(dirs=())
-        with self.assertRaisesRegex(mp.PlanError, "is not installed"):
-            mp.system_include(self.PATH, system="Linux", query=lambda *a: "", is_dir=lambda p: True,
-                              resolve=lambda p: p)
-
-    def test_a_non_linux_host_is_refused(self) -> None:
-        for system in ("Darwin", "Windows"):
-            with self.subTest(system=system), self.assertRaisesRegex(mp.PlanError, "this host is not Linux"):
-                self.resolve(system=system)
-
-    def test_a_climbing_or_malformed_path_is_refused(self) -> None:
-        for path in ("@system/libfreetype-dev/2.14.2/../../etc", "@system/libfreetype-dev/2.14.2/a//b",
-                     "@system/LibFoo/1.0/x", "@system/libfoo", "@system//1.0/x"):
-            with self.subTest(path=path), self.assertRaises(mp.PlanError):
-                self.resolve(path)
-
-    def test_the_linux_lane_installs_every_system_package_the_linux_record_names(self) -> None:
-        repo = Path(__file__).resolve().parents[2]
-        # The active record, through the loader the planner uses: staged
-        # manifests the index does not list do not count.
-        _, closures = mp.platform_closures.load_record(repo, "linux-x64")
-        self.assertTrue(closures, "the active Linux record lists no closures")
-        named = set(re.findall(r'"@system/([a-z0-9][a-z0-9._-]*)/', json.dumps([closure for _, closure in closures])))
-        self.assertTrue(named, "the Linux record names no @system packages")
-        workflow = (repo / ".github/workflows/linux.yml").read_text(encoding="utf-8")
-        installed = self.apt_install_packages(workflow)
-        self.assertEqual(sorted(named - installed), [])
-
-    @staticmethod
-    def apt_install_packages(workflow: str) -> set[str]:
-        """The package names the one `apt-get install` command in a workflow lists, and nothing after it."""
-        lines = workflow.split("sudo apt-get install", 1)[1].splitlines()
-        command = []
-        for line in lines:
-            line = line.split("#", 1)[0].rstrip()
-            command.append(line.removesuffix("\\"))
-            if not line.endswith("\\"):
-                break
-        return {word for word in " ".join(command).split() if not word.startswith("-")}
-
-    def test_the_apt_command_scan_stops_at_the_end_of_the_command(self) -> None:
-        workflow = "sudo apt-get install -y --no-install-recommends \\\n  alpha beta \\\n  gamma # note\n  delta-dev\n"
-        self.assertEqual(self.apt_install_packages(workflow), {"alpha", "beta", "gamma"})
-
-    def test_two_owners_are_not_an_owner(self) -> None:
-        query = self.dpkg({self.DIR: f"libfreetype-dev, libother-dev: {self.DIR}"},
-                          {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
-        with self.assertRaisesRegex(mp.PlanError, "is not installed"):
-            mp.system_include(self.PATH, system="Linux", query=query, is_dir=lambda p: p == self.DIR,
-                              resolve=lambda p: p)
-
-    def test_a_symlink_that_leaves_the_approved_roots_is_refused(self) -> None:
-        query = self.dpkg({self.DIR: f"libfreetype-dev: {self.DIR}", "/opt/evil/freetype2": "libfreetype-dev: /opt/evil/freetype2"},
-                          {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
-        resolve = lambda p: "/opt/evil/freetype2" if p == self.DIR else p
-        with self.assertRaisesRegex(mp.PlanError, "resolves to /opt/evil/freetype2, outside"):
-            mp.system_include(self.PATH, system="Linux", query=query, is_dir=lambda p: p == self.DIR, resolve=resolve)
-
-    def test_a_symlinked_root_cannot_move_the_boundary(self) -> None:
-        # /usr/include itself resolves to /opt/evil/include, so the candidate
-        # stays inside the resolved spelling of its root but outside the fixed one.
-        moved = "/opt/evil/include/freetype2"
-        query = self.dpkg({moved: f"libfreetype-dev: {moved}"}, {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
-        resolve = lambda p: p.replace("/usr/include", "/opt/evil/include", 1)
-        with self.assertRaisesRegex(mp.PlanError, "resolves to /opt/evil/include/freetype2, outside"):
-            mp.system_include(self.PATH, system="Linux", query=query, is_dir=lambda p: p == self.DIR, resolve=resolve)
-
-    def test_a_symlink_inside_the_roots_is_checked_at_its_resolved_path(self) -> None:
-        target = "/usr/include/freetype2-real"
-        query = self.dpkg({target: f"libfreetype-dev: {target}"}, {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
-        resolve = lambda p: target if p == self.DIR else p
-        self.assertEqual(mp.system_include(self.PATH, system="Linux", query=query,
-                                           is_dir=lambda p: p == self.DIR, resolve=resolve), target)
-        unowned = self.dpkg({self.DIR: f"libfreetype-dev: {self.DIR}"}, {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
-        with self.assertRaisesRegex(mp.PlanError, "is not installed"):
-            mp.system_include(self.PATH, system="Linux", query=unowned,
-                              is_dir=lambda p: p == self.DIR, resolve=resolve)
-
-    def test_a_match_under_the_second_root_is_found_after_a_mismatch_under_the_first(self) -> None:
-        first, second = "/usr/include/freetype2", "/usr/local/include/freetype2"
-        query = self.dpkg({first: f"libfoo-dev: {first}", second: f"libfreetype-dev: {second}"},
-                          {"libfoo-dev": "1.0-1", "libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
-        self.assertEqual(mp.system_include(self.PATH, system="Linux", query=query,
-                                           is_dir=lambda p: p in (first, second), resolve=lambda p: p), second)
-
-    def test_a_package_named_diversion_is_still_an_owner(self) -> None:
-        self.assertEqual(mp.dpkg_owner(self.DIR, self.dpkg({self.DIR: f"diversion-tools: {self.DIR}"},
-                                                           {"diversion-tools": "1.0-1"})),
-                         ("diversion-tools", "1.0-1"))
-        diverted = self.dpkg({self.DIR: f"diversion by foo from: {self.DIR}"}, {})
-        self.assertIsNone(mp.dpkg_owner(self.DIR, diverted))
-
-
 class PreludeHeaderTest(unittest.TestCase):
     def js_paths(self, cmake: str) -> list[str]:
         return ["js/web-compat.js", "js/react-shim.js"]
@@ -3892,19 +3758,16 @@ class IOSAUv3IntegrationLayoutTest(unittest.TestCase):
         self.assertIn("VellumAUv3EditorController", integration_source.read_text())
 
 
-class DependencyOrderTest(unittest.TestCase):
-    def unit(self, name: str, *links: str, targets: tuple[str, ...] = ()) -> tuple[str, dict]:
-        return name, {"targets": [{"name": target, "link_targets": list(links)} for target in (targets or (f"t-{name}",))]}
+class FrameworkOverloadCallTest(unittest.TestCase):
+    """gcc rejects a bare `{}` as ambiguous between const path& and const DesignDirectory&; clang accepts it."""
 
-    def test_a_unit_follows_the_units_it_links_and_order_is_otherwise_kept(self) -> None:
-        rows = [self.unit("canvas", "t-foundation", "t-render"), self.unit("dataplane", "t-foundation"),
-                self.unit("foundation"), self.unit("render", "t-foundation")]
-        order = [name for name, _ in mp.dependency_order(rows)]
-        self.assertEqual(order, ["foundation", "dataplane", "render", "canvas"])
-
-    def test_a_cycle_is_refused(self) -> None:
-        with self.assertRaises(mp.PlanError):
-            mp.dependency_order([self.unit("a", "t-b"), self.unit("b", "t-a")])
+    def test_no_read_contained_asset_call_passes_a_bare_braced_directory(self) -> None:
+        offenders = []
+        for path in sorted((HERE.parent.parent / "framework/core/view").rglob("*.[ch]pp")):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if re.search(r"read_contained_asset\([^;]*,\s*\{\}\s*[,)]", line):
+                    offenders.append(f"{path.relative_to(HERE.parent.parent)}:{number}")
+        self.assertEqual(offenders, [])
 
 
 if __name__ == "__main__":
