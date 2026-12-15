@@ -2,8 +2,7 @@
   "schema": "vellum.skia-ports-headers.v1",
   "platform": "windows-x64",
   "archive_asset": "skia-build-win-x64-gpu-release.zip",
-  "archive_sha256": "6ce4bc023a4d3254301598eb351e13c1f1cef82fd284daa7f7a9fb637aec50d0",
-  "note": "include/ports headers in the locked archive, listed from its central directory; update with the lock.",
+  "note": "include/ports headers in the locked Windows archive (its release and asset are the lock's), listed from the archive's central directory; update with the lock.",
   "include_ports": [
     "SkCFObject.h",
     "SkFontConfigInterface.h",
@@ -25,5 +24,6 @@
     "SkTypeface_fontations.h",
     "SkTypeface_mac.h",
     "SkTypeface_win.h"
-  ]
+  ],
+  "archive_release": "chrome/m158-attested.2"
 }
