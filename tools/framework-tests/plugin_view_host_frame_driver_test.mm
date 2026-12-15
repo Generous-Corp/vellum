@@ -434,6 +434,7 @@ FRAMEWORK_TEST(frame_spacing_tolerates_one_hiccup_and_fails_a_missing_skip) {
             const bool follows_closely = short_every > 0 && i % short_every == 0;
             now += follows_closely ? 2.6 : kRefresh;
         }
+        paints.push_back(at(now));  // the frame after the last late one
         return paints;
     };
     const auto clean = framework_test::judge_frame_spacing(build(0), kFloor, 20);
