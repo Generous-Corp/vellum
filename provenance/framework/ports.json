@@ -119,20 +119,15 @@
     },
     {
       "framework_path": "framework/core/platform/src/dialog_session.cpp",
-      "change": "scoped",
+      "change": "added",
       "target": "pulp-platform",
       "origin": "pulp",
       "pulp_path": "core/platform/src/dialog_session.cpp",
       "pulp_commits": [
         "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
       ],
-      "framework_blob": null,
-      "platforms": [
-        "macos-arm64",
-        "linux-arm64",
-        "linux-x64"
-      ],
-      "reason": "Source scope for pulp-platform on Linux x64 and arm64."
+      "framework_blob": "7209a607a27fdd2625910a364413a53d0f161447",
+      "reason": "Window-parented asynchronous alerts, file dialogs and menus for plugin editors, which must not run a blocking modal loop in a host process."
     },
     {
       "framework_path": "framework/core/platform/src/file_dialog_async.cpp",
@@ -161,35 +156,25 @@
     },
     {
       "framework_path": "framework/core/platform/src/open_url.cpp",
-      "change": "scoped",
+      "change": "added",
       "target": "pulp-platform",
       "origin": "pulp",
       "pulp_path": "core/platform/src/open_url.cpp",
       "pulp_commits": [
         "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
       ],
-      "framework_blob": null,
-      "platforms": [
-        "macos-arm64",
-        "linux-arm64",
-        "linux-x64"
-      ],
-      "reason": "Source scope for pulp-platform on Linux x64 and arm64."
+      "framework_blob": "ba7ffe1293853d9145ae0f37b88c21c9c84054cd",
+      "reason": "Window-parented asynchronous alerts, file dialogs and menus for plugin editors, which must not run a blocking modal loop in a host process."
     },
     {
       "framework_path": "framework/core/platform/src/platform_dialogs_stub.cpp",
-      "change": "scoped",
+      "change": "added",
       "target": "pulp-platform",
       "origin": "native",
       "pulp_path": null,
       "pulp_commits": [],
       "framework_blob": null,
-      "platforms": [
-        "macos-arm64",
-        "linux-arm64",
-        "linux-x64"
-      ],
-      "reason": "Source scope for pulp-platform on Linux x64 and arm64."
+      "reason": "Pulp's asynchronous native dialog sources with three fixes the Pulp originals do not yet carry: a dialog that completes inside the opening call is not cancelled by scope teardown, the unsupported-platform stubs are not compiled on macOS, and a filter of only invalid extensions shows no panel. The bytes are Pulp's fixed files put through the transfer rename."
     },
     {
       "framework_path": "framework/core/platform/src/popup_menu_async.cpp",
@@ -217,7 +202,7 @@
     },
     {
       "framework_path": "framework/core/render/src/gpu_capabilities.cpp",
-      "change": "scoped",
+      "change": "added",
       "target": "pulp-render",
       "origin": "pulp",
       "pulp_path": "core/render/src/gpu_capabilities.cpp",
@@ -225,34 +210,24 @@
         "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
         "31829c27eeafaface56831aa38c9a7b5c62892c9"
       ],
-      "framework_blob": null,
-      "platforms": [
-        "macos-arm64",
-        "linux-arm64",
-        "linux-x64"
-      ],
-      "reason": "Source scope for pulp-render on Linux x64 and arm64."
+      "framework_blob": "2eaec95c379d907611d255d4c519efeea4fa8c4e",
+      "reason": "Device capability table, tier selection and WGSL diagnostics for the typed custom GPU pass API (Generous-Corp/vellum#432, Generous-Corp/pulp#11713); the pass API itself follows."
     },
     {
       "framework_path": "framework/core/render/src/wgsl_diagnostics.cpp",
-      "change": "scoped",
+      "change": "added",
       "target": "pulp-render",
       "origin": "pulp",
       "pulp_path": "core/render/src/wgsl_diagnostics.cpp",
       "pulp_commits": [
         "9afcaf948342b8705fa53caf9dfe38ea828c3e7c"
       ],
-      "framework_blob": null,
-      "platforms": [
-        "macos-arm64",
-        "linux-arm64",
-        "linux-x64"
-      ],
-      "reason": "Source scope for pulp-render on Linux x64 and arm64."
+      "framework_blob": "abc864e652a21de3e0d58e6c4b5ccdcc6651671a",
+      "reason": "Device capability table, tier selection and WGSL diagnostics for the typed custom GPU pass API (Generous-Corp/vellum#432, Generous-Corp/pulp#11713); the pass API itself follows."
     },
     {
       "framework_path": "framework/core/render/src/wgsl_compile.cpp",
-      "change": "scoped",
+      "change": "added",
       "target": "pulp-render",
       "origin": "pulp",
       "pulp_path": "core/render/src/wgsl_compile.cpp",
@@ -260,13 +235,8 @@
         "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
         "31829c27eeafaface56831aa38c9a7b5c62892c9"
       ],
-      "framework_blob": null,
-      "platforms": [
-        "macos-arm64",
-        "linux-arm64",
-        "linux-x64"
-      ],
-      "reason": "Source scope for pulp-render on Linux x64 and arm64."
+      "framework_blob": "8d60ebee1d14fbc45d7de2187f76b97b168bbd65",
+      "reason": "Device capability table, tier selection and WGSL diagnostics for the typed custom GPU pass API (Generous-Corp/vellum#432, Generous-Corp/pulp#11713); the pass API itself follows."
     },
     {
       "framework_path": "framework/core/render/include/vellum/render/wgsl_diagnostics.hpp",
@@ -486,7 +456,7 @@
     },
     {
       "framework_path": "framework/core/platform/platform/linux/clipboard_linux.cpp",
-      "change": "scoped",
+      "change": "added",
       "target": "pulp-platform",
       "origin": "pulp",
       "pulp_path": "core/platform/platform/linux/clipboard_linux.cpp",
@@ -498,16 +468,15 @@
         "ff925f05f654f65798bf3d95642b692ce0a84e7c",
         "70dcb51394e80cba9f65c53d95cc61c021a06c5c"
       ],
-      "framework_blob": null,
+      "framework_blob": "a2e7c8d2653d7f0244210eace857e2b5e2940790",
       "platforms": [
-        "linux-x64",
-        "linux-arm64"
+        "linux-x64"
       ],
-      "reason": "Compile this source for the Linux arm64 pulp-platform target."
+      "reason": "Linux clipboard backend selected by the platform unit's Linux source list."
     },
     {
       "framework_path": "framework/core/platform/platform/linux/environment_linux.cpp",
-      "change": "scoped",
+      "change": "added",
       "target": "pulp-platform",
       "origin": "pulp",
       "pulp_path": "core/platform/platform/linux/environment_linux.cpp",
@@ -517,16 +486,15 @@
         "ff925f05f654f65798bf3d95642b692ce0a84e7c",
         "70dcb51394e80cba9f65c53d95cc61c021a06c5c"
       ],
-      "framework_blob": null,
+      "framework_blob": "78db0b9c68cfd2865331ae7c54db4c158f4bf8dd",
       "platforms": [
-        "linux-x64",
-        "linux-arm64"
+        "linux-x64"
       ],
-      "reason": "Compile this source for the Linux arm64 pulp-platform target."
+      "reason": "Linux environment queries (appearance, locale, special directories) for the platform unit."
     },
     {
       "framework_path": "framework/core/platform/platform/linux/file_dialog_portal_linux.cpp",
-      "change": "scoped",
+      "change": "added",
       "target": "pulp-platform",
       "origin": "pulp",
       "pulp_path": "core/platform/platform/linux/file_dialog_portal_linux.cpp",
@@ -536,16 +504,15 @@
         "0ddb6168c5d74a2e05b4ed83d5e05bd6bf3ddb58",
         "198c5affe531501a3542d94dd1d4c45f06ee6536"
       ],
-      "framework_blob": null,
+      "framework_blob": "dc01b06fe8ffb8a0859c8982aff9b7dcca282296",
       "platforms": [
-        "linux-x64",
-        "linux-arm64"
+        "linux-x64"
       ],
-      "reason": "Compile this source for the Linux arm64 pulp-platform target."
+      "reason": "File dialogs through the desktop portal over D-Bus on Linux."
     },
     {
       "framework_path": "framework/core/events/platform/linux/avahi_backend.cpp",
-      "change": "scoped",
+      "change": "added",
       "target": "pulp-events",
       "origin": "pulp",
       "pulp_path": "core/events/platform/linux/avahi_backend.cpp",
@@ -555,16 +522,15 @@
         "d31069d8e3c641ea7943991427b1275f76cc2a56",
         "70dcb51394e80cba9f65c53d95cc61c021a06c5c"
       ],
-      "framework_blob": null,
+      "framework_blob": "99fbd76250261ce204f5a77fde29abfa5e776d65",
       "platforms": [
-        "linux-x64",
-        "linux-arm64"
+        "linux-x64"
       ],
-      "reason": "Compile this source for the Linux arm64 pulp-events target."
+      "reason": "Service discovery backend that loads libavahi-client at run time on Linux."
     },
     {
       "framework_path": "framework/core/events/platform/linux/libnotify_backend.cpp",
-      "change": "scoped",
+      "change": "added",
       "target": "pulp-events",
       "origin": "pulp",
       "pulp_path": "core/events/platform/linux/libnotify_backend.cpp",
@@ -572,12 +538,11 @@
         "087981c90b6833fe78cd894574089a703e981a35",
         "70dcb51394e80cba9f65c53d95cc61c021a06c5c"
       ],
-      "framework_blob": null,
+      "framework_blob": "a30be33ce322574177d91b82d268024169587207",
       "platforms": [
-        "linux-x64",
-        "linux-arm64"
+        "linux-x64"
       ],
-      "reason": "Compile this source for the Linux arm64 pulp-events target."
+      "reason": "Push notification backend that loads libnotify at run time on Linux."
     },
     {
       "framework_path": "framework/core/platform/platform/linux/meminfo_pressure.hpp",
@@ -1273,6 +1238,203 @@
       ]
     },
     {
+      "framework_path": "framework/core/events/platform/linux/avahi_backend.cpp",
+      "change": "scoped",
+      "target": "pulp-events",
+      "origin": "pulp",
+      "pulp_path": "core/events/platform/linux/avahi_backend.cpp",
+      "pulp_commits": [
+        "39728e3fd6adce1f970d72b2cbe1932e7b2727bf",
+        "79b67c1ca1f7cbb38b9740b9ed409cdc3d7a9ca9",
+        "d31069d8e3c641ea7943991427b1275f76cc2a56",
+        "70dcb51394e80cba9f65c53d95cc61c021a06c5c"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "linux-x64",
+        "linux-arm64"
+      ],
+      "reason": "Compile this source for the Linux arm64 pulp-events target."
+    },
+    {
+      "framework_path": "framework/core/events/platform/linux/libnotify_backend.cpp",
+      "change": "scoped",
+      "target": "pulp-events",
+      "origin": "pulp",
+      "pulp_path": "core/events/platform/linux/libnotify_backend.cpp",
+      "pulp_commits": [
+        "087981c90b6833fe78cd894574089a703e981a35",
+        "70dcb51394e80cba9f65c53d95cc61c021a06c5c"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "linux-x64",
+        "linux-arm64"
+      ],
+      "reason": "Compile this source for the Linux arm64 pulp-events target."
+    },
+    {
+      "framework_path": "framework/core/platform/platform/linux/clipboard_linux.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/platform/linux/clipboard_linux.cpp",
+      "pulp_commits": [
+        "128963148254baca63322422b235b05534c25a65",
+        "727559be1ef72ec58b4c8936476afbe713bff805",
+        "7a9a6d443e185e2a6bac546ca9f71020e3901ab0",
+        "dafe11558009958c1d2180230b540069185185fd",
+        "ff925f05f654f65798bf3d95642b692ce0a84e7c",
+        "70dcb51394e80cba9f65c53d95cc61c021a06c5c"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "linux-x64",
+        "linux-arm64"
+      ],
+      "reason": "Compile this source for the Linux arm64 pulp-platform target."
+    },
+    {
+      "framework_path": "framework/core/platform/platform/linux/environment_linux.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/platform/linux/environment_linux.cpp",
+      "pulp_commits": [
+        "48e95d54c5d5c2e6c7a03b568577a5c47b43b784",
+        "436c5ed2e8ed7c1380a8173def8ae3d10dac43ab",
+        "ff925f05f654f65798bf3d95642b692ce0a84e7c",
+        "70dcb51394e80cba9f65c53d95cc61c021a06c5c"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "linux-x64",
+        "linux-arm64"
+      ],
+      "reason": "Compile this source for the Linux arm64 pulp-platform target."
+    },
+    {
+      "framework_path": "framework/core/platform/platform/linux/file_dialog_portal_linux.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/platform/linux/file_dialog_portal_linux.cpp",
+      "pulp_commits": [
+        "1aafcb782fbe83c73af4ef159288a58239c5f3df",
+        "ff925f05f654f65798bf3d95642b692ce0a84e7c",
+        "0ddb6168c5d74a2e05b4ed83d5e05bd6bf3ddb58",
+        "198c5affe531501a3542d94dd1d4c45f06ee6536"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "linux-x64",
+        "linux-arm64"
+      ],
+      "reason": "Compile this source for the Linux arm64 pulp-platform target."
+    },
+    {
+      "framework_path": "framework/core/platform/src/dialog_session.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/dialog_session.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64"
+      ],
+      "reason": "Source scope for pulp-platform on Linux x64 and arm64."
+    },
+    {
+      "framework_path": "framework/core/platform/src/open_url.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/open_url.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64"
+      ],
+      "reason": "Source scope for pulp-platform on Linux x64 and arm64."
+    },
+    {
+      "framework_path": "framework/core/platform/src/platform_dialogs_stub.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64"
+      ],
+      "reason": "Source scope for pulp-platform on Linux x64 and arm64."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_capabilities.cpp",
+      "change": "scoped",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/gpu_capabilities.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
+        "31829c27eeafaface56831aa38c9a7b5c62892c9"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64"
+      ],
+      "reason": "Source scope for pulp-render on Linux x64 and arm64."
+    },
+    {
+      "framework_path": "framework/core/render/src/wgsl_compile.cpp",
+      "change": "scoped",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/wgsl_compile.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
+        "31829c27eeafaface56831aa38c9a7b5c62892c9"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64"
+      ],
+      "reason": "Source scope for pulp-render on Linux x64 and arm64."
+    },
+    {
+      "framework_path": "framework/core/render/src/wgsl_diagnostics.cpp",
+      "change": "scoped",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/wgsl_diagnostics.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64"
+      ],
+      "reason": "Source scope for pulp-render on Linux x64 and arm64."
+    },
+    {
       "framework_path": "framework/core/render/include/vellum/render/gpu_pass.hpp",
       "change": "added",
       "target": null,
@@ -1709,6 +1871,177 @@
         "windows-arm64"
       ],
       "reason": "Source the view-core unit compiles on Linux and Windows."
+    },
+    {
+      "framework_path": "framework/core/platform/src/alert.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/alert.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the linux-x64, linux-arm64, windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/file_dialog_async.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/file_dialog_async.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the linux-x64, linux-arm64, windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/popup_menu_async.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/popup_menu_async.cpp",
+      "pulp_commits": [
+        "ce460ea966064f4496c3a35be28f23ac7845c94c"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the linux-x64, linux-arm64, windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/dialog_session.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/dialog_session.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/open_url.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/open_url.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/platform_dialogs_stub.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_capabilities.cpp",
+      "change": "scoped",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/gpu_capabilities.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
+        "31829c27eeafaface56831aa38c9a7b5c62892c9"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-render target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/render/src/wgsl_compile.cpp",
+      "change": "scoped",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/wgsl_compile.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
+        "31829c27eeafaface56831aa38c9a7b5c62892c9"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-render target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/render/src/wgsl_diagnostics.cpp",
+      "change": "scoped",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/wgsl_diagnostics.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-render target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
     },
     {
       "framework_path": "framework/core/state/include/vellum/state/preset_metadata_store.hpp",
