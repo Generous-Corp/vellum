@@ -882,18 +882,31 @@ class SystemIncludeTest(unittest.TestCase):
 
     def test_the_linux_lane_installs_every_system_package_the_linux_record_names(self) -> None:
         repo = Path(__file__).resolve().parents[2]
-        manifests = sorted((repo / "provenance/framework/platforms/linux-x64").glob("*.json"))
-        self.assertTrue(manifests, "no Linux platform manifests were discovered")
-        named = set()
-        for manifest in manifests:
-            for match in re.finditer(r'"@system/([a-z0-9][a-z0-9._-]*)/', manifest.read_text(encoding="utf-8")):
-                named.add(match.group(1))
+        # The active record, through the loader the planner uses: staged
+        # manifests the index does not list do not count.
+        _, closures = mp.platform_closures.load_record(repo, "linux-x64")
+        self.assertTrue(closures, "the active Linux record lists no closures")
+        named = set(re.findall(r'"@system/([a-z0-9][a-z0-9._-]*)/', json.dumps([closure for _, closure in closures])))
         self.assertTrue(named, "the Linux record names no @system packages")
         workflow = (repo / ".github/workflows/linux.yml").read_text(encoding="utf-8")
-        install = workflow.split("sudo apt-get install", 1)[1].split("\n\n", 1)[0]
-        arguments = " ".join(line.split("#", 1)[0] for line in install.replace("\\\n", " ").splitlines())
-        installed = set(re.findall(r"(?<![^\s])[a-z0-9][a-z0-9.+-]*(?![^\s])", arguments))
+        installed = self.apt_install_packages(workflow)
         self.assertEqual(sorted(named - installed), [])
+
+    @staticmethod
+    def apt_install_packages(workflow: str) -> set[str]:
+        """The package names the one `apt-get install` command in a workflow lists, and nothing after it."""
+        lines = workflow.split("sudo apt-get install", 1)[1].splitlines()
+        command = []
+        for line in lines:
+            line = line.split("#", 1)[0].rstrip()
+            command.append(line.removesuffix("\\"))
+            if not line.endswith("\\"):
+                break
+        return {word for word in " ".join(command).split() if not word.startswith("-")}
+
+    def test_the_apt_command_scan_stops_at_the_end_of_the_command(self) -> None:
+        workflow = "sudo apt-get install -y --no-install-recommends \\\n  alpha beta \\\n  gamma # note\n  delta-dev\n"
+        self.assertEqual(self.apt_install_packages(workflow), {"alpha", "beta", "gamma"})
 
     def test_two_owners_are_not_an_owner(self) -> None:
         query = self.dpkg({self.DIR: f"libfreetype-dev, libother-dev: {self.DIR}"},
@@ -907,6 +920,15 @@ class SystemIncludeTest(unittest.TestCase):
                           {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
         resolve = lambda p: "/opt/evil/freetype2" if p == self.DIR else p
         with self.assertRaisesRegex(mp.PlanError, "resolves to /opt/evil/freetype2, outside"):
+            mp.system_include(self.PATH, system="Linux", query=query, is_dir=lambda p: p == self.DIR, resolve=resolve)
+
+    def test_a_symlinked_root_cannot_move_the_boundary(self) -> None:
+        # /usr/include itself resolves to /opt/evil/include, so the candidate
+        # stays inside the resolved spelling of its root but outside the fixed one.
+        moved = "/opt/evil/include/freetype2"
+        query = self.dpkg({moved: f"libfreetype-dev: {moved}"}, {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
+        resolve = lambda p: p.replace("/usr/include", "/opt/evil/include", 1)
+        with self.assertRaisesRegex(mp.PlanError, "resolves to /opt/evil/include/freetype2, outside"):
             mp.system_include(self.PATH, system="Linux", query=query, is_dir=lambda p: p == self.DIR, resolve=resolve)
 
     def test_a_symlink_inside_the_roots_is_checked_at_its_resolved_path(self) -> None:
