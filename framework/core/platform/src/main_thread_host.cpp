@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -84,6 +85,8 @@ struct MainThreadScopeState : std::enable_shared_from_this<MainThreadScopeState>
     bool accepting = true;
     // Builtin loop only: this scope is already waiting for a drain message.
     bool drain_requested = false;
+    // UI thread, under `mutex`: a drain pass is running this scope's tasks.
+    bool draining = false;
     std::deque<std::function<void()>> queue;
     std::shared_ptr<LoopBinding> binding;
     int wake_read = -1;
@@ -111,6 +114,12 @@ struct MainThreadScopeState : std::enable_shared_from_this<MainThreadScopeState>
         if (!accepting)
             return false;
         queue.push_back(std::move(fn));
+        wake_locked();
+        return true;
+    }
+
+    // Ask the host to call drain() again. With `mutex` held.
+    void wake_locked() {
 #if defined(_WIN32)
         if (binding && binding->builtin && !drain_requested) {
             std::weak_ptr<MainThreadScopeState> weak = weak_from_this();
@@ -123,12 +132,12 @@ struct MainThreadScopeState : std::enable_shared_from_this<MainThreadScopeState>
 #if defined(VELLUM_MAIN_THREAD_HAS_WAKE_PIPE)
         if (wake_write >= 0) {
             const char byte = 1;
-            // A full pipe already has a wake pending.
-            const auto ignored = ::write(wake_write, &byte, 1);
-            (void)ignored;
+            // A full pipe (EAGAIN) already has a wake pending; only an
+            // interrupted write is retried.
+            while (::write(wake_write, &byte, 1) < 0 && errno == EINTR) {
+            }
         }
 #endif
-        return true;
     }
 
     // Run what is queued. UI thread.
@@ -149,8 +158,24 @@ struct MainThreadScopeState : std::enable_shared_from_this<MainThreadScopeState>
             drain_requested = false;
             if (!accepting)
                 return;
+            if (draining) {
+                // A task of this scope is running a nested host loop. What it
+                // posted waits for the rest of the outer batch, which wakes
+                // the host again when it ends.
+                return;
+            }
+            draining = true;
             batch.swap(queue);
         }
+        struct EndPass {
+            MainThreadScopeState& state;
+            ~EndPass() {
+                std::lock_guard<std::mutex> lock(state.mutex);
+                state.draining = false;
+                if (state.accepting && !state.queue.empty())
+                    state.wake_locked();
+            }
+        } end_pass{*this};
         for (auto& task : batch) {
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -159,6 +184,19 @@ struct MainThreadScopeState : std::enable_shared_from_this<MainThreadScopeState>
             }
             run_contained(task);
         }
+    }
+
+    // Stop taking work and hand back what was queued, so the caller drops
+    // those closures after releasing `mutex`: a closure's captures may post
+    // through, or ask after, this same scope as they are destroyed.
+    std::deque<std::function<void()>> withdraw(bool destroyed) {
+        std::deque<std::function<void()>> dropped;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (destroyed)
+            alive = false;
+        accepting = false;
+        dropped.swap(queue);
+        return dropped;
     }
 
     // Remove every registration with the host and close the pipe. UI thread,
@@ -239,9 +277,14 @@ struct MainThreadTimerState : std::enable_shared_from_this<MainThreadTimerState>
             if (!owner->accepting)
                 return;
         }
-        if (period.count() > 0)
-            next = std::chrono::steady_clock::now() + period;
-        else
+        if (period.count() > 0) {
+            // The host repeats on its own fixed cadence from the first
+            // deadline, however late this callback runs: step along it.
+            const auto now = std::chrono::steady_clock::now();
+            do
+                next += period;
+            while (next <= now);
+        } else
             unhook(); // a one-shot ends before its callback, which may re-arm
         std::shared_ptr<std::function<void()>> fn = on_fire;
         if (fn && *fn)
@@ -350,11 +393,7 @@ bool unregister_host_run_loop(HostRunLoopToken token) {
         auto timers = std::move(scope->timers);
         for (auto* timer : timers)
             timer->unhook();
-        {
-            std::lock_guard<std::mutex> lock(scope->mutex);
-            scope->accepting = false;
-            scope->queue.clear();
-        }
+        scope->withdraw(false).clear(); // the queued closures die unlocked
         scope->release_host_resources();
     }
     binding->loop = nullptr;
@@ -435,12 +474,7 @@ MainThreadScope::MainThreadScope() : state_(std::make_shared<detail::MainThreadS
 }
 
 MainThreadScope::~MainThreadScope() {
-    {
-        std::lock_guard<std::mutex> lock(state_->mutex);
-        state_->alive = false;
-        state_->accepting = false;
-        state_->queue.clear();
-    }
+    state_->withdraw(true).clear(); // the queued closures die unlocked
     // Timers are bound on the UI thread, and so is this destructor.
     auto timers = std::move(state_->timers);
     for (auto* timer : timers)
@@ -517,10 +551,14 @@ MainThreadScope::FdWatch MainThreadScope::watch_fd(int fd, std::function<void()>
         auto it = state->watches.find(id);
         if (it == state->watches.end())
             return;
+        // Hold the callback until the host has dropped the descriptor: its
+        // captures may withdraw the host loop as they are destroyed.
         const auto host = it->second.host_id;
+        auto fn = std::move(it->second.fn);
         state->watches.erase(it);
         if (state->binding && state->binding->loop != nullptr)
             state->binding->loop->remove_fd(host);
+        fn.reset();
     };
     return watch;
 }

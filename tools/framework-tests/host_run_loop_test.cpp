@@ -37,6 +37,7 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -566,6 +567,126 @@ FRAMEWORK_TEST(withdrawing_the_host_loop_stops_a_descriptor_watch) {
     REQUIRE_FALSE(scope.watch_fd(fds[0], [] {}));
     ::close(fds[0]);
     ::close(fds[1]);
+}
+
+// A capture whose destruction runs `on_destroy`.
+struct OnDestroy {
+    std::function<void()> on_destroy;
+    ~OnDestroy() {
+        if (on_destroy)
+            on_destroy();
+    }
+};
+
+FRAMEWORK_TEST(a_nested_host_loop_inside_a_task_keeps_the_scope_s_posting_order) {
+    Registered host;
+    MainThreadScope scope;
+    std::vector<std::string> order;
+    scope.post([&] {
+        order.push_back("A-start");
+        scope.post([&] { order.push_back("C"); });
+        host.loop.poll_fds(); // a modal loop inside the task
+        order.push_back("A-end");
+    });
+    scope.post([&] { order.push_back("B"); });
+    host.loop.poll_fds();
+    REQUIRE(order == std::vector<std::string>{"A-start", "A-end", "B"});
+    // The work posted during the outer pass still has its wake.
+    host.loop.poll_fds();
+    REQUIRE(order == std::vector<std::string>{"A-start", "A-end", "B", "C"});
+}
+
+// Whether a post through `handle` returns while the dropping thread is still
+// inside the closure's destructor, that is, whether the scope's lock was free.
+bool post_returns_during_drop(MainThreadScope::Handle handle, std::thread& prober) {
+    auto returned = std::make_shared<std::atomic<bool>>(false);
+    prober = std::thread([handle, returned] {
+        (void)handle.post([] {});
+        returned->store(true);
+    });
+    const auto give_up = std::chrono::steady_clock::now() + milliseconds(500);
+    while (!returned->load() && std::chrono::steady_clock::now() < give_up)
+        std::this_thread::sleep_for(milliseconds(1));
+    return returned->load();
+}
+
+FRAMEWORK_TEST(destroying_a_scope_drops_its_queued_closures_outside_the_scope_lock) {
+    Registered host;
+    auto scope = std::make_unique<MainThreadScope>();
+    const auto handle = scope->handle();
+    std::thread prober;
+    bool dropped = false, unlocked = false;
+    auto capture = std::make_shared<OnDestroy>();
+    capture->on_destroy = [&] {
+        dropped = true;
+        unlocked = post_returns_during_drop(handle, prober);
+    };
+    scope->post([capture] {});
+    capture.reset(); // the queued closure holds the last reference
+    scope.reset();
+    if (prober.joinable())
+        prober.join();
+    REQUIRE(dropped);
+    REQUIRE(unlocked);
+}
+
+FRAMEWORK_TEST(withdrawing_the_host_loop_drops_queued_closures_outside_the_scope_lock) {
+    auto host = std::make_unique<Registered>();
+    MainThreadScope scope;
+    std::thread prober;
+    bool dropped = false, unlocked = false;
+    auto capture = std::make_shared<OnDestroy>();
+    capture->on_destroy = [&] {
+        dropped = true;
+        unlocked = post_returns_during_drop(scope.handle(), prober);
+    };
+    scope.post([capture] {});
+    capture.reset();
+    REQUIRE(unregister_host_run_loop(host->token));
+    host->token = 0;
+    if (prober.joinable())
+        prober.join();
+    REQUIRE(dropped);
+    REQUIRE(unlocked);
+    REQUIRE_FALSE(scope.post([] {})); // withdrawn: refused
+}
+
+FRAMEWORK_TEST(stopping_a_watch_removes_the_host_descriptor_before_dropping_its_callback) {
+    auto host = std::make_unique<Registered>();
+    MainThreadScope scope;
+    int fds[2];
+    REQUIRE(::pipe(fds) == 0);
+    // The callback's capture withdraws the host loop as it is destroyed.
+    auto capture = std::make_shared<OnDestroy>();
+    capture->on_destroy = [&] {
+        if (host->token != 0 && unregister_host_run_loop(host->token))
+            host->token = 0;
+    };
+    auto watch = scope.watch_fd(fds[0], [capture] {});
+    capture.reset();
+    REQUIRE(watch);
+    REQUIRE(host->loop.fds() == 2); // the scope's wake pipe and the watch
+    watch.reset();
+    REQUIRE(host->token == 0); // the capture ran, and withdrew the loop
+    REQUIRE(host->loop.fds() == 0);
+    ::close(fds[0]);
+    ::close(fds[1]);
+}
+
+FRAMEWORK_TEST(a_late_callback_does_not_move_a_repeating_timer_s_reported_deadline) {
+    Registered host;
+    MainThreadScope scope;
+    MainThreadTimer timer(scope, [] {});
+    timer.fire_every(milliseconds(50));
+    const auto first = timer.next_fire();
+    REQUIRE(first.has_value());
+    // The host's callback arrives after its deadline; its cadence does not
+    // move, so neither does the reported deadline.
+    std::this_thread::sleep_for(milliseconds(5));
+    host.loop.advance(milliseconds(50));
+    const auto second = timer.next_fire();
+    REQUIRE(second.has_value());
+    REQUIRE(*second - *first == milliseconds(50));
 }
 
 int main() { return framework_test::run_all(); }
