@@ -1354,6 +1354,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 endif()
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES accessibility_geometry_test.mm)
 
+# MainThreadScope and MainThreadTimer through a host's run loop, the path every
+# non-Apple platform takes (main_thread_host.cpp). The mirror compiles that file
+# for Linux, so the test runs there.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorFoundation)
+    vellum_add_framework_test(host-run-loop
+        SOURCES host_run_loop_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    set_tests_properties(vellum.framework.host-run-loop PROPERTIES TIMEOUT 60)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES host_run_loop_test.cpp)
+endif()
+
 # Every test file here must be registered above. A test file that no
 # vellum_add_framework_test() names would build nothing and run nothing while
 # the lane stays green, so configure refuses it.
