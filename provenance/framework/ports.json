@@ -1433,6 +1433,22 @@
         "linux-x64"
       ],
       "reason": "Source scope for pulp-render on Linux x64 and arm64."
+    },
+    {
+      "framework_path": "framework/core/view/src/screenshot_skia.cpp",
+      "change": "added",
+      "target": "pulp-view-core",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Skia raster screenshot backend for Linux and Windows, with Pulp build switches under their Vellum spellings."
     }
   ]
 }
