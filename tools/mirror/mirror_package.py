@@ -1662,7 +1662,7 @@ def run_dpkg_query(*args: str) -> str:
 def dpkg_owner(path: str, query=run_dpkg_query) -> tuple[str, str] | None:
     """The one dpkg package that owns path, and its installed version, or None."""
     lines = [line for line in query("-S", path).splitlines()
-             if line.endswith(": " + path) and not line.startswith("diversion")]
+             if line.endswith(": " + path) and not line.startswith("diversion by ")]
     if len(lines) != 1:
         return None
     packages = [name.strip() for name in lines[0].rsplit(": ", 1)[0].split(",")]
@@ -1678,7 +1678,7 @@ def upstream_version(version: str) -> str:
 
 
 def system_include(path: str, *, system: str | None = None, query=run_dpkg_query,
-                   is_dir=os.path.isdir) -> str:
+                   is_dir=os.path.isdir, resolve=os.path.realpath) -> str:
     """The host directory a @system include names, after proving the host installed it.
 
     The directory must exist under /usr/include (or /usr/local/include), and
@@ -1686,6 +1686,11 @@ def system_include(path: str, *, system: str | None = None, query=run_dpkg_query
     recorded upstream version. A different packaging revision of that version
     (a distribution security rebuild) is accepted; a different upstream
     version, another owner, or a host with no dpkg database is refused.
+    Every approved root is searched before a mismatch is reported. A
+    candidate is resolved through its symlinks first: the resolved directory
+    must stay inside an approved root, and dpkg must name the recorded package
+    as the owner of the resolved path, so a package-owned symlink cannot
+    redirect the compiler outside the approved roots.
     """
     match = SYSTEM_INCLUDE.match(path)
     if not match:
@@ -1696,20 +1701,31 @@ def system_include(path: str, *, system: str | None = None, query=run_dpkg_query
     if relative and not platform_closures.safe_relative_path(relative):
         raise PlanError(f"include directory {path} is not confined to the system include directory")
     package, version = match.group("package"), match.group("version")
+    mismatch: str | None = None
     for base in SYSTEM_INCLUDE_ROOTS:
         candidate = f"{base}/{relative}" if relative else base
         if not is_dir(candidate):
             continue
-        owner = dpkg_owner(candidate, query)
+        real_base = resolve(base)
+        real = resolve(candidate)
+        if real != real_base and not real.startswith(real_base + "/"):
+            mismatch = mismatch or (f"include directory {path}: {candidate} resolves to {real}, "
+                                    f"outside {' and '.join(SYSTEM_INCLUDE_ROOTS)}")
+            continue
+        owner = dpkg_owner(real, query)
         if owner is None:
             continue
         installed = re.sub(r"[^A-Za-z0-9.+~_-]", "_", owner[1])
         if owner[0] != package:
-            raise PlanError(f"include directory {path}: {candidate} belongs to {owner[0]}, not {package}")
+            mismatch = mismatch or f"include directory {path}: {candidate} belongs to {owner[0]}, not {package}"
+            continue
         if upstream_version(installed) != upstream_version(version):
-            raise PlanError(f"include directory {path}: the host has {package} {owner[1]}, not {version}; "
-                            "install that version or re-export the platform record")
-        return candidate
+            mismatch = mismatch or (f"include directory {path}: the host has {package} {owner[1]}, not {version}; "
+                                    "install that version or re-export the platform record")
+            continue
+        return real
+    if mismatch:
+        raise PlanError(mismatch)
     raise PlanError(f"include directory {path} is not installed: no package owns "
                     f"{relative or '.'} under {' or '.join(SYSTEM_INCLUDE_ROOTS)}")
 

@@ -840,7 +840,8 @@ class SystemIncludeTest(unittest.TestCase):
     def resolve(self, path: str = PATH, *, system: str = "Linux", owner: str = "libfreetype-dev:amd64",
                 version: str = "2.14.2+dfsg-1ubuntu0.2", dirs: tuple[str, ...] = (DIR,)) -> str:
         query = self.dpkg({self.DIR: f"{owner}: {self.DIR}"}, {owner: version})
-        return mp.system_include(path, system=system, query=query, is_dir=lambda p: p in dirs)
+        return mp.system_include(path, system=system, query=query, is_dir=lambda p: p in dirs,
+                                 resolve=lambda p: p)
 
     def test_an_installed_package_maps_to_its_directory(self) -> None:
         self.assertEqual(self.resolve(), self.DIR)
@@ -865,7 +866,8 @@ class SystemIncludeTest(unittest.TestCase):
         with self.assertRaisesRegex(mp.PlanError, "is not installed"):
             self.resolve(dirs=())
         with self.assertRaisesRegex(mp.PlanError, "is not installed"):
-            mp.system_include(self.PATH, system="Linux", query=lambda *a: "", is_dir=lambda p: True)
+            mp.system_include(self.PATH, system="Linux", query=lambda *a: "", is_dir=lambda p: True,
+                              resolve=lambda p: p)
 
     def test_a_non_linux_host_is_refused(self) -> None:
         for system in ("Darwin", "Windows"):
@@ -880,20 +882,57 @@ class SystemIncludeTest(unittest.TestCase):
 
     def test_the_linux_lane_installs_every_system_package_the_linux_record_names(self) -> None:
         repo = Path(__file__).resolve().parents[2]
+        manifests = sorted((repo / "provenance/framework/platforms/linux-x64").glob("*.json"))
+        self.assertTrue(manifests, "no Linux platform manifests were discovered")
         named = set()
-        for manifest in (repo / "provenance/framework/platforms/linux-x64").glob("*.json"):
+        for manifest in manifests:
             for match in re.finditer(r'"@system/([a-z0-9][a-z0-9._-]*)/', manifest.read_text(encoding="utf-8")):
                 named.add(match.group(1))
+        self.assertTrue(named, "the Linux record names no @system packages")
         workflow = (repo / ".github/workflows/linux.yml").read_text(encoding="utf-8")
         install = workflow.split("sudo apt-get install", 1)[1].split("\n\n", 1)[0]
-        installed = set(re.findall(r"[a-z0-9][a-z0-9.+-]*", install))
+        arguments = " ".join(line.split("#", 1)[0] for line in install.replace("\\\n", " ").splitlines())
+        installed = set(re.findall(r"(?<![^\s])[a-z0-9][a-z0-9.+-]*(?![^\s])", arguments))
         self.assertEqual(sorted(named - installed), [])
 
     def test_two_owners_are_not_an_owner(self) -> None:
         query = self.dpkg({self.DIR: f"libfreetype-dev, libother-dev: {self.DIR}"},
                           {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
         with self.assertRaisesRegex(mp.PlanError, "is not installed"):
-            mp.system_include(self.PATH, system="Linux", query=query, is_dir=lambda p: p == self.DIR)
+            mp.system_include(self.PATH, system="Linux", query=query, is_dir=lambda p: p == self.DIR,
+                              resolve=lambda p: p)
+
+    def test_a_symlink_that_leaves_the_approved_roots_is_refused(self) -> None:
+        query = self.dpkg({self.DIR: f"libfreetype-dev: {self.DIR}", "/opt/evil/freetype2": "libfreetype-dev: /opt/evil/freetype2"},
+                          {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
+        resolve = lambda p: "/opt/evil/freetype2" if p == self.DIR else p
+        with self.assertRaisesRegex(mp.PlanError, "resolves to /opt/evil/freetype2, outside"):
+            mp.system_include(self.PATH, system="Linux", query=query, is_dir=lambda p: p == self.DIR, resolve=resolve)
+
+    def test_a_symlink_inside_the_roots_is_checked_at_its_resolved_path(self) -> None:
+        target = "/usr/include/freetype2-real"
+        query = self.dpkg({target: f"libfreetype-dev: {target}"}, {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
+        resolve = lambda p: target if p == self.DIR else p
+        self.assertEqual(mp.system_include(self.PATH, system="Linux", query=query,
+                                           is_dir=lambda p: p == self.DIR, resolve=resolve), target)
+        unowned = self.dpkg({self.DIR: f"libfreetype-dev: {self.DIR}"}, {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
+        with self.assertRaisesRegex(mp.PlanError, "is not installed"):
+            mp.system_include(self.PATH, system="Linux", query=unowned,
+                              is_dir=lambda p: p == self.DIR, resolve=resolve)
+
+    def test_a_match_under_the_second_root_is_found_after_a_mismatch_under_the_first(self) -> None:
+        first, second = "/usr/include/freetype2", "/usr/local/include/freetype2"
+        query = self.dpkg({first: f"libfoo-dev: {first}", second: f"libfreetype-dev: {second}"},
+                          {"libfoo-dev": "1.0-1", "libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
+        self.assertEqual(mp.system_include(self.PATH, system="Linux", query=query,
+                                           is_dir=lambda p: p in (first, second), resolve=lambda p: p), second)
+
+    def test_a_package_named_diversion_is_still_an_owner(self) -> None:
+        self.assertEqual(mp.dpkg_owner(self.DIR, self.dpkg({self.DIR: f"diversion-tools: {self.DIR}"},
+                                                           {"diversion-tools": "1.0-1"})),
+                         ("diversion-tools", "1.0-1"))
+        diverted = self.dpkg({self.DIR: f"diversion by foo from: {self.DIR}"}, {})
+        self.assertIsNone(mp.dpkg_owner(self.DIR, diverted))
 
 
 class PreludeHeaderTest(unittest.TestCase):
