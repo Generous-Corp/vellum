@@ -1435,6 +1435,16 @@
       "reason": "Source scope for pulp-render on Linux x64 and arm64."
     },
     {
+      "framework_path": "framework/core/view/platform/linux/x11_resize_echo.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "Serial arithmetic that drops a stale ConfigureNotify echo of an earlier set_size(), so the X11 editor host keeps the latest size. Behaviour taken from Pulp's legacy Linux host."
+    },
+    {
       "framework_path": "framework/core/state/include/vellum/state/preset_library.hpp",
       "change": "added",
       "target": null,
@@ -1462,16 +1472,6 @@
         "windows-arm64"
       ],
       "reason": "Preset library the state unit compiles on Linux and Windows."
-    },
-    {
-      "framework_path": "framework/core/view/platform/linux/x11_resize_echo.hpp",
-      "change": "added",
-      "target": null,
-      "origin": "native",
-      "pulp_path": null,
-      "pulp_commits": [],
-      "framework_blob": null,
-      "reason": "Serial arithmetic that drops a stale ConfigureNotify echo of an earlier set_size(), so the X11 editor host keeps the latest size. Behaviour taken from Pulp's legacy Linux host."
     }
   ]
 }
