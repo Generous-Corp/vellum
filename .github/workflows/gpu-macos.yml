@@ -1524,10 +1524,10 @@ jobs:
             # them, and ctest ignores a cost file it cannot parse, so the
             # processes can overwrite each other's copies without changing a
             # result. The trial run checks the logs for ctest errors.
-            ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} -L "$gpu_label" --no-tests=error --output-on-failure \
+            ctest --test-dir build-gpu -j2 ${excl[@]+"${excl[@]}"} -L "$gpu_label" --no-tests=error --output-on-failure \
               --output-log "$RUNNER_TEMP/ctest-gpu.log" > "$RUNNER_TEMP/ctest-gpu.capture" 2>&1 &
             gpu_pid=$!
-            ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
+            ctest --test-dir build-gpu -j3 ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
               --output-log "$RUNNER_TEMP/ctest-other.log" > "$RUNNER_TEMP/ctest-other.capture" 2>&1 &
             other_pid=$!
             gpu_status=0
