@@ -1840,9 +1840,8 @@ class MacosPlanSnapshotTest(unittest.TestCase):
 class WindowsAccessibilityPortTest(unittest.TestCase):
     def test_uia_sources_resolve_to_the_windows_view_core(self) -> None:
         repo = HERE.parents[1]
-        _, units = mp.platform_closures.load_record(repo, "windows-x64")
-        view_core = next(target for _, closure in units for target in closure["targets"]
-                         if target["name"] == "pulp-view-core")
+        closure = json.loads((repo / "provenance/framework/platforms/windows-x64/view-core.json").read_text())
+        view_core = next(target for target in closure["targets"] if target["name"] == "pulp-view-core")
         _, added, _, scopes = mp.framework_file_set_scoped(repo)
         for name in ("accessibility_win.cpp", "text_accessibility_windows.cpp"):
             source = f"core/view/platform/win/{name}"
@@ -1930,6 +1929,20 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.assertEqual(plan["closures"], ["provenance/framework/platforms/linux-x64/foundation.json"])
         sources = self.sources(plan)
         self.assertEqual(sources.count(self.planned(self.LINUX_HOST)), 1)  # once, though closure and row both name it
+
+    def test_nonmac_view_audio_row_is_refused_and_revert_control_passes(self) -> None:
+        self.write_record(["core/view/src/midi_learn_menu.cpp"])
+        with self.assertRaisesRegex(mp.platform_closures.RecordError, "carries view-audio files"):
+            mp.platform_closures.load_record(self.fixture.repo, "linux-x64")
+
+        self.write_record(["core/runtime/src/ordinary.cpp"])
+        mp.platform_closures.load_record(self.fixture.repo, "linux-x64")
+
+    def test_mac_view_audio_behavior_is_unchanged(self) -> None:
+        self.write_record(["core/view/src/midi_learn_menu.cpp"], record_platform="macos-arm64")
+        manifest = self.fixture.repo / "provenance/framework/platforms/macos-arm64/foundation.json"
+        mp.platform_closures._load_closure(self.fixture.repo, manifest.relative_to(self.fixture.repo).as_posix(),
+                                           "macos-arm64", "foundation")
 
     def test_platform_only_closure_source_gets_its_recorded_compile_options(self) -> None:
         source = "framework/core/runtime/src/linux_only.cpp"

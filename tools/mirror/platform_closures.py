@@ -36,6 +36,8 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from view_audio_paths import is_view_audio_path
+
 ROOT = "provenance/framework/platforms"
 INDEX = f"{ROOT}/index.json"
 INDEX_SCHEMA = "vellum.framework-platform-index.v1"
@@ -394,6 +396,13 @@ def _load_closure(repo: Path, manifest: str, key: str, name: str) -> dict[str, A
     _check_options_platform(manifest, key, options)
     _check_options_claims(manifest, options)
     _check_graph_shape(manifest, closure, key)
+    if key != RECEIPT_PLATFORM:
+        audio_paths = sorted({path for path in closure.get("files", []) if is_view_audio_path(path)} |
+                             {path for target in closure.get("targets", [])
+                              for path in target.get("sources", []) if is_view_audio_path(path)})
+        if audio_paths:
+            raise RecordError(f"{manifest}: non-macOS platform closure carries view-audio files: "
+                              + ", ".join(audio_paths))
     return closure
 
 

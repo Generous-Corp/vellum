@@ -130,6 +130,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${PROJECT_SOURCE_DIR}/tools/mirror/framework_ports.py"
     "${PROJECT_SOURCE_DIR}/tools/mirror/gpu_surface_guard.py"
     "${PROJECT_SOURCE_DIR}/tools/mirror/platform_closures.py"
+    "${PROJECT_SOURCE_DIR}/tools/mirror/view_audio_paths.py"
     "${PROJECT_SOURCE_DIR}/tools/mirror/port_respell.py"
     "${PROJECT_SOURCE_DIR}/tools/mirror/source_compile_options.py"
     "${PROJECT_SOURCE_DIR}/tools/mirror/verify_mirror_rename_identity.py"
