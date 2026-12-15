@@ -1267,14 +1267,14 @@ set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES accessibility_
 # where the mirror compiles the backend.
 # The DNS-SD seam test drives the same backend through a fake dnssd.dll.
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-    windows_bonjour_backend_test.cpp bonjour_dnssd_test.cpp)
+    windows_bonjour_backend_test.cpp windows_bonjour_dnssd_test.cpp)
 if(WIN32 AND TARGET Vellum::MirrorFoundation)
     vellum_add_framework_test(windows-bonjour-backend
         SOURCES windows_bonjour_backend_test.cpp
         UNITS Vellum::MirrorFoundation)
     set_tests_properties(vellum.framework.windows-bonjour-backend PROPERTIES TIMEOUT 60)
     vellum_add_framework_test(windows-bonjour-dnssd
-        SOURCES bonjour_dnssd_test.cpp
+        SOURCES windows_bonjour_dnssd_test.cpp
         UNITS Vellum::MirrorFoundation)
     target_include_directories(vellum-framework-windows-bonjour-dnssd-test PRIVATE
         "${PROJECT_SOURCE_DIR}/framework/core/events/platform/win")

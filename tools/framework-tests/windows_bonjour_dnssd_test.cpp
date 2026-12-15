@@ -3,6 +3,10 @@
 // TXT limits, teardown while a reply is being processed or while the worker
 // waits, and teardown from inside the backend's own callbacks. The fake marks
 // a deallocated reference dead and counts any later use of it.
+//
+// timing-stress-exempt: the clocks only bound waits (a 5 s give-up, the fake's
+// wait timeout) and give workers a moment to block; every check holds however
+// long anything takes, and a slow machine only makes a case wait longer.
 
 #include "framework_test.hpp"
 
