@@ -1233,26 +1233,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 endif()
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES accessibility_geometry_test.mm)
 
-# The Windows Bonjour backend resolves dnssd.dll at run time. The test sources
-# are named on every platform so the registration check below holds; they build
-# only where the mirror compiles the backend.
+# The Windows Bonjour backend resolves dnssd.dll at run time. The test source is
+# named on every platform so the registration check below holds; it builds only
+# where the mirror compiles the backend.
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     windows_bonjour_backend_test.cpp)
 if(WIN32 AND TARGET Vellum::MirrorFoundation)
-    # A library named dnssd.dll that exports the six Bonjour entry points. It
-    # builds into its own directory, away from the test executable, so the
-    # "no Bonjour" case does not find it until the test adds that directory.
-    add_library(vellum-framework-fake-dnssd SHARED windows_fake_dnssd.cpp)
-    set_target_properties(vellum-framework-fake-dnssd PROPERTIES
-        OUTPUT_NAME dnssd
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake-dnssd"
-        CXX_STANDARD 20
-        CXX_STANDARD_REQUIRED ON)
     vellum_add_framework_test(windows-bonjour-backend
         SOURCES windows_bonjour_backend_test.cpp
-        UNITS Vellum::MirrorFoundation
-        ARGS "$<TARGET_FILE_DIR:vellum-framework-fake-dnssd>")
-    add_dependencies(vellum-framework-windows-bonjour-backend-test vellum-framework-fake-dnssd)
+        UNITS Vellum::MirrorFoundation)
     set_tests_properties(vellum.framework.windows-bonjour-backend PROPERTIES TIMEOUT 60)
 endif()
 
