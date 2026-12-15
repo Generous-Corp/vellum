@@ -40,6 +40,12 @@ class MirrorWindowsExportsTest(unittest.TestCase):
                          {"skia units collect, never call": True,
                           "provider list made once after the loop": True, "unit image": True})
 
+    def test_the_provider_names_the_windows_system_libraries_its_skia_objects_use(self) -> None:
+        text = CMAKE.read_text(encoding="utf-8")
+        block = text[text.index("if(WIN32 AND TARGET vellum-skia-dawn-provider"):text.index("# Service discovery")]
+        for name in ("d3dcompiler", "opengl32", "usp10", "dwmapi"):
+            self.assertRegex(block, r"target_link_libraries\(vellum-skia-dawn-provider PRIVATE[^)]*\b" + name + r"\b")
+
     def test_the_function_attaches_a_def_built_by_windows_exports(self) -> None:
         text = FUNCTION.read_text(encoding="utf-8")
         self.assertIn("windows_exports.py", text)
