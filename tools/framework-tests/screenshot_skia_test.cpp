@@ -146,12 +146,13 @@ void check_file() {
 #endif
 }
 
+std::vector<uint8_t> fixed_provider(view::View&, uint32_t, uint32_t, float, view::ScreenshotBackend) {
+    return std::vector<uint8_t>{1, 2, 3};
+}
+
 void check_provider_precedence() {
     CornerMark mark;
-    view::set_screenshot_provider(
-        [](view::View&, uint32_t, uint32_t, float, view::ScreenshotBackend) {
-            return std::vector<uint8_t>{1, 2, 3};
-        });
+    view::set_screenshot_provider(fixed_provider);
     expect(view::has_screenshot_provider(), "provider: registration is visible");
     const auto png = view::render_to_png(mark, kSize, kSize, 1.0f);
     expect(png == std::vector<uint8_t>({1, 2, 3}), "provider: a registered provider wins for PNG");
