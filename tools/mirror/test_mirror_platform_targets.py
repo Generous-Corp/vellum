@@ -217,5 +217,15 @@ class MirrorPlatformTargetTests(unittest.TestCase):
             self.assertEqual(props[(f"vellum-mirror-{unit}-image", "OSX_ARCHITECTURES")], "x86_64")
 
 
+class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
+    """Tests that pass a gpu_runtime surface to the framework need PULP_GPU_RUNTIME, which only macOS has."""
+
+    def test_gpu_runtime_surface_tests_are_apple_only(self) -> None:
+        text = (HERE.parent / "framework-tests" / "CMakeLists.txt").read_text(encoding="utf-8")
+        start = text.index("vellum_add_framework_test(webgpu-error-scopes")
+        guard = text.rindex("\nif(", 0, start)
+        self.assertRegex(text[guard:start], r"if\(APPLE AND TARGET vellum-dawn-headers AND TARGET vellum-gpu\)")
+
+
 if __name__ == "__main__":
     unittest.main()
