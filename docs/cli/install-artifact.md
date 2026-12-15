@@ -194,9 +194,10 @@ GPU artifacts claim `custom_components` (native only) when the installed
 complete native backend are all present. The verifier derives that claim again
 from archive bytes.
 
-Pass the verified pinned Skia archive explicitly to compose the installed
-`Vellum::Gpu` and `Vellum::Authoring` targets plus `@vellum/ui` and its exact
-esbuild/TypeScript dependencies:
+Pass the verified pinned Skia archive explicitly to compose the target's
+pinned-Skia profile. On `darwin-arm64` that is the native application SDK: the
+installed `Vellum::Gpu` and `Vellum::Authoring` targets plus `@vellum/ui` and its
+exact esbuild/TypeScript dependencies, which need an exact Node runtime:
 
 ```sh
 skia_archive="$(python3 scripts/fetch_pinned_renderer.py)" &&
@@ -205,6 +206,21 @@ python3 scripts/build_sdk_artifact.py \
   --node-binary "$(command -v node)" \
   --node-license /path/to/node-distribution/LICENSE \
   --node-provenance /path/to/node-provenance.json \
+  --output-dir dist --json
+```
+
+On `linux-x64` and `windows-x64` the same option composes the GPU + mirror SDK:
+`Vellum::Gpu`, the Skia/Dawn provider and the mirror's units for CMake consumers,
+installed where `share/vellum/runtime-images.json` names them (`lib/` on Linux;
+`bin/` on Windows, with their import libraries in `lib/`). It carries no
+Authoring, app host, `@vellum/ui` or RmlUi package, so it takes no Node runtime:
+only the macOS application profile, or a `--web-payload`, needs one. Its inputs are the verified pinned Skia/Dawn archive
+built for that target (`scripts/fetch_pinned_renderer.py` fetches the macOS
+one) and, optionally, the mirror's dependencies in `VELLUM_MIRROR_DEPS_DIR`:
+
+```sh
+python3 scripts/build_sdk_artifact.py \
+  --skia-archive /path/to/target-skia-archive \
   --output-dir dist --json
 ```
 

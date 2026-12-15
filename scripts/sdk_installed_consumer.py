@@ -83,7 +83,7 @@ def validate_installed_mirror(
     """Build and run a consumer of the landed mirror's units from the package alone.
 
     The package carries the export receipt it was built from. The consumer
-    must report that receipt's origin commit, the Phase-6 view-audio debts
+    must report that receipt's origin commit, the deferred view-audio debts
     must be inert in it, both frontends must use the shared provider, and an
     alternate Skia/Dawn provider must be rejected. The runtime images are
     the ones the package's manifest names in the target's layout.

@@ -3,9 +3,10 @@
 
 The archive is the installation boundary: it contains the authoring CLI,
 DesignIR import backend, SDK metadata, and a relocatable CMake install tree.
-An explicit pinned-Skia mode additionally composes the GPU/authoring runtime,
-the generic native application host, the TypeScript UI package, and the native
-CLI backend when every required payload is present.
+An explicit pinned-Skia mode additionally composes the target's profile: on
+macOS the GPU/authoring runtime, the generic native application host, the
+TypeScript UI package and the native CLI backend; on Linux and Windows the GPU
+renderer and the mirror's units for CMake consumers.
 """
 
 from __future__ import annotations
@@ -987,7 +988,9 @@ def parser() -> argparse.ArgumentParser:
     value.add_argument(
         "--skia-archive",
         type=Path,
-        help="compose the exact pinned native GPU host, Authoring, @vellum/ui, and CLI payload",
+        help="compose the target's pinned-Skia profile: on darwin-arm64 the native GPU host, Authoring, "
+             "@vellum/ui and CLI payload (needs --node-binary); on linux-x64 and windows-x64 the GPU "
+             "renderer and mirror units only, without Node",
     )
     value.add_argument(
         "--web-payload", type=Path,
