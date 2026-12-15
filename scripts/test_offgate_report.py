@@ -68,14 +68,29 @@ class PlanTests(unittest.TestCase):
 
     def test_second_red_comments_on_the_open_issue_and_opens_nothing(self):
         result = self.plan_fixture("second_red_comments.json")
-        self.assertEqual(ops(result), ["comment"])
-        self.assertEqual(result["actions"][0]["number"], 42)
-        self.assertIn("cancelled", result["actions"][0]["body"])
+        self.assertEqual(ops(result), ["sync_labels", "comment"])
+        self.assertEqual(result["actions"][1]["number"], 42)
+        self.assertIn("cancelled", result["actions"][1]["body"])
 
     def test_green_comments_and_closes(self):
         result = self.plan_fixture("green_closes.json")
-        self.assertEqual(ops(result), ["comment", "close"])
+        self.assertEqual(ops(result), ["sync_labels", "comment", "close"])
         self.assertEqual({a["number"] for a in result["actions"]}, {42})
+
+    def test_an_existing_issue_with_incomplete_labels_is_synchronized_before_it_is_commented_on(self):
+        fixture = load("second_red_comments.json")
+        fixture["open_issues"][0]["labels"] = [{"name": "ci-offgate"}, {"name": "severity:release"},
+                                               {"name": "area:old"}, {"name": "PARKED/linux"},
+                                               {"name": "owner-needed"}]
+        sync = og.plan(fixture["input"], fixture["open_issues"])["actions"][0]
+        self.assertEqual(sync, {"op": "sync_labels", "number": 42, "add": ["severity:advisory", "area:dsp"],
+                                "remove": ["PARKED/linux", "area:old", "severity:release"]})
+
+    def test_green_synchronizes_labels_before_closing_and_a_conforming_issue_is_left_alone(self):
+        fixture = load("green_closes.json")
+        self.assertEqual(ops(og.plan(fixture["input"], fixture["open_issues"]))[0], "sync_labels")
+        fixture["open_issues"][0]["labels"] = [{"name": n} for n in ("ci-offgate", "severity:advisory", "area:dsp")]
+        self.assertEqual(ops(og.plan(fixture["input"], fixture["open_issues"])), ["comment", "close"])
 
     def test_a_branch_ref_writes_nothing_even_for_red_and_green(self):
         fixture = load("branch_ref_writes_nothing.json")
@@ -171,7 +186,20 @@ class ApplyTests(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             og.main(["plan", str(FIXTURES / "green_closes.json")])
-        self.assertEqual([a["op"] for a in json.loads(out.getvalue())["actions"]], ["comment", "close"])
+        self.assertEqual([a["op"] for a in json.loads(out.getvalue())["actions"]], ["sync_labels", "comment", "close"])
+
+    def test_sync_labels_adds_creates_definitions_and_removes_each_obsolete_label(self):
+        calls = []
+
+        class Recording:
+            def call(self, method, path, body=None, query=None):
+                calls.append((method, path, body))
+
+        action = {"op": "sync_labels", "number": 42, "add": ["area:dsp"], "remove": ["PARKED/linux", "area:old"]}
+        self.assertEqual(og.apply([action], Recording()), [])
+        self.assertEqual([(m, p) for m, p, _ in calls], [
+            ("POST", "/labels"), ("POST", "/issues/42/labels"),
+            ("DELETE", "/issues/42/labels/PARKED%2Flinux"), ("DELETE", "/issues/42/labels/area%3Aold")])
 
 
 class ConclusionForTests(unittest.TestCase):
@@ -261,7 +289,30 @@ class HeartbeatTests(unittest.TestCase):
         self.assertTrue(all(s["ops"] == ["ensure_labels", "create"] for s in stale))
         observed = {o["lane"]: o["ops"] for o in json.loads(out.getvalue())["observed"]}
         self.assertEqual(observed["observed-red"], ["ensure_labels", "create"])
-        self.assertEqual(observed["observed-green"], ["comment", "close"])
+        self.assertEqual(observed["observed-green"], ["sync_labels", "comment", "close"])
+
+    def test_a_stale_lane_without_a_report_job_is_processed_once_whatever_its_newest_run_says(self):
+        import tempfile
+
+        recorded = load("heartbeat_stale.json")
+        for name, conclusion in (("stale-null-red", "failure"), ("stale-null-green", "success")):
+            recorded["manifest"]["lanes"].append({"lane": name, "workflow": f"{name}.yml", "job": None,
+                                                  "severity": "advisory", "platform": "macos",
+                                                  "area": "ci", "max_hours": 48})
+            recorded["latest_run"][f"{name}.yml"] = "2026-12-01T00:00:00Z"
+            recorded["completed"][f"{name}.yml"] = {"conclusion": conclusion, "run_url": "u", "sha": "5" * 40,
+                                                    "jobs": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest, fixture = (pathlib.Path(tmp) / n for n in ("lanes.json", "fixture.json"))
+            manifest.write_text(json.dumps(recorded["manifest"]), encoding="utf-8")
+            fixture.write_text(json.dumps(recorded), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                og.main(["heartbeat", "--manifest", str(manifest), "--fixture", str(fixture)])
+        report = json.loads(out.getvalue())
+        for name in ("stale-null-red", "stale-null-green"):
+            self.assertEqual([s["ops"] for s in report["stale"] if s["lane"] == name], [["ensure_labels", "create"]])
+            self.assertEqual([o for o in report["observed"] if o["lane"] == name], [])
 
 
 class WorkflowWiringTests(unittest.TestCase):

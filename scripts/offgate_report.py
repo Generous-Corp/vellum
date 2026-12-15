@@ -145,6 +145,22 @@ def create_body(inp: dict) -> str:
     return "\n".join(lines)
 
 
+MANAGED_LABEL = re.compile(r"(severity:.*|area:.*|PARKED/.*)")
+
+
+def label_sync(issue: dict, wanted: list[str]) -> dict | None:
+    """The label writes that bring an existing tracker issue to the exact label contract.
+
+    Only the labels this report owns (severity:*, area:*, PARKED/*) are ever removed;
+    anything else a person added stays."""
+    have = {(lab.get("name") if isinstance(lab, dict) else lab) for lab in issue.get("labels") or []}
+    add = [label for label in wanted if label not in have]
+    remove = sorted(label for label in have if MANAGED_LABEL.fullmatch(label or "") and label not in wanted)
+    if not add and not remove:
+        return None
+    return {"op": "sync_labels", "number": issue["number"], "add": add, "remove": remove}
+
+
 def plan(inp: dict, open_issues: list[dict]) -> dict:
     """Pure decision: which issue writes does this run call for."""
     kind = classify(inp.get("conclusion", ""))
@@ -168,6 +184,10 @@ def plan(inp: dict, open_issues: list[dict]) -> dict:
         key=lambda i: i["number"],
     )
     out["writes"] = True
+    if matches:
+        sync = label_sync(matches[0], issue_labels(inp["severity"], inp["platform"], inp.get("area", "")))
+        if sync:
+            out["actions"].append(sync)
     if kind == "red":
         if matches:
             out["actions"].append({"op": "comment", "number": matches[0]["number"], "body": comment_body(inp, "red")})
@@ -376,17 +396,31 @@ def lane_meta(lane: str, manifest_path: pathlib.Path = MANIFEST) -> dict:
     return {}
 
 
+def ensure_labels(labels: list[str], api: Api) -> None:
+    for label in labels:
+        try:
+            api.call("POST", "/labels", {"name": label, "color": LABEL_COLORS.get(label, "ededed")})
+        except urllib.error.HTTPError as err:
+            if err.code != 422:  # 422: label already exists
+                raise
+
+
 def apply(actions: list[dict], api: Api) -> list[str]:
     """Run each write; a failed write is returned as a warning, never raised."""
     warnings = []
     for act in actions:
         try:
             if act["op"] == "ensure_labels":
-                for label in act["labels"]:
+                ensure_labels(act["labels"], api)
+            elif act["op"] == "sync_labels":
+                ensure_labels(act["add"], api)
+                if act["add"]:
+                    api.call("POST", f"/issues/{act['number']}/labels", {"labels": act["add"]})
+                for label in act["remove"]:
                     try:
-                        api.call("POST", "/labels", {"name": label, "color": LABEL_COLORS.get(label, "ededed")})
+                        api.call("DELETE", f"/issues/{act['number']}/labels/{urllib.parse.quote(label, safe='')}")
                     except urllib.error.HTTPError as err:
-                        if err.code != 422:  # 422: label already exists
+                        if err.code != 404:  # 404: someone already removed it
                             raise
             elif act["op"] == "create":
                 api.call("POST", "/issues", {"title": act["title"], "body": act["body"], "labels": act["labels"]})
@@ -534,13 +568,17 @@ def cmd_heartbeat(env: dict, manifest_path: pathlib.Path, fixture: str | None) -
         if any(a["op"] == "create" for a in result["actions"]):
             open_issues = open_issues + [{"number": -1, "title": issue_title(inp["lane"])}]
 
-    for item in stale_lanes(lanes, latest, now):
+    stale = stale_lanes(lanes, latest, now)
+    stale_names = {item["lane"]["lane"] for item in stale}
+    for item in stale:
         lane = item["lane"]
         run_plan(heartbeat_input(lane, env, bool(fixture), conclusion="missing", detail=item["detail"]), item["detail"])
 
-    # A lane whose workflow has no report job is read from its newest completed run.
+    # A lane whose workflow has no report job is read from its newest completed run,
+    # unless it was just reported stale: a stale lane's newest run is old news, and
+    # reading it too would close or duplicate the cadence issue opened above.
     for lane in lanes:
-        if lane["job"] is not None:
+        if lane["job"] is not None or lane["lane"] in stale_names:
             continue
         watch = lane.get("watch_job", "")
         if fixture:
