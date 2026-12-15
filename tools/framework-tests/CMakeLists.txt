@@ -129,6 +129,29 @@ vellum_add_direct_framework_test(event-stubs-contract
     FRAMEWORK_SOURCES framework/core/events/src/message_loop_pump_stub.cpp
                       framework/core/events/src/plugin_main_thread_stub.cpp)
 
+# The Skia raw_ptr shim defines its symbols only on 64-bit Linux, Android and
+# Windows; the test references each one, so a removed symbol fails the link.
+if(NOT APPLE)
+    vellum_add_direct_framework_test(skia-raw-ptr-compat
+        SOURCE skia_raw_ptr_compat_test.cpp
+        FRAMEWORK_SOURCES framework/core/canvas/src/skia_chromium_raw_ptr_compat.cpp)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES skia_raw_ptr_compat_test.cpp)
+endif()
+
+# The no-popup stub needs a main-thread scope, which only the Apple backend
+# provides in this tree.
+if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    vellum_add_direct_framework_test(popup-window-stub
+        SOURCE popup_window_stub_test.cpp
+        FRAMEWORK_SOURCES framework/core/platform/src/popup_window_stub.cpp
+                          framework/core/platform/src/main_thread.cpp
+        LIBS "-framework CoreFoundation"
+        TIMEOUT 30)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES popup_window_stub_test.cpp)
+endif()
+
 # File-drag validation and recorder delivery need a main-thread scope, which
 # only the Apple backend provides in this tree; the stub drag backend stands in
 # for the system drag.
@@ -149,6 +172,27 @@ endif()
 vellum_add_framework_test(midi-learn-decode
     SOURCES midi_learn_decode_test.cpp
     UNITS Vellum::MirrorFoundation)
+
+# The preset metadata store merges edits made by other instances of the same
+# file. It compiles here directly: the macOS unit library does not carry it.
+add_executable(vellum-framework-preset-metadata-store-test
+    preset_metadata_store_test.cpp
+    "${PROJECT_SOURCE_DIR}/framework/core/state/src/preset_metadata_store.cpp")
+target_include_directories(vellum-framework-preset-metadata-store-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/framework/core/state/include"
+    "${VELLUM_MIRROR_CHOC_ROOT}")
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-preset-metadata-store-test PRIVATE vellum-tracing)
+endif()
+set_target_properties(vellum-framework-preset-metadata-store-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.preset-metadata-store
+    COMMAND vellum-framework-preset-metadata-store-test)
+set_tests_properties(vellum.framework.preset-metadata-store PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    preset_metadata_store_test.cpp)
 
 # The interaction tracker and router, over the runtime headers the foundation
 # unit carries.
