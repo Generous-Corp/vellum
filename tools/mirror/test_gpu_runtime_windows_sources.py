@@ -41,6 +41,13 @@ class GpuRuntimeWindowsSourcesTest(unittest.TestCase):
         self.assertEqual(posix_only_includes("#include <unistd.h>\n"), ["#include <unistd.h>"])
         self.assertEqual(posix_only_includes("#ifndef _WIN32\n#include <unistd.h>\n#endif\n"), [])
 
+    def test_a_source_that_calls_setenv_defines_a_windows_shim(self) -> None:
+        # MSVC has no setenv/unsetenv.
+        for path in sorted(GPU_RUNTIME.rglob("*.cpp")):
+            text = path.read_text(encoding="utf-8")
+            if re.search(r"(?<![\w:])(?:setenv|unsetenv)\(", text) and "_putenv_s" not in text:
+                self.fail(f"{path.relative_to(REPO)} calls setenv without a Windows shim")
+
     def test_the_windows_surface_names_the_wide_module_call_and_includes_windows_h(self) -> None:
         text = (GPU_RUNTIME / "src" / "gpu_surface_dawn.cpp").read_text(encoding="utf-8")
         self.assertNotRegex(text, r"\bGetModuleHandle\(")
