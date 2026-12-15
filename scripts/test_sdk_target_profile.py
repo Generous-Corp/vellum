@@ -84,5 +84,15 @@ class SignedVendorPolicy(unittest.TestCase):
         self.assertEqual(self.read(listing, "linux-x64"), {"bin/vendor.dll": "b" * 64})
 
 
+class SkiaArchiveHelp(unittest.TestCase):
+    def test_the_help_names_each_profile_and_where_node_is_needed(self):
+        import build_sdk_artifact as builder
+        text = next(action.help for action in builder.parser()._actions
+                    if "--skia-archive" in action.option_strings)
+        self.assertIn("on darwin-arm64 the native GPU host, Authoring, @vellum/ui and CLI payload "
+                      "(needs --node-binary)", text)
+        self.assertIn("on linux-x64 and windows-x64 the GPU renderer and mirror units only, without Node", text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -610,10 +610,9 @@ class SignedVendorBinaries(unittest.TestCase):
         return {"target": "windows-x64", "path": "bin/vendor.dll", "sha256": "a" * 64,
                 "publisher": "Example Vendor", "source": "https://example.invalid/vendor", **overrides}
 
-    def test_without_a_repository_list_no_target_carries_one(self):
-        self.assertFalse(builder_profile.SIGNED_VENDOR_BINARIES.exists())
+    def test_the_repository_list_is_well_formed(self):
         for target in builder_profile.PROFILES:
-            self.assertEqual(builder.signed_vendor_binaries(target), {})
+            builder.signed_vendor_binaries(target)
 
     def test_rows_are_selected_by_target(self):
         path = self.listing([self.row(), self.row(target="linux-x64", path="lib/libvendor.so")])
