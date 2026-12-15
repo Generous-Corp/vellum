@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -100,6 +101,34 @@ FRAMEWORK_TEST(destroying_repeating_timer_stops_callbacks) {
     const int stopped = fires.load();
     pump_for(50ms);
     CHECK(fires == stopped);
+}
+
+// Off Apple platforms a host lends its UI loop through HostRunLoop. Apple
+// platforms have a run loop of their own, so a registration is declined, the
+// loop is never called, and posts still run on the main run loop.
+class CountingHostLoop final : public vellum::platform::HostRunLoop {
+  public:
+    mutable std::atomic<int> calls{0};
+    bool on_ui_thread() const override {
+        ++calls;
+        return true;
+    }
+    std::uint64_t add_timer(std::chrono::milliseconds, std::function<void()>) override {
+        ++calls;
+        return 1;
+    }
+    void remove_timer(std::uint64_t) override { ++calls; }
+};
+
+FRAMEWORK_TEST(apple_declines_a_host_run_loop_and_keeps_the_main_run_loop) {
+    CountingHostLoop loop;
+    CHECK(vellum::platform::register_host_run_loop(loop) == 0);
+    CHECK(!vellum::platform::unregister_host_run_loop(0));
+    MainThreadScope scope;
+    std::atomic<bool> ran{false};
+    CHECK(scope.post([&] { ran = true; }));
+    CHECK(pump_until([&] { return ran.load(); }, 2s));
+    CHECK(loop.calls.load() == 0);
 }
 
 } // namespace
