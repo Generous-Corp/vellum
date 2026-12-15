@@ -100,6 +100,7 @@
       "vellum.framework.macos-text-accessibility",
       "vellum.framework.macos-view-accessibility-install",
       "vellum.framework.macos-window-host-accessibility",
+      "vellum.framework.main-thread-shared-source",
       "vellum.framework.main-thread-timer",
       "vellum.framework.modifier-keys",
       "vellum.framework.native-dialog-delivery",
