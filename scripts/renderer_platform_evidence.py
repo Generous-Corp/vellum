@@ -17,13 +17,18 @@ release the row names, field by field:
             manifest by digest and the builder commit; each legal manifest,
             checked against that digest, lists the static libraries and their
             digests.
-  verify    `verify` derives the evidence again and refuses any difference from
-            the committed file. It needs network access and is not part of the
+  verify    `verify` derives the evidence again, refuses any difference from
+            the committed file, and verifies each separate attestation with
+            Sigstore. It needs network access and `gh`, and is not part of the
             offline gates; run it when evidence or a row changes.
 
-The statement's Sigstore signature is verified for the macOS asset by
-tools/provenance/verify_renderer_dependency.py; this module reads the statement
-as published and does not verify the signature.
+The offline check cannot tell a signed digest from an edited one, so the
+signature is checked by `verify`: for every platform with its own attestation
+(the iOS assets) it runs `gh attestation verify`, pinned to the builder's
+repository, workflow, ref and commit by tools/provenance/verify_renderer_dependency.py,
+for the ZIP and for its legal manifest against that platform's own bundle. The
+shared attestation's statement is read as published and its signature is not
+verified here.
 
 Usage:
   renderer_platform_evidence.py derive --release chrome/m158-attested.2 --out <file>
@@ -35,8 +40,11 @@ import argparse
 import base64
 import hashlib
 import json
+import importlib.util
 import re
+import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 from typing import Callable, Protocol
@@ -58,6 +66,8 @@ BUILD_WORKFLOW = ".github/workflows/build-skia.yml"
 # The skia-builder asset each lock key is published as. A row naming another
 # platform's asset (swapped rows) differs from this table.
 PLATFORM_ASSETS = {
+    "ios-device-arm64": "skia-build-ios-device-arm64-gpu-release.zip",
+    "ios-simulator-arm64": "skia-build-ios-simulator-arm64-x86_64-gpu-release.zip",
     "linux-x64": "skia-build-linux-x64-gpu-release.zip",
     "linux-arm64": "skia-build-linux-arm64-gpu-release.zip",
     "windows-x64": "skia-build-win-x64-gpu-release.zip",
@@ -73,7 +83,7 @@ SEPARATE_ATTESTATION_PLATFORMS = frozenset({"ios-device-arm64", "ios-simulator-a
 def platform_keys(root: Path) -> set[str]:
     """The keys cmake/VellumSkiaDawnPlatform.cmake can select."""
     text = (root / PLATFORM_FILE).read_text(encoding="utf-8")
-    return set(re.findall(r'set\(_key "([a-z0-9_-]+)"\)', text))
+    return set(re.findall(r'set\(_(?:ios_)?key "([a-z0-9_-]+)"\)', text))
 
 
 def sha256_hex(data: bytes) -> str:
@@ -113,13 +123,13 @@ def check_evidence_record(key: str, record: object, problems: list[str]) -> None
                         f"expected {PLATFORM_ASSETS.get(key)!r}")
     if not is_digest(record.get("sha256")):
         problems.append(f"{label} asset digest is missing or malformed")
-    if "attestation" in record:
-        attestation = record["attestation"]
-        if key not in SEPARATE_ATTESTATION_PLATFORMS:
+    attestation = record.get("attestation")
+    if key not in SEPARATE_ATTESTATION_PLATFORMS:
+        if "attestation" in record:
             problems.append(f"{label} must use the release's shared attestation")
-        elif not isinstance(attestation, dict) or set(attestation) != {"sha256"} \
-                or not is_digest(attestation["sha256"]):
-            problems.append(f"{label} attestation digest is missing or malformed")
+    elif not isinstance(attestation, dict) or set(attestation) != {"sha256"} \
+            or not is_digest(attestation["sha256"]):
+        problems.append(f"{label} attestation digest is missing or malformed")
     manifest = record.get("legal_manifest")
     stem = str(record.get("asset", "")).removesuffix(".zip")
     if not isinstance(manifest, dict) or not is_digest(manifest.get("sha256")) \
@@ -324,7 +334,7 @@ def derive(repository: str, release: str, fetcher: Fetcher,
         raise DeriveError("the release must have one shared attestation for its non-iOS platforms")
     (attestation_digest,) = common
     for key, digest in attestations.items():
-        if digest != attestation_digest:
+        if key in SEPARATE_ATTESTATION_PLATFORMS or digest != attestation_digest:
             platforms[key]["attestation"] = {"sha256": digest}
     return {"schema": SCHEMA, "release": release,
             "builder": {"repository": repository, "commit": next(iter(builder_commits))},
@@ -332,11 +342,68 @@ def derive(repository: str, release: str, fetcher: Fetcher,
             "platforms": platforms}
 
 
+GhRunner = Callable[[list[str]], subprocess.CompletedProcess]
+TRUSTED_VERIFIER = ROOT / "tools/provenance/verify_renderer_dependency.py"
+
+
+def trusted_verifier():
+    """The module that owns the builder pins and the Sigstore check."""
+    spec = importlib.util.spec_from_file_location("verify_renderer_dependency", TRUSTED_VERIFIER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def verify_signed_subjects(repository: str, release: str, derived: dict, fetcher: Fetcher,
+                           runner: GhRunner | None = None) -> list[str]:
+    """Sigstore-verify each platform's own attestation against its ZIP and legal manifest.
+
+    Returns the verified subject names. The shared attestation is not verified here.
+    """
+    trusted = trusted_verifier()
+    runner = runner or trusted.run_gh
+    published = fetcher.assets(repository, release)
+    commit = derived["builder"]["commit"]
+    verified: list[str] = []
+    for key in sorted(SEPARATE_ATTESTATION_PLATFORMS & set(derived["platforms"])):
+        record = derived["platforms"][key]
+        stem = record["asset"].removesuffix(".zip")
+        digest = record["attestation"]["sha256"]
+        bundle_name = next((n for n in published
+                            if n == f"{stem}.provenance-attestation.sha256-{digest}.sigstore.json"), None)
+        if bundle_name is None:
+            raise DeriveError(f"{key}: the release publishes no attestation bundle {digest}")
+        bundle = fetcher.get(repository, release, bundle_name)
+        if sha256_hex(bundle) != digest:
+            raise DeriveError(f"{bundle_name}: bytes do not match the digest in its name")
+        statement = statement_of(bundle)
+        invocation = statement["predicate"]["runDetails"]["metadata"]["invocationId"]
+        with tempfile.TemporaryDirectory(prefix="renderer-platform-") as scratch:
+            scratch_path = Path(scratch)
+            bundle_json = scratch_path / "build-provenance.sigstore.json"
+            bundle_json.write_bytes(bundle)
+            for label, name, want in (("archive", record["asset"], record["sha256"]),
+                                      ("legal manifest", record["legal_manifest"]["name"],
+                                       record["legal_manifest"]["sha256"])):
+                subject = scratch_path / name
+                subject.write_bytes(fetcher.get(repository, release, name))
+                if sha256_hex(subject.read_bytes()) != want:
+                    raise DeriveError(f"{name}: bytes do not match the evidence digest {want}")
+                try:
+                    trusted.verify_subject_with_sigstore(f"{key} {label}", subject, bundle_json,
+                                                         statement, commit, invocation, runner)
+                except trusted.VerificationError as error:
+                    raise DeriveError(f"{key}: {error}") from error
+                verified.append(name)
+    return verified
+
+
 def render(evidence: dict) -> str:
     return json.dumps(evidence, indent=2, sort_keys=False) + "\n"
 
 
-def main(argv: list[str] | None = None, fetcher: Fetcher | None = None) -> int:
+def main(argv: list[str] | None = None, fetcher: Fetcher | None = None,
+         runner: GhRunner | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("derive", "verify"):
@@ -362,7 +429,13 @@ def main(argv: list[str] | None = None, fetcher: Fetcher | None = None) -> int:
         print(f"renderer platform evidence: {path} differs from what {args.release} publishes",
               file=sys.stderr)
         return 1
-    print(f"renderer platform evidence: {path} matches {args.release}")
+    try:
+        verified = verify_signed_subjects(args.repository, args.release, evidence, fetcher, runner)
+    except (DeriveError, OSError, ValueError, KeyError) as error:
+        print(f"renderer platform evidence: {error}", file=sys.stderr)
+        return 2
+    print(f"renderer platform evidence: {path} matches {args.release}; Sigstore verified "
+          f"{len(verified)} subjects")
     return 0
 
 
