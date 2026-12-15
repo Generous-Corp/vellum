@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Build and run CMake consumers of an installed SDK's GPU renderer and mirror.
+
+Every pinned-Skia SDK carries the GPU renderer and the landed mirror's units,
+installed where its runtime image manifest names them. A macOS SDK is also
+the native application SDK, which validate_installed_sdk.py installs and
+drives through its whole journey. A Linux or Windows SDK is the GPU + mirror
+SDK: no app host, authoring runtime, @vellum/ui or RmlUi package, and no
+shell installer or activation on Windows. It is verified and extracted by
+the installer core alone, then judged by the mirror's CMake consumer.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from typing import Iterable
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from install_core import RUNTIME_IMAGES_MANIFEST, extract_archive, runtime_images  # noqa: E402
+from sdk_release_matrix import read_json  # noqa: E402
+
+REPO = SCRIPT_DIR.parents[0]
+SUPPORT_ROOT = (
+    SCRIPT_DIR / "sterile-support"
+    if (SCRIPT_DIR / "sterile-support").is_dir()
+    else REPO
+)
+GPU_MIRROR_SCHEMA = "vellum.installed-gpu-mirror-sdk-validation.v1"
+# The GPU frontend image the provider topology probe compares with the
+# provider, by operating system. The probe reads Mach-O symbol tables and
+# dyld fixups (nm -m, dyld_info), so it runs only where those exist.
+TOPOLOGY_GPU_IMAGES = {"darwin": "lib/libvellum-gpu.dylib"}
+
+
+class ValidationError(RuntimeError):
+    pass
+
+
+def run(arguments: list[str], *, cwd: Path | None = None,
+        env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    completed = subprocess.run(arguments, cwd=cwd, text=True, capture_output=True, check=False,
+                               env=env)
+    if completed.returncode:
+        raise ValidationError(
+            f"command failed ({completed.returncode}): {' '.join(arguments)}\n"
+            f"{completed.stdout}{completed.stderr}"
+        )
+    return completed
+
+
+def built_executable(build: Path, name: str) -> Path:
+    """The executable a CMake build produced: Windows adds .exe, and a multi-config generator a Release/."""
+
+    for candidate in (build / name, build / f"{name}.exe", build / "Release" / name,
+                      build / "Release" / f"{name}.exe"):
+        if candidate.is_file():
+            return candidate
+    raise ValidationError(f"the consumer build produced no {name} executable")
+
+
+def runtime_search_environment(sdk_prefix: Path, images: Iterable[str]) -> dict[str, str]:
+    """The environment with each runtime image's directory first on PATH.
+
+    Windows finds a DLL on PATH; the other loaders find the images through
+    the consumer's own search paths and ignore it.
+    """
+
+    directories = sorted({str((sdk_prefix / image).parent) for image in images})
+    return {**os.environ, "PATH": os.pathsep.join([*directories, os.environ.get("PATH", "")])}
+
+
+def validate_installed_mirror(
+    sdk_prefix: Path, root: Path, target: str, view_audio_archive: Path | None = None
+) -> dict[str, object]:
+    """Build and run a consumer of the landed mirror's units from the package alone.
+
+    The package carries the export receipt it was built from. The consumer
+    must report that receipt's origin commit, the Phase-6 view-audio debts
+    must be inert in it, both frontends must use the shared provider, and an
+    alternate Skia/Dawn provider must be rejected. The runtime images are
+    the ones the package's manifest names in the target's layout.
+    """
+    mirror = sdk_prefix / "mirror"
+    receipts = sorted((mirror / "share/provenance").glob("*.json"))
+    if len(receipts) != 1 or not (mirror / "lib/cmake/VellumMirror").is_dir():
+        raise ValidationError("GPU artifact does not carry the landed mirror's units and receipt")
+    receipt = read_json(receipts[0])
+    origin = receipt.get("pulp_sha")
+    if not isinstance(origin, str) or len(origin) != 40:
+        raise ValidationError("installed mirror receipt names no origin commit")
+    manifest = sdk_prefix / RUNTIME_IMAGES_MANIFEST
+    images = runtime_images(manifest.read_bytes() if manifest.exists() else None, target)
+
+    cmake_common = [
+        f"-DCMAKE_PREFIX_PATH={sdk_prefix}",
+        "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE",
+        "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
+        "-DCMAKE_BUILD_TYPE=Release",
+    ]
+    if shutil.which("ninja"):
+        cmake_common.extend(["-G", "Ninja"])
+    inertness_tool = SUPPORT_ROOT / "tools/mirror/verify_mirror_inertness.py"
+    source = root / "mirror-consumer-source"
+    shutil.copytree(SUPPORT_ROOT / "tools/mirror/consumer", source)
+    # One generated translation unit compiles every debt header the package
+    # ships, so the inertness proof reads the shims instead of passing beside them.
+    debt_probe = root / "mirror-debt-probe.cpp"
+    debt_probe_includes = json.loads(run([
+        sys.executable, str(inertness_tool), "--prefix", str(sdk_prefix),
+        *(('--view-audio-archive', str(view_audio_archive))
+          if view_audio_archive is not None else ()),
+        "--write-debt-probe", str(debt_probe),
+    ], cwd=root).stdout)["includes"]
+    build = root / "mirror-consumer-build"
+    run(["cmake", "-S", str(source), "-B", str(build), *cmake_common,
+         f"-DVELLUM_MIRROR_DEBT_PROBE={debt_probe}"], cwd=root)
+    run(["cmake", "--build", str(build), "--config", "Release"], cwd=root)
+    consumer = built_executable(build, "vellum-mirror-consumer")
+    consumer_output = run([str(consumer), origin], cwd=root,
+                          env=runtime_search_environment(sdk_prefix, images.values())).stdout.strip()
+
+    gpu_image = TOPOLOGY_GPU_IMAGES.get(target.partition("-")[0])
+    if gpu_image is not None:
+        run([
+            sys.executable, str(SUPPORT_ROOT / "graphics/tests/test_dawn_provider_topology.py"),
+            str(consumer), str(sdk_prefix / gpu_image),
+            str(sdk_prefix / images["provider"]),
+            str(sdk_prefix / images["canvas"]),
+        ], cwd=root)
+
+    inertness_path = root / "mirror-inertness.json"
+    completed = subprocess.run([
+        sys.executable, str(inertness_tool),
+        "--prefix", str(sdk_prefix), "--consumer-build", str(build),
+        "--image", str(consumer), "--output", str(inertness_path),
+        *(('--view-audio-archive', str(view_audio_archive))
+          if view_audio_archive is not None else ()),
+    ], text=True, capture_output=True, check=False)
+    if completed.returncode not in (0, 1) or not inertness_path.is_file():
+        raise ValidationError(
+            f"mirror inertness evidence is unusable:\n{completed.stdout}{completed.stderr}"
+        )
+    inertness = read_json(inertness_path)
+
+    conflict_source = root / "mirror-provider-conflict"
+    shutil.copytree(SUPPORT_ROOT / "tools/mirror/provider-conflict", conflict_source)
+    conflict = subprocess.run([
+        "cmake", "-S", str(conflict_source), "-B", str(root / "mirror-provider-conflict-build"),
+        *cmake_common,
+    ], cwd=root, text=True, capture_output=True, check=False)
+    two_providers_refused = (
+        conflict.returncode != 0 and "VELLUM_SKIA_DAWN_PROVIDER" in conflict.stderr
+    )
+    return {
+        "export_id": receipt.get("export_id"),
+        "origin_commit": origin,
+        "mirror_sha": receipt.get("mirror_sha"),
+        "consumer_ran": consumer_output.startswith("mirror consumer: ok"),
+        "consumer_output": consumer_output,
+        "debt_probe_includes": debt_probe_includes,
+        "inertness": inertness,
+        "two_providers_refused": two_providers_refused,
+    }
+
+
+def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
+                            view_audio_archive: Path | None = None) -> dict[str, object]:
+    """Validate a verified GPU + mirror SDK through its installed CMake consumer.
+
+    The installer core extracts the archive it verified (and re-verifies it
+    while extracting); nothing is activated, so no shell or file lock is
+    needed. The SDK must claim the GPU renderer and nothing of the native or
+    web application, and its CMake package must export Vellum::Gpu.
+    """
+
+    claims = verification["claims"]
+    if claims["gpu_renderer"] is not True:
+        raise ValidationError("a GPU + mirror SDK must claim the GPU renderer")
+    if claimed := sorted(f"targets.{name}.commands.{command}"
+                         for name in ("macos", "web")
+                         for command, value in claims["targets"][name]["commands"].items() if value):
+        raise ValidationError(f"a GPU + mirror SDK claims application commands it does not carry: {claimed}")
+    extracted = root / "extracted"
+    extracted.mkdir()
+    extract_archive(archive, extracted, verification["sha256"])
+    sdk_prefix = extracted / "sdk"
+    package_text = "\n".join(path.read_text(encoding="utf-8")
+                             for path in sorted((sdk_prefix / "lib/cmake/Vellum").glob("*.cmake")))
+    if "Vellum::Gpu" not in package_text:
+        raise ValidationError("GPU + mirror SDK does not export Vellum::Gpu from its CMake package")
+    images = runtime_images((sdk_prefix / RUNTIME_IMAGES_MANIFEST).read_bytes(), verification["target"])
+    if missing := sorted(path for path in images.values() if not (sdk_prefix / path).is_file()):
+        raise ValidationError(f"GPU + mirror SDK lacks the runtime images its manifest names: {missing}")
+    mirror = validate_installed_mirror(sdk_prefix, root, verification["target"], view_audio_archive)
+    checks = {
+        "checksum_and_payload_manifest": True,
+        "artifact_contamination_scan": verification["contamination_free"],
+        "extracted_without_activation": True,
+        "installed_gpu_package": True,
+        "installed_mirror_consumer": mirror["consumer_ran"],
+        "installed_mirror_phase6_debts_inert": mirror["inertness"]["inert"],
+        "installed_mirror_single_skia_provider": mirror["two_providers_refused"],
+    }
+    if not all(passed is True for passed in checks.values()):
+        failed = sorted(name for name, passed in checks.items() if passed is not True)
+        raise ValidationError(f"installed GPU + mirror SDK validation checks failed: {failed}")
+    return {
+        "schema": GPU_MIRROR_SCHEMA,
+        "ok": True,
+        **{key: verification[key] for key in ("artifact", "framework_version", "cli_version",
+                                              "source_commit", "source_tree_clean", "target", "claims")},
+        "artifact_sha256": verification["sha256"],
+        "checks": checks,
+        "mirror": mirror,
+    }

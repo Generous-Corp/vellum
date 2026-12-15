@@ -66,6 +66,35 @@ def sums(archive: Path) -> Path:
     return archive.parent / f"{archive.name}.sums"
 
 
+def gpu_archive(root: Path, target: str, *, drop: str | None = None, manifest: bytes | None = None,
+                with_manifest: bool = True, files: dict[str, bytes] | None = None) -> Path:
+    """A GPU + mirror archive of the target: CMake package, runtime manifest and images."""
+    payload, archive = fixture(root, target)
+    provider, unit = LAYOUTS[target]
+    images = {"provider": provider, **{name: unit.format(name)
+                                       for name in ("canvas", "foundation", "state-core")}}
+    cmake = payload / "sdk/lib/cmake/Vellum"
+    cmake.mkdir(parents=True)
+    (cmake / "VellumConfig.cmake").write_text("# Vellum::Gpu\n", encoding="utf-8")
+    if with_manifest:
+        text = manifest if manifest is not None else json.dumps(
+            {**images, "compile_definitions": [SHARED_LOG]}).encode()
+        (payload / "sdk/share/vellum").mkdir(parents=True)
+        (payload / "sdk/share/vellum/runtime-images.json").write_bytes(text)
+    for name, relative in images.items():
+        if name != drop:
+            (payload / "sdk" / relative).parent.mkdir(parents=True, exist_ok=True)
+            (payload / "sdk" / relative).write_bytes(b"image\n")
+    metadata = json.loads((payload / "metadata.json").read_text(encoding="utf-8"))
+    metadata["capabilities"].update(cmake_sdk=True, gpu_renderer=True)
+    (payload / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+    for relative, data in (files or {}).items():
+        (payload / relative).parent.mkdir(parents=True, exist_ok=True)
+        (payload / relative).write_bytes(data)
+    pack(payload, archive)
+    return archive
+
+
 class ChecksumAndInspectionReadOneSnapshot(unittest.TestCase):
     def hook_after_first_hash(self, module: dict, change) -> None:
         """Run change once, right after the archive is first hashed."""
@@ -115,30 +144,6 @@ class ChecksumAndInspectionReadOneSnapshot(unittest.TestCase):
 
 
 class GpuMirrorArchivesCarryTheirRuntimePayload(unittest.TestCase):
-    def gpu_archive(self, root: Path, target: str, *, drop: str | None = None,
-                    manifest: bytes | None = None, with_manifest: bool = True) -> Path:
-        payload, archive = fixture(root, target)
-        provider, unit = LAYOUTS[target]
-        images = {"provider": provider, **{name: unit.format(name)
-                                           for name in ("canvas", "foundation", "state-core")}}
-        cmake = payload / "sdk/lib/cmake/Vellum"
-        cmake.mkdir(parents=True)
-        (cmake / "VellumConfig.cmake").write_text("# Vellum::Gpu\n", encoding="utf-8")
-        if with_manifest:
-            text = manifest if manifest is not None else json.dumps(
-                {**images, "compile_definitions": [SHARED_LOG]}).encode()
-            (payload / "sdk/share/vellum").mkdir(parents=True)
-            (payload / "sdk/share/vellum/runtime-images.json").write_bytes(text)
-        for name, relative in images.items():
-            if name != drop:
-                (payload / "sdk" / relative).parent.mkdir(parents=True, exist_ok=True)
-                (payload / "sdk" / relative).write_bytes(b"image\n")
-        metadata = json.loads((payload / "metadata.json").read_text(encoding="utf-8"))
-        metadata["capabilities"].update(cmake_sdk=True, gpu_renderer=True)
-        (payload / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
-        pack(payload, archive)
-        return archive
-
     def verify(self, archive: Path) -> dict:
         module = core()
         return module["verify_archive_contract"](archive, sums(archive))
@@ -151,20 +156,20 @@ class GpuMirrorArchivesCarryTheirRuntimePayload(unittest.TestCase):
     def test_a_complete_gpu_mirror_archive_verifies(self):
         for target in LAYOUTS:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
-                result = self.verify(self.gpu_archive(Path(temporary), target))
+                result = self.verify(gpu_archive(Path(temporary), target))
                 self.assertTrue(result["claims"]["gpu_renderer"])
 
     def test_a_gpu_claim_needs_the_runtime_image_manifest(self):
         for target in LAYOUTS:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
-                archive = self.gpu_archive(Path(temporary), target, with_manifest=False)
+                archive = gpu_archive(Path(temporary), target, with_manifest=False)
                 self.assert_refused(archive, f"a {target} SDK must carry its runtime image manifest")
 
     def test_a_gpu_claim_needs_the_provider_and_every_mirror_image(self):
         for target in LAYOUTS:
             for image in ("provider", "canvas", "foundation", "state-core"):
                 with self.subTest(target=target, image=image), tempfile.TemporaryDirectory() as temporary:
-                    archive = self.gpu_archive(Path(temporary), target, drop=image)
+                    archive = gpu_archive(Path(temporary), target, drop=image)
                     self.assert_refused(archive, "claims the GPU renderer without its runtime images")
 
     def test_only_the_legacy_layout_may_omit_the_shared_log_definition(self):
@@ -172,7 +177,7 @@ class GpuMirrorArchivesCarryTheirRuntimePayload(unittest.TestCase):
             images = {"provider": provider, **{name: unit.format(name)
                                                for name in ("canvas", "foundation", "state-core")}}
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
-                archive = self.gpu_archive(Path(temporary), target, manifest=json.dumps(images).encode())
+                archive = gpu_archive(Path(temporary), target, manifest=json.dumps(images).encode())
                 self.assert_refused(archive, "invalid SDK runtime image paths")
         darwin = {"provider": "lib/libvellum-skia-dawn-provider.dylib",
                   **{name: f"mirror/lib/libvellum-mirror-{name}.dylib"
@@ -194,7 +199,7 @@ class GpuMirrorArchivesCarryTheirRuntimePayload(unittest.TestCase):
                 + ", ".join(f'"{name}": "{unit.format(name)}"' for name in ("canvas", "foundation", "state-core"))
                 + f', "compile_definitions": ["{SHARED_LOG}"]}}')
         with tempfile.TemporaryDirectory() as temporary:
-            archive = self.gpu_archive(Path(temporary), "linux-x64", manifest=text.encode())
+            archive = gpu_archive(Path(temporary), "linux-x64", manifest=text.encode())
             self.assert_refused(archive, "repeats the key provider")
 
 

@@ -1,0 +1,193 @@
+"""A GPU + mirror SDK is validated by its CMake consumer, without the macOS application journey."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+REPO = Path(__file__).resolve().parents[2]
+VALIDATOR = REPO / "scripts/validate_installed_sdk.py"
+CONSUMER = REPO / "scripts/sdk_installed_consumer.py"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_install_core_archive_rules import LAYOUTS, gpu_archive, sums  # noqa: E402
+sys.path.pop(0)
+
+ORIGIN = "b" * 40
+RECEIPT = json.dumps({"pulp_sha": ORIGIN, "export_id": "fixture", "mirror_sha": "c" * 40}).encode()
+MIRROR_FILES = {
+    "sdk/mirror/share/provenance/export.json": RECEIPT,
+    "sdk/mirror/lib/cmake/VellumMirror/VellumMirrorTargets.cmake": b"# Vellum::MirrorView_core\n",
+}
+
+
+class FakeToolchain:
+    """Stands in for CMake, the consumer and the inertness tool, and records every command."""
+
+    def __init__(self) -> None:
+        self.commands: list[list[str]] = []
+        self.environments: dict[str, dict[str, str] | None] = {}
+
+    def run(self, arguments, *, cwd=None, env=None):
+        arguments = [str(item) for item in arguments]
+        self.commands.append(arguments)
+        if "--write-debt-probe" in arguments:
+            return SimpleNamespace(stdout='{"includes": []}')
+        if arguments[:2] == ["cmake", "-S"]:
+            build = Path(arguments[arguments.index("-B") + 1])
+            build.mkdir(parents=True, exist_ok=True)
+            (build / "vellum-mirror-consumer.exe").write_bytes(b"")
+            return SimpleNamespace(stdout="")
+        if Path(arguments[0]).name.startswith("vellum-mirror-consumer"):
+            self.environments["consumer"] = env
+            return SimpleNamespace(stdout="mirror consumer: ok\n")
+        return SimpleNamespace(stdout="")
+
+    def subprocess_run(self, arguments, **_):
+        arguments = [str(item) for item in arguments]
+        self.commands.append(arguments)
+        if "--output" in arguments:
+            Path(arguments[arguments.index("--output") + 1]).write_text('{"inert": true}', encoding="utf-8")
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+        return subprocess.CompletedProcess(arguments, 1, "", "VELLUM_SKIA_DAWN_PROVIDER is already defined")
+
+    def install(self, namespace: dict) -> None:
+        namespace["run"] = self.run
+        namespace["subprocess"] = SimpleNamespace(run=self.subprocess_run, CompletedProcess=subprocess.CompletedProcess)
+        namespace["shutil"] = SimpleNamespace(which=lambda name: None, copytree=lambda source, destination: None)
+
+    def mentions(self, text: str) -> bool:
+        return any(text in argument for command in self.commands for argument in command)
+
+
+def verification_of(archive: Path) -> dict:
+    install_core = runpy.run_path(str(REPO / "scripts/install_core.py"))
+    return install_core["verify_archive_contract"](archive, sums(archive))
+
+
+class GpuMirrorValidation(unittest.TestCase):
+    def test_a_gpu_mirror_sdk_is_judged_by_its_runtime_layout_alone(self):
+        for target in LAYOUTS:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "archive").mkdir()
+                archive = gpu_archive(root / "archive", target, files=MIRROR_FILES)
+                consumer = runpy.run_path(str(CONSUMER))
+                toolchain = FakeToolchain()
+                toolchain.install(consumer["validate_installed_mirror"].__globals__)
+                (root / "work").mkdir()
+                evidence = consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
+                self.assertTrue(all(evidence["checks"].values()), evidence["checks"])
+                self.assertEqual((evidence["target"], evidence["mirror"]["origin_commit"]), (target, ORIGIN))
+                # No shell installer, no activation, no macOS image or probe.
+                self.assertFalse(toolchain.mentions("install.sh"))
+                self.assertFalse(toolchain.mentions(".dylib"))
+                self.assertFalse(toolchain.mentions("test_dawn_provider_topology.py"))
+                # The consumer finds the runtime images where the manifest puts them.
+                provider_dir = str(root / "work/extracted/sdk" / Path(LAYOUTS[target][0]).parent)
+                self.assertIn(provider_dir, toolchain.environments["consumer"]["PATH"].split(os.pathsep))
+
+    def test_a_gpu_mirror_sdk_needs_no_app_host_authoring_ui_or_rmlui(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "archive").mkdir()
+            archive = gpu_archive(root / "archive", "linux-x64", files=MIRROR_FILES)
+            verification = verification_of(archive)
+            consumer = runpy.run_path(str(CONSUMER))
+            FakeToolchain().install(consumer["validate_installed_mirror"].__globals__)
+            (root / "work").mkdir()
+            consumer["validate_gpu_mirror_sdk"](verification, archive, root / "work")
+            sdk = root / "work/extracted/sdk"
+            for absent in ("bin/vellum-app-host", "lib/libvellum-authoring.dylib", "lib/cmake/VellumRmlUi"):
+                self.assertFalse((sdk / absent).exists(), absent)
+            self.assertFalse((root / "work/extracted/ui").exists())
+
+    def test_a_gpu_mirror_sdk_claiming_application_commands_is_refused(self):
+        consumer = runpy.run_path(str(CONSUMER))
+        claims = {"gpu_renderer": True, "targets": {
+            "macos": {"commands": {"build": True}}, "web": {"commands": {"build": False}}}}
+        with self.assertRaisesRegex(consumer["ValidationError"], "targets.macos.commands.build"):
+            consumer["validate_gpu_mirror_sdk"]({"claims": claims}, Path("unused"), Path("unused"))
+
+    def test_the_darwin_topology_probe_keeps_its_gpu_dylib(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sdk = root / "sdk"
+            for relative, data in MIRROR_FILES.items():
+                path = sdk / relative.removeprefix("sdk/")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            consumer = runpy.run_path(str(CONSUMER))
+            toolchain = FakeToolchain()
+            toolchain.install(consumer["validate_installed_mirror"].__globals__)
+            consumer["validate_installed_mirror"](sdk, root, "darwin-arm64")
+            probe = next(command for command in toolchain.commands
+                         if any(item.endswith("test_dawn_provider_topology.py") for item in command))
+            self.assertEqual(probe[3:], [str(sdk / "lib/libvellum-gpu.dylib"),
+                                         str(sdk / "lib/libvellum-skia-dawn-provider.dylib"),
+                                         str(sdk / "mirror/lib/libvellum-mirror-canvas.dylib")])
+
+
+class ValidatorDispatch(unittest.TestCase):
+    def run_validator(self, target: str, claims_gpu: bool) -> tuple[list[list[str]], object]:
+        validator = runpy.run_path(str(VALIDATOR))
+        namespace = validator["validate"].__globals__
+        commands: list[list[str]] = []
+        commands_claims = {"build": False, "run": False, "test": False, "capture": False, "package": False}
+        verification = {"target": target, "sha256": "a" * 64, "claims": {
+            "gpu_renderer": claims_gpu, "targets": {"macos": {"commands": commands_claims},
+                                                    "web": {"commands": commands_claims}}}}
+
+        class Stop(Exception):
+            pass
+
+        def fake_run(arguments, **_):
+            commands.append([str(item) for item in arguments])
+            if any(str(item).endswith("verify_sdk_artifact.py") for item in arguments):
+                return SimpleNamespace(stdout=json.dumps(verification))
+            raise Stop(arguments)
+
+        namespace["run"] = fake_run
+        namespace["validate_gpu_mirror_sdk"] = lambda *arguments: "gpu-mirror evidence"
+        try:
+            result = validator["validate"](Path("a.tar.gz"), Path("SHA256SUMS"), None)
+        except Stop:
+            result = None
+        return commands, result
+
+    def test_a_gpu_mirror_sdk_never_reaches_the_shell_installer(self):
+        for target in ("linux-x64", "windows-x64"):
+            with self.subTest(target=target):
+                commands, result = self.run_validator(target, claims_gpu=True)
+                self.assertEqual(result, "gpu-mirror evidence")
+                self.assertFalse(any("install.sh" in item for command in commands for item in command))
+
+    def test_the_macos_sdk_and_cli_only_sdks_keep_the_installer_journey(self):
+        for target, gpu in (("darwin-arm64", True), ("linux-x64", False)):
+            with self.subTest(target=target):
+                commands, result = self.run_validator(target, claims_gpu=gpu)
+                self.assertIsNone(result)
+                self.assertTrue(commands[-1][1].endswith("install.sh"))
+
+    def test_the_sterile_bundle_carries_every_script_the_validator_imports(self):
+        import ast
+        bundle = runpy.run_path(str(REPO / "scripts/build_sterile_acceptance_bundle.py"))
+        scripts, pending, seen = set(bundle["SCRIPT_FILES"]), ["validate_installed_sdk.py"], set()
+        while pending:
+            name = pending.pop()
+            seen.add(name)
+            for node in ast.walk(ast.parse((REPO / "scripts" / name).read_text(encoding="utf-8"))):
+                modules = ([alias.name for alias in node.names] if isinstance(node, ast.Import) else
+                           [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+                pending += [f"{module}.py" for module in modules
+                            if (REPO / "scripts" / f"{module}.py").is_file() and f"{module}.py" not in seen]
+        self.assertEqual(sorted(seen - scripts), [])
+
+if __name__ == "__main__":
+    unittest.main()
