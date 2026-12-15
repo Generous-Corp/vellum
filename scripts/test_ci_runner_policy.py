@@ -1579,6 +1579,106 @@ class TracingSelectorTests(unittest.TestCase):
         self.assertEqual(self.select(event="merge_group"), "true")
 
 
+def python_reach(entries: list[str]) -> set[str]:
+    """Repository Python files the entry scripts can load, following file names they spell.
+
+    Over-approximates: a name in a comment counts. A file the scripts load
+    without spelling its name would be missed, so this guards drift rather
+    than proving completeness.
+    """
+    found: set[str] = set()
+    todo = list(entries)
+    while todo:
+        relative = todo.pop()
+        if relative in found:
+            continue
+        found.add(relative)
+        path = ROOT / relative
+        text = path.read_text(encoding="utf-8")
+        names = set(re.findall(r"[\"']([A-Za-z0-9_./-]+\.py)[\"']", text))
+        names |= {f"{name}.py" for name in re.findall(r"(?m)^\s*(?:import|from) ([a-z_][a-z0-9_]*)", text)}
+        for name in sorted(names):
+            for candidate in (path.parent / name, ROOT / "tools/mirror" / name,
+                              ROOT / "tools/provenance" / name, ROOT / "scripts" / name, ROOT / name):
+                if candidate.is_file():
+                    todo.append(candidate.relative_to(ROOT).as_posix())
+                    break
+    return found
+
+
+class ReviewGeneratedPathsTests(unittest.TestCase):
+    """The base config's generated paths must stay provable by the step they name."""
+
+    def setUp(self) -> None:
+        import tomllib
+        with open(ROOT / ".shipyard/config.toml", "rb") as handle:
+            self.declared = tomllib.load(handle).get("review", {}).get("generated_paths", [])
+        self.assertTrue(self.declared)
+
+    def test_each_path_is_a_manifest_of_an_indexed_record(self) -> None:
+        index = json.loads((ROOT / "provenance/framework/platforms/index.json").read_text(encoding="utf-8"))
+        for entry in self.declared:
+            with self.subTest(path=entry["path"]):
+                match = re.fullmatch(r"provenance/framework/platforms/([a-z0-9-]+)/([a-z0-9-]+)\.json", entry["path"])
+                self.assertIsNotNone(match)
+                key, unit = match.groups()
+                self.assertNotEqual(unit, "record")
+                record = json.loads((ROOT / index["platforms"][key]).read_text(encoding="utf-8"))
+                self.assertIn(unit, [row["name"] for row in record["units"]])
+
+    def test_the_proof_step_downloads_and_compares_the_pulp_export(self) -> None:
+        doc = load_workflow_strict((WORKFLOWS / "provenance.yml").read_text(encoding="utf-8"))
+        job = next(body for body in doc["jobs"].values() if body.get("name") == "forbidden-deps")
+        for entry in self.declared:
+            with self.subTest(path=entry["path"]):
+                self.assertEqual(entry["proof_check"], "forbidden-deps")
+                steps = [step for step in job["steps"] if step.get("name") == entry["proof_step"]]
+                self.assertEqual(len(steps), 1)
+                self.assertIn("tools/provenance/verify_extraction.py", steps[0]["run"])
+                self.assertEqual(steps[0]["env"]["VELLUM_REQUIRE_PLATFORM_EXPORT_ARTIFACT"], "1")
+
+    def test_proof_inputs_name_everything_the_job_runs_to_reach_the_step(self) -> None:
+        doc = load_workflow_strict((WORKFLOWS / "provenance.yml").read_text(encoding="utf-8"))
+        job = next(body for body in doc["jobs"].values() if body.get("name") == "forbidden-deps")
+        for entry in self.declared:
+            with self.subTest(path=entry["path"]):
+                steps = job["steps"]
+                last = next(i for i, step in enumerate(steps) if step.get("name") == entry["proof_step"])
+                runs = "\n".join(str(step.get("run", "")) for step in steps[:last + 1])
+                scripts = sorted(set(re.findall(r"(?:tools|scripts)/[A-Za-z0-9_./-]+\.py", runs)))
+                reached = python_reach(scripts)
+                # Data files the reached scripts name, plus the index the declaration resolves through.
+                data = {"provenance/framework/platforms/index.json"}
+                for relative in reached:
+                    text = (ROOT / relative).read_text(encoding="utf-8")
+                    for name in re.findall(r"[\"'](provenance/[A-Za-z0-9_./-]+\.json)[\"']", text):
+                        if (ROOT / name).is_file():
+                            data.add(name)
+                needed = reached | data | {".github/workflows/provenance.yml"}
+                self.assertEqual(sorted(needed - set(entry["proof_inputs"])), [])
+                for path in entry["proof_inputs"]:
+                    self.assertTrue((ROOT / path).is_file(), path)
+
+
+class LinuxBuildPackagesTest(unittest.TestCase):
+    """The Linux lane installs what the mirrored SDL3 and Skia/Dawn builds configure against."""
+
+    # Pulp's `native` profile (tools/ci/linux_build_deps.json) names the same SDL3
+    # prerequisites; a missing one fails the packaged SDL3 configure, not an earlier step.
+    SDL_AND_GPU = ("libasound2-dev", "libdbus-1-dev", "libdrm-dev", "libegl1-mesa-dev",
+                   "libfontconfig1-dev", "libgbm-dev", "libgl1-mesa-dev", "libwayland-dev",
+                   "libx11-dev", "libxext-dev", "libxfixes-dev", "libxi-dev", "libxinerama-dev",
+                   "libxkbcommon-dev", "libxrandr-dev", "libxrender-dev", "libxss-dev",
+                   "libxtst-dev", "wayland-protocols")
+
+    def test_linux_lane_installs_the_sdl3_and_gpu_build_packages(self) -> None:
+        text = (WORKFLOWS / "linux.yml").read_text(encoding="utf-8")
+        match = re.search(r"apt-get install -y --no-install-recommends \\\n((?:[^\n]*\\\n)*[^\n]*)", text)
+        self.assertIsNotNone(match)
+        installed = set(match.group(1).replace("\\", " ").split())
+        self.assertEqual(sorted(set(self.SDL_AND_GPU) - installed), [])
+
+
 class RunnerPolicyTests(unittest.TestCase):
     def test_only_trusted_default_branch_code_can_publish_sdk_releases(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
@@ -1840,6 +1940,23 @@ class RunnerPolicyTests(unittest.TestCase):
             )
             self.assertNotIn(marker, reverted)
             self.assertNotIn("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a\n        with:\n          name: vellum-ci-sdk-", reverted)
+
+    def test_windows_checks_out_with_committed_line_endings(self) -> None:
+        # The runner image sets core.autocrlf=true. A checkout or mirror fetch
+        # under it holds CRLF bytes and misses every digest the windows-x64
+        # closure record pins, so the setting changes before the checkout.
+        doc = load_workflow_strict((WORKFLOWS / "windows.yml").read_text(encoding="utf-8"))
+        steps = doc["jobs"]["windows"]["steps"]
+        checkout = next(index for index, step in enumerate(steps)
+                        if str(step.get("uses", "")).startswith("actions/checkout@"))
+        line_endings = [index for index, step in enumerate(steps)
+                        if "git config --global core.autocrlf false" in str(step.get("run", ""))]
+        self.assertTrue(line_endings, "no step sets core.autocrlf=false")
+        step = steps[line_endings[0]]
+        self.assertLess(line_endings[0], checkout)
+        self.assertNotIn("if", step)
+        self.assertEqual(step.get("shell"), "bash")
+        self.assertIn("git config --global core.eol lf", step["run"])
 
     def test_browser_driving_jobs_provision_the_pinned_browser(self) -> None:
         for filename, job_names in BROWSER_JOBS.items():
