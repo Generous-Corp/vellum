@@ -82,8 +82,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S tools/mirror/consumer/ios-auv3 -B build-ios -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
+          # The Xcode generator builds the iOS app bundle layout that simctl
+          # installs; a Ninja-built bundle is refused with "Missing bundle ID".
+          cmake -S tools/mirror/consumer/ios-auv3 -B build-ios -G Xcode \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_SYSROOT=iphonesimulator \
             -DCMAKE_OSX_ARCHITECTURES=arm64
@@ -92,7 +93,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake --build build-ios --parallel 4 --target \
+          cmake --build build-ios --config Release --parallel 4 --target \
             vellum-ios-auv3-integration vellum-ios-auv3-proof \
             vellum-rmlui-metal-ios-compile
 
@@ -100,7 +101,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for lib in build-ios/libvellum-ios-auv3-proof.a build-ios/libvellum-ios-auv3-integration.a; do
+          for lib in build-ios/Release-iphonesimulator/libvellum-ios-auv3-proof.a \
+                     build-ios/Release-iphonesimulator/libvellum-ios-auv3-integration.a; do
             test -f "$lib"
             # LC_BUILD_VERSION names the platform: 7 is the iOS simulator.
             platforms="$(xcrun otool -l "$lib" | awk '/platform /{print $2}' | sort -u)"
@@ -113,7 +115,7 @@ jobs:
         run: |
           set -euo pipefail
           # This lane runs the simulator itself, on a GitHub-hosted runner.
-          ctest --test-dir build-ios --output-on-failure --no-tests=error \
+          ctest --test-dir build-ios -C Release --output-on-failure --no-tests=error \
             --output-junit "$RUNNER_TEMP/ios-ctest.xml" | tee "$RUNNER_TEMP/ios-ctest.log"
           python3 -I - "$RUNNER_TEMP/ios-ctest.xml" <<'PY'
           import sys
