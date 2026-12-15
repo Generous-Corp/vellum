@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-c36cf061f25fcf9138bc4558cc00eb5c0a273966",
+  "kind": "resolution",
+  "created_at": "2026-12-14T22:33:41Z",
+  "resolves": "vellum-c36cf061f25fcf9138bc4558cc00eb5c0a273966",
+  "disposition": "framework-only",
+  "rationale": "Vellum build configuration only: the refusal of an x86_64 design pipeline moves from the top-level configure into authoring/design_pipeline, so it applies only where the pipeline is built and a CPU-only configure is no longer refused. A runner-policy test covers the placement. No product code or shared framework contract changes, and Pulp has no counterpart for Vellum's design-pipeline build guard. Proposed framework-only by the cutover agent; it lands only with the owner's approval of this change.",
+  "owner": "@danielraffel",
+  "linked_commits": [
+    "c36cf061f25fcf9138bc4558cc00eb5c0a273966"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1063"
+  ],
+  "contract_tests": [
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}

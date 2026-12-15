@@ -1035,8 +1035,8 @@ def check_slice(args, arch, link_map, binaries, universal):
     if len(weak) > args.max_weak_exports:
         print(f"provider_exports: the {arch} provider exports {len(weak)} weak definitions, more than "
               f"{args.max_weak_exports}; each costs dyld a search of every loaded image at load. "
-              f"A namespace-wide export rule is the usual cause. For example:", file=sys.stderr)
-        for symbol in weak[:10]:
+              f"A namespace-wide export rule is the usual cause. They are:", file=sys.stderr)
+        for symbol in weak:
             print(f"  {symbol}", file=sys.stderr)
         status = 1
     else:
