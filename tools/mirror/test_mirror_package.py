@@ -1422,6 +1422,32 @@ class FrameworkTransferTest(unittest.TestCase):
                             self.assertTrue(mp.mirrored(repo, include).is_dir())
         self.assertGreater(names, 0)  # control: the records name moved host sources
 
+    def test_relocated_source_compile_options_attach_to_the_closure_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cmake = root / "framework/core/view/platform/linux/CMakeLists.txt"
+            cmake.parent.mkdir(parents=True)
+            cmake.write_text(
+                "add_library(pulp-view-core STATIC accessibility_linux.cpp)\n"
+                "set_source_files_properties(accessibility_linux.cpp PROPERTIES "
+                "COMPILE_OPTIONS \"-fno-rtti\")\n",
+                encoding="utf-8",
+            )
+            (root / mp.FRAMEWORK_TRANSFER).parent.mkdir(parents=True)
+            (root / mp.FRAMEWORK_TRANSFER).write_text("{}", encoding="utf-8")
+            closure = {
+                "configure": {"options": {"CMAKE_SYSTEM_NAME": "Linux"}},
+                "targets": [{
+                    "name": "pulp-view-core",
+                    "sources": ["integrations/legacy-platform-hosts/linux/src/accessibility_linux.cpp"],
+                }],
+            }
+            options = mp.source_compile_options_for(
+                root, {}, [("view", closure)], platform="linux-x64", ledger=({}, {}))
+            self.assertEqual(options, {
+                "integrations/legacy-platform-hosts/linux/src/accessibility_linux.cpp": ["-fno-rtti"]
+            })
+
     def transferred_repo_record_only(self, root: Path) -> None:
         (root / mp.FRAMEWORK_TRANSFER).parent.mkdir(parents=True)
         (root / mp.FRAMEWORK_TRANSFER).write_text("{}", encoding="utf-8")

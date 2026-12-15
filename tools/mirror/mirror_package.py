@@ -549,12 +549,28 @@ def source_compile_options_for(repo: Path, receipt: dict[str, Any],
     # absent from the macOS export, and those sources still need their CMake
     # per-source options evaluated. Keep the receipt file set for macOS so
     # exported files that are not compiled by a closure still fail closed.
+    # The CMake files in framework/ retain their transfer-time paths, while a
+    # platform closure can name a source after Pulp moved its directory.  Keep
+    # the closure spelling for the plan's target attachment, but evaluate the
+    # source properties against the spelling CMake resolves in framework/.
+    relocated_sources: dict[str, str] = {}
+
+    def framework_source(source: str) -> str:
+        if source.startswith("@"):
+            return source
+        normalized = relocated(source)
+        previous = relocated_sources.setdefault(normalized, source)
+        if previous != source:
+            raise PlanError(f"relocated sources {previous!r} and {source!r} resolve to {normalized!r}")
+        return normalized
+
     if platform == RECEIPT_PLATFORM:
         exported = {str(row.get("mirror_path", "")).removeprefix(f"{MIRROR_DIR}/")
                     for row in receipt.get("files", [])}
+        exported = {framework_source(path) for path in exported}
     else:
         exported = {
-            str(source)
+            framework_source(str(source))
             for _, closure in units
             for target in closure.get("targets", [])
             for source in target.get("sources", [])
@@ -572,7 +588,8 @@ def source_compile_options_for(repo: Path, receipt: dict[str, Any],
                      if framework_ports.compiled(path) and framework_ports.compiled_on(scopes, path, platform)}
     try:
         targets = {target["name"] for _, closure in units for target in closure.get("targets", [])}
-        return source_compile_options.evaluate(mirror_cmake_files(repo), options, exported, targets)
+        evaluated = source_compile_options.evaluate(mirror_cmake_files(repo), options, exported, targets)
+        return {relocated_sources.get(source, source): values for source, values in evaluated.items()}
     except source_compile_options.SourceOptionsError as error:
         raise PlanError(f"per-source compile options: {error}") from error
 
