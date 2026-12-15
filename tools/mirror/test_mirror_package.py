@@ -482,6 +482,16 @@ class MirrorPackagePlanTest(unittest.TestCase):
         self.fixture.write_receipt()
         self.assertRefused("neither mirrored nor a recipe target")
 
+    def test_a_visual_studio_utility_target_in_a_link_list_is_not_a_mirror_dependency(self) -> None:
+        # A Windows export names ZERO_CHECK in every target's link list; it builds nothing.
+        self.fixture.closure["targets"][0]["link_targets"] = ["ZERO_CHECK"]
+        self.fixture.write_receipt()
+        self.fixture.plan()
+        # The control: a different unknown name is still refused.
+        self.fixture.closure["targets"][0]["link_targets"] = ["ZERO_CHECK_NOT"]
+        self.fixture.write_receipt()
+        self.assertRefused("neither mirrored nor a recipe target")
+
     def test_recipe_link_target_no_closure_pins_is_refused(self) -> None:
         # yaml-cpp has a recipe, but no closure pins it, so there is nothing to build it from.
         self.fixture.closure["targets"][0]["link_targets"] = ["yaml-cpp"]
@@ -1481,6 +1491,15 @@ class FrameworkTransferTest(unittest.TestCase):
             (root / mp.FRAMEWORK_TRANSFER).parent.mkdir(parents=True)
             (root / mp.FRAMEWORK_TRANSFER).write_text(json.dumps(record), encoding="utf-8")
             self.assertEqual(mp.verify_framework_identity(root, "provenance/mirror/receipts/r.json", receipt), 2)
+            (root / "framework/.DS_Store").write_bytes(b"finder\n")
+            (root / "framework/._a.cpp").write_bytes(b"appledouble\n")
+            self.assertEqual(mp.verify_framework_identity(root, "provenance/mirror/receipts/r.json", receipt), 2)
+            # A tracked Finder file is not ignored: it is a file outside the recorded set.
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "-f", "framework/.DS_Store"], check=True)
+            with self.assertRaisesRegex(mp.PlanError, "holds files its file set"):
+                mp.verify_framework_identity(root, "provenance/mirror/receipts/r.json", receipt)
+            subprocess.run(["git", "-C", str(root), "rm", "-q", "--cached", "framework/.DS_Store"], check=True)
             with self.assertRaisesRegex(mp.PlanError, "newest receipt"):
                 mp.verify_framework_identity(root, "provenance/mirror/receipts/other.json", receipt)
             self.assertEqual(mp.framework_native_edits(root), [])
@@ -3758,6 +3777,16 @@ class IOSAUv3IntegrationLayoutTest(unittest.TestCase):
         self.assertIn("VellumAUv3EditorController", integration_source.read_text())
 
 
+class FrameworkOverloadCallTest(unittest.TestCase):
+    """gcc rejects a bare `{}` as ambiguous between const path& and const DesignDirectory&; clang accepts it."""
+
+    def test_no_read_contained_asset_call_passes_a_bare_braced_directory(self) -> None:
+        offenders = []
+        for path in sorted((HERE.parent.parent / "framework/core/view").rglob("*.[ch]pp")):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if re.search(r"read_contained_asset\([^;]*,\s*\{\}\s*[,)]", line):
+                    offenders.append(f"{path.relative_to(HERE.parent.parent)}:{number}")
+        self.assertEqual(offenders, [])
 class LfWritesOnWindowsTest(unittest.TestCase):
     """A text-mode write on Windows turns LF into CRLF; the pinned CHOC bytes are LF."""
 
