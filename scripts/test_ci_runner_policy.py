@@ -34,6 +34,7 @@ EXPECTED_RUNNERS = {
         "VELLUM_LOCAL_MACOS_RUNS_ON_JSON",
         '["macos-15"]',
     ),
+    "ios.yml": ("__hosted__", "macos-15"),
     "linux.yml": (
         "VELLUM_LINUX_RUNS_ON_JSON",
         '["ubuntu-latest"]',
