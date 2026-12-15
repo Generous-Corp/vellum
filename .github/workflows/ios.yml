@@ -86,10 +86,14 @@ jobs:
           set -euo pipefail
           # The Xcode generator builds the iOS app bundle layout that simctl
           # installs; a Ninja-built bundle is refused with "Missing bundle ID".
+          # Signing is off: the simulator does not check signatures, and Xcode
+          # refuses the loose runtime metallib beside the executable as an
+          # unsigned subcomponent.
           cmake -S tools/mirror/consumer/ios-auv3 -B build-ios -G Xcode \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_SYSROOT=iphonesimulator \
-            -DCMAKE_OSX_ARCHITECTURES=arm64
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
 
       - name: Build the host, the controller proof and the Metal runtime bundles
         shell: bash

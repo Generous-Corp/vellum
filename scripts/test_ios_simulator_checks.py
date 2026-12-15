@@ -103,5 +103,12 @@ class ResultsTests(Fixture):
         self.assertEqual(run("results", self.write("j.xml", junit(cases)))[0], 1)
 
 
+class WorkflowConfigureTest(unittest.TestCase):
+    def test_the_simulator_build_does_not_sign(self):
+        # Xcode otherwise fails CodeSign on the unsigned runtime metallib in the bundle root.
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()
+        self.assertIn("-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO", workflow)
+
+
 if __name__ == "__main__":
     unittest.main()
