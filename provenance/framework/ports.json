@@ -1971,6 +1971,9 @@
       "framework_path": "framework/core/platform/src/platform_dialogs_stub.cpp",
       "change": "scoped",
       "target": "pulp-platform",
+      "framework_path": "framework/core/events/platform/win/bonjour_backend.cpp",
+      "change": "added",
+      "target": "pulp-events",
       "origin": "native",
       "pulp_path": null,
       "pulp_commits": [],
@@ -2499,6 +2502,10 @@
         "windows-arm64"
       ],
       "reason": "Compile the script-visible WebGPU error scopes beside gpu_api.cpp, which calls them, on Linux and Windows as on macOS."
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Bonjour SDK backend for network service discovery on Windows, which the events unit compiles there, with its local calling-convention macro respelled from PULP_DNSSD_API to VELLUM_DNSSD_API."
     }
   ]
 }

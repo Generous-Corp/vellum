@@ -155,6 +155,7 @@
       "vellum.framework.widget-bridge-param-model",
       "vellum.framework.win32-main-thread",
       "vellum.framework.windows-accessibility",
+      "vellum.framework.windows-bonjour-backend",
       "vellum.gpu-runtime-artifact-unit",
       "vellum.grouping",
       "vellum.hit-test",

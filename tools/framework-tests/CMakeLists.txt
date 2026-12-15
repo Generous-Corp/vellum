@@ -1417,6 +1417,17 @@ set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES accessibility_
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     child_process_input_session_test.cpp durable_file_replacement_test.cpp host_run_loop_test.cpp
     macos_view_accessibility_install_test.mm win32_main_thread_test.cpp)
+# The Windows Bonjour backend resolves dnssd.dll at run time. The test source is
+# named on every platform so the registration check below holds; it builds only
+# where the mirror compiles the backend.
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    windows_bonjour_backend_test.cpp)
+if(WIN32 AND TARGET Vellum::MirrorFoundation)
+    vellum_add_framework_test(windows-bonjour-backend
+        SOURCES windows_bonjour_backend_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    set_tests_properties(vellum.framework.windows-bonjour-backend PROPERTIES TIMEOUT 60)
+endif()
 
 # Every test file here must be registered above. A test file that no
 # vellum_add_framework_test() names would build nothing and run nothing while
