@@ -81,6 +81,7 @@
       "vellum.framework.design-ir-assets",
       "vellum.framework.design-ir-assets-exchange",
       "vellum.framework.draco-decoder",
+      "vellum.framework.durable-file-replacement",
       "vellum.framework.fader-parity",
       "vellum.framework.font-container-route",
       "vellum.framework.gpu-capabilities",
