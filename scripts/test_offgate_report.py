@@ -200,6 +200,35 @@ class PlanTests(unittest.TestCase):
             og.Api = original
         self.assertNotIn("/issues/99/comments", fetched)
 
+    def test_the_heartbeat_reads_its_marker_from_the_oldest_same_title_issue(self):
+        manifest = HERE.parent / "scripts" / "offgate-lanes.json"
+        lane = json.loads(manifest.read_text(encoding="utf-8"))["lanes"][0]
+        title = og.issue_title(lane["lane"])
+        fetched = []
+
+        class StubApi:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def call(self, method, path, body=None, query=None):
+                fetched.append(path)
+                if path.startswith("/actions/workflows") and "status" not in (query or {}):
+                    return {"workflow_runs": [{"created_at": "2000-01-01T00:00:00Z"}]}
+                return {"workflow_runs": [], "jobs": []}
+
+            def open_offgate_issues(self):
+                return [{"number": 99, "title": title, "body": "newer"}, {"number": 5, "title": title, "body": "older"}]
+
+        original = og.Api
+        og.Api = StubApi
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                og.cmd_heartbeat({"GITHUB_REPOSITORY": "o/r"}, manifest, None)
+        finally:
+            og.Api = original
+        self.assertIn("/issues/5/comments", fetched)
+        self.assertNotIn("/issues/99/comments", fetched)
+
     def test_duplicates_resolve_to_the_oldest_issue(self):
         fixture = load("second_red_comments.json")
         fixture["open_issues"].append({"number": 5, "title": "off-gate red: dsp-throughput-bench"})
@@ -245,6 +274,12 @@ class ConclusionForTests(unittest.TestCase):
     def test_watch_job_isolates_one_leg_of_a_mixed_run(self):
         self.assertEqual(og.conclusion_for("failure", self.JOBS, "Windows"), "success")
         self.assertEqual(og.conclusion_for("failure", self.JOBS, "Linux ARM64"), "failure")
+
+    def test_a_watched_job_that_failed_to_start_is_red_not_skipped(self):
+        jobs = [{"name": "Linux ARM64 build + test", "conclusion": "startup_failure"},
+                {"name": "Linux ARM64 build + test", "conclusion": "success"}]
+        self.assertEqual(og.conclusion_for("failure", jobs, "Linux ARM64"), "startup_failure")
+        self.assertIn(og.classify(og.conclusion_for("failure", jobs, "Linux ARM64")), {"red"})
 
     def test_a_watch_job_that_matched_nothing_is_no_verdict(self):
         self.assertEqual(og.conclusion_for("failure", self.JOBS, "Android"), "")

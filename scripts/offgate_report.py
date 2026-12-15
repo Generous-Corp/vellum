@@ -369,7 +369,7 @@ def conclusion_for(run_conclusion: str, jobs: list[dict], watch_job: str = "") -
     picked = [j.get("conclusion") or "" for j in pick_jobs(jobs, watch_job)]
     if not picked:
         return ""
-    for bad in ("failure", "timed_out", "cancelled"):
+    for bad in ("failure", "timed_out", "cancelled", "startup_failure"):
         if bad in picked:
             return bad
     return "success" if all(c == "success" for c in picked) else "skipped"
@@ -553,8 +553,10 @@ def cmd_heartbeat(env: dict, manifest_path: pathlib.Path, fixture: str | None) -
 
     def run_plan(inp: dict, why: str) -> None:
         nonlocal open_issues
-        existing = next((i for i in open_issues
-                         if i.get("title") == issue_title(inp["lane"]) and "pull_request" not in i), None)
+        # The oldest same-title issue, as plan() selects it, so the marker is read from the issue plan() writes to.
+        existing = min((i for i in open_issues
+                        if i.get("title") == issue_title(inp["lane"]) and "pull_request" not in i),
+                       key=lambda i: i["number"], default=None)
         if existing and not fixture:
             try:
                 comments = api.call("GET", f"/issues/{existing['number']}/comments", query={"per_page": 100})
