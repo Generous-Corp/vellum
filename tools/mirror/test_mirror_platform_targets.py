@@ -218,18 +218,6 @@ class MirrorPlatformTargetTests(unittest.TestCase):
 
 
 class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
-<<<<<<< HEAD
-    """Tests that pass a gpu_runtime surface to the framework need PULP_GPU_RUNTIME, which only macOS has."""
-
-    def test_gpu_runtime_surface_tests_are_apple_only(self) -> None:
-        text = (HERE.parent / "framework-tests" / "CMakeLists.txt").read_text(encoding="utf-8")
-        start = text.index("vellum_add_framework_test(webgpu-error-scopes")
-        guard = text.rindex("\nif(", 0, start)
-        self.assertRegex(text[guard:start], r"if\(APPLE AND TARGET vellum-dawn-headers AND TARGET vellum-gpu\)")
-        start = text.index("vellum_add_framework_test(webgpu-multi-draw")
-        guard = text.rindex("\nif(", 0, start)
-        self.assertRegex(text[guard:start], r"if\(APPLE AND TARGET vellum-dawn-headers AND TARGET vellum-gpu\)")
-=======
     """Tests that use a gpu_runtime type need PULP_GPU_RUNTIME, which only macOS has."""
 
     def test_every_test_naming_a_gpu_runtime_type_is_registered_on_apple_only(self) -> None:
@@ -252,7 +240,6 @@ class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
         text = (HERE.parent / "framework-tests" / "CMakeLists.txt").read_text(encoding="utf-8")
         linkers = re.findall(r"target_link_libraries\(([\w-]+)[^)]*VellumGpuRuntime::", text)
         self.assertEqual(sorted(set(linkers)), ["vellum-wgsl-validate"])
->>>>>>> fix/gpu-runtime-tests-apple-only
 
 
 if __name__ == "__main__":
