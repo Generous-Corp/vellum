@@ -242,5 +242,16 @@ class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
         self.assertEqual(sorted(set(linkers)), ["vellum-wgsl-validate"])
 
 
+class FrameworkTestsRegisterOnEveryPlatformTest(unittest.TestCase):
+    """A test source guarded to some platforms is still recorded as registered on the rest."""
+
+    def test_containment_seam_source_is_recorded_where_it_does_not_build(self) -> None:
+        text = (HERE.parent / "framework-tests" / "CMakeLists.txt").read_text(encoding="utf-8")
+        start = text.index("SOURCES design_asset_containment_seam_test.cpp")
+        opened = text.rindex("\nif(", 0, start)
+        closed = text.index("\nendif()", start)
+        self.assertRegex(text[opened:closed], r"\nelse\(\)\n[^\n]*\n[^\n]*\n\s*set_property\(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\s+design_asset_containment_seam_test\.cpp\)")
+
+
 if __name__ == "__main__":
     unittest.main()

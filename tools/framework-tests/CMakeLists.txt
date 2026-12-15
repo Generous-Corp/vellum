@@ -558,6 +558,11 @@ if(TARGET pulp-design-import AND (APPLE OR UNIX))
             -P "${PROJECT_SOURCE_DIR}/cmake/CheckContainmentSeamAbsent.cmake")
     set_tests_properties(vellum.framework.design-asset-containment-seam-absent
         PROPERTIES LABELS framework)
+else()
+    # Where the seam test does not build (Windows), its source still counts as
+    # registered for the check at the end of this file.
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        design_asset_containment_seam_test.cpp)
 endif()
 
 vellum_add_framework_test(native-materializer-part3

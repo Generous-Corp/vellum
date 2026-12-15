@@ -3799,12 +3799,34 @@ class LfWritesOnWindowsTest(unittest.TestCase):
             self.assertNotIn(b"\r", header.read_bytes())
 
 
-class CmakeQuoteWindowsPathsTest(unittest.TestCase):
-    def test_a_drive_letter_path_uses_forward_slashes(self) -> None:
-        self.assertEqual(mp.cmake_quote("D:\\a\\vellum\\x.cpp"), '"D:/a/vellum/x.cpp"')
+class CmakePathTest(unittest.TestCase):
+    def test_windows_paths_use_forward_slashes_in_any_shape(self) -> None:
+        self.assertEqual(mp.cmake_path("D:\\a\\vellum\\x.cpp"), '"D:/a/vellum/x.cpp"')
+        self.assertEqual(mp.cmake_path("\\\\host\\share\\x.cpp"), '"//host/share/x.cpp"')
+        self.assertEqual(mp.cmake_path("framework\\core\\x.cpp"), '"framework/core/x.cpp"')
 
-    def test_control_a_regular_expression_keeps_its_escaped_backslashes(self) -> None:
+    def test_control_quote_stays_generic_and_escapes_a_regular_expression(self) -> None:
         self.assertEqual(mp.cmake_quote("/gpu_surface\\.hpp$"), '"/gpu_surface\\\\.hpp\\$"')
+
+
+class PlatformBuildInfoVersionsTest(unittest.TestCase):
+    """Every platform record's Pulp commit has a build-info version row."""
+
+    @staticmethod
+    def missing_rows(table: dict[str, str]) -> list[str]:
+        repo = HERE.parent.parent
+        return [f"{record.parent.name}: {json.loads(record.read_text(encoding='utf-8'))['pulp_sha']}"
+                for record in sorted((repo / "provenance/framework/platforms").glob("*/record.json"))
+                if json.loads(record.read_text(encoding="utf-8"))["pulp_sha"] not in table]
+
+    def test_every_record_commit_has_a_version_row(self) -> None:
+        self.assertEqual(self.missing_rows(mp.PLATFORM_BUILD_INFO_VERSIONS), [])
+
+    def test_control_a_table_without_a_row_is_reported(self) -> None:
+        table = dict(mp.PLATFORM_BUILD_INFO_VERSIONS)
+        dropped = next(iter(table))
+        del table[dropped]
+        self.assertTrue(any(dropped in line for line in self.missing_rows(table)))
 
 
 if __name__ == "__main__":
