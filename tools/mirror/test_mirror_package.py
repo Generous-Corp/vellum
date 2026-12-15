@@ -3758,5 +3758,17 @@ class IOSAUv3IntegrationLayoutTest(unittest.TestCase):
         self.assertIn("VellumAUv3EditorController", integration_source.read_text())
 
 
+class FrameworkOverloadCallTest(unittest.TestCase):
+    """gcc rejects a bare `{}` as ambiguous between const path& and const DesignDirectory&; clang accepts it."""
+
+    def test_no_read_contained_asset_call_passes_a_bare_braced_directory(self) -> None:
+        offenders = []
+        for path in sorted((HERE.parent.parent / "framework/core/view").rglob("*.[ch]pp")):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if re.search(r"read_contained_asset\([^;]*,\s*\{\}\s*[,)]", line):
+                    offenders.append(f"{path.relative_to(HERE.parent.parent)}:{number}")
+        self.assertEqual(offenders, [])
+
+
 if __name__ == "__main__":
     unittest.main()
