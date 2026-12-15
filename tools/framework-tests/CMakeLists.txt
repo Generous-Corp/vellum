@@ -89,6 +89,11 @@ target_include_directories(vellum-framework-preset-program-map-test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${PROJECT_SOURCE_DIR}/framework/core/state/include"
     "${VELLUM_MIRROR_CHOC_ROOT}")
+# It compiles a framework source, so a tracing build compiles it with the trace
+# switch like every other framework object.
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-preset-program-map-test PRIVATE vellum-tracing)
+endif()
 set_target_properties(vellum-framework-preset-program-map-test PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON)
