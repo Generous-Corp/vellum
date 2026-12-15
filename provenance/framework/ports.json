@@ -1864,6 +1864,13 @@
         "1ab010ceb5328df34a07a9290dd7157406a75243"
       ],
       "framework_blob": "ea23e942479b3ffe353863a112acbc2996f9f8a6",
+      "framework_path": "framework/core/view/src/screenshot_skia.cpp",
+      "change": "added",
+      "target": "pulp-view-core",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
       "platforms": [
         "linux-x64",
         "linux-arm64",
@@ -2472,6 +2479,7 @@
         "windows-arm64"
       ],
       "reason": "Preset library the state unit compiles on Linux and Windows."
+      "reason": "Skia raster screenshot backend for Linux and Windows, with Pulp build switches under their Vellum spellings."
     }
   ]
 }
