@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,13 @@ ACTIVATION_UNAVAILABLE = "activating a verified SDK is not available in"
 VERIFICATION_FAILED = "Vellum SDK archive verification failed."
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+
+def rendered(completed: subprocess.CompletedProcess[str]) -> str:
+    """PowerShell's output as words: error records come colored and rewrapped
+    behind a `|` gutter at the console width."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", completed.stdout + completed.stderr)
+    return " ".join(text.replace("|", " ").split())
 
 
 class PowerShellInstallerContractTests(unittest.TestCase):
@@ -53,7 +61,7 @@ class PowerShellInstallerContractTests(unittest.TestCase):
                 "-InstallDir", str(prefix),
             )
             self.assertNotEqual(completed.returncode, 0)
-            self.assertIn(VERIFICATION_FAILED, completed.stderr + completed.stdout)
+            self.assertIn(VERIFICATION_FAILED, rendered(completed))
             self.assertFalse(prefix.exists())
 
     @unittest.skipUnless(shutil.which("pwsh"), "PowerShell is unavailable")
@@ -68,7 +76,7 @@ class PowerShellInstallerContractTests(unittest.TestCase):
                 "-Archive", str(archive), "-Checksums", str(sums),
                 "-Target", "windows-x64", "-InstallDir", str(prefix),
             )
-            output = " ".join((completed.stdout + completed.stderr).split())
+            output = rendered(completed)
             self.assertNotEqual(completed.returncode, 0)
             self.assertIn(f"Verified {archive.name} for windows-x64", output)
             self.assertIn(ACTIVATION_UNAVAILABLE, output)
@@ -78,8 +86,8 @@ class PowerShellInstallerContractTests(unittest.TestCase):
                 "-Archive", str(archive), "-Checksums", str(sums),
                 "-Target", "linux-x64", "-InstallDir", str(prefix),
             )
-            self.assertIn(VERIFICATION_FAILED, other.stderr + other.stdout)
-            self.assertNotIn(ACTIVATION_UNAVAILABLE, " ".join((other.stdout + other.stderr).split()))
+            self.assertIn(VERIFICATION_FAILED, rendered(other))
+            self.assertNotIn(ACTIVATION_UNAVAILABLE, rendered(other))
 
 
 if __name__ == "__main__":
