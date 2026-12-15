@@ -9,6 +9,16 @@ if(APPLE)
     enable_language(OBJCXX)
 endif()
 
+# The locked Skia and Dawn archives are built against the static MSVC runtime
+# (/MT), as Pulp builds everything that links them. A target on /MD fails to
+# link them (LNK2038), so the Windows build takes the static runtime
+# project-wide unless the caller names one.
+if(MSVC AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY
+        "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        CACHE STRING "MSVC runtime library variant (static, as the locked prebuilts)")
+endif()
+
 include(CTest)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
