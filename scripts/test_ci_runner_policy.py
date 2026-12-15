@@ -893,8 +893,9 @@ def workflow_jobs(text: str) -> dict[str, str]:
             jobs[current] = []
             continue
         # A two-space entry that is not a recognized header would corrupt the
-        # split. Job bodies are indented four or more spaces.
-        if re.match(r"^  [^\s]", line):
+        # split. Job bodies are indented four or more spaces. A two-space
+        # comment is not an entry; it stays with the job above it.
+        if re.match(r"^  [^\s#]", line):
             raise AssertionError(
                 f"line {number}: unrecognized two-space entry in jobs mapping: "
                 f"{line.strip()!r}"
@@ -1172,7 +1173,12 @@ STATUS_OR_CHECK_WRITERS = {
 }
 # Jobs that may call a reusable workflow. A called workflow runs with the
 # caller's token, so none is allowed until it is reviewed here.
-REUSABLE_WORKFLOW_CALLERS: set[tuple[str, str]] = set()
+# offgate-report.yml holds only `contents: read` and `issues: write`, so it
+# cannot write statuses or checks; each lane workflow calls it from one job.
+REUSABLE_WORKFLOW_CALLERS: set[tuple[str, str]] = {
+    ("linux.yml", "offgate-report"),
+    ("windows.yml", "offgate-report"),
+}
 # Dynamic job names are allowed only when their complete template is reviewed.
 REVIEWED_JOB_NAME_TEMPLATES = {
     ("sdk-release.yml", "validate-sdk-artifacts"): "validate-sdk-artifacts (${{ matrix.platform }})",
@@ -5451,6 +5457,26 @@ class ReviewVerdictProducerTests(unittest.TestCase):
         self.assertRefused(one_job(
             "steps:\n  - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3\n"
             "    with:\n      permission-contents: read\n"), "pull-request-controlled")
+
+    def test_the_reviewed_offgate_report_callers_are_the_only_reusable_calls(self) -> None:
+        self.assertEqual(REUSABLE_WORKFLOW_CALLERS,
+                         {("linux.yml", "offgate-report"), ("windows.yml", "offgate-report")})
+        files = workflow_texts()
+        reusable = {(name, job) for name, text in files.items()
+                    for job, body in load_workflow_strict(text)["jobs"].items() if "uses" in body}
+        self.assertEqual(reusable, REUSABLE_WORKFLOW_CALLERS)
+        called = load_workflow_strict(files["offgate-report.yml"])
+        self.assertEqual(status_or_check_writers(called, "offgate-report.yml")[0], set())
+
+    def test_a_reviewed_job_name_calling_another_workflow_is_still_refused(self) -> None:
+        self.assertRefused(HEADER + READ_ONLY + "jobs:\n  offgate-report:\n    uses: ./.github/workflows/other.yml\n",
+                           "unreviewed reusable workflow", name="macos.yml")
+
+    def test_a_two_space_comment_between_jobs_is_not_a_job_header(self) -> None:
+        text = "jobs:\n  a:\n    runs-on: x\n\n  # note\n  b:\n    runs-on: y\n"
+        self.assertEqual(sorted(workflow_jobs(text)), ["a", "b"])
+        with self.assertRaisesRegex(AssertionError, "unrecognized two-space entry"):
+            workflow_jobs("jobs:\n  a:\n    runs-on: x\n  bogus entry\n")
 
     def test_a_reusable_workflow_call(self) -> None:
         for uses in ("./.github/workflows/other.yml", "owner/repo/.github/workflows/x.yml@v1"):
