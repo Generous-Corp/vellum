@@ -8,10 +8,17 @@ is silently gone. This test reads the tracked tree and refuses any VELLUM_*
 name tested by `#if`, `#ifdef`, `#ifndef` or `#elif` under framework/ that is
 not defined by one of:
 
-- a `#define` in a tracked C, C++ or Objective-C file;
+- a `#define` in the same file, or in a tracked C, C++ or Objective-C header
+  (a `#define` in another translation unit is not visible to this one);
 - a compile definition in a tracked CMake file;
-- mirror_package.DEFINITION_RESPELLINGS, for a Pulp name a landed closure
-  manifest defines (the mirror build defines both spellings from that entry).
+- mirror_package.DEFINITION_RESPELLINGS, for a Pulp name defined for the
+  mirrored target that compiles the file, on each platform the file is scoped
+  to and that has a landed closure record (the mirror build defines both
+  spellings from that entry). A file with no ledger row names no target, so a
+  closure never defines a name for it.
+
+Not modelled: which in-tree CMake target a native compile definition reaches.
+That needs the CMake target graph, which this scan, by design, does not read.
 
 The one exception is mirror_package.NEVER_DEFINED_SWITCHES: options no build
 defines, so code under them is compiled out in Pulp too. Each listed switch
@@ -36,6 +43,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 
+import framework_ports as fp  # noqa: E402
 import mirror_package as mp  # noqa: E402
 
 C_FAMILY = {".c", ".cc", ".cpp", ".cxx", ".m", ".mm", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp"}
@@ -84,8 +92,21 @@ def cmake_definition_args(text: str) -> list[str]:
     return args
 
 
-def closure_definition_names(repo: Path) -> set[str]:
-    names: set[str] = set()
+HEADER_SUFFIXES = {".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp"}
+REFERENCE_PLATFORM = "macos-arm64"
+
+
+def closure_platform(root: str, manifest: Path) -> str:
+    """The platform a closure manifest records: its directory under the platform root, else the reference."""
+    return manifest.parent.name if root == CLOSURE_ROOTS[1] else REFERENCE_PLATFORM
+
+
+def closure_definitions(repo: Path) -> dict[tuple[str, str], set[str]]:
+    """(platform, mirrored target) -> the compile-definition names that target gets in that platform's closure.
+
+    A unit's own definitions apply to every target of the unit.
+    """
+    result: dict[tuple[str, str], set[str]] = {}
     for root in CLOSURE_ROOTS:
         for manifest in sorted((repo / root).rglob("*.json")):
             try:
@@ -94,38 +115,103 @@ def closure_definition_names(repo: Path) -> set[str]:
                 continue
             if not isinstance(closure, dict):
                 continue
-            entries = list(closure.get("compile_definitions") or [])
+            platform = closure_platform(root, manifest)
+            unit = {str(entry).partition("=")[0] for entry in closure.get("compile_definitions") or []}
             for target in closure.get("targets") or []:
-                if isinstance(target, dict):
-                    entries += list(target.get("compile_definitions") or [])
-            names.update(str(entry).partition("=")[0] for entry in entries)
+                if isinstance(target, dict) and isinstance(target.get("name"), str):
+                    own = {str(entry).partition("=")[0] for entry in target.get("compile_definitions") or []}
+                    result.setdefault((platform, target["name"]), set()).update(unit | own)
+    return result
+
+
+def closure_definition_names(repo: Path) -> set[str]:
+    """Every name any closure defines for any target, the unscoped view the never-defined check needs."""
+    names: set[str] = set()
+    for defined in closure_definitions(repo).values():
+        names |= defined
+    for root in CLOSURE_ROOTS:
+        for manifest in sorted((repo / root).rglob("*.json")):
+            try:
+                closure = json.loads(manifest.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(closure, dict):
+                names.update(str(entry).partition("=")[0] for entry in closure.get("compile_definitions") or [])
     return names
 
 
-def defined_names(repo: Path, files: list[str], respellings: dict[str, str]) -> set[str]:
-    defined: set[str] = set()
+def ledger_targets(repo: Path) -> dict[str, set[str]]:
+    """framework path -> the mirrored targets its ledger rows name."""
+    try:
+        rows = json.loads((repo / fp.LEDGER).read_text()).get("rows") or []
+    except (OSError, ValueError, AttributeError):
+        return {}
+    targets: dict[str, set[str]] = {}
+    for row in rows:
+        if isinstance(row, dict) and isinstance(row.get("framework_path"), str) and isinstance(row.get("target"), str):
+            targets.setdefault(row["framework_path"], set()).add(row["target"])
+    return targets
+
+
+def native_definitions(repo: Path, files: list[str]) -> tuple[dict[str, set[str]], set[str]]:
+    """(#define names per C-family file, names a CMake compile-definition call defines)."""
+    in_file: dict[str, set[str]] = {}
+    cmake: set[str] = set()
     for path in files:
         suffix = Path(path).suffix.lower()
-        name = Path(path).name
         if suffix in C_FAMILY:
             text = (repo / path).read_text(encoding="utf-8", errors="replace")
-            defined.update(m.group(1) for line in logical_lines(text) if (m := DEFINE.match(line)))
-        elif suffix == ".cmake" or name == "CMakeLists.txt":
+            in_file[path] = {m.group(1) for line in logical_lines(text) if (m := DEFINE.match(line))}
+        elif suffix == ".cmake" or Path(path).name == "CMakeLists.txt":
             text = (repo / path).read_text(encoding="utf-8", errors="replace")
             for args in cmake_definition_args(text):
-                defined.update(re.findall(r"(?:-D)?\b(VELLUM_[A-Z0-9_]+)\b", args))
-    closure_names = closure_definition_names(repo)
-    defined.update(vellum for pulp, vellum in respellings.items() if pulp in closure_names)
+                cmake.update(re.findall(r"(?:-D)?\b(VELLUM_[A-Z0-9_]+)\b", args))
+    return in_file, cmake
+
+
+def defined_names(repo: Path, files: list[str], respellings: dict[str, str]) -> set[str]:
+    """Every name defined anywhere, with no regard to which file sees it (the never-defined check)."""
+    in_file, cmake = native_definitions(repo, files)
+    defined = set(cmake)
+    for names in in_file.values():
+        defined |= names
+    defined.update(vellum for pulp, vellum in respellings.items() if pulp in closure_definition_names(repo))
     return defined
 
 
 def undefined_tested(repo: Path, respellings: dict[str, str],
                      never_defined: dict[str, str] | None = None) -> dict[str, set[str]]:
+    """VELLUM_* name -> the framework/ files that test it where nothing defines it for them."""
     files = tracked(repo)
     tested = tested_names(repo, files)
-    defined = defined_names(repo, files, respellings)
+    in_file, cmake = native_definitions(repo, files)
+    headers = set().union(*(names for path, names in in_file.items() if Path(path).suffix.lower() in HEADER_SUFFIXES))
+    scopes, _ = fp.scopes(repo, set())
+    targets = ledger_targets(repo)
+    closures = closure_definitions(repo)
+    recorded = {platform for platform, _ in closures}
+    vellum_to_pulp = {vellum: pulp for pulp, vellum in respellings.items()}
     accepted = set(never_defined or {})
-    return {name: paths for name, paths in tested.items() if name not in defined and name not in accepted}
+
+    def defined_for(name: str, path: str) -> bool:
+        if name in cmake or name in headers or name in in_file.get(path, set()):
+            return True
+        pulp = vellum_to_pulp.get(name)
+        if pulp is None or not targets.get(path):
+            return False
+        judged = (scopes.get(path) or frozenset({REFERENCE_PLATFORM})) & recorded
+        # A platform with no landed record is not judged: nothing says what it defines yet.
+        return all(any(pulp in closures.get((platform, target), ()) for target in targets[path])
+                   for platform in judged)
+
+    missing: dict[str, set[str]] = {}
+    for name, paths in tested.items():
+        if name in accepted:
+            continue
+        bad = {path for path in paths if not defined_for(name, path)}
+        if bad:
+            missing[name] = bad
+    return missing
 
 
 CMAKE_FALSE = {"", "0", "OFF", "NO", "N", "FALSE", "IGNORE", "NOTFOUND"}
@@ -231,17 +317,83 @@ class PlantedTreeTest(unittest.TestCase):
         repo = self.plant({"framework/core/a.cpp": self.SOURCE})
         self.assertEqual(sorted(undefined_tested(repo, {})), ["VELLUM_FEATURE", "VELLUM_HAS_SKIA", "VELLUM_OTHER"])
 
+    COMMIT = "a" * 40
+
+    def ledger(self, path: str, target: str, platforms: list[str] | None = None) -> str:
+        entry = {"framework_path": path, "change": "added", "target": target, "origin": "pulp",
+                 "pulp_path": path.removeprefix("framework/"), "pulp_commits": [self.COMMIT],
+                 "framework_blob": "b" * 40, "reason": "port"}
+        if platforms:
+            entry["platforms"] = platforms
+        return json.dumps({"schema": fp.SCHEMA, "rows": [entry]})
+
+    @staticmethod
+    def closure(name: str, *definitions: str, unit: tuple[str, ...] = ()) -> str:
+        return json.dumps({"compile_definitions": list(unit),
+                           "targets": [{"name": name, "compile_definitions": list(definitions)}]})
+
+    SKIA = {"PULP_HAS_SKIA": "VELLUM_HAS_SKIA"}
+    SKIA_ONLY = "#ifdef VELLUM_HAS_SKIA\nint a;\n#endif\n"
+    A_ROW = ("framework/core/a.cpp", "pulp-a")
+
     def test_each_kind_of_definition_counts(self) -> None:
-        closure = {"compile_definitions": [], "targets": [{"compile_definitions": ["PULP_HAS_SKIA=1"]}]}
         repo = self.plant({
             "framework/core/a.cpp": self.SOURCE,
             "framework/core/b.hpp": "#define VELLUM_FEATURE 1\n",
             "CMakeLists.txt": "target_compile_definitions(t PUBLIC\n    VELLUM_OTHER=1)\n",
-            "provenance/framework/platforms/linux-x64/canvas.json": json.dumps(closure),
+            fp.LEDGER: self.ledger(*self.A_ROW),
+            "provenance/mirror/closures/x/a.json": self.closure("pulp-a", "PULP_HAS_SKIA=1"),
         })
-        self.assertEqual(undefined_tested(repo, {"PULP_HAS_SKIA": "VELLUM_HAS_SKIA"}), {})
+        self.assertEqual(undefined_tested(repo, self.SKIA), {})
         # Without the respelling the closure's Pulp definition defines nothing Vellum tests.
         self.assertEqual(sorted(undefined_tested(repo, {})), ["VELLUM_HAS_SKIA"])
+
+    def test_a_unit_definition_reaches_each_target_of_the_unit(self) -> None:
+        repo = self.plant({
+            "framework/core/a.cpp": self.SKIA_ONLY, fp.LEDGER: self.ledger(*self.A_ROW),
+            "provenance/mirror/closures/x/a.json": self.closure("pulp-a", unit=("PULP_HAS_SKIA=1",)),
+        })
+        self.assertEqual(undefined_tested(repo, self.SKIA), {})
+
+    def test_a_definition_for_another_target_does_not_count(self) -> None:
+        repo = self.plant({
+            "framework/core/a.cpp": self.SKIA_ONLY, fp.LEDGER: self.ledger(*self.A_ROW),
+            "provenance/mirror/closures/x/a.json": self.closure("pulp-other", "PULP_HAS_SKIA=1"),
+        })
+        self.assertEqual(undefined_tested(repo, self.SKIA), {"VELLUM_HAS_SKIA": {"framework/core/a.cpp"}})
+
+    def test_a_definition_on_another_platform_does_not_count(self) -> None:
+        # The file is also compiled on Linux, whose record never defines the name.
+        repo = self.plant({
+            "framework/core/a.cpp": self.SKIA_ONLY,
+            fp.LEDGER: self.ledger(*self.A_ROW, ["macos-arm64", "linux-x64"]),
+            "provenance/mirror/closures/x/a.json": self.closure("pulp-a", "PULP_HAS_SKIA=1"),
+            "provenance/framework/platforms/linux-x64/a.json": self.closure("pulp-a", "OTHER=1"),
+        })
+        self.assertEqual(undefined_tested(repo, self.SKIA), {"VELLUM_HAS_SKIA": {"framework/core/a.cpp"}})
+        # Control on the same tree: with Linux defining it too, the file passes.
+        (repo / "provenance/framework/platforms/linux-x64/a.json").write_text(
+            self.closure("pulp-a", "PULP_HAS_SKIA=1"))
+        self.assertEqual(undefined_tested(repo, self.SKIA), {})
+
+    def test_a_file_with_no_ledger_row_takes_no_closure_definition(self) -> None:
+        repo = self.plant({
+            "framework/core/a.cpp": self.SKIA_ONLY,
+            "provenance/mirror/closures/x/a.json": self.closure("pulp-a", "PULP_HAS_SKIA=1"),
+        })
+        self.assertEqual(undefined_tested(repo, self.SKIA), {"VELLUM_HAS_SKIA": {"framework/core/a.cpp"}})
+
+    def test_a_define_in_another_source_file_does_not_count(self) -> None:
+        repo = self.plant({"framework/core/a.cpp": "#ifdef VELLUM_FEATURE\n#endif\n",
+                           "framework/core/other.cpp": "#define VELLUM_FEATURE 1\n"})
+        self.assertEqual(undefined_tested(repo, {}), {"VELLUM_FEATURE": {"framework/core/a.cpp"}})
+        # Controls: the same define counts in the file itself and in a header.
+        (repo / "framework/core/a.cpp").write_text("#define VELLUM_FEATURE 1\n#ifdef VELLUM_FEATURE\n#endif\n")
+        self.assertEqual(undefined_tested(repo, {}), {})
+        (repo / "framework/core/a.cpp").write_text("#ifdef VELLUM_FEATURE\n#endif\n")
+        (repo / "framework/core/other.cpp").rename(repo / "framework/core/other.hpp")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        self.assertEqual(undefined_tested(repo, {}), {})
 
     def test_a_name_outside_a_definition_call_does_not_count(self) -> None:
         repo = self.plant({
