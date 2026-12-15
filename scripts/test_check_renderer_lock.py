@@ -462,6 +462,69 @@ class RendererLockDriftTest(unittest.TestCase):
         problems = self.manifest_copies()
         self.assertTrue(any(other in p for p in problems), problems)
 
+    def rebind(self, unit: str, edit) -> None:
+        """Edit one closure manifest and rebind the record to the new bytes, so it still validates."""
+        base = self.root / f"provenance/framework/platforms/{self.KEY}"
+        path = base / f"{unit}.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        edit(manifest)
+        path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        record_path = base / "record.json"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        for entry in record["units"]:
+            if entry["name"] == unit:
+                entry["closure_sha256"] = drift.platform_closures.sha256_file(path)
+        record["export"]["manifest_sha256"] = drift.platform_closures.manifest_binding_sha256(
+            record["export"]["artifact_sha256"],
+            [{"name": entry["name"], "closure_sha256": entry["closure_sha256"]} for entry in record["units"]])
+        record_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        drift.platform_closures.load_record(self.root, self.KEY)  # the rebound record is valid
+
+    def held(self, unit: str, digest: str) -> bool:
+        return any(f"{unit}.json: holds locked digest {digest}" in p for p in self.manifest_copies())
+
+    def test_a_rebound_manifest_cannot_hold_another_rows_digest_in_an_unrelated_field(self) -> None:
+        self.write_platform_record()
+        self.lock_real_archives()
+        other = self.lock["platforms"][drift.PLATFORM]["sha256"]
+        self.assertFalse(self.held("canvas", other))
+        self.rebind("canvas", lambda manifest: manifest.update(note=other))
+        self.assertTrue(self.held("canvas", other), self.manifest_copies())
+
+    def test_a_rebound_manifest_cannot_hold_its_own_asset_digest_outside_a_renderer_input(self) -> None:
+        self.write_platform_record()
+        self.lock_real_archives()
+        own = self.lock["platforms"][self.KEY]["sha256"]
+        self.assertFalse(self.held("canvas", own))
+        self.rebind("canvas", lambda manifest: manifest.update(note=own))
+        self.assertTrue(self.held("canvas", own), self.manifest_copies())
+
+    def test_a_rebound_unit_without_a_renderer_input_cannot_hold_row_digests(self) -> None:
+        self.write_platform_record()
+        self.lock_real_archives()
+        row = self.lock["platforms"][self.KEY]
+        digest = row["archives"]["libskia.a"]
+        manifest = json.loads((self.root / f"provenance/framework/platforms/{self.KEY}/foundation.json")
+                              .read_text(encoding="utf-8"))
+        self.assertFalse(any("asset_sha256" in json.dumps(e) for e in manifest.get("external_inputs", [])))
+        self.rebind("foundation", lambda manifest: manifest.update(note=digest))
+        self.assertTrue(self.held("foundation", digest), self.manifest_copies())
+
+    def test_a_rebound_renderer_input_cannot_name_another_rows_archive(self) -> None:
+        self.write_platform_record()
+        self.lock_real_archives()
+        other = self.lock["platforms"][drift.PLATFORM]["archives"]["libskia.a"]
+
+        def retarget(manifest: dict) -> None:
+            for entry in manifest["external_inputs"]:
+                if entry.get("asset_sha256") == self.lock["platforms"][self.KEY]["sha256"] and "sha256" in entry:
+                    entry["sha256"] = other
+                    return
+            raise AssertionError("no renderer input to retarget")
+
+        self.rebind("canvas", retarget)
+        self.assertTrue(self.held("canvas", other), self.manifest_copies())
+
     def test_a_manifest_of_a_record_on_another_asset_cannot_hold_row_digests(self) -> None:
         self.write_platform_record()
         self.lock_real_archives()

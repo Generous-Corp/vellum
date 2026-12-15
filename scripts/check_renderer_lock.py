@@ -417,17 +417,14 @@ def json_value_span(text: str, path: tuple[str, ...]) -> tuple[int, int] | None:
         return None
 
 
-def bound_manifest_digests(root: Path, records: dict[str, str], lock: dict) -> dict[str, set[str]]:
-    """Closure manifest path -> the locked digests it may hold.
+def bound_manifest_rows(root: Path, records: dict[str, str], lock: dict) -> dict[str, dict]:
+    """Closure manifest path -> the lock row its verified record links.
 
-    Pulp's exporter writes the renderer asset digest and its archive digests
-    into each manifest that links Skia (`asset_sha256`, `external_link_inputs`).
-    Those manifests are recorded evidence: a manifest is exempt only when its
-    platform's record is indexed, passes the full platform-closure validator
-    (which binds each manifest's bytes to the record) and links the lock row's
-    asset. It may then hold that row's own digests and no other row's.
+    A manifest is bound only when its platform's record is indexed, passes the
+    full platform-closure validator (which binds each manifest's bytes to the
+    record) and links the lock row's asset.
     """
-    bound: dict[str, set[str]] = {}
+    bound: dict[str, dict] = {}
     for key in sorted(set(records.values())):
         row = lock["platforms"].get(key)
         if not row:
@@ -438,10 +435,45 @@ def bound_manifest_digests(root: Path, records: dict[str, str], lock: dict) -> d
             continue  # without_bound_renderer_digest reports the error
         if record.get("renderer_asset") != {"name": row["asset"], "sha256": row["sha256"]}:
             continue
-        own = {row["sha256"], *row["archives"].values()}
         for unit in record["units"]:
-            bound[unit["closure_manifest"]] = own
+            bound[unit["closure_manifest"]] = row
     return bound
+
+
+def renderer_input_digests(text: str, row: dict) -> list[str]:
+    """The row digests a manifest holds in the fields that name its renderer archive.
+
+    Pulp's exporter writes them only in a renderer input: an entry of
+    `external_inputs`, or of a target's `external_link_inputs`, whose
+    `asset_sha256` is the row's asset digest. Such an entry may hold that
+    asset digest there and, as its `sha256` or `archive.sha256`, one of the
+    row's own archive digests. A digest anywhere else, any other row's digest,
+    and a unit that declares no renderer input are all reported by the caller.
+    """
+    try:
+        manifest = json.loads(text, object_pairs_hook=strict_object)
+    except ValueError:
+        return []
+    if not isinstance(manifest, dict):
+        return []
+    archives = set(row["archives"].values())
+    entries: list[tuple[dict, str]] = []
+    for entry in manifest.get("external_inputs") or []:
+        entries.append((entry, "sha256"))
+    for target in manifest.get("targets") or []:
+        if isinstance(target, dict):
+            for entry in target.get("external_link_inputs") or []:
+                entries.append((entry, "archive"))
+    held: list[str] = []
+    for entry, where in entries:
+        if not isinstance(entry, dict) or entry.get("asset_sha256") != row["sha256"]:
+            continue
+        held.append(row["sha256"])
+        archive = entry.get("archive") if where == "archive" else entry
+        value = archive.get("sha256") if isinstance(archive, dict) else None
+        if isinstance(value, str) and value in archives:
+            held.append(value)
+    return held
 
 
 def check_no_other_copies(root: Path, lock: dict, problems: list[str]) -> None:
@@ -454,7 +486,7 @@ def check_no_other_copies(root: Path, lock: dict, problems: list[str]) -> None:
             records = {path: key for key, path in platform_closures.index(root).items()}
         except platform_closures.RecordError as error:
             problems.append(str(error))
-    manifests = bound_manifest_digests(root, records, lock)
+    manifests = bound_manifest_rows(root, records, lock)
     for relative in tracked:
         if relative in allowed or any(fnmatch.fnmatch(relative, pattern) for pattern in EVIDENCE):
             continue
@@ -470,10 +502,13 @@ def check_no_other_copies(root: Path, lock: dict, problems: list[str]) -> None:
             continue
         if relative in records and not path.is_symlink():
             text = without_bound_renderer_digest(root, text, records[relative], lock, problems)
-        held = digests_in(text) & digests
+        counts = {digest: len([m for m in ANY_HEX_64.findall(text) if m.lower() == digest])
+                  for digest in digests_in(text) & digests}
         if relative in manifests and not path.is_symlink():
-            held -= manifests[relative]
-        for digest in sorted(held):
+            for digest in renderer_input_digests(text, manifests[relative]):
+                if digest in counts:
+                    counts[digest] -= 1
+        for digest in sorted(d for d, count in counts.items() if count > 0):
             problems.append(f"{relative}: holds locked digest {digest}; read it from {LOCK}")
 
 
