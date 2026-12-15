@@ -1438,6 +1438,9 @@
       "framework_path": "framework/core/view/src/widget_bridge/gpu_error_scopes.cpp",
       "change": "scoped",
       "target": "pulp-view-script",
+      "framework_path": "framework/core/view/platform/linux/x11_resize_echo.hpp",
+      "change": "added",
+      "target": null,
       "origin": "native",
       "pulp_path": null,
       "pulp_commits": [],
@@ -1450,6 +1453,7 @@
         "windows-arm64"
       ],
       "reason": "Compile the script-visible WebGPU error scopes beside gpu_api.cpp, which calls them, on Linux and Windows as on macOS."
+      "reason": "Serial arithmetic that drops a stale ConfigureNotify echo of an earlier set_size(), so the X11 editor host keeps the latest size. Behaviour taken from Pulp's legacy Linux host."
     }
   ]
 }
