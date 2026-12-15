@@ -370,8 +370,22 @@ def configured_boundary(root: Path) -> dict[str, object]:
     return json.loads((root / "provenance/active-source-boundary.json").read_text())
 
 
+def is_finder_metadata(path: Path) -> bool:
+    """A macOS Finder file (.DS_Store, AppleDouble ._*); only an untracked one is outside the file set."""
+    return path.name == ".DS_Store" or path.name.startswith("._")
+
+
+def tracked_paths(root: Path) -> set[str]:
+    """Paths git tracks under root; empty when root is not a git checkout."""
+    done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, check=False)
+    if done.returncode:
+        return set()
+    return set(done.stdout.decode("utf-8", errors="surrogateescape").split("\0"))
+
+
 def active_files(root: Path, roots: Iterable[str]) -> Iterable[Path]:
     seen: set[Path] = set()
+    tracked: set[str] | None = None
     for relative in roots:
         candidate = root / relative
         if candidate.is_file():
@@ -385,6 +399,10 @@ def active_files(root: Path, roots: Iterable[str]) -> Iterable[Path]:
                 continue
             if any(part in {"node_modules", "__pycache__", ".git"} for part in path.parts):
                 continue
+            if is_finder_metadata(path):
+                tracked = tracked_paths(root) if tracked is None else tracked
+                if path.relative_to(root).as_posix() not in tracked:
+                    continue
             seen.add(path)
             yield path
 
@@ -2573,7 +2591,11 @@ def verify_framework(root: Path, pulp_root: Path | None, pulp_main_ref: str,
                             capture_output=True, check=False)
     present = {entry.split("\t", 1)[1] for entry in staged.stdout.decode("utf-8", errors="surrogateescape").split("\0")
                if entry.startswith("160000 ")}
-    present |= {p.relative_to(root).as_posix() for p in framework.rglob("*") if p.is_file() or p.is_symlink()}
+    tracked = {entry.split("\t", 1)[1] for entry in
+               staged.stdout.decode("utf-8", errors="surrogateescape").split("\0") if "\t" in entry}
+    present |= {p.relative_to(root).as_posix() for p in framework.rglob("*")
+                if (p.is_file() or p.is_symlink())
+                and (not is_finder_metadata(p) or p.relative_to(root).as_posix() in tracked)}
     unrecorded, missing = sorted(present - recorded), sorted(recorded - present)
     checks["framework_external_unrecorded"] = [p for p in unrecorded if p.startswith(FRAMEWORK_ROOT + "external/")]
     checks["framework_unrecorded_files"] = unrecorded
