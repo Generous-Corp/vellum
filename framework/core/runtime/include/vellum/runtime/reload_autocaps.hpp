@@ -109,7 +109,6 @@ inline std::vector<std::string> infer_capability_names_from_js(std::string_view 
         if (caps.has(c))
             names.emplace_back(capability_name(c));
     }
-    std::sort(names.begin(), names.end());
     return names;
 }
 
