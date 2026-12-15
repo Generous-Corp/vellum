@@ -277,9 +277,11 @@ def derive_capabilities(payload: Path, install_tree: Path, target: str) -> dict[
     ))
     manifest = install_tree / RUNTIME_IMAGES_MANIFEST
     try:
-        images = declared_runtime_images(manifest.read_bytes() if manifest.exists() else None, target)
+        images = declared_runtime_images(
+            manifest.read_bytes() if manifest.exists() else None, target, gpu_renderer=gpu_renderer,
+            present=lambda path: (install_tree / path).is_file())
     except (OSError, InstallError) as error:
-        raise ArtifactError(f"cannot read SDK runtime image manifest: {error}") from error
+        raise ArtifactError(f"cannot read SDK runtime images: {error}") from error
     native_host = images is not None and not missing_package_files(install_tree, (
         *NATIVE_HOST_FILES, *(images[name] for name in NATIVE_HOST_IMAGES),
     ))

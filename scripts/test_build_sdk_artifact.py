@@ -527,7 +527,8 @@ def gpu_mirror_tree(tree: Path, suffix: str = ".so", directory: str = "lib", pre
     images = {"provider": f"{directory}/{prefix}vellum-skia-dawn-provider-abc123{suffix}",
               **{unit: f"mirror/{directory}/{prefix}vellum-mirror-{unit}-abc123{suffix}"
                  for unit in ("canvas", "foundation", "state-core")}}
-    touch(tree, builder.RUNTIME_IMAGES_MANIFEST).write_text(json.dumps(images), encoding="utf-8")
+    manifest = {**images, "compile_definitions": ["VELLUM_RUNTIME_LOG_SHARED_STATE=1"]}
+    touch(tree, builder.RUNTIME_IMAGES_MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
     for relative in images.values():
         touch(tree, relative)
 

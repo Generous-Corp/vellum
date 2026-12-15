@@ -98,12 +98,14 @@ class SdkArtifactTests(unittest.TestCase):
         }
         manifests = {
             target: {"provider": provider, **{unit: units.format(unit)
-                                              for unit in ("canvas", "foundation", "state-core")}}
+                                              for unit in ("canvas", "foundation", "state-core")},
+                     "compile_definitions": ["VELLUM_RUNTIME_LOG_SHARED_STATE=1"]}
             for target, (provider, units) in layouts.items()
         }
-        for target, images in manifests.items():
+        for target, manifest in manifests.items():
             with self.subTest(target=target):
-                self.assertEqual(module["runtime_images"](json.dumps(images).encode(), target), images)
+                images = {name: path for name, path in manifest.items() if name != "compile_definitions"}
+                self.assertEqual(module["runtime_images"](json.dumps(manifest).encode(), target), images)
             for other, foreign in manifests.items():
                 if other != target:
                     with self.subTest(target=target, manifest=other), \
@@ -126,7 +128,9 @@ class SdkArtifactTests(unittest.TestCase):
             module["runtime_images"](None, "freebsd-x64")
         # A CLI-only archive of any target declares no runtime images; a
         # manifest it does carry is still held to the target's layout.
-        declared = module["declared_runtime_images"]
+        def declared(manifest, target):
+            return module["declared_runtime_images"](manifest, target, gpu_renderer=False,
+                                                     present=lambda path: True)
         for target in ("linux-x64", "windows-x64", "test"):
             with self.subTest(target=target):
                 self.assertIsNone(declared(None, target))

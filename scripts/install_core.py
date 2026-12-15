@@ -9,6 +9,7 @@ extraction, immutable storage, integrity receipts, and atomic activation.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from contextlib import contextmanager
 import hashlib
 import json
@@ -613,39 +614,49 @@ RUNTIME_COMPILE_DEFINITIONS = frozenset({RUNTIME_LOG_SHARED_STATE})
 # named: a Windows DLL is a RUNTIME artifact installed beside the binaries
 # that load it (bin/), without the lib prefix; elsewhere a shared library
 # lives in lib/. tools/mirror/VellumMirror.cmake installs to the same places.
+# A legacy layout (macOS) keeps the allowances of SDKs built before the
+# manifest and its compile definitions existed: it may omit either, and its
+# GPU claim is judged by its CMake package alone.
 RUNTIME_IMAGE_LAYOUTS = {
-    "darwin": ("lib", "lib", ".dylib"),
-    "linux": ("lib", "lib", ".so"),
-    "windows": ("bin", "", ".dll"),
+    "darwin": ("lib", "lib", ".dylib", True),
+    "linux": ("lib", "lib", ".so", False),
+    "windows": ("bin", "", ".dll", False),
 }
 RUNTIME_IMAGE_UNITS = ("canvas", "foundation", "state-core")
 
 
-def runtime_image_layout(target: str) -> tuple[dict[str, str], str]:
-    """The path stem of each runtime image of a target, and its file suffix."""
+def unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """A decoded JSON object; a repeated key would make it ambiguous."""
+
+    keys = [key for key, _ in pairs]
+    if repeated := sorted({key for key in keys if keys.count(key) > 1}):
+        raise InstallError(f"JSON object repeats the key {', '.join(repeated)}")
+    return dict(pairs)
+
+
+def runtime_image_layout(target: str) -> tuple[dict[str, str], str, bool]:
+    """The path stem of each runtime image of a target, its file suffix, and whether the layout is legacy."""
 
     layout = RUNTIME_IMAGE_LAYOUTS.get(target.partition("-")[0])
     if layout is None:
         raise InstallError(f"no runtime image layout for target {target!r}")
-    directory, prefix, suffix = layout
+    directory, prefix, suffix, legacy = layout
     stems = {
         "provider": f"{directory}/{prefix}vellum-skia-dawn-provider",
         **{unit: f"mirror/{directory}/{prefix}vellum-mirror-{unit}"
            for unit in RUNTIME_IMAGE_UNITS},
     }
-    return stems, suffix
+    return stems, suffix, legacy
 
 
 def runtime_images(manifest: bytes | None, target: str) -> dict[str, str]:
-    stems, suffix = runtime_image_layout(target)
+    stems, suffix, legacy = runtime_image_layout(target)
     if manifest is None:
-        # macOS SDKs built before the runtime image manifest used stable
-        # filenames; every other target has always written the manifest.
-        if suffix != ".dylib":
+        if not legacy:
             raise InstallError(f"a {target} SDK must carry its runtime image manifest")
         return {name: f"{stem}{suffix}" for name, stem in stems.items()}
     try:
-        images = json.loads(manifest)
+        images = json.loads(manifest, object_pairs_hook=unique_json_object)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise InstallError("malformed SDK runtime image manifest") from error
     allowed_keys = set(stems) | {"compile_definitions"}
@@ -657,11 +668,11 @@ def runtime_images(manifest: bytes | None, target: str) -> dict[str, str]:
         or any(not isinstance(definition, str) or definition not in RUNTIME_COMPILE_DEFINITIONS
                for definition in images.get("compile_definitions", []))
         or len(set(images.get("compile_definitions", []))) != len(images.get("compile_definitions", []))
-        # A manifest that lists definitions must carry the shared log state
-        # the provider was built with; the installed-consumer gate needs it.
-        # A manifest from before the field existed omits it entirely.
-        or ("compile_definitions" in images
-            and RUNTIME_LOG_SHARED_STATE not in images["compile_definitions"])
+        # A manifest must carry the shared log state the provider was built
+        # with; the installed-consumer gate needs it. A legacy manifest from
+        # before the field existed omits it entirely.
+        or RUNTIME_LOG_SHARED_STATE not in images.get(
+            "compile_definitions", [RUNTIME_LOG_SHARED_STATE] if legacy else [])
         or any(
             not isinstance(images[name], str)
             or not re.fullmatch(rf"{re.escape(stem)}(?:-[0-9a-f]+)?{re.escape(suffix)}", images[name])
@@ -672,19 +683,29 @@ def runtime_images(manifest: bytes | None, target: str) -> dict[str, str]:
     return {name: images[name] for name in stems}
 
 
-def declared_runtime_images(manifest: bytes | None, target: str) -> dict[str, str] | None:
+def declared_runtime_images(manifest: bytes | None, target: str, *, gpu_renderer: bool,
+                            present: Callable[[str], bool]) -> dict[str, str] | None:
     """The runtime images an archive declares, or None when it declares none.
 
-    A target outside RUNTIME_IMAGE_LAYOUTS has no runtime images, and only a
-    macOS archive may imply them without a manifest. A present manifest is
-    always validated against the target's layout.
+    A target outside RUNTIME_IMAGE_LAYOUTS has no runtime images and may
+    carry no manifest. A present manifest is always validated against the
+    target's layout. A legacy layout implies its images without a manifest;
+    on any other layout the GPU renderer needs the manifest, and the provider
+    and every mirror image it names must be present.
     """
 
-    if target.partition("-")[0] not in RUNTIME_IMAGE_LAYOUTS:
+    layout = RUNTIME_IMAGE_LAYOUTS.get(target.partition("-")[0])
+    if layout is None:
+        if manifest is not None:
+            raise InstallError(f"target {target} has no runtime image layout but carries a runtime image manifest")
         return None
-    if manifest is None and not target.startswith("darwin-"):
+    legacy = layout[3]
+    if manifest is None and not legacy and not gpu_renderer:
         return None
-    return runtime_images(manifest, target)
+    images = runtime_images(manifest, target)
+    if gpu_renderer and not legacy and (missing := sorted(path for path in images.values() if not present(path))):
+        raise InstallError(f"SDK claims the GPU renderer without its runtime images: {', '.join(missing)}")
+    return images
 
 
 def derived_capabilities(
@@ -701,70 +722,36 @@ def derived_capabilities(
     authoring_runtime = payload_has_cmake_target(contents, "Authoring")
     ui_runtime = validate_ui_payload(contents)
     import_backend = "design-ir/bin/vellum-backend.js" in contents
-    native_backend = {
-        "vellum_native_backend.py",
-        "vellum_png.py",
-        "vellum_scenario.py",
-    }.issubset(contents)
-    images = declared_runtime_images(contents.get(f"sdk/{RUNTIME_IMAGES_MANIFEST}"), target)
+    native_backend = {"vellum_native_backend.py", "vellum_png.py", "vellum_scenario.py"}.issubset(contents)
+    images = declared_runtime_images(contents.get(f"sdk/{RUNTIME_IMAGES_MANIFEST}"), target,
+                                     gpu_renderer=gpu_renderer, present=lambda path: f"sdk/{path}" in contents)
     native_host = images is not None and all(f"sdk/{path}" in contents for path in (
         *NATIVE_HOST_FILES, *(images[name] for name in NATIVE_HOST_IMAGES),
     ))
-    node_runtime = validate_node_runtime(
-        contents, payload_records, target
-    )
-    native_ready = (
-        gpu_renderer
-        and authoring_runtime
-        and ui_runtime
-        and native_backend
-        and native_host
-        and node_runtime
-    )
+    node_runtime = validate_node_runtime(contents, payload_records, target)
+    native_ready = (gpu_renderer and authoring_runtime and ui_runtime and native_backend
+                    and native_host and node_runtime)
     web_required = {
-        "web/manifest.json",
-        "web/vellum_web_core.js",
-        "web/vellum_web_core.wasm",
-        "web/index.html",
-        "web/style.css",
-        "web/vellum_host.js",
-        "web/browser_component_adapter.cpp",
-        "web/text_semantics.js",
-        "web/check_wasm_no_engine.py",
-        "vellum_web_backend.py",
-        "vellum_scenario.py",
-        "vellum_cdp.py",
-        "vellum_cdp_client.py",
-        "vellum_browser.py",
-        "vellum_interaction.py",
-        "vellum_html_source.py",
+        "web/manifest.json", "web/vellum_web_core.js", "web/vellum_web_core.wasm", "web/index.html",
+        "web/style.css", "web/vellum_host.js", "web/browser_component_adapter.cpp",
+        "web/text_semantics.js", "web/check_wasm_no_engine.py", "vellum_web_backend.py",
+        "vellum_scenario.py", "vellum_cdp.py", "vellum_cdp_client.py", "vellum_browser.py",
+        "vellum_interaction.py", "vellum_html_source.py",
     }
     web_runtime = web_required.issubset(contents)
-    web_present = (
-        any(name.startswith("web/") for name in contents)
-        or "vellum_web_backend.py" in contents
-    )
+    web_present = any(name.startswith("web/") for name in contents) or "vellum_web_backend.py" in contents
     if web_present and not web_runtime:
         raise InstallError("web payload is partial")
     if web_runtime:
         try:
             web_manifest = json.loads(contents["web/manifest.json"])
         except json.JSONDecodeError as error:
-            raise InstallError(
-                f"web payload manifest is malformed: {error}"
-            ) from error
+            raise InstallError(f"web payload manifest is malformed: {error}") from error
         if web_manifest.get("schema") != "vellum.web-payload.v1":
             raise InstallError("web payload schema is unsupported")
         records = web_manifest.get("files")
-        expected_names = {
-            name.removeprefix("web/")
-            for name in web_required
-            if name.startswith("web/")
-        }
-        if (
-            not isinstance(records, dict)
-            or set(records) != expected_names - {"manifest.json"}
-        ):
+        expected_names = {name.removeprefix("web/") for name in web_required if name.startswith("web/")}
+        if not isinstance(records, dict) or set(records) != expected_names - {"manifest.json"}:
             raise InstallError("web payload manifest inventory is incomplete")
         for name, record in records.items():
             payload_record = payload_records[f"web/{name}"]
@@ -915,24 +902,47 @@ def safe_relative_path(value: object) -> PurePosixPath | None:
     return path
 
 
+WINDOWS_RESERVED_NAME = re.compile(
+    r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3])(?:[ .].*)?", re.IGNORECASE)
+WINDOWS_INVALID_NAME = re.compile(r'[<>:"\\|?*\x00-\x1f]|[. ]\Z')
+
+
+def require_windows_paths(names: list[str]) -> None:
+    """Refuse a member name Windows cannot create, or two Windows would make one.
+
+    Every component of every name, and so of each implicit parent directory,
+    must be a Windows file name: no reserved device name (with or without an
+    extension), no character Windows forbids, no trailing dot or space.
+    Windows compares names without case, so names that differ only by case
+    or Unicode normalization, members or their parents, are one path there.
+    """
+
+    seen: dict[str, str] = {}
+    for name in names:
+        path = PurePosixPath(name)
+        if any(WINDOWS_RESERVED_NAME.fullmatch(part) or WINDOWS_INVALID_NAME.search(part)
+               for part in path.parts):
+            raise InstallError(f"archive member is not a valid Windows path: {name}")
+        for entry in (path, *list(path.parents)[:-1]):
+            text = entry.as_posix()
+            prior = seen.setdefault(unicodedata.normalize("NFC", text).casefold(), text)
+            if prior != text:
+                raise InstallError(f"archive members name one Windows path: {prior}, {text}")
+
+
+# Path rules a member name must also meet on the system a target extracts to.
+TARGET_PATH_RULES = {"windows": require_windows_paths}
+
+
 def validate_metadata(metadata: object) -> dict[str, object]:
     if not isinstance(metadata, dict) or metadata.get("schema") != ARCHIVE_SCHEMA:
         raise InstallError("unsupported SDK artifact metadata")
     required_metadata = {
-        "schema",
-        "framework_version",
-        "cli_version",
-        "cli_api",
-        "source_commit",
-        "source_tree_clean",
-        "target",
-        "capabilities",
-        "files",
+        "schema", "framework_version", "cli_version", "cli_api", "source_commit",
+        "source_tree_clean", "target", "capabilities", "files",
     }
     if set(metadata) != required_metadata:
-        raise InstallError(
-            "SDK artifact metadata has missing or unknown fields"
-        )
+        raise InstallError("SDK artifact metadata has missing or unknown fields")
     if (
         not isinstance(metadata.get("framework_version"), str)
         or not SAFE_ID.fullmatch(metadata["framework_version"])
@@ -945,26 +955,15 @@ def validate_metadata(metadata: object) -> dict[str, object]:
         or not isinstance(metadata.get("source_tree_clean"), bool)
         or not isinstance(metadata.get("files"), list)
     ):
-        raise InstallError(
-            "SDK artifact compatibility/provenance fields are malformed"
-        )
+        raise InstallError("SDK artifact compatibility/provenance fields are malformed")
     if metadata["cli_version"] != metadata["framework_version"]:
-        raise InstallError(
-            "SDK artifact CLI version does not match framework version"
-        )
+        raise InstallError("SDK artifact CLI version does not match framework version")
     capabilities = metadata["capabilities"]
     if (
         not isinstance(capabilities, dict)
-        or set(capabilities)
-        != {
-            "cmake_sdk",
-            "authoring_cli",
-            "gpu_renderer",
-            "node_runtime",
-            "custom_components",
-            "commands",
-            "authoring",
-            "targets",
+        or set(capabilities) != {
+            "cmake_sdk", "authoring_cli", "gpu_renderer", "node_runtime", "custom_components",
+            "commands", "authoring", "targets",
         }
         or not isinstance(capabilities.get("cmake_sdk"), bool)
         or not isinstance(capabilities.get("authoring_cli"), bool)
@@ -1041,9 +1040,7 @@ def inspect_open_archive(
         for parent in path.parents:
             parent_member = by_name.get(parent.as_posix())
             if parent_member is not None and not parent_member.isdir():
-                raise InstallError(
-                    f"archive member has a non-directory parent: {member.name}"
-                )
+                raise InstallError(f"archive member has a non-directory parent: {member.name}")
     metadata_member = by_name.get("metadata.json")
     if metadata_member is None or not metadata_member.isfile():
         raise InstallError("archive has no metadata.json")
@@ -1053,6 +1050,9 @@ def inspect_open_archive(
     if metadata_stream is None:
         raise InstallError("archive metadata cannot be read")
     metadata = validate_metadata(json.load(metadata_stream))
+    # Inventory paths must name members, so the target's rules cover them too.
+    TARGET_PATH_RULES.get(metadata["target"].partition("-")[0], lambda names: None)(
+        [member.name for member in members])
     declared = metadata["files"]
     if declared != sorted(
         declared,
@@ -1060,9 +1060,7 @@ def inspect_open_archive(
             row.get("path", "") if isinstance(row, dict) else ""
         ),
     ):
-        raise InstallError(
-            "artifact file inventory is not in canonical path order"
-        )
+        raise InstallError("artifact file inventory is not in canonical path order")
     expected_files = {
         member.name for member in members
         if member.isfile() and member.name != "metadata.json"
@@ -1098,9 +1096,7 @@ def inspect_open_archive(
                 )
             retained_total += member.size
             if retained_total > MAX_RETAINED_TOTAL_BYTES:
-                raise InstallError(
-                    "contract-retained payloads exceed the total memory limit"
-                )
+                raise InstallError("contract-retained payloads exceed the total memory limit")
         payload_size, payload_digest, retained, findings = (
             inspect_payload_stream(row["path"], stream, retain=retain)
         )
@@ -1109,9 +1105,7 @@ def inspect_open_archive(
             or payload_digest != row["sha256"]
             or bool(member.mode & stat.S_IXUSR) != row["executable"]
         ):
-            raise InstallError(
-                f"artifact payload does not match metadata: {row['path']}"
-            )
+            raise InstallError(f"artifact payload does not match metadata: {row['path']}")
         contamination_findings.extend(findings)
         payload_contents[row["path"]] = (
             retained if retained is not None else b""
@@ -1128,13 +1122,9 @@ def inspect_open_archive(
             if row["path"] in {"node/bin/node", "node/bin/node.exe"}
         ]
         if len(node_rows) != 1 or node_rows[0]["executable"] is not True:
-            raise InstallError(
-                "SDK-local Node runtime is not uniquely executable"
-            )
+            raise InstallError("SDK-local Node runtime is not uniquely executable")
     if not AGENT_INSTRUCTION_FILES.issubset(payload_contents):
-        raise InstallError(
-            "SDK artifact has no complete versioned agent-authoring contract"
-        )
+        raise InstallError("SDK artifact has no complete versioned agent-authoring contract")
     try:
         agent_manifest = json.loads(
             payload_contents[
@@ -1162,21 +1152,15 @@ def inspect_open_archive(
             ".agents/skills/vellum-app-authoring/SKILL.md"
         ]
     ):
-        raise InstallError(
-            "agent-authoring manifest and skill are incompatible"
-        )
+        raise InstallError("agent-authoring manifest and skill are incompatible")
     if contamination_findings:
         first = contamination_findings[0]
-        raise InstallError(
-            f"artifact contamination: {first['rule']} in {first['path']}"
-        )
+        raise InstallError(f"artifact contamination: {first['rule']} in {first['path']}")
     actual_capabilities = derived_capabilities(
         payload_contents, payload_records, metadata["target"]
     )
     if capabilities != actual_capabilities:
-        raise InstallError(
-            "SDK artifact capability claims do not match installed payloads"
-        )
+        raise InstallError("SDK artifact capability claims do not match installed payloads")
     if (
         "web/manifest.json" in payload_contents
         and json.loads(payload_contents["web/manifest.json"]).get(
@@ -1184,16 +1168,12 @@ def inspect_open_archive(
         )
         != metadata["source_commit"]
     ):
-        raise InstallError(
-            "web payload source commit does not match SDK provenance"
-        )
+        raise InstallError("web payload source commit does not match SDK provenance")
     if (
         capabilities["commands"]["import"] is not True
         or capabilities["commands"]["reimport"] is not True
     ):
-        raise InstallError(
-            "SDK artifact must expose its packaged import/reimport backend"
-        )
+        raise InstallError("SDK artifact must expose its packaged import/reimport backend")
     refused = refused_target_capabilities(metadata["target"], capabilities)
     if refused:
         raise InstallError(
@@ -1226,28 +1206,41 @@ def refused_target_capabilities(target: str, capabilities: dict) -> list[str]:
     return [name for name in claimed if name not in allowed]
 
 
-def inspect_archive(archive: Path) -> tuple[dict[str, object], list[tarfile.TarInfo]]:
+def inspect_pinned_archive(raw, digest: str, mismatch: str,
+                           destination: Path | None = None) -> dict[str, object]:
+    """Inspect, and extract into destination, an open archive that hashes to digest.
+
+    The open file is hashed before and after it is read, so the bytes the
+    inspection reads are the bytes the digest names even if the path is
+    replaced or rewritten meanwhile.
+    """
+
+    if sha256_handle(raw) != digest:
+        raise InstallError(mismatch)
+    raw.seek(0)
+    with tarfile.open(fileobj=raw, mode="r:gz") as handle:
+        metadata, members = inspect_open_archive(handle)
+        if destination is not None:
+            handle.extractall(destination)
+            verify_extracted_archive(destination, metadata, members)
+    raw.seek(0)
+    if sha256_handle(raw) != digest:
+        raise InstallError("SDK archive changed while it was read")
+    return metadata
+
+
+def verify_archive_contract(archive: Path, checksums: Path) -> dict[str, object]:
+    expected = exact_checksum(archive, checksums)
     try:
         with archive.open("rb") as raw:
-            with tarfile.open(fileobj=raw, mode="r:gz") as handle:
-                return inspect_open_archive(handle)
+            metadata = inspect_pinned_archive(raw, expected, f"SHA-256 mismatch for {archive.name}")
     except (OSError, tarfile.TarError, json.JSONDecodeError) as error:
         raise InstallError(f"cannot inspect SDK archive: {error}") from error
-
-
-def verify_archive_contract(
-    archive: Path, checksums: Path
-) -> dict[str, object]:
-    expected = exact_checksum(archive, checksums)
-    actual = sha256_file(archive)
-    if actual != expected:
-        raise InstallError(f"SHA-256 mismatch for {archive.name}")
-    metadata, _members = inspect_archive(archive)
     return {
         "schema": "vellum.sdk-artifact-verification.v1",
         "ok": True,
         "artifact": archive.name,
-        "sha256": actual,
+        "sha256": expected,
         "framework_version": metadata["framework_version"],
         "cli_version": metadata["cli_version"],
         "source_commit": metadata["source_commit"],
@@ -1267,19 +1260,8 @@ def extract_archive(
 ) -> dict[str, object]:
     try:
         with archive.open("rb") as raw:
-            before = sha256_handle(raw)
-            if before != expected_digest:
-                raise InstallError("verified archive cache changed before extraction")
-            raw.seek(0)
-            with tarfile.open(fileobj=raw, mode="r:gz") as handle:
-                metadata, members = inspect_open_archive(handle)
-                handle.extractall(destination)
-                verify_extracted_archive(destination, metadata, members)
-            raw.seek(0)
-            after = sha256_handle(raw)
-            if after != expected_digest:
-                raise InstallError("verified archive cache changed during extraction")
-            return metadata
+            return inspect_pinned_archive(
+                raw, expected_digest, "verified archive cache changed before extraction", destination)
     except (OSError, tarfile.TarError, json.JSONDecodeError) as error:
         raise InstallError(f"cannot extract SDK archive: {error}") from error
 
