@@ -4,6 +4,10 @@
 # Exits 77 (CTest SKIP_RETURN_CODE) when no simulator runtime/device is available.
 set -u
 app="$1"; shift
+# The Xcode generator expands $<TARGET_BUNDLE_DIR:...> to a path that still
+# holds the build setting Xcode substitutes at build time. This wrapper runs
+# simulator bundles only.
+app=$(printf '%s' "$app" | sed 's/\${EFFECTIVE_PLATFORM_NAME}/-iphonesimulator/')
 command -v xcrun >/dev/null 2>&1 || { echo "skip: xcrun missing"; exit 77; }
 xcrun simctl help >/dev/null 2>&1 || { echo "skip: simctl unavailable"; exit 77; }
 udid=$(xcrun simctl list devices available -j 2>/dev/null | python3 -c '

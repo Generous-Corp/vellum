@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Check the headless iOS Metal runtime contract without launching a simulator."""
 
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 
 
@@ -43,5 +46,46 @@ def main() -> None:
         assert marker in harness, marker
 
 
+PLIST = (b'<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+         b'<key>CFBundleIdentifier</key><string>test.bundle</string></dict></plist>')
+STUB_XCRUN = """#!/bin/sh
+case "$*" in
+  "simctl help") exit 0 ;;
+  "simctl list devices available -j")
+    echo '{"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-18-5": [{"name": "iPhone 16", "isAvailable": true, "udid": "U"}]}}' ;;
+  "simctl install"*) echo "$4" > "$INSTALLED" ;;
+esac
+exit 0
+"""
+
+
+def wrapper_installs(app_argument: str, app_directory: str, work: Path) -> str:
+    """The path the wrapper hands to simctl install, run against a stub xcrun."""
+    stub = work / "bin"
+    stub.mkdir(exist_ok=True)
+    (stub / "xcrun").write_text(STUB_XCRUN)
+    (stub / "xcrun").chmod(0o755)
+    bundle = work / app_directory / "App.app"
+    bundle.mkdir(parents=True)
+    (bundle / "Info.plist").write_bytes(PLIST)
+    installed = work / "installed"
+    env = dict(os.environ, PATH=f"{stub}:{os.environ['PATH']}", INSTALLED=str(installed))
+    subprocess.run(["/bin/sh", str(CMAKE.parent / "run_ios_sim.sh"), app_argument],
+                   env=env, check=True, capture_output=True)
+    return installed.read_text().strip()
+
+
+def test_wrapper_resolves_the_xcode_platform_name() -> None:
+    if not Path("/usr/libexec/PlistBuddy").exists():
+        return
+    with tempfile.TemporaryDirectory() as scratch:
+        work = Path(scratch)
+        # Xcode leaves this build setting unexpanded in $<TARGET_BUNDLE_DIR:...>.
+        placeholder = f"{work}/Release${{EFFECTIVE_PLATFORM_NAME}}/App.app"
+        installed = wrapper_installs(placeholder, "Release-iphonesimulator", work)
+        assert installed == f"{work}/Release-iphonesimulator/App.app", installed
+
+
 if __name__ == "__main__":
     main()
+    test_wrapper_resolves_the_xcode_platform_name()
