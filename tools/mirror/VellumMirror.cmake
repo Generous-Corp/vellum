@@ -649,6 +649,11 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         OUTPUT_NAME "vellum-mirror-${_vellum_mirror_unit}${VELLUM_RUNTIME_IDENTITY_SUFFIX}"
         BUILD_WITH_INSTALL_RPATH ON
         INSTALL_RPATH "${_vellum_mirror_install_rpath}")
+    if(WIN32)
+        # A Windows DLL exports nothing by default, so it has no import library
+        # and nothing can link it. The units' symbols are the contract.
+        set_target_properties("${_image}" PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         set_target_properties("${_image}" PROPERTIES
             MACOSX_RPATH ON
