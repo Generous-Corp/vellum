@@ -79,27 +79,68 @@ set_tests_properties(vellum.framework.runtime-log-header-consumer PROPERTIES LAB
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     runtime_log_header_consumer_test.cpp)
 
+# vellum_add_direct_framework_test(<name> SOURCE <test> FRAMEWORK_SOURCES <framework/core/...>...
+#                                  [LIBS <lib>...] [TIMEOUT <seconds>])
+# A test that compiles framework sources itself, for code the mirror closures do
+# not build on every host. It links vellum-tracing when that target exists, so a
+# tracing build compiles those sources with the trace switch like every other
+# framework object, and CMAKE_DL_LIBS for the dynamic loader.
+function(vellum_add_direct_framework_test name)
+    cmake_parse_arguments(PARSE_ARGV 1 _direct "" "SOURCE;TIMEOUT" "FRAMEWORK_SOURCES;LIBS")
+    set(_target "vellum-framework-${name}-test")
+    set(_sources "${_direct_SOURCE}")
+    foreach(_framework_source IN LISTS _direct_FRAMEWORK_SOURCES)
+        list(APPEND _sources "${PROJECT_SOURCE_DIR}/${_framework_source}")
+    endforeach()
+    add_executable(${_target} ${_sources})
+    target_include_directories(${_target} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${PROJECT_SOURCE_DIR}/framework/core/platform/include"
+        "${PROJECT_SOURCE_DIR}/framework/core/events/include")
+    set_target_properties(${_target} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_link_libraries(${_target} PRIVATE ${CMAKE_DL_LIBS} ${_direct_LIBS})
+    if(TARGET vellum-tracing)
+        target_link_libraries(${_target} PRIVATE vellum-tracing)
+    endif()
+    add_test(NAME vellum.framework.${name} COMMAND ${_target})
+    set_tests_properties(vellum.framework.${name} PROPERTIES LABELS framework)
+    if(_direct_TIMEOUT)
+        set_tests_properties(vellum.framework.${name} PROPERTIES TIMEOUT ${_direct_TIMEOUT})
+    endif()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES "${_direct_SOURCE}")
+endfunction()
+
 # The binary-unique name is mirrored only for the Linux and Windows platform
 # closures, so this test compiles it directly and runs on every host.
-add_executable(vellum-framework-binary-unique-name-test
-    binary_unique_name_test.cpp
-    "${PROJECT_SOURCE_DIR}/framework/core/platform/src/binary_unique_name.cpp")
-target_include_directories(vellum-framework-binary-unique-name-test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}"
-    "${PROJECT_SOURCE_DIR}/framework/core/platform/include")
-set_target_properties(vellum-framework-binary-unique-name-test PROPERTIES
-    CXX_STANDARD 20
-    CXX_STANDARD_REQUIRED ON)
-# It compiles a framework source, so a tracing build compiles it with the trace
-# switch like every other framework object.
-if(TARGET vellum-tracing)
-    target_link_libraries(vellum-framework-binary-unique-name-test PRIVATE vellum-tracing)
+vellum_add_direct_framework_test(binary-unique-name
+    SOURCE binary_unique_name_test.cpp
+    FRAMEWORK_SOURCES framework/core/platform/src/binary_unique_name.cpp)
+
+# Popup placement and focus decisions are pure arithmetic in popup_window.cpp.
+vellum_add_direct_framework_test(popup-placement
+    SOURCE popup_placement_test.cpp
+    FRAMEWORK_SOURCES framework/core/platform/src/popup_window.cpp)
+
+# The no-backend contracts of the non-Apple event stubs.
+vellum_add_direct_framework_test(event-stubs-contract
+    SOURCE event_stubs_contract_test.cpp
+    FRAMEWORK_SOURCES framework/core/events/src/message_loop_pump_stub.cpp
+                      framework/core/events/src/plugin_main_thread_stub.cpp)
+
+# File-drag validation and recorder delivery need a main-thread scope, which
+# only the Apple backend provides in this tree; the stub drag backend stands in
+# for the system drag.
+if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    vellum_add_direct_framework_test(file-drag
+        SOURCE file_drag_test.mm
+        FRAMEWORK_SOURCES framework/core/platform/src/file_drag.cpp
+                          framework/core/platform/src/file_drag_stub.cpp
+                          framework/core/platform/src/main_thread.cpp
+        LIBS "-framework CoreFoundation"
+        TIMEOUT 30)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES file_drag_test.mm)
 endif()
-add_test(NAME vellum.framework.binary-unique-name
-    COMMAND vellum-framework-binary-unique-name-test)
-set_tests_properties(vellum.framework.binary-unique-name PROPERTIES LABELS framework)
-set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-    binary_unique_name_test.cpp)
 
 # Exercise the non-macOS stub on every test host without linking the native
 # view library, whose detector would otherwise mask a missing stub symbol.
