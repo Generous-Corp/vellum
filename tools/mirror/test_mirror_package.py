@@ -3870,5 +3870,20 @@ class IOSAUv3IntegrationLayoutTest(unittest.TestCase):
         self.assertIn("VellumAUv3EditorController", integration_source.read_text())
 
 
+class DependencyOrderTest(unittest.TestCase):
+    def unit(self, name: str, *links: str, targets: tuple[str, ...] = ()) -> tuple[str, dict]:
+        return name, {"targets": [{"name": target, "link_targets": list(links)} for target in (targets or (f"t-{name}",))]}
+
+    def test_a_unit_follows_the_units_it_links_and_order_is_otherwise_kept(self) -> None:
+        rows = [self.unit("canvas", "t-foundation", "t-render"), self.unit("dataplane", "t-foundation"),
+                self.unit("foundation"), self.unit("render", "t-foundation")]
+        order = [name for name, _ in mp.dependency_order(rows)]
+        self.assertEqual(order, ["foundation", "dataplane", "render", "canvas"])
+
+    def test_a_cycle_is_refused(self) -> None:
+        with self.assertRaises(mp.PlanError):
+            mp.dependency_order([self.unit("a", "t-b"), self.unit("b", "t-a")])
+
+
 if __name__ == "__main__":
     unittest.main()
