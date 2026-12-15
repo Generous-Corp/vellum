@@ -146,6 +146,26 @@ class SymbolInspection(unittest.TestCase):
                          ["framework/core/flag_only.cpp", "framework/core/native_flag.cpp"])
         self.assertEqual(ct.traced_compiles(ct.framework_compiles(edge("clean", "-DOTHER=1", "-O2"))), [])
 
+    def test_malformed_compile_arguments_fail_closed_in_both_modes(self):
+        def edge(name, defines, flags=""):
+            return (
+                f"\nbuild CMakeFiles/t.dir/framework/core/{name}.cpp.o: "
+                f"CXX_COMPILER__t_unscanned_ framework/core/{name}.cpp\n"
+                f"  DEFINES = {defines}\n  FLAGS = {flags}\n\n"
+            )
+        on = "-DPULP_TRACING_ENABLED=1"
+        bad = edge("bad", on, '-O2 "-Dunterminated')
+        with self.assertRaises(ValueError):
+            ct.macro_state(on + ' "-Dunterminated', "PULP_TRACING_ENABLED")
+        # Tracing on: a valid define followed by an unterminated quote is not accepted.
+        self.assertEqual(ct.untraced_compiles(ct.framework_compiles(bad)), ["framework/core/bad.cpp"])
+        # Tracing off: arguments that cannot be read are not accepted as clean.
+        off_bad = edge("bad", "-DOTHER=1", "'-Dunterminated")
+        self.assertEqual(ct.traced_compiles(ct.framework_compiles(off_bad)), ["framework/core/bad.cpp"])
+        # Controls: the same shapes with balanced quoting.
+        self.assertEqual(ct.untraced_compiles(ct.framework_compiles(edge("ok", on, '-O2 "-DX=1"'))), [])
+        self.assertEqual(ct.traced_compiles(ct.framework_compiles(edge("ok", "-DOTHER=1", "'-DX=1'"))), [])
+
 
 PIN = {"version": "v57.2", "sha256": "c" * 64}
 

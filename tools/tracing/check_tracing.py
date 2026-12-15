@@ -199,10 +199,9 @@ def macro_state(arguments: str, name: str) -> str | None:
     None means undefined. Only -D and -U are read; a later one overrides an
     earlier one, as it does for the compiler. A bare -DNAME is 1.
     """
-    try:
-        tokens = shlex.split(arguments)
-    except ValueError:
-        tokens = arguments.split()
+    # Malformed quoting raises ValueError: the arguments cannot be trusted to
+    # say what the compiler sees, so callers treat that as a failure.
+    tokens = shlex.split(arguments)
     state: str | None = None
     i = 0
     while i < len(tokens):
@@ -217,6 +216,15 @@ def macro_state(arguments: str, name: str) -> str | None:
     return state
 
 
+def _unreadable(arguments: str) -> bool:
+    """Whether the compile arguments cannot be tokenized (so no macro state can be trusted)."""
+    try:
+        shlex.split(arguments)
+    except ValueError:
+        return True
+    return False
+
+
 def untraced_compiles(compiles: list[tuple[str, str]]) -> list[str]:
     """The framework sources whose effective PULP_TRACING_ENABLED is not 1.
 
@@ -226,13 +234,14 @@ def untraced_compiles(compiles: list[tuple[str, str]]) -> list[str]:
     a later -U or -D in the flags is applied.
     """
     return sorted(source for source, arguments in compiles
-                  if macro_state(arguments, "PULP_TRACING_ENABLED") != "1")
+                  if _unreadable(arguments) or macro_state(arguments, "PULP_TRACING_ENABLED") != "1")
 
 
 def traced_compiles(compiles: list[tuple[str, str]]) -> list[str]:
     """The framework sources whose effective definitions carry a trace switch."""
     return sorted(source for source, arguments in compiles
-                  if macro_state(arguments, "PULP_TRACING_ENABLED") is not None
+                  if _unreadable(arguments)
+                  or macro_state(arguments, "PULP_TRACING_ENABLED") is not None
                   or macro_state(arguments, "VELLUM_NATIVE_TRACING") is not None)
 
 
