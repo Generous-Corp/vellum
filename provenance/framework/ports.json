@@ -2223,6 +2223,17 @@
       "framework_path": "framework/core/platform/src/main_thread_host.cpp",
       "change": "scoped",
       "target": "pulp-platform",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "linux-x64",
+        "windows-x64"
+      ],
+      "reason": "Pulp compiles the host run-loop source on Windows too, where it falls back to the message window when no host loop is registered."
+    },
+    {
       "framework_path": "framework/core/render/include/vellum/render/gpu_compute.hpp",
       "change": "added",
       "target": null,
@@ -2254,7 +2265,6 @@
         "linux-x64",
         "windows-x64"
       ],
-      "reason": "Pulp compiles the host run-loop source on Windows too, where it falls back to the message window when no host loop is registered."
       "reason": "Dawn compute device behind GpuCompute (buffers, FFT, convolution and WaveNet kernels) the GPU device unit compiles on Linux and Windows. Ported from Pulp core/render/src/gpu_compute.cpp at f93601aef1, the commit the linux-x64 platform record was exported at; its Pulp build switches, trace macros and environment variable names are spelled VELLUM_ so the framework name debt does not rise. On Linux and Windows the debug switch is read as VELLUM_GPU_SOFTWARE_ADAPTER with no PULP_GPU_SOFTWARE_ADAPTER fallback; macOS keeps reading Pulp's name through gpu_runtime_hooks.cpp."
     },
     {
