@@ -221,6 +221,38 @@ class SymbolInspection(unittest.TestCase):
         self.assertEqual(ct.macro_state("-D PULP_TRACING_ENABLED=1", "PULP_TRACING_ENABLED"), "1")
         self.assertEqual(ct.untraced_compiles(ct.framework_compiles(edge("ok", on, "-O2 -DX"))), [])
 
+    def test_a_separated_define_followed_by_an_option_fails_closed(self):
+        def edge(flags):
+            return ("\nbuild CMakeFiles/t.dir/framework/core/x.cpp.o: "
+                    "CXX_COMPILER__t_unscanned_ framework/core/x.cpp\n"
+                    f"  DEFINES = -DPULP_TRACING_ENABLED=1\n  FLAGS = {flags}\n\n")
+        for flags in ("-D -O2", "-U -O2", "-D", "-D =1", "-U NAME=1"):
+            with self.subTest(flags=flags):
+                self.assertEqual(ct.untraced_compiles(ct.framework_compiles(edge(flags))),
+                                 ["framework/core/x.cpp"])
+                self.assertEqual(ct.traced_compiles(ct.framework_compiles(edge(flags))),
+                                 ["framework/core/x.cpp"])
+        # Controls: a separated option with a real macro name stays readable.
+        self.assertEqual(ct.untraced_compiles(ct.framework_compiles(edge("-D X=1 -O2"))), [])
+        self.assertEqual(ct.untraced_compiles(ct.framework_compiles(edge("-U OTHER"))), [])
+
+    def test_an_unterminated_ninja_continuation_fails_closed(self):
+        def edge(variables, tail="\n"):
+            return ("\nbuild CMakeFiles/t.dir/framework/core/x.cpp.o: "
+                    "CXX_COMPILER__t_unscanned_ framework/core/x.cpp\n" + variables + tail)
+        for variables in ("  DEFINES = -DPULP_TRACING_ENABLED=1 $\n",
+                          "  DEFINES = -DPULP_TRACING_ENABLED=1\n  FLAGS = -O2 $\n",
+                          "  DEFINES = -DPULP_TRACING_ENABLED=1 $\n\n"):
+            with self.subTest(variables=variables):
+                found = ct.framework_compiles(edge(variables))
+                self.assertEqual(ct.untraced_compiles(found), ["framework/core/x.cpp"])
+                self.assertEqual(ct.traced_compiles(found), ["framework/core/x.cpp"])
+        # Controls: a continuation that is there, and a literal `$$` at the end.
+        ok = ct.framework_compiles(edge("  DEFINES = -DPULP_TRACING_ENABLED=1 $\n      -DX=1\n"))
+        self.assertEqual(ct.untraced_compiles(ok), [])
+        literal = ct.framework_compiles(edge("  DEFINES = -DPULP_TRACING_ENABLED=1\n  FLAGS = -O2 $$\n"))
+        self.assertEqual(ct.untraced_compiles(literal), [])
+
 
 PIN = {"version": "v57.2", "sha256": "c" * 64}
 

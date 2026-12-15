@@ -164,6 +164,12 @@ def _compile_edges(ninja_text: str):
             yield statement.group("object"), edge
 
 
+# Appended to a Ninja variable whose last line promises a continuation that is
+# missing. It cannot occur in a compile argument, and macro_state refuses it.
+UNTERMINATED = "\x00unterminated-ninja-continuation"
+MACRO_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
 def _edge_variable(edge: str, name: str) -> str | None:
     """The value of a Ninja edge variable, across its continuation lines.
 
@@ -178,7 +184,12 @@ def _edge_variable(edge: str, name: str) -> str | None:
             continue
         value = found.group(1)
         following = number + 1
-        while (len(value) - len(value.rstrip("$"))) % 2 == 1 and following < len(lines):
+        while (len(value) - len(value.rstrip("$"))) % 2 == 1:
+            if following >= len(lines) or not lines[following].strip():
+                # The value promises a continuation that is not there: it was
+                # cut off, so what it says cannot be trusted. macro_state
+                # refuses the marker.
+                return re.sub(r"\$([$ :])", r"\1", value[:-1]) + " " + UNTERMINATED
             value = value[:-1] + lines[following].lstrip()
             following += 1
         return re.sub(r"\$([$ :])", r"\1", value)
@@ -227,12 +238,16 @@ def macro_state(arguments: str, name: str) -> str | None:
     i = 0
     while i < len(tokens):
         token = tokens[i]
+        if UNTERMINATED in token:
+            raise ValueError("a Ninja variable ends in a continuation that is not there")
         if token in ("-D", "-U"):
-            if i + 1 >= len(tokens):
-                # The compiler would take the next argument as the name; with
-                # none, the option is incomplete and the state cannot be trusted.
-                raise ValueError(f"{token} has no macro name")
-            token, i = token + tokens[i + 1], i + 1
+            operand = tokens[i + 1] if i + 1 < len(tokens) else ""
+            # The compiler takes the next argument as the macro, so an operand
+            # that is not a macro name (another option, say) means the option
+            # was left incomplete and the state cannot be trusted.
+            if not MACRO_NAME.match(operand) or (token == "-U" and not MACRO_NAME.fullmatch(operand)):
+                raise ValueError(f"{token} is not followed by a macro name")
+            token, i = token + operand, i + 1
         if token.startswith("-D") and token[2:].split("=", 1)[0] == name:
             state = token[2:].split("=", 1)[1] if "=" in token else "1"
         elif token.startswith("-U") and token[2:] == name:
