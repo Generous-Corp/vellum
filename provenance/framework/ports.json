@@ -2073,6 +2073,27 @@
         "65e6e85c244250fd0163cafe81707fb12c7792dd"
       ],
       "framework_blob": "2db1934c316cf3c6597cf644b6fac2f51b480fc3",
+      "framework_path": "framework/core/state/include/vellum/state/midi_learn_persistence.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/midi_learn_persistence.hpp",
+      "pulp_commits": [
+        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f"
+      ],
+      "framework_blob": "1df8538e12bd246530962aed830dfa8d961047d4",
+      "reason": "Declares the MIDI-learn persistence midi_learn_persistence.cpp defines."
+    },
+    {
+      "framework_path": "framework/core/state/src/midi_learn_persistence.cpp",
+      "change": "added",
+      "target": "pulp-state",
+      "origin": "pulp",
+      "pulp_path": "core/state/src/midi_learn_persistence.cpp",
+      "pulp_commits": [
+        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f"
+      ],
+      "framework_blob": "6bd40d4930fac74c8856327a5a00645da102dcc6",
       "platforms": [
         "linux-x64",
         "linux-arm64",
@@ -2376,6 +2397,7 @@
         "windows-x64"
       ],
       "reason": "GPU pass the render unit compiles on Linux and Windows, with its build switches under their Vellum spellings."
+      "reason": "MIDI-learn persistence the state unit compiles on Linux and Windows."
     }
   ]
 }
