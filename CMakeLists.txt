@@ -254,6 +254,8 @@ if(VELLUM_BUILD_TESTS)
 
     add_executable(vellum-runtime-test
         runtime/tests/kernel_test.cpp)
+    target_include_directories(vellum-runtime-test PRIVATE
+        framework/core/runtime/include)
     target_link_libraries(vellum-runtime-test PRIVATE Vellum::Runtime)
     add_test(NAME vellum.runtime COMMAND vellum-runtime-test)
 
