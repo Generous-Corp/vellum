@@ -170,6 +170,11 @@ def generated_matches(repo: Path, data: bytes, digest: str) -> bool:
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".m", ".mm"}
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+# A Visual Studio generator adds this utility target as a dependency of every
+# target it builds, so a platform record exported on Windows names it in each
+# target's link list. It builds nothing and is not part of the mirror.
+GENERATOR_UTILITY_TARGETS = frozenset({"ZERO_CHECK"})
+
 BUILD_TIMESTAMP_PLACEHOLDER = "<build-timestamp>"
 
 # Vellum-owned build recipes for the pinned dependencies a closure may name.
@@ -2083,6 +2088,8 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                         sources.append(str(roots[dep] / relative))
             internal, external = [], []
             for link in target.get("link_targets", []):
+                if link in GENERATOR_UTILITY_TARGETS:
+                    continue
                 if link in all_targets:
                     internal.append(link)
                 elif link in provided:
