@@ -42,15 +42,14 @@ from vellum_png import RgbaImage, decode_png_bytes  # noqa: E402
 from vellum_web_backend import BackendFailure, chrome_path  # noqa: E402
 sys.path.pop(0)
 
-# Verdict thresholds, set under the clean fixture's measured score (matched
-# 0.962, edges 0.50, coverage 0.999) with room for another host's rasteriser.
-# The remainder below 1.0 is text anti-aliasing and gradient rasterisation that
-# differ between Chrome and the native renderer, mostly on edges. They are
-# gross-failure guards: blank and unpainted renders fall far below. A small
-# displacement is caught by comparing against the clean score instead (the
-# shifted and moved controls), and a material family that closes part of the
-# gap lets these thresholds rise until a shift fails them outright.
-THRESHOLDS = {"min_matched": 0.95, "min_edge_matched": 0.4, "min_coverage": 0.9}
+# Verdict thresholds. Measured on two hosts (local, CI): clean matched 0.982 and
+# 0.984, edges 0.50; 4 px shift matched 0.971 and 0.974, edges 0.43; moved
+# element 0.980 and 0.982. What remains below 1.0 is text anti-aliasing and
+# gradient rasterisation that differ between Chrome and the native renderer, and
+# it differs between hosts by more than a moved element changes the score, so
+# the absolute bounds catch a shift (through the edge score) and gross failures,
+# while the moved element is judged against the clean score of the same run.
+THRESHOLDS = {"min_matched": 0.97, "min_edge_matched": 0.46, "min_coverage": 0.9}
 
 
 def chrome_screenshot(envelope: dict) -> tuple[RgbaImage, dict, int]:
@@ -71,7 +70,9 @@ def sized_to(design: Path, viewport: dict, work: Path) -> Path:
     document = json.loads(design.read_text(encoding="utf-8"))
     layout = document["root"]["properties"].setdefault("layout", {})
     layout["width"], layout["height"] = viewport["width"], viewport["height"]
-    target = work / "sized" / design.name
+    # Two levels under the project root, as the bundler finds the design's
+    # image files at <root>/assets/generated/<name>/files.
+    target = design.parent.parent / "sized" / design.name
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(document), encoding="utf-8")
     target.with_name("main.bindings.json").write_text(
@@ -162,11 +163,9 @@ def main() -> int:
         clean, failures = scored("clean", reference, native)
         assert not failures, (failures, clean)
 
-        shifted, _ = scored("shifted", reference,
-                            shifted_right(native, 4, _modal_colour(reference)))
-        assert shifted["edge_matched_fraction"] < clean["edge_matched_fraction"] - 0.03, (
-            shifted, clean)
-        assert shifted["matched_fraction"] < clean["matched_fraction"] - 0.005, (shifted, clean)
+        _, failures = scored("shifted", reference,
+                             shifted_right(native, 4, _modal_colour(reference)))
+        assert failures, "a 4 px shift must fail the verdict on its own"
 
         _, failures = scored("blank", reference, page_coloured(reference))
         assert any("ink coverage" in item for item in failures), failures

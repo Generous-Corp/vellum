@@ -34,6 +34,7 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #include "include/core/SkCanvas.h"
+#include "include/core/SkMilestone.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkSurface.h"
@@ -1005,10 +1006,17 @@ public:
         if (surfaces_stale_) resize_surfaces();
         if (!gpu_->begin_frame()) return {};
         auto* c = skia_->begin_frame();
-        if (!c) { gpu_->end_frame(); return {}; }
-        paint_scene(*c);
-        skia_->end_frame(); std::vector<uint8_t> px; uint32_t w=0,h=0;
-        const bool ok = skia_->read_current_rgba(px,w,h); gpu_->end_frame();
+        // No drawable to wrap: settle the frame through the surface, so the
+        // acquired drawable is not presented as ready and a retry is queued.
+        const auto submitted = c ? (paint_scene(*c), skia_->end_frame())
+                                 : skia_->last_frame_outcome();
+        std::vector<uint8_t> px;
+        uint32_t w = 0, h = 0;
+        const bool ok = skia_->read_current_rgba(px, w, h);
+        // Present through the surface, so a failed native present is
+        // reported and recovered like any other frame.
+        const auto presented = skia_->present_frame(*gpu_, submitted);
+        if (render::settle_frame(presented).request_repaint) queue_paint();
         if (!ok) return {};
         render::HeadlessSurface::Rgba rgba{std::move(px),w,h};
         return render::HeadlessSurface::encode_png(rgba);
@@ -1154,7 +1162,9 @@ public:
             }
             c = skia_->begin_frame();
             if (!c) {
-                gpu_->end_frame();
+                // Settle through the surface so the unwrapped drawable is
+                // discarded and recovered, not presented as ready.
+                skia_->present_frame(*gpu_, skia_->last_frame_outcome());
                 restore_queued_paint();
                 return false;
             }
@@ -1169,12 +1179,15 @@ public:
                                     "width", static_cast<int64_t>(size_.width),
                                     "height", static_cast<int64_t>(size_.height));
         paint_scene(*c);
-        const auto outcome = skia_->end_frame();
+        auto outcome = skia_->end_frame();
         if (with_transaction) {
             skia_->wait_for_submitted_work();
+#if SK_MILESTONE >= 160
+            outcome = skia_->last_frame_outcome();
+#endif
             layer.presentsWithTransaction = YES;
         }
-        gpu_->end_frame();
+        outcome = skia_->present_frame(*gpu_, outcome);
         if (with_transaction) {
             [CATransaction flush];
             layer.presentsWithTransaction = NO;
@@ -1203,7 +1216,8 @@ public:
         } else {
             restore_queued_paint();
         }
-        clear_pending_dirty();
+        // A frame that did not reach output keeps its damage for the retry.
+        if (render::settle_frame(outcome).retire_damage) clear_pending_dirty();
         update_frame_link();
         return reached;
     }

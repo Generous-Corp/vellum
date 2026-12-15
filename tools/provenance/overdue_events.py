@@ -27,6 +27,11 @@ import observatory  # noqa: E402
 
 WARN_HOURS = 24
 URGENT_HOURS = 4
+# A pending event nobody has looked at (the receiver's default rationale) goes to
+# the owner once this share of its classification window has passed, early enough
+# to rule before the deadline instead of after every receiver PR turns red.
+ESCALATE_FRACTION = 0.75
+UNREVIEWED_RATIONALE = "Human classification required"
 POLICY_PATH = Path("provenance/pulp-observatory/receiver-policy.json")
 
 
@@ -34,6 +39,7 @@ def overdue(root: Path, now: datetime) -> dict[str, object]:
     budgets = observatory.load_budgets(root / observatory.BUDGETS_PATH)
     rows = []
     soon = []
+    escalate = []
     pending = []
     oldest = 0.0
     for event in observatory.effective_observations(observatory.load_events(root)):
@@ -49,6 +55,15 @@ def overdue(root: Path, now: datetime) -> dict[str, object]:
                         "needs_ruling": False,
                         "hours_left": round((due - now).total_seconds() / 3600, 1),
                         "urgent": False})
+        window = (due - discovered).total_seconds()
+        if (now <= due and window > 0
+                and str(event.get("rationale") or "").startswith(UNREVIEWED_RATIONALE)
+                and (now - discovered).total_seconds() / window >= ESCALATE_FRACTION):
+            escalate.append({"event_id": str(event["event_id"]), "class": str(event["class"]),
+                             "deadline": observatory.utc_text(due),
+                             "source_repository": str(event.get("source_repository") or ""),
+                             "source_commit": str(event.get("source_commit") or ""),
+                             "hours_left": round((due - now).total_seconds() / 3600, 1)})
         if now > due:
             rows.append({"event_id": str(event["event_id"]), "class": str(event["class"]),
                          "deadline": observatory.utc_text(due)})
@@ -75,6 +90,7 @@ def overdue(root: Path, now: datetime) -> dict[str, object]:
         "oldest_pending_days": round(oldest, 2),
         "maximum_pending_event_age_days": limit,
         "pending_age_exceeded": oldest > limit,
+        "owner_escalation": sorted(escalate, key=lambda row: (row["deadline"], row["event_id"])),
         "due_soon": sorted(soon, key=lambda row: (row["deadline"], row["event_id"])),
     }
 

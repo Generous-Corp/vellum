@@ -22,7 +22,7 @@ std::optional<float> html_number(const IRNode& node, std::string_view key) {
     if (!text || text->empty())
         return std::nullopt;
     char* end = nullptr;
-    const float value = std::strtof(text->c_str(), &end);
+    const float value = c_strtof(text->c_str(), &end);
     if (end != text->c_str() + text->size() || !std::isfinite(value))
         return std::nullopt;
     return value;

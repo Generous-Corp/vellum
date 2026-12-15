@@ -17,7 +17,8 @@ import unittest
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "cli"))
 from vellum_cdp import CdpAdmission
-from vellum_cdp_client import CANVAS_DATA_URLS_EXPRESSION, CdpClient, CdpClientError
+from vellum_cdp_client import (CANVAS_DATA_URLS_EXPRESSION, IMAGE_DATA_URLS_EXPRESSION,
+                               CdpClient, CdpClientError, FIXED_EXPRESSIONS)
 sys.path.pop(0)
 
 
@@ -391,6 +392,71 @@ process.stdout.write(JSON.stringify(eval(process.argv[1])));
         )
         self.assertEqual(json.loads(result.stdout),
                          ["data:image/png;base64,AAAA", None, None])
+
+    def test_image_capture_uses_its_own_fixed_expression(self) -> None:
+        client = object.__new__(CdpClient)
+        calls = []
+        encoded = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
+        client.command = lambda method, params=None: (
+            calls.append(params) or {"result": {"value": [None, f"data:image/png;base64,{encoded}"]}}
+        )  # type: ignore[method-assign]
+        self.assertEqual(client.capture_image_data_urls(),
+                         [None, {"mimeType": "image/png", "data": encoded}])
+        self.assertEqual(calls[0]["expression"], IMAGE_DATA_URLS_EXPRESSION)
+        self.assertIn(IMAGE_DATA_URLS_EXPRESSION, FIXED_EXPRESSIONS)
+
+    def test_image_capture_total_is_bounded(self) -> None:
+        import vellum_cdp_client as module
+        client = object.__new__(CdpClient)
+        encoded = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(1000)).decode("ascii")
+        client.command = lambda method, params=None: {
+            "result": {"value": [f"data:image/png;base64,{encoded}"] * 3}}  # type: ignore[method-assign]
+        original = module.MAX_IMAGE_CAPTURE_BYTES
+        module.MAX_IMAGE_CAPTURE_BYTES = 2000
+        try:
+            with self.assertRaisesRegex(CdpClientError, "bounded total"):
+                client.capture_image_data_urls()
+        finally:
+            module.MAX_IMAGE_CAPTURE_BYTES = original
+
+    @unittest.skipIf(shutil.which("node") is None, "node is not installed")
+    def test_image_expression_captures_only_plain_loaded_images(self) -> None:
+        script = """
+const style = (over) => Object.assign({ paddingTop: '0px', paddingRight: '0px', paddingBottom: '0px',
+  paddingLeft: '0px', borderTopWidth: '0px', borderRightWidth: '0px', borderBottomWidth: '0px',
+  borderLeftWidth: '0px', objectFit: 'fill', transform: 'none', filter: 'none', opacity: '1',
+  borderRadius: '0px', clipPath: 'none', visibility: 'visible', mixBlendMode: 'normal',
+  contentVisibility: 'visible' }, over);
+const image = (over, complete = true, width = 10) => ({ complete, naturalWidth: width,
+  style: style(over), getBoundingClientRect: () => ({ width: 8, height: 4 }) });
+const under = (over, parentOver) => Object.assign(image(over), { parentElement: { style: style(parentOver) } });
+const nested = image({});
+nested.parentElement = { style: style({ opacity: '0.5' }), parentElement: { style: style({ opacity: '0.5' }) } };
+const deep = image({});
+deep.parentElement = { style: style({}), parentElement: { style: style({ opacity: '0' }) } };
+const images = [image({}), image({ objectFit: 'cover' }), image({ borderRadius: '4px' }),
+  image({ paddingTop: '2px' }), image({}, false), image({}, true, 0), image({ opacity: '0.5' }),
+  image({ visibility: 'hidden' }), image({ visibility: 'collapse' }),
+  under({}, { opacity: '0' }), nested, under({}, { filter: 'opacity(0)' }),
+  under({}, { display: 'none' }), under({}, {}), deep, image({ mixBlendMode: 'multiply' }),
+  image({ contentVisibility: 'hidden' }), under({}, { mixBlendMode: 'screen' }),
+  under({}, { contentVisibility: 'hidden' })];
+let drawn = null;
+globalThis.window = { devicePixelRatio: 2 };
+globalThis.getComputedStyle = (node) => node.style;
+globalThis.document = {
+  querySelectorAll: () => images,
+  createElement: () => ({ getContext: () => ({ drawImage: (...a) => { drawn = a.slice(1); } }),
+    toDataURL: function () { return 'data:image/png;base64,' + this.width + 'x' + this.height; } }),
+};
+process.stdout.write(JSON.stringify([eval(process.argv[1]), drawn]));
+"""
+        result = subprocess.run(["node", "-e", script, IMAGE_DATA_URLS_EXPRESSION],
+                                capture_output=True, text=True, timeout=30, check=True)
+        urls, drawn = json.loads(result.stdout)
+        self.assertEqual(urls, ["data:image/png;base64,16x8"] + [None] * 8 + [None] * 4
+                         + ["data:image/png;base64,16x8", None, None, None, None, None])
+        self.assertEqual(drawn, [0, 0, 16, 8])
 
     def test_canvas_capture_rejects_non_png_data_urls(self) -> None:
         client = object.__new__(CdpClient)

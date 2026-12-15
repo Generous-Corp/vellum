@@ -77,6 +77,19 @@ FRAMEWORK_DIR = "framework"
 FRAMEWORK_TRANSFER = "provenance/framework/transfer.json"
 
 
+def is_finder_metadata(path: Path) -> bool:
+    """A macOS Finder file (.DS_Store, AppleDouble ._*); only an untracked one is outside the file set."""
+    return path.name == ".DS_Store" or path.name.startswith("._")
+
+
+def tracked_paths(repo: Path) -> set[str]:
+    """Paths git tracks under repo; empty when repo is not a git checkout."""
+    done = subprocess.run(["git", "-C", str(repo), "ls-files", "-z"], capture_output=True, check=False)
+    if done.returncode:
+        return set()
+    return set(done.stdout.decode("utf-8", errors="surrogateescape").split("\0"))
+
+
 def transferred(repo: Path) -> bool:
     """Whether the units were transferred to framework/; a half-transferred checkout is refused.
 
@@ -101,12 +114,34 @@ def renamed_path(relative: str) -> str:
     return "/".join(parts)
 
 
+# Pulp moved its unported Linux, Windows and web window hosts into
+# integrations/legacy-platform-hosts after the transfer; framework/ keeps them
+# where the transfer put them. A closure exported after the move names the new
+# Pulp path, which maps back here. Each prefix is one directory move in Pulp,
+# applied as a whole, so a path maps only if that whole move did.
+PULP_RELOCATIONS = (
+    ("integrations/legacy-platform-hosts/linux/include", "core/view/include"),
+    ("integrations/legacy-platform-hosts/win/include", "core/view/include"),
+    ("integrations/legacy-platform-hosts/web/include", "core/view/include"),
+    ("integrations/legacy-platform-hosts/linux/src", "core/view/platform/linux"),
+    ("integrations/legacy-platform-hosts/win/src", "core/view/platform/win"),
+)
+
+
+def relocated(relative: str) -> str:
+    """The transfer-time spelling of a Pulp path Pulp has since moved."""
+    for moved, original in PULP_RELOCATIONS:
+        if relative == moved or relative.startswith(moved + "/"):
+            return original + relative[len(moved):]
+    return relative
+
+
 def mirrored(repo: Path, relative: str, *, confined: bool = False) -> Path:
     """Where a Pulp-relative exported path lives in this checkout."""
     if confined and not platform_closures.safe_relative_path(relative):
         raise PlanError(f"closure source {relative!r} is not a safe relative path")
     root = repo / (FRAMEWORK_DIR if transferred(repo) else MIRROR_DIR)
-    candidate = root / (renamed_path(relative) if transferred(repo) else relative)
+    candidate = root / (renamed_path(relocated(relative)) if transferred(repo) else relative)
     if confined and not platform_closures.contained_under(root, candidate):
         raise PlanError(f"closure source {relative!r} escapes the landed mirror")
     return candidate
@@ -135,6 +170,11 @@ def generated_matches(repo: Path, data: bytes, digest: str) -> bool:
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".m", ".mm"}
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+# A Visual Studio generator adds this utility target as a dependency of every
+# target it builds, so a platform record exported on Windows names it in each
+# target's link list. It builds nothing and is not part of the mirror.
+GENERATOR_UTILITY_TARGETS = frozenset({"ZERO_CHECK"})
+
 BUILD_TIMESTAMP_PLACEHOLDER = "<build-timestamp>"
 
 # Vellum-owned build recipes for the pinned dependencies a closure may name.
@@ -289,6 +329,14 @@ BUILD_INFO_INPUTS = {
     "20261107-f0ac0a4ff392": {"version": "1.88.0"},
 }
 
+# A platform record is exported at its own Pulp commit, so its build-info
+# header carries that commit's SDK version, not the receipt's. The closure
+# digest proves each entry: a wrong version fails the digest check.
+PLATFORM_BUILD_INFO_VERSIONS = {
+    "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d": "1.288.3",
+    "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8": "1.294.3",
+}
+
 # Pulp's CHOC standards patch, re-expressed: the JSON number parser accepts a
 # positive exponent sign. Proved by the closure digest of choc_JSON.h.
 CHOC_QUICKJS_HEADER = "choc/javascript/choc_javascript_QuickJS.h"
@@ -400,7 +448,10 @@ def verify_framework_identity(repo: Path, receipt_path: str, receipt: dict[str, 
         raise PlanError(f"{FRAMEWORK_TRANSFER} does not name the newest receipt {receipt_path}")
     expected, _, _ = framework_file_set(repo)
     root = repo / FRAMEWORK_DIR
-    actual = {path.relative_to(repo).as_posix() for path in root.rglob("*") if path.is_file() or path.is_symlink()}
+    tracked = tracked_paths(repo)
+    actual = {path.relative_to(repo).as_posix() for path in root.rglob("*")
+              if (path.is_file() or path.is_symlink())
+              and (not is_finder_metadata(path) or path.relative_to(repo).as_posix() in tracked)}
     extra, missing = sorted(actual - expected), sorted(expected - actual)
     if extra:
         raise PlanError("framework/ holds files its file set (the transfer record and the ports ledger) "
@@ -428,7 +479,7 @@ def framework_native_edits(repo: Path) -> list[str]:
 
 def ledger_removed(repo: Path, relative: str, removed: set[str]) -> bool:
     """Whether the ports ledger removed the file a closure names by its Pulp-relative path."""
-    return bool(removed) and f"{FRAMEWORK_DIR}/{renamed_path(relative)}" in removed
+    return bool(removed) and f"{FRAMEWORK_DIR}/{renamed_path(relocated(relative))}" in removed
 
 
 def prelude_inputs_transferred(repo: Path, inputs: list[Path]) -> bool:
@@ -527,12 +578,28 @@ def source_compile_options_for(repo: Path, receipt: dict[str, Any],
     # absent from the macOS export, and those sources still need their CMake
     # per-source options evaluated. Keep the receipt file set for macOS so
     # exported files that are not compiled by a closure still fail closed.
+    # The CMake files in framework/ retain their transfer-time paths, while a
+    # platform closure can name a source after Pulp moved its directory.  Keep
+    # the closure spelling for the plan's target attachment, but evaluate the
+    # source properties against the spelling CMake resolves in framework/.
+    relocated_sources: dict[str, str] = {}
+
+    def framework_source(source: str) -> str:
+        if source.startswith("@"):
+            return source
+        normalized = relocated(source)
+        previous = relocated_sources.setdefault(normalized, source)
+        if previous != source:
+            raise PlanError(f"relocated sources {previous!r} and {source!r} resolve to {normalized!r}")
+        return normalized
+
     if platform == RECEIPT_PLATFORM:
         exported = {str(row.get("mirror_path", "")).removeprefix(f"{MIRROR_DIR}/")
                     for row in receipt.get("files", [])}
+        exported = {framework_source(path) for path in exported}
     else:
         exported = {
-            str(source)
+            framework_source(str(source))
             for _, closure in units
             for target in closure.get("targets", [])
             for source in target.get("sources", [])
@@ -550,7 +617,8 @@ def source_compile_options_for(repo: Path, receipt: dict[str, Any],
                      if framework_ports.compiled(path) and framework_ports.compiled_on(scopes, path, platform)}
     try:
         targets = {target["name"] for _, closure in units for target in closure.get("targets", [])}
-        return source_compile_options.evaluate(mirror_cmake_files(repo), options, exported, targets)
+        evaluated = source_compile_options.evaluate(mirror_cmake_files(repo), options, exported, targets)
+        return {relocated_sources.get(source, source): values for source, values in evaluated.items()}
     except source_compile_options.SourceOptionsError as error:
         raise PlanError(f"per-source compile options: {error}") from error
 
@@ -709,7 +777,7 @@ def apply_choc_v8_patch(root: Path) -> None:
     text = text.replace(CHOC_V8_ITERATE_BEFORE, CHOC_V8_ITERATE_AFTER, 1)
     if text == original or "Utf8LengthV2 (isolate)" not in text or CHOC_V8_ITERATE_AFTER not in text:
         raise PlanError("choc V8 compatibility patch did not match reviewed source")
-    header.write_text(text, encoding="utf-8")
+    header.write_text(text, encoding="utf-8", newline="\n")
 
 
 # Pulp's CHOC file watcher lifetime patch (pulp_patch_choc_file_watcher):
@@ -753,7 +821,7 @@ def apply_choc_file_watcher_patch(root: Path) -> None:
             raise PlanError("choc file watcher lifetime patch no longer matches the expected source")
         text = text.replace(before, after)
     if text != original:
-        header.write_text(text, encoding="utf-8")
+        header.write_text(text, encoding="utf-8", newline="\n")
 
 
 # An unresolvable import makes choc's loadStaticModule return an empty
@@ -849,7 +917,7 @@ def apply_choc_v8_module_patch(root: Path) -> None:
             raise PlanError("choc V8 module resolution patch no longer matches the expected source")
         text = text.replace(before, after)
     if text != original:
-        header.write_text(text, encoding="utf-8")
+        header.write_text(text, encoding="utf-8", newline="\n")
 
 
 # These configure-time edits are replayed when the closure pins the edited
@@ -957,7 +1025,7 @@ def apply_patch(name: str, patch: str, root: Path) -> None:
         return
     if text.count(CHOC_JSON_BEFORE) != 1:
         raise PlanError("choc JSON exponent parser no longer matches the expected source")
-    header.write_text(text.replace(CHOC_JSON_BEFORE, CHOC_JSON_AFTER), encoding="utf-8")
+    header.write_text(text.replace(CHOC_JSON_BEFORE, CHOC_JSON_AFTER), encoding="utf-8", newline="\n")
 
 
 def dependency_source_dir(name: str, root: Path) -> Path:
@@ -1036,6 +1104,7 @@ THIRD_PARTY_LOCK = "provenance/third-party-lock.json"
 # against, keyed by that archive's sha256. A closure is accepted against
 # another archive only when the new archive's whole header tree is this one.
 CLOSURE_RENDERER_HEADERS = "tools/mirror/closure_renderer_headers.json"
+RENDERER_LOCK = "gpu-runtime/renderer-lock.json"
 CLOSURE_RENDERER_HEADERS_SCHEMA = "vellum.mirror-closure-renderer-headers.v1"
 
 
@@ -1300,6 +1369,37 @@ def archive_mismatch(name: str, entry: dict[str, Any], skia_asset_sha256: str,
                   "header_file_count": count}
 
 
+def flattened_archive_member(repo: Path | None, asset_sha256: str | None, relative: str,
+                             digest: str) -> str | None:
+    """Where the locked archive holds a library a closure names at its flattened path, or None.
+
+    Pulp's Skia fetcher moves the static libraries out of the archive's
+    architecture directory (lib/Release/x64/libskia.a becomes
+    lib/Release/libskia.a), so a closure exported from Pulp's cache names the
+    flattened path. The archive itself keeps the directory, which the renderer
+    lock records as the platform's archive_root. A path maps only to that root,
+    one directory below the recorded one, and only for a library the lock pins
+    for this exact asset with the digest the closure recorded.
+    """
+    if repo is None or not asset_sha256:
+        return None
+    try:
+        platforms = json.loads((repo / RENDERER_LOCK).read_text(encoding="utf-8"))["platforms"]
+        rows = [row for row in platforms.values() if row.get("sha256") == asset_sha256]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if len(rows) != 1:
+        return None
+    archive_root, archives = rows[0].get("archive_root"), rows[0].get("archives")
+    if not (isinstance(archive_root, str) and platform_closures.safe_relative_path(archive_root)
+            and isinstance(archives, dict)):
+        return None
+    parent, _, name = relative.rpartition("/")
+    if not parent or parent != archive_root.rpartition("/")[0] or archives.get(name) != digest:
+        return None
+    return f"{archive_root}/{name}"
+
+
 def prepare_dependencies(deps: dict[str, dict[str, Any]], deps_dir: Path, skia_dir: Path | None,
                          skia_asset_sha256: str | None, repo: Path | None = None,
                          content_equivalence: list[dict[str, Any]] | None = None) -> dict[str, Path]:
@@ -1352,6 +1452,10 @@ def prepare_dependencies(deps: dict[str, dict[str, Any]], deps_dir: Path, skia_d
                 apply_patch(name, patch, root)
         for relative, digest in sorted(entry["files"].items()):
             candidate = root / relative
+            if recipe["kind"] == "archive" and not candidate.is_file():
+                member = flattened_archive_member(repo, skia_asset_sha256, relative, digest)
+                if member is not None:
+                    candidate = root / member
             try:
                 candidate.resolve().relative_to(root.resolve())
             except ValueError:
@@ -1528,6 +1632,8 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
                 inputs = BUILD_INFO_INPUTS.get(receipt["export_id"])
                 if not inputs:
                     raise PlanError(f"no build-info inputs are recorded for export {receipt['export_id']}")
+                if "build_info_version" in receipt:
+                    inputs = {**inputs, "version": receipt["build_info_version"]}
                 template = read_producer(repo, "core/runtime/include/pulp/runtime/build_info.hpp.in")
                 normalized = render_build_info(template, receipt, inputs["version"], config, BUILD_TIMESTAMP_PLACEHOLDER)
                 if (row.get("normalization") or {}).get("build_timestamp") != BUILD_TIMESTAMP_PLACEHOLDER:
@@ -1540,7 +1646,7 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
                 target = build_info_dir / ("vellum" if transferred(repo) else "pulp") / "runtime/build_info.hpp"
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if not target.is_file() or target.read_text(encoding="utf-8") != rendered:
-                    target.write_text(rendered, encoding="utf-8")
+                    target.write_text(rendered, encoding="utf-8", newline="\n")
             elif prelude:
                 producer = mirrored(repo, "core/view/cmake/PulpViewJsPreludes.cmake")
                 cmake = read_producer(repo, "core/view/cmake/PulpViewJsPreludes.cmake")
@@ -1563,7 +1669,7 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
 
                 def generate(destination: Path) -> bytes:
                     if suffix == "hpp":
-                        destination.write_text(render_prelude_header(cmake, js_paths), encoding="utf-8")
+                        destination.write_text(render_prelude_header(cmake, js_paths), encoding="utf-8", newline="\n")
                     else:
                         completed = subprocess.run([sys.executable, str(embedder), str(destination),
                                                     *(str(js) for js in js_files)],
@@ -1831,6 +1937,15 @@ def plan_declared_targets(repo: Path, declared: list[dict[str, Any]], units: lis
     return executables
 
 
+def platform_build_receipt(receipt: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
+    """The receipt a platform's build-info header is rendered from: its record's commit and SDK version."""
+    build_receipt = {**receipt, "pulp_sha": record["pulp_sha"]}
+    version = PLATFORM_BUILD_INFO_VERSIONS.get(record["pulp_sha"])
+    if version is not None:
+        build_receipt["build_info_version"] = version
+    return build_receipt
+
+
 def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
          skia_asset_sha256: str | None = None,
          in_tree_definitions: dict[str, list[str]] | None = None,
@@ -1869,7 +1984,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
             raise PlanError(f"the {platform} record links renderer asset {record['renderer_asset']['sha256']}, "
                             f"but Vellum locks {skia_asset_sha256}")
         # The build-info header Pulp generated names the commit the platform was exported at.
-        build_receipt = {**receipt, "pulp_sha": record["pulp_sha"]}
+        build_receipt = platform_build_receipt(receipt, record)
     # Every compiled row names a target some closure builds or units.json
     # declares, whatever its scope: a row scoped away from this platform is
     # still checked here, since no other lane builds it yet.
@@ -1973,6 +2088,8 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                         sources.append(str(roots[dep] / relative))
             internal, external = [], []
             for link in target.get("link_targets", []):
+                if link in GENERATOR_UTILITY_TARGETS:
+                    continue
                 if link in all_targets:
                     internal.append(link)
                 elif link in provided:
@@ -2214,7 +2331,7 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     text = "\n".join(lines) + "\n"
     if not output.is_file() or output.read_text(encoding="utf-8") != text:
-        output.write_text(text, encoding="utf-8")
+        output.write_text(text, encoding="utf-8", newline="\n")
 
 
 def main(argv: list[str] | None = None) -> int:

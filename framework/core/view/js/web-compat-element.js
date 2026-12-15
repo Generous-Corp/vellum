@@ -930,10 +930,11 @@ Object.defineProperty(Element.prototype, "open", {
         }
         if (this.tagName === "DETAILS") {
             this._detailsOpen = willOpen;
+            // setAttribute/removeAttribute("open") re-sync the children's
+            // visibility; the stylesheet re-run then lets a declared `display`
+            // win over it and updates `details[open]` selectors.
             if (willOpen) this.setAttribute("open", "");
             else this.removeAttribute("open");
-            // Child visibility toggling is not yet wired. For now, re-run
-            // stylesheet matching so `details[open]` selectors update.
             this._reapplyStylesheets();
             var tevt = (typeof Event === "function")
                 ? new Event("toggle", { bubbles: false, cancelable: false })
@@ -1106,8 +1107,35 @@ Element.prototype.cloneNode = function(deep) {
 
 // ── Attributes ───────────────────────────────────────────────────────────────
 
+// A <details> element shows only its first <summary> child while it is closed.
+// The other children keep their JS and native nodes (so they stay in the DOM
+// and in layout once opened) but their native view is hidden.
+function __pulpDetailsIsOpen__(details) {
+    return !!details._detailsOpen || details._attributes["open"] !== undefined;
+}
+
+function __pulpDetailsChildHidden__(el) {
+    var parent = el && el._parentElement;
+    if (!parent || parent.tagName !== "DETAILS" || __pulpDetailsIsOpen__(parent)) return false;
+    for (var i = 0; i < parent._children.length; i++) {
+        if (parent._children[i].tagName === "SUMMARY") return parent._children[i] !== el;
+    }
+    return true;
+}
+
+function __pulpSyncDetailsChildren__(details) {
+    if (typeof setVisible !== "function") return;
+    for (var i = 0; i < details._children.length; i++) {
+        var c = details._children[i];
+        if (!c._nativeCreated) continue;
+        __invalidateStyleCache__(c);
+        setVisible(c._id, !c._hidden && !__pulpDetailsChildHidden__(c));
+    }
+}
+
 Element.prototype.setAttribute = function(name, value) {
     this._attributes[name] = String(value);
+    if (name === "open" && this.tagName === "DETAILS") __pulpSyncDetailsChildren__(this);
     // Deliberately NOT part of the exclusive chain below: `role` already has a
     // branch there that resets View::access_role_, and folding the overlay
     // re-evaluation into an `else if` on the same name silently shadows it —
@@ -1292,6 +1320,7 @@ Element.prototype.getAttribute = function(name) {
 Element.prototype.removeAttribute = function(name) {
     var was = this._attributes[name];
     delete this._attributes[name];
+    if (name === "open" && this.tagName === "DETAILS") __pulpSyncDetailsChildren__(this);
     // Separate pass, for the same reason as in setAttribute: `role` also owns
     // a branch in the exclusive chain below.
     if ((name === "role" || name === "aria-modal") && was !== undefined

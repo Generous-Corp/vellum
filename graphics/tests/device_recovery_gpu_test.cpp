@@ -1,4 +1,14 @@
 #include "../src/skia_dawn_surface_testing.hpp"
+#include "../../gpu-runtime/src/detail/graphite_pressure_policy.hpp"
+#include "include/core/SkMilestone.h"
+#include <cstdint>
+
+#if SK_MILESTONE >= 160
+namespace vellum::graphics::testing {
+void oom_during_submits(std::uint32_t count) noexcept;
+void oom_during_effect_allocations(std::uint32_t count) noexcept;
+}
+#endif
 #include "support/scene_capture_harness.hpp"
 
 #include <vellum/graphics/layer_cache.hpp>
@@ -7,7 +17,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdint>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -30,6 +39,41 @@ using namespace vellum::graphics;
 namespace harness = vellum::graphics::capture_harness;
 namespace hooks = vellum::graphics::testing;
 
+using vellum::detail::GraphiteEvent;
+using vellum::detail::GraphitePressurePolicy;
+
+constexpr bool graphite_pressure_sequence() {
+    GraphitePressurePolicy policy;
+    const auto first = policy.observe(GraphiteEvent::out_of_memory);
+    if (!first.report_oom || !first.purge || !first.retry || first.rebuild ||
+        policy.budget(1024) != 512 || !policy.skip_optional_effects() ||
+        policy.offscreen_scale() != 0.75F) return false;
+    for (unsigned i = 0; i < GraphitePressurePolicy::recovery_frames - 1; ++i)
+        policy.observe(GraphiteEvent::clean_frame);
+    if (policy.level() != 1) return false;
+
+    // A new OOM just before the recovery threshold restarts the quiet period.
+    policy.observe(GraphiteEvent::out_of_memory);
+    policy.observe(GraphiteEvent::out_of_memory);
+    policy.observe(GraphiteEvent::clean_frame);
+    if (policy.level() != GraphitePressurePolicy::max_level ||
+        policy.budget(1024) != 256 || policy.offscreen_scale() != 0.5F) return false;
+    const auto loss = policy.observe(GraphiteEvent::device_lost);
+    if (loss.report_oom || !loss.retry || !loss.rebuild) return false;
+
+    for (unsigned expected : {1U, 0U}) {
+        for (unsigned i = 0; i < GraphitePressurePolicy::recovery_frames - 1; ++i)
+            policy.observe(GraphiteEvent::clean_frame);
+        if (policy.level() != expected + 1) return false;
+        policy.observe(GraphiteEvent::clean_frame);
+        if (policy.level() != expected) return false;
+    }
+    return policy.budget(1024) == 1024 && !policy.skip_optional_effects() &&
+           policy.offscreen_scale() == 1.0F;
+}
+
+static_assert(graphite_pressure_sequence());
+
 constexpr std::uint32_t kWidth = 320;
 constexpr std::uint32_t kHeight = 240;
 constexpr float kScale = 2.0F;
@@ -41,6 +85,22 @@ void expect(bool condition, const std::string& what, const std::string& detail =
     if (!detail.empty()) std::cout << ": " << detail;
     std::cout << '\n';
     if (!condition) ++failures;
+}
+
+void idle_renderers_keep_their_budget_reservations() {
+    using vellum::detail::GraphiteBudgetPool;
+    using vellum::detail::graphite_process_budget;
+    GraphiteBudgetPool pool;
+    constexpr auto capacity = graphite_process_budget / GraphiteBudgetPool::renderer_budget;
+
+    // The first renderer goes idle while the remaining renderers join.
+    expect(pool.try_reserve(), "the idle renderer reserves a share");
+    for (std::size_t i = 1; i < capacity; ++i)
+        expect(pool.try_reserve(), "a new renderer uses only unreserved capacity");
+    expect(!pool.try_reserve(), "an extra renderer cannot exceed the process budget");
+    pool.release();
+    expect(pool.try_reserve(), "closing the idle renderer returns its share");
+    expect(!pool.try_reserve(), "the returned share can only be reserved once");
 }
 
 std::chrono::steady_clock::time_point fake_now;
@@ -567,6 +627,71 @@ void loss_during_a_frame() {
     expect_matches_fresh(*surface, scene, "the frame after an in-flight loss is complete");
 }
 
+#if SK_MILESTONE >= 160
+void oom_retries_once_and_preserves_output_size() {
+    auto device = make_device();
+    auto surface = device ? make_surface(device) : nullptr;
+    const Scene scene = base_scene();
+    if (!surface || !render(*surface, scene, "the frame before pressure renders")) return;
+    const auto before = surface->frame_stats().frame;
+    const auto generation = device->recovery_stats().generation;
+    hooks::oom_during_submits(1);
+    if (!render(*surface, scene, "one OOM retries the frame")) return;
+    expect(surface->frame_stats().frame == before + 1 &&
+               surface->frame_stats().full_repaint_reason == FullRepaintReason::previous_frame_failed,
+           "the retry commits exactly one full repaint", describe(surface->frame_stats()));
+    const auto image = capture(*surface);
+    expect(image.ok && image.result.pixel_width == kWidth * kScale &&
+               image.result.pixel_height == kHeight * kScale,
+           "degraded readback retains the requested output dimensions", image.error);
+
+    hooks::oom_during_submits(2);
+    std::string error;
+    expect(!surface->render_incremental(scene, &error) &&
+               error.find("ran out of GPU memory") != std::string::npos &&
+               surface->frame_stats().frame == before + 1,
+           "a second OOM fails the frame after one retry", error);
+    if (!render(*surface, scene, "the next frame renders after repeated pressure")) return;
+    expect(device->recovery_stats().generation == generation &&
+               device->recovery_stats().losses == 0,
+           "uncaptured OOM keeps the original Dawn device");
+}
+
+void effect_allocation_failure_retries_through_dawn_pressure() {
+    auto device = make_device();
+    auto surface = device ? make_surface(device) : nullptr;
+    if (!surface) return;
+    auto scene = base_scene();
+    scene.background = Color::hex(0xFFFFFF);
+    scene.root.children.clear();
+    SceneNode group{.id = "effect", .kind = SceneNode::Kind::group,
+                    .bounds = {20.0F, 20.0F, 100.0F, 100.0F},
+                    .effects = {{.kind = EffectKind::blur, .sigma = 4.0F}}};
+    group.children.push_back({.id = "effect/rect", .kind = SceneNode::Kind::rectangle,
+                              .bounds = {0.0F, 0.0F, 100.0F, 100.0F},
+                              .fill = Color::hex(0x000000)});
+    scene.root.children.push_back(std::move(group));
+    LayerCachePolicy no_cache;
+    no_cache.enabled = false;
+    surface->set_layer_cache_policy(no_cache);
+
+    const auto generation = device->recovery_stats().generation;
+    hooks::oom_during_effect_allocations(1);
+    const bool rendered = render(*surface, scene, "failed effect allocation retries");
+    hooks::oom_during_effect_allocations(0);
+    if (!rendered) return;
+    expect(surface->frame_stats().full_repaint_reason == FullRepaintReason::previous_frame_failed &&
+               device->recovery_stats().generation == generation &&
+               device->recovery_stats().losses == 0,
+           "the abandoned recording is replaced on the same device");
+    const auto image = capture(*surface);
+    const auto offset = (static_cast<std::size_t>(100) * image.result.pixel_width + 100) * 4;
+    expect(image.ok && image.result.rgba.size() >= offset + 4 &&
+               image.result.rgba[offset] == 0 && image.result.rgba[offset + 3] == 255,
+           "the degraded retry draws the effect members on the GPU", image.error);
+}
+#endif
+
 // The loss callback only records the loss, so a loss raised on another thread
 // is recovered by the render thread, and a render on another thread does not
 // recreate the device.
@@ -596,6 +721,7 @@ void only_the_render_thread_recreates() {
 }  // namespace
 
 int main() {
+    idle_renderers_keep_their_budget_reservations();
     try {
         std::string error;
         if (!harness::prepare_device(&error)) {
@@ -609,6 +735,10 @@ int main() {
         replacement_lost_on_creation();
         failed_rebuild_keeps_the_shared_device();
         loss_during_a_frame();
+#if SK_MILESTONE >= 160
+        oom_retries_once_and_preserves_output_size();
+        effect_allocation_failure_retries_through_dawn_pressure();
+#endif
         only_the_render_thread_recreates();
     } catch (const std::exception& exception) {
         std::cout << "FAIL " << exception.what() << '\n';

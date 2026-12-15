@@ -26,6 +26,11 @@
 #include "include/gpu/graphite/dawn/DawnGraphiteTypes.h"
 #include "include/gpu/graphite/dawn/DawnUtils.h"
 #include "include/core/SkCanvas.h"
+#include "include/core/SkMilestone.h"
+#if SK_MILESTONE >= 160
+#include "../../../../gpu-runtime/src/detail/graphite_pressure.hpp"
+#include "../../../../gpu-runtime/src/detail/dawn_surface_recovery.hpp"
+#endif
 #include "include/core/SkSurface.h"
 #include "include/core/SkSurfaceProps.h"
 #include "include/core/SkColor.h"
@@ -137,12 +142,22 @@ class SkiaSurfaceImpl : public SkiaSurface {
         // stale GPU images in a future surface.
         canvas::ImageFileCache::instance().clear_backend(recorder_.get());
         if (context_) {
+#if SK_MILESTONE >= 160
+            if (context_lost()) {
+                scene_surface_.reset();
+                offscreen_surface_.reset();
+                frame_surface_.reset();
+                recorder_.reset();
+                context_.reset();
+                return;
+            }
+#endif
             // Drain any outstanding finished callbacks (GPU stats and the
             // in-flight count) before `this` dies — they capture `this` as their context, so a
             // pending callback firing after destruction would be a
             // use-after-free. A sync submit + completion check flushes them
             // while the object is still alive.
-            context_->submit(skgpu::graphite::SyncToCpu::kYes);
+            submit_graphite(skgpu::graphite::SyncToCpu::kYes);
             context_->checkAsyncWorkCompletion();
         }
     }
@@ -165,8 +180,12 @@ class SkiaSurfaceImpl : public SkiaSurface {
         backend_ctx.fDevice = *device_ptr;
         backend_ctx.fQueue = *queue_ptr;
 
-        context_ = skgpu::graphite::ContextFactory::MakeDawn(
-            backend_ctx, detail::graphite_raster_options());
+        auto context_options = detail::graphite_raster_options();
+#if SK_MILESTONE >= 160
+        pressure_.reserve_budget();
+        context_options.fGpuBudgetInBytes = pressure_.context_budget();
+#endif
+        context_ = skgpu::graphite::ContextFactory::MakeDawn(backend_ctx, context_options);
 
         if (!context_) {
             runtime::log_error("SkiaSurface: failed to create Skia Graphite context");
@@ -183,6 +202,9 @@ class SkiaSurfaceImpl : public SkiaSurface {
         image_provider_ = sk_make_sp<GraphiteImageProvider>();
         skgpu::graphite::RecorderOptions recorder_options;
         recorder_options.fImageProvider = image_provider_;
+#if SK_MILESTONE >= 160
+        recorder_options.fGpuBudgetInBytes = pressure_.recorder_budget();
+#endif
         recorder_ = context_->makeRecorder(recorder_options);
         if (!recorder_) {
             image_provider_.reset();
@@ -217,8 +239,25 @@ class SkiaSurfaceImpl : public SkiaSurface {
         // A frame abandoned without end_frame() must not leave its flag set for
         // the next one.
         frame_work_submitted_ = false;
+#if SK_MILESTONE >= 160
+        submit_interrupted_ = false;
+        clean_frame_pending_ = false;
+        if (!prepare_graphite()) {
+            last_outcome_ = FrameOutcome::recreate;
+            return nullptr;
+        }
+        if (!poll_graphite_pressure()) return nullptr;
+        pressure_.apply_budget(*context_, *recorder_);
+#endif
         if (!recorder_ || !context_) return nullptr;
         apply_pending_size();
+#if SK_MILESTONE >= 160
+        if (!gpu_.has_surface() &&
+            (!offscreen_surface_ || offscreen_quality_ != pressure_.policy.offscreen_scale())) {
+            create_offscreen_target();
+            if (persistent_scene_) create_scene_target();
+        }
+#endif
         // Images this frame draws are kept for it even past the byte budget.
         canvas::ImageFileCache::instance().begin_frame(recorder_.get());
 
@@ -232,6 +271,9 @@ class SkiaSurfaceImpl : public SkiaSurface {
                 // No scene target on a surface that claims persistent-scene
                 // mode is a resource failure, not a policy: recreate.
                 last_outcome_ = FrameOutcome::recreate;
+#if SK_MILESTONE >= 160
+                poll_graphite_pressure();
+#endif
                 return nullptr;
             }
             frame_surface_.reset();
@@ -240,8 +282,7 @@ class SkiaSurfaceImpl : public SkiaSurface {
                 last_outcome_ = FrameOutcome::recreate;
                 return nullptr;
             }
-            canvas_ = std::make_unique<canvas::SkiaCanvas>(
-                sk_canvas, recorder_.get(), retained_layers_);
+            wrap_canvas(sk_canvas);
             idle_trim_.note_frame(trim_clock_now());
             return canvas_.get();
         }
@@ -311,6 +352,9 @@ class SkiaSurfaceImpl : public SkiaSurface {
         // successful and clear its damage for. Report it instead.
         if (!sk_canvas && gpu_.has_surface()) {
             last_outcome_ = FrameOutcome::recreate;
+#if SK_MILESTONE >= 160
+            poll_graphite_pressure();
+#endif
             return nullptr;
         }
 
@@ -318,10 +362,14 @@ class SkiaSurfaceImpl : public SkiaSurface {
             sk_canvas = offscreen_surface_->getCanvas();
         }
 
-        if (!sk_canvas) return nullptr;
+        if (!sk_canvas) {
+#if SK_MILESTONE >= 160
+            submit_graphite(skgpu::graphite::SyncToCpu::kNo);
+#endif
+            return nullptr;
+        }
 
-        canvas_ = std::make_unique<canvas::SkiaCanvas>(
-            sk_canvas, recorder_.get(), retained_layers_);
+        wrap_canvas(sk_canvas);
         idle_trim_.note_frame(trim_clock_now());
         return canvas_.get();
     }
@@ -329,8 +377,15 @@ class SkiaSurfaceImpl : public SkiaSurface {
     bool wait_for_submitted_work() override {
         if (!context_)
             return false;
+#if SK_MILESTONE >= 160
+        if (submit_interrupted_) return false;
+        if (context_lost()) {
+            interrupt_frame({.retry = true, .rebuild = true});
+            return false;
+        }
+#endif
         PULP_TRACE_SCOPE_NAMED("render", "first_frame_gpu_wait");
-        const bool submitted = context_->submit(skgpu::graphite::SyncToCpu::kYes);
+        const bool submitted = submit_graphite(skgpu::graphite::SyncToCpu::kYes);
         context_->checkAsyncWorkCompletion();
         return submitted;
     }
@@ -348,6 +403,9 @@ class SkiaSurfaceImpl : public SkiaSurface {
         canvas_.reset();  // flush the frame's draws into the recorder
 
         if (!recorder_ || !context_) return finish_frame(FrameOutcome::failed);
+#if SK_MILESTONE >= 160
+        if (submit_interrupted_) return finish_frame(FrameOutcome::recreate);
+#endif
 
         // Persistent-scene mode: the frame drew into the retained scene
         // surface. Record a 1:1 blit of the scene onto the presentable drawable
@@ -402,9 +460,16 @@ class SkiaSurfaceImpl : public SkiaSurface {
                     "SkiaSurface: Graphite rejected this frame's recording — "
                     "nothing was drawn into the drawable.");
             }
-            context_->submit({});
+            submit_graphite(skgpu::graphite::SyncToCpu::kNo);
             frame_work_submitted_ = true;
         }
+#if SK_MILESTONE >= 160
+        else if (!frame_work_submitted_) {
+            // Allocation failure can prevent a recorder from producing any work.
+            submit_graphite(skgpu::graphite::SyncToCpu::kNo);
+        }
+        if (submit_interrupted_) return finish_frame(FrameOutcome::recreate);
+#endif
 
         const auto trim_now = trim_clock_now();
         if (const auto age = idle_trim_.unused_age(trim_now); age && idle_trim_.due(trim_now))
@@ -422,9 +487,30 @@ class SkiaSurfaceImpl : public SkiaSurface {
         // texture before it is presented/replaced.
         if (!blit_ok) return finish_frame(FrameOutcome::recreate);
         if (!insert_ok || !produced_work) return finish_frame(FrameOutcome::failed);
+        if (persistent_scene_) scene_valid_ = true;
+#if SK_MILESTONE >= 160
+        clean_frame_pending_ = has_presentable_target();
+        if (!clean_frame_pending_)
+            pressure_.policy.observe(::vellum::detail::GraphiteEvent::clean_frame);
+#endif
         return finish_frame(has_presentable_target() ? FrameOutcome::presented
                                                      : FrameOutcome::offscreen);
     }
+
+#if SK_MILESTONE >= 160
+    FrameOutcome present_frame(GpuSurface& gpu, FrameOutcome submitted) override {
+        const bool ready = frame_reached_output(submitted);
+        const bool presented = gpu_runtime::detail::present_dawn_surface_frame(gpu, ready);
+        const bool count_clean = clean_frame_pending_;
+        clean_frame_pending_ = false;
+        if (presented && ready && count_clean)
+            pressure_.policy.observe(::vellum::detail::GraphiteEvent::clean_frame);
+        if (!ready) return finish_frame(submitted);
+        if (presented) return submitted;
+        if (context_ && !submit_interrupted_) poll_graphite_pressure();
+        return finish_frame(FrameOutcome::recreate);
+    }
+#endif
 
     FrameOutcome last_frame_outcome() const override { return last_outcome_; }
 
@@ -456,6 +542,10 @@ class SkiaSurfaceImpl : public SkiaSurface {
             scene_surface_.reset();
         }
         return persistent_scene_ && scene_surface_ != nullptr;
+    }
+
+    bool requires_full_repaint() const override {
+        return persistent_scene_ && !scene_valid_;
     }
 
     bool persistent_scene() const override {
@@ -492,6 +582,9 @@ class SkiaSurfaceImpl : public SkiaSurface {
         else
             source = offscreen_surface_.get();
         if (!source) return false;
+#if SK_MILESTONE >= 160
+        if (submit_interrupted_ || context_lost()) return false;
+#endif
 
         // Callers such as PluginFrameRenderer read DURING the current frame,
         // before SkiaSurface::end_frame(). Graphite has not submitted the
@@ -515,7 +608,10 @@ class SkiaSurfaceImpl : public SkiaSurface {
                 skgpu::graphite::InsertRecordingInfo info;
                 info.fRecording = recording.get();
                 const bool inserted = insert_recording(info);
-                context_->submit({});
+                submit_graphite(skgpu::graphite::SyncToCpu::kNo);
+#if SK_MILESTONE >= 160
+                if (submit_interrupted_) return false;
+#endif
                 if (!inserted) {
                     runtime::log_error("SkiaSurface: Graphite rejected the recording flushed "
                                        "for readback; the capture does not hold this frame.");
@@ -589,7 +685,10 @@ class SkiaSurfaceImpl : public SkiaSurface {
                                                 SkImage::RescaleMode::kNearest,
                                                 callback,
                                                 callback_state);
-            context_->submit(skgpu::graphite::SyncToCpu::kYes);
+            submit_graphite(skgpu::graphite::SyncToCpu::kYes);
+#if SK_MILESTONE >= 160
+            if (submit_interrupted_) return false;
+#endif
 
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
             while (!state->finished.load(std::memory_order_acquire) &&
@@ -665,11 +764,114 @@ class SkiaSurfaceImpl : public SkiaSurface {
                 recorder_->currentPurgeableBytes() + context_->currentPurgeableBytes()};
     }
 
+    std::size_t gpu_cache_limit() const override {
+        if (!recorder_ || !context_) return 0;
+        return context_->maxBudgetedBytes() + recorder_->maxBudgetedBytes();
+    }
+
     std::uint64_t idle_trim_count() const override {
         return idle_trim_.trims();
     }
 
 private:
+    bool submit_graphite(skgpu::graphite::SyncToCpu sync) {
+        const bool submitted = context_->submit(sync);
+#if SK_MILESTONE >= 160
+        return poll_graphite_pressure() && submitted;
+#else
+        return submitted;
+#endif
+    }
+
+#if SK_MILESTONE >= 160
+    bool poll_graphite_pressure() {
+        auto* instance = static_cast<wgpu::Instance*>(gpu_.dawn_instance_handle());
+        if (instance && *instance) instance->ProcessEvents();
+        const bool dawn_oom = gpu_runtime::detail::take_dawn_surface_oom(gpu_);
+        const bool dawn_lost = gpu_runtime::detail::dawn_surface_device_lost(gpu_);
+        const auto action = pressure_.poll(
+            *context_, recorder_.get(), dawn_oom, dawn_lost, [](auto sample) {
+                runtime::log_warn(
+                    "Graphite OOM: instance={} budget_bytes={} resource_bytes={}",
+                    sample.instance_id, sample.budget, sample.resource_bytes);
+                VELLUM_TRACE_SPAN_ARGS("gpu", "graphite_oom", "instance_id", sample.instance_id,
+                                       "budget_bytes", sample.budget,
+                                       "resource_bytes", sample.resource_bytes);
+            });
+        if (action.retry) interrupt_frame(action);
+        return !submit_interrupted_;
+    }
+#endif
+
+    void wrap_canvas(SkCanvas* canvas) {
+        canvas_ = std::make_unique<canvas::SkiaCanvas>(canvas, recorder_.get(), retained_layers_);
+#if SK_MILESTONE >= 160
+        if (pressure_.policy.skip_optional_effects()) canvas_->set_gpu_memory_pressure();
+#endif
+    }
+
+#if SK_MILESTONE >= 160
+    void interrupt_frame(::vellum::detail::GraphiteAction action) {
+        last_outcome_ = FrameOutcome::recreate;
+        submit_interrupted_ = true;
+        rebuild_device_ = rebuild_device_ || action.rebuild;
+        clear_gpu_caches_ = true;
+        scene_valid_ = false;
+        if (action.purge && !action.rebuild && recorder_)
+            pressure_.purge(*context_, *recorder_);
+        gpu_runtime::detail::discard_dawn_surface_frame(gpu_);
+    }
+
+    bool context_lost() const {
+        if (gpu_runtime::detail::dawn_surface_device_lost(gpu_)) return true;
+        return context_ && context_->isDeviceLost();
+    }
+
+    bool prepare_graphite() {
+        if (!rebuild_device_ && context_lost()) {
+            const auto action = pressure_.policy.observe(::vellum::detail::GraphiteEvent::device_lost);
+            rebuild_device_ = action.rebuild;
+        }
+        if (rebuild_device_ || clear_gpu_caches_) {
+            canvas_.reset();
+            frame_surface_.reset();
+            scene_surface_.reset();
+            offscreen_surface_.reset();
+            retained_layers_ = canvas::SkiaCanvas::create_retained_layer_store();
+            if (image_provider_) image_provider_->clear();
+            if (recorder_) canvas::ImageFileCache::instance().clear_backend(recorder_.get());
+            clear_gpu_caches_ = false;
+            if (!rebuild_device_ && recorder_ && context_) {
+                pressure_.purge(*context_, *recorder_);
+                create_offscreen_target();
+            }
+        }
+        if (rebuild_device_) {
+            image_provider_.reset();
+            recorder_.reset();
+            context_.reset();
+            if (!gpu_runtime::detail::recreate_dawn_surface_device(gpu_)) return false;
+            rebuild_device_ = false;
+            if (!gpu_.begin_frame()) return false;
+        }
+        if (!recorder_ || !context_) {
+            if (!init()) {
+                recorder_.reset();
+                context_.reset();
+                return false;
+            }
+        }
+        return true;
+    }
+
+    ::vellum::detail::GraphitePressure pressure_;
+    bool submit_interrupted_ = false;
+    bool clean_frame_pending_ = false;
+    bool rebuild_device_ = false;
+    bool clear_gpu_caches_ = false;
+    float offscreen_quality_ = 1.0f;
+#endif
+
     // Graphite finished-with-stats callback. Fires on the thread pumping GPU
     // completion (render thread, via Context::submit) once the GPU finishes
     // the recording. Stores the elapsed time (ns) into the cross-thread
@@ -722,6 +924,7 @@ private:
     // Persistent-scene target. When persistent_scene_ is on, the frame is
     // drawn here and RETAINED across frames; end_frame blits it to the drawable.
     bool persistent_scene_ = false;
+    bool scene_valid_ = false;
     sk_sp<SkSurface> scene_surface_;
 
     // Cacheable layer textures belong to the renderer, not the short-lived
@@ -767,8 +970,17 @@ private:
             return;
         }
 
-        int pixel_w = static_cast<int>(width_ * scale_);
-        int pixel_h = static_cast<int>(height_ * scale_);
+        float target_scale = scale_;
+#if SK_MILESTONE >= 160
+        offscreen_quality_ = pressure_.policy.offscreen_scale();
+        target_scale *= offscreen_quality_;
+#endif
+        int pixel_w = static_cast<int>(width_ * target_scale);
+        int pixel_h = static_cast<int>(height_ * target_scale);
+#if SK_MILESTONE >= 160
+        if (width_ > 0 && pixel_w == 0) pixel_w = 1;
+        if (height_ > 0 && pixel_h == 0) pixel_h = 1;
+#endif
 
         SkImageInfo info = SkImageInfo::MakeN32Premul(pixel_w, pixel_h);
         const SkSurfaceProps props = surface_props();
@@ -777,8 +989,8 @@ private:
         if (offscreen_surface_)
             ++render_target_allocations_;
 
-        if (offscreen_surface_ && scale_ != 1.0f) {
-            offscreen_surface_->getCanvas()->scale(scale_, scale_);
+        if (offscreen_surface_ && target_scale != 1.0f) {
+            offscreen_surface_->getCanvas()->scale(target_scale, target_scale);
         }
     }
 
@@ -793,10 +1005,19 @@ private:
     // scale (1001 px at 1.5x against 667 × 1.5), and a scene derived from the
     // logical size would leave the drawable's last column unpainted.
     void create_scene_target() {
+        scene_valid_ = false;
         if (!recorder_) return;
 
-        int pixel_w = static_cast<int>(width_ * scale_);
-        int pixel_h = static_cast<int>(height_ * scale_);
+        float target_scale = scale_;
+#if SK_MILESTONE >= 160
+        if (!gpu_.has_surface()) target_scale *= pressure_.policy.offscreen_scale();
+#endif
+        int pixel_w = static_cast<int>(width_ * target_scale);
+        int pixel_h = static_cast<int>(height_ * target_scale);
+#if SK_MILESTONE >= 160
+        if (width_ > 0 && pixel_w == 0) pixel_w = 1;
+        if (height_ > 0 && pixel_h == 0) pixel_h = 1;
+#endif
         if (gpu_.has_surface() && gpu_.width() > 0 && gpu_.height() > 0) {
             pixel_w = static_cast<int>(gpu_.width());
             pixel_h = static_cast<int>(gpu_.height());
@@ -811,7 +1032,7 @@ private:
 
         SkCanvas* c = scene_surface_->getCanvas();
         c->clear(SK_ColorTRANSPARENT);
-        if (scale_ != 1.0f) c->scale(scale_, scale_);
+        if (target_scale != 1.0f) c->scale(target_scale, target_scale);
     }
 
     // Wrap the current presentable drawable and record a 1:1 device-pixel blit
@@ -887,6 +1108,7 @@ private:
     }
 
     FrameOutcome finish_frame(FrameOutcome outcome) {
+        if (!frame_reached_output(outcome)) scene_valid_ = false;
         last_outcome_ = outcome;
         return outcome;
     }

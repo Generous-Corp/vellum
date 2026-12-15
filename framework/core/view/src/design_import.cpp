@@ -2887,7 +2887,7 @@ BorderShorthand parse_border_shorthand(const std::string& value) {
         if (!out.width && !t.empty() &&
             (std::isdigit(static_cast<unsigned char>(t[0])) || t[0] == '.')) {
             char* end = nullptr;
-            const float v = std::strtof(t.c_str(), &end);
+            const float v = c_strtof(t.c_str(), &end);
             if (end != t.c_str()) {
                 const std::string unit = choc::text::toLowerCase(std::string(end));
                 if (unit.empty() || unit == "px") { out.width = v; continue; }

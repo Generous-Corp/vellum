@@ -118,6 +118,14 @@ vellum_add_framework_test(stationary-hover
     SOURCES stationary_hover_test.cpp
     UNITS Vellum::MirrorView_core)
 
+vellum_add_framework_test(design-import-locale
+    SOURCES design_import_locale_test.cpp
+    UNITS Vellum::MirrorView_core)
+
+vellum_add_framework_test(text-shaper-break-anywhere
+    SOURCES text_shaper_break_anywhere_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 # The press, motion and release routing the SDL window host runs, without a
 # window.
 vellum_add_framework_test(host-pointer-session
@@ -149,6 +157,14 @@ vellum_add_framework_test(render-surface-logic
 target_include_directories(vellum-framework-render-surface-logic-test PRIVATE
     "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
 
+# The render unit's runtime hooks name the GPU device layer's environment
+# variables with Vellum's prefix.
+vellum_add_framework_test(gpu-environment-variables
+    SOURCES gpu_environment_variables_test.cpp
+    UNITS Vellum::MirrorRender_2d)
+target_include_directories(vellum-framework-gpu-environment-variables-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+
 # SkpFrameCapture records a frame and serializes a .skp without a GPU.
 vellum_add_framework_test(skp-capture
     SOURCES skp_capture_test.cpp
@@ -167,6 +183,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "${PROJECT_SOURCE_DIR}/framework/core/render/src")
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES canvas_raster_parity_test.cpp)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    vellum_add_framework_test(screenshot-orientation
+        SOURCES screenshot_orientation_test.mm
+        UNITS Vellum::MirrorView_core)
+    # The test decodes the encoded PNG with ImageIO.
+    target_link_libraries(vellum-framework-screenshot-orientation-test PRIVATE
+        "-framework ImageIO" "-framework CoreGraphics" "-framework Foundation")
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES screenshot_orientation_test.mm)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
@@ -966,6 +993,16 @@ else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES ${_vellum_linux_host_sources})
 endif()
 
+# Linux host logic with no platform dependency: the AT-SPI role/state tables and
+# the X11 resize-echo filter are constants and serial arithmetic, so they run
+# everywhere and a regression shows on the first platform that builds.
+vellum_add_framework_test(atspi-mapping
+    SOURCES atspi_mapping_test.cpp
+    UNITS Vellum::MirrorView_core)
+vellum_add_framework_test(x11-resize-echo
+    SOURCES x11_resize_echo_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 # The cross-platform accessibility tree snapshot and the platform provider seam.
 vellum_add_framework_test(accessibility-tree
     SOURCES accessibility_tree_test.cpp
@@ -1067,6 +1104,21 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         UNITS Vellum::MirrorFoundation)
     target_link_libraries(vellum-framework-native-dialog-delivery-test PRIVATE "-framework CoreFoundation")
     set_tests_properties(vellum.framework.native-dialog-delivery PROPERTIES TIMEOUT 15)
+
+    vellum_add_framework_test(child-process-input-session
+        SOURCES child_process_input_session_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    set_tests_properties(vellum.framework.child-process-input-session PROPERTIES TIMEOUT 120)
+
+    # Compiles its own copy of the durable file replacement so it can read the
+    # drive-cache flush counter the implementation keeps for tests.
+    vellum_add_framework_test(durable-file-replacement
+        SOURCES durable_file_replacement_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    target_sources(vellum-framework-durable-file-replacement-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/runtime/src/durable_file_replacement.cpp")
+    target_include_directories(vellum-framework-durable-file-replacement-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/runtime/src")
 
     # A live WKWebView driven by the main run loop, never placed in a window.
     vellum_add_framework_test(web-view
@@ -1176,6 +1228,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         main_thread_timer_test.mm native_dialog_delivery_test.cpp
+        durable_file_replacement_test.cpp
         macos_accessibility_roles_test.mm macos_text_accessibility_test.mm
         macos_window_host_accessibility_test.mm
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm

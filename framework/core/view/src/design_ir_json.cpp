@@ -13,6 +13,7 @@
 
 #include "design_binding_metadata.hpp"
 #include "design_import_internal.hpp"
+#include "design_ir_helpers.hpp"
 #include "design_ir_json_primitives.hpp"
 
 #include <choc/text/choc_JSON.h>
@@ -151,7 +152,7 @@ bool bxsh_parse_length(const std::string& tok, float& out) {
     if (n.empty()) return false;
     try {
         size_t pos = 0;
-        float v = std::stof(n, &pos);
+        float v = c_stof(n, &pos);
         if (pos != n.size()) return false;
         out = v;
         return true;

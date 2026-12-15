@@ -850,6 +850,7 @@ bool script_bytecode_cached(const std::string& source) {
 
 class QuickJsEngine final : public JsEngine {
 public:
+    ~QuickJsEngine() override;
     QuickJsEngine() {
         auto backend = std::make_unique<qjs::QuickJSContext>();
         backend_ = backend.get();
@@ -1062,6 +1063,8 @@ private:
             });
     }
 };
+
+QuickJsEngine::~QuickJsEngine() = default;
 
 std::unique_ptr<JsEngine> create_quickjs_engine() {
     return std::make_unique<QuickJsEngine>();

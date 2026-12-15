@@ -185,21 +185,31 @@ def evaluate(queue_runs: list[dict[str, Any]], main_runs: list[dict[str, Any]],
     """The three alarms over completed queue runs and completed pushes to main."""
     cache: dict[int, list[dict[str, Any]]] = {}
 
-    def jobs(run: dict[str, Any]) -> list[dict[str, Any]]:
-        if run["id"] not in cache:
-            cache[run["id"]] = jobs_of(run["id"])
-        return cache[run["id"]]
+    def jobs(run_id: int) -> list[dict[str, Any]]:
+        if run_id not in cache:
+            cache[run_id] = jobs_of(run_id)
+        return cache[run_id]
 
     stopped = [run for run in queue_runs
-               if run.get("conclusion") == "failure" and stopped_destroyed_group(jobs(run))]
+               if run.get("conclusion") == "failure" and stopped_destroyed_group(jobs(run["id"]))]
     decided = [run for run in queue_runs if run.get("conclusion") == "success"
                or (run.get("conclusion") == "failure" and run not in stopped)]
     ejected = [run for run in decided if run["conclusion"] == "failure"]
     escapes: list[str] = []
-    for run in [*ejected, *(r for r in main_runs if r.get("conclusion") == "failure")]:
-        found = gpu_only_failures(jobs(run))
-        if found:
-            escapes.append(f"run {run['id']}: {found[0]}")
+    main_breaks: set[str] = set()
+    for run in main_runs:
+        if run.get("conclusion") != "failure":
+            continue
+        for failure in gpu_only_failures(jobs(run["id"])):
+            if failure not in main_breaks:
+                escapes.append(f"run {run['id']}: {failure}")
+                main_breaks.add(failure)
+    # A queue entry that fails exactly what main already reported fails for
+    # a cause the entry did not introduce, so it adds no second alert.
+    for run in ejected:
+        for failure in gpu_only_failures(jobs(run["id"])):
+            if failure not in main_breaks:
+                escapes.append(f"run {run['id']}: {failure}")
     alarms = []
     if len(ejected) > 1:
         alarms.append(f"{len(ejected)} queue entries were ejected in the window (limit 1)")

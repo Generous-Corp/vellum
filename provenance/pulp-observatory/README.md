@@ -249,6 +249,14 @@ need a ruling (schema, API, security, P0). Within four hours it is marked
 urgent and a comment names the lanes. It closes once nothing is near its deadline. It only warns:
 the overdue failure above is unchanged.
 
+The same hourly run keeps a second issue, "Observatory events need an owner
+ruling before their deadline", with the `owner-decision` label. It lists every
+pending event that still carries the receiver's default "Human classification
+required" rationale once 75% of its classification window has passed (a person
+never reviewed it) and that is not yet overdue, mentions the owner, and gives
+the one line that rules each event: `classify <event id> <disposition>`. It
+closes once none remains. An event that goes overdue moves to the overdue issue.
+
 `verify` judges health at a point in time. The committed report is rebuilt at
 the cursor's `reconciled_at`, the time it describes, to prove it is not stale;
 the health budgets are judged at `--now`, which defaults to the current time,

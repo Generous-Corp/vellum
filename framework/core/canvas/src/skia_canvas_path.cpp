@@ -189,7 +189,7 @@ uint64_t next_layer_id() {
 
 /// Largest offscreen layer we will allocate, per axis. A layer bounds fed in
 /// from a broken layout pass (or a hostile design import) can otherwise ask
-/// for a multi-gigabyte surface.
+/// for a multi-gigabyte surface. A larger extent is refused, not shrunk.
 constexpr int kMaxLayerDimension = 8192;
 
 // The fill type goes to SkPathBuilder's CONSTRUCTOR, not to `setFillType()` —
@@ -426,10 +426,20 @@ Canvas::LayerHandle SkiaCanvas::begin_layer(Rect2D bounds, bool cacheable) {
     if (!(sx > 0.0f) || !std::isfinite(sx)) sx = 1.0f;
     if (!(sy > 0.0f) || !std::isfinite(sy)) sy = 1.0f;
 
-    const int pw = std::clamp(
-        static_cast<int>(std::ceil(bounds.width * sx)), 1, kMaxLayerDimension);
-    const int ph = std::clamp(
-        static_cast<int>(std::ceil(bounds.height * sy)), 1, kMaxLayerDimension);
+    // The layer is allocated at device size and replayed into its logical
+    // bounds, so an extent the surface cannot hold would be clipped while the
+    // bounds still claim the full size. Refuse it (and any extent that is not a
+    // finite number) before the integer conversion; the caller paints direct.
+    if (!std::isfinite(bounds.x) || !std::isfinite(bounds.y) || !std::isfinite(bounds.width) ||
+        !std::isfinite(bounds.height))
+        return LayerHandle{};
+    const double device_w = std::ceil(static_cast<double>(bounds.width) * sx);
+    const double device_h = std::ceil(static_cast<double>(bounds.height) * sy);
+    if (!(device_w >= 1.0) || !(device_h >= 1.0) || device_w > kMaxLayerDimension ||
+        device_h > kMaxLayerDimension)
+        return LayerHandle{};
+    const int pw = static_cast<int>(device_w);
+    const int ph = static_cast<int>(device_h);
 
     const SkImageInfo info =
         SkImageInfo::MakeN32Premul(pw, ph, canvas_->imageInfo().refColorSpace());

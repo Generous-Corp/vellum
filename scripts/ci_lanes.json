@@ -68,6 +68,14 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_check_no_root_next.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/check_no_root_next.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_flake_exoneration.py",
         "isolated": true
       },
@@ -617,6 +625,9 @@
         "script": "scripts/test_ci_runner_policy.py"
       },
       {
+        "script": "scripts/test_offgate_report.py"
+      },
+      {
         "script": "scripts/test_select_reusable_gpu_proof.py"
       },
       {
@@ -640,6 +651,10 @@
       },
       {
         "script": "scripts/test_renderer_platform_evidence.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_macho_reader.py",
         "isolated": true
       },
       {

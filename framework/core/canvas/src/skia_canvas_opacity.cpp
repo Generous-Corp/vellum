@@ -70,6 +70,17 @@ void SkiaCanvas::push_layer(float x, float y, float w, float h,
                             Canvas::BlendMode mode,
                             sk_sp<SkImageFilter> image_filter,
                             bool force_non_opaque) {
+#if SK_MILESTONE >= 160
+    if (omit_optional_effects_) {
+        image_filter.reset();
+        blur_radius = 0.0f;
+        force_non_opaque = false;
+        if (opacity >= 1.0f && mode == Canvas::BlendMode::normal) {
+            save();
+            return;
+        }
+    }
+#endif
     SkRect bounds = SkRect::MakeXYWH(x, y, w, h);
     SkPaint layer_paint;
     if (opacity < 1.0f) {
@@ -137,6 +148,12 @@ void SkiaCanvas::save_layer_with_bloom(float x, float y, float w, float h,
                                        float radius) {
     if (!canvas_) { save(); return; }
 
+#if SK_MILESTONE >= 160
+    if (omit_optional_effects_) {
+        save();
+        return;
+    }
+#endif
     const float denom = std::max(1.0f - threshold, 0.05f);
     const float g = intensity / denom;
     const float bias = -threshold * g;
@@ -385,6 +402,12 @@ void SkiaCanvas::save_layer_with_filters(float x, float y, float w, float h,
                                           const FilterChainEntry* chain,
                                           int count) {
     if (!canvas_) { save(); return; }
+#if SK_MILESTONE >= 160
+    if (omit_optional_effects_) {
+        push_layer(x, y, w, h, opacity, 0.0f, Canvas::BlendMode::normal, nullptr);
+        return;
+    }
+#endif
     bool reduces_coverage = false;
     auto composed = compose_css_filter_chain(chain, count, reduces_coverage);
     push_layer(x, y, w, h, opacity, /*blur=*/0.0f, Canvas::BlendMode::normal,
@@ -403,6 +426,12 @@ void SkiaCanvas::save_layer_with_shader_effect(float x, float y,
                                                const std::string& effect_name,
                                                float intensity) {
     if (!canvas_) { save(); return; }
+#if SK_MILESTONE >= 160
+    if (omit_optional_effects_) {
+        save();
+        return;
+    }
+#endif
     // The RuntimeShader image filter runs in the layer's DEVICE space, so its
     // main(float2 coord) sees device pixels. Feed the effect the device-space
     // resolution (logical size x CTM scale) so position-dependent effects
