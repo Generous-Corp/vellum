@@ -1579,6 +1579,79 @@ class TracingSelectorTests(unittest.TestCase):
         self.assertEqual(self.select(event="merge_group"), "true")
 
 
+def python_reach(entries: list[str]) -> set[str]:
+    """Repository Python files the entry scripts can load, following file names they spell.
+
+    Over-approximates: a name in a comment counts. A file the scripts load
+    without spelling its name would be missed, so this guards drift rather
+    than proving completeness.
+    """
+    found: set[str] = set()
+    todo = list(entries)
+    while todo:
+        relative = todo.pop()
+        if relative in found:
+            continue
+        found.add(relative)
+        path = ROOT / relative
+        text = path.read_text(encoding="utf-8")
+        names = set(re.findall(r"[\"']([A-Za-z0-9_./-]+\.py)[\"']", text))
+        names |= {f"{name}.py" for name in re.findall(r"(?m)^\s*(?:import|from) ([a-z_][a-z0-9_]*)", text)}
+        for name in sorted(names):
+            for candidate in (path.parent / name, ROOT / "tools/mirror" / name,
+                              ROOT / "tools/provenance" / name, ROOT / "scripts" / name, ROOT / name):
+                if candidate.is_file():
+                    todo.append(candidate.relative_to(ROOT).as_posix())
+                    break
+    return found
+
+
+class ReviewGeneratedPathsTests(unittest.TestCase):
+    """The base config's generated paths must stay provable by the step they name."""
+
+    def setUp(self) -> None:
+        import tomllib
+        with open(ROOT / ".shipyard/config.toml", "rb") as handle:
+            self.declared = tomllib.load(handle).get("review", {}).get("generated_paths", [])
+        self.assertTrue(self.declared)
+
+    def test_each_path_is_a_manifest_of_an_indexed_record(self) -> None:
+        index = json.loads((ROOT / "provenance/framework/platforms/index.json").read_text(encoding="utf-8"))
+        for entry in self.declared:
+            with self.subTest(path=entry["path"]):
+                match = re.fullmatch(r"provenance/framework/platforms/([a-z0-9-]+)/([a-z0-9-]+)\.json", entry["path"])
+                self.assertIsNotNone(match)
+                key, unit = match.groups()
+                self.assertNotEqual(unit, "record")
+                record = json.loads((ROOT / index["platforms"][key]).read_text(encoding="utf-8"))
+                self.assertIn(unit, [row["name"] for row in record["units"]])
+
+    def test_the_proof_step_downloads_and_compares_the_pulp_export(self) -> None:
+        doc = load_workflow_strict((WORKFLOWS / "provenance.yml").read_text(encoding="utf-8"))
+        job = next(body for body in doc["jobs"].values() if body.get("name") == "forbidden-deps")
+        for entry in self.declared:
+            with self.subTest(path=entry["path"]):
+                self.assertEqual(entry["proof_check"], "forbidden-deps")
+                steps = [step for step in job["steps"] if step.get("name") == entry["proof_step"]]
+                self.assertEqual(len(steps), 1)
+                self.assertIn("tools/provenance/verify_extraction.py", steps[0]["run"])
+                self.assertEqual(steps[0]["env"]["VELLUM_REQUIRE_PLATFORM_EXPORT_ARTIFACT"], "1")
+
+    def test_proof_inputs_name_everything_the_job_runs_to_reach_the_step(self) -> None:
+        doc = load_workflow_strict((WORKFLOWS / "provenance.yml").read_text(encoding="utf-8"))
+        job = next(body for body in doc["jobs"].values() if body.get("name") == "forbidden-deps")
+        for entry in self.declared:
+            with self.subTest(path=entry["path"]):
+                steps = job["steps"]
+                last = next(i for i, step in enumerate(steps) if step.get("name") == entry["proof_step"])
+                runs = "\n".join(str(step.get("run", "")) for step in steps[:last + 1])
+                scripts = sorted(set(re.findall(r"(?:tools|scripts)/[A-Za-z0-9_./-]+\.py", runs)))
+                needed = python_reach(scripts) | {".github/workflows/provenance.yml"}
+                self.assertEqual(sorted(needed - set(entry["proof_inputs"])), [])
+                for path in entry["proof_inputs"]:
+                    self.assertTrue((ROOT / path).is_file(), path)
+
+
 class RunnerPolicyTests(unittest.TestCase):
     def test_only_trusted_default_branch_code_can_publish_sdk_releases(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
