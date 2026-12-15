@@ -3781,12 +3781,68 @@ class LfWritesOnWindowsTest(unittest.TestCase):
 
 class CmakePathTest(unittest.TestCase):
     def test_windows_paths_use_forward_slashes_in_any_shape(self) -> None:
-        self.assertEqual(mp.cmake_path("D:\\a\\vellum\\x.cpp"), '"D:/a/vellum/x.cpp"')
-        self.assertEqual(mp.cmake_path("\\\\host\\share\\x.cpp"), '"//host/share/x.cpp"')
-        self.assertEqual(mp.cmake_path("framework\\core\\x.cpp"), '"framework/core/x.cpp"')
+        with mock.patch.object(mp, "HOST_IS_WINDOWS", True):
+            self.assertEqual(mp.cmake_path("D:\\a\\vellum\\x.cpp"), '"D:/a/vellum/x.cpp"')
+            self.assertEqual(mp.cmake_path("\\\\host\\share\\x.cpp"), '"//host/share/x.cpp"')
+            self.assertEqual(mp.cmake_path("framework\\core\\x.cpp"), '"framework/core/x.cpp"')
+
+    def test_a_posix_path_with_a_backslash_is_refused_not_rewritten(self) -> None:
+        with mock.patch.object(mp, "HOST_IS_WINDOWS", False):
+            with self.assertRaises(mp.PlanError):
+                mp.cmake_path("/work/cache\\pinned/x.cpp")
+            self.assertEqual(mp.cmake_path("/work/cache/pinned/x.cpp"), '"/work/cache/pinned/x.cpp"')
 
     def test_control_quote_stays_generic_and_escapes_a_regular_expression(self) -> None:
         self.assertEqual(mp.cmake_quote("/gpu_surface\\.hpp$"), '"/gpu_surface\\\\.hpp\\$"')
+
+
+class WriteCmakePathsTest(unittest.TestCase):
+    """The writer, not only the helper, converts every path it emits."""
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.fixture = Fixture(Path(self.temporary.name))
+        mp.BUILD_INFO_INPUTS[EXPORT_ID] = {"version": "1.2.3"}
+
+    def tearDown(self) -> None:
+        mp.BUILD_INFO_INPUTS.pop(EXPORT_ID, None)
+        self.temporary.cleanup()
+
+    def windows_plan(self) -> dict:
+        plan = self.fixture.plan()
+        def win(path: str) -> str:
+            return path.replace("/", "\\")
+        for key in ("receipt", "source_dir", "build_info_dir"):
+            plan[key] = "D:\\a\\vellum\\" + win(plan[key].lstrip("/"))
+        for unit in plan["units"]:
+            for target in unit["targets"]:
+                target["sources"] = [win(s) for s in target["sources"]]
+                target["include_dirs"] = [win(i) for i in target["include_dirs"]]
+        return plan
+
+    def test_sources_and_include_dirs_are_forward_slash_from_a_windows_host(self) -> None:
+        plan = self.windows_plan()
+        output = Path(self.temporary.name) / "win.cmake"
+        with mock.patch.object(mp, "HOST_IS_WINDOWS", True):
+            mp.write_cmake(plan, output)
+        text = output.read_text()
+        self.assertNotIn("\\", text.replace("\\$", "").replace("\\\\.", ""))
+        target = plan["units"][0]["targets"][0]
+        for source in target["sources"]:
+            self.assertIn(f'    "{source.replace(chr(92), "/")}"', text)
+        for include in target["include_dirs"]:
+            if "@VELLUM_MIRROR_BINARY_DATA_DIR@" not in include:
+                self.assertIn(f'    "{include.replace(chr(92), "/")}"', text)
+        self.assertIn(f'set(VELLUM_MIRROR_RECEIPT "{plan["receipt"].replace(chr(92), "/")}")', text)
+
+    def test_a_posix_plan_with_a_backslash_writes_nothing(self) -> None:
+        plan = self.fixture.plan()
+        plan["units"][0]["targets"][0]["sources"][0] += "\\x"
+        output = Path(self.temporary.name) / "posix.cmake"
+        with mock.patch.object(mp, "HOST_IS_WINDOWS", False):
+            with self.assertRaises(mp.PlanError):
+                mp.write_cmake(plan, output)
+        self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":

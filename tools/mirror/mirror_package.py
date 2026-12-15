@@ -2215,14 +2215,27 @@ def cmake_quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'
 
 
+# Whether the filesystem that supplied the plan's paths separates them with a
+# backslash. A test sets it to model the other host.
+HOST_IS_WINDOWS = os.name == "nt"
+
+
 def cmake_path(value: str) -> str:
     """A filesystem path as a quoted CMake string, with forward slashes.
 
     CMake reads a backslash in an unquoted list element as an escape, and a
     Windows host's paths (drive, UNC or relative) reach add_library() that way,
     so every path the plan writes goes through here and not cmake_quote.
+
+    The separator is converted by the filesystem that supplied the path. On a
+    POSIX host a backslash is a filename character, and CMake cannot write it
+    in a path, so the plan is refused instead of naming a different directory.
     """
-    return cmake_quote(value.replace("\\", "/"))
+    if "\\" in value:
+        if not HOST_IS_WINDOWS:
+            raise PlanError(f"a path with a backslash cannot be written to the CMake plan: {value!r}")
+        value = value.replace("\\", "/")
+    return cmake_quote(value)
 
 
 def cmake_path_list(name: str, values: list[str]) -> list[str]:
