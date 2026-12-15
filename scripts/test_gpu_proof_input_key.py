@@ -174,11 +174,16 @@ class ShadowStepTests(unittest.TestCase):
         self.assertIn('git show "$base:scripts/gpu_proof_input_key.py"', self.step)
         self.assertNotIn("python3 -I scripts/gpu_proof_input_key.py", self.step)
 
-    def test_only_a_successful_queue_or_main_run_counts_as_a_receipt(self):
-        self.assertIn('.conclusion == "success"', self.step)
-        self.assertIn('startswith("gh-readonly-queue/main/")', self.step)
-        self.assertIn('.event == "push" and .head_branch == "main"', self.step)
-        self.assertIn('.path == ".github/workflows/gpu-macos.yml"', self.step)
+    def test_only_a_landed_fresh_first_attempt_counts_as_trusted(self):
+        for rule in ('r["conclusion"] == "success"', 'r["run_attempt"] == 1',
+                     'r["head_repo"] == repo', 'timedelta(hours=24)',
+                     'r["head_branch"].startswith("gh-readonly-queue/main/")',
+                     'r["event"] == "push" and r["head_branch"] == "main"',
+                     '"merge-base", "--is-ancestor"',
+                     'r["path"] == ".github/workflows/gpu-macos.yml"'):
+            self.assertIn(rule, self.step)
+        # Pull-request runs are measured in their own tiers, never trusted.
+        self.assertIn('tier = "same_pr" if pr_head', self.step)
 
     def test_only_the_key_upload_reads_the_shadow_outputs(self):
         upload = "      - name: Upload the GPU test input key (shadow)\n"
