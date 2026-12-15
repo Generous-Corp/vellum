@@ -48,6 +48,12 @@ class GpuRuntimeWindowsSourcesTest(unittest.TestCase):
             if re.search(r"(?<![\w:])(?:setenv|unsetenv)\(", text) and "_putenv_s" not in text:
                 self.fail(f"{path.relative_to(REPO)} calls setenv without a Windows shim")
 
+    def test_the_dawn_target_links_the_windows_libraries_dawn_d3d12_needs(self) -> None:
+        text = (GPU_RUNTIME / "cmake" / "GpuRuntimeDawn.cmake").read_text(encoding="utf-8")
+        branch = re.search(r"elseif\(WIN32\)(.*?)endif\(\)", text, re.S)
+        self.assertIsNotNone(branch, "no WIN32 link branch on the Dawn target")
+        self.assertRegex(branch.group(1), r"INTERFACE_LINK_LIBRARIES\s+dxguid onecore")
+
     def test_the_windows_surface_names_the_wide_module_call_and_includes_windows_h(self) -> None:
         text = (GPU_RUNTIME / "src" / "gpu_surface_dawn.cpp").read_text(encoding="utf-8")
         self.assertNotRegex(text, r"\bGetModuleHandle\(")
