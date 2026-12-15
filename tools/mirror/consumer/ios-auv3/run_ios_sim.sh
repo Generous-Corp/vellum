@@ -24,5 +24,11 @@ xcrun simctl boot "$udid" 2>/dev/null || true
 xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1 || { echo "skip: simulator failed to boot"; exit 77; }
 bid=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist" 2>/dev/null) \
     || { echo "error: no CFBundleIdentifier in $app"; exit 1; }
-xcrun simctl install "$udid" "$app" || { echo "error: simctl install failed"; exit 1; }
+[ -n "$bid" ] || { echo "error: empty CFBundleIdentifier in $app"; exit 1; }
+xcrun simctl install "$udid" "$app" || {
+    echo "error: simctl install failed"
+    # What simctl refused, for the log of a failed run.
+    ls -l "$app"; plutil -p "$app/Info.plist"
+    exit 1
+}
 xcrun simctl launch --console-pty --wait-for-exit "$udid" "$bid" "$@"
