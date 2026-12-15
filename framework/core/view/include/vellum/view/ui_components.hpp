@@ -61,11 +61,9 @@ public:
     // on the vtable load — exact crash signature in the issue). Clears BOTH the
     // root-owned slot (S11, non-allocating) and the process-global shim mirror.
     // Pattern matches `~View()` for `active_overlay_` / `focused_input_`.
-    ~ComboBox() override {
-        if (RootInteractionState* s = existing_interaction(); s && s->active_popup == this)
-            s->active_popup = nullptr;
-        if (active_popup_ == this) active_popup_ = nullptr;
-    }
+    // Out of line: it reads the static mirror, and a Windows DLL cannot let an
+    // inline body in a consumer touch that data without a dllimport declaration.
+    ~ComboBox() override;
 
     /// Publishes the currently-selected item into access_value: the selected
     /// text IS a combo box's accessible value (what NSAccessibility /
