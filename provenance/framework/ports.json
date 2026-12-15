@@ -1482,9 +1482,10 @@
       "pulp_path": "core/render/src/gpu_readback.cpp",
       "pulp_commits": [
         "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
-        "31829c27eeafaface56831aa38c9a7b5c62892c9"
+        "31829c27eeafaface56831aa38c9a7b5c62892c9",
+        "2127ecd31b93d0f53785cab60c81b4cd4a28fdf8"
       ],
-      "framework_blob": "d638f2d9589b856886ae51908c6fbc691476c5ad",
+      "framework_blob": "5b237d06a435eb067a04119de20f43cbdbb8df07",
       "platforms": [
         "linux-x64",
         "linux-arm64",
