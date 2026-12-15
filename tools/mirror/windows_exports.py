@@ -39,13 +39,20 @@ INTERNAL_PREFIXES = (
 INTERNAL_NAMES = {"main", "wmain", "WinMain", "wWinMain", "DllMain", "_DllMainCRTStartup"}
 
 
-def parse_symbols(dump: str) -> tuple[set[str], set[str]]:
-    """The exportable (functions, data) a `dumpbin /symbols` listing defines."""
+def parse_symbols(dump: str, only_prefix: str = "") -> tuple[set[str], set[str]]:
+    """The exportable (functions, data) a `dumpbin /symbols` listing defines.
+
+    With `only_prefix`, only names starting with it are kept: a C API archive
+    (Dawn's wgpu* entry points) is scanned for its public prefix, not for every
+    internal C++ symbol the archive defines.
+    """
     functions: set[str] = set()
     data: set[str] = set()
     for match in SYMBOL.finditer(dump):
         name = match.group("name")
         if name in INTERNAL_NAMES or name.startswith(INTERNAL_PREFIXES):
+            continue
+        if only_prefix and not name.startswith(only_prefix):
             continue
         (functions if match.group("function") else data).add(name)
     return functions, data
@@ -81,7 +88,10 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--library", required=True)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--reserve", type=int, default=0, help="export slots held for symbols outside the list")
-    parser.add_argument("archives", nargs="+")
+    parser.add_argument("--c-api-prefix", default="", help="keep only this symbol prefix from --c-api-archive")
+    parser.add_argument("--c-api-archive", action="append", default=[],
+                        help="an archive scanned only for symbols with --c-api-prefix (repeatable)")
+    parser.add_argument("archives", nargs="*")
     args = parser.parse_args(argv)
     functions: set[str] = set()
     data: set[str] = set()
@@ -89,6 +99,14 @@ def main(argv: list[str]) -> int:
         found_functions, found_data = parse_symbols(dump(args.dumpbin, archive))
         functions |= found_functions
         data |= found_data
+    if args.c_api_archive and not args.c_api_prefix:
+        raise ValueError("--c-api-archive needs --c-api-prefix, or it would export every internal symbol")
+    for archive in args.c_api_archive:
+        found_functions, found_data = parse_symbols(dump(args.dumpbin, archive), args.c_api_prefix)
+        functions |= found_functions
+        data |= found_data
+    if not (args.archives or args.c_api_archive):
+        raise ValueError("no archive to scan")
     text = render_def(args.library, functions, data, args.reserve)
     with args.output.open("w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)

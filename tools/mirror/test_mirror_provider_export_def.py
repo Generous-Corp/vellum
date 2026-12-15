@@ -12,7 +12,7 @@ MIRROR = Path(__file__).resolve().parent
 FUNCTIONS = (MIRROR / "VellumWindowsExports.cmake").as_posix()
 
 
-def configure(body: str) -> tuple[subprocess.CompletedProcess, str]:
+def configure(body: str, extra: str = "") -> tuple[subprocess.CompletedProcess, str]:
     """Configure a scratch project that runs `body`; return the result and the export generator's command lines."""
     root = Path(tempfile.mkdtemp(prefix="provider-def-"))
     try:
@@ -24,7 +24,7 @@ def configure(body: str) -> tuple[subprocess.CompletedProcess, str]:
             "include(\"" + FUNCTIONS + "\")\n"
             "set(Python3_EXECUTABLE python3)\nset(VELLUM_DUMPBIN dumpbin CACHE FILEPATH \"\")\n"
             "foreach(n unit_a_only unit_b_only shared)\n  add_library(${n} STATIC a.cpp)\nendforeach()\n"
-            "add_library(provider SHARED a.cpp)\n")
+            "add_library(provider SHARED a.cpp)\n" + extra)
         (root / "CMakeLists.txt").write_text(header + body, encoding="utf-8")
         result = subprocess.run(["cmake", "-G", "Unix Makefiles", "-S", str(root), "-B", str(root / "out")],
                                 capture_output=True, text=True, check=False)
@@ -50,6 +50,20 @@ class ProviderExportDefTest(unittest.TestCase):
         for archive in ("libunit_a_only.a", "libunit_b_only.a", "libshared.a"):
             self.assertIn(archive, generated)
         self.assertEqual(generated.count("--reserve 0"), 1)
+
+    def test_dawn_is_scanned_only_for_its_c_api_prefix(self) -> None:
+        result, generated = configure(
+            UNIT_ONE + "vellum_mirror_windows_provider_export_def(provider provider 0 "
+            "C_API_TARGETS dawn_like C_API_PREFIX wgpu)\n", extra="add_library(dawn_like STATIC a.cpp)\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--c-api-prefix wgpu --c-api-archive", generated)
+        self.assertIn("libdawn_like.a", generated)
+
+    def test_without_c_api_targets_no_c_api_option_is_passed(self) -> None:
+        # Control.
+        result, generated = configure(UNIT_ONE + EXPORT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--c-api", generated)
 
     def test_a_provider_list_from_only_the_last_unit_is_caught(self) -> None:
         # Control: dropping the first unit's archives must fail the assertion above.

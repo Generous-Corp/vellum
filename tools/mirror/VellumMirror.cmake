@@ -849,8 +849,16 @@ if(WIN32 AND TARGET vellum-skia-dawn-provider)
     # and the rest). The generated list covers only the whole-archived mirror
     # libraries, so CMake's export-all supplies the provider's own symbols.
     set_target_properties(vellum-skia-dawn-provider PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    # Dawn's wgpu* C entry points live in its own archive, which the provider
+    # links but does not whole-archive; export just those names so the harness
+    # and GPU tests link against the provider (6 unresolved externals each in
+    # hosted run 49662216728).
+    set(_vellum_dawn_c_api)
+    if(TARGET VellumGpuRuntime::Dawn)
+        set(_vellum_dawn_c_api C_API_TARGETS VellumGpuRuntime::Dawn C_API_PREFIX wgpu)
+    endif()
     vellum_mirror_windows_provider_export_def(vellum-skia-dawn-provider
-        "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 0)
+        "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 0 ${_vellum_dawn_c_api})
 endif()
 
 # Service discovery (ServiceBrowser, ServicePublisher and the Bonjour backend
