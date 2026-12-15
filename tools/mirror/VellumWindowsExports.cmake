@@ -7,7 +7,22 @@
 #   vellum_mirror_windows_export_def(<image> <library-name> <reserved> <archive-target>...)
 #
 # <reserved> export slots are held back for symbols the image exports outside
-# the list: 1 for a unit image (its dllexport anchor).
+# the list: 1 for a unit image (its dllexport anchor), 0 for the Skia provider.
+#
+# The Skia provider takes the archives of every Skia unit, so each unit adds
+# its archives with vellum_mirror_windows_provider_collect, and the list is
+# made once with vellum_mirror_windows_provider_export_def.
+function(vellum_mirror_windows_provider_collect)
+    set_property(GLOBAL APPEND PROPERTY VELLUM_PROVIDER_EXPORT_TARGETS ${ARGN})
+endfunction()
+
+function(vellum_mirror_windows_provider_export_def image library_name reserved)
+    get_property(collected GLOBAL PROPERTY VELLUM_PROVIDER_EXPORT_TARGETS)
+    if(collected)
+        list(REMOVE_DUPLICATES collected)
+        vellum_mirror_windows_export_def("${image}" "${library_name}" "${reserved}" ${collected})
+    endif()
+endfunction()
 
 function(vellum_mirror_windows_export_def image library_name reserved)
     set(archives)

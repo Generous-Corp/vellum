@@ -761,6 +761,10 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
                 ${_provider_unit_links})
         endif()
         target_link_libraries(vellum-skia-dawn-provider PRIVATE ${_third_party})
+        # Windows: the provider DLL needs an export list too. Every Skia unit
+        # adds its objects to the one provider, so the list is made once, after
+        # the unit loop, from all of them.
+        vellum_mirror_windows_provider_collect(${_provider_whole})
         # Retain a concrete provider binding in this otherwise empty frontend.
         # Loading the frontend must also load its re-exported provider.
         target_sources("${_library}" PRIVATE
@@ -833,6 +837,21 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
     target_link_libraries("${_library}" INTERFACE Vellum::Value)
     list(APPEND _vellum_mirror_unit_libraries "${_library}")
 endforeach()
+
+if(WIN32 AND TARGET vellum-skia-dawn-provider)
+    # Without an export list the provider DLL has no import library. The
+    # frontend image exports vellum_mirror_forwarding_anchor (unit_anchor.cpp).
+    # The provider holds Skia's Direct3D, WGL and GDI font code and the render
+    # loop's DWM call; as a DLL it must name the import libraries they use
+    # (unresolved at link time in hosted run 49604232236).
+    target_link_libraries(vellum-skia-dawn-provider PRIVATE d3dcompiler opengl32 usp10 dwmapi)
+    # The provider also compiles its own objects (graphics/src: SkiaDawnSurface
+    # and the rest). The generated list covers only the whole-archived mirror
+    # libraries, so CMake's export-all supplies the provider's own symbols.
+    set_target_properties(vellum-skia-dawn-provider PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    vellum_mirror_windows_provider_export_def(vellum-skia-dawn-provider
+        "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 0)
+endif()
 
 # Service discovery (ServiceBrowser, ServicePublisher and the Bonjour backend
 # they install) is its own library on macOS. The backend imports the DNSService API,
