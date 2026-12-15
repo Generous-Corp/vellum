@@ -146,6 +146,7 @@
       "vellum.framework.web-view-header-consumer",
       "vellum.framework.widget-bridge",
       "vellum.framework.widget-bridge-param-model",
+      "vellum.framework.win32-main-thread",
       "vellum.framework.windows-accessibility",
       "vellum.gpu-runtime-artifact-unit",
       "vellum.grouping",
