@@ -764,7 +764,7 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         # Windows: the provider DLL needs an export list too. Every Skia unit
         # adds its objects to the one provider, so the list is made once, after
         # the unit loop, from all of them.
-        list(APPEND _vellum_provider_export_targets ${_provider_whole})
+        vellum_mirror_windows_provider_collect(${_provider_whole})
         # Retain a concrete provider binding in this otherwise empty frontend.
         # Loading the frontend must also load its re-exported provider.
         target_sources("${_library}" PRIVATE
@@ -782,7 +782,7 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
             ${_third_party})
         if(WIN32)
             vellum_mirror_windows_export_def("${_image}"
-                "vellum-mirror-${_vellum_mirror_unit}${VELLUM_RUNTIME_IDENTITY_SUFFIX}" ${_whole})
+                "vellum-mirror-${_vellum_mirror_unit}${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 1 ${_whole})
         endif()
         if(_unit_links)
             target_link_libraries("${_library}" PUBLIC ${_unit_links})
@@ -838,16 +838,15 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
     list(APPEND _vellum_mirror_unit_libraries "${_library}")
 endforeach()
 
-if(WIN32 AND TARGET vellum-skia-dawn-provider AND _vellum_provider_export_targets)
+if(WIN32 AND TARGET vellum-skia-dawn-provider)
     # Without an export list the provider DLL has no import library. The
     # frontend image exports vellum_mirror_forwarding_anchor (unit_anchor.cpp).
-    list(REMOVE_DUPLICATES _vellum_provider_export_targets)
     # The provider holds Skia's Direct3D, WGL and GDI font code and the render
     # loop's DWM call; as a DLL it must name the import libraries they use
     # (unresolved at link time in hosted run 49604232236).
     target_link_libraries(vellum-skia-dawn-provider PRIVATE d3dcompiler opengl32 usp10 dwmapi)
-    vellum_mirror_windows_export_def(vellum-skia-dawn-provider
-        "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" ${_vellum_provider_export_targets})
+    vellum_mirror_windows_provider_export_def(vellum-skia-dawn-provider
+        "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 0)
 endif()
 
 # Service discovery (ServiceBrowser, ServicePublisher and the Bonjour backend

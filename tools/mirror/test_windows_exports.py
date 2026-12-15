@@ -46,10 +46,21 @@ class WindowsExportsTest(unittest.TestCase):
         self.assertEqual(text, we.render_def("unit-image", functions, data))
 
     def test_a_unit_over_the_export_limit_is_refused_not_truncated(self) -> None:
-        names = {f"?f{index}@@YAXXZ" for index in range(we.EXPORT_LIMIT)}
+        names = {f"?f{index}@@YAXXZ" for index in range(we.EXPORT_LIMIT + 1)}
         with self.assertRaises(ValueError):
             we.render_def("big", names, set())
-        we.render_def("fits", set(list(names)[:we.EXPORT_LIMIT - we.ANCHOR_EXPORTS]), set())
+        we.render_def("fits", set(list(names)[:we.EXPORT_LIMIT]), set())
+
+    def test_a_unit_image_holds_one_slot_for_its_anchor_and_the_provider_does_not(self) -> None:
+        names = {f"?f{index}@@YAXXZ" for index in range(we.EXPORT_LIMIT)}
+        we.render_def("provider", names, set())  # no separate export: all 65535 fit
+        with self.assertRaises(ValueError):
+            we.render_def("unit-image", names, set(), reserved=1)
+        we.render_def("unit-image", set(list(names)[:we.EXPORT_LIMIT - 1]), set(), reserved=1)
+
+    def test_a_name_in_both_sets_counts_once(self) -> None:
+        names = {f"?f{index}@@YAXXZ" for index in range(we.EXPORT_LIMIT)}
+        we.render_def("dup", names, set(list(names)[:5]))
 
     def test_an_empty_listing_exports_nothing(self) -> None:
         # Control: this is what WINDOWS_EXPORT_ALL_SYMBOLS gave an image with no objects of its own.
