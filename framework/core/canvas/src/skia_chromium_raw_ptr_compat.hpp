@@ -45,4 +45,12 @@ class RawPtrBackupRefImpl {
     static void ReleaseInternal(std::uintptr_t address);
 };
 
+// The explicit specializations the shim defines are declared here, before any
+// use, so every translation unit that includes this header sees them and none
+// implicitly instantiates the (undefined) primary members.
+template <>
+void RawPtrBackupRefImpl<false>::AcquireInternal(std::uintptr_t);
+template <>
+void RawPtrBackupRefImpl<false>::ReleaseInternal(std::uintptr_t);
+
 }  // namespace base::internal

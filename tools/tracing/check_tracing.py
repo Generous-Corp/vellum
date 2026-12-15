@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -184,18 +185,55 @@ def framework_compiles(ninja_text: str) -> list[tuple[str, str]]:
         if not source:
             continue
         defines = re.search(r"^\s*DEFINES = (.*)$", edge, re.MULTILINE)
-        found.append((source.group("source"), defines.group(1) if defines else ""))
+        flags = re.search(r"^\s*FLAGS = (.*)$", edge, re.MULTILINE)
+        # The compiler sees DEFINES and then FLAGS, so a later -U or -D in the
+        # flags overrides the generated definitions; keep both, in that order.
+        arguments = " ".join(part.group(1) for part in (defines, flags) if part and part.group(1))
+        found.append((source.group("source"), arguments))
     return found
 
 
-def untraced_compiles(compiles: list[tuple[str, str]]) -> list[str]:
-    """The framework sources whose generated compile definitions lack PULP_TRACING_ENABLED=1.
+def macro_state(arguments: str, name: str) -> str | None:
+    """The value `name` has after the compiler arguments are applied in order.
 
-    This reads the DEFINES CMake generated for each compile edge, so it sees the
-    effective definitions: a link made in an inactive branch, with INTERFACE
-    visibility, or by a helper for some other target contributes nothing here.
+    None means undefined. Only -D and -U are read; a later one overrides an
+    earlier one, as it does for the compiler. A bare -DNAME is 1.
     """
-    return sorted(source for source, defines in compiles if "-DPULP_TRACING_ENABLED=1" not in defines.split())
+    try:
+        tokens = shlex.split(arguments)
+    except ValueError:
+        tokens = arguments.split()
+    state: str | None = None
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token in ("-D", "-U") and i + 1 < len(tokens):
+            token, i = token + tokens[i + 1], i + 1
+        if token.startswith("-D") and token[2:].split("=", 1)[0] == name:
+            state = token[2:].split("=", 1)[1] if "=" in token else "1"
+        elif token.startswith("-U") and token[2:] == name:
+            state = None
+        i += 1
+    return state
+
+
+def untraced_compiles(compiles: list[tuple[str, str]]) -> list[str]:
+    """The framework sources whose effective PULP_TRACING_ENABLED is not 1.
+
+    This reads the arguments CMake generated for each compile edge (DEFINES,
+    then FLAGS), so a link made in an inactive branch, with INTERFACE
+    visibility, or by a helper for some other target contributes nothing, and
+    a later -U or -D in the flags is applied.
+    """
+    return sorted(source for source, arguments in compiles
+                  if macro_state(arguments, "PULP_TRACING_ENABLED") != "1")
+
+
+def traced_compiles(compiles: list[tuple[str, str]]) -> list[str]:
+    """The framework sources whose effective definitions carry a trace switch."""
+    return sorted(source for source, arguments in compiles
+                  if macro_state(arguments, "PULP_TRACING_ENABLED") is not None
+                  or macro_state(arguments, "VELLUM_NATIVE_TRACING") is not None)
 
 
 def adapter_errors(ninja_text: str, build: Path) -> list[str]:
@@ -372,8 +410,7 @@ def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
             errors.append(f"a tracing-off build fetched Perfetto: {sources} (an earlier tracing-on configure of this directory leaves these behind; check a fresh build directory)")
         if re.search(r"vellum[-_]perfetto|vellum-tracing|/perfetto\.(?:cc|h)\b", text):
             errors.append("build.ninja names the Perfetto library or sources in a tracing-off build")
-        leaking = sorted(source for source, defines in framework_compiles(text)
-                         if "PULP_TRACING_ENABLED" in defines or "VELLUM_NATIVE_TRACING" in defines)
+        leaking = traced_compiles(framework_compiles(text))
         if leaking:
             errors.append(f"a tracing-off build compiles {len(leaking)} framework sources with the trace "
                           f"switches, for example {leaking[0]}")

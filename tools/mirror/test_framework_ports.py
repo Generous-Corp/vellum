@@ -625,6 +625,17 @@ class CheckedInLedgerTargetsTest(unittest.TestCase):
         declared[0]["platforms"] = ["windows-x64"]
         self.assertEqual(unplannable_rows(rows, scope, closures, declared), [])
 
+    def test_shared_header_declares_the_specializations_the_shim_defines(self) -> None:
+        import re
+        root = HERE.parent.parent / "framework/core/canvas/src"
+        header = (root / "skia_chromium_raw_ptr_compat.hpp").read_text()
+        shim = (root / "skia_chromium_raw_ptr_compat.cpp").read_text()
+        spec = re.compile(r"template\s*<\s*>\s*void\s+RawPtrBackupRefImpl<false>::(\w+)\s*\(")
+        defined = set(spec.findall(shim))
+        self.assertEqual(defined, {"AcquireInternal", "ReleaseInternal"})
+        # Declared before any use: every translation unit that includes the header sees them.
+        self.assertEqual(set(spec.findall(header)), defined)
+
 
 if __name__ == "__main__":
     unittest.main()

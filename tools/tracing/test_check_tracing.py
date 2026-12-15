@@ -125,6 +125,27 @@ class SymbolInspection(unittest.TestCase):
         control = ct.framework_compiles(edge("traced", "-DPULP_TRACING_ENABLED=1"))
         self.assertEqual(ct.untraced_compiles(control), [])
 
+    def test_flags_after_defines_override_the_trace_macro(self):
+        def edge(name, defines, flags):
+            return (
+                f"\nbuild CMakeFiles/t.dir/framework/core/{name}.cpp.o: "
+                f"CXX_COMPILER__t_unscanned_ framework/core/{name}.cpp\n"
+                f"  DEFINES = {defines}\n  FLAGS = {flags}\n\n"
+            )
+        on = "-DPULP_TRACING_ENABLED=1"
+        ninja = (edge("kept", on, "-O2") + edge("undefined", on, "-O2 -UPULP_TRACING_ENABLED")
+                 + edge("zeroed", on, "-DPULP_TRACING_ENABLED=0")
+                 + edge("redefined", on, "-UPULP_TRACING_ENABLED -DPULP_TRACING_ENABLED=1"))
+        self.assertEqual(ct.untraced_compiles(ct.framework_compiles(ninja)),
+                         ["framework/core/undefined.cpp", "framework/core/zeroed.cpp"])
+        off = (edge("clean", "-DOTHER=1", "-O2")
+               + edge("flag_only", "-DOTHER=1", "-O2 -DPULP_TRACING_ENABLED=1")
+               + edge("native_flag", "", "-D VELLUM_NATIVE_TRACING=1")
+               + edge("cancelled", on, "-UPULP_TRACING_ENABLED"))
+        self.assertEqual(ct.traced_compiles(ct.framework_compiles(off)),
+                         ["framework/core/flag_only.cpp", "framework/core/native_flag.cpp"])
+        self.assertEqual(ct.traced_compiles(ct.framework_compiles(edge("clean", "-DOTHER=1", "-O2"))), [])
+
 
 PIN = {"version": "v57.2", "sha256": "c" * 64}
 
