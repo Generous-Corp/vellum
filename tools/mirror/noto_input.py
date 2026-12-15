@@ -13,6 +13,9 @@ import sys
 import tempfile
 from urllib.request import HTTPRedirectHandler, build_opener
 
+# Keep the sibling helper importable when CI runs this script with Python's
+# isolated mode (`python3 -I`).
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from retrying_download import DownloadError, download_with_retry
 
 LOCK = json.loads(Path(__file__).with_name('noto-input.json').read_text())

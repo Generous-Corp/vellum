@@ -415,9 +415,14 @@ class LinuxWorkflowTest(unittest.TestCase):
         self.assertIn('-DVELLUM_MIRROR_DEPS_DIR=' + directory, self.text[configure:])
 
     def test_prepare_runs_with_its_sibling_modules_importable(self):
-        # -I would drop the script directory from sys.path and hide retrying_download.
+        # The workflow uses -I; noto_input.py must restore its sibling import path.
         line = next(l for l in self.text.splitlines() if 'noto_input.py prepare' in l)
-        self.assertNotIn('python3 -I', line)
+        self.assertIn('python3 -I', line)
+        result = subprocess.run(
+            [sys.executable, '-I', '-c',
+             'import runpy; runpy.run_path("tools/mirror/noto_input.py", run_name="not_main")'],
+            cwd=REPO, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == '__main__':
