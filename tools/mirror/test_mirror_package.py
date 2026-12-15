@@ -1481,6 +1481,15 @@ class FrameworkTransferTest(unittest.TestCase):
             (root / mp.FRAMEWORK_TRANSFER).parent.mkdir(parents=True)
             (root / mp.FRAMEWORK_TRANSFER).write_text(json.dumps(record), encoding="utf-8")
             self.assertEqual(mp.verify_framework_identity(root, "provenance/mirror/receipts/r.json", receipt), 2)
+            (root / "framework/.DS_Store").write_bytes(b"finder\n")
+            (root / "framework/._a.cpp").write_bytes(b"appledouble\n")
+            self.assertEqual(mp.verify_framework_identity(root, "provenance/mirror/receipts/r.json", receipt), 2)
+            # A tracked Finder file is not ignored: it is a file outside the recorded set.
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "-f", "framework/.DS_Store"], check=True)
+            with self.assertRaisesRegex(mp.PlanError, "holds files its file set"):
+                mp.verify_framework_identity(root, "provenance/mirror/receipts/r.json", receipt)
+            subprocess.run(["git", "-C", str(root), "rm", "-q", "--cached", "framework/.DS_Store"], check=True)
             with self.assertRaisesRegex(mp.PlanError, "newest receipt"):
                 mp.verify_framework_identity(root, "provenance/mirror/receipts/other.json", receipt)
             self.assertEqual(mp.framework_native_edits(root), [])
