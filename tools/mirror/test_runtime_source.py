@@ -131,6 +131,20 @@ class RuntimeSourceTests(unittest.TestCase):
         self.assertIn("GIT_CONFIG_VALUE_0", control.stderr)
         self.assertEqual(run_script(self.repo, configured, env=env).returncode, 0)
 
+    def test_a_complete_git_config_from_the_environment_is_kept(self) -> None:
+        # A runner can hand git a valid count with every entry, such as a
+        # safe.directory. Only an unusable count is dropped, so the config still
+        # reaches git: diff.noprefix changes the tracked diff the identity hashes.
+        (self.repo / "view.mm").write_text("int a = 2;\n", encoding="utf-8")
+        base = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
+        plain = run_script(self.repo, print_source=True, env=base)
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        env = dict(base, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="diff.noprefix",
+                   GIT_CONFIG_VALUE_0="true")
+        kept = run_script(self.repo, print_source=True, env=env)
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.assertNotEqual(kept.stderr.strip(), plain.stderr.strip())
+
     def test_the_build_check_stops_on_a_new_commit(self) -> None:
         configured = source(self.repo)
         (self.repo / "view.mm").write_text("int a = 2;\n", encoding="utf-8")

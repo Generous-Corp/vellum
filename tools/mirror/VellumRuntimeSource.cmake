@@ -26,10 +26,12 @@ function(vellum_runtime_source_identity source_dir python out_var)
     # a build command, so GIT_CONFIG_COUNT=1 can arrive without its
     # GIT_CONFIG_VALUE_0 and git refuses to run. Git config handed in through the
     # environment cannot change what these read-only commands report.
-    if(DEFINED ENV{GIT_CONFIG_COUNT} AND NOT ENV{GIT_CONFIG_COUNT} MATCHES "^[0-9]+$")
+    # Only a count that is not a number, or one whose KEY_n/VALUE_n entries are
+    # not all present, is dropped; a complete set is left alone for git to read.
+    if(DEFINED ENV{GIT_CONFIG_COUNT} AND NOT "$ENV{GIT_CONFIG_COUNT}" MATCHES "^[0-9]+$")
         unset(ENV{GIT_CONFIG_COUNT})
     endif()
-    if(DEFINED ENV{GIT_CONFIG_COUNT} AND ENV{GIT_CONFIG_COUNT} GREATER 0)
+    if(DEFINED ENV{GIT_CONFIG_COUNT} AND "$ENV{GIT_CONFIG_COUNT}" GREATER 0)
         math(EXPR last "$ENV{GIT_CONFIG_COUNT} - 1")
         foreach(index RANGE 0 ${last})
             if(NOT DEFINED ENV{GIT_CONFIG_KEY_${index}} OR NOT DEFINED ENV{GIT_CONFIG_VALUE_${index}})
