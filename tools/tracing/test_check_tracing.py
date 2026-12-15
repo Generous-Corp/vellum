@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import re
 import subprocess
 import sys
 import tempfile
@@ -112,6 +111,19 @@ class SymbolInspection(unittest.TestCase):
             ct.framework_compiles(ninja),
             [("framework/core/render/src/frame_trace_adapter.cpp", "-DPULP_TRACING_ENABLED=1")],
         )
+
+    def test_untraced_compiles_reads_generated_definitions_not_cmake_text(self):
+        def edge(name, defines):
+            return (
+                f"\nbuild CMakeFiles/t.dir/framework/core/{name}.cpp.o: "
+                f"CXX_COMPILER__t_unscanned_ framework/core/{name}.cpp\n"
+                f"  DEFINES = {defines}\n\n"
+            )
+        ninja = edge("traced", "-DPULP_TRACING_ENABLED=1") + edge("bare", "-DOTHER=1")
+        compiles = ct.framework_compiles(ninja)
+        self.assertEqual(ct.untraced_compiles(compiles), ["framework/core/bare.cpp"])
+        control = ct.framework_compiles(edge("traced", "-DPULP_TRACING_ENABLED=1"))
+        self.assertEqual(ct.untraced_compiles(control), [])
 
 
 PIN = {"version": "v57.2", "sha256": "c" * 64}
@@ -387,75 +399,6 @@ class ReviewFindings(unittest.TestCase):
         self.assertTrue(ct.ctest_junit_errors(report(ok("a"), ok("b")), names))
         self.assertTrue(ct.ctest_junit_errors(report(ok("a"), ok("a"), ok("b"), ok("c")), names))
         self.assertTrue(ct.ctest_junit_errors("not xml", names))
-
-
-def untraced_framework_targets(cmake: str) -> list[str]:
-    """Framework test targets that compile a framework/core source without linking vellum-tracing.
-
-    Such a target is built outside the mirror closure, so the trace switch
-    reaches it only through that link; without it a tracing build compiles the
-    source without PULP_TRACING_ENABLED=1 and the tracing-ON check refuses it.
-    A target counts when a function that creates it links vellum-tracing, or
-    when its own target_link_libraries() names the whole library. Comments are
-    ignored, and both add_executable() and target_sources() are read.
-    """
-    text = re.sub(r"#[^\n]*", "", cmake)
-    linked_by = r"target_link_libraries\(\s*{name}(?![\w-])[^)]*(?<![\w-])vellum-tracing(?![\w-])"
-    bad: list[str] = []
-    creators: set[str] = set()
-    for match in re.finditer(r"function\(\s*(\w+)[^)]*\)(.*?)endfunction\(\)", text, re.DOTALL):
-        name, body = match.groups()
-        if "add_executable(" not in body:
-            continue
-        if re.search(linked_by.format(name=r'"?\$\{_target\}"?'), body):
-            creators.add(name)
-        else:
-            bad.append(f"function {name}")
-    top = re.sub(r"function\(.*?endfunction\(\)", "", text, flags=re.DOTALL)
-    covered = {f"vellum-framework-{m.group(1)}-test"
-               for creator in creators
-               for m in re.finditer(r"\b" + re.escape(creator) + r"\(\s*([\w-]+)", top)}
-    for match in re.finditer(r"(add_executable|target_sources)\(\s*\"?([^\s\")]+)\"?((?:[^()]|\([^)]*\))*)\)", top):
-        _, name, body = match.groups()
-        if "framework/core/" in body and name not in covered and not re.search(linked_by.format(name=re.escape(name)), top):
-            bad.append(name)
-    return sorted(set(bad))
-
-
-class FrameworkTestTargetsCarryTheTraceSwitch(unittest.TestCase):
-    def test_the_checked_in_framework_tests_link_the_trace_switch(self):
-        text = (Path(__file__).resolve().parents[1] / "framework-tests/CMakeLists.txt").read_text(encoding="utf-8")
-        self.assertEqual(untraced_framework_targets(text), [])
-
-    SOURCE = "${PROJECT_SOURCE_DIR}/framework/core/a/src/a.cpp"
-
-    def test_a_target_that_links_it_passes(self):
-        text = (f"add_executable(t x.cpp {self.SOURCE})\n"
-                "target_link_libraries(t PRIVATE vellum-tracing)\n")
-        self.assertEqual(untraced_framework_targets(text), [])
-
-    def test_target_sources_are_read_too(self):
-        text = f"add_executable(t x.cpp)\ntarget_sources(t PRIVATE {self.SOURCE})\n"
-        self.assertEqual(untraced_framework_targets(text), ["t"])
-
-    def test_a_commented_out_link_does_not_count(self):
-        text = (f"add_executable(t x.cpp {self.SOURCE})\n"
-                "# target_link_libraries(t PRIVATE vellum-tracing)\n")
-        self.assertEqual(untraced_framework_targets(text), ["t"])
-
-    def test_a_longer_library_name_does_not_count(self):
-        text = (f"add_executable(t x.cpp {self.SOURCE})\n"
-                "target_link_libraries(t PRIVATE vellum-tracing-extra)\n")
-        self.assertEqual(untraced_framework_targets(text), ["t"])
-
-    def test_a_helper_that_links_it_covers_the_targets_it_makes(self):
-        helper = ("function(make name)\n  add_executable(vellum-framework-${name}-test x.cpp)\n"
-                  "  add_executable(${_target} x.cpp)\n  target_link_libraries(${_target} PRIVATE vellum-tracing)\n"
-                  "endfunction()\n")
-        text = helper + f"make(a)\ntarget_sources(vellum-framework-a-test PRIVATE {self.SOURCE})\n"
-        self.assertEqual(untraced_framework_targets(text), [])
-        unlinked = helper.replace("target_link_libraries(${_target} PRIVATE vellum-tracing)", "")
-        self.assertEqual(untraced_framework_targets(unlinked), ["function make"])
 
 
 if __name__ == "__main__":

@@ -188,6 +188,16 @@ def framework_compiles(ninja_text: str) -> list[tuple[str, str]]:
     return found
 
 
+def untraced_compiles(compiles: list[tuple[str, str]]) -> list[str]:
+    """The framework sources whose generated compile definitions lack PULP_TRACING_ENABLED=1.
+
+    This reads the DEFINES CMake generated for each compile edge, so it sees the
+    effective definitions: a link made in an inactive branch, with INTERFACE
+    visibility, or by a helper for some other target contributes nothing here.
+    """
+    return sorted(source for source, defines in compiles if "-DPULP_TRACING_ENABLED=1" not in defines.split())
+
+
 def adapter_errors(ninja_text: str, build: Path) -> list[str]:
     """The framework's trace adapter must not depend on the renderer.
 
@@ -385,8 +395,7 @@ def build_errors(repo: Path, build: Path, expect: str) -> list[str]:
         compiles = framework_compiles(text)
         if ninja.exists() and not compiles:
             errors.append("build.ninja holds no compile of a framework source to check")
-        missing = sorted(source for source, defines in compiles
-                         if "-DPULP_TRACING_ENABLED=1" not in defines.split())
+        missing = untraced_compiles(compiles)
         if missing:
             errors.append(f"{len(missing)} of {len(compiles)} framework compiles lack "
                           f"PULP_TRACING_ENABLED=1, for example {missing[0]}")

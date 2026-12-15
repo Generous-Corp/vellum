@@ -1612,23 +1612,28 @@
       "reason": "Popup window fallback the platform unit compiles on Linux and Windows."
     },
     {
+      "framework_path": "framework/core/canvas/src/skia_chromium_raw_ptr_compat.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "The single declaration of the raw_ptr shim types, included by the shim and by its test so both see one layout."
+    },
+    {
       "framework_path": "framework/core/canvas/src/skia_chromium_raw_ptr_compat.cpp",
       "change": "added",
       "target": "vellum-skia-chromium-raw-ptr-compat",
-      "origin": "pulp",
-      "pulp_path": "core/canvas/src/skia_chromium_raw_ptr_compat.cpp",
-      "pulp_commits": [
-        "3eba8f653578e477d7c6d3ce0f24a32d2ddc18bd",
-        "ac6f1e7ed7f069512362f7ef8c65760e6bb1bd4b",
-        "16db97773fa673b77d1696211ea87cfc7d77260b",
-        "845aee4633f2bfeebf4d3bbcd8bc1cf77e8cf2b2"
-      ],
-      "framework_blob": "11fd93f2c1a176314736f89f9ec07af2b416d396",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
       "platforms": [
         "windows-x64",
         "windows-arm64"
       ],
-      "reason": "Chromium raw_ptr compatibility shim the Windows GPU device closure compiles."
+      "reason": "Chromium raw_ptr compatibility shim the Windows GPU device closure compiles; it defines the members of the types declared once in skia_chromium_raw_ptr_compat.hpp."
     }
   ]
 }
