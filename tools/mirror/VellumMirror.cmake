@@ -775,6 +775,31 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         target_link_libraries("${_library}" PRIVATE
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_whole}>"
             ${_third_party})
+        if(WIN32)
+            # A Windows DLL exports nothing by default, and this image holds no
+            # object of its own (its code is the whole-archived libraries
+            # above, which CMake's export-everything option does not scan). Export
+            # what those archives define, so the image has an import library.
+            set(_vellum_export_archives)
+            foreach(_vellum_export_target IN LISTS _whole)
+                get_target_property(_vellum_export_type "${_vellum_export_target}" TYPE)
+                if(_vellum_export_type STREQUAL "STATIC_LIBRARY")
+                    list(APPEND _vellum_export_archives "$<TARGET_FILE:${_vellum_export_target}>")
+                endif()
+            endforeach()
+            get_filename_component(_vellum_linker_dir "${CMAKE_LINKER}" DIRECTORY)
+            find_program(VELLUM_DUMPBIN dumpbin HINTS "${_vellum_linker_dir}" REQUIRED)
+            set(_vellum_export_def "${CMAKE_CURRENT_BINARY_DIR}/${_image}.def")
+            add_custom_command(OUTPUT "${_vellum_export_def}"
+                COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/mirror/windows_exports.py"
+                    --dumpbin "${VELLUM_DUMPBIN}"
+                    --library "vellum-mirror-${_vellum_mirror_unit}${VELLUM_RUNTIME_IDENTITY_SUFFIX}"
+                    --output "${_vellum_export_def}" ${_vellum_export_archives}
+                DEPENDS ${_whole} "${PROJECT_SOURCE_DIR}/tools/mirror/windows_exports.py"
+                COMMENT "Listing the exports of ${_image}"
+                VERBATIM)
+            target_sources("${_image}" PRIVATE "${_vellum_export_def}")
+        endif()
         if(_unit_links)
             target_link_libraries("${_library}" PUBLIC ${_unit_links})
         endif()
