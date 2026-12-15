@@ -235,8 +235,8 @@ class NormalizeMachoDylibs(unittest.TestCase):
 
 
 
-TEMP_A = b"/tmp/vellum-sdk-artifact-abcdefgh/src/x.cpp\0"
-TEMP_B = b"/tmp/vellum-sdk-artifact-zyxw9876/src/x.cpp\0"
+TEMP_A = b"/tmp/vellum-sdk-artifact-abcdef/src/x.cpp\0"
+TEMP_B = b"/tmp/vellum-sdk-artifact-zyxw98/src/x.cpp\0"
 
 
 def make_elf(*, machine=62, build_ids=1, runpath=b"", build_id=b"\xaa" * 20,
@@ -308,6 +308,15 @@ def write(root: Path, relative: str, data: bytes) -> Path:
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
+class TemporaryRootCanonicalization(unittest.TestCase):
+    def test_matches_python_temporary_directory_names(self):
+        with tempfile.TemporaryDirectory(prefix="vellum-sdk-artifact-") as temporary:
+            path = Path(temporary) / "binary"
+            path.write_bytes(Path(temporary).name.encode() + b"/src/x.cpp\0")
+            builder.canonicalize_macho_temp_root(path)
+            self.assertEqual(path.read_bytes(), builder.MACHO_TEMP_ROOT + b"/src/x.cpp\0")
+
+
 class NormalizeElf(unittest.TestCase):
     def normalized(self, data: bytes, relative="lib/libvellum-gpu.so", target="linux-x64") -> bytes:
         with tempfile.TemporaryDirectory() as text:
@@ -332,6 +341,16 @@ class NormalizeElf(unittest.TestCase):
         self.normalized(make_elf(runpath=b"$ORIGIN/../lib"))
         with self.assertRaisesRegex(builder.ArtifactError, "absolute library paths"):
             self.normalized(make_elf(runpath=b"$ORIGIN:/home/runner/work/build/lib"))
+        for runpath in (b"$ORIGIN_BAD/lib", b"${ORIGIN_BAD}/lib"):
+            with self.subTest(runpath=runpath), \
+                    self.assertRaisesRegex(builder.ArtifactError, "absolute library paths"):
+                self.normalized(make_elf(runpath=runpath))
+
+    def test_empty_runpath_components_are_refused(self):
+        for runpath in (b":$ORIGIN", b"$ORIGIN:", b"$ORIGIN::lib"):
+            with self.subTest(runpath=runpath), \
+                    self.assertRaisesRegex(builder.ArtifactError, "absolute library paths"):
+                self.normalized(make_elf(runpath=runpath))
 
     def test_a_file_without_exactly_one_build_id_is_refused(self):
         for count in (0, 2):

@@ -76,8 +76,13 @@ MIRROR_REQUIRED_TARGETS = ("MirrorView_core",)
 UI_PAYLOAD_ENTRIES = (
     "LICENSE.md", "README.md", "package.json", "package-lock.json", "scripts", "src", "test",
 )
+# Keep replacements the same length so paths can be canonicalized in place.
+# Python versions use either six or eight random characters for a temporary
+# directory name, so accept both forms at the installation boundary.
 MACHO_TEMP_ROOT = b"vellum-sdk-artifact-00000000"
-MACHO_TEMP_ROOT_TOKEN = re.compile(rb"vellum-sdk-artifact-[A-Za-z0-9_]{8}")
+MACHO_TEMP_ROOT_SHORT = b"vellum-sdk-artifact-000000"
+MACHO_TEMP_ROOT_TOKEN = re.compile(rb"vellum-sdk-artifact-[A-Za-z0-9_]{8}(?=$|[/\\\0])")
+MACHO_TEMP_ROOT_SHORT_TOKEN = re.compile(rb"vellum-sdk-artifact-[A-Za-z0-9_]{6}(?=$|[/\\\0])")
 
 
 class ArtifactError(RuntimeError):
@@ -512,16 +517,22 @@ def canonicalize_macho_temp_root(path: Path) -> None:
     """Replace random SDK build-root suffixes without changing Mach-O size."""
 
     original = path.read_bytes()
-    matches = list(MACHO_TEMP_ROOT_TOKEN.finditer(original))
+    matches = [
+        (match, MACHO_TEMP_ROOT)
+        for match in MACHO_TEMP_ROOT_TOKEN.finditer(original)
+    ] + [
+        (match, MACHO_TEMP_ROOT_SHORT)
+        for match in MACHO_TEMP_ROOT_SHORT_TOKEN.finditer(original)
+    ]
     if not matches:
         return
     data = bytearray(original)
-    for match in reversed(matches):
-        if len(MACHO_TEMP_ROOT) != match.end() - match.start():
+    for match, replacement in sorted(matches, key=lambda item: item[0].start(), reverse=True):
+        if len(replacement) != match.end() - match.start():
             raise ArtifactError(
                 f"canonical Mach-O temporary-root token does not fit: {path}"
             )
-        data[match.start():match.end()] = MACHO_TEMP_ROOT
+        data[match.start():match.end()] = replacement
     if len(data) != len(original):
         raise ArtifactError(f"canonical Mach-O temporary-root rewrite changed size: {path}")
     path.write_bytes(data)
@@ -675,7 +686,9 @@ def elf_search_paths(data: bytes, sections: list[tuple[int, int, int, int]],
                 if end < 0:
                     raise ArtifactError(f"installed ELF file has an unterminated search path: {path}")
                 text = data[start:end].decode("utf-8", "replace")
-                entries.extend(item for item in text.split(":") if item)
+                # Empty components make the dynamic loader search its working
+                # directory and are therefore unsafe, just like absolute paths.
+                entries.extend(text.split(":"))
     return entries
 
 
@@ -696,8 +709,11 @@ def normalize_elf_binary(path: Path, relative: str, commit: str, target: str) ->
     machine, = struct.unpack_from("<H", data, 18)
     if machine != ELF_MACHINES[target_architecture(target)]:
         raise ArtifactError(f"installed ELF file is not built for {target}: {path}")
-    absolute = [entry for entry in elf_search_paths(data, sections, path)
-                if not entry.startswith(("$ORIGIN", "${ORIGIN}"))]
+    absolute = [
+        entry for entry in elf_search_paths(data, sections, path)
+        if entry not in ("$ORIGIN", "${ORIGIN}")
+        and not entry.startswith(("$ORIGIN/", "${ORIGIN}/"))
+    ]
     if absolute:
         raise ArtifactError(
             f"installed ELF file searches absolute library paths {absolute}: {path}"
