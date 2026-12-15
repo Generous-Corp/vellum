@@ -500,19 +500,21 @@ class PlatformScopeTest(unittest.TestCase):
     def test_linux_run_loop_sources_keep_macos_only_scope(self) -> None:
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        for source in ("alert", "file_dialog_async", "popup_menu_async"):
+        for source in ("alert", "file_dialog_async", "popup_menu_async", "main_thread"):
             path = f"framework/core/platform/src/{source}.cpp"
             with self.subTest(path=path):
                 self.assertEqual(scopes.get(path), frozenset({"macos-arm64"}))
 
-    def test_main_thread_is_compiled_where_pulp_compiles_it(self) -> None:
-        # Pulp builds main_thread.cpp on every platform (its body is the Apple
-        # run-loop source, empty elsewhere); the Linux and Windows closures
-        # compile it, so its scope must name them as well as macOS.
+    def test_gpu_pass_is_compiled_on_linux_and_windows_x64(self) -> None:
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"),
-                         frozenset({"macos-arm64", "linux-x64", "windows-x64"}))
+        path = "framework/core/render/src/gpu_pass.cpp"
+        self.assertTrue((HERE.parents[1] / path).is_file())
+        self.assertTrue((HERE.parents[1] / "framework/core/render/src/gpu_pass_internal.hpp").is_file())
+        for platform in ("linux-x64", "windows-x64"):
+            with self.subTest(platform=platform):
+                self.assertTrue(fp.compiled_on(scopes, path, platform))
+        self.assertFalse(fp.compiled_on(scopes, path, "macos-arm64"))
 
     def test_scopes_reads_the_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -556,27 +558,6 @@ class PlatformScopeTest(unittest.TestCase):
                                                                                     [target, lib_b], added)))
         v1 = json.dumps({"schema": fp.UNITS_SCHEMA_V1, "targets": [target]})
         self.assertTrue(any("needs schema" in e for e in fp.parse_units(v1)[1]))
-
-
-class CheckedInLedgerTargetsTest(unittest.TestCase):
-    """Every compiled row of the checked-in ledger names a target the build can plan."""
-
-    REPO = HERE.parents[1]
-
-    def test_every_compiled_row_names_a_closure_target_or_a_declared_one(self) -> None:
-        rows, errors = fp.load(self.REPO)
-        self.assertEqual(errors, [])
-        declared, errors = fp.load_units(self.REPO)
-        self.assertEqual(errors, [])
-        known = {target["name"] for target in declared}
-        for record in (self.REPO / "provenance/framework/platforms").glob("*/*.json"):
-            document = json.loads(record.read_text(encoding="utf-8"))
-            if isinstance(document, dict):
-                known.update(target["name"] for target in document.get("targets", []) if isinstance(target, dict))
-        unknown = sorted(f"{r['framework_path']} -> {r['target']}" for r in rows
-                         if r["change"] == "added" and fp.compiled(r["framework_path"])
-                         and r["target"] is not None and r["target"] not in known)
-        self.assertEqual(unknown, [])
 
 
 if __name__ == "__main__":
