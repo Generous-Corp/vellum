@@ -3068,6 +3068,15 @@ class VerifyExtractionTests(unittest.TestCase):
                 self.assertEqual([(f["path"], f["rule"]) for f in findings],
                                  [("graphics/bad.cpp", "undecodable-native-text")])
 
+    def test_an_os_junk_file_is_not_scanned(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "graphics").mkdir()
+            (root / "graphics/ok.cpp").write_text("int x;\n", encoding="utf-8")
+            (root / "graphics/.DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1\xff\xfe")
+            self.assertEqual(verify_extraction.scan_active_surface(root, ("graphics",)), [])
+            self.assertEqual(verify_extraction.scan_renamed_mirror(root, ("graphics",)), [])
+
     def test_normalized_copies_of_mirror_files_are_refused(self) -> None:
         mirror_source = (b"// Copyright Pulp\n#include <pulp/runtime/log.hpp>\n\nnamespace pulp::runtime {\n"
                          b"/* the logger */\nvoid log_line(const char* message) { write_out(message, 42); }\n}\n")

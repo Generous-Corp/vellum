@@ -370,6 +370,11 @@ def configured_boundary(root: Path) -> dict[str, object]:
     return json.loads((root / "provenance/active-source-boundary.json").read_text())
 
 
+# Files an operating system writes into a checkout on its own. They are never
+# part of the repository, so no scan or file-set comparison may read them.
+OS_JUNK_NAMES = frozenset({".DS_Store"})
+
+
 def active_files(root: Path, roots: Iterable[str]) -> Iterable[Path]:
     seen: set[Path] = set()
     for relative in roots:
@@ -383,7 +388,8 @@ def active_files(root: Path, roots: Iterable[str]) -> Iterable[Path]:
         for path in files:
             if path in seen:
                 continue
-            if any(part in {"node_modules", "__pycache__", ".git"} for part in path.parts):
+            if path.name in OS_JUNK_NAMES or any(
+                    part in {"node_modules", "__pycache__", ".git"} for part in path.parts):
                 continue
             seen.add(path)
             yield path
@@ -1457,7 +1463,7 @@ def derive_framework_transfer(root: Path, base: str, scratch: Path) -> dict:
     framework = scratch / "framework"
     files: dict[str, tuple[str, str]] = {}
     for path in sorted(framework.rglob("*")):
-        if path.is_file() and not path.is_symlink():
+        if path.is_file() and not path.is_symlink() and path.name not in OS_JUNK_NAMES:
             mode = "100755" if os.access(path, os.X_OK) else "100644"
             files[f"framework/{path.relative_to(framework).as_posix()}"] = (mode, git_blob_sha(path.read_bytes()))
     try:
@@ -2573,7 +2579,8 @@ def verify_framework(root: Path, pulp_root: Path | None, pulp_main_ref: str,
                             capture_output=True, check=False)
     present = {entry.split("\t", 1)[1] for entry in staged.stdout.decode("utf-8", errors="surrogateescape").split("\0")
                if entry.startswith("160000 ")}
-    present |= {p.relative_to(root).as_posix() for p in framework.rglob("*") if p.is_file() or p.is_symlink()}
+    present |= {p.relative_to(root).as_posix() for p in framework.rglob("*")
+                if (p.is_file() or p.is_symlink()) and p.name not in OS_JUNK_NAMES}
     unrecorded, missing = sorted(present - recorded), sorted(recorded - present)
     checks["framework_external_unrecorded"] = [p for p in unrecorded if p.startswith(FRAMEWORK_ROOT + "external/")]
     checks["framework_unrecorded_files"] = unrecorded
