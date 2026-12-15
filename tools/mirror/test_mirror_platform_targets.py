@@ -236,6 +236,12 @@ class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
                 unguarded.append(name)
         self.assertEqual(unguarded, [])
 
+    def test_every_framework_test_that_registers_cases_has_a_main(self) -> None:
+        missing = [path.name for path in sorted((HERE.parent / "framework-tests").glob("*_test.cpp"))
+                   if "FRAMEWORK_TEST(" in path.read_text(encoding="utf-8")
+                   and not re.search(r"\bint main\(", path.read_text(encoding="utf-8"))]
+        self.assertEqual(missing, [])
+
     def test_only_the_wgsl_validate_tool_links_the_gpu_runtime_device_layer(self) -> None:
         text = (HERE.parent / "framework-tests" / "CMakeLists.txt").read_text(encoding="utf-8")
         linkers = re.findall(r"target_link_libraries\(([\w-]+)[^)]*VellumGpuRuntime::", text)

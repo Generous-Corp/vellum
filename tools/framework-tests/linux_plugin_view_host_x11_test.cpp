@@ -5,6 +5,8 @@
 
 #include <X11/Xlib.h>
 
+#include <cstdint>
+
 namespace {
 
 using vellum::view::PluginViewHost;
@@ -52,3 +54,7 @@ FRAMEWORK_TEST(x11_child_attaches_resizes_and_maps) {
 }
 
 }  // namespace
+
+int main() {
+    return framework_test::run_all();
+}
