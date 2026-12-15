@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-a41ee5f8ee85b3164f66656e880c44a7fbee082c",
+  "kind": "resolution",
+  "created_at": "2026-12-15T19:01:40Z",
+  "resolves": "vellum-a41ee5f8ee85b3164f66656e880c44a7fbee082c",
+  "disposition": "framework-only",
+  "rationale": "Vellum's apps/app-host Claude Design live proof (test_claude_design_import.py, test_html_import_geometry.py): imports a Claude Design export through real Chrome and renders it natively. Pulp covers Claude Design lowering and anchors in packages/pulp-import-ir/test (anchors.test.ts, scenarios) and its own differential lab (tools/import-validation/importer_differential/geometry_gate.py), independent harnesses; this test changes no shared contract and there is nothing to port. Owner confirmed 2026-12-15.",
+  "owner": "@danielraffel",
+  "linked_commits": [
+    "a41ee5f8ee85b3164f66656e880c44a7fbee082c"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}
