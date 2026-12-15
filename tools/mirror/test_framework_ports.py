@@ -500,10 +500,19 @@ class PlatformScopeTest(unittest.TestCase):
     def test_linux_run_loop_sources_keep_macos_only_scope(self) -> None:
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        for source in ("alert", "file_dialog_async", "popup_menu_async", "main_thread"):
+        for source in ("alert", "file_dialog_async", "popup_menu_async"):
             path = f"framework/core/platform/src/{source}.cpp"
             with self.subTest(path=path):
                 self.assertEqual(scopes.get(path), frozenset({"macos-arm64"}))
+
+    def test_main_thread_is_compiled_where_pulp_compiles_it(self) -> None:
+        # Pulp builds main_thread.cpp on every platform (its body is the Apple
+        # run-loop source, empty elsewhere); the Linux and Windows closures
+        # compile it, so its scope must name them as well as macOS.
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"),
+                         frozenset({"macos-arm64", "linux-x64", "windows-x64"}))
 
     def test_scopes_reads_the_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -1433,6 +1433,24 @@
         "linux-x64"
       ],
       "reason": "Source scope for pulp-render on Linux x64 and arm64."
+    },
+    {
+      "framework_path": "framework/core/platform/src/main_thread.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/main_thread.cpp",
+      "pulp_commits": [
+        "fc9d03229e474dd30edeb08e8af9a1abb340d2ab",
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-x64",
+        "windows-x64"
+      ],
+      "reason": "Pulp compiles this translation unit on every platform: its body is the Apple run-loop source, empty elsewhere, where the host run loop and the Windows message window supply the main thread."
     }
   ]
 }
