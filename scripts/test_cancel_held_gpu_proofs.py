@@ -103,6 +103,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("workflow_run:", self.text)
         self.assertNotIn("pull_request", self.text.split("jobs:", 1)[0])
 
+    def test_no_trigger_can_run_a_branch_copy_with_the_write_token(self):
+        # workflow_dispatch (or any push or pull-request event) runs the chosen
+        # ref's own definition, which could replace the script it executes.
+        triggers = self.text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        names = [line.strip().rstrip(":") for line in triggers.splitlines() if line.startswith("  ") and not line.startswith("   ")]
+        self.assertEqual(names, ["workflow_run", "schedule"])
+        for forbidden in ("workflow_dispatch", "workflow_call", "push", "pull_request", "repository_dispatch"):
+            self.assertNotIn(forbidden, triggers, forbidden)
+        self.assertIn("    if: github.ref == 'refs/heads/main'\n", self.text)
+        self.assertIn("          ref: main\n          persist-credentials: false\n", self.text)
+
     def test_enforce_is_opt_in_through_a_repository_variable(self):
         self.assertIn("vars.VELLUM_GPU_HOLD_CANCEL == 'enforce' && 'enforce' || 'shadow'", self.text)
 
