@@ -217,6 +217,39 @@ class MirrorPlatformTargetTests(unittest.TestCase):
             self.assertEqual(props[(f"vellum-mirror-{unit}-image", "OSX_ARCHITECTURES")], "x86_64")
 
 
+def evaluate_guard(condition: str, system: str) -> bool:
+    """A CMake `if()` made only of AND terms: STREQUAL on CMAKE_SYSTEM_NAME, NOT, and TARGET (taken as present).
+
+    Anything else (an OR, parentheses, another variable) is refused, so a guard
+    that also enables another platform cannot slip past the check.
+    """
+    result = True
+    for term in condition.split(" AND "):
+        words = term.split()
+        negate = words[:1] == ["NOT"]
+        if negate:
+            words = words[1:]
+        if len(words) == 3 and words[:2] == ["CMAKE_SYSTEM_NAME", "STREQUAL"] and words[2].startswith('"'):
+            value = system == words[2].strip('"')
+        elif len(words) == 2 and words[0] == "TARGET":
+            value = True
+        else:
+            raise AssertionError(f"guard term {term!r} is not a plain platform or TARGET test: {condition!r}")
+        result = result and (value != negate)
+    return result
+
+
+def display_missing_cases(source: str) -> list[str]:
+    """Cases that open an X display without skipping when none opens."""
+    bad = []
+    for match in re.finditer(r"FRAMEWORK_TEST\((\w+)\) \{(.*?)\n\}\n", source, re.S):
+        body = match.group(2)
+        if "XOpenDisplay" in body and not re.search(
+                r"if \(!display\) \{\s*framework_test::skip_case\(", body):
+            bad.append(match.group(1))
+    return bad
+
+
 class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
     """Tests that use a gpu_runtime type need PULP_GPU_RUNTIME, which only macOS has."""
 
@@ -232,9 +265,41 @@ class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
             at = text.index(f"SOURCES {name}")
             guard = text.rindex("\nif(", 0, at)
             open_guard = text[guard:at]
-            if not re.match(r'\nif\(CMAKE_SYSTEM_NAME STREQUAL "Darwin"', open_guard) or "\nendif()" in open_guard:
+            condition = re.match(r"\nif\((.*)\)\n", open_guard)
+            if (not condition or "\nendif()" in open_guard
+                    or not evaluate_guard(condition.group(1), "Darwin")
+                    or any(evaluate_guard(condition.group(1), system)
+                           for system in ("Linux", "Windows", "iOS", "Android"))):
                 unguarded.append(name)
         self.assertEqual(unguarded, [])
+
+    def test_the_x11_host_test_skips_when_no_display_opens(self) -> None:
+        tests = HERE.parent / "framework-tests"
+        source = (tests / "linux_plugin_view_host_x11_test.cpp").read_text(encoding="utf-8")
+        self.assertEqual(display_missing_cases(source), [])
+        self.assertIn("FRAMEWORK_TEST(x11_stale_resize_echo_is_not_reported)", source)
+        # ctest reports exit 77 as a skip only for a test that says so.
+        cmake = (tests / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertRegex(cmake, r"ITEMS linux-atspi-tree[\s\S]*?linux-plugin-view-host-x11\)\s*"
+                                r"set_tests_properties\(vellum\.framework\.\$\{_linux_host_test\} PROPERTIES\s*"
+                                r"SKIP_RETURN_CODE 77")
+
+    def test_the_skip_check_refuses_a_case_that_fails_without_a_display(self) -> None:
+        # Control: the form the hold named, CHECK on a null display, is flagged.
+        old = ("FRAMEWORK_TEST(a) {\n    Display* display = XOpenDisplay(nullptr);\n"
+               "    CHECK(display != nullptr);\n    if (!display) return;\n}\n")
+        self.assertEqual(display_missing_cases(old), ["a"])
+
+    def test_the_guard_check_refuses_a_guard_that_also_enables_linux(self) -> None:
+        # Control: an OR branch, or a bare APPLE, is not a Darwin-only guard.
+        with self.assertRaises(AssertionError):
+            evaluate_guard('CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR UNIX', "Linux")
+        with self.assertRaises(AssertionError):
+            evaluate_guard("APPLE AND TARGET vellum-gpu", "Linux")
+        self.assertTrue(evaluate_guard('CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET a', "Darwin"))
+        self.assertFalse(evaluate_guard('CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET a', "Linux"))
+        self.assertTrue(evaluate_guard('NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET a', "Linux"))
+        self.assertFalse(evaluate_guard('NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET a', "Darwin"))
 
     def test_no_gpu_runtime_guard_names_bare_apple(self) -> None:
         # APPLE is also true on iOS, where the macOS-only device layer is not built.
@@ -243,6 +308,13 @@ class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
                   if re.match(r"\s*if\(.*(vellum-dawn-headers|MirrorGpu_device_api)", line)]
         guards.append(text[text.rindex("\nif(", 0, text.index("SOURCES gpu_environment_variables_test.cpp")):].splitlines()[1])
         self.assertGreaterEqual(len(guards), 3)
+        conditions = [re.match(r"if\((.*)\)$", g).group(1) for g in guards
+                      if "Darwin" in g or "TARGET Vellum::MirrorGpu_device_api" in g]
+        # The device-layer link is the exact inverse of the Darwin-only tests.
+        link = [c for c in conditions if "MirrorGpu_device_api" in c]
+        self.assertEqual(len(link), 1)
+        for system in ("Darwin", "Linux", "Windows", "iOS"):
+            self.assertEqual(evaluate_guard(link[0], system), system != "Darwin", system)
         self.assertEqual([g for g in guards if re.search(r"\bAPPLE\b", g)], [])
 
     def test_every_framework_test_that_registers_cases_has_a_main(self) -> None:
