@@ -1510,6 +1510,30 @@
         "windows-arm64"
       ],
       "reason": "GPU startup report the GPU device unit compiles on Linux and Windows."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_pass_internal.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "Implementation state behind the GPU pass handles gpu_pass.cpp defines, with the Dawn switch under its Vellum spelling."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_pass.cpp",
+      "change": "added",
+      "target": "pulp-render",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "linux-x64",
+        "windows-x64"
+      ],
+      "reason": "GPU pass the render unit compiles on Linux and Windows, with its build switches under their Vellum spellings."
     }
   ]
 }

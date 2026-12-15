@@ -505,6 +505,17 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(scopes.get(path), frozenset({"macos-arm64"}))
 
+    def test_gpu_pass_is_compiled_on_linux_and_windows_x64(self) -> None:
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        path = "framework/core/render/src/gpu_pass.cpp"
+        self.assertTrue((HERE.parents[1] / path).is_file())
+        self.assertTrue((HERE.parents[1] / "framework/core/render/src/gpu_pass_internal.hpp").is_file())
+        for platform in ("linux-x64", "windows-x64"):
+            with self.subTest(platform=platform):
+                self.assertTrue(fp.compiled_on(scopes, path, platform))
+        self.assertFalse(fp.compiled_on(scopes, path, "macos-arm64"))
+
     def test_scopes_reads_the_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
