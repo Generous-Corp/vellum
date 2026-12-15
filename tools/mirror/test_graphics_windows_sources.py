@@ -51,6 +51,14 @@ def windows_ports_includes(text: str) -> list[str]:
     return found
 
 
+WIDE_PATH_CSTR = re.compile(r"makeFromFile\(\s*[A-Za-z_][A-Za-z0-9_]*\.c_str\(\)")
+
+
+def wide_path_file_loads(text: str) -> list[str]:
+    """makeFromFile calls fed path.c_str(), which is wchar_t on Windows."""
+    return WIDE_PATH_CSTR.findall(text)
+
+
 class GraphicsWindowsSourcesTest(unittest.TestCase):
     def test_no_graphics_source_includes_a_posix_header_unguarded(self) -> None:
         offenders = {
@@ -86,6 +94,16 @@ class GraphicsWindowsSourcesTest(unittest.TestCase):
         # Control: the name that broke hosted Windows run 49567763648.
         text = '#if defined(__APPLE__)\n#include "include/ports/SkFontMgr_mac_ct.h"\n#elif defined(_WIN32)\n#include "include/ports/SkFontMgr_directwrite.h"\n#endif\n'
         self.assertEqual(windows_ports_includes(text), ["SkFontMgr_directwrite.h"])
+
+    def test_font_files_are_loaded_from_a_narrow_string(self) -> None:
+        text = (REPO / "graphics" / "src" / "text_paragraph.cpp").read_text(encoding="utf-8")
+        self.assertEqual(wide_path_file_loads(text), [])
+        self.assertIn("makeFromFile(path.string().c_str())", text)
+
+    def test_the_font_load_check_flags_a_native_path_string(self) -> None:
+        # Control.
+        self.assertEqual(len(wide_path_file_loads("m->makeFromFile(path.c_str());")), 1)
+        self.assertEqual(wide_path_file_loads("m->makeFromFile(path.string().c_str());"), [])
 
 
 if __name__ == "__main__":
