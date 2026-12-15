@@ -3799,5 +3799,13 @@ class LfWritesOnWindowsTest(unittest.TestCase):
             self.assertNotIn(b"\r", header.read_bytes())
 
 
+class CmakeQuoteWindowsPathsTest(unittest.TestCase):
+    def test_a_drive_letter_path_uses_forward_slashes(self) -> None:
+        self.assertEqual(mp.cmake_quote("D:\\a\\vellum\\x.cpp"), '"D:/a/vellum/x.cpp"')
+
+    def test_control_a_regular_expression_keeps_its_escaped_backslashes(self) -> None:
+        self.assertEqual(mp.cmake_quote("/gpu_surface\\.hpp$"), '"/gpu_surface\\\\.hpp\\$"')
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2371,6 +2371,10 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
 
 
 def cmake_quote(value: str) -> str:
+    # A Windows host's absolute paths: CMake reads a backslash in an unquoted list
+    # element as an escape, so these paths use forward slashes.
+    if re.match(r"[A-Za-z]:\\", value):
+        value = value.replace("\\", "/")
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'
 
 
