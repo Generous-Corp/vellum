@@ -1617,6 +1617,17 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
     used_binary: dict[str, dict[str, Any]] = {}
     native_preludes: dict[str, str] = {}
     seen: set[str] = set()
+    # A path several units name is verified once, so every row for it must say
+    # the same thing: whichever order the units come in, a disagreement is
+    # refused rather than left to whichever row happens to be read first.
+    first_row: dict[str, tuple[str, dict[str, Any]]] = {}
+    for unit, closure in units:
+        for row in closure.get("generated_inputs", []):
+            path = row.get("path", "")
+            earlier = first_row.setdefault(path, (unit, row))
+            if earlier[1] != row:
+                raise PlanError(f"{unit}: generated input {path} is recorded differently from {earlier[0]}'s row "
+                                "for the same path")
     for unit, closure in units:
         for row in closure.get("generated_inputs", []):
             path = row.get("path", "")
