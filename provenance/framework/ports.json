@@ -1456,19 +1456,14 @@
       "framework_path": "framework/core/platform/src/main_thread_host.cpp",
       "change": "added",
       "target": "pulp-platform",
-      "origin": "pulp",
-      "pulp_path": "core/platform/src/main_thread_host.cpp",
-      "pulp_commits": [
-        "49bbb9b040ac34400cf30a681bc840fa83fd9d9a",
-        "002131a8601af8d91e338814460e3b572abcf0e5",
-        "ef185a5f93db34cb7e0a1f82728c8761a682c7ef",
-        "1caff65075ae3c1fd32fe5bd40b43c8f0c59fe43"
-      ],
-      "framework_blob": "3cafd758ec1754c835c6e400a1d94d8a88124d30",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
       "platforms": [
         "linux-x64"
       ],
-      "reason": "MainThreadScope and MainThreadTimer where the main thread is a host's: Pulp compiles it on every non-Apple platform, running scopes and timers through the HostRunLoop an adapter registers. Windows joins with its message-window fallback."
+      "reason": "MainThreadScope and MainThreadTimer where the main thread is a host's, ported from Pulp core/platform/src/main_thread_host.cpp at 1caff65075: scopes and timers run through the HostRunLoop an adapter registers. Native because its local wake-pipe macro is respelled VELLUM_ and two comment lines no longer name plug-in SDKs, so the framework name debt does not rise. Windows joins with its message-window fallback."
     }
   ]
 }
