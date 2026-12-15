@@ -844,6 +844,10 @@ if(WIN32 AND TARGET vellum-skia-dawn-provider AND _vellum_provider_export_target
     # Without an export list the provider DLL has no import library. The
     # frontend image exports vellum_mirror_forwarding_anchor (unit_anchor.cpp).
     list(REMOVE_DUPLICATES _vellum_provider_export_targets)
+    # The provider holds Skia's Direct3D, WGL and GDI font code and the render
+    # loop's DWM call; as a DLL it must name the import libraries they use
+    # (unresolved at link time in hosted run 49604232236).
+    target_link_libraries(vellum-skia-dawn-provider PRIVATE d3dcompiler opengl32 usp10 dwmapi)
     vellum_mirror_windows_export_def(vellum-skia-dawn-provider
         "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" ${_vellum_provider_export_targets})
 endif()
