@@ -1451,6 +1451,24 @@
         "windows-x64"
       ],
       "reason": "Pulp compiles this translation unit on every platform: its body is the Apple run-loop source, empty elsewhere, where the host run loop and the Windows message window supply the main thread."
+    },
+    {
+      "framework_path": "framework/core/platform/src/main_thread_host.cpp",
+      "change": "added",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/main_thread_host.cpp",
+      "pulp_commits": [
+        "49bbb9b040ac34400cf30a681bc840fa83fd9d9a",
+        "002131a8601af8d91e338814460e3b572abcf0e5",
+        "ef185a5f93db34cb7e0a1f82728c8761a682c7ef",
+        "1caff65075ae3c1fd32fe5bd40b43c8f0c59fe43"
+      ],
+      "framework_blob": "3cafd758ec1754c835c6e400a1d94d8a88124d30",
+      "platforms": [
+        "linux-x64"
+      ],
+      "reason": "MainThreadScope and MainThreadTimer where the main thread is a host's: Pulp compiles it on every non-Apple platform, running scopes and timers through the HostRunLoop an adapter registers. Windows joins with its message-window fallback."
     }
   ]
 }
