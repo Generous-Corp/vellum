@@ -217,5 +217,30 @@ class MirrorPlatformTargetTests(unittest.TestCase):
             self.assertEqual(props[(f"vellum-mirror-{unit}-image", "OSX_ARCHITECTURES")], "x86_64")
 
 
+class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
+    """Tests that use a gpu_runtime type need PULP_GPU_RUNTIME, which only macOS has."""
+
+    def test_every_test_naming_a_gpu_runtime_type_is_registered_on_apple_only(self) -> None:
+        tests = HERE.parent / "framework-tests"
+        text = (tests / "CMakeLists.txt").read_text(encoding="utf-8")
+        # wgsl_validate_test.cpp is a build tool that links the device layer itself.
+        names = [path.name for path in sorted(tests.glob("*_test.cpp"))
+                 if "gpu_runtime::" in path.read_text(encoding="utf-8") and path.name != "wgsl_validate_test.cpp"]
+        self.assertGreaterEqual(len(names), 8)
+        unguarded = []
+        for name in names:
+            at = text.index(f"SOURCES {name}")
+            guard = text.rindex("\nif(", 0, at)
+            open_guard = text[guard:at]
+            if not re.match(r"\nif\(APPLE\b", open_guard) or "\nendif()" in open_guard:
+                unguarded.append(name)
+        self.assertEqual(unguarded, [])
+
+    def test_only_the_wgsl_validate_tool_links_the_gpu_runtime_device_layer(self) -> None:
+        text = (HERE.parent / "framework-tests" / "CMakeLists.txt").read_text(encoding="utf-8")
+        linkers = re.findall(r"target_link_libraries\(([\w-]+)[^)]*VellumGpuRuntime::", text)
+        self.assertEqual(sorted(set(linkers)), ["vellum-wgsl-validate"])
+
+
 if __name__ == "__main__":
     unittest.main()

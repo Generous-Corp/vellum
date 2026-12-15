@@ -159,11 +159,17 @@ target_include_directories(vellum-framework-render-surface-logic-test PRIVATE
 
 # The render unit's runtime hooks name the GPU device layer's environment
 # variables with Vellum's prefix.
-vellum_add_framework_test(gpu-environment-variables
-    SOURCES gpu_environment_variables_test.cpp
-    UNITS Vellum::MirrorRender_2d)
-target_include_directories(vellum-framework-gpu-environment-variables-test PRIVATE
-    "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+# It calls gpu_runtime::runtime_options(), which only the gpu-runtime device
+# layer (macOS) defines.
+if(APPLE)
+    vellum_add_framework_test(gpu-environment-variables
+        SOURCES gpu_environment_variables_test.cpp
+        UNITS Vellum::MirrorRender_2d)
+    target_include_directories(vellum-framework-gpu-environment-variables-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES gpu_environment_variables_test.cpp)
+endif()
 
 # SkpFrameCapture records a frame and serializes a .skp without a GPU.
 vellum_add_framework_test(skp-capture
@@ -464,7 +470,12 @@ endif()
 # adapter). The provider exports the gpu_runtime surface ABI, so these tests
 # use Vellum::Gpu and keep the provider's Dawn copy process-wide. They need the
 # GPU backend; each exits 77 and is skipped when no adapter is available.
-if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
+# Pulp forwards the device layer to gpu-runtime on macOS only (tools/cmake/
+# PulpGpuRuntime.cmake defines PULP_GPU_RUNTIME there), which is what makes
+# vellum::render::GpuSurface the same type as gpu_runtime::GpuSurface. Linux
+# and Windows compile Pulp's own device layer, so these tests, which hand a
+# gpu_runtime surface to the framework, build only where the two are one type.
+if(APPLE AND TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     vellum_add_framework_test(webgpu-error-scopes
         SOURCES webgpu_error_scopes_test.cpp
         UNITS Vellum::MirrorView_script Vellum::MirrorRender_2d Vellum::DawnHeaders
@@ -847,7 +858,7 @@ vellum_add_framework_test(gpu-capabilities
 # real Dawn adapter. The test uses Vellum::Gpu so the headless surface and the
 # mirrored renderer share the provider's Dawn image, and exits 77 (skipped)
 # without a rendering adapter.
-if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
+if(APPLE AND TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     vellum_add_framework_test(webgpu-multi-draw
         SOURCES webgpu_multi_draw_test.cpp
         UNITS Vellum::MirrorView_script Vellum::MirrorRender_2d Vellum::DawnHeaders
