@@ -76,8 +76,13 @@ MIRROR_REQUIRED_TARGETS = ("MirrorView_core",)
 UI_PAYLOAD_ENTRIES = (
     "LICENSE.md", "README.md", "package.json", "package-lock.json", "scripts", "src", "test",
 )
+# Keep replacements the same length so paths can be canonicalized in place.
+# Python versions use either six or eight random characters for a temporary
+# directory name, so accept both forms at the installation boundary.
 MACHO_TEMP_ROOT = b"vellum-sdk-artifact-00000000"
-MACHO_TEMP_ROOT_TOKEN = re.compile(rb"vellum-sdk-artifact-[A-Za-z0-9_]{8}")
+MACHO_TEMP_ROOT_SHORT = b"vellum-sdk-artifact-000000"
+MACHO_TEMP_ROOT_TOKEN = re.compile(rb"vellum-sdk-artifact-[A-Za-z0-9_]{8}(?=$|[/\\\0])")
+MACHO_TEMP_ROOT_SHORT_TOKEN = re.compile(rb"vellum-sdk-artifact-[A-Za-z0-9_]{6}(?=$|[/\\\0])")
 
 
 class ArtifactError(RuntimeError):
@@ -512,16 +517,22 @@ def canonicalize_macho_temp_root(path: Path) -> None:
     """Replace random SDK build-root suffixes without changing Mach-O size."""
 
     original = path.read_bytes()
-    matches = list(MACHO_TEMP_ROOT_TOKEN.finditer(original))
+    matches = [
+        (match, MACHO_TEMP_ROOT)
+        for match in MACHO_TEMP_ROOT_TOKEN.finditer(original)
+    ] + [
+        (match, MACHO_TEMP_ROOT_SHORT)
+        for match in MACHO_TEMP_ROOT_SHORT_TOKEN.finditer(original)
+    ]
     if not matches:
         return
     data = bytearray(original)
-    for match in reversed(matches):
-        if len(MACHO_TEMP_ROOT) != match.end() - match.start():
+    for match, replacement in sorted(matches, key=lambda item: item[0].start(), reverse=True):
+        if len(replacement) != match.end() - match.start():
             raise ArtifactError(
                 f"canonical Mach-O temporary-root token does not fit: {path}"
             )
-        data[match.start():match.end()] = MACHO_TEMP_ROOT
+        data[match.start():match.end()] = replacement
     if len(data) != len(original):
         raise ArtifactError(f"canonical Mach-O temporary-root rewrite changed size: {path}")
     path.write_bytes(data)
@@ -589,17 +600,323 @@ def normalize_macho_dylibs(install_tree: Path, commit: str, target: str) -> None
         run([codesign, "--verify", "--strict", str(path)])
 
 
+def native_identity(kind: str, relative: str, commit: str, target: str) -> bytes:
+    """A stable 32-byte identity for one installed binary of one SDK build."""
+
+    return hashlib.sha256(f"{kind}\0{relative}\0{commit}\0{target}".encode("utf-8")).digest()
+
+
+# The machine each artifact architecture names, as ELF e_machine and PE
+# Machine values. A binary built for another machine is refused, so a
+# mislabelled archive cannot be produced.
+ELF_MACHINES = {"x64": 62, "arm64": 183}
+PE_MACHINES = {"x64": 0x8664, "arm64": 0xAA64}
+ELF_NT_GNU_BUILD_ID = 3
+
+
+def target_architecture(target: str) -> str:
+    architecture = target.partition("-")[2]
+    if architecture not in ELF_MACHINES:
+        raise ArtifactError(f"unsupported artifact architecture in target {target!r}")
+    return architecture
+
+
+def elf_sections(data: bytes, path: Path) -> list[tuple[int, int, int, int]]:
+    """(type, offset, size, link) of every section of a little-endian ELF64 file."""
+
+    if len(data) < 64 or data[4] != 2 or data[5] != 1:
+        raise ArtifactError(f"installed ELF file is not little-endian ELF64: {path}")
+    section_offset, = struct.unpack_from("<Q", data, 0x28)
+    entry_size, count = struct.unpack_from("<HH", data, 0x3A)
+    if count == 0 or entry_size != 64 or section_offset + count * 64 > len(data):
+        raise ArtifactError(f"installed ELF file has a malformed section table: {path}")
+    sections = []
+    for index in range(count):
+        base = section_offset + index * 64
+        kind, = struct.unpack_from("<I", data, base + 4)
+        offset, size = struct.unpack_from("<QQ", data, base + 24)
+        link, = struct.unpack_from("<I", data, base + 40)
+        if kind != 8 and offset + size > len(data):  # SHT_NOBITS occupies no file bytes
+            raise ArtifactError(f"installed ELF file has a section past its end: {path}")
+        sections.append((kind, offset, size, link))
+    return sections
+
+
+def elf_build_id_offsets(data: bytes, sections: list[tuple[int, int, int, int]],
+                         path: Path) -> list[tuple[int, int]]:
+    """(offset, size) of the descriptor of every GNU build-id note."""
+
+    found = []
+    for kind, offset, size, _ in sections:
+        if kind != 7:  # SHT_NOTE
+            continue
+        cursor, end = offset, offset + size
+        while cursor + 12 <= end:
+            name_size, descriptor_size, note_type = struct.unpack_from("<III", data, cursor)
+            name_start = cursor + 12
+            descriptor_start = name_start + ((name_size + 3) & ~3)
+            cursor = descriptor_start + ((descriptor_size + 3) & ~3)
+            if cursor > end:
+                raise ArtifactError(f"installed ELF file has a truncated note: {path}")
+            if note_type == ELF_NT_GNU_BUILD_ID and data[name_start:name_start + name_size] == b"GNU\0":
+                found.append((descriptor_start, descriptor_size))
+    return found
+
+
+def elf_search_paths(data: bytes, sections: list[tuple[int, int, int, int]],
+                     path: Path) -> list[str]:
+    """Every DT_RPATH and DT_RUNPATH entry of the file's dynamic section."""
+
+    entries = []
+    for kind, offset, size, link in sections:
+        if kind != 6:  # SHT_DYNAMIC
+            continue
+        if link >= len(sections):
+            raise ArtifactError(f"installed ELF file has a dynamic section without strings: {path}")
+        strings_offset, strings_size = sections[link][1], sections[link][2]
+        for base in range(offset, offset + size - 15, 16):
+            tag, value = struct.unpack_from("<qQ", data, base)
+            if tag == 0:
+                break
+            if tag in (15, 29):  # DT_RPATH, DT_RUNPATH
+                if value >= strings_size:
+                    raise ArtifactError(f"installed ELF file has a malformed search path: {path}")
+                start = strings_offset + value
+                end = data.find(b"\0", start, strings_offset + strings_size)
+                if end < 0:
+                    raise ArtifactError(f"installed ELF file has an unterminated search path: {path}")
+                text = data[start:end].decode("utf-8", "replace")
+                # Empty components make the dynamic loader search its working
+                # directory and are therefore unsafe, just like absolute paths.
+                entries.extend(text.split(":"))
+    return entries
+
+
+def normalize_elf_binary(path: Path, relative: str, commit: str, target: str) -> None:
+    """Give one installed ELF executable or shared object a stable identity.
+
+    The file must be ELF64 for the target's machine, carry exactly one GNU
+    build-id (the ELF counterpart of a Mach-O LC_UUID), and search for its
+    libraries only relative to itself: an absolute RPATH would point into the
+    machine that built it. The build-id is replaced by one derived from the
+    file's install path, the source commit and the target, without changing
+    the file's layout.
+    """
+
+    canonicalize_macho_temp_root(path)
+    data = bytearray(path.read_bytes())
+    sections = elf_sections(data, path)
+    machine, = struct.unpack_from("<H", data, 18)
+    if machine != ELF_MACHINES[target_architecture(target)]:
+        raise ArtifactError(f"installed ELF file is not built for {target}: {path}")
+    absolute = [
+        entry for entry in elf_search_paths(data, sections, path)
+        if entry not in ("$ORIGIN", "${ORIGIN}")
+        and not entry.startswith(("$ORIGIN/", "${ORIGIN}/"))
+    ]
+    if absolute:
+        raise ArtifactError(
+            f"installed ELF file searches absolute library paths {absolute}: {path}"
+        )
+    build_ids = elf_build_id_offsets(data, sections, path)
+    if len(build_ids) != 1:
+        raise ArtifactError(f"installed ELF file must contain exactly one GNU build-id: {path}")
+    offset, size = build_ids[0]
+    if not 8 <= size <= 32:
+        raise ArtifactError(f"installed ELF file has a malformed GNU build-id: {path}")
+    data[offset:offset + size] = native_identity("vellum-elf", relative, commit, target)[:size]
+    path.write_bytes(data)
+
+
+def pe_checksum(data: bytes, checksum_offset: int) -> int:
+    """The PE image checksum, computed with its own field read as zero."""
+
+    padded = bytes(data[:checksum_offset]) + b"\0\0\0\0" + bytes(data[checksum_offset + 4:])
+    if len(padded) % 2:
+        padded += b"\0"
+    total = 0
+    for (word,) in struct.iter_unpack("<H", padded):
+        total += word
+        total = (total & 0xFFFF) + (total >> 16)
+    total = (total & 0xFFFF) + (total >> 16)
+    return (total + len(data)) & 0xFFFFFFFF
+
+
+def normalize_pe_binary(path: Path, relative: str, commit: str, target: str) -> None:
+    """Give one installed PE32+ executable or DLL a stable identity.
+
+    The linker stamps the COFF header, the export directory and each debug
+    directory entry with a time, and a CodeView record with a random GUID.
+    Each is replaced by a value derived from the file's install path, the
+    source commit and the target, and the image checksum is recomputed. The
+    file must be PE32+ for the target's machine.
+    """
+
+    canonicalize_macho_temp_root(path)
+    data = bytearray(path.read_bytes())
+    if len(data) < 64 or data[:2] != b"MZ":
+        raise ArtifactError(f"installed PE file has no DOS header: {path}")
+    header, = struct.unpack_from("<I", data, 0x3C)
+    if header + 24 > len(data) or data[header:header + 4] != b"PE\0\0":
+        raise ArtifactError(f"installed PE file has no PE signature: {path}")
+    machine, section_count = struct.unpack_from("<HH", data, header + 4)
+    if machine != PE_MACHINES[target_architecture(target)]:
+        raise ArtifactError(f"installed PE file is not built for {target}: {path}")
+    optional_size, = struct.unpack_from("<H", data, header + 20)
+    optional = header + 24
+    if optional + optional_size > len(data) or optional_size < 112 or \
+            struct.unpack_from("<H", data, optional)[0] != 0x20B:
+        raise ArtifactError(f"installed PE file is not PE32+: {path}")
+    directory_count, = struct.unpack_from("<I", data, optional + 108)
+    if 112 + directory_count * 8 > optional_size:
+        raise ArtifactError(f"installed PE file has a malformed data directory: {path}")
+    section_table = optional + optional_size
+    if section_table + section_count * 40 > len(data):
+        raise ArtifactError(f"installed PE file has a malformed section table: {path}")
+    sections = [struct.unpack_from("<IIII", data, section_table + index * 40 + 8)
+                for index in range(section_count)]
+    if directory_count > 4 and any(struct.unpack_from("<II", data, optional + 112 + 4 * 8)):
+        # A signed image is someone else's binary; rewriting it would break
+        # its Authenticode signature.
+        raise ArtifactError(f"installed PE file carries a signature and is not Vellum's to rewrite: {path}")
+
+    def file_offset(rva: int, size: int) -> int:
+        for virtual_size, address, raw_size, raw_offset in sections:
+            if address <= rva and rva + size <= address + max(virtual_size, raw_size):
+                offset = raw_offset + rva - address
+                if offset + size <= raw_offset + raw_size and offset + size <= len(data):
+                    return offset
+        raise ArtifactError(f"installed PE file has a directory outside its sections: {path}")
+
+    def directory(index: int) -> tuple[int, int]:
+        if index >= directory_count:
+            return 0, 0
+        return struct.unpack_from("<II", data, optional + 112 + index * 8)
+
+    identity = native_identity("vellum-pe", relative, commit, target)
+    stamp = identity[:4]
+    data[header + 8:header + 12] = stamp
+    export_rva, export_size = directory(0)
+    if export_rva and export_size:
+        offset = file_offset(export_rva, 40)
+        data[offset + 4:offset + 8] = stamp
+    debug_rva, debug_size = directory(6)
+    if debug_rva and debug_size:
+        if debug_size % 28:
+            raise ArtifactError(f"installed PE file has a malformed debug directory: {path}")
+        base = file_offset(debug_rva, debug_size)
+        for entry in range(base, base + debug_size, 28):
+            data[entry + 4:entry + 8] = stamp
+            kind, size, _, pointer = struct.unpack_from("<IIII", data, entry + 12)
+            if kind == 2:  # IMAGE_DEBUG_TYPE_CODEVIEW
+                if size < 24 or pointer + size > len(data) or data[pointer:pointer + 4] != b"RSDS":
+                    raise ArtifactError(f"installed PE file has a malformed CodeView record: {path}")
+                data[pointer + 4:pointer + 20] = identity[4:20]
+    checksum_offset = optional + 64
+    struct.pack_into("<I", data, checksum_offset, pe_checksum(data, checksum_offset))
+    path.write_bytes(data)
+
+
+def normalize_native_binaries(install_tree: Path, commit: str, target: str) -> list[str]:
+    """Normalize every installed ELF or PE executable and shared library of a target.
+
+    Each real file whose leading bytes mark it as the target's executable
+    format is normalized once under its install path; symlinks (versioned
+    shared-object names) are skipped, as for dylibs. A Linux tree may carry no
+    PE file and a Windows tree no ELF file. Returns the normalized paths.
+    """
+
+    operating_system = target.partition("-")[0]
+    if operating_system not in ("linux", "windows"):
+        raise ArtifactError(f"no ELF or PE normalization for target {target!r}")
+    target_architecture(target)
+    if operating_system == "windows":
+        # The CodeView GUID is rewritten, so a shipped PDB would no longer
+        # match its image.
+        if pdbs := sorted(path.relative_to(install_tree).as_posix()
+                          for path in install_tree.rglob("*.pdb")):
+            raise ArtifactError(f"{target} install tree carries program databases: {', '.join(pdbs)}")
+    normalized = []
+    for path in sorted(install_tree.rglob("*"), key=lambda item: item.as_posix()):
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open("rb") as handle:
+            magic = handle.read(4)
+        relative = path.relative_to(install_tree).as_posix()
+        if magic == b"\x7fELF":
+            if operating_system != "linux":
+                raise ArtifactError(f"{target} install tree carries an ELF file: {relative}")
+            normalize_elf_binary(path, relative, commit, target)
+        elif magic[:2] == b"MZ":
+            if operating_system != "windows":
+                raise ArtifactError(f"{target} install tree carries a PE file: {relative}")
+            normalize_pe_binary(path, relative, commit, target)
+        else:
+            continue
+        normalized.append(relative)
+    return normalized
+
+
+def static_archives(install_tree: Path, target: str) -> list[Path]:
+    """The installed static and import libraries, which are ar archives on every target."""
+
+    patterns = ("*.a", "*.lib") if target.startswith("windows-") else ("*.a",)
+    return sorted({path for pattern in patterns for path in install_tree.rglob(pattern)
+                   if not path.is_symlink()})
+
+
+def deterministic_build_flags(target: str, temporary: Path,
+                              canonical_root: str) -> dict[str, str]:
+    """Compiler and linker flags that keep a target's build reproducible.
+
+    GCC and Clang remap the per-build temporary root in source, macro and
+    debug paths. On Linux the linker always writes a GNU build-id, which
+    normalization requires. MSVC has no prefix map: /Brepro replaces its
+    object, library and image timestamps with content hashes, and the
+    temporary root is canonicalized in the installed binaries afterwards. It
+    is passed through the _INIT variables, to which CMake's MSVC platform
+    module appends its defaults (/EHsc, /machine), where setting the flags
+    themselves would replace them.
+    """
+
+    if target.startswith("windows-"):
+        return {f"CMAKE_{name}_FLAGS_INIT": "/Brepro" for name in (
+            "C", "CXX", "EXE_LINKER", "SHARED_LINKER", "STATIC_LINKER",
+        )}
+    path_map_flags = " ".join((
+        f"-ffile-prefix-map={temporary}={canonical_root}",
+        f"-fmacro-prefix-map={temporary}={canonical_root}",
+        f"-fdebug-prefix-map={temporary}={canonical_root}",
+    ))
+    flags = {f"CMAKE_{language}_FLAGS": path_map_flags
+             for language in ("C", "CXX", "OBJC", "OBJCXX")}
+    if target.startswith("linux-"):
+        flags["CMAKE_EXE_LINKER_FLAGS"] = "-Wl,--build-id=sha1"
+        flags["CMAKE_SHARED_LINKER_FLAGS"] = "-Wl,--build-id=sha1"
+    return flags
+
+
+def generator_options(target: str) -> list[str]:
+    """Ninja where it is on PATH, except on Windows, which uses the Visual Studio generator."""
+
+    if target.startswith("windows-"):
+        return ["-A", {"x64": "x64", "arm64": "ARM64"}[target_architecture(target)]]
+    return ["-G", "Ninja"] if shutil.which("ninja") else []
+
+
 def target_name() -> str:
     os_name = platform.system().lower()
     os_part = {"darwin": "darwin", "linux": "linux", "windows": "windows"}.get(os_name)
     if not os_part:
         raise ArtifactError(f"unsupported artifact operating system: {platform.system()}")
     machine = platform.machine().lower()
+    # x64 is the name renderer-lock.json, the release matrix and Pulp's lock
+    # give an x86-64 platform.
     arch_part = {
         "arm64": "arm64",
         "aarch64": "arm64",
-        "x86_64": "x86_64",
-        "amd64": "x86_64",
+        "x86_64": "x64",
+        "amd64": "x64",
     }.get(machine)
     if not arch_part:
         raise ArtifactError(f"unsupported artifact architecture: {platform.machine()}")
@@ -832,11 +1149,6 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         # per-build temporary root in source, macro, and DWARF paths so the
         # installed binaries do not retain a random TemporaryDirectory name.
         canonical_root = "/vellum-sdk-artifact"
-        path_map_flags = " ".join((
-            f"-ffile-prefix-map={temporary}={canonical_root}",
-            f"-fmacro-prefix-map={temporary}={canonical_root}",
-            f"-fdebug-prefix-map={temporary}={canonical_root}",
-        ))
         configure = [
             "cmake", "-S", str(repo), "-B", str(build_dir),
             "-DCMAKE_BUILD_TYPE=Release",
@@ -844,15 +1156,14 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             "-DVELLUM_BUILD_SMOKE_NATIVE=OFF",
             f"-DVELLUM_ENABLE_GRAPHICS={'ON' if graphics else 'OFF'}",
         ]
-        for language in ("C", "CXX", "OBJC", "OBJCXX"):
-            configure.append(f"-DCMAKE_{language}_FLAGS={path_map_flags}")
+        for name, value in deterministic_build_flags(target, temporary, canonical_root).items():
+            configure.append(f"-D{name}={value}")
         if skia_archive:
             configure.extend(native_configure_options(skia_archive))
             mirror_deps = os.environ.get("VELLUM_MIRROR_DEPS_DIR")
             if mirror_deps:
                 configure.append(f"-DVELLUM_MIRROR_DEPS_DIR={Path(mirror_deps).resolve()}")
-        if shutil.which("ninja"):
-            configure.extend(["-G", "Ninja"])
+        configure.extend(generator_options(target))
         run(configure)
         cache = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8")
         if f"CMAKE_PROJECT_VERSION:STATIC={FRAMEWORK_VERSION}" not in cache:
@@ -868,8 +1179,10 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             remove_install_component(
                 build_dir, install_tree, RMLUI_UPSTREAM_COMPONENT, temporary / "upstream-install"
             )
-        for archive in sorted(install_tree.rglob("*.a")):
+        for archive in static_archives(install_tree, target):
             normalize_static_archive(archive)
+        if target.startswith(("linux-", "windows-")):
+            normalize_native_binaries(install_tree, commit, target)
         if skia_archive and target == "darwin-arm64":
             normalize_macho_dylibs(install_tree, commit, target)
             for path in executables_to_normalize(install_tree / "bin"):
