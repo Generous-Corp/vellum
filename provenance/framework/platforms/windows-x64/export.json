@@ -1,7 +1,7 @@
 {
   "image_os": "win22",
   "platform": "windows-x64",
-  "pulp_sha": "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8",
+  "pulp_sha": "9ccd76406dd96dbf12dada36186fcf16cf461f03",
   "renderer_asset_name": "skia-build-win-x64-gpu-release.zip",
   "runner_image": {
     "name": "windows-2022",

@@ -1325,7 +1325,7 @@
   "public_include_dirs": [
     "@build/_deps/sdl3-build/include-revision",
     "@build/core/runtime/generated/Release",
-    "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8",
+    "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-5fe41c2d6f7ec6a5",
     "@external/sdl3/829a65d769d935c4852f8159e964312c0957260a/include",
     "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build",
     "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include",
@@ -1379,7 +1379,7 @@
       "include_dirs": [
         "@build/_deps/sdl3-build/include-revision",
         "@build/core/runtime/generated/Release",
-        "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-a80a617a977669f8",
+        "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-5fe41c2d6f7ec6a5",
         "@external/sdl3/829a65d769d935c4852f8159e964312c0957260a/include",
         "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build",
         "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include",
