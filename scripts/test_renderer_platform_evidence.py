@@ -108,6 +108,19 @@ class RowsAgainstEvidenceTest(unittest.TestCase):
                 evidence.check_rows(lock, json.dumps(mutated), keys, drift.LOCK, problems)
                 self.assertTrue(problems)
 
+    def test_an_ios_record_without_its_own_attestation_is_refused(self) -> None:
+        lock = json.loads((ROOT / drift.LOCK).read_text())
+        pinned = json.loads((ROOT / evidence.EVIDENCE).read_text())
+        keys = evidence.platform_keys(ROOT)
+        for key in ("ios-device-arm64", "ios-simulator-arm64"):
+            with self.subTest(key=key):
+                mutated = copy.deepcopy(pinned)
+                del mutated["platforms"][key]["attestation"]
+                problems = []
+                evidence.check_rows(lock, json.dumps(mutated), keys, drift.LOCK, problems)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"{key} attestation digest is missing or malformed", problems[0])
+
     def test_a_macos_only_pin_update_leaves_the_ios_rows_valid(self) -> None:
         for relative in (drift.LOCK, evidence.EVIDENCE):
             shutil.copyfile(ROOT / relative, self.root / relative)

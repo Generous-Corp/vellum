@@ -123,13 +123,13 @@ def check_evidence_record(key: str, record: object, problems: list[str]) -> None
                         f"expected {PLATFORM_ASSETS.get(key)!r}")
     if not is_digest(record.get("sha256")):
         problems.append(f"{label} asset digest is missing or malformed")
-    if "attestation" in record:
-        attestation = record["attestation"]
-        if key not in SEPARATE_ATTESTATION_PLATFORMS:
+    attestation = record.get("attestation")
+    if key not in SEPARATE_ATTESTATION_PLATFORMS:
+        if "attestation" in record:
             problems.append(f"{label} must use the release's shared attestation")
-        elif not isinstance(attestation, dict) or set(attestation) != {"sha256"} \
-                or not is_digest(attestation["sha256"]):
-            problems.append(f"{label} attestation digest is missing or malformed")
+    elif not isinstance(attestation, dict) or set(attestation) != {"sha256"} \
+            or not is_digest(attestation["sha256"]):
+        problems.append(f"{label} attestation digest is missing or malformed")
     manifest = record.get("legal_manifest")
     stem = str(record.get("asset", "")).removesuffix(".zip")
     if not isinstance(manifest, dict) or not is_digest(manifest.get("sha256")) \
@@ -334,7 +334,7 @@ def derive(repository: str, release: str, fetcher: Fetcher,
         raise DeriveError("the release must have one shared attestation for its non-iOS platforms")
     (attestation_digest,) = common
     for key, digest in attestations.items():
-        if digest != attestation_digest:
+        if key in SEPARATE_ATTESTATION_PLATFORMS or digest != attestation_digest:
             platforms[key]["attestation"] = {"sha256": digest}
     return {"schema": SCHEMA, "release": release,
             "builder": {"repository": repository, "commit": next(iter(builder_commits))},
