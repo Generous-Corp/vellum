@@ -562,10 +562,13 @@ class CheckedInLedgerIsAppendOnlyTest(unittest.TestCase):
         text = (root / fp.LEDGER).read_text(encoding="utf-8")
         self.assertEqual(fp.parse(text)[1], [], "the ledger must parse; if a merge broke it, run "
                          "tools/mirror/ports_ledger_merge.py --merge --write")
+        ref = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "origin/main"],
+                             capture_output=True, text=True, check=False)
+        if ref.returncode:
+            self.skipTest("no origin/main to compare against")
         probe = subprocess.run(["git", "-C", str(root), "merge-base", "HEAD", "origin/main"],
                                capture_output=True, text=True, check=False)
-        if probe.returncode:
-            self.skipTest("no origin/main to compare against")
+        self.assertEqual(probe.returncode, 0, f"origin/main exists but git merge-base failed: {probe.stderr.strip()}")
         done = subprocess.run([sys.executable, str(HERE / "ports_ledger_merge.py"), "--root", str(root), "--check"],
                               capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)

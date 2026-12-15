@@ -18,7 +18,7 @@ spec.loader.exec_module(plm)
 
 
 def row(name: str) -> dict:
-    return {"framework_path": f"framework/{name}.cpp", "change": "added", "target": None, "origin": "native",
+    return {"framework_path": f"framework/{name}.txt", "change": "added", "target": None, "origin": "native",
             "pulp_path": None, "pulp_commits": [], "framework_blob": None, "reason": name}
 
 
@@ -47,6 +47,25 @@ class PureRulesTest(unittest.TestCase):
         base = [row("a"), row("b")]
         with self.assertRaises(plm.LedgerMergeError):
             plm.merge_rows(base, base, base[:1])
+
+    def test_a_path_added_removed_and_added_again_keeps_every_occurrence(self) -> None:
+        added = row("p")
+        removed = dict(row("p"), change="removed", reason="gone")
+        base = [added]
+        merged = plm.merge_rows(base, base, base + [removed, added])
+        self.assertEqual(merged, [added, removed, added])
+
+    def test_a_missing_base_occurrence_is_refused_even_when_an_equal_row_survives(self) -> None:
+        added = row("p")
+        removed = dict(row("p"), change="removed", reason="gone")
+        base = [added, removed, added]
+        with self.assertRaises(plm.LedgerMergeError):
+            plm.merge_rows(base, base, [added, removed, row("x")])
+
+    def test_a_working_file_that_kept_only_mains_rows_does_not_lose_the_branchs_additions(self) -> None:
+        base, main_only, mine = [row("a")], [row("m")], [row("x")]
+        merged = plm.merge_rows(base, base + main_only, base + mine, base + main_only)
+        self.assertEqual(merged, base + main_only + mine)
 
     def test_an_interleaved_ledger_is_detected(self) -> None:
         base, main_only, mine = [row("a")], [row("m")], [row("x")]
@@ -114,6 +133,49 @@ class GitMergeTest(unittest.TestCase):
         self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 1)
         self.write([row("a"), row("b"), row("m"), row("x")])
         self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 0)
+
+    def test_a_parseable_resolution_that_kept_only_mains_rows_still_rebuilds_with_the_branchs_rows(self) -> None:
+        self.git("merge", "-q", "origin/main", check=False)
+        self.write([row("a"), row("b"), row("m")])  # parses, but the branch's x is gone
+        self.assertEqual(plm.main(["--root", str(self.root), "--merge", "--write"]), 0)
+        self.assertEqual([r["reason"] for r in self.rows()], ["a", "b", "m", "x"])
+
+    def test_a_symlinked_ledger_is_never_read_or_written_through(self) -> None:
+        outside = Path(self.temporary.name + "-outside.json")
+        outside.write_text("untouched", encoding="utf-8")
+        self.addCleanup(lambda: outside.unlink(missing_ok=True))
+        self.git("merge", "-q", "origin/main", check=False)
+        path = self.root / plm.LEDGER
+        path.unlink()
+        path.symlink_to(outside)
+        for argv in (["--merge", "--write"], ["--check"]):
+            self.assertEqual(plm.main(["--root", str(self.root), *argv]), 1, argv)
+        self.assertEqual(outside.read_text(encoding="utf-8"), "untouched")
+
+    def test_check_rejects_a_document_the_ledger_parser_rejects(self) -> None:
+        document = json.loads(ledger([row("a"), row("b"), row("m")]))
+        document["schema"] = "vellum.something-else"
+        self.git("merge", "-q", "origin/main", check=False)
+        (self.root / plm.LEDGER).write_text(json.dumps(document), encoding="utf-8")
+        self.commit("merge main")
+        self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 1)
+
+    def test_divergent_appends_that_replay_rejects_write_nothing(self) -> None:
+        # main and the branch each add the same absent path with different rows
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.write([row("a"), row("b"), dict(row("m"), reason="branch's version")])
+        self.commit("feature adds m differently")
+        self.git("merge", "-q", "origin/main", check=False)
+        before = (self.root / plm.LEDGER).read_bytes()
+        self.assertEqual(plm.main(["--root", str(self.root), "--merge", "--write"]), 1)
+        self.assertEqual((self.root / plm.LEDGER).read_bytes(), before)
+
+    def test_a_non_utf8_working_file_is_a_diagnostic_not_a_traceback(self) -> None:
+        self.git("merge", "-q", "origin/main", check=False)
+        (self.root / plm.LEDGER).write_bytes(b"\xff\xfe not utf-8")
+        self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 1)
+        self.assertEqual(plm.main(["--root", str(self.root), "--merge", "--write"]), 0)  # HEAD carries the branch rows
+        self.assertEqual([r["reason"] for r in self.rows()], ["a", "b", "m", "x"])
 
     def test_an_edited_base_row_is_refused_by_the_command(self) -> None:
         self.write([dict(row("a"), reason="edited"), row("b"), row("x")])

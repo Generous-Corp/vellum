@@ -10,24 +10,38 @@ merge the way the rule reads:
     ports_ledger_merge.py --merge   rewrite the ledger as the rows of the
                                     reference (origin/main) unchanged and in
                                     order, then this branch's added rows
-    ports_ledger_merge.py --check   fail on an unparseable ledger or one that
-                                    does not keep the merge base's rows as a
-                                    prefix (the trusted judge's own rule)
+    ports_ledger_merge.py --check   fail on an unparseable or invalid ledger,
+                                    or one that does not keep the merge base's
+                                    rows as a prefix (the trusted judge's rule)
 
 Run --merge after any merge that touches the ledger, then re-run the ledger
-tests. Rows are never sorted or edited.
+tests. Rows are never sorted or edited. This branch's additions are read from
+the committed side (HEAD) and from the working file, so a resolution that kept
+only main's rows cannot lose them silently. Rows are ordered occurrences, not a
+set: a path added, removed and added again keeps all three rows.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import os
 import subprocess
 import sys
+import tempfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
+HERE = Path(__file__).resolve().parent
 LEDGER = "provenance/framework/ports.json"
+TRANSFER = "provenance/framework/transfer.json"
+
+_spec = importlib.util.spec_from_file_location("framework_ports", HERE / "framework_ports.py")
+assert _spec and _spec.loader
+fp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(fp)
 
 
 class LedgerMergeError(Exception):
@@ -39,13 +53,11 @@ def key(row: Any) -> str:
 
 
 def parse_rows(text: str, where: str) -> list[Any]:
-    try:
-        document = json.loads(text)
-    except ValueError as error:
-        raise LedgerMergeError(f"{where}: not valid JSON: {error}") from error
-    if not isinstance(document, dict) or not isinstance(document.get("rows"), list):
-        raise LedgerMergeError(f"{where}: must be an object with a rows list")
-    return document["rows"]
+    """The rows of a ledger the repository's own parser accepts."""
+    rows, errors = fp.parse(text)
+    if errors:
+        raise LedgerMergeError(f"{where}: {errors[0]}")
+    return rows
 
 
 def append_only_errors(base_rows: list[Any], rows: list[Any]) -> list[str]:
@@ -56,22 +68,36 @@ def append_only_errors(base_rows: list[Any], rows: list[Any]) -> list[str]:
     return []
 
 
-def merge_rows(base_rows: list[Any], main_rows: list[Any], head_rows: list[Any]) -> list[Any]:
-    """The reference's rows unchanged and in order, then the rows only this branch added."""
-    head_keys = {key(row) for row in head_rows}
-    edited = [row for row in base_rows if key(row) not in head_keys]
-    if edited:
-        raise LedgerMergeError(f"this branch removed or edited {len(edited)} row(s) present at the merge base, "
-                               f"first for {edited[0].get('framework_path') if isinstance(edited[0], dict) else edited[0]!r}; "
-                               "the ledger is append-only")
-    seen = {key(row) for row in main_rows}
-    added = []
-    for row in head_rows:
-        if key(row) not in seen:
-            seen.add(key(row))
-            added.append(row)
-    base_keys = {key(row) for row in base_rows}
-    return main_rows + [row for row in added if key(row) not in base_keys]
+def extra(rows: list[Any], taken: list[Any]) -> list[Any]:
+    """The rows beyond `taken`, as ordered occurrences: each taken row consumes one equal row, first match."""
+    remaining = Counter(key(row) for row in taken)
+    left = []
+    for row in rows:
+        k = key(row)
+        if remaining[k] > 0:
+            remaining[k] -= 1
+        else:
+            left.append(row)
+    return left
+
+
+def keeps_every_occurrence(base_rows: list[Any], rows: list[Any]) -> bool:
+    return not extra(base_rows, rows)
+
+
+def merge_rows(base_rows: list[Any], main_rows: list[Any], head_rows: list[Any],
+               working_rows: list[Any] | None = None) -> list[Any]:
+    """The reference's rows unchanged and in order, then the occurrences only this branch added."""
+    for name, rows in (("this branch", head_rows), ("the working file", working_rows)):
+        if rows is not None and not keeps_every_occurrence(base_rows, rows):
+            lost = extra(base_rows, rows)[0]
+            raise LedgerMergeError(f"{name} removed or edited a row present at the merge base, first for "
+                                   f"{lost.get('framework_path') if isinstance(lost, dict) else lost!r}; "
+                                   "the ledger is append-only")
+    added = extra(head_rows, base_rows)
+    if working_rows is not None:
+        added += extra(extra(working_rows, main_rows), added)
+    return main_rows + extra(added, extra(main_rows, base_rows))
 
 
 def render(template_text: str, rows: list[Any]) -> str:
@@ -81,21 +107,47 @@ def render(template_text: str, rows: list[Any]) -> str:
 
 
 def git(root: Path, *args: str) -> str:
-    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
+    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=False)
     if done.returncode:
-        raise LedgerMergeError(f"git {' '.join(args)} failed: {done.stderr.strip()}")
-    return done.stdout
-
-
-def head_text(root: Path) -> str:
-    """This branch's ledger: the working file if it parses, else the committed side (HEAD)."""
-    path = root / LEDGER
+        raise LedgerMergeError(f"git {' '.join(args)} failed: {done.stderr.decode('utf-8', 'replace').strip()}")
     try:
-        text = path.read_text(encoding="utf-8")
-        parse_rows(text, LEDGER)
-        return text
-    except (OSError, LedgerMergeError):
-        return git(root, "show", f"HEAD:{LEDGER}")
+        return done.stdout.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise LedgerMergeError(f"git {' '.join(args)}: output is not UTF-8: {error}") from error
+
+
+def ledger_path(root: Path) -> Path:
+    """The ledger inside the checkout as a regular file: no symlink on the way to it or at it."""
+    current = root
+    for part in Path(LEDGER).parts:
+        current = current / part
+        if current.is_symlink():
+            raise LedgerMergeError(f"{LEDGER}: {current.relative_to(root).as_posix()} is a symlink")
+    if current.exists() and not current.is_file():
+        raise LedgerMergeError(f"{LEDGER}: is not a regular file")
+    return current
+
+
+def read_working(root: Path) -> str:
+    path = ledger_path(root)
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise LedgerMergeError(f"{LEDGER}: is not UTF-8: {error}") from error
+    except OSError as error:
+        raise LedgerMergeError(f"{LEDGER}: unreadable: {error}") from error
+
+
+def transferred_paths(root: Path) -> set[str]:
+    try:
+        records = json.loads((root / TRANSFER).read_text(encoding="utf-8"))["records"]
+        return {r["framework_path"] for r in records}
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
+def replay_errors(root: Path, rows: list[Any]) -> list[str]:
+    return fp.replay(rows, transferred_paths(root))[2]
 
 
 def run(root: Path, reference: str, write: bool, check: bool) -> int:
@@ -103,24 +155,43 @@ def run(root: Path, reference: str, write: bool, check: bool) -> int:
     base_rows = parse_rows(git(root, "show", f"{base_sha}:{LEDGER}"), f"merge base {base_sha[:9]}")
     if check:
         try:
-            rows = parse_rows((root / LEDGER).read_text(encoding="utf-8"), LEDGER)
-        except (OSError, LedgerMergeError) as error:
+            rows = parse_rows(read_working(root), LEDGER)
+        except LedgerMergeError as error:
             print(f"ports ledger: {error}", file=sys.stderr)
             return 1
-        errors = append_only_errors(base_rows, rows)
+        errors = append_only_errors(base_rows, rows) + replay_errors(root, rows)
         for error in errors:
             print(f"ports ledger: {error}", file=sys.stderr)
         return 1 if errors else 0
     main_text = git(root, "show", f"{reference}:{LEDGER}")
-    main_rows = parse_rows(main_text, f"{reference}")
-    head = head_text(root)
-    rows = merge_rows(base_rows, main_rows, parse_rows(head, "this branch"))
+    main_rows = parse_rows(main_text, reference)
+    head_rows = parse_rows(git(root, "show", f"HEAD:{LEDGER}"), "HEAD")
+    try:
+        working_rows: list[Any] | None = parse_rows(read_working(root), "the working file")
+    except LedgerMergeError:
+        working_rows = None  # unparseable (conflict markers): the committed side carries this branch's rows
+    rows = merge_rows(base_rows, main_rows, head_rows, working_rows)
     out = render(main_text, rows)
+    problems = parse_rows_errors(out) or replay_errors(root, rows)
+    if problems:
+        raise LedgerMergeError(f"the rebuilt ledger is not valid, so nothing was written: {problems[0]}")
     if write:
-        (root / LEDGER).write_text(out, encoding="utf-8", newline="\n")
+        path = ledger_path(root)
+        handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".ports-", suffix=".tmp")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
+                stream.write(out)
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
     print(f"ports ledger: {len(main_rows)} rows from {reference} + {len(rows) - len(main_rows)} added by this branch"
           + ("" if write else " (dry run; pass --write)"))
     return 0
+
+
+def parse_rows_errors(text: str) -> list[str]:
+    return fp.parse(text)[1]
 
 
 def main(argv: list[str] | None = None) -> int:
