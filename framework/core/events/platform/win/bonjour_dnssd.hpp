@@ -4,6 +4,8 @@
 // mirror the documented public ABI of <dns_sd.h>, so the build does not need
 // the Bonjour SDK header.
 
+// NetworkServiceDiscovery, with its TxtRecords and Backend, is declared in
+// volume_detector.hpp; service_discovery.hpp only adds the publisher helpers.
 #include <vellum/events/volume_detector.hpp>
 
 #include <cstddef>
