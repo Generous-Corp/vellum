@@ -9,11 +9,17 @@
 
 namespace {
 
+// POSIX setenv/unsetenv do not exist on Windows; _putenv_s with an empty value
+// removes the variable there.
 void set_env(const char* name, const char* value) {
+#if defined(_WIN32)
+    ::_putenv_s(name, value ? value : "");
+#else
     if (value)
         ::setenv(name, value, 1);
     else
         ::unsetenv(name);
+#endif
 }
 
 FRAMEWORK_TEST(ctest_sets_the_offscreen_switch_for_this_test) {
