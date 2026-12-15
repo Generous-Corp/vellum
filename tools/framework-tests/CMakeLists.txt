@@ -79,6 +79,12 @@ set_tests_properties(vellum.framework.runtime-log-header-consumer PROPERTIES LAB
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     runtime_log_header_consumer_test.cpp)
 
+# The interaction tracker and router, over the runtime headers the foundation
+# unit carries.
+vellum_add_framework_test(interaction-router
+    SOURCES interaction_router_test.cpp
+    UNITS Vellum::MirrorFoundation)
+
 # Exercise the non-macOS stub on every test host without linking the native
 # view library, whose detector would otherwise mask a missing stub symbol.
 add_executable(vellum-framework-web-view-backend-stub-test
