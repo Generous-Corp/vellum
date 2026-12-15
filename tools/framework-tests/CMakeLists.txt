@@ -1034,6 +1034,16 @@ else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES ${_vellum_linux_host_sources})
 endif()
 
+# Linux host logic with no platform dependency: the AT-SPI role/state tables and
+# the X11 resize-echo filter are constants and serial arithmetic, so they run
+# everywhere and a regression shows on the first platform that builds.
+vellum_add_framework_test(atspi-mapping
+    SOURCES atspi_mapping_test.cpp
+    UNITS Vellum::MirrorView_core)
+vellum_add_framework_test(x11-resize-echo
+    SOURCES x11_resize_echo_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 # The cross-platform accessibility tree snapshot and the platform provider seam.
 vellum_add_framework_test(accessibility-tree
     SOURCES accessibility_tree_test.cpp
