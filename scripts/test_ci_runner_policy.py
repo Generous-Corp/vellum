@@ -1718,6 +1718,25 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                     self.assertTrue((ROOT / path).is_file(), path)
 
 
+class LinuxBuildPackagesTest(unittest.TestCase):
+    """The Linux lane installs what the mirrored SDL3 and Skia/Dawn builds configure against."""
+
+    # Pulp's `native` profile (tools/ci/linux_build_deps.json) names the same SDL3
+    # prerequisites; a missing one fails the packaged SDL3 configure, not an earlier step.
+    SDL_AND_GPU = ("libasound2-dev", "libdbus-1-dev", "libdrm-dev", "libegl1-mesa-dev",
+                   "libfontconfig1-dev", "libgbm-dev", "libgl1-mesa-dev", "libwayland-dev",
+                   "libx11-dev", "libxext-dev", "libxfixes-dev", "libxi-dev", "libxinerama-dev",
+                   "libxkbcommon-dev", "libxrandr-dev", "libxrender-dev", "libxss-dev",
+                   "libxtst-dev", "wayland-protocols")
+
+    def test_linux_lane_installs_the_sdl3_and_gpu_build_packages(self) -> None:
+        text = (WORKFLOWS / "linux.yml").read_text(encoding="utf-8")
+        match = re.search(r"apt-get install -y --no-install-recommends \\\n((?:[^\n]*\\\n)*[^\n]*)", text)
+        self.assertIsNotNone(match)
+        installed = set(match.group(1).replace("\\", " ").split())
+        self.assertEqual(sorted(set(self.SDL_AND_GPU) - installed), [])
+
+
 class RunnerPolicyTests(unittest.TestCase):
     def test_only_trusted_default_branch_code_can_publish_sdk_releases(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
