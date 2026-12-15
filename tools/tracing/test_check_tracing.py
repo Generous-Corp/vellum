@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -252,6 +253,105 @@ class SymbolInspection(unittest.TestCase):
         self.assertEqual(ct.untraced_compiles(ok), [])
         literal = ct.framework_compiles(edge("  DEFINES = -DPULP_TRACING_ENABLED=1\n  FLAGS = -O2 $$\n"))
         self.assertEqual(ct.untraced_compiles(literal), [])
+
+    # The checker's contract is a closed grammar (check_tracing.parse_arguments
+    # and edge_bindings): anything outside it is refused, in both modes and in
+    # the adapter check. One table holds every malformed shape found so far.
+    MALFORMED_EDGES = {
+        # round 1 and earlier
+        "unbalanced quote": "  DEFINES = -DOTHER=1\n  FLAGS = '-Dunterminated\n",
+        "trailing -D": "  DEFINES = -DOTHER=1\n  FLAGS = -O2 -D\n",
+        "trailing -U": "  DEFINES = -DOTHER=1\n  FLAGS = -O2 -U\n",
+        # round 2
+        "-D then an option": "  DEFINES = -DOTHER=1\n  FLAGS = -D -O2\n",
+        "-U then an option": "  DEFINES = -DOTHER=1\n  FLAGS = -U -O2\n",
+        "-D with an empty name": "  DEFINES = -DOTHER=1\n  FLAGS = -D =1\n",
+        "-U with a value": "  DEFINES = -DOTHER=1\n  FLAGS = -U NAME=1\n",
+        "cut-off continuation": "  DEFINES = -DOTHER=1 $\n",
+        "cut-off continuation before a blank": "  DEFINES = -DOTHER=1 $\n\n",
+        "cut-off FLAGS continuation": "  DEFINES = -DOTHER=1\n  FLAGS = -O2 $\n",
+        # round 3
+        "unterminated function-like -D, separated": "  DEFINES = -DOTHER=1\n  FLAGS = -D X(a\n",
+        "function-like -D, joined": "  DEFINES = -DOTHER=1\n  FLAGS = '-DX(a)=1'\n",
+        "function-like trace switch": "  DEFINES = -DOTHER=1\n  FLAGS = '-DVELLUM_NATIVE_TRACING(a)=1'\n",
+        "joined -D with no name": "  DEFINES = -DOTHER=1\n  FLAGS = -D=1\n",
+        "marker folded into an operand": "  DEFINES = -DOTHER=1\n  FLAGS = -D $\n",
+        "variable reference": "  DEFINES = -DOTHER=1\n  FLAGS = $EXTRA_FLAGS\n",
+        "braced variable reference": "  DEFINES = -DOTHER=1\n  FLAGS = ${EXTRA}\n",
+        "response file": "  DEFINES = -DOTHER=1\n  FLAGS = @flags.rsp\n",
+        "forwarded preprocessor option": "  DEFINES = -DOTHER=1\n  FLAGS = -Wp,-DPULP_TRACING_ENABLED=1\n",
+        "-Xclang": "  DEFINES = -DOTHER=1\n  FLAGS = -Xclang -DX\n",
+        "-Xpreprocessor": "  DEFINES = -DOTHER=1\n  FLAGS = -Xpreprocessor -DX\n",
+        "forced include": "  DEFINES = -DOTHER=1\n  FLAGS = -include trace.h\n",
+        "macro file": "  DEFINES = -DOTHER=1\n  FLAGS = -imacros trace.h\n",
+        "-undef": "  DEFINES = -DOTHER=1\n  FLAGS = -undef\n",
+        "a name bound twice": "  DEFINES = -DOTHER=1\n  DEFINES = -DPULP_TRACING_ENABLED=1\n",
+    }
+    WELL_FORMED_EDGES = {
+        "joined and separated -D/-U": "  DEFINES = -DOTHER=1 -D VALUE=2\n  FLAGS = -O2 -U OLD -UOLDER\n",
+        "spacing around =": "  DEFINES   =   -DOTHER=1\n  FLAGS=-O2\n",
+        "a wrapped value": "  DEFINES = -DOTHER=1 $\n      -DMORE=1\n  FLAGS = -O2\n",
+        "a literal dollar": "  DEFINES = -DOTHER=1\n  FLAGS = -O2 $$\n",
+        "quoted value": "  DEFINES = '-DNAME=\"two words\"'\n  FLAGS = -std=c++20 -arch arm64\n",
+    }
+
+    @staticmethod
+    def _edge(variables, name="x", tail="\n"):
+        return ("\nbuild CMakeFiles/t.dir/framework/core/" + name + ".cpp.o: "
+                "CXX_COMPILER__t_unscanned_ framework/core/" + name + ".cpp\n" + variables + tail)
+
+    def test_every_malformed_edge_is_refused_in_both_modes(self):
+        for label, variables in self.MALFORMED_EDGES.items():
+            with self.subTest(case=label):
+                found = ct.framework_compiles(self._edge(variables))
+                self.assertEqual(len(found), 1)
+                self.assertEqual(ct.untraced_compiles(found), ["framework/core/x.cpp"], "tracing-on mode")
+                self.assertEqual(ct.traced_compiles(found), ["framework/core/x.cpp"], "tracing-off mode")
+
+    def test_control_well_formed_edges_are_read(self):
+        for label, variables in self.WELL_FORMED_EDGES.items():
+            with self.subTest(case=label):
+                clean = ct.framework_compiles(self._edge(variables))
+                # Readable and without the switch: clean when tracing is off,
+                # untraced when it is on.
+                self.assertEqual(ct.traced_compiles(clean), [])
+                self.assertEqual(ct.untraced_compiles(clean), ["framework/core/x.cpp"])
+                # The same edge with the switch defined is traced, and readable.
+                on = re.sub(r"(DEFINES\s*=\s*)", r"\1-DPULP_TRACING_ENABLED=1 ", variables, count=1)
+                traced = ct.framework_compiles(self._edge(on))
+                self.assertEqual(ct.untraced_compiles(traced), [])
+                self.assertEqual(ct.traced_compiles(traced), ["framework/core/x.cpp"])
+
+    def test_a_malformed_edge_does_not_hide_behind_a_clean_one(self):
+        ninja = (self._edge(self.WELL_FORMED_EDGES["spacing around ="], "ok")
+                 + self._edge(self.MALFORMED_EDGES["-D then an option"], "bad"))
+        self.assertEqual(ct.traced_compiles(ct.framework_compiles(ninja)), ["framework/core/bad.cpp"])
+
+    def test_adapter_includes_are_read_from_every_argument_variable(self):
+        def edge(variables):
+            return ("\nbuild CMakeFiles/t.dir/framework/core/frame_trace_adapter.cpp.o: "
+                    "CXX_COMPILER__t_unscanned_ framework/core/frame_trace_adapter.cpp\n" + variables + "\n")
+        def errors(variables):
+            with mock.patch.object(ct, "undefined_symbols", return_value=[]):
+                return ct.adapter_errors(edge(variables), Path("/nonexistent"))
+        renderer = "renderer's include directory"
+        for label, variables in {
+            "INCLUDES": "  INCLUDES = -Igraphics/include\n",
+            "redundant path": "  INCLUDES = -I/b/graphics/./x/../include\n",
+            "FLAGS -I": "  INCLUDES = -Iframework/core/include\n  FLAGS = -O2 -Igraphics/include\n",
+            "separated -I": "  INCLUDES = -I graphics/include\n",
+            "-isystem": "  FLAGS = -isystem graphics/include\n",
+            "wrapped": "  INCLUDES = -Ia $\n      -Igraphics/include\n",
+        }.items():
+            with self.subTest(case=label):
+                self.assertTrue(any(renderer in e for e in errors(variables)), errors(variables))
+        for label, variables in self.MALFORMED_EDGES.items():
+            with self.subTest(case=f"unreadable: {label}"):
+                self.assertTrue(any("cannot read" in e for e in errors(variables.replace("DEFINES", "INCLUDES", 1))
+                                    + errors(variables)), label)
+        # Controls: no renderer path, and a path that only looks similar.
+        self.assertEqual(errors("  INCLUDES = -Iframework/core/include -Igraphics/include_not\n"), [])
+        self.assertEqual(errors("  INCLUDES = -Iframework/core/include\n  FLAGS = -O2\n"), [])
 
 
 PIN = {"version": "v57.2", "sha256": "c" * 64}

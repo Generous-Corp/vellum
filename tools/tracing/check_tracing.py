@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import posixpath
 import re
 import shlex
 import subprocess
@@ -164,40 +165,148 @@ def _compile_edges(ninja_text: str):
             yield statement.group("object"), edge
 
 
-# Appended to a Ninja variable whose last line promises a continuation that is
-# missing. It cannot occur in a compile argument, and macro_state refuses it.
-UNTERMINATED = "\x00unterminated-ninja-continuation"
+class ArgumentError(ValueError):
+    """Compile arguments, or the Ninja text they came from, that the checker's
+    closed grammar does not cover. Never an empty result: callers fail closed."""
+
+
+# Carried in the text of an edge whose bindings could not be read, so a consumer
+# that only holds the argument string still refuses it. It cannot occur in a
+# compile argument.
+UNREADABLE = "\x00unreadable-compile-edge"
+
+# The compile-argument grammar. Every token must be one of these forms; the
+# rest of the line is either harmless (not about macros or includes) or refused.
+#   define      -D<NAME>  -D<NAME>=<value>   (also as two tokens: -D <NAME>[=<value>])
+#   undefine     -U<NAME>                     (also as two tokens: -U <NAME>)
+#   include dir  -I<dir>  -isystem <dir>  -iquote <dir>  -idirafter <dir>  (joined or separated)
+#   anything else that is not in REFUSED_FORMS is passed over untouched.
+# A macro NAME is a plain identifier: a function-like definition (-DX(a)=1),
+# an empty name or an operand that is another option is refused.
 MACRO_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+DEFINE_BODY = re.compile(r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:=(?P<value>.*))?", re.DOTALL)
+# Forms whose effect on macros or includes the checker cannot establish: a
+# response file, anything forwarded to the preprocessor, a forced include or a
+# macro file, -undef. Refusing them is the contract, not a gap to patch later.
+REFUSED_FORMS = re.compile(
+    r"^(?:@.*|-Wp,.*|-Xclang|-Xpreprocessor|-imacros.*|-include.*|-undef|-Wl,.*@.*)$")
+INCLUDE_SEPARATED = ("-isystem", "-iquote", "-idirafter")
 
 
-def _edge_variable(edge: str, name: str) -> str | None:
-    """The value of a Ninja edge variable, across its continuation lines.
+BINDING = re.compile(r"^[ \t]+([A-Za-z0-9_.-]+)[ \t]*=[ \t]*(.*)$")
 
-    A line that ends in an odd number of `$` continues on the next line, whose
-    leading whitespace is dropped. Within the value `$$` is `$`, `$ ` a space and
-    `$:` a colon. None means the edge does not set the variable.
+
+def _logical_lines(edge: str) -> list[str]:
+    """The edge's own lines with Ninja continuations joined.
+
+    A physical line that ends in an odd number of `$` continues on the next
+    one, whose leading whitespace is dropped. A continuation with no next line,
+    or only a blank one, is a cut-off value. Reading stops at the first
+    unindented line after the statement: that is the next declaration.
     """
-    lines = edge.splitlines()
-    for number, line in enumerate(lines):
-        found = re.match(rf"\s*{name} = (.*)$", line)
+    physical = edge.splitlines()
+    logical: list[str] = []
+    i = 0
+    while i < len(physical):
+        line = physical[i]
+        i += 1
+        while (len(line) - len(line.rstrip("$"))) % 2 == 1:
+            if not logical and i < len(physical) and BINDING.match(physical[i]):
+                # The statement's own trailing `$` before its first binding:
+                # CMake leaves it after a long input list, and the binding
+                # that follows is still a binding.
+                line = line[:-1]
+                break
+            if i >= len(physical) or not physical[i].strip():
+                raise ArgumentError("a Ninja value ends in a continuation that is not there")
+            line = line[:-1] + physical[i].lstrip()
+            i += 1
+        if logical and line and not line[0].isspace() and line.strip():
+            break
+        logical.append(line)
+    return logical
+
+
+def edge_bindings(edge: str) -> dict[str, str]:
+    """name -> value for the bindings of one edge, `$` escapes resolved.
+
+    Refused (ArgumentError): a name bound twice, and any value that refers to
+    another variable (`$name`, `${name}`), because that value is not the text
+    the compiler sees.
+    """
+    bindings: dict[str, str] = {}
+    for line in _logical_lines(edge)[1:]:
+        found = BINDING.match(line)
         if not found:
             continue
-        value = found.group(1)
-        following = number + 1
-        while (len(value) - len(value.rstrip("$"))) % 2 == 1:
-            if following >= len(lines) or not lines[following].strip():
-                # The value promises a continuation that is not there: it was
-                # cut off, so what it says cannot be trusted. macro_state
-                # refuses the marker.
-                return re.sub(r"\$([$ :])", r"\1", value[:-1]) + " " + UNTERMINATED
-            value = value[:-1] + lines[following].lstrip()
-            following += 1
-        return re.sub(r"\$([$ :])", r"\1", value)
-    return None
+        name, raw = found.groups()
+        if name in bindings:
+            raise ArgumentError(f"{name} is bound more than once in one edge")
+        if "$" in re.sub(r"\$[$ :]", "", raw):
+            raise ArgumentError(f"{name} refers to another Ninja variable, so its value is not final")
+        bindings[name] = re.sub(r"\$([$ :])", r"\1", raw)
+    return bindings
+
+
+class Arguments:
+    """What a compile edge's arguments do to macros and include directories."""
+
+    def __init__(self, macros: list[tuple[str, str | None]], includes: list[str]) -> None:
+        self.macros = macros
+        self.includes = includes
+
+    def state(self, name: str) -> str | None:
+        """The value `name` has after the arguments apply in order (None: undefined)."""
+        state: str | None = None
+        for macro, value in self.macros:
+            if macro == name:
+                state = value
+        return state
+
+
+def parse_arguments(arguments: str) -> Arguments:
+    """Read compile arguments against the closed grammar above, or raise ArgumentError."""
+    if "\x00" in arguments:
+        raise ArgumentError("the compile edge could not be read")
+    try:
+        tokens = shlex.split(arguments)
+    except ValueError as error:
+        raise ArgumentError(f"unbalanced quoting: {error}") from error
+    macros: list[tuple[str, str | None]] = []
+    includes: list[str] = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        i += 1
+        if REFUSED_FORMS.match(token):
+            raise ArgumentError(f"{token}: a form whose effect on macros or includes is not established")
+        if token in ("-D", "-U", "-I") or token in INCLUDE_SEPARATED:
+            if i >= len(tokens):
+                raise ArgumentError(f"{token} has no operand")
+            operand = tokens[i]
+            i += 1
+            token = token + operand if token in ("-D", "-U", "-I") else token
+            if token in INCLUDE_SEPARATED:
+                includes.append(operand)
+                continue
+        if token.startswith("-D"):
+            body = DEFINE_BODY.fullmatch(token[2:])
+            if not body:
+                raise ArgumentError(f"{token} is not a plain macro definition")
+            macros.append((body.group("name"), body.group("value") if body.group("value") is not None else "1"))
+        elif token.startswith("-U"):
+            if not MACRO_NAME.fullmatch(token[2:]):
+                raise ArgumentError(f"{token} is not a plain macro name")
+            macros.append((token[2:], None))
+        elif token.startswith("-I"):
+            includes.append(token[2:])
+    return Arguments(macros, includes)
 
 
 def framework_compiles(ninja_text: str) -> list[tuple[str, str]]:
-    """(source, DEFINES) of every compile statement of a framework/core source."""
+    """(source, DEFINES then FLAGS) of every compile statement of a framework/core source.
+
+    The arguments are UNREADABLE when the edge's bindings cannot be read."""
     found = []
     for object_path, edge in _compile_edges(ninja_text):
         source = re.search(
@@ -218,9 +327,11 @@ def framework_compiles(ninja_text: str) -> list[tuple[str, str]]:
             continue
         # The compiler sees DEFINES and then FLAGS, so a later -U or -D in the
         # flags overrides the generated definitions; keep both, in that order.
-        # Each is read whole: a wrapped value keeps its continuation lines.
-        arguments = " ".join(part for part in (_edge_variable(edge, "DEFINES"),
-                                               _edge_variable(edge, "FLAGS")) if part)
+        try:
+            bindings = edge_bindings(edge)
+            arguments = " ".join(part for part in (bindings.get("DEFINES"), bindings.get("FLAGS")) if part)
+        except ArgumentError:
+            arguments = UNREADABLE
         found.append((source.group("source"), arguments))
     return found
 
@@ -228,40 +339,18 @@ def framework_compiles(ninja_text: str) -> list[tuple[str, str]]:
 def macro_state(arguments: str, name: str) -> str | None:
     """The value `name` has after the compiler arguments are applied in order.
 
-    None means undefined. Only -D and -U are read; a later one overrides an
-    earlier one, as it does for the compiler. A bare -DNAME is 1.
+    None means undefined. Raises ArgumentError (a ValueError) for anything the
+    closed grammar does not cover, so no state is ever read from arguments the
+    checker cannot fully account for.
     """
-    # Malformed quoting, or a -D or -U with no name, raises ValueError: the arguments cannot be trusted to
-    # say what the compiler sees, so callers treat that as a failure.
-    tokens = shlex.split(arguments)
-    state: str | None = None
-    i = 0
-    while i < len(tokens):
-        token = tokens[i]
-        if UNTERMINATED in token:
-            raise ValueError("a Ninja variable ends in a continuation that is not there")
-        if token in ("-D", "-U"):
-            operand = tokens[i + 1] if i + 1 < len(tokens) else ""
-            # The compiler takes the next argument as the macro, so an operand
-            # that is not a macro name (another option, say) means the option
-            # was left incomplete and the state cannot be trusted.
-            if not MACRO_NAME.match(operand) or (token == "-U" and not MACRO_NAME.fullmatch(operand)):
-                raise ValueError(f"{token} is not followed by a macro name")
-            token, i = token + operand, i + 1
-        if token.startswith("-D") and token[2:].split("=", 1)[0] == name:
-            state = token[2:].split("=", 1)[1] if "=" in token else "1"
-        elif token.startswith("-U") and token[2:] == name:
-            state = None
-        i += 1
-    return state
+    return parse_arguments(arguments).state(name)
 
 
 def _unreadable(arguments: str) -> bool:
-    """Whether the compile arguments cannot be read (so no macro state can be trusted):
-    unbalanced quoting, or a -D or -U with no macro name."""
+    """Whether the compile arguments fall outside the closed grammar."""
     try:
-        macro_state(arguments, "PULP_TRACING_ENABLED")
-    except ValueError:
+        parse_arguments(arguments)
+    except ArgumentError:
         return True
     return False
 
@@ -301,8 +390,16 @@ def adapter_errors(ninja_text: str, build: Path) -> list[str]:
         ):
             continue
         seen += 1
-        includes = _edge_variable(edge, "INCLUDES")
-        if includes and "graphics/include" in includes:
+        try:
+            bindings = edge_bindings(edge)
+            parsed = parse_arguments(" ".join(
+                part for part in (bindings.get("INCLUDES"), bindings.get("DEFINES"), bindings.get("FLAGS")) if part))
+        except ArgumentError as error:
+            errors.append(f"the framework trace adapter ({object_path}) has compile arguments the check "
+                          f"cannot read: {error}")
+            continue
+        if any(re.search(r"(?:^|/)graphics/include(?:/|$)", posixpath.normpath(directory))
+               for directory in parsed.includes):
             errors.append(f"the framework trace adapter ({object_path}) compiles with the renderer's include directory")
         obj = build / object_path
         try:
