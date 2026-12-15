@@ -61,6 +61,7 @@ import source_compile_options  # noqa: E402
 import framework_ports  # noqa: E402
 import gpu_surface_guard  # noqa: E402
 import platform_closures  # noqa: E402
+import noto_input  # noqa: E402
 
 
 RECEIPT_SCHEMA = "pulp.vellum.export-receipt.v2"
@@ -309,6 +310,13 @@ BUILD_INFO_INPUTS = {
     "20261025-46cee5e4e6e2": {"version": "1.11.0"},
     "20261102-0f616a440cec": {"version": "1.46.1"},
     "20261107-f0ac0a4ff392": {"version": "1.88.0"},
+}
+
+# A platform record is exported at its own Pulp commit, so its build-info
+# header carries that commit's SDK version, not the receipt's. The closure
+# digest proves each entry: a wrong version fails the digest check.
+PLATFORM_BUILD_INFO_VERSIONS = {
+    "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d": "1.288.3",
 }
 
 # Pulp's CHOC standards patch, re-expressed: the JSON number parser accepts a
@@ -1578,7 +1586,7 @@ def render_prelude_header(cmake: str, js_paths: list[str]) -> str:
 
 
 def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str, dict[str, Any]]],
-                      generated_dir: Path) -> dict[str, Any]:
+                      generated_dir: Path, *, noto_deps: Path | None = None) -> dict[str, Any]:
     """Produce or prove every generated input the closures name."""
     build_info_dir = generated_dir / "build-info"
     prelude_dir = generated_dir / "preludes"
@@ -1603,6 +1611,8 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
                 inputs = BUILD_INFO_INPUTS.get(receipt["export_id"])
                 if not inputs:
                     raise PlanError(f"no build-info inputs are recorded for export {receipt['export_id']}")
+                if "build_info_version" in receipt:
+                    inputs = {**inputs, "version": receipt["build_info_version"]}
                 template = read_producer(repo, "core/runtime/include/pulp/runtime/build_info.hpp.in")
                 normalized = render_build_info(template, receipt, inputs["version"], config, BUILD_TIMESTAMP_PLACEHOLDER)
                 if (row.get("normalization") or {}).get("build_timestamp") != BUILD_TIMESTAMP_PLACEHOLDER:
@@ -1671,6 +1681,14 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
                     font = next((s for s in spec["sources"] if c_identifier(Path(s).name) == data.group("var")), None)
                     if font is None:
                         raise PlanError(f"{path} has no matching binary-data source")
+                    if name == noto_input.TARGET and noto_deps is not None:
+                        try:
+                            noto_input.generate(repo, noto_deps, generated_dir / "noto")
+                        except noto_input.InputError as error:
+                            raise PlanError(str(error)) from error
+                        spec["sources_sha256"][data.group("var")] = digest
+                        spec["noto_deps"] = str(noto_deps)
+                        continue
                     encoder = mirrored(repo, "tools/cmake/scripts/encode_binary_data.py")
                     with tempfile.TemporaryDirectory(prefix="vellum-binary-data-") as temporary:
                         out = Path(temporary) / "out.cpp"
@@ -1906,6 +1924,15 @@ def plan_declared_targets(repo: Path, declared: list[dict[str, Any]], units: lis
     return executables
 
 
+def platform_build_receipt(receipt: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
+    """The receipt a platform's build-info header is rendered from: its record's commit and SDK version."""
+    build_receipt = {**receipt, "pulp_sha": record["pulp_sha"]}
+    version = PLATFORM_BUILD_INFO_VERSIONS.get(record["pulp_sha"])
+    if version is not None:
+        build_receipt["build_info_version"] = version
+    return build_receipt
+
+
 def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
          skia_asset_sha256: str | None = None,
          in_tree_definitions: dict[str, list[str]] | None = None,
@@ -1944,7 +1971,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
             raise PlanError(f"the {platform} record links renderer asset {record['renderer_asset']['sha256']}, "
                             f"but Vellum locks {skia_asset_sha256}")
         # The build-info header Pulp generated names the commit the platform was exported at.
-        build_receipt = {**receipt, "pulp_sha": record["pulp_sha"]}
+        build_receipt = platform_build_receipt(receipt, record)
     # Every compiled row names a target some closure builds or units.json
     # declares, whatever its scope: a row scoped away from this platform is
     # still checked here, since no other lane builds it yet.
@@ -1968,13 +1995,23 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
     closure_pinned = set(deps)
     declared_deps = declared_dependencies(declared, units, closure_pinned)
     content_equivalence: list[dict[str, Any]] = []
+    try:
+        noto_enabled = noto_input.select(platform, build_receipt, units, binary_data_targets(repo))
+        if not noto_enabled:
+            ports_added.pop("framework/core/canvas/src/noto_color_emoji.cpp", None)
+        if noto_enabled:
+            noto_input.read(deps_dir)
+            noto_input.license_file(repo)
+    except noto_input.InputError as error:
+        raise PlanError(str(error)) from error
     roots = prepare_dependencies({**deps, **declared_deps}, deps_dir, skia_dir, skia_asset_sha256, repo,
                                  content_equivalence)
     binding = skia_include_binding(repo, {**deps, **declared_deps}, skia_asset_sha256)
     if binding is not None and skia_dir is not None:
         check_skia_include_roots(skia_dir, binding[0], binding[1], emitted_skia_include_roots(
             [closure.get("targets", []) for _, closure in units] + [declared]))
-    generated = prepare_generated(repo, build_receipt, units, generated_dir)
+    generated = prepare_generated(repo, build_receipt, units, generated_dir,
+                                  noto_deps=deps_dir if noto_enabled else None)
     # GPU device types are not part of the installed surface: the installed
     # copy of each choke header carries an #error guard (gpu_surface_guard.py).
     try:
@@ -2140,7 +2177,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
     choc_headers = sorted(rel for rel in deps.get("choc", {}).get("files", {}))
     # Every fetched dependency ships compiled into or alongside the package,
     # so its license travels with it.
-    licenses = {}
+    licenses = ({"noto-color-emoji": [str(noto_input.license_file(repo))]} if noto_enabled else {})
     for name in sorted(roots):
         # The archive's notices ship with it; an in-tree project is this
         # repository's own code under its license.
@@ -2232,6 +2269,8 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
     lines += cmake_list("VELLUM_MIRROR_BINARY_DATA_TARGETS", sorted(build_plan["binary_data"]))
     for name, spec in sorted(build_plan["binary_data"].items()):
         key = re.sub(r"[^A-Za-z0-9]", "_", name).upper()
+        if "noto_deps" in spec:
+            lines.append(f"set(VELLUM_MIRROR_BINARY_{key}_NOTO_DEPS {cmake_quote(spec['noto_deps'])})")
         lines.append(f"set(VELLUM_MIRROR_BINARY_{key}_NAMESPACE {cmake_quote(spec['namespace'])})")
         lines += cmake_list(f"VELLUM_MIRROR_BINARY_{key}_SOURCES", spec["sources"])
         lines.append(f"set(VELLUM_MIRROR_BINARY_{key}_HEADER_SHA256 {cmake_quote(spec['header_sha256'])})")

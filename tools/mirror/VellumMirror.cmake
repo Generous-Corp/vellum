@@ -126,6 +126,10 @@ endif()
 message(STATUS "${_vellum_mirror_plan_output}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${PROJECT_SOURCE_DIR}/tools/mirror/mirror_package.py"
+    "${PROJECT_SOURCE_DIR}/tools/mirror/noto_input.py"
+    "${PROJECT_SOURCE_DIR}/tools/mirror/noto-input.json"
+    "${PROJECT_SOURCE_DIR}/tools/mirror/retrying_download.py"
+    "${PROJECT_SOURCE_DIR}/tools/mirror/licenses/NotoColorEmoji.txt"
     "${PROJECT_SOURCE_DIR}/provenance/mirror/receipts/index.json"
     "${PROJECT_SOURCE_DIR}/tools/mirror/framework_ports.py"
     "${PROJECT_SOURCE_DIR}/tools/mirror/gpu_surface_guard.py"
@@ -266,6 +270,28 @@ file(MAKE_DIRECTORY "${VELLUM_MIRROR_BINARY_DATA_DIR}")
 include("${VELLUM_MIRROR_SOURCE_DIR}/tools/cmake/PulpEmbedData.cmake")
 function(_vellum_mirror_add_binary_data name)
     _vellum_mirror_key(_key "${name}")
+    if(DEFINED VELLUM_MIRROR_BINARY_${_key}_NOTO_DEPS)
+        set(_noto_command "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/mirror/noto_input.py"
+            generate --repo "${PROJECT_SOURCE_DIR}"
+            --deps-dir "${VELLUM_MIRROR_BINARY_${_key}_NOTO_DEPS}"
+            --output "${VELLUM_MIRROR_BINARY_DATA_DIR}")
+        execute_process(COMMAND ${_noto_command} RESULT_VARIABLE _noto_result)
+        if(NOT _noto_result EQUAL 0)
+            message(FATAL_ERROR "Vellum: authenticated Noto generation failed")
+        endif()
+        set(_cpp "${VELLUM_MIRROR_BINARY_DATA_DIR}/${name}_data_NotoColorEmoji_ttf.cpp")
+        # Always verify the input and both outputs, including incremental builds.
+        add_custom_target(${name}-checked
+            COMMAND ${_noto_command}
+            BYPRODUCTS "${_cpp}" "${VELLUM_MIRROR_BINARY_DATA_DIR}/${name}_data.hpp"
+            VERBATIM)
+        add_library(${name} STATIC "${_cpp}")
+        add_dependencies(${name} ${name}-checked)
+        target_include_directories(${name} PUBLIC "$<BUILD_INTERFACE:${VELLUM_MIRROR_BINARY_DATA_DIR}>")
+        set_target_properties(${name} PROPERTIES POSITION_INDEPENDENT_CODE ON LINKER_LANGUAGE CXX)
+        target_compile_options(${name} PRIVATE ${_vellum_mirror_prefix_maps})
+        return()
+    endif()
     set(_sources)
     foreach(_source IN LISTS VELLUM_MIRROR_BINARY_${_key}_SOURCES)
         list(APPEND _sources "${VELLUM_MIRROR_SOURCE_DIR}/${_source}")

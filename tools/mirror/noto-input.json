@@ -1,0 +1,10 @@
+{
+  "pulp_sha": "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d",
+  "blob": "4d42b0d8a8530bac3f05ee281893028b3fd16662",
+  "size": 4991984,
+  "sha256": "0ae57fe58645638523ba35f388d93739d292539a9acb84df5700c81b1e1a28d2",
+  "header_sha256": "9879f2c682a83870ea7a488fe4c965ed997b251c26478b22f98bb37e3cfa80b7",
+  "source_sha256": "cd3b1b8cf48c7393a715b0846497dea6e2615104bc3eef03dbe9689cda6daee8",
+  "license_sha256": "03f7bff41941dc64ea169d6668e81965da89a2a9782d24569b5c79d325599b92",
+  "url": "https://raw.githubusercontent.com/Generous-Corp/pulp/6b15ff0b5db9c3c38179f0993ecfc6cf025f168d/external/fonts/NotoColorEmoji.ttf"
+}
