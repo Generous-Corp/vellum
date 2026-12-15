@@ -160,8 +160,8 @@ target_include_directories(vellum-framework-render-surface-logic-test PRIVATE
 # The render unit's runtime hooks name the GPU device layer's environment
 # variables with Vellum's prefix.
 # It calls gpu_runtime::runtime_options(), which only the gpu-runtime device
-# layer (macOS) defines.
-if(APPLE)
+# layer (macOS) defines. APPLE is also true on iOS, so the guard names Darwin.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     vellum_add_framework_test(gpu-environment-variables
         SOURCES gpu_environment_variables_test.cpp
         UNITS Vellum::MirrorRender_2d)
@@ -475,7 +475,7 @@ endif()
 # vellum::render::GpuSurface the same type as gpu_runtime::GpuSurface. Linux
 # and Windows compile Pulp's own device layer, so these tests, which hand a
 # gpu_runtime surface to the framework, build only where the two are one type.
-if(APPLE AND TARGET vellum-dawn-headers AND TARGET vellum-gpu)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     vellum_add_framework_test(webgpu-error-scopes
         SOURCES webgpu_error_scopes_test.cpp
         UNITS Vellum::MirrorView_script Vellum::MirrorRender_2d Vellum::DawnHeaders
@@ -858,7 +858,7 @@ vellum_add_framework_test(gpu-capabilities
 # real Dawn adapter. The test uses Vellum::Gpu so the headless surface and the
 # mirrored renderer share the provider's Dawn image, and exits 77 (skipped)
 # without a rendering adapter.
-if(APPLE AND TARGET vellum-dawn-headers AND TARGET vellum-gpu)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     vellum_add_framework_test(webgpu-multi-draw
         SOURCES webgpu_multi_draw_test.cpp
         UNITS Vellum::MirrorView_script Vellum::MirrorRender_2d Vellum::DawnHeaders
@@ -894,7 +894,7 @@ target_include_directories(vellum-wgsl-validate PRIVATE
 target_compile_definitions(vellum-wgsl-validate PRIVATE
     "$<TARGET_PROPERTY:vellum-mirror-render-2d,INTERFACE_COMPILE_DEFINITIONS>")
 target_link_libraries(vellum-wgsl-validate PRIVATE VellumGpuRuntime::Device VellumGpuRuntime::Dawn)
-if(NOT APPLE AND TARGET Vellum::MirrorGpu_device_api)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET Vellum::MirrorGpu_device_api)
     # Linux and Windows compile Pulp's own device layer, which defines
     # vellum::render::GpuSurface::create_dawn() that the tool calls.
     target_link_libraries(vellum-wgsl-validate PRIVATE Vellum::MirrorGpu_device_api)

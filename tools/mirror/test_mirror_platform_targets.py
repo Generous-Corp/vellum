@@ -232,9 +232,18 @@ class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
             at = text.index(f"SOURCES {name}")
             guard = text.rindex("\nif(", 0, at)
             open_guard = text[guard:at]
-            if not re.match(r"\nif\(APPLE\b", open_guard) or "\nendif()" in open_guard:
+            if not re.match(r'\nif\(CMAKE_SYSTEM_NAME STREQUAL "Darwin"', open_guard) or "\nendif()" in open_guard:
                 unguarded.append(name)
         self.assertEqual(unguarded, [])
+
+    def test_no_gpu_runtime_guard_names_bare_apple(self) -> None:
+        # APPLE is also true on iOS, where the macOS-only device layer is not built.
+        text = (HERE.parent / "framework-tests" / "CMakeLists.txt").read_text(encoding="utf-8")
+        guards = [line.strip() for line in text.splitlines()
+                  if re.match(r"\s*if\(.*(vellum-dawn-headers|MirrorGpu_device_api)", line)]
+        guards.append(text[text.rindex("\nif(", 0, text.index("SOURCES gpu_environment_variables_test.cpp")):].splitlines()[1])
+        self.assertGreaterEqual(len(guards), 3)
+        self.assertEqual([g for g in guards if re.search(r"\bAPPLE\b", g)], [])
 
     def test_every_framework_test_that_registers_cases_has_a_main(self) -> None:
         missing = [path.name for path in sorted((HERE.parent / "framework-tests").glob("*_test.cpp"))
