@@ -96,7 +96,9 @@ function(vellum_add_direct_framework_test name)
     target_include_directories(${_target} PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}"
         "${PROJECT_SOURCE_DIR}/framework/core/platform/include"
-        "${PROJECT_SOURCE_DIR}/framework/core/events/include")
+        "${PROJECT_SOURCE_DIR}/framework/core/events/include"
+        "${PROJECT_SOURCE_DIR}/framework/core/runtime/include"
+        "${VELLUM_MIRROR_CHOC_ROOT}")
     set_target_properties(${_target} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     target_link_libraries(${_target} PRIVATE ${CMAKE_DL_LIBS} ${_direct_LIBS})
     if(TARGET vellum-tracing)
