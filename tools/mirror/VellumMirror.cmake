@@ -847,6 +847,10 @@ if(WIN32 AND TARGET vellum-skia-dawn-provider)
     # loop's DWM call; as a DLL it must name the import libraries they use
     # (unresolved at link time in hosted run 49604232236).
     target_link_libraries(vellum-skia-dawn-provider PRIVATE d3dcompiler opengl32 usp10 dwmapi)
+    # The provider also compiles its own objects (graphics/src: SkiaDawnSurface
+    # and the rest). The generated list covers only the whole-archived mirror
+    # libraries, so CMake's export-all supplies the provider's own symbols.
+    set_target_properties(vellum-skia-dawn-provider PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
     vellum_mirror_windows_provider_export_def(vellum-skia-dawn-provider
         "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 0)
 endif()

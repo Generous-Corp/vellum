@@ -55,9 +55,12 @@ class MirrorWindowsExportsTest(unittest.TestCase):
         text = (CMAKE.parent / "unit_anchor.cpp").read_text(encoding="utf-8")
         self.assertRegex(text, r"_WIN32[\s\S]*__declspec\(dllexport\) void vellum_mirror_forwarding_anchor")
 
-    def test_export_all_symbols_is_not_relied_on(self) -> None:
-        # The image has no objects of its own, so that property exports nothing.
-        self.assertNotIn("WINDOWS_EXPORT_ALL_SYMBOLS", CMAKE.read_text(encoding="utf-8"))
+    def test_export_all_symbols_is_set_only_on_the_provider_that_has_its_own_objects(self) -> None:
+        # A unit image has no object of its own, so that property exports nothing there.
+        text = CMAKE.read_text(encoding="utf-8")
+        self.assertEqual(text.count("WINDOWS_EXPORT_ALL_SYMBOLS"), 1)  # only the provider
+        block = text[text.index("if(WIN32 AND TARGET vellum-skia-dawn-provider"):text.index("# Service discovery")]
+        self.assertIn("set_target_properties(vellum-skia-dawn-provider PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)", block)
 
     def test_the_check_refuses_the_per_unit_provider_call(self) -> None:
         # Control: the first repair called the function once per Skia unit.
