@@ -763,13 +763,10 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
                 ${_provider_unit_links})
         endif()
         target_link_libraries(vellum-skia-dawn-provider PRIVATE ${_third_party})
-        if(WIN32)
-            # The provider holds every Skia-consuming object; without an export
-            # list its DLL has no import library. The frontend image below
-            # exports vellum_mirror_forwarding_anchor (unit_anchor.cpp).
-            vellum_mirror_windows_export_def(vellum-skia-dawn-provider
-                "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" ${_provider_whole})
-        endif()
+        # Windows: the provider DLL needs an export list too. Every Skia unit
+        # adds its objects to the one provider, so the list is made once, after
+        # the unit loop, from all of them.
+        list(APPEND _vellum_provider_export_targets ${_provider_whole})
         # Retain a concrete provider binding in this otherwise empty frontend.
         # Loading the frontend must also load its re-exported provider.
         target_sources("${_library}" PRIVATE
@@ -842,6 +839,14 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
     target_link_libraries("${_library}" INTERFACE Vellum::Value)
     list(APPEND _vellum_mirror_unit_libraries "${_library}")
 endforeach()
+
+if(WIN32 AND TARGET vellum-skia-dawn-provider AND _vellum_provider_export_targets)
+    # Without an export list the provider DLL has no import library. The
+    # frontend image exports vellum_mirror_forwarding_anchor (unit_anchor.cpp).
+    list(REMOVE_DUPLICATES _vellum_provider_export_targets)
+    vellum_mirror_windows_export_def(vellum-skia-dawn-provider
+        "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" ${_vellum_provider_export_targets})
+endif()
 
 # Service discovery (ServiceBrowser, ServicePublisher and the Bonjour backend
 # they install) is its own library on macOS. The backend imports the DNSService API,
