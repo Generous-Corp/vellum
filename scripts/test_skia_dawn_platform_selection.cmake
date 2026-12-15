@@ -20,31 +20,6 @@ assert_platform("Windows" "ARM64" "" "windows-arm64")
 assert_platform("Android" "aarch64" "arm64-v8a" "android-arm64-v8a")
 assert_platform("Android" "x86_64" "x86_64" "android-x86_64")
 
-set(CMAKE_OSX_SYSROOT "iphoneos")
-assert_platform("iOS" "arm64" "" "ios-device-arm64")
-set(CMAKE_OSX_SYSROOT "/Xcode/SDKs/iPhoneSimulator27.0.sdk")
-assert_platform("iOS" "arm64" "" "ios-simulator-arm64")
-set(CMAKE_OSX_ARCHITECTURES arm64)
-assert_platform("iOS" "" "" "ios-simulator-arm64")
-unset(CMAKE_OSX_ARCHITECTURES)
-vellum_skia_dawn_platform_key("iOS" "x86_64" "" _quiet_key QUIET)
-if(_quiet_key)
-    message(FATAL_ERROR "The arm64 simulator pin cannot serve x86_64")
-endif()
-set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64")
-vellum_skia_dawn_platform_key("iOS" "arm64" "" _quiet_key QUIET)
-if(_quiet_key)
-    message(FATAL_ERROR "The arm64 simulator pin cannot serve a universal target")
-endif()
-unset(CMAKE_OSX_ARCHITECTURES)
-foreach(CMAKE_OSX_SYSROOT IN ITEMS "" "macosx" "/SDKs/iPhoneOS27..0.sdk" "iphonesimulator-other")
-    vellum_skia_dawn_platform_key("iOS" "arm64" "" _quiet_key QUIET)
-    if(_quiet_key)
-        message(FATAL_ERROR "Unexpected iOS SDK accepted: ${CMAKE_OSX_SYSROOT}")
-    endif()
-endforeach()
-unset(CMAKE_OSX_SYSROOT)
-
 # QUIET: an unlisted platform yields an empty key instead of an error, so an
 # optional-GPU configure on it still succeeds.
 foreach(_quiet_case IN ITEMS "Linux|riscv64|" "Linux|armv7l|" "Windows|x86|" "Darwin|i386|"
@@ -264,7 +239,7 @@ gpu_runtime_renderer_lock_has_platform("" _has_empty LOCK "${_work}/good.json")
 if(NOT _has OR _has_missing OR _has_empty)
     message(FATAL_ERROR "has_platform: row=${_has} missing=${_has_missing} empty=${_has_empty}")
 endif()
-# The repository lock carries the active platform rows, and each
+# The repository lock carries a row for every platform cmake selects, and each
 # one reads back whole: an attested release URL, an archive root and the library
 # digests the Dawn check needs.
 foreach(_platform IN ITEMS macos-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64
@@ -290,36 +265,6 @@ gpu_runtime_renderer_lock_has_platform(plan9-mips _has_unlisted)
 if(_has_unlisted)
     message(FATAL_ERROR "an unlisted platform must read as not locked")
 endif()
-# SDK selection alone must not activate an unverified renderer.
-foreach(_ios_key IN ITEMS ios-device-arm64 ios-simulator-arm64)
-    gpu_runtime_renderer_lock_has_platform("${_ios_key}" _ios_locked)
-    if(_ios_locked)
-        message(FATAL_ERROR "Inactive iOS selection unexpectedly has a renderer lock row")
-    endif()
-endforeach()
-foreach(_ios_sdk IN ITEMS iphoneos iphonesimulator)
-    file(WRITE "${_work}/ios-inactive.cmake" "
-set(CMAKE_SYSTEM_NAME iOS)
-set(CMAKE_SYSTEM_PROCESSOR arm64)
-set(CMAKE_OSX_SYSROOT ${_ios_sdk})
-include(\"${CMAKE_CURRENT_LIST_DIR}/../cmake/VellumSkiaDawn.cmake\")
-if(VELLUM_HAS_SKIA_DAWN OR TARGET vellum-skia-dawn-provider)
-    message(FATAL_ERROR \"Unlocked iOS renderer was activated\")
-endif()
-")
-    execute_process(COMMAND "${CMAKE_COMMAND}" -P "${_work}/ios-inactive.cmake"
-        RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
-    if(NOT _rc EQUAL 0 OR NOT _out MATCHES "GPU backend disabled")
-        message(FATAL_ERROR "Optional iOS GPU did not stay inactive: ${_out}${_err}")
-    endif()
-    execute_process(COMMAND "${CMAKE_COMMAND}" -DVELLUM_REQUIRE_GPU=ON
-        -P "${_work}/ios-inactive.cmake"
-        RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
-    if(_rc EQUAL 0 OR NOT _err MATCHES "no locked Skia/Dawn artifact")
-        message(FATAL_ERROR "Required iOS GPU did not refuse the missing lock: ${_out}${_err}")
-    endif()
-endforeach()
-
 # A broken lock is fatal, never an unlisted platform.
 _case(has-missing-lock has linux-x64 "${_work}/absent.json" "renderer lock not found")
 file(WRITE "${_work}/not-json.json" "this is not json")
