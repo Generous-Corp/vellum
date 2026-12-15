@@ -124,6 +124,16 @@ class SdkArtifactTests(unittest.TestCase):
                 module["runtime_images"](None, target)
         with self.assertRaisesRegex(module["InstallError"], "no runtime image layout"):
             module["runtime_images"](None, "freebsd-x64")
+        # A CLI-only archive of any target declares no runtime images; a
+        # manifest it does carry is still held to the target's layout.
+        declared = module["declared_runtime_images"]
+        for target in ("linux-x64", "windows-x64", "test"):
+            with self.subTest(target=target):
+                self.assertIsNone(declared(None, target))
+        self.assertEqual(declared(None, "darwin-arm64")["provider"], "lib/libvellum-skia-dawn-provider.dylib")
+        darwin = module["runtime_images"](None, "darwin-arm64")
+        with self.assertRaisesRegex(module["InstallError"], "invalid SDK runtime image paths"):
+            declared(json.dumps(darwin).encode(), "linux-x64")
 
     def test_each_target_claims_only_the_capabilities_it_provides(self) -> None:
         module = runpy.run_path(str(REPO / "scripts/install_core.py"))

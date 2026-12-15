@@ -99,7 +99,8 @@ class MirrorTargets(unittest.TestCase):
             self.assertEqual(builder.missing_mirror_targets(tree), ["Vellum::MirrorView_core"])
 
     def test_build_refuses_an_archive_without_the_mirror_targets(self):
-        self.assertIn("missing_mirror_targets(install_tree)", inspect.getsource(builder.build))
+        self.assertIn("check_profile_install(install_tree, profile, target)", inspect.getsource(builder.build))
+        self.assertIn("missing_mirror_targets(install_tree)", inspect.getsource(builder.check_profile_install))
         self.assertIn("MirrorView_core", builder.MIRROR_REQUIRED_TARGETS)
 
 

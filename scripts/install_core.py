@@ -672,6 +672,21 @@ def runtime_images(manifest: bytes | None, target: str) -> dict[str, str]:
     return {name: images[name] for name in stems}
 
 
+def declared_runtime_images(manifest: bytes | None, target: str) -> dict[str, str] | None:
+    """The runtime images an archive declares, or None when it declares none.
+
+    A target outside RUNTIME_IMAGE_LAYOUTS has no runtime images, and only a
+    macOS archive may imply them without a manifest. A present manifest is
+    always validated against the target's layout.
+    """
+
+    if target.partition("-")[0] not in RUNTIME_IMAGE_LAYOUTS:
+        return None
+    if manifest is None and not target.startswith("darwin-"):
+        return None
+    return runtime_images(manifest, target)
+
+
 def derived_capabilities(
     contents: dict[str, bytes],
     payload_records: dict[str, dict[str, object]],
@@ -691,8 +706,8 @@ def derived_capabilities(
         "vellum_png.py",
         "vellum_scenario.py",
     }.issubset(contents)
-    images = runtime_images(contents.get(f"sdk/{RUNTIME_IMAGES_MANIFEST}"), target)
-    native_host = all(f"sdk/{path}" in contents for path in (
+    images = declared_runtime_images(contents.get(f"sdk/{RUNTIME_IMAGES_MANIFEST}"), target)
+    native_host = images is not None and all(f"sdk/{path}" in contents for path in (
         *NATIVE_HOST_FILES, *(images[name] for name in NATIVE_HOST_IMAGES),
     ))
     node_runtime = validate_node_runtime(

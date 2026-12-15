@@ -34,7 +34,8 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from install_core import (  # noqa: E402
-    InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST, runtime_images,
+    InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST,
+    declared_runtime_images, runtime_images,
 )
 from sdk_target_profile import (  # noqa: E402
     ArtifactError, SdkProfile, sdk_profile, signed_vendor_binaries,
@@ -254,11 +255,12 @@ def prepare_ui_payload(repo: Path, payload: Path) -> None:
             )
 
 
-def installed_runtime_images(install_tree: Path, target: str, *,
-                             required: bool = False) -> dict[str, str]:
+def installed_runtime_images(install_tree: Path, target: str) -> dict[str, str]:
+    """The runtime images a pinned-Skia install tree's manifest names."""
+
     manifest = install_tree / RUNTIME_IMAGES_MANIFEST
     try:
-        return runtime_images(manifest.read_bytes() if required or manifest.exists() else None, target)
+        return runtime_images(manifest.read_bytes(), target)
     except (OSError, InstallError) as error:
         raise ArtifactError(f"cannot read SDK runtime image manifest: {error}") from error
 
@@ -278,8 +280,12 @@ def derive_capabilities(payload: Path, install_tree: Path, target: str) -> dict[
     native_backend = all((payload / name).is_file() for name in (
         "vellum_native_backend.py", "vellum_png.py", "vellum_scenario.py",
     ))
-    images = installed_runtime_images(install_tree, target)
-    native_host = not missing_package_files(install_tree, (
+    manifest = install_tree / RUNTIME_IMAGES_MANIFEST
+    try:
+        images = declared_runtime_images(manifest.read_bytes() if manifest.exists() else None, target)
+    except (OSError, InstallError) as error:
+        raise ArtifactError(f"cannot read SDK runtime image manifest: {error}") from error
+    native_host = images is not None and not missing_package_files(install_tree, (
         *NATIVE_HOST_FILES, *(images[name] for name in NATIVE_HOST_IMAGES),
     ))
     node_runtime = (
@@ -368,7 +374,7 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
     installs the authoring runtime, the app host and the VellumRmlUi package.
     """
 
-    images = installed_runtime_images(install_tree, target, required=True)
+    images = installed_runtime_images(install_tree, target)
     if not installed_cmake_target(install_tree, "Gpu") or missing_package_files(
         install_tree, (images["provider"],)
     ):
