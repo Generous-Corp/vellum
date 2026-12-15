@@ -508,11 +508,12 @@ class PlatformScopeTest(unittest.TestCase):
     def test_main_thread_is_compiled_where_pulp_compiles_it(self) -> None:
         # Pulp builds main_thread.cpp on every platform (its body is the Apple
         # run-loop source, empty elsewhere); the Linux and Windows closures
-        # compile it, so its scope must name them as well as macOS.
+        # compile it, so its scope must name Linux as well as macOS; Windows has no
+        # MainThreadScope definitions until the win32 backend lands.
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
         self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"),
-                         frozenset({"macos-arm64", "linux-x64", "windows-x64"}))
+                         frozenset({"macos-arm64", "linux-x64"}))
 
     def test_scopes_reads_the_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
