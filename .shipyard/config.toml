@@ -80,3 +80,397 @@ workflows = [
   ".github/workflows/product-quality.yml",
   ".github/workflows/readme-quick-start.yml",
 ]
+
+[review]
+# Generated files a reviewer reads as metadata instead of line by line: the
+# fleet reviewer drops a declared path from the packet's diff limits when the
+# named step of this required check passed at the pull request's head, and no
+# proof input changed. Read from the base branch only.
+#
+# Platform closure manifests are Pulp's exporter output. forbidden-deps
+# downloads the pinned Pulp vellum-closure-<platform> artifact for every new or
+# changed record and compares each manifest's bytes with it
+# (platform_closures.verify_export_artifact). record.json is not declared: it
+# is written by hand and is reviewed as usual.
+#
+# proof_inputs: every file the forbidden-deps job runs or reads to reach that
+# step, so a pull request that edits one gets no exemption.
+# scripts/test_ci_runner_policy.py checks this list against the job.
+
+[[review.generated_paths]]
+path = "provenance/framework/platforms/linux-x64/canvas.json"
+proof_check = "forbidden-deps"
+proof_step = "Verify active-source quarantine and forbidden dependencies"
+proof_inputs = [
+  ".github/workflows/provenance.yml",
+  "provenance/active-source-boundary.json",
+  "provenance/framework-name-debt.json",
+  "provenance/framework/platforms/index.json",
+  "provenance/framework/ports.json",
+  "provenance/framework/respell.json",
+  "provenance/framework/transfer.json",
+  "provenance/mirror/blob-origins.json",
+  "provenance/mirror/link-policy.json",
+  "provenance/mirror/receipts/index.json",
+  "provenance/renderer-attestation.json",
+  "provenance/third-party-lock.json",
+  "scripts/classify_gpu_proof.py",
+  "scripts/install_core.py",
+  "scripts/verify_sdk_artifact.py",
+  "tools/mirror/framework_ports.py",
+  "tools/mirror/gpu_surface_guard.py",
+  "tools/mirror/mirror_collision_census.py",
+  "tools/mirror/mirror_package.py",
+  "tools/mirror/nm_symbols.py",
+  "tools/mirror/platform_closures.py",
+  "tools/mirror/port_respell.py",
+  "tools/mirror/rename_mirror_namespace.py",
+  "tools/mirror/rtti_ownership.py",
+  "tools/mirror/source_compile_options.py",
+  "tools/mirror/test_rename_mirror_namespace.py",
+  "tools/mirror/test_verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_rename_identity.py",
+  "tools/provenance/content_scan_policy.py",
+  "tools/provenance/git_test_environment.py",
+  "tools/provenance/test_verify_extraction.py",
+  "tools/provenance/test_verify_mirror_export.py",
+  "tools/provenance/verify_extraction.py",
+  "tools/provenance/verify_mirror_export.py",
+]
+
+[[review.generated_paths]]
+path = "provenance/framework/platforms/linux-x64/dataplane.json"
+proof_check = "forbidden-deps"
+proof_step = "Verify active-source quarantine and forbidden dependencies"
+proof_inputs = [
+  ".github/workflows/provenance.yml",
+  "provenance/active-source-boundary.json",
+  "provenance/framework-name-debt.json",
+  "provenance/framework/platforms/index.json",
+  "provenance/framework/ports.json",
+  "provenance/framework/respell.json",
+  "provenance/framework/transfer.json",
+  "provenance/mirror/blob-origins.json",
+  "provenance/mirror/link-policy.json",
+  "provenance/mirror/receipts/index.json",
+  "provenance/renderer-attestation.json",
+  "provenance/third-party-lock.json",
+  "scripts/classify_gpu_proof.py",
+  "scripts/install_core.py",
+  "scripts/verify_sdk_artifact.py",
+  "tools/mirror/framework_ports.py",
+  "tools/mirror/gpu_surface_guard.py",
+  "tools/mirror/mirror_collision_census.py",
+  "tools/mirror/mirror_package.py",
+  "tools/mirror/nm_symbols.py",
+  "tools/mirror/platform_closures.py",
+  "tools/mirror/port_respell.py",
+  "tools/mirror/rename_mirror_namespace.py",
+  "tools/mirror/rtti_ownership.py",
+  "tools/mirror/source_compile_options.py",
+  "tools/mirror/test_rename_mirror_namespace.py",
+  "tools/mirror/test_verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_rename_identity.py",
+  "tools/provenance/content_scan_policy.py",
+  "tools/provenance/git_test_environment.py",
+  "tools/provenance/test_verify_extraction.py",
+  "tools/provenance/test_verify_mirror_export.py",
+  "tools/provenance/verify_extraction.py",
+  "tools/provenance/verify_mirror_export.py",
+]
+
+[[review.generated_paths]]
+path = "provenance/framework/platforms/linux-x64/design-import.json"
+proof_check = "forbidden-deps"
+proof_step = "Verify active-source quarantine and forbidden dependencies"
+proof_inputs = [
+  ".github/workflows/provenance.yml",
+  "provenance/active-source-boundary.json",
+  "provenance/framework-name-debt.json",
+  "provenance/framework/platforms/index.json",
+  "provenance/framework/ports.json",
+  "provenance/framework/respell.json",
+  "provenance/framework/transfer.json",
+  "provenance/mirror/blob-origins.json",
+  "provenance/mirror/link-policy.json",
+  "provenance/mirror/receipts/index.json",
+  "provenance/renderer-attestation.json",
+  "provenance/third-party-lock.json",
+  "scripts/classify_gpu_proof.py",
+  "scripts/install_core.py",
+  "scripts/verify_sdk_artifact.py",
+  "tools/mirror/framework_ports.py",
+  "tools/mirror/gpu_surface_guard.py",
+  "tools/mirror/mirror_collision_census.py",
+  "tools/mirror/mirror_package.py",
+  "tools/mirror/nm_symbols.py",
+  "tools/mirror/platform_closures.py",
+  "tools/mirror/port_respell.py",
+  "tools/mirror/rename_mirror_namespace.py",
+  "tools/mirror/rtti_ownership.py",
+  "tools/mirror/source_compile_options.py",
+  "tools/mirror/test_rename_mirror_namespace.py",
+  "tools/mirror/test_verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_rename_identity.py",
+  "tools/provenance/content_scan_policy.py",
+  "tools/provenance/git_test_environment.py",
+  "tools/provenance/test_verify_extraction.py",
+  "tools/provenance/test_verify_mirror_export.py",
+  "tools/provenance/verify_extraction.py",
+  "tools/provenance/verify_mirror_export.py",
+]
+
+[[review.generated_paths]]
+path = "provenance/framework/platforms/linux-x64/foundation.json"
+proof_check = "forbidden-deps"
+proof_step = "Verify active-source quarantine and forbidden dependencies"
+proof_inputs = [
+  ".github/workflows/provenance.yml",
+  "provenance/active-source-boundary.json",
+  "provenance/framework-name-debt.json",
+  "provenance/framework/platforms/index.json",
+  "provenance/framework/ports.json",
+  "provenance/framework/respell.json",
+  "provenance/framework/transfer.json",
+  "provenance/mirror/blob-origins.json",
+  "provenance/mirror/link-policy.json",
+  "provenance/mirror/receipts/index.json",
+  "provenance/renderer-attestation.json",
+  "provenance/third-party-lock.json",
+  "scripts/classify_gpu_proof.py",
+  "scripts/install_core.py",
+  "scripts/verify_sdk_artifact.py",
+  "tools/mirror/framework_ports.py",
+  "tools/mirror/gpu_surface_guard.py",
+  "tools/mirror/mirror_collision_census.py",
+  "tools/mirror/mirror_package.py",
+  "tools/mirror/nm_symbols.py",
+  "tools/mirror/platform_closures.py",
+  "tools/mirror/port_respell.py",
+  "tools/mirror/rename_mirror_namespace.py",
+  "tools/mirror/rtti_ownership.py",
+  "tools/mirror/source_compile_options.py",
+  "tools/mirror/test_rename_mirror_namespace.py",
+  "tools/mirror/test_verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_rename_identity.py",
+  "tools/provenance/content_scan_policy.py",
+  "tools/provenance/git_test_environment.py",
+  "tools/provenance/test_verify_extraction.py",
+  "tools/provenance/test_verify_mirror_export.py",
+  "tools/provenance/verify_extraction.py",
+  "tools/provenance/verify_mirror_export.py",
+]
+
+[[review.generated_paths]]
+path = "provenance/framework/platforms/linux-x64/gpu-device-api.json"
+proof_check = "forbidden-deps"
+proof_step = "Verify active-source quarantine and forbidden dependencies"
+proof_inputs = [
+  ".github/workflows/provenance.yml",
+  "provenance/active-source-boundary.json",
+  "provenance/framework-name-debt.json",
+  "provenance/framework/platforms/index.json",
+  "provenance/framework/ports.json",
+  "provenance/framework/respell.json",
+  "provenance/framework/transfer.json",
+  "provenance/mirror/blob-origins.json",
+  "provenance/mirror/link-policy.json",
+  "provenance/mirror/receipts/index.json",
+  "provenance/renderer-attestation.json",
+  "provenance/third-party-lock.json",
+  "scripts/classify_gpu_proof.py",
+  "scripts/install_core.py",
+  "scripts/verify_sdk_artifact.py",
+  "tools/mirror/framework_ports.py",
+  "tools/mirror/gpu_surface_guard.py",
+  "tools/mirror/mirror_collision_census.py",
+  "tools/mirror/mirror_package.py",
+  "tools/mirror/nm_symbols.py",
+  "tools/mirror/platform_closures.py",
+  "tools/mirror/port_respell.py",
+  "tools/mirror/rename_mirror_namespace.py",
+  "tools/mirror/rtti_ownership.py",
+  "tools/mirror/source_compile_options.py",
+  "tools/mirror/test_rename_mirror_namespace.py",
+  "tools/mirror/test_verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_rename_identity.py",
+  "tools/provenance/content_scan_policy.py",
+  "tools/provenance/git_test_environment.py",
+  "tools/provenance/test_verify_extraction.py",
+  "tools/provenance/test_verify_mirror_export.py",
+  "tools/provenance/verify_extraction.py",
+  "tools/provenance/verify_mirror_export.py",
+]
+
+[[review.generated_paths]]
+path = "provenance/framework/platforms/linux-x64/render-2d.json"
+proof_check = "forbidden-deps"
+proof_step = "Verify active-source quarantine and forbidden dependencies"
+proof_inputs = [
+  ".github/workflows/provenance.yml",
+  "provenance/active-source-boundary.json",
+  "provenance/framework-name-debt.json",
+  "provenance/framework/platforms/index.json",
+  "provenance/framework/ports.json",
+  "provenance/framework/respell.json",
+  "provenance/framework/transfer.json",
+  "provenance/mirror/blob-origins.json",
+  "provenance/mirror/link-policy.json",
+  "provenance/mirror/receipts/index.json",
+  "provenance/renderer-attestation.json",
+  "provenance/third-party-lock.json",
+  "scripts/classify_gpu_proof.py",
+  "scripts/install_core.py",
+  "scripts/verify_sdk_artifact.py",
+  "tools/mirror/framework_ports.py",
+  "tools/mirror/gpu_surface_guard.py",
+  "tools/mirror/mirror_collision_census.py",
+  "tools/mirror/mirror_package.py",
+  "tools/mirror/nm_symbols.py",
+  "tools/mirror/platform_closures.py",
+  "tools/mirror/port_respell.py",
+  "tools/mirror/rename_mirror_namespace.py",
+  "tools/mirror/rtti_ownership.py",
+  "tools/mirror/source_compile_options.py",
+  "tools/mirror/test_rename_mirror_namespace.py",
+  "tools/mirror/test_verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_rename_identity.py",
+  "tools/provenance/content_scan_policy.py",
+  "tools/provenance/git_test_environment.py",
+  "tools/provenance/test_verify_extraction.py",
+  "tools/provenance/test_verify_mirror_export.py",
+  "tools/provenance/verify_extraction.py",
+  "tools/provenance/verify_mirror_export.py",
+]
+
+[[review.generated_paths]]
+path = "provenance/framework/platforms/linux-x64/state-core.json"
+proof_check = "forbidden-deps"
+proof_step = "Verify active-source quarantine and forbidden dependencies"
+proof_inputs = [
+  ".github/workflows/provenance.yml",
+  "provenance/active-source-boundary.json",
+  "provenance/framework-name-debt.json",
+  "provenance/framework/platforms/index.json",
+  "provenance/framework/ports.json",
+  "provenance/framework/respell.json",
+  "provenance/framework/transfer.json",
+  "provenance/mirror/blob-origins.json",
+  "provenance/mirror/link-policy.json",
+  "provenance/mirror/receipts/index.json",
+  "provenance/renderer-attestation.json",
+  "provenance/third-party-lock.json",
+  "scripts/classify_gpu_proof.py",
+  "scripts/install_core.py",
+  "scripts/verify_sdk_artifact.py",
+  "tools/mirror/framework_ports.py",
+  "tools/mirror/gpu_surface_guard.py",
+  "tools/mirror/mirror_collision_census.py",
+  "tools/mirror/mirror_package.py",
+  "tools/mirror/nm_symbols.py",
+  "tools/mirror/platform_closures.py",
+  "tools/mirror/port_respell.py",
+  "tools/mirror/rename_mirror_namespace.py",
+  "tools/mirror/rtti_ownership.py",
+  "tools/mirror/source_compile_options.py",
+  "tools/mirror/test_rename_mirror_namespace.py",
+  "tools/mirror/test_verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_rename_identity.py",
+  "tools/provenance/content_scan_policy.py",
+  "tools/provenance/git_test_environment.py",
+  "tools/provenance/test_verify_extraction.py",
+  "tools/provenance/test_verify_mirror_export.py",
+  "tools/provenance/verify_extraction.py",
+  "tools/provenance/verify_mirror_export.py",
+]
+
+[[review.generated_paths]]
+path = "provenance/framework/platforms/linux-x64/view-core.json"
+proof_check = "forbidden-deps"
+proof_step = "Verify active-source quarantine and forbidden dependencies"
+proof_inputs = [
+  ".github/workflows/provenance.yml",
+  "provenance/active-source-boundary.json",
+  "provenance/framework-name-debt.json",
+  "provenance/framework/platforms/index.json",
+  "provenance/framework/ports.json",
+  "provenance/framework/respell.json",
+  "provenance/framework/transfer.json",
+  "provenance/mirror/blob-origins.json",
+  "provenance/mirror/link-policy.json",
+  "provenance/mirror/receipts/index.json",
+  "provenance/renderer-attestation.json",
+  "provenance/third-party-lock.json",
+  "scripts/classify_gpu_proof.py",
+  "scripts/install_core.py",
+  "scripts/verify_sdk_artifact.py",
+  "tools/mirror/framework_ports.py",
+  "tools/mirror/gpu_surface_guard.py",
+  "tools/mirror/mirror_collision_census.py",
+  "tools/mirror/mirror_package.py",
+  "tools/mirror/nm_symbols.py",
+  "tools/mirror/platform_closures.py",
+  "tools/mirror/port_respell.py",
+  "tools/mirror/rename_mirror_namespace.py",
+  "tools/mirror/rtti_ownership.py",
+  "tools/mirror/source_compile_options.py",
+  "tools/mirror/test_rename_mirror_namespace.py",
+  "tools/mirror/test_verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_rename_identity.py",
+  "tools/provenance/content_scan_policy.py",
+  "tools/provenance/git_test_environment.py",
+  "tools/provenance/test_verify_extraction.py",
+  "tools/provenance/test_verify_mirror_export.py",
+  "tools/provenance/verify_extraction.py",
+  "tools/provenance/verify_mirror_export.py",
+]
+
+[[review.generated_paths]]
+path = "provenance/framework/platforms/linux-x64/view-script.json"
+proof_check = "forbidden-deps"
+proof_step = "Verify active-source quarantine and forbidden dependencies"
+proof_inputs = [
+  ".github/workflows/provenance.yml",
+  "provenance/active-source-boundary.json",
+  "provenance/framework-name-debt.json",
+  "provenance/framework/platforms/index.json",
+  "provenance/framework/ports.json",
+  "provenance/framework/respell.json",
+  "provenance/framework/transfer.json",
+  "provenance/mirror/blob-origins.json",
+  "provenance/mirror/link-policy.json",
+  "provenance/mirror/receipts/index.json",
+  "provenance/renderer-attestation.json",
+  "provenance/third-party-lock.json",
+  "scripts/classify_gpu_proof.py",
+  "scripts/install_core.py",
+  "scripts/verify_sdk_artifact.py",
+  "tools/mirror/framework_ports.py",
+  "tools/mirror/gpu_surface_guard.py",
+  "tools/mirror/mirror_collision_census.py",
+  "tools/mirror/mirror_package.py",
+  "tools/mirror/nm_symbols.py",
+  "tools/mirror/platform_closures.py",
+  "tools/mirror/port_respell.py",
+  "tools/mirror/rename_mirror_namespace.py",
+  "tools/mirror/rtti_ownership.py",
+  "tools/mirror/source_compile_options.py",
+  "tools/mirror/test_rename_mirror_namespace.py",
+  "tools/mirror/test_verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_inertness.py",
+  "tools/mirror/verify_mirror_rename_identity.py",
+  "tools/provenance/content_scan_policy.py",
+  "tools/provenance/git_test_environment.py",
+  "tools/provenance/test_verify_extraction.py",
+  "tools/provenance/test_verify_mirror_export.py",
+  "tools/provenance/verify_extraction.py",
+  "tools/provenance/verify_mirror_export.py",
+]
