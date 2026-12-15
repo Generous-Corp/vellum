@@ -912,51 +912,221 @@ class SystemIncludeTest(unittest.TestCase):
         installed = self.apt_install_packages(workflow)
         self.assertEqual(sorted(named - installed), [])
 
+    DEPENDENCY_STEP = "Install Linux host dependencies"
+
     @staticmethod
-    def apt_install_packages(workflow: str) -> set[str]:
-        """The packages in the active Linux dependency step's install command."""
-        step = re.search(r"(?ms)^\s*- name: Install Linux host dependencies\s*$.*?(?=^\s*- name:|\Z)", workflow)
-        if step is None:
-            return set()
-        lines = step.group(0).splitlines()
-        start = next((index for index, line in enumerate(lines)
-                      if not line.lstrip().startswith("#")
-                      and re.match(r"\s*sudo\s+apt-get\s+install\b", line)), None)
+    def workflow_step_script(workflow: str, job: str, step_name: str) -> str | None:
+        """The run script of the one enabled, plain-shell step `step_name` of `job`, or None.
+
+        A small structural reader for the workflow layout (jobs at two spaces, steps at six):
+        comments, other jobs, steps that GitHub Actions would skip and steps that do not run
+        a shell script are not the step.
+        """
+        lines = workflow.splitlines()
+
+        def indent(line: str) -> int:
+            return len(line) - len(line.lstrip(" "))
+
+        def live(line: str) -> bool:
+            return bool(line.strip()) and not line.lstrip().startswith("#")
+
+        start = next((i for i, line in enumerate(lines) if line.rstrip() == "jobs:"), None)
         if start is None:
-            return set()
-        command = []
-        for offset, line in enumerate(lines[start:]):
-            line = line.split("#", 1)[0].rstrip()
-            if offset == 0:
-                line = re.sub(r"^\s*sudo\s+apt-get\s+install\b", "", line, count=1)
-            command.append(line.removesuffix("\\"))
-            if not line.endswith("\\"):
+            return None
+        block: list[str] = []
+        for line in lines[start + 1:]:
+            if live(line) and indent(line) == 0:
                 break
-        return {word for word in " ".join(command).split() if not word.startswith("-")}
+            block.append(line)
+        header = next((i for i, line in enumerate(block) if indent(line) == 2 and live(line)
+                       and line.strip() == f"{job}:"), None)
+        if header is None:
+            return None
+        body: list[str] = []
+        for line in block[header + 1:]:
+            if live(line) and indent(line) <= 2:
+                break
+            body.append(line)
+        if any(indent(line) == 4 and live(line) and re.match(r"if\s*:", line.strip()) for line in body):
+            return None
+        steps_at = next((i for i, line in enumerate(body) if indent(line) == 4 and line.strip() == "steps:"), None)
+        if steps_at is None:
+            return None
+        steps: list[list[str]] = []
+        for line in body[steps_at + 1:]:
+            if live(line) and indent(line) <= 4:
+                break
+            if live(line) and indent(line) == 6 and line.lstrip().startswith("- "):
+                steps.append([" " * 8 + line.lstrip()[2:]])
+            elif steps:
+                steps[-1].append(line)
+        matched = []
+        for step in steps:
+            keys = {}
+            script = None
+            i = 0
+            while i < len(step):
+                line = step[i]
+                m = re.match(r"^ {8}([A-Za-z_-]+):[ \t]*(.*)$", line)
+                if m:
+                    key, value = m.group(1), m.group(2).strip()
+                    if key == "run" and re.fullmatch(r"[|>][+-]?", value):
+                        text = []
+                        i += 1
+                        while i < len(step) and (not step[i].strip() or indent(step[i]) > 8):
+                            text.append(step[i])
+                            i += 1
+                        width = min((indent(t) for t in text if t.strip()), default=0)
+                        script = "\n".join(t[width:] for t in text)
+                        keys["run"] = value
+                        continue
+                    keys[key] = value.strip("'\"")
+                    if key == "run":
+                        script = value
+                i += 1
+            if keys.get("name") == step_name:
+                matched.append((keys, script))
+        if len(matched) != 1:
+            return None
+        keys, script = matched[0]
+        if "if" in keys or script is None or keys.get("continue-on-error", "false").lower() not in {"false", ""}:
+            return None
+        if keys.get("shell", "bash").split()[0] not in {"bash", "sh"}:
+            return None
+        return script
+
+    @staticmethod
+    def apt_install_packages_of_script(script: str) -> set[str]:
+        """Packages of the plain top-level `sudo apt-get install` commands a shell script runs.
+
+        Comments, here-documents, commands inside a conditional, loop or function, and
+        anything after an exit are not installs.
+        """
+        lines = script.splitlines()
+        packages: set[str] = set()
+        heredoc_end = None
+        depth = 0
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            i += 1
+            if heredoc_end is not None:
+                if line.strip() == heredoc_end:
+                    heredoc_end = None
+                continue
+            parts = []
+            while True:
+                text = re.sub(r"(^|\s)#.*$", "", line).rstrip()
+                if text.endswith("\\"):
+                    parts.append(text[:-1])
+                    if i >= len(lines):
+                        break
+                    line = lines[i]
+                    i += 1
+                    continue
+                parts.append(text)
+                break
+            command = " ".join(part.strip() for part in parts).strip()
+            if not command:
+                continue
+            here = re.search(r"<<-?\s*(['\"]?)(\w+)\1", command)
+            if here:
+                heredoc_end = here.group(2)
+                continue
+            if re.match(r"(if|for|while|until|case|select)\b", command) or command.endswith("{") \
+                    or re.match(r"[\w-]+\(\)", command):
+                depth += 1
+                continue
+            if re.match(r"(fi|done|esac|\})\b", command):
+                depth -= 1
+                continue
+            if depth == 0 and re.match(r"(exit|return)\b", command):
+                break
+            if depth == 0 and re.fullmatch(r"sudo apt-get install(?:\s+[^\s;&|<>$()`'\"\\]+)+", command):
+                packages |= {word for word in command.split()[3:] if not word.startswith("-")}
+        return packages
+
+    @classmethod
+    def apt_install_packages(cls, workflow: str) -> set[str]:
+        """The packages the Linux job's enabled dependency step installs; empty when it installs none."""
+        script = cls.workflow_step_script(workflow, "linux", cls.DEPENDENCY_STEP)
+        return set() if script is None else cls.apt_install_packages_of_script(script)
+
+    @classmethod
+    def workflow_with_step(cls, step: str, *, job: str = "linux", job_keys: str = "") -> str:
+        return ("name: Linux build\njobs:\n"
+                f"  {job}:\n{job_keys}    runs-on: ubuntu-latest\n    steps:\n"
+                "      - name: Check out\n        uses: actions/checkout@v4\n"
+                + step + "      - name: Another step\n        run: echo done\n")
+
+    INSTALL_STEP = (
+        "      - name: Install Linux host dependencies\n{extra}"
+        "        run: |\n{script}")
+
+    def install_step(self, script: str, extra: str = "") -> str:
+        body = "".join("          " + line + "\n" if line else "\n" for line in script.splitlines())
+        return self.INSTALL_STEP.format(extra=extra, script=body)
 
     def test_the_apt_command_scan_stops_at_the_end_of_the_command(self) -> None:
-        workflow = """
-      - name: Install Linux host dependencies
-        run: |
-          sudo apt-get install -y --no-install-recommends \\
-            alpha beta \\
-            gamma # note
-            delta-dev
-      - name: Another step
-        run: echo done
-        """
+        workflow = self.workflow_with_step(self.install_step(
+            "sudo apt-get install -y --no-install-recommends \\\n  alpha beta \\\n  gamma # note\n  delta-dev"))
         self.assertEqual(self.apt_install_packages(workflow), {"alpha", "beta", "gamma"})
 
     def test_the_apt_command_scan_ignores_a_commented_out_install(self) -> None:
-        workflow = """
-      - name: Install Linux host dependencies
-        run: |
-          # sudo apt-get install libfreetype-dev libpng-dev
-          sudo apt-get install -y --no-install-recommends libdrm-dev
-      - name: Another step
-        run: echo done
-        """
+        workflow = self.workflow_with_step(self.install_step(
+            "# sudo apt-get install libfreetype-dev libpng-dev\n"
+            "sudo apt-get install -y --no-install-recommends libdrm-dev"))
         self.assertEqual(self.apt_install_packages(workflow), {"libdrm-dev"})
+
+    def test_the_apt_command_scan_reads_an_enabled_step(self) -> None:
+        # Control for the refusals below: the same step, enabled and plain, is read.
+        script = "set -euo pipefail\nsudo apt-get update\nsudo apt-get install -y libdrm-dev libpng-dev"
+        self.assertEqual(self.apt_install_packages(self.workflow_with_step(self.install_step(script))),
+                         {"libdrm-dev", "libpng-dev"})
+
+    def test_the_apt_command_scan_refuses_a_step_that_does_not_run(self) -> None:
+        script = "sudo apt-get install -y libdrm-dev libpng-dev"
+        for extra in ("        if: false\n", "        if: ${{ false }}\n",
+                      "        if: github.event_name == 'push'\n", "        continue-on-error: true\n",
+                      "        shell: python3 {0}\n"):
+            with self.subTest(extra=extra):
+                self.assertEqual(
+                    self.apt_install_packages(self.workflow_with_step(self.install_step(script, extra))), set())
+
+    def test_the_apt_command_scan_refuses_the_wrong_job_or_a_disabled_job(self) -> None:
+        script = "sudo apt-get install -y libdrm-dev libpng-dev"
+        step = self.install_step(script)
+        self.assertEqual(self.apt_install_packages(self.workflow_with_step(step, job="other")), set())
+        self.assertEqual(self.apt_install_packages(
+            self.workflow_with_step(step, job_keys="    if: false\n")), set())
+        # Two steps with the name are ambiguous, so neither counts.
+        self.assertEqual(self.apt_install_packages(self.workflow_with_step(step + step)), set())
+        # A commented-out step is no step.
+        commented = "".join("# " + line + "\n" for line in step.splitlines())
+        self.assertEqual(self.apt_install_packages(self.workflow_with_step(commented)), set())
+
+    def test_the_apt_command_scan_refuses_text_that_is_not_a_top_level_install(self) -> None:
+        cases = {
+            "a here-document": "cat <<'EOF'\nsudo apt-get install -y libdrm-dev libpng-dev\nEOF",
+            "a conditional": "if false; then\n  sudo apt-get install -y libdrm-dev libpng-dev\nfi",
+            "a loop": "for i in 1; do\n  sudo apt-get install -y libdrm-dev libpng-dev\ndone",
+            "after an exit": "exit 0\nsudo apt-get install -y libdrm-dev libpng-dev",
+            "an and-list": "false && sudo apt-get install -y libdrm-dev libpng-dev",
+            "an echo": "echo sudo apt-get install -y libdrm-dev libpng-dev",
+        }
+        for label, script in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self.apt_install_packages(self.workflow_with_step(self.install_step(script))), set())
+        # Control: the install after the here-document closes is read.
+        script = "cat <<'EOF'\nnot an install\nEOF\nsudo apt-get install -y libdrm-dev"
+        self.assertEqual(self.apt_install_packages(self.workflow_with_step(self.install_step(script))), {"libdrm-dev"})
+
+    def test_the_real_linux_workflow_installs_through_the_structural_reader(self) -> None:
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/linux.yml").read_text(encoding="utf-8")
+        installed = self.apt_install_packages(workflow)
+        self.assertIn("libfreetype-dev", installed)
+        self.assertIn("libpng-dev", installed)
+        self.assertIn("xvfb", installed)
 
     def test_two_owners_are_not_an_owner(self) -> None:
         query = self.dpkg({self.DIR: f"libfreetype-dev, libother-dev: {self.DIR}"},
