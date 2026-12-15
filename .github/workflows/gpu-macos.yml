@@ -2679,13 +2679,31 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # The proof VM compiles with its golden's Xcode, and a package built by
+      # another compiler is other code, not only another LC_UUID. The
+      # repository variable VELLUM_GPU_PACKAGE_DEVELOPER_DIR selects one of
+      # this image's Xcodes to match it; unset, the image default. Every Xcode
+      # the image holds is listed, and the receipt records the one used.
+      #
       # Each later step runs one gpu-macos-arm64 step's script as written.
       # The helper refuses a step that is missing, repeated, or uses an
       # expression only Actions can expand.
       - name: Record the packaging toolchain
         shell: bash
+        env:
+          PACKAGE_DEVELOPER_DIR: ${{ vars.VELLUM_GPU_PACKAGE_DEVELOPER_DIR }}
         run: |
           set -euo pipefail
+          if [ -n "${PACKAGE_DEVELOPER_DIR:-}" ]; then
+            [[ "$PACKAGE_DEVELOPER_DIR" =~ ^/Applications/Xcode[A-Za-z0-9_.-]*\.app/Contents/Developer$ ]] || { echo "::error::the developer directory has an unexpected form"; exit 1; }
+            test -d "$PACKAGE_DEVELOPER_DIR"
+            export DEVELOPER_DIR="$PACKAGE_DEVELOPER_DIR"
+            printf 'DEVELOPER_DIR=%s\n' "$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            echo "$app: $(DEVELOPER_DIR="$app/Contents/Developer" xcrun clang --version 2>/dev/null | head -n 1)"
+          done
           mkdir -p "$RUNNER_TEMP/gpu-package"
           python3 -I scripts/gpu_package_receipt.py toolchain > "$RUNNER_TEMP/gpu-package/toolchain.json"
           cat "$RUNNER_TEMP/gpu-package/toolchain.json"
