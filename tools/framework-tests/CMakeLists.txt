@@ -992,7 +992,7 @@ vellum_add_framework_test(gpu-capabilities
 # real Dawn adapter. The test uses Vellum::Gpu so the headless surface and the
 # mirrored renderer share the provider's Dawn image, and exits 77 (skipped)
 # without a rendering adapter.
-if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
+if(APPLE AND TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     vellum_add_framework_test(webgpu-multi-draw
         SOURCES webgpu_multi_draw_test.cpp
         UNITS Vellum::MirrorView_script Vellum::MirrorRender_2d Vellum::DawnHeaders

@@ -225,6 +225,9 @@ class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
         start = text.index("vellum_add_framework_test(webgpu-error-scopes")
         guard = text.rindex("\nif(", 0, start)
         self.assertRegex(text[guard:start], r"if\(APPLE AND TARGET vellum-dawn-headers AND TARGET vellum-gpu\)")
+        start = text.index("vellum_add_framework_test(webgpu-multi-draw")
+        guard = text.rindex("\nif(", 0, start)
+        self.assertRegex(text[guard:start], r"if\(APPLE AND TARGET vellum-dawn-headers AND TARGET vellum-gpu\)")
 
 
 if __name__ == "__main__":
