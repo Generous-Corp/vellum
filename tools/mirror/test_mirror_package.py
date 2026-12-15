@@ -1375,6 +1375,53 @@ class FrameworkTransferTest(unittest.TestCase):
             self.assertEqual(mp.mirrored(root, "core/a/include/pulp/a/a.hpp"),
                              root / "framework/core/a/include/vellum/a/a.hpp")
 
+    def test_paths_pulp_moved_into_legacy_platform_hosts_resolve_where_framework_keeps_them(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / mp.FRAMEWORK_DIR).mkdir()
+            self.transferred_repo_record_only(root)
+            for pulp, framework in (
+                ("integrations/legacy-platform-hosts/linux/src/accessibility_linux.cpp",
+                 "framework/core/view/platform/linux/accessibility_linux.cpp"),
+                ("integrations/legacy-platform-hosts/win/src/drag_drop_win.cpp",
+                 "framework/core/view/platform/win/drag_drop_win.cpp"),
+                ("integrations/legacy-platform-hosts/linux/include",
+                 "framework/core/view/include"),
+                ("integrations/legacy-platform-hosts/linux/include/pulp/view/platform/atspi_mapping.hpp",
+                 "framework/core/view/include/vellum/view/platform/atspi_mapping.hpp"),
+                ("integrations/legacy-platform-hosts/web/include", "framework/core/view/include"),
+            ):
+                with self.subTest(pulp=pulp):
+                    self.assertEqual(mp.mirrored(root, pulp, confined=True), root / framework)
+            # Only a whole moved directory maps; a lookalike or an unmoved host does not.
+            for unmoved in ("integrations/legacy-platform-hosts/linuxx/src/a.cpp",
+                            "integrations/legacy-platform-hosts/android/src/jni_motion.cpp",
+                            "integrations/legacy-platform-hosts/web/src/web_input.cpp",
+                            "integrations/legacy-platform-hosts/tests/test_atspi_mapping.cpp"):
+                with self.subTest(unmoved=unmoved):
+                    self.assertEqual(mp.mirrored(root, unmoved), root / "framework" / unmoved)
+            removed = {"framework/core/view/platform/linux/xdnd_parse.hpp"}
+            self.assertTrue(mp.ledger_removed(root, "integrations/legacy-platform-hosts/linux/src/xdnd_parse.hpp", removed))
+
+    def test_every_relocated_linux_and_windows_host_file_is_in_framework(self) -> None:
+        repo = Path(__file__).resolve().parents[2]
+        if not (repo / mp.FRAMEWORK_TRANSFER).is_file():
+            self.skipTest("this checkout records no framework transfer")
+        names = 0
+        for manifest in (repo / "provenance/framework/platforms").glob("*/*.json"):
+            closure = json.loads(manifest.read_text(encoding="utf-8"))
+            for target in closure.get("targets", []) if isinstance(closure, dict) else []:
+                for source in target.get("sources", []):
+                    if mp.relocated(source) != source:
+                        names += 1
+                        with self.subTest(source=source):
+                            self.assertTrue(mp.mirrored(repo, source).is_file())
+                for include in target.get("include_dirs", []):
+                    if mp.relocated(include) != include:
+                        with self.subTest(include=include):
+                            self.assertTrue(mp.mirrored(repo, include).is_dir())
+        self.assertGreater(names, 0)  # control: the records name moved host sources
+
     def transferred_repo_record_only(self, root: Path) -> None:
         (root / mp.FRAMEWORK_TRANSFER).parent.mkdir(parents=True)
         (root / mp.FRAMEWORK_TRANSFER).write_text("{}", encoding="utf-8")

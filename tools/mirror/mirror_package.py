@@ -101,12 +101,34 @@ def renamed_path(relative: str) -> str:
     return "/".join(parts)
 
 
+# Pulp moved its unported Linux, Windows and web window hosts into
+# integrations/legacy-platform-hosts after the transfer; framework/ keeps them
+# where the transfer put them. A closure exported after the move names the new
+# Pulp path, which maps back here. Each prefix is one directory move in Pulp,
+# applied as a whole, so a path maps only if that whole move did.
+PULP_RELOCATIONS = (
+    ("integrations/legacy-platform-hosts/linux/include", "core/view/include"),
+    ("integrations/legacy-platform-hosts/win/include", "core/view/include"),
+    ("integrations/legacy-platform-hosts/web/include", "core/view/include"),
+    ("integrations/legacy-platform-hosts/linux/src", "core/view/platform/linux"),
+    ("integrations/legacy-platform-hosts/win/src", "core/view/platform/win"),
+)
+
+
+def relocated(relative: str) -> str:
+    """The transfer-time spelling of a Pulp path Pulp has since moved."""
+    for moved, original in PULP_RELOCATIONS:
+        if relative == moved or relative.startswith(moved + "/"):
+            return original + relative[len(moved):]
+    return relative
+
+
 def mirrored(repo: Path, relative: str, *, confined: bool = False) -> Path:
     """Where a Pulp-relative exported path lives in this checkout."""
     if confined and not platform_closures.safe_relative_path(relative):
         raise PlanError(f"closure source {relative!r} is not a safe relative path")
     root = repo / (FRAMEWORK_DIR if transferred(repo) else MIRROR_DIR)
-    candidate = root / (renamed_path(relative) if transferred(repo) else relative)
+    candidate = root / (renamed_path(relocated(relative)) if transferred(repo) else relative)
     if confined and not platform_closures.contained_under(root, candidate):
         raise PlanError(f"closure source {relative!r} escapes the landed mirror")
     return candidate
@@ -428,7 +450,7 @@ def framework_native_edits(repo: Path) -> list[str]:
 
 def ledger_removed(repo: Path, relative: str, removed: set[str]) -> bool:
     """Whether the ports ledger removed the file a closure names by its Pulp-relative path."""
-    return bool(removed) and f"{FRAMEWORK_DIR}/{renamed_path(relative)}" in removed
+    return bool(removed) and f"{FRAMEWORK_DIR}/{renamed_path(relocated(relative))}" in removed
 
 
 def prelude_inputs_transferred(repo: Path, inputs: list[Path]) -> bool:
