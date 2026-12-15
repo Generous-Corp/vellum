@@ -149,6 +149,8 @@ static_assert(eq(prettify_function(PULP_TRACE_WRAP_CT_STRING(
     TRACE_EVENT(category, ::perfetto::StaticString(name))
 #define VELLUM_TRACE_SPAN_ARGS(category, name, ...) \
     TRACE_EVENT(category, ::perfetto::StaticString(name), __VA_ARGS__)
+#define VELLUM_TRACE_INSTANT_EVENT_ARGS(category, name, ...) \
+    TRACE_EVENT_INSTANT(category, ::perfetto::StaticString(name), __VA_ARGS__)
 
 #define PULP_TRACE_BEGIN(category, name) \
     TRACE_EVENT_BEGIN(category, ::perfetto::StaticString(name))
@@ -205,6 +207,7 @@ static_assert(eq(prettify_function(PULP_TRACE_WRAP_CT_STRING(
 #define PULP_TRACE_SCOPE_NAMED_ARGS(category, name, ...) ((void)0)
 #define VELLUM_TRACE_SPAN(category, name) ((void)0)
 #define VELLUM_TRACE_SPAN_ARGS(category, name, ...) ((void)0)
+#define VELLUM_TRACE_INSTANT_EVENT_ARGS(category, name, ...) ((void)0)
 #define PULP_TRACE_BEGIN(category, name) ((void)0)
 #define PULP_TRACE_BEGIN_ARGS(category, name, ...) ((void)0)
 #define PULP_TRACE_BEGIN_DYNAMIC(category, name_expr) ((void)0)
