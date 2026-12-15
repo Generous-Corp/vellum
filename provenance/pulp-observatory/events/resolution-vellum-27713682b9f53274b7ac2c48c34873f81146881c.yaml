@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-27713682b9f53274b7ac2c48c34873f81146881c",
+  "kind": "resolution",
+  "created_at": "2026-12-15T19:01:29Z",
+  "resolves": "vellum-27713682b9f53274b7ac2c48c34873f81146881c",
+  "disposition": "superseded",
+  "rationale": "Vellum's apps/app-host native HTML-import pixel proof (test_html_import_pixels.py, an app-host test with no Pulp counterpart to port): a threshold or verdict tuning step that vellum-f78fa3f5b527 (f78fa3f5, 'Judge the moved element against the clean score; absolute bounds stay portable') rewrites: it replaces THRESHOLDS (min_matched 0.981 -> 0.97) and judges the moved element against the clean score of the same run. No independent contract remains. Owner confirmed 2026-12-15.",
+  "owner": "@danielraffel",
+  "linked_commits": [
+    "27713682b9f53274b7ac2c48c34873f81146881c"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
