@@ -11,6 +11,16 @@
 #include <TargetConditionals.h>
 #endif
 
+#if defined(_WIN32) && defined(GPU_RUNTIME_HAS_DAWN)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #ifdef GPU_RUNTIME_HAS_DAWN
 // Dawn's C++ API, the one a Skia Graphite renderer shares the device through.
 
@@ -809,7 +819,7 @@ public:
         // Windows: HWND → D3D12/Vulkan surface via Dawn
         wgpu::SurfaceDescriptor surface_desc{};
         wgpu::SurfaceSourceWindowsHWND hwnd_source{};
-        hwnd_source.hinstance = GetModuleHandle(nullptr);
+        hwnd_source.hinstance = GetModuleHandleW(nullptr);
         hwnd_source.hwnd = native_handle;  // caller passes HWND as void*
         surface_desc.nextInChain = &hwnd_source;
 
