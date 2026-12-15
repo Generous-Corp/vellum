@@ -400,5 +400,25 @@ _vellum_mirror_add_binary_data({noto.TARGET})
         self.assertEqual(scopes[path], frozenset(['linux-x64', 'linux-arm64']))
 
 
+class LinuxWorkflowTest(unittest.TestCase):
+    """The Linux lane must provision the font before the mirror configures."""
+
+    def setUp(self):
+        self.text = (REPO / '.github/workflows/linux.yml').read_text(encoding='utf-8')
+
+    def test_font_is_prepared_before_configure_into_the_configured_directory(self):
+        prepare = self.text.index('tools/mirror/noto_input.py prepare')
+        configure = self.text.index('cmake -S . -B build-linux')
+        self.assertLess(prepare, configure)
+        directory = '"$RUNNER_TEMP/vellum-mirror-deps"'
+        self.assertIn('--deps-dir ' + directory, self.text[prepare:configure])
+        self.assertIn('-DVELLUM_MIRROR_DEPS_DIR=' + directory, self.text[configure:])
+
+    def test_prepare_runs_with_its_sibling_modules_importable(self):
+        # -I would drop the script directory from sys.path and hide retrying_download.
+        line = next(l for l in self.text.splitlines() if 'noto_input.py prepare' in l)
+        self.assertNotIn('python3 -I', line)
+
+
 if __name__ == '__main__':
     unittest.main()
