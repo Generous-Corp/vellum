@@ -1485,6 +1485,15 @@
         "31829c27eeafaface56831aa38c9a7b5c62892c9"
       ],
       "framework_blob": "d638f2d9589b856886ae51908c6fbc691476c5ad",
+      "framework_path": "framework/core/events/src/message_loop_pump_stub.cpp",
+      "change": "added",
+      "target": "pulp-events",
+      "origin": "pulp",
+      "pulp_path": "core/events/src/message_loop_pump_stub.cpp",
+      "pulp_commits": [
+        "a4c1b536a31ea1eae11c10ba1865fb977c4c71de"
+      ],
+      "framework_blob": "df3e144d09cd8e2884f0f328864e3376cfde1f6a",
       "platforms": [
         "linux-x64",
         "linux-arm64",
@@ -1503,6 +1512,19 @@
         "f531b5166f326835ff7cb3e6d24cfd704cc5878c"
       ],
       "framework_blob": "6eb727d00695f7aaaa1b986164b117b4f05e836b",
+      "reason": "Message-loop pump stub the events unit compiles on Linux and Windows."
+    },
+    {
+      "framework_path": "framework/core/events/src/plugin_main_thread_stub.cpp",
+      "change": "added",
+      "target": "pulp-events",
+      "origin": "pulp",
+      "pulp_path": "core/events/src/plugin_main_thread_stub.cpp",
+      "pulp_commits": [
+        "e79acff1c4c1f2428ceaabc5428cd3ac521a55e2",
+        "ff925f05f654f65798bf3d95642b692ce0a84e7c"
+      ],
+      "framework_blob": "e8b3973e1f0e91608d6336e544c940b2ca12c81b",
       "platforms": [
         "linux-x64",
         "linux-arm64",
@@ -1510,6 +1532,156 @@
         "windows-arm64"
       ],
       "reason": "GPU startup report the GPU device unit compiles on Linux and Windows."
+      "reason": "Main-thread posting stub the events unit compiles on Linux and Windows."
+    },
+    {
+      "framework_path": "framework/core/platform/include/vellum/platform/binary_unique_name.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/platform/include/pulp/platform/binary_unique_name.hpp",
+      "pulp_commits": [
+        "b1daafddd7a3188fd60e8e5ad0cdb508dfae2944"
+      ],
+      "framework_blob": "efe04ea3ca58d42c9bf4cd1d5ff82d831bc6860f",
+      "reason": "Declares the per-binary unique name binary_unique_name.cpp defines."
+    },
+    {
+      "framework_path": "framework/core/platform/src/binary_unique_name.cpp",
+      "change": "added",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/binary_unique_name.cpp",
+      "pulp_commits": [
+        "b1daafddd7a3188fd60e8e5ad0cdb508dfae2944"
+      ],
+      "framework_blob": "73009b90fd60244b82bd7dad8f926c41b4dd2dfe",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Per-binary unique name the platform unit compiles on Linux and Windows."
+    },
+    {
+      "framework_path": "framework/core/platform/include/vellum/platform/file_drag.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/platform/include/pulp/platform/file_drag.hpp",
+      "pulp_commits": [
+        "d565c09e0444b9c97398792ce0e16ad8420c8834",
+        "eb276d2cec16c7ada524c0826e233db4a35bf7a5"
+      ],
+      "framework_blob": "a7f7da2fa22b5be5d3cc39acd83f48de15cd69e7",
+      "reason": "Declares the outgoing file drag the platform unit's file_drag sources define."
+    },
+    {
+      "framework_path": "framework/core/platform/src/file_drag.cpp",
+      "change": "added",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/file_drag.cpp",
+      "pulp_commits": [
+        "d565c09e0444b9c97398792ce0e16ad8420c8834"
+      ],
+      "framework_blob": "9ab075dc77cb94f6e8cf05562acd32b38c503704",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Platform-neutral file drag entry the platform unit compiles on Linux and Windows."
+    },
+    {
+      "framework_path": "framework/core/platform/src/file_drag_stub.cpp",
+      "change": "added",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/file_drag_stub.cpp",
+      "pulp_commits": [
+        "d565c09e0444b9c97398792ce0e16ad8420c8834"
+      ],
+      "framework_blob": "e9aba89c026009fed76fb69dfdb2dbd5959e3658",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "File drag fallback the platform unit compiles on Linux and Windows."
+    },
+    {
+      "framework_path": "framework/core/platform/include/vellum/platform/popup_window.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/platform/include/pulp/platform/popup_window.hpp",
+      "pulp_commits": [
+        "21980d8ef04fb47384cd2b284f08c5cb52a83f83",
+        "2e5dee31a4d28672cae5830df7990329e35288cc",
+        "1dbeb31eae048e3c99502a01b6cc7975067a8189"
+      ],
+      "framework_blob": "f549e548be8387c150059e958e1c1d40056cdcfe",
+      "reason": "Declares the popup window the platform unit's popup_window sources define."
+    },
+    {
+      "framework_path": "framework/core/platform/src/popup_window.cpp",
+      "change": "added",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/popup_window.cpp",
+      "pulp_commits": [
+        "21980d8ef04fb47384cd2b284f08c5cb52a83f83",
+        "1dbeb31eae048e3c99502a01b6cc7975067a8189"
+      ],
+      "framework_blob": "8cf35e79b5926e34b755465a921b26d31ad96b2f",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Platform-neutral popup window entry the platform unit compiles on Linux and Windows."
+    },
+    {
+      "framework_path": "framework/core/platform/src/popup_window_stub.cpp",
+      "change": "added",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/popup_window_stub.cpp",
+      "pulp_commits": [
+        "21980d8ef04fb47384cd2b284f08c5cb52a83f83"
+      ],
+      "framework_blob": "7dac92ccd1647f247d8dbfafbf672adf35dff60e",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Popup window fallback the platform unit compiles on Linux and Windows."
+    },
+    {
+      "framework_path": "framework/core/canvas/src/skia_chromium_raw_ptr_compat.cpp",
+      "change": "added",
+      "target": "pulp-skia-chromium-raw-ptr-compat",
+      "origin": "pulp",
+      "pulp_path": "core/canvas/src/skia_chromium_raw_ptr_compat.cpp",
+      "pulp_commits": [
+        "3eba8f653578e477d7c6d3ce0f24a32d2ddc18bd",
+        "ac6f1e7ed7f069512362f7ef8c65760e6bb1bd4b",
+        "16db97773fa673b77d1696211ea87cfc7d77260b",
+        "845aee4633f2bfeebf4d3bbcd8bc1cf77e8cf2b2"
+      ],
+      "framework_blob": "11fd93f2c1a176314736f89f9ec07af2b416d396",
+      "platforms": [
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Chromium raw_ptr compatibility shim the Windows GPU device closure compiles."
     }
   ]
 }
