@@ -214,15 +214,11 @@ On `linux-x64` and `windows-x64` the same option composes the GPU + mirror SDK:
 installed where `share/vellum/runtime-images.json` names them (`lib/` on Linux;
 `bin/` on Windows, with their import libraries in `lib/`). It carries no
 Authoring, app host, `@vellum/ui` or RmlUi package, so it takes no Node runtime:
-only the macOS application profile, or a `--web-payload`, needs one. Its inputs are the verified pinned Skia/Dawn archive
-built for that target (`scripts/fetch_pinned_renderer.py` fetches the macOS
-one) and, optionally, the mirror's dependencies in `VELLUM_MIRROR_DEPS_DIR`:
-
-```sh
-python3 scripts/build_sdk_artifact.py \
-  --skia-archive /path/to/target-skia-archive \
-  --output-dir dist --json
-```
+only the macOS application profile, or a `--web-payload`, needs one. Build it
+with the command above, without the `--node-*` options, on a host of that
+target: `--skia-archive` names the verified pinned Skia/Dawn archive built for
+that target (`scripts/fetch_pinned_renderer.py` fetches the macOS one), and
+`VELLUM_MIRROR_DEPS_DIR` may name the mirror's prebuilt dependencies.
 
 `node-provenance.json` uses `vellum.node-runtime-provenance.v1` and contains
 exactly `schema`, `name` (`Node.js`), `version`, SDK `target`, HTTPS
