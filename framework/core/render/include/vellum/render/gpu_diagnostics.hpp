@@ -163,9 +163,10 @@ SkiaLogBridgeState skia_log_bridge_state() noexcept;
 /// which is the difference between "nothing to install" and "declined to".
 bool skia_log_bridge_available() noexcept;
 
-/// True when the opt-in is satisfied: a PULP_TRACING=ON build, or
-/// PULP_GPU_LOG_BRIDGE set to 1/true/yes/on. Setting PULP_GPU_LOG_BRIDGE to
-/// 0/false/no/off wins over the tracing build, so a tracing build can still
+/// True when the opt-in is satisfied: a PULP_TRACING=ON build, or the
+/// LOG_BRIDGE environment variable under gpu-runtime's prefix (VELLUM_GPU_,
+/// set in gpu_runtime_hooks.cpp) set to 1/true/yes/on. Setting that variable
+/// to 0/false/no/off wins over the tracing build, so a tracing build can still
 /// leave the host's Skia logging alone.
 bool skia_log_bridge_enabled() noexcept;
 

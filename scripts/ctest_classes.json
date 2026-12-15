@@ -83,6 +83,7 @@
       "vellum.framework.fader-parity",
       "vellum.framework.font-container-route",
       "vellum.framework.gpu-capabilities",
+      "vellum.framework.gpu-environment-variables",
       "vellum.framework.gpu-surface-lease",
       "vellum.framework.host-param-surface-model",
       "vellum.framework.host-pointer-session",
