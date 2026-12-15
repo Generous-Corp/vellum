@@ -1898,7 +1898,7 @@ public:
             // windowDidResize, which paints the first frame at the wrong size
             // with truncated content and feeds the same wrong numbers to the
             // editor bridge's initial resize.
-            // Opt-in only (PULP_GPU_LOG_BRIDGE / tracing build); a secondary
+            // Opt-in only (the VELLUM_GPU_ log-bridge variable / tracing build); a secondary
             // window never claims Skia's process-global log handler.
             if (!options.secondary_window)
                 render::install_skia_log_bridge_if_enabled();

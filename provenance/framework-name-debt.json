@@ -94,7 +94,7 @@
       "framework/core/platform/src/permissions.cpp": 3,
       "framework/core/platform/src/popup_menu_stub.cpp": 1,
       "framework/core/render/include/vellum/render/bench/perf_counters.hpp": 9,
-      "framework/core/render/include/vellum/render/gpu_diagnostics.hpp": 8,
+      "framework/core/render/include/vellum/render/gpu_diagnostics.hpp": 6,
       "framework/core/render/include/vellum/render/gpu_render_time.hpp": 3,
       "framework/core/render/include/vellum/render/gpu_startup_report.hpp": 3,
       "framework/core/render/include/vellum/render/gpu_surface.hpp": 3,
@@ -102,7 +102,7 @@
       "framework/core/render/include/vellum/render/render_loop.hpp": 1,
       "framework/core/render/include/vellum/render/skp_capture.hpp": 1,
       "framework/core/render/src/draco_decoder.cpp": 2,
-      "framework/core/render/src/gpu_runtime_hooks.cpp": 10,
+      "framework/core/render/src/gpu_runtime_hooks.cpp": 7,
       "framework/core/render/src/graphite_image_provider.hpp": 2,
       "framework/core/render/src/headless_surface.cpp": 12,
       "framework/core/render/src/ktx2_decoder.cpp": 1,
@@ -181,7 +181,7 @@
       "framework/core/view/platform/mac/pulp_mac_objc_names.h": 24,
       "framework/core/view/platform/mac/screenshot_mac.mm": 5,
       "framework/core/view/platform/mac/text_accessibility_macos.mm": 3,
-      "framework/core/view/platform/mac/window_host_mac.mm": 28,
+      "framework/core/view/platform/mac/window_host_mac.mm": 27,
       "framework/core/view/platform/mac/window_host_mac_capture.h": 2,
       "framework/core/view/platform/mac/window_host_mac_capture.mm": 1,
       "framework/core/view/platform/mac/window_host_mac_geometry.mm": 1,
@@ -261,7 +261,7 @@
   "schema": "vellum.framework-name-debt.v1",
   "totals": {
     "audio-plugin-sdk": 73,
-    "pulp-package-or-target": 1348,
+    "pulp-package-or-target": 1342,
     "pulp-public-namespace": 1
   }
 }
