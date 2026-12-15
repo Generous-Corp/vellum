@@ -24,13 +24,13 @@ def main() -> None:
     assert runtime_block.count('MATCHES "simulator"') >= 2
     assert (CMAKE.parent / "run_ios_sim.sh").is_file()
     wrapper = (CMAKE.parent / "run_ios_sim.sh").read_text()
-    assert "simctl launch" in wrapper and "exit 77" in wrapper
+    assert "simctl spawn" in wrapper and "exit 77" in wrapper
     # The negative control must prove the exit code AND the pixel message, not WILL_FAIL.
     assert "WILL_FAIL" not in cmake
     # The metallib is copied from the configurable RmlUi build dir, never a hard-coded one.
     assert "${CMAKE_BINARY_DIR}/rmlui/metal" not in cmake
     assert cmake.count("${VELLUM_RMLUI_IOS_METAL_BUILD_DIR}/metal/vellum-rmlui-metal.metallib") == 4
-    # simctl install needs a bundle id; the Xcode generator's Info.plist has none by default.
+    # Info.plist keys for tools that read them; the wrapper spawns the executable.
     for target in ("vellum-rmlui-metal-ios-runtime", "vellum-rmlui-metal-ios-runtime-control"):
         assert f'MACOSX_BUNDLE_GUI_IDENTIFIER "org.vellum.{target}"' in cmake, target
         for key in ("BUNDLE_NAME", "BUNDLE_VERSION", "SHORT_VERSION_STRING", "LONG_VERSION_STRING"):
@@ -52,20 +52,20 @@ def main() -> None:
 
 
 PLIST = (b'<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
-         b'<key>CFBundleIdentifier</key><string>test.bundle</string></dict></plist>')
+         b'<key>CFBundleExecutable</key><string>exe</string></dict></plist>')
 STUB_XCRUN = """#!/bin/sh
 case "$*" in
   "simctl help") exit 0 ;;
   "simctl list devices available -j")
     echo '{"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-18-5": [{"name": "iPhone 16", "isAvailable": true, "udid": "U"}]}}' ;;
-  "simctl install"*) echo "$4" > "$INSTALLED" ;;
+  "simctl spawn"*) echo "$4" > "$INSTALLED" ;;
 esac
 exit 0
 """
 
 
 def wrapper_installs(app_argument: str, app_directory: str, work: Path) -> str:
-    """The path the wrapper hands to simctl install, run against a stub xcrun."""
+    """The executable the wrapper hands to simctl spawn, run against a stub xcrun."""
     stub = work / "bin"
     stub.mkdir(exist_ok=True)
     (stub / "xcrun").write_text(STUB_XCRUN)
@@ -73,6 +73,8 @@ def wrapper_installs(app_argument: str, app_directory: str, work: Path) -> str:
     bundle = work / app_directory / "App.app"
     bundle.mkdir(parents=True)
     (bundle / "Info.plist").write_bytes(PLIST)
+    (bundle / "exe").write_text("#!/bin/sh\n")
+    (bundle / "exe").chmod(0o755)
     installed = work / "installed"
     env = dict(os.environ, PATH=f"{stub}:{os.environ['PATH']}", INSTALLED=str(installed))
     subprocess.run(["/bin/sh", str(CMAKE.parent / "run_ios_sim.sh"), app_argument],
@@ -88,7 +90,7 @@ def test_wrapper_resolves_the_xcode_platform_name() -> None:
         # Xcode leaves this build setting unexpanded in $<TARGET_BUNDLE_DIR:...>.
         placeholder = f"{work}/Release${{EFFECTIVE_PLATFORM_NAME}}/App.app"
         installed = wrapper_installs(placeholder, "Release-iphonesimulator", work)
-        assert installed == f"{work}/Release-iphonesimulator/App.app", installed
+        assert installed == f"{work}/Release-iphonesimulator/App.app/exe", installed
 
 
 if __name__ == "__main__":
