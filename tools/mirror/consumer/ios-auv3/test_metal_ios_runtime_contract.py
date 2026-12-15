@@ -58,7 +58,8 @@ case "$*" in
   "simctl help") exit 0 ;;
   "simctl list devices available -j")
     echo '{"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-18-5": [{"name": "iPhone 16", "isAvailable": true, "udid": "U"}]}}' ;;
-  "simctl spawn"*) echo "$4" > "$INSTALLED" ;;
+  "simctl getenv U HOME") echo "$SIM_HOME" ;;
+  "simctl spawn"*) echo "$4" > "$INSTALLED"; ls "$(dirname "$4")" > "$LISTING" ;;
 esac
 exit 0
 """
@@ -76,7 +77,11 @@ def wrapper_installs(app_argument: str, app_directory: str, work: Path) -> str:
     (bundle / "exe").write_text("#!/bin/sh\n")
     (bundle / "exe").chmod(0o755)
     installed = work / "installed"
-    env = dict(os.environ, PATH=f"{stub}:{os.environ['PATH']}", INSTALLED=str(installed))
+    (bundle / "metallib").write_text("lib")
+    sim_home = work / "sim-data"
+    sim_home.mkdir(exist_ok=True)
+    env = dict(os.environ, PATH=f"{stub}:{os.environ['PATH']}", INSTALLED=str(installed),
+               LISTING=str(work / "listing"), SIM_HOME=str(sim_home))
     subprocess.run(["/bin/sh", str(CMAKE.parent / "run_ios_sim.sh"), app_argument],
                    env=env, check=True, capture_output=True)
     return installed.read_text().strip()
@@ -89,8 +94,15 @@ def test_wrapper_resolves_the_xcode_platform_name() -> None:
         work = Path(scratch)
         # Xcode leaves this build setting unexpanded in $<TARGET_BUNDLE_DIR:...>.
         placeholder = f"{work}/Release${{EFFECTIVE_PLATFORM_NAME}}/App.app"
-        installed = wrapper_installs(placeholder, "Release-iphonesimulator", work)
-        assert installed == f"{work}/Release-iphonesimulator/App.app/exe", installed
+        spawned = wrapper_installs(placeholder, "Release-iphonesimulator", work)
+        # The executable runs from a copy inside the simulator's data directory,
+        # beside its resources, and the staged copy is removed afterwards.
+        assert spawned.startswith(f"{work}/sim-data/tmp/vellum-run."), spawned
+        assert spawned.endswith("/App.app/exe"), spawned
+        assert "Info.plist" in (work / "listing").read_text()
+        assert "metallib" in (work / "listing").read_text()
+        assert not list((work / "sim-data/tmp").iterdir())
+        assert (work / "Release-iphonesimulator/App.app/exe").is_file()
 
 
 if __name__ == "__main__":
