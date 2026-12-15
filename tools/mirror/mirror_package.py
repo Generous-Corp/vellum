@@ -133,6 +133,40 @@ def generated_matches(repo: Path, data: bytes, digest: str) -> bool:
         data = inverse_renamed(data)
     return sha256_bytes(data) == digest
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".m", ".mm"}
+
+# Build switches a closure defines under a Pulp name, with the Vellum spelling
+# each is also defined as. A framework file ported with its macros respelled
+# tests the Vellum name; defining both from the same closure entry keeps that
+# file compiled exactly where Pulp's copy would be, instead of silently
+# preprocessed away. test_definition_respellings.py fails when framework/
+# tests a VELLUM_* macro that nothing defines.
+DEFINITION_RESPELLINGS = {
+    "PULP_GPU_RUNTIME": "VELLUM_GPU_RUNTIME",
+    "PULP_HAS_DAWN": "VELLUM_HAS_DAWN",
+    "PULP_HAS_SKIA": "VELLUM_HAS_SKIA",
+    "PULP_HAS_WEBGPU": "VELLUM_HAS_WEBGPU",
+    "PULP_VIEW_HAS_GPU_CAPTURE": "VELLUM_VIEW_HAS_GPU_CAPTURE",
+}
+
+
+# VELLUM_* switches a ported file tests that no Vellum build defines, each with
+# its reason. Every one is an option that is OFF or absent in every recorded
+# closure, so code under it is compiled out exactly as in Pulp's own build.
+# test_definition_respellings.py accepts these as undefined and fails if any
+# record turns one on. Adding a name needs a lead ruling.
+NEVER_DEFINED_SWITCHES = {
+    "VELLUM_BENCHMARK": "Pulp's PULP_BENCHMARK option: tooling-only perf counters, OFF in every record.",
+}
+
+
+def with_respelled_definitions(definitions) -> list[str]:
+    """The definitions, plus the Vellum spelling of each one DEFINITION_RESPELLINGS lists, same value."""
+    result = set(definitions)
+    for definition in definitions:
+        name, separator, value = definition.partition("=")
+        if name in DEFINITION_RESPELLINGS:
+            result.add(DEFINITION_RESPELLINGS[name] + separator + value)
+    return sorted(result)
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 BUILD_TIMESTAMP_PLACEHOLDER = "<build-timestamp>"
@@ -2019,7 +2053,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                 "sources": sources,
                 "source_compile_options": option_sources,
                 "include_dirs": include_dirs,
-                "compile_definitions": sorted(target.get("compile_definitions", [])),
+                "compile_definitions": with_respelled_definitions(target.get("compile_definitions", [])),
                 "internal_links": internal,
                 "external_links": external,
                 "skia": bool(skia),
@@ -2041,7 +2075,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
         unit_rows.append({
             "name": unit,
             "targets": targets,
-            "compile_definitions": sorted(closure.get("compile_definitions", [])),
+            "compile_definitions": with_respelled_definitions(closure.get("compile_definitions", [])),
         })
     unit_definitions = {row["name"]: row["compile_definitions"] for row in unit_rows}
     executables = plan_declared_targets(repo, declared, units, planned, unit_definitions, provided,
