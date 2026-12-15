@@ -79,6 +79,25 @@ set_tests_properties(vellum.framework.runtime-log-header-consumer PROPERTIES LAB
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     runtime_log_header_consumer_test.cpp)
 
+# The preset program map is pure data. Its source is mirrored only for the
+# Linux and Windows state closures, so this test compiles it directly and runs
+# on every host.
+add_executable(vellum-framework-preset-program-map-test
+    preset_program_map_test.cpp
+    "${PROJECT_SOURCE_DIR}/framework/core/state/src/preset_program_map.cpp")
+target_include_directories(vellum-framework-preset-program-map-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/framework/core/state/include"
+    "${VELLUM_MIRROR_CHOC_ROOT}")
+set_target_properties(vellum-framework-preset-program-map-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.preset-program-map
+    COMMAND vellum-framework-preset-program-map-test)
+set_tests_properties(vellum.framework.preset-program-map PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    preset_program_map_test.cpp)
+
 # Exercise the non-macOS stub on every test host without linking the native
 # view library, whose detector would otherwise mask a missing stub symbol.
 add_executable(vellum-framework-web-view-backend-stub-test
