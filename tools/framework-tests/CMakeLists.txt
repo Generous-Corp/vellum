@@ -464,7 +464,12 @@ endif()
 # adapter). The provider exports the gpu_runtime surface ABI, so these tests
 # use Vellum::Gpu and keep the provider's Dawn copy process-wide. They need the
 # GPU backend; each exits 77 and is skipped when no adapter is available.
-if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
+# Pulp forwards the device layer to gpu-runtime on macOS only (tools/cmake/
+# PulpGpuRuntime.cmake defines PULP_GPU_RUNTIME there), which is what makes
+# vellum::render::GpuSurface the same type as gpu_runtime::GpuSurface. Linux
+# and Windows compile Pulp's own device layer, so these tests, which hand a
+# gpu_runtime surface to the framework, build only where the two are one type.
+if(APPLE AND TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     vellum_add_framework_test(webgpu-error-scopes
         SOURCES webgpu_error_scopes_test.cpp
         UNITS Vellum::MirrorView_script Vellum::MirrorRender_2d Vellum::DawnHeaders
