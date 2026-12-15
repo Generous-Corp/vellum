@@ -217,5 +217,56 @@ class MirrorPlatformTargetTests(unittest.TestCase):
             self.assertEqual(props[(f"vellum-mirror-{unit}-image", "OSX_ARCHITECTURES")], "x86_64")
 
 
+class FrameworkTestsRegisterOnEveryPlatformTest(unittest.TestCase):
+    """Every test source is registered unconditionally or recorded for the platforms that skip it.
+
+    The registration check at the end of tools/framework-tests/CMakeLists.txt
+    fails a configure when a *_test.cpp / *_test.mm is named by no
+    vellum_add_framework_test(). A source registered only inside an
+    if(APPLE|UNIX|...) block must also be recorded in the else branch, or the
+    platforms that skip the block fail their configure. This reads the file
+    the way each platform's configure would.
+    """
+
+    @staticmethod
+    def commands(text: str) -> list[tuple[str, str]]:
+        clean = re.sub(r"(?m)#.*$", "", text)
+        return [(m.group(1).lower(), m.group(2)) for m in re.finditer(
+            r"(?s)\b([A-Za-z_][A-Za-z0-9_]*)\s*\(((?:[^()\"]|\"[^\"]*\"|\((?:[^()]|\([^()]*\))*\))*)\)", clean)]
+
+    def unrecorded(self) -> list[str]:
+        tests = HERE.parent / "framework-tests"
+        text = (tests / "CMakeLists.txt").read_text(encoding="utf-8")
+        names = re.compile(r"[A-Za-z0-9_]+_test\.(?:cpp|mm)")
+        safe: set[str] = set()
+        depth = 0
+        for command, args in self.commands(text):
+            if command == "if":
+                depth += 1
+            elif command == "endif":
+                depth -= 1
+            elif command == "vellum_add_framework_test" and depth == 0:
+                safe.update(names.findall(args))
+            elif command == "set_property" and "VELLUM_FRAMEWORK_TEST_SOURCES" in args:
+                safe.update(names.findall(args))
+            elif command == "set":
+                safe.update(names.findall(args))
+        # A build tool's own source counts as registered where it is added.
+        for command, args in self.commands(text):
+            if command == "add_executable":
+                safe.update(names.findall(args))
+        present = {path.name for pattern in ("*_test.cpp", "*_test.mm") for path in tests.glob(pattern)}
+        return sorted(present - safe)
+
+    def test_every_test_source_is_registered_or_recorded_on_every_platform(self) -> None:
+        self.assertEqual(self.unrecorded(), [])
+
+    def test_the_containment_seam_source_is_recorded_where_it_does_not_build(self) -> None:
+        text = (HERE.parent / "framework-tests" / "CMakeLists.txt").read_text(encoding="utf-8")
+        start = text.index("SOURCES design_asset_containment_seam_test.cpp")
+        closed = text.index("\nendif()", start)
+        self.assertIn("\nelse()", text[start:closed])
+
+
 if __name__ == "__main__":
     unittest.main()
