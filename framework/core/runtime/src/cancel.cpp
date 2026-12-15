@@ -20,7 +20,11 @@ struct CancelState final : detail::CancelStateBase {
     std::uint64_t next_id = 1;
     std::uint64_t running_id = 0; // callback currently executing, 0 if none
     std::thread::id running_thread;
+
+    ~CancelState() override;
 };
+
+CancelState::~CancelState() = default;
 
 namespace {
 CancelState* as_state(const std::shared_ptr<detail::CancelStateBase>& base) noexcept {
