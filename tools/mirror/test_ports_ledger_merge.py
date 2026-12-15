@@ -175,6 +175,25 @@ class GitMergeTest(unittest.TestCase):
             self.assertEqual(plm.main(["--root", str(self.root), *argv]), 1, argv)
         self.assertEqual((self.root / plm.LEDGER).read_bytes(), before)
 
+    def test_an_unreadable_or_malformed_transfer_record_fails_instead_of_meaning_none(self) -> None:
+        self.git("merge", "-q", "origin/main", check=False)
+        self.write([row("a"), row("b"), row("m"), row("x")])
+        record = self.root / plm.TRANSFER
+        before = (self.root / plm.LEDGER).read_bytes()
+        for content in (b"not json", b'{"records": [{"no_path": 1}]}', b'{"records": 7}', b"\xff\xfe"):
+            record.write_bytes(content)
+            for argv in (["--check"], ["--merge", "--write"]):
+                self.assertEqual(plm.main(["--root", str(self.root), *argv]), 1, (content, argv))
+            self.assertEqual((self.root / plm.LEDGER).read_bytes(), before)
+        record.write_text(json.dumps({"records": []}), encoding="utf-8")
+        self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 0)
+
+    def test_an_invalid_working_ledger_outside_a_merge_conflict_is_left_alone(self) -> None:
+        path = self.root / plm.LEDGER
+        path.write_text("{ not valid json", encoding="utf-8")  # an edit, with no merge in progress
+        self.assertEqual(plm.main(["--root", str(self.root), "--merge", "--write"]), 1)
+        self.assertEqual(path.read_text(encoding="utf-8"), "{ not valid json")
+
     def test_a_branch_that_reordered_base_rows_is_refused_by_the_command(self) -> None:
         self.write([row("b"), row("a"), row("x")])
         self.commit("reorder base rows")

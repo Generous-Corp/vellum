@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-5b7046829019a6dc4a62ed5f2aca2d5fbc5131e2",
+  "kind": "resolution",
+  "created_at": "2026-12-15T02:10:00Z",
+  "resolves": "vellum-5b7046829019a6dc4a62ed5f2aca2d5fbc5131e2",
+  "disposition": "framework-only",
+  "rationale": "Vellum build and packaging that qualifies the locked mirror on Intel macOS: mirror images and executables no longer force OSX_ARCHITECTURES arm64, RunMirrorConsumer.cmake passes one provider link map per architecture slice, and mirror_symbol_intersection.py reads exports and link maps per slice through scripts/macho_proof.py, which checks each slice instead of one map and is stricter, not looser. It copies no Pulp implementation and changes no shared contract. Classified framework-only by the owner on 2026-12-15: asked decision D1, the owner replied \"go with recommendation\", and the recommendation was framework-only for this event (vellum#1129).",
+  "owner": "@danielraffel",
+  "linked_commits": [
+    "5b7046829019a6dc4a62ed5f2aca2d5fbc5131e2"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1070"
+  ],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}

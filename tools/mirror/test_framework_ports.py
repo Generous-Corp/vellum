@@ -575,6 +575,25 @@ class CheckedInLedgerIsAppendOnlyTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
 
 
+class ShippedLedgerScopeTest(unittest.TestCase):
+    """The committed ledger compiles each view-script source on every platform that builds the target."""
+
+    def test_error_scopes_are_compiled_beside_the_binding_that_calls_them(self) -> None:
+        repo = HERE.parent.parent
+        rows, errors = fp.load(repo)
+        self.assertEqual(errors, [])
+        _, _, scoped, errors = fp.replay_scoped(rows, set())
+        self.assertEqual(errors, [])
+        path = "framework/core/view/src/widget_bridge/gpu_error_scopes.cpp"
+        for platform in ("macos-arm64", "linux-x64", "windows-x64"):
+            self.assertIn(platform, scoped[path], platform)
+
+    def test_the_linux_provider_links_what_the_skia_archive_leaves_undefined(self) -> None:
+        text = (HERE.parent.parent / "cmake/VellumSkiaDawn.cmake").read_text(encoding="utf-8")
+        self.assertRegex(text, r"PRIVATE vulkan fontconfig GL dl pthread m\)")
+        self.assertIn("LINKER:--no-undefined", text)
+
+
 def unplannable_rows(rows: list, scope: dict, closure_targets: dict, declared: list) -> list[str]:
     """Rows that name a target the platform they are compiled on cannot plan.
 

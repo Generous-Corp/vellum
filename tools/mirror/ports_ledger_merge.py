@@ -19,6 +19,13 @@ tests. Rows are never sorted or edited. This branch's additions are read from
 the committed side (HEAD) and from the working file, so a resolution that kept
 only main's rows cannot lose them silently. Rows are ordered occurrences, not a
 set: a path added, removed and added again keeps all three rows.
+
+Known limits, by design: run --merge while the merge is still uncommitted. Once a
+resolution that kept only main's rows has been committed, nothing in the
+checkout says which rows the branch added, so rebuild from the pre-merge commit
+(git merge --abort, then merge again). Rows that both sides appended are
+matched by occurrence; when both sides append the same row around different
+removals, review the rebuilt ledger by hand before committing it.
 """
 
 from __future__ import annotations
@@ -133,6 +140,11 @@ def ledger_path(root: Path) -> Path:
     return in_tree_path(root, LEDGER)
 
 
+def ledger_is_unmerged(root: Path) -> bool:
+    """Git lists the ledger as an unmerged path, so its working text is a conflict, not an edit."""
+    return bool(git(root, "ls-files", "--unmerged", "--", LEDGER).strip())
+
+
 def read_working(root: Path) -> str:
     path = ledger_path(root)
     try:
@@ -144,12 +156,19 @@ def read_working(root: Path) -> str:
 
 
 def transferred_paths(root: Path) -> set[str]:
+    """The framework paths the transfer record names; none when the repository has no record file.
+
+    A record file that exists but cannot be read or does not have the expected shape is an error, not an
+    empty set: replay validation depends on which paths were transferred.
+    """
     path = in_tree_path(root, TRANSFER)  # raises on a symlink: the records steer replay validation
+    if not path.exists():
+        return set()
     try:
         records = json.loads(path.read_text(encoding="utf-8"))["records"]
         return {r["framework_path"] for r in records}
-    except (OSError, ValueError, KeyError, TypeError):
-        return set()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise LedgerMergeError(f"{TRANSFER}: unreadable or malformed ({type(error).__name__}: {error})") from error
 
 
 def replay_errors(root: Path, rows: list[Any]) -> list[str]:
@@ -175,7 +194,9 @@ def run(root: Path, reference: str, write: bool, check: bool) -> int:
     try:
         working_rows: list[Any] | None = parse_rows(read_working(root), "the working file")
     except LedgerMergeError:
-        working_rows = None  # unparseable (conflict markers): the committed side carries this branch's rows
+        if not ledger_is_unmerged(root):
+            raise  # an invalid ledger outside a merge conflict is the author's to fix, not ours to replace
+        working_rows = None  # conflicted (markers): the committed side carries this branch's rows
     rows = merge_rows(base_rows, main_rows, head_rows, working_rows)
     out = render(main_text, rows)
     problems = parse_rows_errors(out) or replay_errors(root, rows)

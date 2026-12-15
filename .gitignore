@@ -4,3 +4,5 @@ node_modules/
 /.vellum-cache/
 *.pyc
 __pycache__/
+.DS_Store
+._*
