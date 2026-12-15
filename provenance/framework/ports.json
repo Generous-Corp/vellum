@@ -2513,6 +2513,16 @@
         "windows-arm64"
       ],
       "reason": "Bonjour SDK backend for network service discovery on Windows, which the events unit compiles there, with its local calling-convention macro respelled from PULP_DNSSD_API to VELLUM_DNSSD_API."
+    },
+    {
+      "framework_path": "framework/core/canvas/src/skia_chromium_raw_ptr_compat.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "The single declaration of the raw_ptr shim types, included by the shim and by its test so both see one layout."
     }
   ]
 }
