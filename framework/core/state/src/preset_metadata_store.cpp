@@ -151,11 +151,11 @@ bool PresetMetadataStore::read_file(Disk& disk) const {
         auto records = doc["records"];
         if (!records.isArray())
             return false;
-        if (doc.hasObjectMember("program_map") && doc["program_map"].isObject()) {
+        // The stamp is read on its own: a cleared map is a stamp with no map.
+        if (doc.hasObjectMember("program_map") && doc["program_map"].isObject())
             disk.program_map_json = choc::json::toString(doc["program_map"]);
-            if (doc.hasObjectMember("program_map_updated") && is_int(doc["program_map_updated"]))
-                disk.program_map_updated_ms = as_int(doc["program_map_updated"]);
-        }
+        if (doc.hasObjectMember("program_map_updated") && is_int(doc["program_map_updated"]))
+            disk.program_map_updated_ms = as_int(doc["program_map_updated"]);
         for (std::uint32_t i = 0; i < records.size(); ++i) {
             auto r = records[i];
             if (!r.isObject() || !r.hasObjectMember("key") || !r["key"].isString())
@@ -227,8 +227,9 @@ bool PresetMetadataStore::write_file() {
     }
     out << "\n  ]";
     if (!program_map_json_.empty())
-        out << ",\n  \"program_map\": " << program_map_json_
-            << ",\n  \"program_map_updated\": " << program_map_updated_ms_;
+        out << ",\n  \"program_map\": " << program_map_json_;
+    if (program_map_updated_ms_ != 0)
+        out << ",\n  \"program_map_updated\": " << program_map_updated_ms_;
     out << "\n}\n";
 
     fs::path tmp = file_;
@@ -365,9 +366,21 @@ template <typename Apply> bool PresetMetadataStore::commit(Apply&& apply) {
 }
 
 template <typename Edit>
-bool PresetMetadataStore::edit(const std::string& key, const std::string& digest, Edit&& apply) {
+bool PresetMetadataStore::edit(const std::string& key_in, const std::string& digest_in,
+                               Edit&& apply) {
+    // Own the arguments: they may refer into records_, which the merge inside
+    // commit() replaces.
+    const std::string key = key_in;
+    const std::string digest = digest_in;
     return commit([&] {
         auto& rec = records_[key];
+        if (rec.deleted) {
+            // A revived tombstone starts blank; only its stamp is kept, so the
+            // edit still outranks the removal.
+            const auto stamp = rec.updated_ms;
+            rec = PresetRecord{};
+            rec.updated_ms = stamp;
+        }
         rec.key = key;
         rec.deleted = false;
         apply(rec);
@@ -390,8 +403,9 @@ bool PresetMetadataStore::set_display_name(const std::string& key, const std::st
     return edit(key, digest, [&](PresetRecord& r) { r.display_name = name; });
 }
 
-bool PresetMetadataStore::add_tag(const std::string& key, const std::string& tag,
+bool PresetMetadataStore::add_tag(const std::string& key, const std::string& tag_in,
                                   const std::string& digest) {
+    const std::string tag = tag_in; // may refer into a record this edit moves it out of
     return edit(key, digest, [&](PresetRecord& r) {
         drop_tag(r.tags_remove, tag);
         if (!has_tag(r.tags_add, tag))
@@ -399,8 +413,9 @@ bool PresetMetadataStore::add_tag(const std::string& key, const std::string& tag
     });
 }
 
-bool PresetMetadataStore::remove_tag(const std::string& key, const std::string& tag,
+bool PresetMetadataStore::remove_tag(const std::string& key, const std::string& tag_in,
                                      const std::string& digest) {
+    const std::string tag = tag_in; // may refer into a record this edit moves it out of
     return edit(key, digest, [&](PresetRecord& r) {
         drop_tag(r.tags_add, tag);
         if (!has_tag(r.tags_remove, tag))
@@ -416,10 +431,13 @@ bool PresetMetadataStore::set_program_map_json(const std::string& json) {
     });
 }
 
-bool PresetMetadataStore::rekey(const std::string& old_key, const std::string& new_key) {
-    auto it = records_.find(old_key);
-    if (it == records_.end() || it->second.deleted || old_key == new_key)
+bool PresetMetadataStore::rekey(const std::string& old_in, const std::string& new_in) {
+    const std::string old_key = old_in;
+    const std::string new_key = new_in;
+    if (old_key == new_key)
         return false;
+    // Whether the record exists is decided after the file is merged, inside
+    // commit(): another instance may have created it since this one loaded.
     return commit([&] {
         auto from = records_.find(old_key);
         if (from == records_.end() || from->second.deleted)
@@ -434,6 +452,9 @@ bool PresetMetadataStore::rekey(const std::string& old_key, const std::string& n
         PresetRecord moved = from->second;
         moved.key = new_key;
         moved.updated_ms = next_stamp(seen);
+        // The old key keeps only its tombstone, so reviving it later starts blank.
+        from->second = PresetRecord{};
+        from->second.key = old_key;
         from->second.deleted = true;
         from->second.updated_ms = moved.updated_ms;
         records_[new_key] = std::move(moved);
@@ -441,17 +462,17 @@ bool PresetMetadataStore::rekey(const std::string& old_key, const std::string& n
     });
 }
 
-bool PresetMetadataStore::erase(const std::string& key) {
-    auto it = records_.find(key);
-    if (it == records_.end() || it->second.deleted)
-        return false;
+bool PresetMetadataStore::erase(const std::string& key_in) {
+    const std::string key = key_in;
     return commit([&] {
-        auto& rec = records_[key];
-        if (rec.deleted)
-            return false; // another instance removed it meanwhile
-        rec.key = key;
-        rec.updated_ms = next_stamp(rec.updated_ms);
-        rec.deleted = true;
+        auto it = records_.find(key); // never inserts: a missing record is not erased
+        if (it == records_.end() || it->second.deleted)
+            return false; // gone, or another instance removed it meanwhile
+        auto stamp = next_stamp(it->second.updated_ms);
+        it->second = PresetRecord{};
+        it->second.key = key;
+        it->second.updated_ms = stamp;
+        it->second.deleted = true;
         return true;
     });
 }
