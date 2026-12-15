@@ -1435,6 +1435,16 @@
       "reason": "Source scope for pulp-render on Linux x64 and arm64."
     },
     {
+      "framework_path": "framework/core/view/platform/linux/x11_resize_echo.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "Serial arithmetic that drops a stale ConfigureNotify echo of an earlier set_size(), so the X11 editor host keeps the latest size. Behaviour taken from Pulp's legacy Linux host."
+    },
+    {
       "framework_path": "framework/core/events/platform/win/bonjour_backend.cpp",
       "change": "added",
       "target": "pulp-events",
@@ -1450,7 +1460,6 @@
     },
     {
       "framework_path": "framework/core/events/platform/win/bonjour_dnssd.hpp",
-      "framework_path": "framework/core/view/platform/linux/x11_resize_echo.hpp",
       "change": "added",
       "target": null,
       "origin": "native",
@@ -1458,7 +1467,6 @@
       "pulp_commits": [],
       "framework_blob": null,
       "reason": "The DNS-SD calls behind the Windows Bonjour backend as a seam, dnssd.dll in production and a fake in its test, with the TXT record limit and the backend factory the test drives."
-      "reason": "Serial arithmetic that drops a stale ConfigureNotify echo of an earlier set_size(), so the X11 editor host keeps the latest size. Behaviour taken from Pulp's legacy Linux host."
     }
   ]
 }
