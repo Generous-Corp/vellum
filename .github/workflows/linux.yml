@@ -57,7 +57,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             dbus-x11 libfreetype-dev libglib2.0-dev libpng-dev libvulkan1 libvulkan-dev libx11-dev \
-            libxcursor-dev libxi-dev \
+            libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxrender-dev libxss-dev \
             libxrandr-dev libxtst-dev mesa-vulkan-drivers ninja-build xauth xvfb
 
       - name: Download and verify the locked Skia and Dawn archive
