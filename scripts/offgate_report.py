@@ -74,11 +74,13 @@ def classify(conclusion: str) -> str:
 MARKER = "<!-- offgate:{url}:{conclusion} -->"
 
 
-def _excerpt_block(inp: dict) -> list[str]:
-    excerpt = (inp.get("excerpt") or "").strip()
-    if not excerpt:
-        return []
-    return ["", "<details><summary>Log excerpt</summary>", "", "```", excerpt, "```", "", "</details>"]
+def literal(text: object, limit: int = 200) -> str:
+    """Diagnostic text that cannot start markup: one line, no backticks, angle brackets or link syntax.
+
+    Job and step names, and any detail a caller passes, are repository- or
+    run-controlled; they appear in a public issue only through this."""
+    one_line = " ".join(str(text or "").split())
+    return re.sub(r"[`<>\[\]]", "'", one_line)[:limit]
 
 
 def comment_body(inp: dict, kind: str) -> str:
@@ -89,8 +91,7 @@ def comment_body(inp: dict, kind: str) -> str:
         f"- Head: `{inp.get('sha') or 'unknown'}`",
     ]
     if kind == "red":
-        lines.append(f"- First failure: {inp.get('detail') or 'not recorded; open the run'}")
-        lines.extend(_excerpt_block(inp))
+        lines.append(f"- First failure: {literal(inp.get('detail')) or 'not recorded; open the run'}")
     else:
         lines.append("- This issue closes; the lane is passing again.")
     lines.append(MARKER.format(url=inp.get("run_url", ""), conclusion=inp.get("conclusion", "")))
@@ -145,6 +146,20 @@ def create_body(inp: dict) -> str:
     return "\n".join(lines)
 
 
+REPORTER_LOGIN = "github-actions[bot]"
+
+
+def trusted_known_text(issue: dict, comments: list[dict], reporter: str = REPORTER_LOGIN) -> str:
+    """The tracker text the reporter itself wrote: its own issue body and its own comments.
+
+    A marker anyone else posts must not make a run look recorded."""
+    def by_reporter(item: dict) -> bool:
+        return ((item.get("user") or {}).get("login") or "") == reporter
+    parts = [issue.get("body") or ""] if by_reporter(issue) else []
+    parts.extend(c.get("body") or "" for c in comments if by_reporter(c))
+    return "\n".join(parts)
+
+
 MANAGED_LABEL = re.compile(r"(severity:.*|area:.*|PARKED/.*)")
 
 
@@ -176,9 +191,7 @@ def plan(inp: dict, open_issues: list[dict]) -> dict:
         return out
     title = issue_title(inp["lane"])
     marker = MARKER.format(url=inp.get("run_url", ""), conclusion=inp.get("conclusion", ""))
-    if marker in (inp.get("known_text") or ""):
-        out["reason"] = "this run is already recorded on the issue"
-        return out
+    recorded = marker in (inp.get("known_text") or "")
     matches = sorted(
         (i for i in open_issues if i.get("title") == title and "pull_request" not in i),
         key=lambda i: i["number"],
@@ -188,6 +201,14 @@ def plan(inp: dict, open_issues: list[dict]) -> dict:
         sync = label_sync(matches[0], issue_labels(inp["severity"], inp["platform"], inp.get("area", "")))
         if sync:
             out["actions"].append(sync)
+    if recorded:
+        # The comment is already there. A failed close or label write the last time must still be retried.
+        if kind == "green" and matches:
+            out["actions"].append({"op": "close", "number": matches[0]["number"]})
+        if not out["actions"]:
+            out["writes"] = False
+            out["reason"] = "this run is already recorded on the issue"
+        return out
     if kind == "red":
         if matches:
             out["actions"].append({"op": "comment", "number": matches[0]["number"], "body": comment_body(inp, "red")})
@@ -255,6 +276,17 @@ def validate_manifest(data: object) -> list[str]:
     return errors
 
 
+def superseded_by_cadence(created_at: str | None, max_hours: float | None, now: dt.datetime) -> bool:
+    """A completed run older than the lane's cadence is no evidence of recovery or failure.
+
+    The lane is fresh only because a newer run exists and has not finished; closing a cadence
+    tracker from the older completion would close it before that run proves anything."""
+    if not created_at or max_hours is None:
+        return False
+    age = (now - dt.datetime.fromisoformat(created_at.replace("Z", "+00:00"))).total_seconds() / 3600
+    return age > max_hours
+
+
 def stale_lanes(lanes: list[dict], latest_run: dict, now: dt.datetime) -> list[dict]:
     """Lanes whose newest main run is older than max_hours, or absent.
 
@@ -306,7 +338,7 @@ class Api:
         return found
 
     def failure_context(self, run_id: str, watch_job: str = "") -> dict:
-        """Best effort (needs actions: read): first failing step and a log excerpt."""
+        """Best effort (needs actions: read): the first failing job and step names. Logs are never published."""
         try:
             jobs = self.call("GET", f"/actions/runs/{run_id}/jobs", query={"per_page": 100})["jobs"]
         except Exception:  # noqa: BLE001 - detail is optional
@@ -315,47 +347,36 @@ class Api:
 
     def _context_from_jobs(self, jobs: list[dict], watch_job: str = "") -> dict:
         for job in pick_jobs(jobs, watch_job):
-            if job.get("conclusion") in ("failure", "cancelled", "timed_out"):
+            if job.get("conclusion") in ("failure", "cancelled", "timed_out", "startup_failure"):
                 step = next((st for st in job.get("steps", []) if st.get("conclusion") == "failure"), None)
-                detail = f"job `{job['name']}`" + (f", step `{step['name']}`" if step else "")
-                return {"detail": detail, "excerpt": self.job_excerpt(job.get("id"))}
+                detail = f"job '{literal(job.get('name'), 120)}'" + (f", step '{literal(step['name'], 120)}'" if step else "")
+                return {"detail": detail}
         return {}
 
-    def job_excerpt(self, job_id) -> str:
-        if not job_id:
-            return ""
-        try:
-            return excerpt_from_log(self.raw_log(f"{self.root}/repos/{self.repo}/actions/jobs/{job_id}/logs"))
-        except Exception:  # noqa: BLE001
-            return ""
+    def last_green(self, workflow: str, watch_job: str = "", before_run_id: int | None = None) -> dict:
+        """The newest completed main run older than `before_run_id` that was green for this lane.
 
-    def raw_log(self, url: str) -> str:
-        """The log endpoint redirects to blob storage, which must not see our token."""
-
-        class NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self, *args, **kwargs):  # noqa: ANN002, ANN003
-                return None
-
-        req = urllib.request.Request(url)
-        req.add_header("Authorization", f"Bearer {self.token}")
-        req.add_header("Accept", "application/vnd.github+json")
-        fetch = urllib.request.build_opener(NoRedirect).open  # a URL opener, not a file
-        try:
-            with fetch(req, timeout=30) as resp:
-                return resp.read().decode("utf-8", "replace")
-        except urllib.error.HTTPError as err:
-            if err.code not in (301, 302, 303, 307, 308) or not err.headers.get("Location"):
-                raise
-            with urllib.request.urlopen(err.headers["Location"], timeout=60) as resp:  # noqa: S310
-                return resp.read().decode("utf-8", "replace")
-
-    def last_green(self, workflow: str) -> dict:
+        A whole-workflow lane needs a successful run; a watched lane needs its watched job to have
+        succeeded, whatever the other jobs of that run did."""
         try:
             runs = self.call("GET", f"/actions/workflows/{workflow}/runs",
-                             query={"branch": "main", "status": "success", "per_page": 1})["workflow_runs"]
+                             query={"branch": "main", "status": "completed", "per_page": 30})["workflow_runs"]
         except Exception:  # noqa: BLE001
             return {}
-        return {"last_green_sha": runs[0]["head_sha"], "last_green_url": runs[0]["html_url"]} if runs else {}
+        for run in runs[:30]:
+            if before_run_id is not None and int(run["id"]) >= int(before_run_id):
+                continue
+            if watch_job:
+                try:
+                    jobs = self.call("GET", f"/actions/runs/{run['id']}/jobs", query={"per_page": 100})["jobs"]
+                except Exception:  # noqa: BLE001
+                    continue
+                green = conclusion_for(run.get("conclusion", ""), jobs, watch_job) == "success"
+            else:
+                green = run.get("conclusion") == "success"
+            if green:
+                return {"last_green_sha": run["head_sha"], "last_green_url": run["html_url"]}
+        return {}
 
 
 def pick_jobs(jobs: list[dict], watch_job: str = "") -> list[dict]:
@@ -368,23 +389,12 @@ def conclusion_for(run_conclusion: str, jobs: list[dict], watch_job: str = "") -
         return run_conclusion or ""
     picked = [j.get("conclusion") or "" for j in pick_jobs(jobs, watch_job)]
     if not picked:
-        return ""
+        # A workflow that failed to start has no jobs at all; one that ran other jobs but not the watched one is no verdict.
+        return "startup_failure" if run_conclusion == "startup_failure" and not jobs else ""
     for bad in ("failure", "timed_out", "cancelled", "startup_failure"):
         if bad in picked:
             return bad
     return "success" if all(c == "success" for c in picked) else "skipped"
-
-
-SECRET = re.compile(r"(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?i:bearer)\s+[A-Za-z0-9._~+/=-]{16,}|(?i:authorization:).*)")
-STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
-
-
-def excerpt_from_log(text: str, lines: int = 30) -> str:
-    """The last ``lines`` log lines up to and including the first error, secrets masked."""
-    rows = [STAMP.sub("", row) for row in text.splitlines()]
-    end = next((i for i, row in enumerate(rows) if "##[error]" in row), len(rows) - 1)
-    chunk = rows[max(0, end - lines + 1): end + 1]
-    return "\n".join(SECRET.sub("***", row) for row in chunk)[:6000]
 
 
 def lane_meta(lane: str, manifest_path: pathlib.Path = MANIFEST) -> dict:
@@ -489,9 +499,9 @@ def cmd_run(env: dict) -> int:
     if classify(inp["conclusion"]) == "red" and inp["ref"] == MAIN_REF and inp["report_issue"]:
         ctx = api.failure_context(env["GITHUB_RUN_ID"], meta.get("watch_job", "")) if env.get("GITHUB_RUN_ID") else {}
         inp["detail"] = inp["detail"] or ctx.get("detail", "")
-        inp["excerpt"] = ctx.get("excerpt", "")
         if meta.get("workflow") and not open_issues_has(open_issues, inp["lane"]):
-            inp.update(api.last_green(meta["workflow"]))
+            run_id = int(env["GITHUB_RUN_ID"]) if env.get("GITHUB_RUN_ID", "").isdigit() else None
+            inp.update(api.last_green(meta["workflow"], meta.get("watch_job", ""), run_id))
     result = plan(inp, open_issues)
     write_output(env, result)
     print(json.dumps({"kind": result["kind"], "reason": result["reason"], "ops": [a["op"] for a in result["actions"]]}))
@@ -560,7 +570,7 @@ def cmd_heartbeat(env: dict, manifest_path: pathlib.Path, fixture: str | None) -
         if existing and not fixture:
             try:
                 comments = api.call("GET", f"/issues/{existing['number']}/comments", query={"per_page": 100})
-                known[inp["lane"]] = (existing.get("body") or "") + "\n".join(c.get("body", "") for c in comments)
+                known[inp["lane"]] = trusted_known_text(existing, comments)
             except Exception:  # noqa: BLE001
                 pass
         inp["known_text"] = known.get(inp["lane"], "")
@@ -597,19 +607,28 @@ def cmd_heartbeat(env: dict, manifest_path: pathlib.Path, fixture: str | None) -
                 if not runs:
                     continue
                 run = {"conclusion": runs[0]["conclusion"], "run_url": runs[0]["html_url"],
-                       "sha": runs[0]["head_sha"], "id": runs[0]["id"]}
-                jobs = api.call("GET", f"/actions/runs/{run['id']}/jobs", query={"per_page": 100})["jobs"] if watch or run["conclusion"] != "success" else []
+                       "sha": runs[0]["head_sha"], "id": runs[0]["id"], "created_at": runs[0].get("created_at")}
             except Exception as err:  # noqa: BLE001
                 print(f"::warning::heartbeat could not read the newest run of {lane['workflow']}: {err}")
                 continue
+            jobs = []
+            if watch or run["conclusion"] != "success":
+                try:
+                    jobs = api.call("GET", f"/actions/runs/{run['id']}/jobs", query={"per_page": 100})["jobs"]
+                except Exception as err:  # noqa: BLE001
+                    if watch:  # a watched lane's verdict needs its jobs
+                        print(f"::warning::heartbeat could not read the jobs of {lane['workflow']}: {err}")
+                        continue
+                    print(f"::warning::heartbeat reports {lane['lane']} without job detail: {err}")
+        if superseded_by_cadence(run.get("created_at"), lane["max_hours"], now):
+            continue  # the newest completed run predates the cadence window: a newer run is still going
         conclusion = conclusion_for(run.get("conclusion", ""), jobs, watch)
         fields = {"conclusion": conclusion, "run_url": run.get("run_url", ""), "sha": run.get("sha", "")}
         if classify(conclusion) == "red":
-            ctx = {"detail": run.get("detail", ""), "excerpt": run.get("excerpt", "")} if fixture else api._context_from_jobs(jobs, watch)
+            ctx = {"detail": run.get("detail", "")} if fixture else api._context_from_jobs(jobs, watch)
             fields["detail"] = ctx.get("detail", "")
-            fields["excerpt"] = ctx.get("excerpt", "")
             if not fixture and lane["workflow"]:
-                fields.update(api.last_green(lane["workflow"]))
+                fields.update(api.last_green(lane["workflow"], watch, run.get("id")))
             if fixture:
                 fields.update({k: run[k] for k in ("last_green_sha", "last_green_url") if k in run})
         run_plan(heartbeat_input(lane, env, bool(fixture), **fields), f"newest run {conclusion}")
