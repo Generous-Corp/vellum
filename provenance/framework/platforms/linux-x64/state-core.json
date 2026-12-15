@@ -1,5 +1,5 @@
 {
-  "build_dir": "/home/runner/work/pulp/pulp/build-closure",
+  "build_dir": null,
   "compile_definitions": [
     "PULP_ENABLE_TEST_SEAMS=0",
     "PULP_RT_WORK_COUNTERS=1",
@@ -34,7 +34,7 @@
       "PULP_BUILD_TESTS": "ON",
       "PULP_BUILD_WASM_TESTS": "OFF",
       "PULP_BUILD_WEBVIEW": "OFF",
-      "PULP_BUNDLE_NOTO_COLOR_EMOJI": "ON",
+      "PULP_BUNDLE_NOTO_COLOR_EMOJI": "OFF",
       "PULP_CHANGED_SURFACE_INVENTORY_TARGET": "OFF",
       "PULP_CONFIGURE_CHECK_CACHE": "OFF",
       "PULP_D3D_AVAILABLE": "OFF",
@@ -131,7 +131,7 @@
       "PULP_VIEW_JS_DIR": "core/view/js",
       "PULP_VULKAN_AVAILABLE": "OFF"
     },
-    "options_sha256": "86628216f6282490a7c16e9f9bb94b5104d5ba7e529397ef9138f79fc5b5b669"
+    "options_sha256": "1764bde4323e808f00f9a23d327059e09eb9a16397111f6f62d34a41c8f00fe9"
   },
   "external_inputs": [
     {
@@ -528,13 +528,13 @@
         "core/runtime/CMakeLists.txt",
         "core/runtime/include/pulp/runtime/build_info.hpp.in"
       ],
-      "sha256": "152dea8cc0f21b98d9181e4e9e7256133161c209553d82354aeee8a74d5d1de5"
+      "sha256": "d44148db42be87507ee1b45cd116f5b366c49a1e5ba72b576618fea86620c4c0"
     }
   ],
   "missing_targets": [],
   "public_include_dirs": [
-    "@build/_deps/pulp-mutable-choc-src",
     "@build/core/runtime/generated/Release",
+    "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-304a218f2c36b5d0",
     "core/events/include",
     "core/platform/include",
     "core/runtime/include",
@@ -545,7 +545,15 @@
   ],
   "resources": [],
   "schema": "pulp.vellum.closure.v1",
-  "source_root": "/home/runner/work/pulp/pulp",
+  "source_root": null,
+  "source_roots": {
+    "": "pulp-source",
+    "@build/": "pulp-build",
+    "@build/_deps/": "fetchcontent-build",
+    "@external/<dependency>/<pin>/": "fetchcontent-source",
+    "@external/skia/<pin>/": "renderer-archive",
+    "@system/<package>/<version>/": "system-package"
+  },
   "targets": [
     {
       "compile_definitions": [
@@ -556,8 +564,8 @@
       ],
       "external_link_inputs": [],
       "include_dirs": [
-        "@build/_deps/pulp-mutable-choc-src",
         "@build/core/runtime/generated/Release",
+        "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-304a218f2c36b5d0",
         "core/events/include",
         "core/platform/include",
         "core/runtime/include",
