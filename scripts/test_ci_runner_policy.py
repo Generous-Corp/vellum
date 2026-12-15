@@ -4178,7 +4178,7 @@ class ReleaseShapeTests(unittest.TestCase):
         mirror_dir = self.repo / "tools/mirror"
         mirror_dir.mkdir(parents=True, exist_ok=True)
         for name in ("verify_mirror_inertness.py", "nm_symbols.py", "rtti_ownership.py",
-                     "fetch_view_audio_archive.py", "retrying_download.py"):
+                     "fetch_view_audio_archive.py", "retrying_download.py", "view_audio_paths.py"):
             shutil.copyfile(ROOT / "tools/mirror" / name, mirror_dir / name)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
