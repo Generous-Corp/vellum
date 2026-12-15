@@ -1433,6 +1433,126 @@
         "linux-x64"
       ],
       "reason": "Source scope for pulp-render on Linux x64 and arm64."
+    },
+    {
+      "framework_path": "framework/core/render/include/vellum/render/gpu_compute.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "GpuCompute, the device-layer compute API gpu_compute.cpp defines and GPU consumers include. Ported from Pulp core/render/include/pulp/render/gpu_compute.hpp at f93601aef1, the commit the linux-x64 platform record was exported at; its Pulp build switches, trace macros and environment variable names are spelled VELLUM_ so the framework name debt does not rise."
+    },
+    {
+      "framework_path": "framework/core/render/include/vellum/render/gpu_proc_installer.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "Dawn proc-table installer API the device sources call before creating an instance. Ported from Pulp core/render/include/pulp/render/gpu_proc_installer.hpp at f93601aef1, the commit the linux-x64 platform record was exported at; its Pulp build switches, trace macros and environment variable names are spelled VELLUM_ so the framework name debt does not rise."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_compute.cpp",
+      "change": "added",
+      "target": "pulp-gpu-device",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "linux-x64",
+        "windows-x64"
+      ],
+      "reason": "Dawn compute device behind GpuCompute (buffers, FFT, convolution and WaveNet kernels) the GPU device unit compiles on Linux and Windows. Ported from Pulp core/render/src/gpu_compute.cpp at f93601aef1, the commit the linux-x64 platform record was exported at; its Pulp build switches, trace macros and environment variable names are spelled VELLUM_ so the framework name debt does not rise. On Linux and Windows the debug switch is read as VELLUM_GPU_SOFTWARE_ADAPTER with no PULP_GPU_SOFTWARE_ADAPTER fallback; macOS keeps reading Pulp's name through gpu_runtime_hooks.cpp."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_compute_pool.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "Buffer pool gpu_compute.cpp includes. Ported from Pulp core/render/src/gpu_compute_pool.hpp at f93601aef1, the commit the linux-x64 platform record was exported at; its Pulp build switches, trace macros and environment variable names are spelled VELLUM_ so the framework name debt does not rise."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_diagnostics.cpp",
+      "change": "added",
+      "target": "pulp-gpu-device",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "linux-x64",
+        "windows-x64"
+      ],
+      "reason": "GPU diagnostics sink, counters and Skia log bridge the GPU device unit compiles on Linux and Windows. Ported from Pulp core/render/src/gpu_diagnostics.cpp at f93601aef1, the commit the linux-x64 platform record was exported at; its Pulp build switches, trace macros and environment variable names are spelled VELLUM_ so the framework name debt does not rise. On Linux and Windows the debug switch is read as VELLUM_GPU_LOG_BRIDGE with no PULP_GPU_LOG_BRIDGE fallback; macOS keeps reading Pulp's name through gpu_runtime_hooks.cpp."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_proc_installer.cpp",
+      "change": "added",
+      "target": "pulp-gpu-device",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "linux-x64",
+        "windows-x64"
+      ],
+      "reason": "Dawn proc-table installer registry the GPU device unit compiles on Linux and Windows. Ported from Pulp core/render/src/gpu_proc_installer.cpp at f93601aef1, the commit the linux-x64 platform record was exported at; its Pulp build switches, trace macros and environment variable names are spelled VELLUM_ so the framework name debt does not rise."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_proc_installer_native.cpp",
+      "change": "added",
+      "target": "pulp-gpu-device",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "linux-x64",
+        "windows-x64"
+      ],
+      "reason": "Native Dawn proc-table installer the GPU device unit compiles on Linux and Windows. Ported from Pulp core/render/src/gpu_proc_installer_native.cpp at f93601aef1, the commit the linux-x64 platform record was exported at; its Pulp build switches, trace macros and environment variable names are spelled VELLUM_ so the framework name debt does not rise."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_proc_installer_registry.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "Installer registry gpu_proc_installer.cpp includes. Ported from Pulp core/render/src/gpu_proc_installer_registry.hpp at f93601aef1, the commit the linux-x64 platform record was exported at."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_surface_dawn.cpp",
+      "change": "added",
+      "target": "pulp-gpu-device",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "linux-x64",
+        "windows-x64"
+      ],
+      "reason": "Dawn swapchain surface the GPU device unit compiles on Linux and Windows. Ported from Pulp core/render/src/gpu_surface_dawn.cpp at f93601aef1, the commit the linux-x64 platform record was exported at; its Pulp build switches, trace macros and environment variable names are spelled VELLUM_ so the framework name debt does not rise."
+    },
+    {
+      "framework_path": "framework/core/render/src/wavenet_layer_wgsl.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "WaveNet layer WGSL kernel source gpu_compute.cpp includes. Ported from Pulp core/render/src/wavenet_layer_wgsl.hpp at f93601aef1, the commit the linux-x64 platform record was exported at."
     }
   ]
 }
