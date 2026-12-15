@@ -97,7 +97,7 @@ jobs:
       - name: Prepare the pinned Noto Color Emoji input
         run: |
           set -euo pipefail
-          python3 tools/mirror/noto_input.py prepare \
+          python3 -I tools/mirror/noto_input.py prepare \
             --deps-dir "$RUNNER_TEMP/vellum-mirror-deps"
 
       - name: Configure
