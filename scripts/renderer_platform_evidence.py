@@ -17,16 +17,18 @@ release the row names, field by field:
             manifest by digest and the builder commit; each legal manifest,
             checked against that digest, lists the static libraries and their
             digests.
-  verify    `verify` derives the evidence again and refuses any difference from
-            the committed file. It needs network access and is not part of the
+  verify    `verify` derives the evidence again, refuses any difference from
+            the committed file, and verifies each separate attestation with
+            Sigstore. It needs network access and `gh`, and is not part of the
             offline gates; run it when evidence or a row changes.
 
-The statement's Sigstore signature is verified by
-tools/provenance/verify_renderer_dependency.py for the bundle that
-provenance/renderer-attestation.json names; this module reads statements as
-published and does not verify signatures. The iOS assets are covered by that
-same bundle, so check_rows() requires each iOS attestation digest to equal the
-verified bundle digest: a changed digest cannot pass the offline gate.
+The offline check cannot tell a signed digest from an edited one, so the
+signature is checked by `verify`: for every platform with its own attestation
+(the iOS assets) it runs `gh attestation verify`, pinned to the builder's
+repository, workflow, ref and commit by tools/provenance/verify_renderer_dependency.py,
+for the ZIP and for its legal manifest against that platform's own bundle. The
+shared attestation's statement is read as published and its signature is not
+verified here.
 
 Usage:
   renderer_platform_evidence.py derive --release chrome/m158-attested.2 --out <file>
@@ -38,8 +40,11 @@ import argparse
 import base64
 import hashlib
 import json
+import importlib.util
 import re
+import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 from typing import Callable, Protocol
@@ -142,14 +147,8 @@ def check_evidence_record(key: str, record: object, problems: list[str]) -> None
 
 
 def check_rows(lock: dict, evidence_text: str | None, keys: set[str], lock_path: str,
-               verified_bundle: str | None, problems: list[str]) -> None:
-    """Compare every non-macOS row of `lock` with the pinned evidence.
-
-    `verified_bundle` is the digest of the build-provenance bundle that
-    tools/provenance/verify_renderer_dependency.py verifies with Sigstore for
-    the macOS row (provenance/renderer-attestation.json). The iOS assets are
-    built by the same run, so their separate attestation must be that bundle.
-    """
+               problems: list[str]) -> None:
+    """Compare every non-macOS row of `lock` with the pinned evidence."""
     platforms = lock.get("platforms") or {}
     rows = {key: row for key, row in platforms.items() if key != MACOS}
     for key in sorted(rows):
@@ -193,13 +192,6 @@ def check_rows(lock: dict, evidence_text: str | None, keys: set[str], lock_path:
             problems.append(f"{EVIDENCE}: {key} is not a non-macOS platform cmake selects")
         else:
             check_evidence_record(key, record, problems)
-    for key in sorted(SEPARATE_ATTESTATION_PLATFORMS & set(records)):
-        record = records[key]
-        bound = (record.get("attestation") or evidence["attestation"]).get("sha256") \
-            if isinstance(record, dict) else None
-        if bound != verified_bundle:
-            problems.append(f"{EVIDENCE}: {key} attestation digest is {bound!r}, not the "
-                            f"Sigstore-verified bundle {verified_bundle!r} of the macOS row")
     for key in sorted(set(records) - set(rows)):
         problems.append(f"{EVIDENCE}: {key} has evidence but the lock has no {key} row")
     for key in sorted(set(rows) - set(records)):
@@ -350,11 +342,68 @@ def derive(repository: str, release: str, fetcher: Fetcher,
             "platforms": platforms}
 
 
+GhRunner = Callable[[list[str]], subprocess.CompletedProcess]
+TRUSTED_VERIFIER = ROOT / "tools/provenance/verify_renderer_dependency.py"
+
+
+def trusted_verifier():
+    """The module that owns the builder pins and the Sigstore check."""
+    spec = importlib.util.spec_from_file_location("verify_renderer_dependency", TRUSTED_VERIFIER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def verify_signed_subjects(repository: str, release: str, derived: dict, fetcher: Fetcher,
+                           runner: GhRunner | None = None) -> list[str]:
+    """Sigstore-verify each platform's own attestation against its ZIP and legal manifest.
+
+    Returns the verified subject names. The shared attestation is not verified here.
+    """
+    trusted = trusted_verifier()
+    runner = runner or trusted.run_gh
+    published = fetcher.assets(repository, release)
+    commit = derived["builder"]["commit"]
+    verified: list[str] = []
+    for key in sorted(SEPARATE_ATTESTATION_PLATFORMS & set(derived["platforms"])):
+        record = derived["platforms"][key]
+        stem = record["asset"].removesuffix(".zip")
+        digest = record["attestation"]["sha256"]
+        bundle_name = next((n for n in published
+                            if n == f"{stem}.provenance-attestation.sha256-{digest}.sigstore.json"), None)
+        if bundle_name is None:
+            raise DeriveError(f"{key}: the release publishes no attestation bundle {digest}")
+        bundle = fetcher.get(repository, release, bundle_name)
+        if sha256_hex(bundle) != digest:
+            raise DeriveError(f"{bundle_name}: bytes do not match the digest in its name")
+        statement = statement_of(bundle)
+        invocation = statement["predicate"]["runDetails"]["metadata"]["invocationId"]
+        with tempfile.TemporaryDirectory(prefix="renderer-platform-") as scratch:
+            scratch_path = Path(scratch)
+            bundle_json = scratch_path / "build-provenance.sigstore.json"
+            bundle_json.write_bytes(bundle)
+            for label, name, want in (("archive", record["asset"], record["sha256"]),
+                                      ("legal manifest", record["legal_manifest"]["name"],
+                                       record["legal_manifest"]["sha256"])):
+                subject = scratch_path / name
+                subject.write_bytes(fetcher.get(repository, release, name))
+                if sha256_hex(subject.read_bytes()) != want:
+                    raise DeriveError(f"{name}: bytes do not match the evidence digest {want}")
+                try:
+                    trusted.verify_subject_with_sigstore(f"{key} {label}", subject, bundle_json,
+                                                         statement, commit, invocation, runner)
+                except trusted.VerificationError as error:
+                    raise DeriveError(f"{key}: {error}") from error
+                verified.append(name)
+    return verified
+
+
 def render(evidence: dict) -> str:
     return json.dumps(evidence, indent=2, sort_keys=False) + "\n"
 
 
-def main(argv: list[str] | None = None, fetcher: Fetcher | None = None) -> int:
+def main(argv: list[str] | None = None, fetcher: Fetcher | None = None,
+         runner: GhRunner | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("derive", "verify"):
@@ -380,7 +429,13 @@ def main(argv: list[str] | None = None, fetcher: Fetcher | None = None) -> int:
         print(f"renderer platform evidence: {path} differs from what {args.release} publishes",
               file=sys.stderr)
         return 1
-    print(f"renderer platform evidence: {path} matches {args.release}")
+    try:
+        verified = verify_signed_subjects(args.repository, args.release, evidence, fetcher, runner)
+    except (DeriveError, OSError, ValueError, KeyError) as error:
+        print(f"renderer platform evidence: {error}", file=sys.stderr)
+        return 2
+    print(f"renderer platform evidence: {path} matches {args.release}; Sigstore verified "
+          f"{len(verified)} subjects")
     return 0
 
 
