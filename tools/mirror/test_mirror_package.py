@@ -3266,6 +3266,62 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
             with self.assertRaisesRegex(mp.PlanError, "has no include/absent.h"):
                 mp.prepare_dependencies({"skia": entry}, Path(tmp), Path(tmp), "c" * 64)
 
+    @staticmethod
+    def flattened_fixture(base: Path, archive_root: str = "build/linux-gpu/lib/Release/x64",
+                          library: bytes = b"skia library\n") -> tuple[dict, Path, Path]:
+        """A lock whose archive keeps libskia.a under x64/, and a closure naming it one level up."""
+        digest = hashlib.sha256(library).hexdigest()
+        repo, skia_dir = base / "repo", base / "skia"
+        (repo / "gpu-runtime").mkdir(parents=True)
+        (repo / mp.RENDERER_LOCK).write_text(json.dumps({"platforms": {
+            "linux-x64": {"sha256": "c" * 64, "archive_root": archive_root,
+                          "archives": {"libskia.a": digest}},
+            "macos-arm64": {"sha256": "e" * 64, "archive_root": "build/mac-gpu/lib/Release",
+                            "archives": {"libskia.a": digest}}}}), encoding="utf-8")
+        (skia_dir / "build/linux-gpu/lib/Release/x64").mkdir(parents=True)
+        (skia_dir / "build/linux-gpu/lib/Release/x64/libskia.a").write_bytes(library)
+        entry = {"pin": "a" * 40, "source": "s", "asset_sha256": "c" * 64, "root": "a" * 40,
+                 "files": {"build/linux-gpu/lib/Release/libskia.a": digest}}
+        return entry, skia_dir, repo
+
+    def test_a_library_named_at_pulps_flattened_path_is_found_under_the_locked_archive_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            entry, skia_dir, repo = self.flattened_fixture(Path(tmp))
+            roots = mp.prepare_dependencies({"skia": entry}, Path(tmp) / "deps", skia_dir, "c" * 64, repo)
+            self.assertEqual(roots["skia"], skia_dir)
+
+    def test_a_flattened_library_maps_only_to_the_locked_root_with_the_locked_digest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            entry, skia_dir, repo = self.flattened_fixture(Path(tmp))
+            relative = "build/linux-gpu/lib/Release/libskia.a"
+            digest = entry["files"][relative]
+            cases = {
+                "another asset": (repo, "e" * 64, relative, digest),
+                "no lock": (None, "c" * 64, relative, digest),
+                "another digest": (repo, "c" * 64, relative, "f" * 64),
+                "another library": (repo, "c" * 64, "build/linux-gpu/lib/Release/libdawn.a", digest),
+                "another directory": (repo, "c" * 64, "build/linux-gpu/lib/libskia.a", digest),
+                "bare name": (repo, "c" * 64, "libskia.a", digest),
+            }
+            self.assertEqual(mp.flattened_archive_member(repo, "c" * 64, relative, digest),
+                             "build/linux-gpu/lib/Release/x64/libskia.a")
+            for name, args in cases.items():
+                with self.subTest(name):
+                    self.assertIsNone(mp.flattened_archive_member(*args))
+
+    def test_a_flattened_library_whose_archive_bytes_differ_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            entry, skia_dir, repo = self.flattened_fixture(Path(tmp))
+            (skia_dir / "build/linux-gpu/lib/Release/x64/libskia.a").write_bytes(b"changed")
+            with self.assertRaisesRegex(mp.PlanError, "libskia.a does not match the closure digest"):
+                mp.prepare_dependencies({"skia": entry}, Path(tmp) / "deps", skia_dir, "c" * 64, repo)
+
+    def test_a_flattened_library_absent_from_the_locked_root_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            entry, skia_dir, repo = self.flattened_fixture(Path(tmp), archive_root="build/linux-gpu/lib/Release/arm64")
+            with self.assertRaisesRegex(mp.PlanError, "has no build/linux-gpu/lib/Release/libskia.a"):
+                mp.prepare_dependencies({"skia": entry}, Path(tmp) / "deps", skia_dir, "c" * 64, repo)
+
     def test_a_dependency_symlink_cannot_escape_before_hashing(self) -> None:
         entry = {"pin": "a" * 40, "source": "https://skia.googlesource.com/skia.git",
                  "asset_sha256": "c" * 64, "root": "a" * 40,
