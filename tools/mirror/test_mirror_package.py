@@ -875,8 +875,18 @@ class SystemIncludeTest(unittest.TestCase):
                 self.resolve(system=system)
 
     def test_a_climbing_or_malformed_path_is_refused(self) -> None:
-        for path in ("@system/libfreetype-dev/2.14.2/../../etc", "@system/libfreetype-dev/2.14.2/a//b",
-                     "@system/LibFoo/1.0/x", "@system/libfoo", "@system//1.0/x"):
+        def installed(*args: str) -> str:
+            if args[0] == "-S":
+                return f"libfreetype-dev: {args[1]}"
+            return "2.14.2+dfsg-1ubuntu0.2"
+
+        for path in ("@system/libfreetype-dev/2.14.2+dfsg-1ubuntu0.2/../../etc",
+                     "@system/libfreetype-dev/2.14.2+dfsg-1ubuntu0.2/a//b"):
+            with self.subTest(path=path), self.assertRaisesRegex(
+                    mp.PlanError, "is not confined to the system include directory"):
+                mp.system_include(path, system="Linux", query=installed, is_dir=lambda _: True,
+                                  resolve=lambda candidate: candidate)
+        for path in ("@system/LibFoo/1.0/x", "@system/libfoo", "@system//1.0/x"):
             with self.subTest(path=path), self.assertRaises(mp.PlanError):
                 self.resolve(path)
 
@@ -894,19 +904,49 @@ class SystemIncludeTest(unittest.TestCase):
 
     @staticmethod
     def apt_install_packages(workflow: str) -> set[str]:
-        """The package names the one `apt-get install` command in a workflow lists, and nothing after it."""
-        lines = workflow.split("sudo apt-get install", 1)[1].splitlines()
+        """The packages in the active Linux dependency step's install command."""
+        step = re.search(r"(?ms)^\s*- name: Install Linux host dependencies\s*$.*?(?=^\s*- name:|\Z)", workflow)
+        if step is None:
+            return set()
+        lines = step.group(0).splitlines()
+        start = next((index for index, line in enumerate(lines)
+                      if not line.lstrip().startswith("#")
+                      and re.match(r"\s*sudo\s+apt-get\s+install\b", line)), None)
+        if start is None:
+            return set()
         command = []
-        for line in lines:
+        for offset, line in enumerate(lines[start:]):
             line = line.split("#", 1)[0].rstrip()
+            if offset == 0:
+                line = re.sub(r"^\s*sudo\s+apt-get\s+install\b", "", line, count=1)
             command.append(line.removesuffix("\\"))
             if not line.endswith("\\"):
                 break
         return {word for word in " ".join(command).split() if not word.startswith("-")}
 
     def test_the_apt_command_scan_stops_at_the_end_of_the_command(self) -> None:
-        workflow = "sudo apt-get install -y --no-install-recommends \\\n  alpha beta \\\n  gamma # note\n  delta-dev\n"
+        workflow = """
+      - name: Install Linux host dependencies
+        run: |
+          sudo apt-get install -y --no-install-recommends \\
+            alpha beta \\
+            gamma # note
+            delta-dev
+      - name: Another step
+        run: echo done
+        """
         self.assertEqual(self.apt_install_packages(workflow), {"alpha", "beta", "gamma"})
+
+    def test_the_apt_command_scan_ignores_a_commented_out_install(self) -> None:
+        workflow = """
+      - name: Install Linux host dependencies
+        run: |
+          # sudo apt-get install libfreetype-dev libpng-dev
+          sudo apt-get install -y --no-install-recommends libdrm-dev
+      - name: Another step
+        run: echo done
+        """
+        self.assertEqual(self.apt_install_packages(workflow), {"libdrm-dev"})
 
     def test_two_owners_are_not_an_owner(self) -> None:
         query = self.dpkg({self.DIR: f"libfreetype-dev, libother-dev: {self.DIR}"},
