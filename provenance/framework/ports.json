@@ -1971,9 +1971,6 @@
       "framework_path": "framework/core/platform/src/platform_dialogs_stub.cpp",
       "change": "scoped",
       "target": "pulp-platform",
-      "framework_path": "framework/core/events/platform/win/bonjour_backend.cpp",
-      "change": "added",
-      "target": "pulp-events",
       "origin": "native",
       "pulp_path": null,
       "pulp_commits": [],
@@ -2502,6 +2499,16 @@
         "windows-arm64"
       ],
       "reason": "Compile the script-visible WebGPU error scopes beside gpu_api.cpp, which calls them, on Linux and Windows as on macOS."
+    },
+    {
+      "framework_path": "framework/core/events/platform/win/bonjour_backend.cpp",
+      "change": "added",
+      "target": "pulp-events",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
         "windows-x64",
         "windows-arm64"
       ],
