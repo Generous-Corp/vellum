@@ -1385,6 +1385,84 @@ jobs:
             --output "$RUNNER_TEMP/gpu-runtime-verification.json"
           (cd "$RUNNER_TEMP" && shasum -a 256 "$archive" > vellum-gpu-runtime.sha256)
 
+      # Shadow only: records the input key of the gpu-labelled tests (the
+      # normalized SDK and gpu-runtime archives, each gpu test's command and
+      # the files it names, the locks, fixtures and runner build) and says
+      # whether a successful merge-queue or main run already proved that key.
+      # It changes nothing: no step reads its result, and it never fails the
+      # proof. The key rules come from the base, never from the change
+      # (scripts/gpu_proof_input_key.py).
+      - name: Record the GPU test input key (shadow)
+        id: input-key
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/gpu-input-key"
+          mkdir -p "$out"
+          base="$GITHUB_SHA^1"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" || base=""
+          fi
+          keyer="$out/base-gpu-proof-input-key.py"
+          if [ -z "$base" ] || ! git show "$base:scripts/gpu_proof_input_key.py" > "$keyer" 2>/dev/null; then
+            echo "::notice::gpu-input-key: the base has no key script; nothing recorded"
+            exit 0
+          fi
+          if ! ctest --test-dir build-gpu -L '^gpu$' --show-only=json-v1 > "$out/gpu-tests.json"; then
+            echo "::warning::gpu-input-key: the gpu tests could not be listed; nothing recorded"
+            exit 0
+          fi
+          if ! python3 -I "$keyer" --source-commit "$GITHUB_SHA" \
+              --workspace "$GITHUB_WORKSPACE" --build-dir "$GITHUB_WORKSPACE/build-gpu" \
+              --archive "$RUNNER_TEMP/sdk-first/vellum-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz" \
+              --archive "$RUNNER_TEMP/vellum-gpu-runtime-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz" \
+              --ctest-json "$out/gpu-tests.json" \
+              --repo-file gpu-runtime/renderer-lock.json --repo-file provenance/third-party-lock.json \
+              --repo-file .github/workflows/gpu-macos.yml \
+              --tree fixtures --tree assets --tree templates \
+              --environment "macos=$(sw_vers -buildVersion)" \
+              --environment "xcode=$(xcodebuild -version | tr '\n' ' ')" \
+              --output "$out/key.json" > "$out/key"; then
+            echo "::warning::gpu-input-key: the key could not be computed; nothing recorded"
+            exit 0
+          fi
+          key="$(cat "$out/key")"
+          if [[ ! "$key" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::warning::gpu-input-key: unexpected key"
+            exit 0
+          fi
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          # A receipt is this key's artifact from a successful run of this
+          # workflow, in this repository, on a merge-queue ref or a push to main.
+          receipt=""
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=vellum-gpu-input-key-$key&per_page=100" \
+            --jq '.artifacts[] | select(.expired | not) | .workflow_run.id' 2>/dev/null | sort -u)" || runs=""
+          for run in $runs; do
+            if [[ ! "$run" =~ ^[0-9]+$ ]] || [ "$run" = "$GITHUB_RUN_ID" ]; then
+              continue
+            fi
+            receipt="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq \
+              'select(.path == ".github/workflows/gpu-macos.yml" and .conclusion == "success" and .repository.full_name == env.GITHUB_REPOSITORY and ((.event == "merge_group" and (.head_branch | startswith("gh-readonly-queue/main/"))) or (.event == "push" and .head_branch == "main"))) | .id' 2>/dev/null)" || receipt=""
+            [ -n "$receipt" ] && break
+          done
+          printf '::notice title=gpu-input-key::{"schema":"vellum.gpu-input-key-shadow.v1","event":"%s","key":"%s","would_reuse":%s,"receipt_run":"%s"}\n' \
+            "$GITHUB_EVENT_NAME" "$key" "$([ -n "$receipt" ] && echo true || echo false)" "$receipt"
+
+      - name: Upload the GPU test input key (shadow)
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.input-key.outputs.key != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-gpu-input-key-${{ steps.input-key.outputs.key }}
+          path: ${{ runner.temp }}/gpu-input-key/key.json
+          if-no-files-found: ignore
+          retention-days: 14
+
       # Flake evidence is observation-only. The suite always controls the gate;
       # the separate main workflow judges a failed merge-group run afterwards.
       - name: Prepare flake observation input
