@@ -33,6 +33,8 @@ def main() -> None:
     # simctl install needs a bundle id; the Xcode generator's Info.plist has none by default.
     for target in ("vellum-rmlui-metal-ios-runtime", "vellum-rmlui-metal-ios-runtime-control"):
         assert f'MACOSX_BUNDLE_GUI_IDENTIFIER "org.vellum.{target}"' in cmake, target
+        for key in ("BUNDLE_NAME", "BUNDLE_VERSION", "SHORT_VERSION_STRING", "LONG_VERSION_STRING"):
+            assert f"MACOSX_BUNDLE_{key}" in cmake, key
     control = (CMAKE.parent / "run_ios_sim_negative_control.sh").read_text()
     assert "negative control: expected pixel 255, got" in control
     assert "run_ios_sim_negative_control.sh" in cmake
