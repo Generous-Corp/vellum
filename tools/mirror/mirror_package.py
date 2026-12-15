@@ -78,8 +78,16 @@ FRAMEWORK_TRANSFER = "provenance/framework/transfer.json"
 
 
 def is_finder_metadata(path: Path) -> bool:
-    """Whether a macOS Finder metadata file is outside the source file set."""
+    """A macOS Finder file (.DS_Store, AppleDouble ._*); only an untracked one is outside the file set."""
     return path.name == ".DS_Store" or path.name.startswith("._")
+
+
+def tracked_paths(repo: Path) -> set[str]:
+    """Paths git tracks under repo; empty when repo is not a git checkout."""
+    done = subprocess.run(["git", "-C", str(repo), "ls-files", "-z"], capture_output=True, check=False)
+    if done.returncode:
+        return set()
+    return set(done.stdout.decode("utf-8", errors="surrogateescape").split("\0"))
 
 
 def transferred(repo: Path) -> bool:
@@ -435,8 +443,10 @@ def verify_framework_identity(repo: Path, receipt_path: str, receipt: dict[str, 
         raise PlanError(f"{FRAMEWORK_TRANSFER} does not name the newest receipt {receipt_path}")
     expected, _, _ = framework_file_set(repo)
     root = repo / FRAMEWORK_DIR
+    tracked = tracked_paths(repo)
     actual = {path.relative_to(repo).as_posix() for path in root.rglob("*")
-              if (path.is_file() or path.is_symlink()) and not is_finder_metadata(path)}
+              if (path.is_file() or path.is_symlink())
+              and (not is_finder_metadata(path) or path.relative_to(repo).as_posix() in tracked)}
     extra, missing = sorted(actual - expected), sorted(expected - actual)
     if extra:
         raise PlanError("framework/ holds files its file set (the transfer record and the ports ledger) "

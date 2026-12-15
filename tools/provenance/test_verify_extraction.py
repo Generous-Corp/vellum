@@ -1227,6 +1227,11 @@ class VerifyExtractionTests(unittest.TestCase):
             (root / "framework/._a.cpp").write_bytes(b"appledouble\n")
             _, checks = verify_extraction.verify_framework(root, None, "origin/main", defer_identity=True)
             self.assertEqual(checks["framework_unrecorded_files"], [])
+            # A tracked Finder file is a recorded-set violation: only untracked ones are ignored.
+            subprocess.run(["git", "-C", str(root), "add", "-f", "framework/.DS_Store"], check=True)
+            _, checks = verify_extraction.verify_framework(root, None, "origin/main", defer_identity=True)
+            self.assertEqual(checks["framework_unrecorded_files"], ["framework/.DS_Store"])
+            subprocess.run(["git", "-C", str(root), "rm", "-q", "--cached", "framework/.DS_Store"], check=True)
             (root / "framework/core/a/src/new.cpp").write_bytes(b"int n;\n")
             (root / "framework/core/a/src/a.cpp").unlink()
             errors, checks = verify_extraction.verify_framework(root, None, "origin/main", defer_identity=True)
