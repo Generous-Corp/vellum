@@ -408,6 +408,40 @@ FRAMEWORK_TEST(a_callback_may_stop_or_restart_its_own_browse) {
     CHECK(g.all_released_once());
 }
 
+FRAMEWORK_TEST(a_callback_may_destroy_the_browser_that_owns_the_backend) {
+    // Destroying the owning ServiceBrowser from notify_service_found runs the
+    // backend's destructor on the browse worker. That must neither terminate
+    // (a joinable std::thread destroyed) nor leave the worker using freed state.
+    std::atomic<int> calls{0};
+    std::unique_ptr<ServiceBrowser> browser;
+    browser = ServiceBrowser::with_backend(fake_backend(), "_studio._tcp.",
+                                           [&](ServiceDiscoveryAction, const auto&) {
+                                               ++calls;
+                                               browser.reset(); // from the browse worker
+                                           });
+    g.browse_event(true, "Studio");
+    REQUIRE(eventually([&] { return calls == 1; }));
+    // The detached worker finishes on its own and frees every reference once.
+    REQUIRE(eventually([&] { return g.all_released_once(); }));
+    CHECK(g.count("browse") == 1 && g.count("resolve") == 1);
+}
+
+FRAMEWORK_TEST(a_lost_callback_may_destroy_the_browser_that_owns_the_backend) {
+    std::atomic<int> calls{0};
+    std::unique_ptr<ServiceBrowser> browser;
+    browser = ServiceBrowser::with_backend(fake_backend(), "_studio._tcp.",
+                                           [&](ServiceDiscoveryAction action, const auto&) {
+                                               ++calls;
+                                               if (action == ServiceDiscoveryAction::ServiceLost)
+                                                   browser.reset();
+                                           });
+    g.browse_event(true, "Studio");
+    REQUIRE(eventually([&] { return calls == 1; }));
+    g.browse_event(false, "Studio");
+    REQUIRE(eventually([&] { return calls == 2; }));
+    REQUIRE(eventually([&] { return g.all_released_once(); }));
+}
+
 } // namespace
 
 int main() { return framework_test::run_all(); }

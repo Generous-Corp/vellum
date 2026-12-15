@@ -16,15 +16,19 @@
 //      header's seam so tests can drive the backend with a fake.
 //
 // Lifetimes: a worker owns its reference and deallocates it when its loop
-// ends, so no call can reach a freed reference. Stopping from another thread
-// joins the worker; stopping from inside one of the worker's own callbacks
-// only tells it to finish, and the thread is joined later from another thread.
+// ends, so no call can reach a freed reference. Everything a worker touches
+// lives in BonjourCore, which each worker thread co-owns, so the backend
+// handed to the caller may be destroyed from inside one of the worker's own
+// callbacks. Stopping from another thread joins the worker; stopping from
+// inside the worker's own callback tells it to finish and detaches the thread,
+// which then ends on its own while still holding the core (and the DLL).
 
 #include "bonjour_dnssd.hpp"
 
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <memory>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -72,27 +76,26 @@ NetworkServiceDiscovery::TxtRecords decode_txt_record(const unsigned char* txt, 
     return out;
 }
 
-class BonjourBackend final : public NetworkServiceDiscovery::Backend {
+class BonjourCore final : public std::enable_shared_from_this<BonjourCore> {
   public:
-    BonjourBackend(Api api, std::shared_ptr<void> keep_alive)
+    BonjourCore(Api api, std::shared_ptr<void> keep_alive)
         : api_(std::move(api)), keep_alive_(std::move(keep_alive)) {}
 
-    ~BonjourBackend() override {
+    // Stop both workers. Safe from a worker's own callback.
+    void shutdown() {
         stop_browse();
         unregister_service();
-        join_retired();
     }
 
-    void browse(std::string_view service_type, NetworkServiceDiscovery& owner) override {
+    void browse(std::string_view service_type, NetworkServiceDiscovery& owner) {
         stop_browse();
-        join_retired();
         std::lock_guard<std::mutex> lock(mutex_);
         owner_ = &owner;
         browse_type_.assign(service_type);
         DNSServiceRef ref = nullptr;
         const DNSServiceErrorType err =
             api_.DNSServiceBrowse(&ref, /*flags*/ 0, kDNSServiceInterfaceIndexAny, browse_type_.c_str(),
-                                  /*domain*/ nullptr, &BonjourBackend::browse_callback, this);
+                                  /*domain*/ nullptr, &BonjourCore::browse_callback, this);
         if (err != kDNSServiceErr_NoError || ref == nullptr) {
             owner_ = nullptr;
             return;
@@ -100,14 +103,14 @@ class BonjourBackend final : public NetworkServiceDiscovery::Backend {
         browse_ = start_worker(ref);
     }
 
-    void stop() override { stop_browse(); }
+    void stop() { stop_browse(); }
 
-    bool register_service(std::string_view name, std::string_view type, std::uint16_t port) override {
+    bool register_service(std::string_view name, std::string_view type, std::uint16_t port) {
         return register_service(name, type, port, NetworkServiceDiscovery::TxtRecords{});
     }
 
     bool register_service(std::string_view name, std::string_view type, std::uint16_t port,
-                          const NetworkServiceDiscovery::TxtRecords& txt) override {
+                          const NetworkServiceDiscovery::TxtRecords& txt) {
         unregister_service();
         std::vector<unsigned char> txt_record;
         if (!encode_txt_record(txt, txt_record))
@@ -127,7 +130,7 @@ class BonjourBackend final : public NetworkServiceDiscovery::Backend {
         return true;
     }
 
-    void unregister_service() override {
+    void unregister_service() {
         std::unique_ptr<Worker> worker;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -139,13 +142,17 @@ class BonjourBackend final : public NetworkServiceDiscovery::Backend {
   private:
     // One reference and the thread processing its replies.
     struct Worker {
-        std::atomic<bool> running{true};
+        std::shared_ptr<std::atomic<bool>> running = std::make_shared<std::atomic<bool>>(true);
         std::thread thread;
     };
 
     std::unique_ptr<Worker> start_worker(DNSServiceRef ref) {
         auto worker = std::make_unique<Worker>();
-        worker->thread = std::thread(&BonjourBackend::process_loop, this, ref, &worker->running);
+        // The thread co-owns the core and its running flag, so neither can go
+        // away under it, whoever destroys the backend or the worker record.
+        worker->thread = std::thread([core = shared_from_this(), ref, running = worker->running] {
+            core->process_loop(ref, running.get());
+        });
         return worker;
     }
 
@@ -160,35 +167,18 @@ class BonjourBackend final : public NetworkServiceDiscovery::Backend {
     }
 
     // Stop `worker`; its loop deallocates the reference as it ends. From the
-    // worker's own thread (a callback stopping its own browse) the thread
-    // cannot join itself, so it is kept and joined later from another thread.
+    // worker's own thread (a callback stopping its own browse, or destroying
+    // the backend) the thread cannot join itself, so it is detached: it ends
+    // when the callback returns, holding the core until then.
     void finish(std::unique_ptr<Worker> worker) {
         if (!worker)
             return;
-        worker->running.store(false);
+        worker->running->store(false);
         if (worker->thread.get_id() == std::this_thread::get_id()) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            retired_.push_back(std::move(worker));
+            worker->thread.detach();
             return;
         }
         worker->thread.join();
-    }
-
-    // Join the workers stopped from their own callbacks, except the calling one.
-    void join_retired() {
-        std::vector<std::unique_ptr<Worker>> retired;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            retired.swap(retired_);
-        }
-        for (auto& worker : retired) {
-            if (worker->thread.get_id() == std::this_thread::get_id()) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                retired_.push_back(std::move(worker));
-                continue;
-            }
-            worker->thread.join();
-        }
     }
 
     void process_loop(DNSServiceRef ref, std::atomic<bool>* running) {
@@ -208,7 +198,7 @@ class BonjourBackend final : public NetworkServiceDiscovery::Backend {
     }
 
     struct ResolveContext {
-        BonjourBackend* self = nullptr;
+        BonjourCore* self = nullptr;
         std::string name;
         std::string type;
     };
@@ -219,7 +209,7 @@ class BonjourBackend final : public NetworkServiceDiscovery::Backend {
                                                  void* context) {
         if (err != kDNSServiceErr_NoError || !name || !type)
             return;
-        auto* self = static_cast<BonjourBackend*>(context);
+        auto* self = static_cast<BonjourCore*>(context);
         NetworkServiceDiscovery* owner = self->current_owner();
         if (!owner)
             return;
@@ -234,7 +224,7 @@ class BonjourBackend final : public NetworkServiceDiscovery::Backend {
         DNSServiceRef resolve_ref = nullptr;
         const DNSServiceErrorType rerr =
             self->api_.DNSServiceResolve(&resolve_ref, /*flags*/ 0, interface_index, name, type, domain,
-                                         &BonjourBackend::resolve_callback, &ctx);
+                                         &BonjourCore::resolve_callback, &ctx);
         if (rerr != kDNSServiceErr_NoError || resolve_ref == nullptr)
             return;
         if (self->api_.wait_readable(resolve_ref, kResolveWaitMs) > 0)
@@ -272,7 +262,31 @@ class BonjourBackend final : public NetworkServiceDiscovery::Backend {
     std::string browse_type_;
     std::unique_ptr<Worker> browse_;
     std::unique_ptr<Worker> register_;
-    std::vector<std::unique_ptr<Worker>> retired_;
+};
+
+// The Backend the caller owns: a handle on the core that stops it on destruction.
+class BonjourBackend final : public NetworkServiceDiscovery::Backend {
+  public:
+    BonjourBackend(Api api, std::shared_ptr<void> keep_alive)
+        : core_(std::make_shared<BonjourCore>(std::move(api), std::move(keep_alive))) {}
+
+    ~BonjourBackend() override { core_->shutdown(); }
+
+    void browse(std::string_view service_type, NetworkServiceDiscovery& owner) override {
+        core_->browse(service_type, owner);
+    }
+    void stop() override { core_->stop(); }
+    bool register_service(std::string_view name, std::string_view type, std::uint16_t port) override {
+        return core_->register_service(name, type, port);
+    }
+    bool register_service(std::string_view name, std::string_view type, std::uint16_t port,
+                          const NetworkServiceDiscovery::TxtRecords& txt) override {
+        return core_->register_service(name, type, port, txt);
+    }
+    void unregister_service() override { core_->unregister_service(); }
+
+  private:
+    std::shared_ptr<BonjourCore> core_;
 };
 
 } // namespace
