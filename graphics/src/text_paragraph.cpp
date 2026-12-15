@@ -150,7 +150,7 @@ PackagedFontSet* packaged_fonts(const std::filesystem::path& directory,
         };
         for (const auto filename : packaged_fonts) {
             const auto path = directory / filename;
-            auto typeface = manager->makeFromFile(path.c_str());
+            auto typeface = manager->makeFromFile(path.string().c_str());
             if (!typeface) {
                 set_error(error, "Vellum packaged font is unavailable: " + path.string());
                 return nullptr;
