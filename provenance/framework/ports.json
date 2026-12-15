@@ -1747,7 +1747,6 @@
         "windows-arm64"
       ],
       "reason": "Preset metadata store the state unit compiles on Linux and Windows."
-      "reason": "Source scope for pulp-render on Linux x64 and arm64."
     },
     {
       "framework_path": "framework/core/runtime/include/vellum/runtime/interaction_event.hpp",
