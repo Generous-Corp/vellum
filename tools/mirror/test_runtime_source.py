@@ -47,7 +47,7 @@ class RuntimeSourceTests(unittest.TestCase):
         git(self.repo, "init", "-q")
         git(self.repo, "config", "user.email", "test@example.invalid")
         git(self.repo, "config", "user.name", "test")
-        (self.repo / ".gitignore").write_text("/build*/\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text("/build*/\n.DS_Store\n._*\n", encoding="utf-8")
         (self.repo / "view.mm").write_text("int a = 1;\n", encoding="utf-8")
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-q", "-m", "base")
@@ -91,6 +91,20 @@ class RuntimeSourceTests(unittest.TestCase):
         self.assertNotEqual(first, clean)
         (self.repo / "extra.cpp").write_text("int b = 2;\n", encoding="utf-8")
         self.assertNotEqual(source(self.repo), first)
+
+    def test_finder_metadata_after_configure_does_not_change_identity(self) -> None:
+        configured = source(self.repo)
+        (self.repo / ".DS_Store").write_bytes(b"finder\n")
+        (self.repo / "._view.mm").write_bytes(b"appledouble\n")
+        self.assertEqual(source(self.repo), configured)
+        stamp = Path(self._tmp.name) / "reconfigure.stamp"
+        self.assertEqual(run_script(self.repo, configured, stamp).returncode, 0)
+        self.assertFalse(stamp.exists())
+
+    def test_repository_ignores_finder_metadata(self) -> None:
+        ignore = (HERE.parents[1] / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn(".DS_Store", ignore)
+        self.assertIn("._*", ignore)
 
     def test_an_untracked_name_with_a_list_separator_is_hashed_whole(self) -> None:
         clean = source(self.repo)
