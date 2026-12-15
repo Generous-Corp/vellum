@@ -1763,6 +1763,23 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertRegex("vellum.skia-dawn-platform-selection", pattern)
             self.assertNotRegex("fixture.python", pattern)
 
+    def test_windows_checks_out_with_committed_line_endings(self) -> None:
+        # The runner image sets core.autocrlf=true. A checkout or mirror fetch
+        # under it holds CRLF bytes and misses every digest the windows-x64
+        # closure record pins, so the setting changes before the checkout.
+        doc = load_workflow_strict((WORKFLOWS / "windows.yml").read_text(encoding="utf-8"))
+        steps = doc["jobs"]["windows"]["steps"]
+        checkout = next(index for index, step in enumerate(steps)
+                        if str(step.get("uses", "")).startswith("actions/checkout@"))
+        line_endings = [index for index, step in enumerate(steps)
+                        if "git config --global core.autocrlf false" in str(step.get("run", ""))]
+        self.assertTrue(line_endings, "no step sets core.autocrlf=false")
+        step = steps[line_endings[0]]
+        self.assertLess(line_endings[0], checkout)
+        self.assertNotIn("if", step)
+        self.assertEqual(step.get("shell"), "bash")
+        self.assertIn("git config --global core.eol lf", step["run"])
+
     def test_browser_driving_jobs_provision_the_pinned_browser(self) -> None:
         for filename, job_names in BROWSER_JOBS.items():
             jobs = workflow_jobs((WORKFLOWS / filename).read_text(encoding="utf-8"))
