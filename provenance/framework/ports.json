@@ -1766,7 +1766,6 @@
     },
     {
       "framework_path": "framework/core/platform/include/vellum/platform/test_visibility.hpp",
-      "framework_path": "framework/core/state/include/vellum/state/preset_library.hpp",
       "change": "added",
       "target": null,
       "origin": "native",
@@ -2074,68 +2073,6 @@
         "65e6e85c244250fd0163cafe81707fb12c7792dd"
       ],
       "framework_blob": "2db1934c316cf3c6597cf644b6fac2f51b480fc3",
-      "framework_path": "framework/core/state/include/vellum/state/midi_learn_persistence.hpp",
-      "change": "added",
-      "target": null,
-      "origin": "pulp",
-      "pulp_path": "core/state/include/pulp/state/midi_learn_persistence.hpp",
-      "pulp_commits": [
-        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f"
-      ],
-      "framework_blob": "1df8538e12bd246530962aed830dfa8d961047d4",
-      "reason": "Declares the MIDI-learn persistence midi_learn_persistence.cpp defines."
-    },
-    {
-      "framework_path": "framework/core/state/src/midi_learn_persistence.cpp",
-      "change": "added",
-      "target": "pulp-state",
-      "origin": "pulp",
-      "pulp_path": "core/state/src/midi_learn_persistence.cpp",
-      "pulp_commits": [
-        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f"
-      ],
-      "framework_blob": "6bd40d4930fac74c8856327a5a00645da102dcc6",
-      "framework_path": "framework/core/state/include/vellum/state/xml_properties_file.hpp",
-      "change": "added",
-      "target": null,
-      "origin": "pulp",
-      "pulp_path": "core/state/include/pulp/state/xml_properties_file.hpp",
-      "pulp_commits": [
-        "43ffef0604e750d619189a011b6bd52d8c6d0bff",
-        "488c267125b4ec94f03fa291311123be94da217d",
-        "4b6500dc7584f5d1f243591b06a8e8f53ecf6959",
-        "11de046e0168461576ac1383c91c80e2c2c1f593",
-        "651beee8e355ba0ad13d6ff788823efe7e74a2a0"
-      ],
-      "framework_blob": "06fec711b9876d24885a0913146a29089d5acf0b",
-      "reason": "Declares the XML properties file xml_properties_file.cpp defines."
-    },
-    {
-      "framework_path": "framework/core/state/src/xml_properties_file.cpp",
-      "change": "added",
-      "target": "pulp-state",
-      "origin": "pulp",
-      "pulp_path": "core/state/src/xml_properties_file.cpp",
-      "pulp_commits": [
-        "43ffef0604e750d619189a011b6bd52d8c6d0bff",
-        "488c267125b4ec94f03fa291311123be94da217d",
-        "11de046e0168461576ac1383c91c80e2c2c1f593",
-        "651beee8e355ba0ad13d6ff788823efe7e74a2a0"
-      ],
-      "framework_blob": "c71b4d8511ceff83d933db7317aa78a3a2e91b4c",
-      "reason": "Declares the preset library preset_library.cpp defines, with the API version macro under its Vellum spelling."
-    },
-    {
-      "framework_path": "framework/core/state/src/preset_library.cpp",
-      "change": "added",
-      "target": "pulp-state",
-      "origin": "pulp",
-      "pulp_path": "core/state/src/preset_library.cpp",
-      "pulp_commits": [
-        "ba9856bccfa1668f669f16bb86b036e9fe3c6346",
-        "824e2c42167a1661b0f25dd96d16d95089eda682"
-      ],
-      "framework_blob": "3cf8f482e1335e32943e44ebbe4252a8c4dacfe4",
       "platforms": [
         "linux-x64",
         "linux-arm64",
@@ -2439,8 +2376,101 @@
         "windows-x64"
       ],
       "reason": "GPU pass the render unit compiles on Linux and Windows, with its build switches under their Vellum spellings."
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/midi_learn_persistence.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/midi_learn_persistence.hpp",
+      "pulp_commits": [
+        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f"
+      ],
+      "framework_blob": "1df8538e12bd246530962aed830dfa8d961047d4",
+      "reason": "Declares the MIDI-learn persistence midi_learn_persistence.cpp defines."
+    },
+    {
+      "framework_path": "framework/core/state/src/midi_learn_persistence.cpp",
+      "change": "added",
+      "target": "pulp-state",
+      "origin": "pulp",
+      "pulp_path": "core/state/src/midi_learn_persistence.cpp",
+      "pulp_commits": [
+        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f"
+      ],
+      "framework_blob": "6bd40d4930fac74c8856327a5a00645da102dcc6",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
       "reason": "MIDI-learn persistence the state unit compiles on Linux and Windows."
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/xml_properties_file.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/xml_properties_file.hpp",
+      "pulp_commits": [
+        "43ffef0604e750d619189a011b6bd52d8c6d0bff",
+        "488c267125b4ec94f03fa291311123be94da217d",
+        "4b6500dc7584f5d1f243591b06a8e8f53ecf6959",
+        "11de046e0168461576ac1383c91c80e2c2c1f593",
+        "651beee8e355ba0ad13d6ff788823efe7e74a2a0"
+      ],
+      "framework_blob": "06fec711b9876d24885a0913146a29089d5acf0b",
+      "reason": "Declares the XML properties file xml_properties_file.cpp defines."
+    },
+    {
+      "framework_path": "framework/core/state/src/xml_properties_file.cpp",
+      "change": "added",
+      "target": "pulp-state",
+      "origin": "pulp",
+      "pulp_path": "core/state/src/xml_properties_file.cpp",
+      "pulp_commits": [
+        "43ffef0604e750d619189a011b6bd52d8c6d0bff",
+        "488c267125b4ec94f03fa291311123be94da217d",
+        "11de046e0168461576ac1383c91c80e2c2c1f593",
+        "651beee8e355ba0ad13d6ff788823efe7e74a2a0"
+      ],
+      "framework_blob": "c71b4d8511ceff83d933db7317aa78a3a2e91b4c",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
       "reason": "XML properties file the state unit compiles on Linux and Windows."
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/preset_library.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "Declares the preset library preset_library.cpp defines, with the API version macro under its Vellum spelling."
+    },
+    {
+      "framework_path": "framework/core/state/src/preset_library.cpp",
+      "change": "added",
+      "target": "pulp-state",
+      "origin": "pulp",
+      "pulp_path": "core/state/src/preset_library.cpp",
+      "pulp_commits": [
+        "ba9856bccfa1668f669f16bb86b036e9fe3c6346",
+        "824e2c42167a1661b0f25dd96d16d95089eda682"
+      ],
+      "framework_blob": "3cf8f482e1335e32943e44ebbe4252a8c4dacfe4",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
       "reason": "Preset library the state unit compiles on Linux and Windows."
     }
   ]
