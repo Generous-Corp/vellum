@@ -482,6 +482,16 @@ class MirrorPackagePlanTest(unittest.TestCase):
         self.fixture.write_receipt()
         self.assertRefused("neither mirrored nor a recipe target")
 
+    def test_a_visual_studio_utility_target_in_a_link_list_is_not_a_mirror_dependency(self) -> None:
+        # A Windows export names ZERO_CHECK in every target's link list; it builds nothing.
+        self.fixture.closure["targets"][0]["link_targets"] = ["ZERO_CHECK"]
+        self.fixture.write_receipt()
+        self.fixture.plan()
+        # The control: a different unknown name is still refused.
+        self.fixture.closure["targets"][0]["link_targets"] = ["ZERO_CHECK_NOT"]
+        self.fixture.write_receipt()
+        self.assertRefused("neither mirrored nor a recipe target")
+
     def test_recipe_link_target_no_closure_pins_is_refused(self) -> None:
         # yaml-cpp has a recipe, but no closure pins it, so there is nothing to build it from.
         self.fixture.closure["targets"][0]["link_targets"] = ["yaml-cpp"]
