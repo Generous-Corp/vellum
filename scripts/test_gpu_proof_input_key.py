@@ -38,14 +38,23 @@ def macho(code: bytes, uuid: bytes, signature: bytes, identity: str) -> bytes:
     return header + commands + body + signature
 
 
-def archive(directory: Path, name: str, members: dict[str, bytes]) -> Path:
+def archive(directory: Path, name: str, members: dict[str, bytes], infos: list | None = None) -> Path:
     path = directory / name
     with tarfile.open(path, "w:gz") as tar:
         for member, data in members.items():
             info = tarfile.TarInfo(member)
             info.size = len(data)
+            info.mode = 0o644
             tar.addfile(info, io.BytesIO(data))
+        for info in infos or []:
+            tar.addfile(info)
     return path
+
+
+def link(name: str, target: str, kind: bytes, mode: int = 0o777) -> tarfile.TarInfo:
+    info = tarfile.TarInfo(name)
+    info.type, info.linkname, info.mode = kind, target, mode
+    return info
 
 
 class Build:
@@ -53,7 +62,7 @@ class Build:
 
     def __init__(self, root: Path, *, commit=COMMIT_A, identity="800cce9af8a1", uuid=b"\1" * 16,
                  signature=b"S1" * 8, code=b"CODE", lock=b"lock-1", test_data=b"data",
-                 build_name="build-gpu"):
+                 build_name="build-gpu", argument_form="absolute", sdk_mode=0o644, sdk_links=None):
         self.commit = commit
         root.mkdir(parents=True)
         self.workspace = root / "ws"
@@ -70,6 +79,9 @@ class Build:
         binary = self.build / "gpu_test"
         binary.write_bytes(macho(code, uuid, signature, identity))
         (self.build / "data.bin").write_bytes(test_data)
+        data_argument = {"absolute": ["--data", str(self.build / "data.bin")],
+                         "relative": ["--data", "data.bin"],
+                         "option": ["--data=" + str(self.build / "data.bin")]}[argument_form]
         metadata = json.dumps({"source_commit": commit, "files": [
             {"path": f"sdk/lib/libvellum-skia-dawn-provider-{identity}.dylib",
              "sha256": hashlib_hex(uuid + signature)}]}).encode()
@@ -77,11 +89,20 @@ class Build:
             "metadata.json": metadata,
             f"sdk/lib/libvellum-skia-dawn-provider-{identity}.dylib": macho(code, uuid, signature, identity),
             "web/manifest.json": json.dumps({"source_commit": commit}).encode(),
-        })
+        }, infos=sdk_links)
+        if sdk_mode != 0o644:
+            # Rewrite the archive with one member's permission bits changed.
+            with tarfile.open(self.sdk) as tar:
+                members = [(m, tar.extractfile(m).read() if m.isfile() else None) for m in tar]
+            with tarfile.open(self.sdk, "w:gz") as tar:
+                for m, data in members:
+                    if m.name == "web/manifest.json":
+                        m.mode = sdk_mode
+                    tar.addfile(m, io.BytesIO(data) if data is not None else None)
         self.ctest = root / "gpu.json"
         self.ctest.write_text(json.dumps({"tests": [{
             "name": "vellum.gpu.effects",
-            "command": [str(binary), "--data", str(self.build / "data.bin")],
+            "command": [str(binary)] + data_argument,
             "properties": [{"name": "WORKING_DIRECTORY", "value": str(self.build)}],
         }]}))
 
@@ -154,8 +175,80 @@ class KeyTests(unittest.TestCase):
             self.assertEqual(build.status, 1)
 
 
+    def test_relative_and_option_value_file_arguments_count(self):
+        for form in ("relative", "option"):
+            with self.subTest(form=form):
+                self.assertNotEqual(self.key(argument_form=form), self.key(argument_form=form, test_data=b"other"))
+
+    def test_archive_permission_bits_count(self):
+        self.assertNotEqual(self.key(), self.key(sdk_mode=0o755))
+
+    def test_a_symlink_and_a_hard_link_to_the_same_target_differ(self):
+        sym = self.key(sdk_links=[link("sdk/lib/alias", "web/manifest.json", tarfile.SYMTYPE)])
+        hard = self.key(sdk_links=[link("sdk/lib/alias", "web/manifest.json", tarfile.LNKTYPE)])
+        self.assertNotEqual(sym, hard)
+
+    def test_a_name_twice_in_an_archive_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Build(Path(tmp) / "b", sdk_links=[link("web/manifest.json", "metadata.json", tarfile.SYMTYPE)])
+            self.assertEqual(build.key(), "")
+            self.assertEqual(build.status, 1)
+
+    def test_an_empty_environment_value_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Build(Path(tmp) / "b")
+            args = ["--source-commit", COMMIT_A, "--workspace", str(build.workspace), "--build-dir", str(build.build),
+                    "--archive", str(build.sdk), "--ctest-json", str(build.ctest), "--environment", "xcode= ",
+                    "--output", str(Path(tmp) / "k.json")]
+            with self.assertRaises(SystemExit):
+                keyer.main(args)
+
+
+class MachOValidationTests(unittest.TestCase):
+    """normalize_macho zeroes only a well-formed UUID and signature."""
+
+    GOOD = macho(b"X", b"\1" * 16, b"S1" * 8, "800cce9af8a1")
+
+    def patched(self, offset: int, fmt: str, *values) -> bytes:
+        data = bytearray(self.GOOD)
+        struct.pack_into(fmt, data, offset, *values)
+        return bytes(data)
+
+    def refused(self, data: bytes) -> None:
+        with self.assertRaises(ValueError):
+            keyer.normalize_macho(data)
+
+    def test_control_the_well_formed_binary_normalizes(self):
+        self.assertEqual(len(keyer.normalize_macho(self.GOOD)), len(self.GOOD))
+
+    def test_a_table_larger_than_the_file_is_refused(self):
+        self.refused(self.patched(20, "<I", len(self.GOOD)))
+
+    def test_an_undersized_or_oversized_uuid_command_is_refused(self):
+        self.refused(self.patched(32, "<II", 0x1B, 16))
+        self.refused(self.patched(32, "<II", 0x1B, 32))
+
+    def test_a_wrong_size_signature_command_is_refused(self):
+        self.refused(self.patched(56, "<II", 0x1D, 24))
+
+    def test_a_signature_inside_the_load_commands_is_refused(self):
+        self.refused(self.patched(64, "<II", 32, 16))
+
+    def test_a_signature_that_does_not_end_the_file_is_refused(self):
+        dataoff, datasize = struct.unpack_from("<II", self.GOOD, 64)
+        self.refused(self.patched(64, "<II", dataoff - 4, datasize))
+        self.refused(self.GOOD + b"tail")
+
+    def test_commands_that_do_not_fill_the_table_are_refused(self):
+        self.refused(self.patched(16, "<I", 1))
+
+    def test_a_second_uuid_command_is_refused(self):
+        self.refused(self.patched(56, "<II", 0x1B, 16))
+
+
 class ShadowStepTests(unittest.TestCase):
-    """The shadow step records and looks up a key and can never skip anything."""
+    """The shadow step records a key without credentials; a hosted job looks
+    it up; neither can skip anything."""
 
     @classmethod
     def setUpClass(cls):
@@ -164,6 +257,8 @@ class ShadowStepTests(unittest.TestCase):
         start = text.index(f"      - name: {STEP}\n")
         end = text.index("\n      - name: ", start + 1)
         cls.step = text[start:end]
+        start = text.index("\n  gpu-input-key-lookup:\n")
+        cls.lookup = text[start:text.index("\n  cancel-destroyed-groups:\n", start)]
 
     def test_step_runs_before_the_gpu_tests_and_never_fails_the_proof(self):
         self.assertLess(self.workflow.index(STEP),
@@ -174,22 +269,39 @@ class ShadowStepTests(unittest.TestCase):
         self.assertIn('git show "$base:scripts/gpu_proof_input_key.py"', self.step)
         self.assertNotIn("python3 -I scripts/gpu_proof_input_key.py", self.step)
 
-    def test_only_a_landed_fresh_first_attempt_counts_as_trusted(self):
-        for rule in ('r["conclusion"] == "success"', 'r["run_attempt"] == 1',
-                     'r["head_repo"] == repo', 'timedelta(hours=24)',
-                     'r["head_branch"].startswith("gh-readonly-queue/main/")',
-                     'r["event"] == "push" and r["head_branch"] == "main"',
-                     '"merge-base", "--is-ancestor"',
-                     'r["path"] == ".github/workflows/gpu-macos.yml"'):
-            self.assertIn(rule, self.step)
-        # Pull-request runs are measured in their own tiers, never trusted.
-        self.assertIn('tier = "same_pr" if pr_head', self.step)
+    def test_the_record_step_holds_no_credential(self):
+        # ctest reads the change's build in this step, and the keyer runs from
+        # a directory that build could write: no token may be in reach.
+        for forbidden in ("GH_TOKEN", "GITHUB_TOKEN", "github.token", "secrets.", "gh api", "curl "):
+            self.assertNotIn(forbidden, self.step, forbidden)
+        self.assertNotRegex(self.step, r"\n        env:")
 
-    def tiers(self, candidates: list[dict], pr_head: str = "") -> dict:
-        """Run the step's own tier logic against a repository whose main has
-        one landed commit, beside one commit main never received."""
-        code = re.search(r"<<'PY'\n(.*?)\n\s*PY\n", self.step, re.S).group(1)
-        code = "\n".join(line[10:] if line.startswith(" " * 10) else line for line in code.splitlines())
+    def test_the_lookup_runs_main_rules_on_a_clean_hosted_runner_with_read_scopes(self):
+        self.assertIn("    runs-on: ubuntu-24.04\n", self.lookup)
+        self.assertIn("    needs: gpu-macos-arm64\n", self.lookup)
+        self.assertIn("    continue-on-error: true\n", self.lookup)
+        self.assertIn("    permissions:\n      actions: read\n      contents: read\n    steps:\n", self.lookup)
+        self.assertIn("          ref: main\n          persist-credentials: false\n", self.lookup)
+        self.assertIn("python3 -I scripts/gpu_proof_input_key.py tiers", self.lookup)
+        # It reads nothing the change built: no build tree, no artifact, no ctest.
+        for forbidden in ("build-gpu", "ctest", "download-artifact", "upload-artifact", "GITHUB_WORKSPACE"):
+            self.assertNotIn(forbidden, self.lookup, forbidden)
+        # Both strings from the proof job are validated before any use.
+        self.assertLess(self.lookup.index('[[ ! "$INPUT_KEY" =~ ^[0-9a-f]{64}$ ]]'), self.lookup.index("gh api"))
+        self.assertIn('[[ ! "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]]', self.lookup)
+        # Each failure ends the step cleanly, and an incomplete search says so.
+        self.assertNotIn("exit 1", self.lookup)
+        self.assertIn("--paginate", self.lookup)
+        self.assertEqual(self.lookup.count("complete=0"), 4)
+        self.assertIn('incomplete=(--incomplete)', self.lookup)
+        self.assertIn(".run_started_at", self.lookup)
+
+    def tiers(self, candidates: list[dict], pr_head: str = "", as_of: str | None = None,
+              incomplete: bool = False) -> dict:
+        """Run the tier rules against a repository whose main has one landed
+        commit, beside one commit main never received."""
+        from datetime import datetime, timezone
+        as_of = as_of or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -203,17 +315,23 @@ class ShadowStepTests(unittest.TestCase):
             rows = repo / "candidates.jsonl"
             rows.write_text("".join(json.dumps(dict(c, head_sha=shas.get(c["head_sha"], c["head_sha"]))) + "\n"
                                     for c in candidates))
-            out = subprocess.run(["python3", "-I", "-c", code, str(rows), "o/r", pr_head],
-                                 check=True, capture_output=True, text=True, cwd=repo).stdout
-        return {tier: value["run"] for tier, value in json.loads(out).items()}
+            out = subprocess.run(["python3", "-I", str(SCRIPT), "tiers", "--candidates", str(rows),
+                                  "--repository", "o/r", "--as-of", as_of, "--pr-head", pr_head,
+                                  "--git-dir", str(repo)] + (["--incomplete"] if incomplete else []),
+                                 check=True, capture_output=True, text=True).stdout
+        result = json.loads(out)
+        self.last_complete = result["complete"]
+        return {tier: value["run"] for tier, value in result["tiers"].items()}
 
     @staticmethod
     def candidate(run_id: int, **overrides) -> dict:
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc) - timedelta(minutes=1)
         row = {"id": run_id, "event": "merge_group", "path": ".github/workflows/gpu-macos.yml",
                "conclusion": "success", "run_attempt": 1, "head_sha": "landed",
                "head_branch": "gh-readonly-queue/main/pr-1-x", "repo": "o/r", "head_repo": "o/r",
-               "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+               "created_at": (now - timedelta(minutes=40)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "updated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
         row.update(overrides)
         return row
 
@@ -239,12 +357,44 @@ class ShadowStepTests(unittest.TestCase):
                            pr_head="a" * 40)
         self.assertEqual((tiers["trusted"], tiers["same_pr"], tiers["other_pr"]), ("", "8", "9"))
 
-    def test_only_the_key_upload_reads_the_shadow_outputs(self):
+    def test_a_receipt_from_the_future_or_finished_after_this_run_started_is_ignored(self):
+        from datetime import datetime, timedelta, timezone
+        as_of = datetime.now(timezone.utc)
+        stamp = lambda delta: (as_of + delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+        text = stamp(timedelta(0))
+        # Created ten minutes after this run started: beyond the skew allowance.
+        self.assertEqual(self.tiers([self.candidate(10, created_at=stamp(timedelta(minutes=10)),
+                                                    updated_at=stamp(timedelta(minutes=10)))], as_of=text)["trusted"], "")
+        # Finished while this run was proving: not a receipt this run could have used.
+        self.assertEqual(self.tiers([self.candidate(11, created_at=stamp(-timedelta(minutes=30)),
+                                                    updated_at=stamp(timedelta(minutes=1)))], as_of=text)["trusted"], "")
+        # Control: finished just before this run started.
+        self.assertEqual(self.tiers([self.candidate(12, created_at=stamp(-timedelta(minutes=30)),
+                                                    updated_at=stamp(-timedelta(seconds=1)))], as_of=text)["trusted"], "12")
+
+    def test_an_incomplete_search_reports_unknown_never_a_miss(self):
+        tiers = self.tiers([self.candidate(13)], incomplete=True)
+        self.assertFalse(self.last_complete)
+        self.assertTrue(all(run == "" for run in tiers.values()), tiers)
+        self.tiers([self.candidate(13)])
+        self.assertTrue(self.last_complete)
+
+    def test_only_the_key_upload_and_the_job_outputs_read_the_shadow_outputs(self):
+        readers = [line.strip() for line in self.workflow.splitlines() if "steps.input-key.outputs" in line]
+        self.assertEqual(readers, [
+            "input_key: ${{ steps.input-key.outputs.key }}",
+            "input_key_pr_head: ${{ steps.input-key.outputs.pr_head }}",
+            "if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && "
+            "steps.reuse.outputs.run_id == '' && steps.input-key.outputs.key != ''",
+            "name: vellum-gpu-input-key-${{ steps.input-key.outputs.key }}"])
+        job_readers = [line.strip() for line in self.workflow.splitlines() if "outputs.input_key" in line]
+        self.assertEqual(job_readers, [
+            "if: ${{ !cancelled() && needs.gpu-macos-arm64.outputs.input_key != '' }}",
+            "INPUT_KEY: ${{ needs.gpu-macos-arm64.outputs.input_key }}",
+            "PR_HEAD: ${{ needs.gpu-macos-arm64.outputs.input_key_pr_head }}"])
         upload = "      - name: Upload the GPU test input key (shadow)\n"
         start = self.workflow.index(upload)
         end = self.workflow.index("\n      - name: ", start + 1)
-        outside = self.workflow[:start] + self.workflow[end:]
-        self.assertIsNone(re.search(r"steps\.input-key\.outputs", outside))
         self.assertIn("\n        continue-on-error: true\n", self.workflow[start:end])
 
 

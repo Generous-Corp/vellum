@@ -170,6 +170,7 @@ STERILE_RUNS_ON = (
 # run a proof, so they are not held to the GPU selector.
 GPU_HOSTED_JOBS = {
     "cancel-destroyed-groups": "runs-on: ubuntu-24.04",
+    "gpu-input-key-lookup": "runs-on: ubuntu-24.04",
     "decide": DECIDE_RUNS_ON,
 }
 # decide runs only when switched on and only where it can decide, so with the
@@ -2890,7 +2891,7 @@ class RunnerPolicyTests(unittest.TestCase):
     def test_destroyed_group_cancellation_cannot_skip_or_satisfy_a_proof(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
-        self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide",
+        self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "gpu-input-key-lookup",
                                         "gpu-macos-arm64", "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
         # check, so neither proof job may depend on the helper. The proof job
@@ -2904,6 +2905,10 @@ class RunnerPolicyTests(unittest.TestCase):
                           if line.startswith("    if:")], [GPU_JOB_GUARD])
         for job in ("gpu-macos-arm64", "sterile-consumer"):
             self.assertNotIn("cancel-destroyed-groups", jobs[job], job)
+        # The shadow receipt lookup comes after the proof, and no job waits on it
+        # (the needs of both proof jobs are pinned above).
+        self.assertEqual(needs["gpu-input-key-lookup"], ["needs: gpu-macos-arm64"])
+        self.assertFalse(any("gpu-input-key-lookup" in line for lines in needs.values() for line in lines))
         helper = jobs["cancel-destroyed-groups"]
         self.assertEqual([line for line in helper.splitlines() if line.startswith("    if:")],
                          ["    if: github.event_name == 'merge_group' || "

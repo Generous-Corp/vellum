@@ -241,6 +241,10 @@ jobs:
       sterile_vm_mode: ${{ steps.sterile-in-vm.outputs.mode }}
       sterile_vm_result: ${{ steps.sterile-in-vm.outputs.result }}
       sterile_in_proof_vm: ${{ steps.sterile-in-vm.outputs.reported }}
+      # Shadow only: the GPU test input key and, in a queue run, the entry's
+      # pull-request head, for gpu-input-key-lookup. Nothing else reads them.
+      input_key: ${{ steps.input-key.outputs.key }}
+      input_key_pr_head: ${{ steps.input-key.outputs.pr_head }}
     steps:
       # A merge-queue entry's group lives on refs/heads/gh-readonly-queue/main/
       # pr-<n>-<sha> until the queue destroys it. The helper job that cancels
@@ -1387,26 +1391,28 @@ jobs:
 
       # Shadow only: records the input key of the gpu-labelled tests (the
       # normalized SDK and gpu-runtime archives, each gpu test's command and
-      # the files it names, the locks, fixtures and runner build) and says
-      # whether a successful merge-queue or main run already proved that key.
-      # It changes nothing: no step reads its result, and it never fails the
-      # proof. The key rules come from the base, never from the change
-      # (scripts/gpu_proof_input_key.py).
+      # the files it names, the locks, fixtures and runner build). It changes
+      # nothing: only the key upload and the job outputs read its result, and
+      # it never fails the proof. The key rules come from the base, never from
+      # the change (scripts/gpu_proof_input_key.py). It holds no credential:
+      # ctest reads the change's build here, so the search for earlier
+      # receipts runs in gpu-input-key-lookup, on a runner that never ran the
+      # change's code. A key computed here is a measurement only.
       - name: Record the GPU test input key (shadow)
         id: input-key
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         continue-on-error: true
         timeout-minutes: 10
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           out="$RUNNER_TEMP/gpu-input-key"
           mkdir -p "$out"
           base="$GITHUB_SHA^1"
+          pr_head=""
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" || base=""
+            pr_head="$(git rev-parse -q --verify "$GITHUB_SHA^2")" || pr_head=""
           fi
           keyer="$out/base-gpu-proof-input-key.py"
           if [ -z "$base" ] || ! git show "$base:scripts/gpu_proof_input_key.py" > "$keyer" 2>/dev/null; then
@@ -1417,6 +1423,17 @@ jobs:
             echo "::warning::gpu-input-key: the gpu tests could not be listed; nothing recorded"
             exit 0
           fi
+          # Each runner probe must answer before it is keyed: a failed or
+          # empty answer would key a different environment as the same one.
+          if ! macos_build="$(sw_vers -buildVersion)" || [ -z "$macos_build" ]; then
+            echo "::warning::gpu-input-key: the macOS build could not be read; nothing recorded"
+            exit 0
+          fi
+          if ! xcode_version="$(xcodebuild -version)" || [ -z "$xcode_version" ]; then
+            echo "::warning::gpu-input-key: the Xcode version could not be read; nothing recorded"
+            exit 0
+          fi
+          xcode_version="$(printf '%s' "$xcode_version" | tr '\n' ' ')"
           if ! python3 -I "$keyer" --source-commit "$GITHUB_SHA" \
               --workspace "$GITHUB_WORKSPACE" --build-dir "$GITHUB_WORKSPACE/build-gpu" \
               --archive "$RUNNER_TEMP/sdk-first/vellum-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz" \
@@ -1426,8 +1443,8 @@ jobs:
               --repo-file .github/workflows/gpu-macos.yml \
               --repo-file scripts/install.sh --repo-file scripts/install_core.py \
               --tree fixtures --tree assets --tree templates \
-              --environment "macos=$(sw_vers -buildVersion)" \
-              --environment "xcode=$(xcodebuild -version | tr '\n' ' ')" \
+              --environment "macos=$macos_build" \
+              --environment "xcode=$xcode_version" \
               --output "$out/key.json" > "$out/key"; then
             echo "::warning::gpu-input-key: the key could not be computed; nothing recorded"
             exit 0
@@ -1438,55 +1455,7 @@ jobs:
             exit 0
           fi
           echo "key=$key" >> "$GITHUB_OUTPUT"
-          # Every earlier run that uploaded this key, sorted into tiers. Only
-          # `trusted` could ever be reused: a successful first attempt of this
-          # workflow in this repository, on a merge-queue ref or a push to
-          # main, whose commit main now contains, started within 24 hours.
-          # `unlanded` (a queue or main run whose commit main does not contain,
-          # such as an ejected group), `same_pr` (a queue entry's own
-          # pull-request head) and `other_pr` are measured, never trusted.
-          pr_head=""
-          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-            pr_head="$(git rev-parse -q --verify "$GITHUB_SHA^2")" || pr_head=""
-          fi
-          : > "$out/candidates.jsonl"
-          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=vellum-gpu-input-key-$key&per_page=100" \
-            --jq '.artifacts[] | select(.expired | not) | .workflow_run.id' 2>/dev/null | sort -u)" || runs=""
-          for run in $runs; do
-            if [[ ! "$run" =~ ^[0-9]+$ ]] || [ "$run" = "$GITHUB_RUN_ID" ]; then
-              continue
-            fi
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" \
-              --jq '{id, event, path, conclusion, run_attempt, head_sha, head_branch, created_at, repo: .repository.full_name, head_repo: .head_repository.full_name}' \
-              >> "$out/candidates.jsonl" 2>/dev/null || true
-          done
-          tiers="$(python3 -I - "$out/candidates.jsonl" "$GITHUB_REPOSITORY" "$pr_head" <<'PY'
-          import json, subprocess, sys
-          from datetime import datetime, timedelta, timezone
-          path, repo, pr_head = sys.argv[1:4]
-          now = datetime.now(timezone.utc)
-          found = {"trusted": "", "unlanded": "", "same_pr": "", "other_pr": ""}
-          for line in open(path):
-              r = json.loads(line)
-              fresh = now - datetime.fromisoformat(r["created_at"].replace("Z", "+00:00")) <= timedelta(hours=24)
-              if not (r["path"] == ".github/workflows/gpu-macos.yml" and r["conclusion"] == "success"
-                      and r["run_attempt"] == 1 and r["repo"] == repo and r["head_repo"] == repo and fresh):
-                  continue
-              queue = r["event"] == "merge_group" and r["head_branch"].startswith("gh-readonly-queue/main/")
-              main = r["event"] == "push" and r["head_branch"] == "main"
-              if queue or main:
-                  landed = subprocess.run(["git", "merge-base", "--is-ancestor", r["head_sha"],
-                                           "refs/remotes/origin/main"], capture_output=True).returncode == 0
-                  tier = "trusted" if landed else "unlanded"
-                  found[tier] = found[tier] or str(r["id"])
-              elif r["event"] == "pull_request":
-                  tier = "same_pr" if pr_head and r["head_sha"] == pr_head else "other_pr"
-                  found[tier] = found[tier] or str(r["id"])
-          print(json.dumps({t: {"would_reuse": bool(v), "run": v} for t, v in found.items()}, sort_keys=True))
-          PY
-          )" || tiers='{}'
-          printf '::notice title=gpu-input-key::{"schema":"vellum.gpu-input-key-shadow.v2","event":"%s","key":"%s","tiers":%s}\n' \
-            "$GITHUB_EVENT_NAME" "$key" "$tiers"
+          echo "pr_head=$pr_head" >> "$GITHUB_OUTPUT"
 
       - name: Upload the GPU test input key (shadow)
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.input-key.outputs.key != ''
@@ -2752,6 +2721,86 @@ jobs:
           path: ${{ runner.temp }}/sterile-journey-pair.json
           if-no-files-found: error
           retention-days: 90
+
+  gpu-input-key-lookup:
+    name: gpu-input-key-lookup
+    # Shadow only: says whether an earlier run already proved the key the
+    # proof job recorded, and in which tier (scripts/gpu_proof_input_key.py,
+    # receipt_tiers). It runs on a hosted runner that never ran the change's
+    # code, with read scopes only, and runs main's copy of the tier rules.
+    # Its only input from the proof job is two validated strings, and its
+    # only result is an annotation: nothing reads it, and it cannot skip,
+    # satisfy or fail any proof.
+    needs: gpu-macos-arm64
+    if: ${{ !cancelled() && needs.gpu-macos-arm64.outputs.input_key != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out main's receipt rules without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+          # Full commit history (no file contents) so landing is a local
+          # ancestry check against main.
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: |
+            scripts/gpu_proof_input_key.py
+          sparse-checkout-cone-mode: false
+
+      - name: Look up earlier receipts for the key (shadow)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_KEY: ${{ needs.gpu-macos-arm64.outputs.input_key }}
+          PR_HEAD: ${{ needs.gpu-macos-arm64.outputs.input_key_pr_head }}
+        run: |
+          set -uo pipefail
+          if [[ ! "$INPUT_KEY" =~ ^[0-9a-f]{64}$ ]] || { [ -n "$PR_HEAD" ] && [[ ! "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]]; }; then
+            echo "::warning::gpu-input-key: the proof job's key or head is malformed; nothing looked up"
+            exit 0
+          fi
+          if ! grep -q '^def receipt_tiers' scripts/gpu_proof_input_key.py; then
+            echo "::notice::gpu-input-key: main has no receipt rules yet; nothing looked up"
+            exit 0
+          fi
+          out="$RUNNER_TEMP/gpu-input-key"
+          mkdir -p "$out"
+          : > "$out/candidates.jsonl"
+          # Any listing or lookup that fails makes the search incomplete, and
+          # an incomplete search reports every tier as unknown, never a miss.
+          complete=1
+          as_of="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)" || as_of=""
+          [ -n "$as_of" ] || { complete=0; as_of="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; }
+          if ! runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=vellum-gpu-input-key-$INPUT_KEY&per_page=100" \
+              --jq '.artifacts[] | select(.expired | not) | .workflow_run.id')"; then
+            complete=0
+            runs=""
+          fi
+          for run in $(printf '%s\n' "$runs" | sort -u); do
+            if [[ ! "$run" =~ ^[0-9]+$ ]]; then
+              complete=0
+              continue
+            fi
+            if [ "$run" = "$GITHUB_RUN_ID" ]; then
+              continue
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" \
+              --jq '{id, event, path, conclusion, run_attempt, head_sha, head_branch, created_at, updated_at, repo: .repository.full_name, head_repo: .head_repository.full_name}' \
+              >> "$out/candidates.jsonl" || complete=0
+          done
+          incomplete=()
+          [ "$complete" = 1 ] || incomplete=(--incomplete)
+          tiers="$(python3 -I scripts/gpu_proof_input_key.py tiers --candidates "$out/candidates.jsonl" \
+            --repository "$GITHUB_REPOSITORY" --as-of "$as_of" --pr-head "$PR_HEAD" \
+            --main-ref refs/remotes/origin/main "${incomplete[@]}")" || tiers='{"complete":false}'
+          printf '::notice title=gpu-input-key::{"schema":"vellum.gpu-input-key-shadow.v3","event":"%s","key":"%s","result":%s}\n' \
+            "$GITHUB_EVENT_NAME" "$INPUT_KEY" "$tiers"
 
   cancel-destroyed-groups:
     name: cancel-destroyed-groups
