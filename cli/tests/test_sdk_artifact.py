@@ -49,7 +49,7 @@ class SdkArtifactTests(unittest.TestCase):
             "state-core": "mirror/lib/libvellum-mirror-state-core-a1b2c3d4.dylib",
             "compile_definitions": ["VELLUM_RUNTIME_LOG_SHARED_STATE=1"],
         }
-        self.assertEqual(module["runtime_images"](json.dumps(images).encode()), {
+        self.assertEqual(module["runtime_images"](json.dumps(images).encode(), "darwin-arm64"), {
             name: images[name] for name in ("provider", "canvas", "foundation", "state-core")
         })
 
@@ -63,7 +63,7 @@ class SdkArtifactTests(unittest.TestCase):
             "compile_definitions": ["ONE=1;TWO=2"],
         }
         with self.assertRaisesRegex(module["InstallError"], "invalid SDK runtime image paths"):
-            module["runtime_images"](json.dumps(images).encode())
+            module["runtime_images"](json.dumps(images).encode(), "darwin-arm64")
 
     def test_runtime_image_manifest_requires_the_shared_log_definition(self) -> None:
         module = runpy.run_path(str(REPO / "scripts/install_core.py"))
@@ -74,7 +74,7 @@ class SdkArtifactTests(unittest.TestCase):
             "state-core": "mirror/lib/libvellum-mirror-state-core.dylib",
         }
         # A manifest from before compile_definitions existed is still read.
-        self.assertEqual(module["runtime_images"](json.dumps(images).encode()), images)
+        self.assertEqual(module["runtime_images"](json.dumps(images).encode(), "darwin-arm64"), images)
         for definitions in ([], ["UNRELATED=1"], ["VELLUM_RUNTIME_LOG_SHARED_STATE=0"],
                             # Anything beside the shared definition must be a
                             # supported literal too: CMake would evaluate these.
@@ -86,7 +86,63 @@ class SdkArtifactTests(unittest.TestCase):
             with self.subTest(definitions=definitions):
                 manifest = {**images, "compile_definitions": definitions}
                 with self.assertRaisesRegex(module["InstallError"], "invalid SDK runtime image paths"):
-                    module["runtime_images"](json.dumps(manifest).encode())
+                    module["runtime_images"](json.dumps(manifest).encode(), "darwin-arm64")
+
+    def test_runtime_image_paths_follow_each_targets_layout(self) -> None:
+        module = runpy.run_path(str(REPO / "scripts/install_core.py"))
+        layouts = {
+            "linux-x64": ("lib/libvellum-skia-dawn-provider-a1b2c3d4.so", "mirror/lib/libvellum-mirror-{}-a1b2c3d4.so"),
+            "windows-x64": ("bin/vellum-skia-dawn-provider-a1b2c3d4.dll", "mirror/bin/vellum-mirror-{}-a1b2c3d4.dll"),
+            "darwin-arm64": ("lib/libvellum-skia-dawn-provider-a1b2c3d4.dylib",
+                             "mirror/lib/libvellum-mirror-{}-a1b2c3d4.dylib"),
+        }
+        manifests = {
+            target: {"provider": provider, **{unit: units.format(unit)
+                                              for unit in ("canvas", "foundation", "state-core")}}
+            for target, (provider, units) in layouts.items()
+        }
+        for target, images in manifests.items():
+            with self.subTest(target=target):
+                self.assertEqual(module["runtime_images"](json.dumps(images).encode(), target), images)
+            for other, foreign in manifests.items():
+                if other != target:
+                    with self.subTest(target=target, manifest=other), \
+                            self.assertRaisesRegex(module["InstallError"], "invalid SDK runtime image paths"):
+                        module["runtime_images"](json.dumps(foreign).encode(), target)
+        # A Windows DLL is a RUNTIME artifact: one named under lib/ is where it is not.
+        in_lib = {**manifests["windows-x64"], "canvas": "mirror/lib/vellum-mirror-canvas-a1b2c3d4.dll"}
+        with self.assertRaisesRegex(module["InstallError"], "invalid SDK runtime image paths"):
+            module["runtime_images"](json.dumps(in_lib).encode(), "windows-x64")
+
+    def test_only_a_macos_sdk_may_omit_its_runtime_image_manifest(self) -> None:
+        module = runpy.run_path(str(REPO / "scripts/install_core.py"))
+        self.assertEqual(module["runtime_images"](None, "darwin-arm64")["provider"],
+                         "lib/libvellum-skia-dawn-provider.dylib")
+        for target in ("linux-x64", "windows-x64"):
+            with self.subTest(target=target), \
+                    self.assertRaisesRegex(module["InstallError"], "must carry its runtime image manifest"):
+                module["runtime_images"](None, target)
+        with self.assertRaisesRegex(module["InstallError"], "no runtime image layout"):
+            module["runtime_images"](None, "freebsd-x64")
+
+    def test_each_target_claims_only_the_capabilities_it_provides(self) -> None:
+        module = runpy.run_path(str(REPO / "scripts/install_core.py"))
+        refused = module["refused_target_capabilities"]
+
+        def claims(gpu: bool, native: bool) -> dict[str, object]:
+            return {"gpu_renderer": gpu, "targets": {"macos": {"commands": {
+                name: native for name in ("build", "run", "test", "capture", "package")}}}}
+
+        self.assertEqual(refused("darwin-arm64", claims(True, True)), [])
+        for target in ("linux-x64", "windows-x64"):
+            with self.subTest(target=target):
+                self.assertEqual(refused(target, claims(True, False)), [])
+                self.assertEqual(refused(target, claims(True, True)), ["native_application"])
+        self.assertEqual(refused("windows-arm64", claims(True, False)), ["gpu_renderer"])
+        self.assertEqual(refused("test", claims(False, False)), [])
+        source = (REPO / "scripts/install_core.py").read_text(encoding="utf-8")
+        self.assertIn('refused = refused_target_capabilities(metadata["target"], capabilities)', source)
+        self.assertNotIn("currently darwin-arm64 only", source)
 
     def test_installed_backend_inspection_does_not_write_bytecode(self) -> None:
         module = runpy.run_path(str(VALIDATOR))
@@ -402,14 +458,14 @@ class SdkArtifactTests(unittest.TestCase):
                 path = install_tree / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"fixture\n")
-            without_backend = derive_capabilities(payload, install_tree)
+            without_backend = derive_capabilities(payload, install_tree, "darwin-arm64")
             self.assertTrue(without_backend["gpu_renderer"])
             self.assertFalse(any(
                 without_backend["commands"][command]
                 for command in ("build", "run", "test", "capture", "package")
             ))
             (payload / "vellum_native_backend.py").write_text("# fixture\n", encoding="utf-8")
-            without_capture_support = derive_capabilities(payload, install_tree)
+            without_capture_support = derive_capabilities(payload, install_tree, "darwin-arm64")
             self.assertFalse(any(
                 without_capture_support["commands"][command]
                 for command in ("build", "run", "test", "capture", "package")
@@ -417,7 +473,7 @@ class SdkArtifactTests(unittest.TestCase):
             (payload / "vellum_png.py").write_text("# fixture\n", encoding="utf-8")
             (payload / "vellum_image_compare.py").write_text("# fixture\n", encoding="utf-8")
             (payload / "vellum_scenario.py").write_text("# fixture\n", encoding="utf-8")
-            with_backend = derive_capabilities(payload, install_tree)
+            with_backend = derive_capabilities(payload, install_tree, "darwin-arm64")
             self.assertTrue(all(
                 with_backend["commands"][command]
                 for command in ("build", "run", "test", "capture", "package")
@@ -432,7 +488,7 @@ class SdkArtifactTests(unittest.TestCase):
             self.assertFalse(authoring["text_input_v1"]["clipboard_editing"])
             self.assertFalse(authoring["persistence"]["migration_api"])
             (install_tree / images["state-core"]).unlink()
-            without_state_core = derive_capabilities(payload, install_tree)
+            without_state_core = derive_capabilities(payload, install_tree, "darwin-arm64")
             self.assertFalse(any(
                 without_state_core["commands"][command]
                 for command in ("build", "run", "test", "capture", "package")

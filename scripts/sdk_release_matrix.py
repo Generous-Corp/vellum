@@ -352,7 +352,7 @@ def archived_debt_includes(installed_paths: list[PurePosixPath]) -> list[str]:
     return sorted(shipped)
 
 
-def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Path) -> None:
+def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Path, platform: str) -> None:
     proof = mirror["inertness"]
     export = read_json(export_path)
     units = sorted(unit["name"] for unit in export["units"])
@@ -379,7 +379,7 @@ def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Pa
         with archive.extractfile(manifest_path.as_posix()) as stream:
             manifest = stream.read()
         json.loads(manifest, object_pairs_hook=reject_duplicates)
-    images = {PurePosixPath("sdk") / name for name in runtime_images(manifest).values()}
+    images = {PurePosixPath("sdk") / name for name in runtime_images(manifest, platform).values()}
     libraries = {path for path in installed_paths if path.parent == mirror / "lib"
                  and any(path.match(pattern) for pattern in LIBRARY_GLOBS)}
     image_paths = libraries | images
@@ -423,7 +423,7 @@ def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str,
         check_view_audio_receipt(read_json(trusted / "pulp-view-audio-archive.json"),
                                  descriptor, descriptor_sha256, view_audio_dir)
         check_view_audio_receipt(read_json(source_fetch_receipt), descriptor, descriptor_sha256, None)
-        check_mirror_install(installed["mirror"], archive, pin_root / descriptor["export_receipt"])
+        check_mirror_install(installed["mirror"], archive, pin_root / descriptor["export_receipt"], platform)
     except (InstallError, Mismatch, Unusable) as error:
         raise ValueError(str(error)) from error
 

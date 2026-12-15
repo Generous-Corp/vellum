@@ -29,10 +29,13 @@ The minimum CLI version provides the immutable-release verification commands
 required by the installer.
 
 Verified archive and release installation is currently exposed only through
-`install.sh` on the supported macOS target. `install.ps1` supports explicit
-`-LocalRoot` development installs only; its archive and release parameters fail
-closed before reading, downloading, extracting, or installing anything. This
-prevents PowerShell from becoming a second artifact-verification authority.
+`install.sh` on the supported macOS target. `install.ps1` installs explicit
+`-LocalRoot` development copies. Given `-Archive` and `-Checksums`, it runs
+`install_core.py verify-archive` beside it and then stops: it reports the
+verified archive and installs nothing, because activation is not yet available
+on Windows. Its release parameters fail closed before downloading anything.
+PowerShell parses no archive itself, so it never becomes a second
+artifact-verification authority.
 
 Each step runs only if the one before it succeeded, so a failed verification
 never reaches `sh`:

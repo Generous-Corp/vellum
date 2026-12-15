@@ -798,7 +798,7 @@ def validate_installed_phase3_browser(prefix: Path, root: Path,
 
 
 def validate_installed_mirror(
-    sdk_prefix: Path, root: Path, view_audio_archive: Path | None = None
+    sdk_prefix: Path, root: Path, target: str, view_audio_archive: Path | None = None
 ) -> dict[str, object]:
     """Build and run a consumer of the landed mirror's units from the package alone.
 
@@ -844,7 +844,7 @@ def validate_installed_mirror(
     consumer_output = run([str(consumer), origin], cwd=root).stdout.strip()
 
     manifest = sdk_prefix / RUNTIME_IMAGES_MANIFEST
-    images = runtime_images(manifest.read_bytes() if manifest.exists() else None)
+    images = runtime_images(manifest.read_bytes() if manifest.exists() else None, target)
     run([
         sys.executable, str(SUPPORT_ROOT / "graphics/tests/test_dawn_provider_topology.py"),
         str(consumer), str(sdk_prefix / "lib/libvellum-gpu.dylib"),
@@ -1111,7 +1111,7 @@ def validate(
         if native_claimed and not native_present:
             raise ValidationError("native command claims have no installed native backend")
         mirror_evidence = (
-            validate_installed_mirror(sdk_prefix, root, view_audio_archive)
+            validate_installed_mirror(sdk_prefix, root, verification["target"], view_audio_archive)
             if gpu_claimed else None
         )
         rmlui_evidence = (

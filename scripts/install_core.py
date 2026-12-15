@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-import fcntl
 import hashlib
 import json
 import os
@@ -324,6 +323,10 @@ class InstallError(RuntimeError):
 
 @contextmanager
 def prefix_lock(prefix: Path):
+    # Imported here: archive verification also runs on Windows, which has no
+    # fcntl. Installing into a prefix still requires it.
+    import fcntl
+
     prefix.mkdir(parents=True, exist_ok=True)
     lock_path = prefix / ".vellum-installer.lock"
     flags = os.O_CREAT | os.O_RDWR
@@ -606,15 +609,41 @@ RUNTIME_LOG_SHARED_STATE = "VELLUM_RUNTIME_LOG_SHARED_STATE=1"
 RUNTIME_COMPILE_DEFINITIONS = frozenset({RUNTIME_LOG_SHARED_STATE})
 
 
-def runtime_images(manifest: bytes | None) -> dict[str, str]:
+# Where each operating system installs a runtime image and how the file is
+# named: a Windows DLL is a RUNTIME artifact installed beside the binaries
+# that load it (bin/), without the lib prefix; elsewhere a shared library
+# lives in lib/. tools/mirror/VellumMirror.cmake installs to the same places.
+RUNTIME_IMAGE_LAYOUTS = {
+    "darwin": ("lib", "lib", ".dylib"),
+    "linux": ("lib", "lib", ".so"),
+    "windows": ("bin", "", ".dll"),
+}
+RUNTIME_IMAGE_UNITS = ("canvas", "foundation", "state-core")
+
+
+def runtime_image_layout(target: str) -> tuple[dict[str, str], str]:
+    """The path stem of each runtime image of a target, and its file suffix."""
+
+    layout = RUNTIME_IMAGE_LAYOUTS.get(target.partition("-")[0])
+    if layout is None:
+        raise InstallError(f"no runtime image layout for target {target!r}")
+    directory, prefix, suffix = layout
     stems = {
-        "provider": "lib/libvellum-skia-dawn-provider",
-        **{unit: f"mirror/lib/libvellum-mirror-{unit}"
-           for unit in ("canvas", "foundation", "state-core")},
+        "provider": f"{directory}/{prefix}vellum-skia-dawn-provider",
+        **{unit: f"mirror/{directory}/{prefix}vellum-mirror-{unit}"
+           for unit in RUNTIME_IMAGE_UNITS},
     }
+    return stems, suffix
+
+
+def runtime_images(manifest: bytes | None, target: str) -> dict[str, str]:
+    stems, suffix = runtime_image_layout(target)
     if manifest is None:
-        # SDKs built before the runtime image manifest used stable filenames.
-        return {name: f"{stem}.dylib" for name, stem in stems.items()}
+        # macOS SDKs built before the runtime image manifest used stable
+        # filenames; every other target has always written the manifest.
+        if suffix != ".dylib":
+            raise InstallError(f"a {target} SDK must carry its runtime image manifest")
+        return {name: f"{stem}{suffix}" for name, stem in stems.items()}
     try:
         images = json.loads(manifest)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -635,7 +664,7 @@ def runtime_images(manifest: bytes | None) -> dict[str, str]:
             and RUNTIME_LOG_SHARED_STATE not in images["compile_definitions"])
         or any(
             not isinstance(images[name], str)
-            or not re.fullmatch(rf"{re.escape(stem)}(?:-[0-9a-f]+)?\.dylib", images[name])
+            or not re.fullmatch(rf"{re.escape(stem)}(?:-[0-9a-f]+)?{re.escape(suffix)}", images[name])
             for name, stem in stems.items()
         )
     ):
@@ -662,7 +691,7 @@ def derived_capabilities(
         "vellum_png.py",
         "vellum_scenario.py",
     }.issubset(contents)
-    images = runtime_images(contents.get(f"sdk/{RUNTIME_IMAGES_MANIFEST}"))
+    images = runtime_images(contents.get(f"sdk/{RUNTIME_IMAGES_MANIFEST}"), target)
     native_host = all(f"sdk/{path}" in contents for path in (
         *NATIVE_HOST_FILES, *(images[name] for name in NATIVE_HOST_IMAGES),
     ))
@@ -1150,14 +1179,36 @@ def inspect_open_archive(
         raise InstallError(
             "SDK artifact must expose its packaged import/reimport backend"
         )
-    if (
-        capabilities["gpu_renderer"]
-        and metadata["target"] != "darwin-arm64"
-    ):
+    refused = refused_target_capabilities(metadata["target"], capabilities)
+    if refused:
         raise InstallError(
-            "native GPU application capability is currently darwin-arm64 only"
+            f"SDK artifact claims {', '.join(refused)}, "
+            f"which target {metadata['target']} does not provide"
         )
     return metadata, members
+
+
+# What an archive may claim on each target. The native application (the app
+# host, the authoring runtime and the commands built on them) is macOS only;
+# Linux and Windows archives carry the GPU renderer and the mirror for CMake
+# consumers. A target outside the table may claim neither.
+TARGET_CAPABILITIES = {
+    "darwin-arm64": frozenset({"gpu_renderer", "native_application"}),
+    "linux-x64": frozenset({"gpu_renderer"}),
+    "windows-x64": frozenset({"gpu_renderer"}),
+}
+
+
+def refused_target_capabilities(target: str, capabilities: dict) -> list[str]:
+    """The capabilities an archive claims that its target does not provide."""
+
+    allowed = TARGET_CAPABILITIES.get(target, frozenset())
+    claimed = []
+    if capabilities["gpu_renderer"]:
+        claimed.append("gpu_renderer")
+    if any(capabilities["targets"]["macos"]["commands"].values()):
+        claimed.append("native_application")
+    return [name for name in claimed if name not in allowed]
 
 
 def inspect_archive(archive: Path) -> tuple[dict[str, object], list[tarfile.TarInfo]]:
@@ -1779,6 +1830,35 @@ def cache_archive(prefix: Path, archive: Path, digest: str) -> Path:
     return destination
 
 
+def require_expected_release(
+    verification: dict[str, object],
+    expected_version: str | None,
+    expected_target: str | None,
+) -> None:
+    if expected_version is not None and verification["framework_version"] != expected_version:
+        raise InstallError(
+            "release asset framework version does not match the requested version"
+        )
+    if expected_target is not None and verification["target"] != expected_target:
+        raise InstallError(
+            "release asset target does not match the requested target"
+        )
+
+
+def verify_release_archive(
+    archive: Path,
+    checksums: Path,
+    *,
+    expected_version: str | None = None,
+    expected_target: str | None = None,
+) -> dict[str, object]:
+    """Verify an archive as install() would, without a prefix or its lock."""
+
+    verification = verify_archive_contract(archive, checksums)
+    require_expected_release(verification, expected_version, expected_target)
+    return {**verification, "status": "verified"}
+
+
 def install(
     archive: Path,
     checksums: Path,
@@ -1791,16 +1871,9 @@ def install(
     verification = verify_archive_contract(archive, checksums)
     actual = verification["sha256"]
     cached = cache_archive(prefix, archive, actual)
+    require_expected_release(verification, expected_version, expected_target)
     framework_version = verification["framework_version"]
     target = verification["target"]
-    if expected_version is not None and framework_version != expected_version:
-        raise InstallError(
-            "release asset framework version does not match the requested version"
-        )
-    if expected_target is not None and target != expected_target:
-        raise InstallError(
-            "release asset target does not match the requested target"
-        )
     install_id = (
         f"{framework_version}-{target}-{actual}"
     )
@@ -2037,6 +2110,13 @@ def parse_args() -> argparse.Namespace:
     install_parser.add_argument("--prefix", type=Path, required=True)
     install_parser.add_argument("--expected-version")
     install_parser.add_argument("--expected-target")
+    # Verification alone touches no prefix, so it also runs where the
+    # installer cannot activate an SDK (Windows).
+    verify_parser = subparsers.add_parser("verify-archive")
+    verify_parser.add_argument("--archive", type=Path, required=True)
+    verify_parser.add_argument("--checksums", type=Path, required=True)
+    verify_parser.add_argument("--expected-version")
+    verify_parser.add_argument("--expected-target")
     for name in ("verify-installed", "uninstall"):
         child = subparsers.add_parser(name)
         child.add_argument("--prefix", type=Path, required=True)
@@ -2047,6 +2127,16 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     try:
+        if args.command == "verify-archive":
+            result = verify_release_archive(
+                args.archive.resolve(),
+                args.checksums.resolve(),
+                expected_version=args.expected_version,
+                expected_target=args.expected_target,
+            )
+            print(json.dumps(result, sort_keys=True, separators=(",", ":"))
+                  if args.json else f"Verified {result['artifact']} for {result['target']}")
+            return 0
         prefix = validate_prefix(args.prefix)
         with prefix_lock(prefix):
             if (prefix / ".vellum-local-installing").exists():

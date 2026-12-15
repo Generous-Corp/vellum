@@ -600,6 +600,17 @@ endif()
 # Elsewhere each unit is one shared library holding every object of its
 # mirrored targets, and Skia-consuming units forward to the provider.
 set(VELLUM_MIRROR_INSTALL_DIR "mirror")
+# Where a runtime image installs. A Windows DLL is a RUNTIME artifact and goes
+# beside the binaries that load it (bin/, its import library in lib/); every
+# other platform installs shared libraries in lib/. runtime-images.json names
+# these paths, and install_core.py's RUNTIME_IMAGE_LAYOUTS reads them.
+if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    set(_vellum_runtime_image_dir "${CMAKE_INSTALL_BINDIR}")
+    set(_vellum_mirror_runtime_image_dir "${VELLUM_MIRROR_INSTALL_DIR}/bin")
+else()
+    set(_vellum_runtime_image_dir "${CMAKE_INSTALL_LIBDIR}")
+    set(_vellum_mirror_runtime_image_dir "${VELLUM_MIRROR_INSTALL_DIR}/lib")
+endif()
 set(_vellum_mirror_unit_libraries)
 set(_vellum_mirror_unit_images)
 if(_vellum_mirror_darwin)
@@ -862,10 +873,10 @@ endif()
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/runtime-images.json" CONTENT
 "{
   \"compile_definitions\": [\"VELLUM_RUNTIME_LOG_SHARED_STATE=1\"],
-  \"provider\": \"${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:vellum-skia-dawn-provider>\",
-  \"canvas\": \"${VELLUM_MIRROR_INSTALL_DIR}/lib/$<TARGET_FILE_NAME:$<TARGET_PROPERTY:vellum-mirror-canvas,VELLUM_MIRROR_IMAGE>>\",
-  \"foundation\": \"${VELLUM_MIRROR_INSTALL_DIR}/lib/$<TARGET_FILE_NAME:$<TARGET_PROPERTY:vellum-mirror-foundation,VELLUM_MIRROR_IMAGE>>\",
-  \"state-core\": \"${VELLUM_MIRROR_INSTALL_DIR}/lib/$<TARGET_FILE_NAME:$<TARGET_PROPERTY:vellum-mirror-state-core,VELLUM_MIRROR_IMAGE>>\"
+  \"provider\": \"${_vellum_runtime_image_dir}/$<TARGET_FILE_NAME:vellum-skia-dawn-provider>\",
+  \"canvas\": \"${_vellum_mirror_runtime_image_dir}/$<TARGET_FILE_NAME:$<TARGET_PROPERTY:vellum-mirror-canvas,VELLUM_MIRROR_IMAGE>>\",
+  \"foundation\": \"${_vellum_mirror_runtime_image_dir}/$<TARGET_FILE_NAME:$<TARGET_PROPERTY:vellum-mirror-foundation,VELLUM_MIRROR_IMAGE>>\",
+  \"state-core\": \"${_vellum_mirror_runtime_image_dir}/$<TARGET_FILE_NAME:$<TARGET_PROPERTY:vellum-mirror-state-core,VELLUM_MIRROR_IMAGE>>\"
 }
 ")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/runtime-images.json" DESTINATION "share/vellum")
@@ -976,7 +987,9 @@ endforeach()
 
 install(TARGETS ${_vellum_mirror_unit_libraries}
     EXPORT VellumMirrorTargets
-    LIBRARY DESTINATION "${VELLUM_MIRROR_INSTALL_DIR}/lib")
+    LIBRARY DESTINATION "${VELLUM_MIRROR_INSTALL_DIR}/lib"
+    RUNTIME DESTINATION "${_vellum_mirror_runtime_image_dir}"
+    ARCHIVE DESTINATION "${VELLUM_MIRROR_INSTALL_DIR}/lib")
 if(_vellum_mirror_unit_images)
     install(TARGETS ${_vellum_mirror_unit_images}
         LIBRARY DESTINATION "${VELLUM_MIRROR_INSTALL_DIR}/lib")
