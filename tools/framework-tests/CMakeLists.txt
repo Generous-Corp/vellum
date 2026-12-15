@@ -179,6 +179,14 @@ vellum_add_framework_test(render-surface-logic
 target_include_directories(vellum-framework-render-surface-logic-test PRIVATE
     "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
 
+# The render unit's runtime hooks name the GPU device layer's environment
+# variables with Vellum's prefix.
+vellum_add_framework_test(gpu-environment-variables
+    SOURCES gpu_environment_variables_test.cpp
+    UNITS Vellum::MirrorRender_2d)
+target_include_directories(vellum-framework-gpu-environment-variables-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+
 # SkpFrameCapture records a frame and serializes a .skp without a GPU.
 vellum_add_framework_test(skp-capture
     SOURCES skp_capture_test.cpp
