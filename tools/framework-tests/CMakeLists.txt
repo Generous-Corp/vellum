@@ -157,6 +157,14 @@ vellum_add_framework_test(render-surface-logic
 target_include_directories(vellum-framework-render-surface-logic-test PRIVATE
     "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
 
+# The render unit's runtime hooks name the GPU device layer's environment
+# variables with Vellum's prefix.
+vellum_add_framework_test(gpu-environment-variables
+    SOURCES gpu_environment_variables_test.cpp
+    UNITS Vellum::MirrorRender_2d)
+target_include_directories(vellum-framework-gpu-environment-variables-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+
 # SkpFrameCapture records a frame and serializes a .skp without a GPU.
 vellum_add_framework_test(skp-capture
     SOURCES skp_capture_test.cpp
@@ -1098,6 +1106,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         UNITS Vellum::MirrorFoundation)
     set_tests_properties(vellum.framework.child-process-input-session PROPERTIES TIMEOUT 120)
 
+    # Compiles its own copy of the durable file replacement so it can read the
+    # drive-cache flush counter the implementation keeps for tests.
+    vellum_add_framework_test(durable-file-replacement
+        SOURCES durable_file_replacement_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    target_sources(vellum-framework-durable-file-replacement-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/runtime/src/durable_file_replacement.cpp")
+    target_include_directories(vellum-framework-durable-file-replacement-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/runtime/src")
+
     # A live WKWebView driven by the main run loop, never placed in a window.
     vellum_add_framework_test(web-view
         SOURCES web_view_test.mm
@@ -1206,6 +1224,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         main_thread_timer_test.mm main_thread_shared_source_test.mm native_dialog_delivery_test.cpp
+        durable_file_replacement_test.cpp
         macos_accessibility_roles_test.mm macos_text_accessibility_test.mm
         macos_window_host_accessibility_test.mm
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
