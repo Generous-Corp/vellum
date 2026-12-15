@@ -1558,6 +1558,32 @@
         "236f6b2bc7ef341092b68fa76da8026f047c9e62"
       ],
       "framework_blob": "6568cc1c4c6b5de418c250ab46a4fe327df51f32",
+      "framework_path": "framework/core/view/include/vellum/view/midi_learn_menu.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/view/include/pulp/view/midi_learn_menu.hpp",
+      "pulp_commits": [
+        "6e0f081beabfdda4fd4ab9b3dd880d713385df11",
+        "6a66ffabbee19fc4506ef5a9047acc806a93edaf",
+        "1ab010ceb5328df34a07a9290dd7157406a75243"
+      ],
+      "framework_blob": "798a8d5745d0c034b3bab686f3f2577d85cbe154",
+      "reason": "Header the Linux and Windows view-core closures list."
+    },
+    {
+      "framework_path": "framework/core/view/src/midi_learn_menu.cpp",
+      "change": "added",
+      "target": "pulp-view-core",
+      "origin": "pulp",
+      "pulp_path": "core/view/src/midi_learn_menu.cpp",
+      "pulp_commits": [
+        "6e0f081beabfdda4fd4ab9b3dd880d713385df11",
+        "504ff1de985d661b9618d4718bf9558df884a12a",
+        "6a66ffabbee19fc4506ef5a9047acc806a93edaf",
+        "1ab010ceb5328df34a07a9290dd7157406a75243"
+      ],
+      "framework_blob": "ea23e942479b3ffe353863a112acbc2996f9f8a6",
       "platforms": [
         "linux-x64",
         "linux-arm64",
@@ -1812,6 +1838,7 @@
       "framework_blob": "a0ad01017257518a6e309024903601911c760995",
       "reason": "Header the Linux and Windows state-core closures list."
       "reason": "Instance hook registry the runtime unit compiles on Linux and Windows."
+      "reason": "Source the view-core unit compiles on Linux and Windows."
     }
   ]
 }
