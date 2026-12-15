@@ -1442,8 +1442,9 @@ jobs:
           # `trusted` could ever be reused: a successful first attempt of this
           # workflow in this repository, on a merge-queue ref or a push to
           # main, whose commit main now contains, started within 24 hours.
-          # `same_pr` (a queue entry's own pull-request head) and `other_pr`
-          # are measured, never trusted.
+          # `unlanded` (a queue or main run whose commit main does not contain,
+          # such as an ejected group), `same_pr` (a queue entry's own
+          # pull-request head) and `other_pr` are measured, never trusted.
           pr_head=""
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             pr_head="$(git rev-parse -q --verify "$GITHUB_SHA^2")" || pr_head=""
@@ -1464,7 +1465,7 @@ jobs:
           from datetime import datetime, timedelta, timezone
           path, repo, pr_head = sys.argv[1:4]
           now = datetime.now(timezone.utc)
-          found = {"trusted": "", "same_pr": "", "other_pr": ""}
+          found = {"trusted": "", "unlanded": "", "same_pr": "", "other_pr": ""}
           for line in open(path):
               r = json.loads(line)
               fresh = now - datetime.fromisoformat(r["created_at"].replace("Z", "+00:00")) <= timedelta(hours=24)
@@ -1476,8 +1477,8 @@ jobs:
               if queue or main:
                   landed = subprocess.run(["git", "merge-base", "--is-ancestor", r["head_sha"],
                                            "refs/remotes/origin/main"], capture_output=True).returncode == 0
-                  if landed:
-                      found["trusted"] = found["trusted"] or str(r["id"])
+                  tier = "trusted" if landed else "unlanded"
+                  found[tier] = found[tier] or str(r["id"])
               elif r["event"] == "pull_request":
                   tier = "same_pr" if pr_head and r["head_sha"] == pr_head else "other_pr"
                   found[tier] = found[tier] or str(r["id"])

@@ -185,6 +185,60 @@ class ShadowStepTests(unittest.TestCase):
         # Pull-request runs are measured in their own tiers, never trusted.
         self.assertIn('tier = "same_pr" if pr_head', self.step)
 
+    def tiers(self, candidates: list[dict], pr_head: str = "") -> dict:
+        """Run the step's own tier logic against a repository whose main has
+        one landed commit, beside one commit main never received."""
+        code = re.search(r"<<'PY'\n(.*?)\n\s*PY\n", self.step, re.S).group(1)
+        code = "\n".join(line[10:] if line.startswith(" " * 10) else line for line in code.splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "landed"], check=True)
+            landed = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            subprocess.run(git + ["update-ref", "refs/remotes/origin/main", landed], check=True)
+            subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "ejected"], check=True)
+            ejected = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            shas = {"landed": landed, "ejected": ejected}
+            rows = repo / "candidates.jsonl"
+            rows.write_text("".join(json.dumps(dict(c, head_sha=shas.get(c["head_sha"], c["head_sha"]))) + "\n"
+                                    for c in candidates))
+            out = subprocess.run(["python3", "-I", "-c", code, str(rows), "o/r", pr_head],
+                                 check=True, capture_output=True, text=True, cwd=repo).stdout
+        return {tier: value["run"] for tier, value in json.loads(out).items()}
+
+    @staticmethod
+    def candidate(run_id: int, **overrides) -> dict:
+        from datetime import datetime, timezone
+        row = {"id": run_id, "event": "merge_group", "path": ".github/workflows/gpu-macos.yml",
+               "conclusion": "success", "run_attempt": 1, "head_sha": "landed",
+               "head_branch": "gh-readonly-queue/main/pr-1-x", "repo": "o/r", "head_repo": "o/r",
+               "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        row.update(overrides)
+        return row
+
+    def test_a_landed_queue_receipt_is_trusted(self):
+        self.assertEqual(self.tiers([self.candidate(1)])["trusted"], "1")
+
+    def test_a_matching_receipt_from_an_unlanded_commit_is_never_trusted(self):
+        tiers = self.tiers([self.candidate(2, head_sha="ejected"),
+                            self.candidate(3, head_sha="0" * 40)])
+        self.assertEqual(tiers["trusted"], "")
+        self.assertEqual(tiers["unlanded"], "2")
+
+    def test_retried_stale_failed_or_foreign_receipts_are_ignored(self):
+        tiers = self.tiers([self.candidate(4, run_attempt=2),
+                            self.candidate(5, created_at="2020-01-01T00:00:00Z"),
+                            self.candidate(6, conclusion="failure"),
+                            self.candidate(7, head_repo="fork/r")])
+        self.assertTrue(all(run == "" for run in tiers.values()), tiers)
+
+    def test_pull_request_proofs_are_measured_apart(self):
+        tiers = self.tiers([self.candidate(8, event="pull_request", head_sha="a" * 40, head_branch="b"),
+                            self.candidate(9, event="pull_request", head_sha="c" * 40, head_branch="b")],
+                           pr_head="a" * 40)
+        self.assertEqual((tiers["trusted"], tiers["same_pr"], tiers["other_pr"]), ("", "8", "9"))
+
     def test_only_the_key_upload_reads_the_shadow_outputs(self):
         upload = "      - name: Upload the GPU test input key (shadow)\n"
         start = self.workflow.index(upload)
