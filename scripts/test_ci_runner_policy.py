@@ -1606,6 +1606,31 @@ def python_reach(entries: list[str]) -> set[str]:
     return found
 
 
+def generated_path_problems(root: Path, declared: list[dict]) -> list[str]:
+    """Declared generated paths that are not manifests of an indexed record.
+
+    A path whose platform is not indexed yet is accepted only while no file
+    exists at it (declared ahead of the record that adds it).
+    """
+    index = json.loads((root / "provenance/framework/platforms/index.json").read_text(encoding="utf-8"))
+    problems: list[str] = []
+    for entry in declared:
+        path = entry["path"]
+        match = re.fullmatch(r"provenance/framework/platforms/([a-z0-9-]+)/([a-z0-9-]+)\.json", path)
+        if match is None or match.group(2) == "record":
+            problems.append(f"{path}: not a unit manifest path")
+            continue
+        key, unit = match.groups()
+        if key not in index["platforms"]:
+            if (root / path).exists():
+                problems.append(f"{path}: manifest exists but platform {key} is not indexed")
+            continue
+        record = json.loads((root / index["platforms"][key]).read_text(encoding="utf-8"))
+        if unit not in [row["name"] for row in record["units"]]:
+            problems.append(f"{path}: {unit} is not a unit of {key}")
+    return problems
+
+
 class ReviewGeneratedPathsTests(unittest.TestCase):
     """The base config's generated paths must stay provable by the step they name."""
 
@@ -1616,15 +1641,48 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
         self.assertTrue(self.declared)
 
     def test_each_path_is_a_manifest_of_an_indexed_record(self) -> None:
-        index = json.loads((ROOT / "provenance/framework/platforms/index.json").read_text(encoding="utf-8"))
-        for entry in self.declared:
-            with self.subTest(path=entry["path"]):
-                match = re.fullmatch(r"provenance/framework/platforms/([a-z0-9-]+)/([a-z0-9-]+)\.json", entry["path"])
-                self.assertIsNotNone(match)
-                key, unit = match.groups()
-                self.assertNotEqual(unit, "record")
-                record = json.loads((ROOT / index["platforms"][key]).read_text(encoding="utf-8"))
-                self.assertIn(unit, [row["name"] for row in record["units"]])
+        self.assertEqual(generated_path_problems(ROOT, self.declared), [])
+
+    # The config is read from the base branch, so a platform's paths are declared
+    # in a pull request that lands before the record that adds its manifests.
+    # An unindexed platform is accepted only while no file exists at the path.
+
+    def tree(self, platforms: dict[str, str], files: list[str], units_in_record: bool = True) -> Path:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        base = root / "provenance/framework/platforms"
+        base.mkdir(parents=True)
+        (base / "index.json").write_text(json.dumps({"platforms": platforms}), encoding="utf-8")
+        for name in files:
+            target = root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            units = [] if name.endswith("/record.json") and not units_in_record else [{"name": "canvas"}]
+            target.write_text(json.dumps({"units": units}), encoding="utf-8")
+        return root
+
+    def test_an_unindexed_platform_with_no_manifest_is_a_pre_declaration(self) -> None:
+        root = self.tree({}, [])
+        declared = [{"path": "provenance/framework/platforms/linux-arm64/canvas.json"}]
+        self.assertEqual(generated_path_problems(root, declared), [])
+
+    def test_an_unindexed_platform_with_a_manifest_present_fails(self) -> None:
+        path = "provenance/framework/platforms/linux-arm64/canvas.json"
+        root = self.tree({}, [path])
+        self.assertEqual(len(generated_path_problems(root, [{"path": path}])), 1)
+
+    def test_an_indexed_platform_is_checked_as_before(self) -> None:
+        record = "provenance/framework/platforms/linux-arm64/record.json"
+        path = "provenance/framework/platforms/linux-arm64/canvas.json"
+        root = self.tree({"linux-arm64": record}, [record], units_in_record=False)
+        self.assertEqual(len(generated_path_problems(root, [{"path": path}])), 1)  # not a unit
+        root = self.tree({"linux-arm64": record}, [record, path])
+        self.assertEqual(generated_path_problems(root, [{"path": path}]), [])
+
+    def test_a_path_outside_the_record_layout_fails_even_when_unindexed(self) -> None:
+        root = self.tree({}, [])
+        for path in ("provenance/framework/platforms/linux-arm64/sub/canvas.json",
+                     "provenance/framework/platforms/linux-arm64/record.json"):
+            self.assertEqual(len(generated_path_problems(root, [{"path": path}])), 1, path)
 
     def test_the_proof_step_downloads_and_compares_the_pulp_export(self) -> None:
         doc = load_workflow_strict((WORKFLOWS / "provenance.yml").read_text(encoding="utf-8"))
