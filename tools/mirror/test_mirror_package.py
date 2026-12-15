@@ -482,6 +482,16 @@ class MirrorPackagePlanTest(unittest.TestCase):
         self.fixture.write_receipt()
         self.assertRefused("neither mirrored nor a recipe target")
 
+    def test_a_visual_studio_utility_target_in_a_link_list_is_not_a_mirror_dependency(self) -> None:
+        # A Windows export names ZERO_CHECK in every target's link list; it builds nothing.
+        self.fixture.closure["targets"][0]["link_targets"] = ["ZERO_CHECK"]
+        self.fixture.write_receipt()
+        self.fixture.plan()
+        # The control: a different unknown name is still refused.
+        self.fixture.closure["targets"][0]["link_targets"] = ["ZERO_CHECK_NOT"]
+        self.fixture.write_receipt()
+        self.assertRefused("neither mirrored nor a recipe target")
+
     def test_recipe_link_target_no_closure_pins_is_refused(self) -> None:
         # yaml-cpp has a recipe, but no closure pins it, so there is nothing to build it from.
         self.fixture.closure["targets"][0]["link_targets"] = ["yaml-cpp"]
@@ -1481,6 +1491,15 @@ class FrameworkTransferTest(unittest.TestCase):
             (root / mp.FRAMEWORK_TRANSFER).parent.mkdir(parents=True)
             (root / mp.FRAMEWORK_TRANSFER).write_text(json.dumps(record), encoding="utf-8")
             self.assertEqual(mp.verify_framework_identity(root, "provenance/mirror/receipts/r.json", receipt), 2)
+            (root / "framework/.DS_Store").write_bytes(b"finder\n")
+            (root / "framework/._a.cpp").write_bytes(b"appledouble\n")
+            self.assertEqual(mp.verify_framework_identity(root, "provenance/mirror/receipts/r.json", receipt), 2)
+            # A tracked Finder file is not ignored: it is a file outside the recorded set.
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "-f", "framework/.DS_Store"], check=True)
+            with self.assertRaisesRegex(mp.PlanError, "holds files its file set"):
+                mp.verify_framework_identity(root, "provenance/mirror/receipts/r.json", receipt)
+            subprocess.run(["git", "-C", str(root), "rm", "-q", "--cached", "framework/.DS_Store"], check=True)
             with self.assertRaisesRegex(mp.PlanError, "newest receipt"):
                 mp.verify_framework_identity(root, "provenance/mirror/receipts/other.json", receipt)
             self.assertEqual(mp.framework_native_edits(root), [])
@@ -1870,7 +1889,7 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.temporary.cleanup()
 
     def write_record(self, extra_sources: list[str] | None = None, edit_options=None,
-                     record_platform: str = "linux-x64", **overrides) -> dict:
+                     record_platform: str = "linux-x64", link_audio: bool = False, **overrides) -> dict:
         system, processor = mp.platform_closures.IDENTITIES[record_platform]
         closure = json.loads(json.dumps(self.fixture.closure))
         options = {"CMAKE_SYSTEM_NAME": system, "CMAKE_SYSTEM_PROCESSOR": processor, "CMAKE_BUILD_TYPE": "Release",
@@ -1881,6 +1900,7 @@ class PlatformRecordPlanTest(unittest.TestCase):
             edit_options(options)
         closure["configure"] = {"options": options, "identity": identity}
         closure["targets"][0]["sources"] += extra_sources or []
+        closure["targets"][0]["link_targets"] += ["pulp-view-audio"] if link_audio else []
         root = self.fixture.repo / f"provenance/framework/platforms/{record_platform}"
         root.mkdir(parents=True, exist_ok=True)
         (root / "foundation.json").write_text(json.dumps(closure), encoding="utf-8")
@@ -1930,6 +1950,24 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.assertEqual(plan["closures"], ["provenance/framework/platforms/linux-x64/foundation.json"])
         sources = self.sources(plan)
         self.assertEqual(sources.count(self.planned(self.LINUX_HOST)), 1)  # once, though closure and row both name it
+
+    def test_a_nonmac_closure_carrying_the_view_audio_target_is_refused(self) -> None:
+        # A view-core source whose name looks like audio is still view-core's.
+        self.write_record(["core/view/src/midi_learn_menu.cpp", "core/view/src/widgets/visualizers.cpp"])
+        mp.platform_closures.load_record(self.fixture.repo, "linux-x64")
+        self.write_record(link_audio=True)
+        with self.assertRaisesRegex(mp.platform_closures.RecordError, "carries pulp-view-audio"):
+            mp.platform_closures.load_record(self.fixture.repo, "linux-x64")
+
+    def test_the_recorded_view_core_closures_carry_no_view_audio(self) -> None:
+        repo = HERE.parents[1]
+        receipt = sorted((repo / "provenance/mirror/closures").iterdir())[-1]
+        for path in (repo / "provenance/framework/platforms/linux-x64/view-core.json", receipt / "view-core.json"):
+            with self.subTest(path=path.relative_to(repo).as_posix()):
+                closure = json.loads(path.read_text(encoding="utf-8"))
+                self.assertIn("pulp-view-core", [target["name"] for target in closure["targets"]])
+                self.assertFalse(mp.platform_closures.carries_view_audio(closure))
+        mp.platform_closures.load_record(repo, "linux-x64")
 
     def test_platform_only_closure_source_gets_its_recorded_compile_options(self) -> None:
         source = "framework/core/runtime/src/linux_only.cpp"
@@ -3758,6 +3796,16 @@ class IOSAUv3IntegrationLayoutTest(unittest.TestCase):
         self.assertIn("VellumAUv3EditorController", integration_source.read_text())
 
 
+class FrameworkOverloadCallTest(unittest.TestCase):
+    """gcc rejects a bare `{}` as ambiguous between const path& and const DesignDirectory&; clang accepts it."""
+
+    def test_no_read_contained_asset_call_passes_a_bare_braced_directory(self) -> None:
+        offenders = []
+        for path in sorted((HERE.parent.parent / "framework/core/view").rglob("*.[ch]pp")):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if re.search(r"read_contained_asset\([^;]*,\s*\{\}\s*[,)]", line):
+                    offenders.append(f"{path.relative_to(HERE.parent.parent)}:{number}")
+        self.assertEqual(offenders, [])
 class LfWritesOnWindowsTest(unittest.TestCase):
     """A text-mode write on Windows turns LF into CRLF; the pinned CHOC bytes are LF."""
 
