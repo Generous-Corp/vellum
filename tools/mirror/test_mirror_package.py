@@ -3824,7 +3824,8 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
 
     def test_control_a_table_without_a_row_is_reported(self) -> None:
         table = dict(mp.PLATFORM_BUILD_INFO_VERSIONS)
-        dropped = next(iter(table))
+        record = sorted((HERE.parent.parent / "provenance/framework/platforms").glob("*/record.json"))[0]
+        dropped = json.loads(record.read_text(encoding="utf-8"))["pulp_sha"]
         del table[dropped]
         self.assertTrue(any(dropped in line for line in self.missing_rows(table)))
 
