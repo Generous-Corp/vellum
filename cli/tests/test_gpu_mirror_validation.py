@@ -108,6 +108,37 @@ class GpuMirrorValidation(unittest.TestCase):
                 self.assertFalse((sdk / absent).exists(), absent)
             self.assertFalse((root / "work/extracted/ui").exists())
 
+    def test_the_minimal_scene_consumer_builds_and_runs_against_the_package(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "archive").mkdir()
+            archive = gpu_archive(root / "archive", "windows-x64", files=MIRROR_FILES)
+            consumer = runpy.run_path(str(CONSUMER))
+            toolchain = FakeToolchain()
+            toolchain.install(consumer["validate_installed_mirror"].__globals__)
+            (root / "work").mkdir()
+            consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
+            self.assertIn(["cmake", "--build", str(root / "work/consumer-build"), "--config", "Release",
+                           "--parallel"], toolchain.commands)
+            self.assertIn(["ctest", "--test-dir", str(root / "work/consumer-build"), "-C", "Release",
+                           "--output-on-failure"], toolchain.commands)
+
+    def test_a_package_that_names_the_source_checkout_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "archive").mkdir()
+            checkout = root / "checkout"
+            checkout.mkdir()
+            leak = f"# Vellum::Gpu from {checkout.resolve()}/build\n".encode()
+            archive = gpu_archive(root / "archive", "linux-x64",
+                                  files={**MIRROR_FILES, "sdk/lib/cmake/Vellum/VellumTargets.cmake": leak})
+            consumer = runpy.run_path(str(CONSUMER))
+            FakeToolchain().install(consumer["validate_installed_mirror"].__globals__)
+            (root / "work").mkdir()
+            with self.assertRaisesRegex(consumer["ValidationError"], "forbidden source checkout"):
+                consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work",
+                                                    None, checkout)
+
     def test_a_gpu_mirror_sdk_claiming_application_commands_is_refused(self):
         consumer = runpy.run_path(str(CONSUMER))
         claims = {"gpu_renderer": True, "targets": {

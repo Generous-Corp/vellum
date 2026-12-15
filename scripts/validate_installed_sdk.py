@@ -23,7 +23,7 @@ from install_core import InstallError
 from sdk_installed_consumer import (
     ValidationError, run, validate_gpu_mirror_sdk, validate_installed_mirror,
 )
-from sdk_release_matrix import assess_sdk, read_json, reject_duplicates, RECEIPTS
+from sdk_release_matrix import assess_sdk, reject_duplicates, RECEIPTS
 from sdk_target_profile import PROFILES
 from verify_sdk_artifact import (
     payload_contamination_findings,
@@ -893,7 +893,8 @@ def validate(
     if profile is not None and not profile.application and verification["claims"]["gpu_renderer"]:
         # A GPU + mirror SDK has no native application to install and drive.
         with tempfile.TemporaryDirectory(prefix="vellum-sterile-consumer-") as temporary_text:
-            return validate_gpu_mirror_sdk(verification, archive, Path(temporary_text), view_audio_archive)
+            return validate_gpu_mirror_sdk(verification, archive, Path(temporary_text), view_audio_archive,
+                                           forbid_path)
     if require_gpu_claims:
         missing = missing_release_claims(verification.get("claims"))
         if missing:

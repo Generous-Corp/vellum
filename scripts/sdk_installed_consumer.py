@@ -172,13 +172,16 @@ def validate_installed_mirror(
 
 
 def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
-                            view_audio_archive: Path | None = None) -> dict[str, object]:
-    """Validate a verified GPU + mirror SDK through its installed CMake consumer.
+                            view_audio_archive: Path | None = None,
+                            forbid_path: Path | None = None) -> dict[str, object]:
+    """Validate a verified GPU + mirror SDK through its installed CMake consumers.
 
     The installer core extracts the archive it verified (and re-verifies it
     while extracting); nothing is activated, so no shell or file lock is
     needed. The SDK must claim the GPU renderer and nothing of the native or
-    web application, and its CMake package must export Vellum::Gpu.
+    web application, and its relocatable CMake package must export
+    Vellum::Gpu. The minimal scene consumer and the mirror's consumer build
+    and run against it.
     """
 
     claims = verification["claims"]
@@ -196,15 +199,29 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
                              for path in sorted((sdk_prefix / "lib/cmake/Vellum").glob("*.cmake")))
     if "Vellum::Gpu" not in package_text:
         raise ValidationError("GPU + mirror SDK does not export Vellum::Gpu from its CMake package")
+    if forbid_path and str(forbid_path.resolve()) in package_text:
+        raise ValidationError("installed CMake package refers to the forbidden source checkout")
     images = runtime_images((sdk_prefix / RUNTIME_IMAGES_MANIFEST).read_bytes(), verification["target"])
     if missing := sorted(path for path in images.values() if not (sdk_prefix / path).is_file()):
         raise ValidationError(f"GPU + mirror SDK lacks the runtime images its manifest names: {missing}")
+    consumer_source, consumer_build = root / "consumer-source", root / "consumer-build"
+    shutil.copytree(SUPPORT_ROOT / "apps/minimal-scene", consumer_source)
+    run(["cmake", "-S", str(consumer_source), "-B", str(consumer_build), f"-DCMAKE_PREFIX_PATH={sdk_prefix}",
+         "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE", "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
+         "-DCMAKE_BUILD_TYPE=Release"], cwd=root)
+    run(["cmake", "--build", str(consumer_build), "--config", "Release", "--parallel"], cwd=root)
+    run(["ctest", "--test-dir", str(consumer_build), "-C", "Release", "--output-on-failure"], cwd=root,
+        env=runtime_search_environment(sdk_prefix, images.values()))
     mirror = validate_installed_mirror(sdk_prefix, root, verification["target"], view_audio_archive)
     checks = {
         "checksum_and_payload_manifest": True,
         "artifact_contamination_scan": verification["contamination_free"],
         "extracted_without_activation": True,
         "installed_gpu_package": True,
+        "relocatable_cmake_package": True,
+        "sterile_consumer_configure": True,
+        "sterile_consumer_build": True,
+        "sterile_consumer_test": True,
         "installed_mirror_consumer": mirror["consumer_ran"],
         "installed_mirror_phase6_debts_inert": mirror["inertness"]["inert"],
         "installed_mirror_single_skia_provider": mirror["two_providers_refused"],
