@@ -9,6 +9,7 @@
 #import <CoreFoundation/CoreFoundation.h>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <thread>
@@ -159,6 +160,60 @@ FRAMEWORK_TEST(posting_races_with_destruction_safely) {
         CHECK(ran == at_destroy); // nothing runs after the scope is gone
         CHECK(!handle.post([] {}));
     }
+}
+
+FRAMEWORK_TEST(a_nested_run_loop_in_one_scopes_task_still_runs_another_scopes_posts) {
+    MainThreadScope first;
+    MainThreadScope second;
+    bool second_ran = false;
+    bool first_finished = false;
+    // Both scopes have work before the source fires, so one pass sees both.
+    first.post([&] {
+        // A modal loop (menu tracking, a dialog) that ends when the second
+        // scope's task has run.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (!second_ran && std::chrono::steady_clock::now() < deadline)
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+        first_finished = true;
+    });
+    second.post([&] { second_ran = true; });
+    spin(0.5);
+    CHECK(first_finished);
+    CHECK(second_ran);
+}
+
+FRAMEWORK_TEST(the_shared_source_gives_back_its_pending_storage_with_the_last_scope) {
+    CHECK(detail::main_thread_source_count() == 0);
+    {
+        std::vector<std::unique_ptr<MainThreadScope>> scopes;
+        for (int i = 0; i < 100; ++i) {
+            scopes.push_back(std::make_unique<MainThreadScope>());
+            scopes.back()->post([] {});
+        }
+        CHECK(detail::main_thread_pending_capacity() >= 100);
+        // Destroyed with their posts still pending, so the list is never drained.
+    }
+    CHECK(detail::main_thread_source_count() == 0);
+    CHECK(detail::main_thread_pending_capacity() == 0);
+}
+
+FRAMEWORK_TEST(a_task_that_destroys_the_last_scope_completes) {
+    auto scope = std::make_unique<MainThreadScope>();
+    bool completed = false;
+    MainThreadScope* raw = scope.get();
+    raw->post([&] {
+        scope.reset(); // the last scope goes while its own task is running
+        completed = true;
+    });
+    spin();
+    CHECK(completed);
+    CHECK(detail::main_thread_source_count() == 0);
+    // A new scope starts a fresh source and still runs posts.
+    MainThreadScope again;
+    bool ran = false;
+    again.post([&] { ran = true; });
+    spin();
+    CHECK(ran);
 }
 
 } // namespace
