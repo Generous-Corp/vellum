@@ -46,10 +46,10 @@ class WindowsExportsTest(unittest.TestCase):
         self.assertEqual(text, we.render_def("unit-image", functions, data))
 
     def test_a_unit_over_the_export_limit_is_refused_not_truncated(self) -> None:
-        names = {f"?f{index}@@YAXXZ" for index in range(we.EXPORT_LIMIT + 1)}
+        names = {f"?f{index}@@YAXXZ" for index in range(we.EXPORT_LIMIT)}
         with self.assertRaises(ValueError):
             we.render_def("big", names, set())
-        we.render_def("fits", set(list(names)[:we.EXPORT_LIMIT]), set())
+        we.render_def("fits", set(list(names)[:we.EXPORT_LIMIT - we.ANCHOR_EXPORTS]), set())
 
     def test_an_empty_listing_exports_nothing(self) -> None:
         # Control: this is what WINDOWS_EXPORT_ALL_SYMBOLS gave an image with no objects of its own.

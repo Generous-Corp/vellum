@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 EXPORT_LIMIT = 65535
+ANCHOR_EXPORTS = 1
 
 # A defined external symbol: `007 00000000 SECT3  notype ()    External     | name (demangled)`.
 SYMBOL = re.compile(
@@ -53,9 +54,12 @@ def parse_symbols(dump: str) -> tuple[set[str], set[str]]:
 
 def render_def(library: str, functions: set[str], data: set[str]) -> str:
     """The .def text: sorted, so the file is a pure function of the symbols."""
-    total = len(functions) + len(data)
-    if total > EXPORT_LIMIT:
-        raise ValueError(f"{library}: {total} exports exceed the {EXPORT_LIMIT} a DLL can hold")
+    total = len(functions | data)
+    # One slot is held back for vellum_mirror_forwarding_anchor, which
+    # unit_anchor.cpp exports with dllexport outside this list.
+    if total > EXPORT_LIMIT - ANCHOR_EXPORTS:
+        raise ValueError(f"{library}: {total} exports exceed the {EXPORT_LIMIT - ANCHOR_EXPORTS} "
+                         f"a DLL can hold beside its anchor")
     lines = [f"LIBRARY {library}", "EXPORTS"]
     lines += [f"    {name}" for name in sorted(functions)]
     lines += [f"    {name} DATA" for name in sorted(data - functions)]
@@ -84,7 +88,8 @@ def main(argv: list[str]) -> int:
         functions |= found_functions
         data |= found_data
     text = render_def(args.library, functions, data)
-    args.output.write_text(text, encoding="utf-8", newline="\n")
+    with args.output.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
     print(f"{args.library}: {len(functions)} functions, {len(data - functions)} data exports")
     return 0
 
