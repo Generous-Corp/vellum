@@ -1435,6 +1435,16 @@
       "reason": "Source scope for pulp-render on Linux x64 and arm64."
     },
     {
+      "framework_path": "framework/core/view/platform/linux/x11_resize_echo.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "Serial arithmetic that drops a stale ConfigureNotify echo of an earlier set_size(), so the X11 editor host keeps the latest size. Behaviour taken from Pulp's legacy Linux host."
+    },
+    {
       "framework_path": "framework/core/platform/include/vellum/platform/test_visibility.hpp",
       "change": "added",
       "target": null,
@@ -1507,16 +1517,6 @@
         "windows-arm64"
       ],
       "reason": "Instance hook registry the runtime unit compiles on every platform, as Pulp's core/runtime/CMakeLists.txt does."
-    },
-    {
-      "framework_path": "framework/core/view/platform/linux/x11_resize_echo.hpp",
-      "change": "added",
-      "target": null,
-      "origin": "native",
-      "pulp_path": null,
-      "pulp_commits": [],
-      "framework_blob": null,
-      "reason": "Serial arithmetic that drops a stale ConfigureNotify echo of an earlier set_size(), so the X11 editor host keeps the latest size. Behaviour taken from Pulp's legacy Linux host."
     }
   ]
 }
