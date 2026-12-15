@@ -121,8 +121,7 @@ if(VELLUM_RMLUI_IOS_METAL_RUNTIME_TEST)
     if(_vellum_ios_sdk MATCHES "simulator")
     add_test(NAME vellum.rmlui.metal-ios-runtime
         COMMAND /bin/sh "${CMAKE_CURRENT_LIST_DIR}/run_ios_sim.sh"
-            "$<TARGET_BUNDLE_DIR:vellum-rmlui-metal-ios-runtime>"
-            "${_vellum_rmlui_rmlui_src}" "${vellum_root}/rmlui/tests/fixtures")
+            "$<TARGET_BUNDLE_DIR:vellum-rmlui-metal-ios-runtime>")
     set_tests_properties(vellum.rmlui.metal-ios-runtime PROPERTIES SKIP_RETURN_CODE 77)
     endif()
     add_dependencies(vellum-rmlui-metal-ios-compile vellum-rmlui-metal-ios-runtime)
@@ -193,8 +192,7 @@ if(VELLUM_RMLUI_IOS_METAL_NEGATIVE_CONTROL)
     add_test(NAME vellum.rmlui.metal-ios-runtime-control
         COMMAND /bin/sh "${CMAKE_CURRENT_LIST_DIR}/run_ios_sim_negative_control.sh"
             "${CMAKE_CURRENT_LIST_DIR}/run_ios_sim.sh"
-            "$<TARGET_BUNDLE_DIR:vellum-rmlui-metal-ios-runtime-control>"
-            "${_vellum_rmlui_rmlui_src}" "${vellum_root}/rmlui/tests/fixtures")
+            "$<TARGET_BUNDLE_DIR:vellum-rmlui-metal-ios-runtime-control>")
     set_tests_properties(vellum.rmlui.metal-ios-runtime-control PROPERTIES
         SKIP_RETURN_CODE 77)
     endif()

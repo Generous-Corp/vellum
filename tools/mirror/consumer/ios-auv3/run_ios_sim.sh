@@ -22,11 +22,12 @@ for rt in sorted(d):
 [ -n "${udid:-}" ] || { echo "skip: no available iOS simulator device"; exit 77; }
 xcrun simctl boot "$udid" 2>/dev/null || true
 xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1 || { echo "skip: simulator failed to boot"; exit 77; }
-# Spawn the bundle's executable in the simulator rather than installing the
-# app: installd refuses an unsigned bundle built by the Xcode generator with
-# "Missing bundle ID" even though its Info.plist names one. The test needs no
-# app lifecycle, and the executable finds its metallib beside itself.
-exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist" 2>/dev/null) \
-    && [ -n "$exe" ] && [ -x "$app/$exe" ] \
-    || { echo "error: no executable named by $app/Info.plist"; exit 1; }
-xcrun simctl spawn "$udid" "$app/$exe" "$@"
+bid=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist" 2>/dev/null) \
+    || { echo "error: no CFBundleIdentifier in $app"; exit 1; }
+[ -n "$bid" ] || { echo "error: empty CFBundleIdentifier in $app"; exit 1; }
+# Install the complete bundle so the simulator owns the executable and every
+# resource under Resources. Passing the host build path to simctl spawn makes
+# the process run outside the simulator and hides missing bundle resources.
+xcrun simctl install "$udid" "$app" \
+    || { echo "error: simctl install failed for $app"; exit 1; }
+xcrun simctl launch --console-pty --wait-for-exit "$udid" "$bid" "$@"
