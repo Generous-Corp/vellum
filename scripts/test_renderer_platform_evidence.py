@@ -54,19 +54,38 @@ class RowsAgainstEvidenceTest(unittest.TestCase):
         self.commit = self.evidence["builder"]["commit"]
         self.install()
 
-    def test_live_registry_retains_the_existing_renderer_rows(self) -> None:
-        # Exercise the committed files, independent of fixtures with iOS inputs.
+    def test_live_registry_covers_both_ios_rows(self) -> None:
+        ios = {"ios-device-arm64", "ios-simulator-arm64"}
         expected = {"linux-x64", "linux-arm64", "windows-x64", "windows-arm64",
-                    "android-arm64-v8a", "android-x86_64"}
+                    "android-arm64-v8a", "android-x86_64"} | ios
         self.assertEqual(set(evidence.PLATFORM_ASSETS), expected)
         self.assertEqual(evidence.platform_keys(ROOT), expected | {"macos-arm64"})
         pinned = json.loads((ROOT / evidence.EVIDENCE).read_text())
         self.assertEqual(set(pinned["platforms"]), expected)
         for key, record in pinned["platforms"].items():
             with self.subTest(key=key):
-                self.assertNotIn("attestation", record)
+                self.assertEqual("attestation" in record, key in ios)
         lock = json.loads((ROOT / drift.LOCK).read_text())
         self.assertEqual(set(lock["platforms"]), expected | {"macos-arm64"})
+        self.assertEqual(lock["platforms"]["ios-simulator-arm64"]["archive_root"],
+                         "build/ios-gpu/lib/Release/simulator-arm64")
+
+    def test_ios_digest_changes_are_refused(self) -> None:
+        lock = json.loads((ROOT / drift.LOCK).read_text())
+        pinned = (ROOT / evidence.EVIDENCE).read_text()
+        keys = evidence.platform_keys(ROOT)
+        for key in ("ios-device-arm64", "ios-simulator-arm64"):
+            row = lock["platforms"][key]
+            for values, name, label in ((row, "sha256", "asset"),
+                                        (row["archives"], "libskia.a", "libskia.a")):
+                with self.subTest(key=key, name=name):
+                    digest = values[name]
+                    values[name] = self.flip(digest)
+                    problems = []
+                    evidence.check_rows(lock, pinned, keys, drift.LOCK, problems)
+                    values[name] = digest
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn(f"{key} {label} digest", problems[0])
 
     # -- helpers ---------------------------------------------------------
     def corrected(self) -> dict:

@@ -58,6 +58,8 @@ BUILD_WORKFLOW = ".github/workflows/build-skia.yml"
 # The skia-builder asset each lock key is published as. A row naming another
 # platform's asset (swapped rows) differs from this table.
 PLATFORM_ASSETS = {
+    "ios-device-arm64": "skia-build-ios-device-arm64-gpu-release.zip",
+    "ios-simulator-arm64": "skia-build-ios-simulator-arm64-x86_64-gpu-release.zip",
     "linux-x64": "skia-build-linux-x64-gpu-release.zip",
     "linux-arm64": "skia-build-linux-arm64-gpu-release.zip",
     "windows-x64": "skia-build-win-x64-gpu-release.zip",
@@ -73,7 +75,7 @@ SEPARATE_ATTESTATION_PLATFORMS = frozenset({"ios-device-arm64", "ios-simulator-a
 def platform_keys(root: Path) -> set[str]:
     """The keys cmake/VellumSkiaDawnPlatform.cmake can select."""
     text = (root / PLATFORM_FILE).read_text(encoding="utf-8")
-    return set(re.findall(r'set\(_key "([a-z0-9_-]+)"\)', text))
+    return set(re.findall(r'set\(_(?:ios_)?key "([a-z0-9_-]+)"\)', text))
 
 
 def sha256_hex(data: bytes) -> str:
