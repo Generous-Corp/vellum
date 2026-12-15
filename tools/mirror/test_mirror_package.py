@@ -3870,5 +3870,26 @@ class IOSAUv3IntegrationLayoutTest(unittest.TestCase):
         self.assertIn("VellumAUv3EditorController", integration_source.read_text())
 
 
+class LfWritesOnWindowsTest(unittest.TestCase):
+    """A text-mode write on Windows turns LF into CRLF; the pinned CHOC bytes are LF."""
+
+    def test_a_patched_header_is_written_with_lf(self) -> None:
+        real = Path.write_text
+
+        def windows_write_text(self, data, encoding=None, errors=None, newline=None):
+            if newline is None:
+                data = data.replace("\n", "\r\n")
+            return real(self, data, encoding=encoding, errors=errors, newline=newline)
+
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(Path, "write_text", windows_write_text):
+            root = Path(temporary)
+            header = root / mp.CHOC_JSON_HEADER
+            header.parent.mkdir(parents=True)
+            real(header, "prefix\n" + mp.CHOC_JSON_BEFORE + "\nsuffix\n", encoding="utf-8", newline="\n")
+            mp.apply_patch("choc", "json-positive-exponent", root)
+            self.assertIn(mp.CHOC_JSON_AFTER.encode(), header.read_bytes())
+            self.assertNotIn(b"\r", header.read_bytes())
+
+
 if __name__ == "__main__":
     unittest.main()
