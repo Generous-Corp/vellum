@@ -311,6 +311,14 @@ BUILD_INFO_INPUTS = {
     "20261107-f0ac0a4ff392": {"version": "1.88.0"},
 }
 
+# A platform record is exported at its own Pulp commit, so its build-info
+# header carries that commit's SDK version, not the receipt's. The closure
+# digest proves each entry: a wrong version fails the digest check.
+PLATFORM_BUILD_INFO_VERSIONS = {
+    "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d": "1.288.3",
+    "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8": "1.294.3",
+}
+
 # Pulp's CHOC standards patch, re-expressed: the JSON number parser accepts a
 # positive exponent sign. Proved by the closure digest of choc_JSON.h.
 CHOC_QUICKJS_HEADER = "choc/javascript/choc_javascript_QuickJS.h"
@@ -748,7 +756,7 @@ def apply_choc_v8_patch(root: Path) -> None:
     text = text.replace(CHOC_V8_ITERATE_BEFORE, CHOC_V8_ITERATE_AFTER, 1)
     if text == original or "Utf8LengthV2 (isolate)" not in text or CHOC_V8_ITERATE_AFTER not in text:
         raise PlanError("choc V8 compatibility patch did not match reviewed source")
-    header.write_text(text, encoding="utf-8")
+    header.write_text(text, encoding="utf-8", newline="\n")
 
 
 # Pulp's CHOC file watcher lifetime patch (pulp_patch_choc_file_watcher):
@@ -792,7 +800,7 @@ def apply_choc_file_watcher_patch(root: Path) -> None:
             raise PlanError("choc file watcher lifetime patch no longer matches the expected source")
         text = text.replace(before, after)
     if text != original:
-        header.write_text(text, encoding="utf-8")
+        header.write_text(text, encoding="utf-8", newline="\n")
 
 
 # An unresolvable import makes choc's loadStaticModule return an empty
@@ -888,7 +896,7 @@ def apply_choc_v8_module_patch(root: Path) -> None:
             raise PlanError("choc V8 module resolution patch no longer matches the expected source")
         text = text.replace(before, after)
     if text != original:
-        header.write_text(text, encoding="utf-8")
+        header.write_text(text, encoding="utf-8", newline="\n")
 
 
 # These configure-time edits are replayed when the closure pins the edited
@@ -996,7 +1004,7 @@ def apply_patch(name: str, patch: str, root: Path) -> None:
         return
     if text.count(CHOC_JSON_BEFORE) != 1:
         raise PlanError("choc JSON exponent parser no longer matches the expected source")
-    header.write_text(text.replace(CHOC_JSON_BEFORE, CHOC_JSON_AFTER), encoding="utf-8")
+    header.write_text(text.replace(CHOC_JSON_BEFORE, CHOC_JSON_AFTER), encoding="utf-8", newline="\n")
 
 
 def dependency_source_dir(name: str, root: Path) -> Path:
@@ -1603,6 +1611,8 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
                 inputs = BUILD_INFO_INPUTS.get(receipt["export_id"])
                 if not inputs:
                     raise PlanError(f"no build-info inputs are recorded for export {receipt['export_id']}")
+                if "build_info_version" in receipt:
+                    inputs = {**inputs, "version": receipt["build_info_version"]}
                 template = read_producer(repo, "core/runtime/include/pulp/runtime/build_info.hpp.in")
                 normalized = render_build_info(template, receipt, inputs["version"], config, BUILD_TIMESTAMP_PLACEHOLDER)
                 if (row.get("normalization") or {}).get("build_timestamp") != BUILD_TIMESTAMP_PLACEHOLDER:
@@ -1615,7 +1625,7 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
                 target = build_info_dir / ("vellum" if transferred(repo) else "pulp") / "runtime/build_info.hpp"
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if not target.is_file() or target.read_text(encoding="utf-8") != rendered:
-                    target.write_text(rendered, encoding="utf-8")
+                    target.write_text(rendered, encoding="utf-8", newline="\n")
             elif prelude:
                 producer = mirrored(repo, "core/view/cmake/PulpViewJsPreludes.cmake")
                 cmake = read_producer(repo, "core/view/cmake/PulpViewJsPreludes.cmake")
@@ -1638,7 +1648,7 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
 
                 def generate(destination: Path) -> bytes:
                     if suffix == "hpp":
-                        destination.write_text(render_prelude_header(cmake, js_paths), encoding="utf-8")
+                        destination.write_text(render_prelude_header(cmake, js_paths), encoding="utf-8", newline="\n")
                     else:
                         completed = subprocess.run([sys.executable, str(embedder), str(destination),
                                                     *(str(js) for js in js_files)],
@@ -1906,6 +1916,15 @@ def plan_declared_targets(repo: Path, declared: list[dict[str, Any]], units: lis
     return executables
 
 
+def platform_build_receipt(receipt: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
+    """The receipt a platform's build-info header is rendered from: its record's commit and SDK version."""
+    build_receipt = {**receipt, "pulp_sha": record["pulp_sha"]}
+    version = PLATFORM_BUILD_INFO_VERSIONS.get(record["pulp_sha"])
+    if version is not None:
+        build_receipt["build_info_version"] = version
+    return build_receipt
+
+
 def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
          skia_asset_sha256: str | None = None,
          in_tree_definitions: dict[str, list[str]] | None = None,
@@ -1944,7 +1963,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
             raise PlanError(f"the {platform} record links renderer asset {record['renderer_asset']['sha256']}, "
                             f"but Vellum locks {skia_asset_sha256}")
         # The build-info header Pulp generated names the commit the platform was exported at.
-        build_receipt = {**receipt, "pulp_sha": record["pulp_sha"]}
+        build_receipt = platform_build_receipt(receipt, record)
     # Every compiled row names a target some closure builds or units.json
     # declares, whatever its scope: a row scoped away from this platform is
     # still checked here, since no other lane builds it yet.
@@ -2289,7 +2308,7 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     text = "\n".join(lines) + "\n"
     if not output.is_file() or output.read_text(encoding="utf-8") != text:
-        output.write_text(text, encoding="utf-8")
+        output.write_text(text, encoding="utf-8", newline="\n")
 
 
 def main(argv: list[str] | None = None) -> int:

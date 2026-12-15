@@ -658,6 +658,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_macho_reader.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/check_renderer_lock.py",
         "isolated": true
       },
