@@ -295,6 +295,8 @@ BUILD_INFO_INPUTS = {
 # digest proves each entry: a wrong version fails the digest check.
 PLATFORM_BUILD_INFO_VERSIONS = {
     "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d": "1.288.3",
+    "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8": "1.294.3",
+    "9ccd76406dd96dbf12dada36186fcf16cf461f03": "1.294.5",
 }
 
 # Pulp's CHOC standards patch, re-expressed: the JSON number parser accepts a
