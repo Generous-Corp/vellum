@@ -1092,6 +1092,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         UNITS Vellum::MirrorFoundation)
     set_tests_properties(vellum.framework.child-process-input-session PROPERTIES TIMEOUT 120)
 
+    # Compiles its own copy of the durable file replacement so it can read the
+    # drive-cache flush counter the implementation keeps for tests.
+    vellum_add_framework_test(durable-file-replacement
+        SOURCES durable_file_replacement_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    target_sources(vellum-framework-durable-file-replacement-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/runtime/src/durable_file_replacement.cpp")
+    target_include_directories(vellum-framework-durable-file-replacement-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/runtime/src")
+
     # A live WKWebView driven by the main run loop, never placed in a window.
     vellum_add_framework_test(web-view
         SOURCES web_view_test.mm
