@@ -54,6 +54,7 @@ EXPECTED_RUNNERS = {
         '["ubuntu-latest"]',
     ),
     "gpu-proof-guard.yml": ("__hosted__", "ubuntu-latest"),
+    "gpu-proof-hold-cancel.yml": ("__hosted__", "ubuntu-24.04"),
     "pulp-observatory-watchdog.yml": ("__hosted__", "ubuntu-latest"),
     "review-verdict.yml": ("__hosted__", "ubuntu-24.04"),
     "review-verdict-merge-group.yml": ("__hosted__", "ubuntu-24.04"),
