@@ -22,7 +22,7 @@ constexpr float kStartValue = 0.5f;
 constexpr float kPixels = 15.0f;
 constexpr float kPixelsPerRange = 150.0f;
 
-bool near(double a, double b) { return std::abs(a - b) < 1e-5; }
+bool approx_equal(double a, double b) { return std::abs(a - b) < 1e-5; }
 
 struct Rig {
     Knob knob;
@@ -48,17 +48,17 @@ double drag_travel(uint16_t mods) {
 }
 
 FRAMEWORK_TEST(a_plain_drag_moves_the_value_by_the_full_sensitivity) {
-    CHECK(near(drag_travel(0), kPixels / kPixelsPerRange));
+    CHECK(approx_equal(drag_travel(0), kPixels / kPixelsPerRange));
 }
 
 FRAMEWORK_TEST(a_shift_drag_moves_the_value_one_fine_divisor_as_far) {
     const double divisor = vellum::view::SliderCore{}.fine_divisor();
     CHECK(divisor > 1.0);
-    CHECK(near(drag_travel(kModShift), drag_travel(0) / divisor));
+    CHECK(approx_equal(drag_travel(kModShift), drag_travel(0) / divisor));
 }
 
 FRAMEWORK_TEST(a_modifier_other_than_shift_does_not_make_the_drag_fine) {
-    CHECK(near(drag_travel(kModCtrl), drag_travel(0)));
+    CHECK(approx_equal(drag_travel(kModCtrl), drag_travel(0)));
 }
 
 FRAMEWORK_TEST(toggling_shift_mid_drag_does_not_jump_the_value) {
@@ -67,20 +67,20 @@ FRAMEWORK_TEST(toggling_shift_mid_drag_does_not_jump_the_value) {
     rig.press(100.0f);
     rig.drag(90.0f);
     const double plain = rig.knob.value();
-    CHECK(near(plain, kStartValue + 10.0 / kPixelsPerRange));
+    CHECK(approx_equal(plain, kStartValue + 10.0 / kPixelsPerRange));
 
     rig.drag(90.0f, kModShift);
-    CHECK(near(rig.knob.value(), plain));
+    CHECK(approx_equal(rig.knob.value(), plain));
 
     rig.drag(80.0f, kModShift);
     const double fine = rig.knob.value();
-    CHECK(near(fine, plain + 10.0 / (kPixelsPerRange * divisor)));
+    CHECK(approx_equal(fine, plain + 10.0 / (kPixelsPerRange * divisor)));
 
     rig.drag(80.0f);
-    CHECK(near(rig.knob.value(), fine));
+    CHECK(approx_equal(rig.knob.value(), fine));
 
     rig.drag(70.0f);
-    CHECK(near(rig.knob.value(), fine + 10.0 / kPixelsPerRange));
+    CHECK(approx_equal(rig.knob.value(), fine + 10.0 / kPixelsPerRange));
     rig.release(70.0f);
 }
 
@@ -92,11 +92,11 @@ FRAMEWORK_TEST(the_pointer_travel_of_the_tick_that_toggles_shift_is_not_lost) {
     const double plain = rig.knob.value();
 
     rig.drag(80.0f, kModShift);
-    CHECK(near(rig.knob.value(), plain + 10.0 / (kPixelsPerRange * divisor)));
+    CHECK(approx_equal(rig.knob.value(), plain + 10.0 / (kPixelsPerRange * divisor)));
     const double fine = rig.knob.value();
 
     rig.drag(70.0f);
-    CHECK(near(rig.knob.value(), fine + 10.0 / kPixelsPerRange));
+    CHECK(approx_equal(rig.knob.value(), fine + 10.0 / kPixelsPerRange));
     rig.release(70.0f);
 }
 
@@ -110,7 +110,7 @@ FRAMEWORK_TEST(fine_state_does_not_leak_into_the_next_drag) {
     rig.press(40.0f);
     rig.drag(25.0f);
     rig.release(25.0f);
-    CHECK(near(rig.knob.value() - before, kPixels / kPixelsPerRange));
+    CHECK(approx_equal(rig.knob.value() - before, kPixels / kPixelsPerRange));
 }
 
 }  // namespace
