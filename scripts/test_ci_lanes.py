@@ -166,7 +166,7 @@ def checkout_problem(block: dict, covering_step: dict) -> str | None:
         if source_seen and step == {
             "name": "Merge current main into the pull request head",
             "if": "github.event_name == 'pull_request'",
-            "run": "git fetch --no-tags origin main\ngit merge --no-commit --no-ff origin/main\n",
+            "run": "git fetch --no-tags origin main\ngit -c user.name=vellum-ci -c user.email=vellum-ci@users.noreply.github.com merge --no-commit --no-ff origin/main\n",
         }:
             continue
         uses = step.get("uses", "")
@@ -523,7 +523,7 @@ class CiLaneTests(unittest.TestCase):
                 "        if: github.event_name == 'pull_request'\n"
                 "        run: |\n"
                 "          git fetch --no-tags origin main\n"
-                "          git merge --no-commit --no-ff origin/main\n"
+                "          git -c user.name=vellum-ci -c user.email=vellum-ci@users.noreply.github.com merge --no-commit --no-ff origin/main\n"
             )
             self.assertEqual(check(lambda t: t.replace(
                 "      - name: Set up Node.js\n", merge + "      - name: Set up Node.js\n", 1)), [])
