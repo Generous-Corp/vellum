@@ -720,6 +720,7 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
 - (BOOL)capturePng:(std::vector<std::uint8_t>&)png error:(std::string&)error;
 - (BOOL)dispatchPointer:(vellum::app_host::PointerPhase)phase
                      at:(vellum::graphics::Point)point error:(std::string&)error;
+- (BOOL)resizeSurfaceForCurrentBounds:(std::string*)error;
 @end
 
 @implementation VellumApplicationView
@@ -841,6 +842,40 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
             [weakSelf frameTick:nil];
         }];
     }
+}
+
+- (BOOL)resizeSurfaceForCurrentBounds:(std::string*)error {
+    if (_surface == nullptr || self.window == nil) return YES;
+    CAMetalLayer* layer = static_cast<CAMetalLayer*>(self.layer);
+    if (layer == nil) {
+        if (error != nullptr) *error = "embedded view has no Metal layer";
+        return NO;
+    }
+    const float scale = static_cast<float>(self.window.backingScaleFactor);
+    layer.contentsScale = scale;
+    layer.drawableSize = CGSizeMake(self.bounds.size.width * scale,
+                                    self.bounds.size.height * scale);
+    return _surface->resize(
+        static_cast<std::uint32_t>(self.bounds.size.width),
+        static_cast<std::uint32_t>(self.bounds.size.height), scale, error);
+}
+
+- (void)updateSurfaceForGeometryChange {
+    if (_surface == nullptr) return;
+    std::string error;
+    if (![self resizeSurfaceForCurrentBounds:&error])
+        NSLog(@"Vellum embedded surface resize failed: %s", error.c_str());
+    [self requestFrame];
+}
+
+- (void)setFrameSize:(NSSize)frameSize {
+    [super setFrameSize:frameSize];
+    [self updateSurfaceForGeometryChange];
+}
+
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    [self updateSurfaceForGeometryChange];
 }
 
 - (void)pauseFrames {
@@ -978,7 +1013,7 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
         name:NSWindowDidResignKeyNotification object:self.window];
     self.window.acceptsMouseMovedEvents = YES;
     if (_surface) {
-        [self requestFrame];
+        [self updateSurfaceForGeometryChange];
         return;
     }
     CAMetalLayer* layer = static_cast<CAMetalLayer*>(self.layer);
@@ -1167,6 +1202,8 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
 
 - (void)windowResignedKey:(NSNotification*)notification {
     (void)notification;
+    if (_pointer != nullptr && _pointer->captured())
+        [self deliverPointerEvents:_pointer->cancel()];
     [self releaseApplicationKeys];
 }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <vellum/app_host/application_host.hpp>
 
+#include <cmath>
 #include <iostream>
 #include <vector>
 
@@ -18,11 +19,12 @@ int main() {
             let pressure = 0;
             let keyboard = "paired";
             let input = false;
+            let cancelled = false;
             const protocol = "vellum.authoring-host.v1";
             const render = () => JSON.stringify({protocol, tree: {
               type: "view", id: "instrument", style: {width: 100, height: 60,
                 backgroundColor: pressure > 1 ? "#9140dd" : "#24242a"},
-              events: {press: "begin", drag: "adjust", release: "end",
+              events: {press: "begin", drag: "adjust", release: "end", cancel: "cancel",
                 ...(keyboard === "up" ? {} : {keyDown: "down"}),
                 ...(keyboard === "down" ? {} : {keyUp: "up"})
               }, children: input ? [{type: "text-input", id: "field",
@@ -39,14 +41,20 @@ int main() {
                 pressure = state.pressure;
                 keyboard = state.keyboard ?? "paired";
                 input = state.input ?? false;
+                cancelled = state.cancelled ?? false;
                 held = keyboard === "up";
                 return render();
               },
               dispatchJSON(raw) { const {action, payload} = JSON.parse(raw);
                 if (action === "adjust") pressure += payload.deltaY / 100;
                 if (action === "up") input = false;
+                if (action === "cancel") cancelled = true;
                 held = action === "down"; return render(); },
-              snapshotStateJSON() { return JSON.stringify({pressure, held}); }
+              snapshotStateJSON() {
+                const state = {pressure, held};
+                if (cancelled) state.cancelled = true;
+                return JSON.stringify(state);
+              }
             };
           })();
         )JS";
@@ -171,11 +179,38 @@ int main() {
             !pointer(PointerPhase::up, 45) ||
             observed.back() != R"({"pressure":1.05,"held":false})" ||
             !vellum::app_host::capture_application_view(view, changedPng, error) || changedPng == png ||
-            !pointer(PointerPhase::down, 20) || !pointer(PointerPhase::cancel, 20)) {
+            !pointer(PointerPhase::down, 20)) {
             std::cerr << "Embedded capture or pointer automation failed: " << error << '\n';
             return 1;
         }
+        const auto beforeCancel = observed.size();
+        [view performSelector:@selector(windowResignedKey:) withObject:nil];
+        if (observed.size() != beforeCancel + 1 ||
+            observed.back() != R"({"pressure":1.05,"held":false,"cancelled":true})") {
+            std::cerr << "window deactivation did not cancel pointer capture\n";
+            return 1;
+        }
+        if (!pointer(PointerPhase::move, 45) || observed.size() != beforeCancel + 1) {
+            std::cerr << "pointer capture survived window deactivation\n";
+            return 1;
+        }
         [view removeFromSuperview];
+        NSWindow* window = [[NSWindow alloc]
+            initWithContentRect:NSMakeRect(0, 0, 100, 60)
+                      styleMask:NSWindowStyleMaskBorderless
+                        backing:NSBackingStoreBuffered
+                          defer:NO];
+        [window setContentView:view];
+        [view setFrameSize:NSMakeSize(140, 80)];
+        CAMetalLayer* layer = static_cast<CAMetalLayer*>(view.layer);
+        const CGFloat scale = window.backingScaleFactor;
+        if (layer == nil || std::abs(layer.drawableSize.width - 140 * scale) > 0.5 ||
+            std::abs(layer.drawableSize.height - 80 * scale) > 0.5) {
+            std::cerr << "embedded surface did not follow a host resize\n";
+            return 1;
+        }
+        [window setContentView:nil];
+        [window close];
         if (keySnapshots != std::vector<std::string>{
                 R"({"pressure":0.75,"held":false})",
                 R"({"pressure":0.75,"held":true})",
