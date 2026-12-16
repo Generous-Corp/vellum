@@ -15,12 +15,11 @@ merge, or labelled `owner-decision`, `superseded` or `PARKED/*`, can be
 reopened or relabelled with the same head, and nothing would restart its
 proof, so such a run is kept.
 
-A run's pull request comes from the run's `pull_requests` entry, or, when that
-is empty, the pull request whose head is the run's branch. A branch name can be
-reused, so a branch-found pull request counts only when its head is the run's
-own head SHA; otherwise the run is kept. A run with no single such pull
-request is kept, and a malformed `pull_requests` value or lookup answer aborts
-the whole pass before anything is cancelled. Head and state are read from the
+A run's pull request comes only from the run's own `pull_requests` entry. A
+run that names none (omitted or `[]`) is kept: a branch-name lookup does not
+prove which pull request launched a run. A run with more than one is kept. The
+`pull_requests` of every run is validated before anything is selected, the
+HOLD rule included: a malformed value aborts the whole pass with no cancel. Head and state are read from the
 pull request itself, after the runs are listed, so a run started by a newer
 push is never mistaken for a stale one. Mergeability (DIRTY) is not read: it
 is computed lazily and is often unknown, and a merge push that repairs a
@@ -47,7 +46,6 @@ import json
 import re
 import subprocess
 import sys
-import urllib.parse
 from typing import Any, Callable
 
 WORKFLOW_PATH = ".github/workflows/gpu-macos.yml"
@@ -113,47 +111,42 @@ def held_runs(api: Api, *, repository: str) -> list[dict[str, Any]]:
 
 
 def read_pull(api: Api, *, repository: str, number: int) -> dict[str, Any]:
-    """The pull request's state, head and merge flag; a malformed answer raises."""
+    """The pull request's state, head and merge flag; a malformed or contradictory answer raises."""
     pull = api(f"repos/{repository}/pulls/{number}")
+    if not isinstance(pull, dict) or pull.get("number") != number:
+        raise ValueError(f"pull request {number} answered as a different pull request")
     state = pull.get("state")
-    sha = (pull.get("head") or {}).get("sha")
+    head = pull.get("head")
+    sha = head.get("sha") if isinstance(head, dict) else None
     merged = pull.get("merged")
     if (state not in ("open", "closed") or not isinstance(sha, str) or not SHA.fullmatch(sha)
             or not isinstance(merged, bool)):
         raise ValueError(f"pull request {number} answered without a state, head or merge flag")
+    if merged and state != "closed":
+        raise ValueError(f"pull request {number} answered merged but not closed")
     return {"number": number, "state": state, "head_sha": sha, "merged": merged}
 
 
-def pull_numbers(api: Api, *, repository: str, item: dict[str, Any]) -> tuple[list[int], bool]:
-    """The run's candidate pull requests and whether they came from a branch lookup.
+def run_pull_numbers(items: list[dict[str, Any]]) -> dict[int, list[int]]:
+    """The pull requests each run names, validated for every run before any selection.
 
-    The whole candidate list is validated before it is used: any malformed
-    entry, or a `pull_requests` that is not a list, raises.
+    An omitted `pull_requests` and an explicit `[]` both name none (the run is
+    kept). Anything else that is not a list of entries with a valid number
+    raises, which aborts the whole pass.
     """
-    entries = item.get("pull_requests", [])
-    if not isinstance(entries, list):
-        raise ValueError(f"run {item.get('id')} has a malformed pull_requests value")
-    if entries:
-        return _validated_numbers(entries, f"run {item.get('id')} pull_requests"), False
-    branch = item.get("head_branch")
-    if not isinstance(branch, str) or not branch:
-        return [], True
-    owner = repository.split("/", 1)[0]
-    head = urllib.parse.quote(f"{owner}:{branch}", safe="")
-    found = api(f"repos/{repository}/pulls?state=all&head={head}&per_page=100")
-    if not isinstance(found, list):
-        raise ValueError(f"pull request lookup for {branch} did not answer a list")
-    return _validated_numbers(found, f"pull request lookup for {branch}"), True
-
-
-def _validated_numbers(entries: list[Any], what: str) -> list[int]:
-    numbers = []
-    for entry in entries:
-        number = entry.get("number") if isinstance(entry, dict) else None
-        if type(number) is not int or number <= 0:
-            raise ValueError(f"{what} has an entry without a valid pull request number")
-        numbers.append(number)
-    return numbers
+    named: dict[int, list[int]] = {}
+    for item in items:
+        entries = item.get("pull_requests", [])
+        if not isinstance(entries, list):
+            raise ValueError(f"run {item['id']} has a malformed pull_requests value")
+        numbers = []
+        for entry in entries:
+            number = entry.get("number") if isinstance(entry, dict) else None
+            if type(number) is not int or number <= 0:
+                raise ValueError(f"run {item['id']} pull_requests has an entry without a valid number")
+            numbers.append(number)
+        named[item["id"]] = numbers
+    return named
 
 
 def pull_reason(pull: dict[str, Any], sha: str) -> str | None:
@@ -174,21 +167,21 @@ def doomed_runs(api: Api, *, repository: str) -> list[tuple[dict[str, Any], str]
     verdicts: dict[str, bool] = {}
     pulls: dict[int, dict[str, Any]] = {}
     doomed = []
-    for item in unfinished_pr_runs(api, repository=repository):
+    items = unfinished_pr_runs(api, repository=repository)
+    named = run_pull_numbers(items)  # before any selection, the HOLD path included
+    for item in items:
         sha = item["head_sha"]
         if sha not in verdicts:
             verdicts[sha] = is_held(api, repository=repository, sha=sha)
         if verdicts[sha]:
             doomed.append((item, f"held head {sha[:12]}"))
             continue
-        numbers, from_branch = pull_numbers(api, repository=repository, item=item)
+        numbers = named[item["id"]]
         if len(numbers) != 1:
-            continue  # no single pull request to judge by: keep the run
+            continue  # no single named pull request to judge by: keep the run
         number = numbers[0]
         if number not in pulls:
             pulls[number] = read_pull(api, repository=repository, number=number)
-        if from_branch and pulls[number]["head_sha"] != sha:
-            continue  # a reused branch name does not link this run: keep it
         reason = pull_reason(pulls[number], sha)
         if reason:
             doomed.append((item, f"head {sha[:12]} of #{number}: {reason}"))
