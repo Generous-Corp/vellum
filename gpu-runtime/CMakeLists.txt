@@ -276,7 +276,8 @@ if(GPU_RUNTIME_BUILD_TESTS)
             ENVIRONMENT "VELLUM_TEST_NO_GPU_ADAPTER=1" SKIP_RETURN_CODE 77)
         add_test(NAME gpu-runtime.blob-cache-adapter-required COMMAND gpu-runtime-blob-cache-test)
         set_tests_properties(gpu-runtime.blob-cache-adapter-required PROPERTIES
-            ENVIRONMENT "VELLUM_TEST_NO_GPU_ADAPTER=1;VELLUM_REQUIRE_GPU=1" WILL_FAIL TRUE)
+            ENVIRONMENT "VELLUM_TEST_NO_GPU_ADAPTER=1;VELLUM_REQUIRE_GPU=1"
+            PASS_REGULAR_EXPRESSION "FAIL: no GPU adapter, and VELLUM_REQUIRE_GPU is set")
         add_executable(gpu-runtime-device-release-test tests/device_release_test.cpp)
         target_link_libraries(gpu-runtime-device-release-test PRIVATE
             VellumGpuRuntime::Device VellumGpuRuntime::Dawn)

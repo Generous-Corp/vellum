@@ -55,7 +55,15 @@ class BlobCacheTestTest(unittest.TestCase):
         self.assertIn("SKIP_RETURN_CODE 77", no_adapter[:200])
         required = CMAKE[CMAKE.index("gpu-runtime.blob-cache-adapter-required PROPERTIES"):]
         self.assertIn("VELLUM_REQUIRE_GPU=1", required[:200])
-        self.assertIn("WILL_FAIL TRUE", required[:200])
+        # The outcome must be the required-adapter diagnostic. A bare nonzero
+        # exit would also accept a skip (77) or a crash.
+        self.assertIn('PASS_REGULAR_EXPRESSION "FAIL: no GPU adapter, and VELLUM_REQUIRE_GPU is set"', required[:400])
+        self.assertNotIn("WILL_FAIL", required[:400])
+        self.assertNotIn("SKIP_RETURN_CODE", required[:400])
+
+    def test_the_diagnostic_the_pattern_waits_for_is_what_the_test_prints(self) -> None:
+        self.assertIn("no GPU adapter, and VELLUM_REQUIRE_GPU is set", TEST)
+        self.assertIn('std::fprintf(stderr, "FAIL: %s\\n", what)', TEST)
 
 
 if __name__ == "__main__":
