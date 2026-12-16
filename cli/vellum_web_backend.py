@@ -1369,6 +1369,7 @@ def run_chrome_interaction_capture(
     if not entry_path.is_file() or entry_path.is_symlink():
         raise BackendFailure("Capture entry is missing or not a regular file", status="invalid_project")
     entry_name = entry_path.relative_to(build.resolve()).as_posix()
+    requested_viewport = plan.get("viewport")
     if source_metadata is not None:
         if not isinstance(source_metadata, dict):
             raise BackendFailure("Capture source metadata must be an object", status="invalid_project")
@@ -1384,6 +1385,7 @@ def run_chrome_interaction_capture(
                                      *args, directory=str(build), **kwargs))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    entry_url = f"http://127.0.0.1:{server.server_port}/{quote(entry_name, safe='/')}"
     try:
         with profile_factory(prefix="vellum-web-capture-") as profile:
             if Path(profile).is_dir():
@@ -1395,7 +1397,7 @@ def run_chrome_interaction_capture(
                 *CdpAdmission.chrome_launch_arguments(),
                 "--window-size=1280,720",
                 f"--user-data-dir={profile}",
-                f"http://127.0.0.1:{server.server_port}/{quote(entry_name, safe='/')}",
+                "about:blank" if requested_viewport is not None else entry_url,
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
                 start_new_session=os.name == "posix")
             process_group = (
@@ -1430,6 +1432,11 @@ def run_chrome_interaction_capture(
                     # VM can take longer than that with the browser healthy.
                     client.set_timeout(CAPTURE_COMMAND_TIMEOUT)
                     try:
+                        if requested_viewport is not None:
+                            client.command("Emulation.setDeviceMetricsOverride", {
+                                **requested_viewport, "deviceScaleFactor": 1, "mobile": False,
+                            })
+                            client.navigate(entry_url)
                         client.wait_for_dom()
                         evidence = client.execute_interaction_plan(plan)
                         settled_snapshot = client.settle_idle()

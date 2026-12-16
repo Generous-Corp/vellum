@@ -79,6 +79,7 @@ set_tests_properties(vellum.framework.runtime-log-header-consumer PROPERTIES LAB
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     runtime_log_header_consumer_test.cpp)
 
+<<<<<<< HEAD
 # vellum_add_direct_framework_test(<name> SOURCE <test> FRAMEWORK_SOURCES <framework/core/...>...
 #                                  [LIBS <lib>...] [TIMEOUT <seconds>])
 # A test that compiles framework sources itself, for code the mirror closures do
@@ -156,6 +157,31 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES file_drag_test.mm)
 endif()
+=======
+# The XML properties file compiles here directly, with the durable file
+# replacement and the vendored parser it reads through.
+add_executable(vellum-framework-xml-properties-file-backup-test
+    xml_properties_file_backup_test.cpp
+    "${PROJECT_SOURCE_DIR}/framework/core/state/src/xml_properties_file.cpp"
+    "${PROJECT_SOURCE_DIR}/framework/core/runtime/src/durable_file_replacement.cpp"
+    "${PROJECT_SOURCE_DIR}/framework/external/pugixml/pugixml.cpp")
+target_include_directories(vellum-framework-xml-properties-file-backup-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/framework/core/state/include"
+    "${PROJECT_SOURCE_DIR}/framework/core/runtime/include"
+    "${PROJECT_SOURCE_DIR}/framework/external/pugixml")
+set_target_properties(vellum-framework-xml-properties-file-backup-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-xml-properties-file-backup-test PRIVATE vellum-tracing)
+endif()
+add_test(NAME vellum.framework.xml-properties-file-backup
+    COMMAND vellum-framework-xml-properties-file-backup-test)
+set_tests_properties(vellum.framework.xml-properties-file-backup PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    xml_properties_file_backup_test.cpp)
+>>>>>>> origin/main
 
 # Exercise the non-macOS stub on every test host without linking the native
 # view library, whose detector would otherwise mask a missing stub symbol.
