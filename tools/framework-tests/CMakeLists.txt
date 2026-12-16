@@ -211,6 +211,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
         SOURCES screenshot_skia_test.cpp
         UNITS Vellum::MirrorView_core
         ARGS "${CMAKE_CURRENT_BINARY_DIR}/screenshot-skia-fixtures")
+    if(WIN32)
+        target_link_libraries(vellum-framework-screenshot-skia-test PRIVATE advapi32)
+    endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES screenshot_skia_test.cpp)
 endif()

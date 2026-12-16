@@ -158,12 +158,18 @@ std::vector<uint8_t> render_to_png(View& root, uint32_t width, uint32_t height, 
     SkPixmap pixmap(info, pixels.data(), static_cast<size_t>(pw) * 4u);
     // 2-arg pixmap overload (returns sk_sp<SkData>); the 3-arg
     // Encode(SkWStream*, ...) returns bool, so a null first arg there is the
-    // wrong overload (matches headless_surface.cpp).
-    sk_sp<SkData> png = SkPngEncoder::Encode(pixmap, SkPngEncoder::Options{});
-    if (!png || png->isEmpty()) return {};
+    // wrong overload (matches headless_surface.cpp). Encoding and the final copy
+    // allocate too, so they sit under the same allocation-failure handling as the
+    // raster step and the empty-result contract covers the whole capture.
+    try {
+        sk_sp<SkData> png = SkPngEncoder::Encode(pixmap, SkPngEncoder::Options{});
+        if (!png || png->isEmpty()) return {};
 
-    const auto* bytes = static_cast<const uint8_t*>(png->data());
-    return std::vector<uint8_t>(bytes, bytes + png->size());
+        const auto* bytes = static_cast<const uint8_t*>(png->data());
+        return std::vector<uint8_t>(bytes, bytes + png->size());
+    } catch (const std::bad_alloc&) {
+        return {};
+    }
 }
 
 bool render_to_file(View& root, uint32_t width, uint32_t height, const std::string& output_path,

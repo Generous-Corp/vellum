@@ -21,7 +21,12 @@
 #include <string>
 #include <vector>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <windows.h>
+#include <aclapi.h>
+#else
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -115,9 +120,9 @@ void check_png() {
            "png: scale 2 doubles the dimensions");
 }
 
+// ---- BEGIN fixture directory ----
 // Root directory the fixtures are created under. CTest passes the test's own build-tree
-// directory as argv[1]; the system temp directory is never used, so no other user can plant
-// or replace entries next to the fixtures.
+// directory as argv[1]; the system temp directory is never used.
 std::filesystem::path fixture_root;
 
 // Stops the run at once: a fixture that cannot be made private must not be written to.
@@ -127,51 +132,230 @@ std::filesystem::path fixture_root;
     std::exit(2);
 }
 
-// Creates a fresh private child of fixture_root and returns its path; any failure is fatal.
-// POSIX: the root must be a directory owned by the current user and not writable by group or
-// others, and mkdtemp creates the child with mode 0700 in one step, so a pre-existing name is
-// never reused. Windows: the root lives in the build tree, which only the current user (and
-// administrators) can normally write to; the child gets a random name and create_directory
-// only returns true when this call created it.
-std::filesystem::path make_private_dir() {
-    std::error_code ec;
-    std::filesystem::create_directories(fixture_root, ec);
-    if (!std::filesystem::is_directory(fixture_root, ec)) fatal("fixture root is not a directory");
+std::string random_suffix() {
+    static std::random_device device;
+    static std::mt19937_64 rng((static_cast<uint64_t>(device()) << 32) ^ device());
+    return std::to_string(rng());
+}
+
 #if defined(_WIN32)
-    std::random_device device;
-    std::mt19937_64 rng((static_cast<uint64_t>(device()) << 32) ^ device());
+
+// Owner-only, inheritance-protected DACL: full control for the current user's SID alone.
+struct OwnerOnlyDacl {
+    std::vector<unsigned char> token_buffer;
+    std::vector<unsigned char> acl_buffer;
+    SECURITY_DESCRIPTOR descriptor{};
+    SECURITY_ATTRIBUTES attributes{};
+    PSID sid = nullptr;
+
+    OwnerOnlyDacl() {
+        HANDLE token = nullptr;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) fatal("OpenProcessToken failed");
+        DWORD size = 0;
+        GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+        token_buffer.resize(size);
+        const BOOL got = GetTokenInformation(token, TokenUser, token_buffer.data(), size, &size);
+        CloseHandle(token);
+        if (!got) fatal("GetTokenInformation failed");
+        sid = reinterpret_cast<TOKEN_USER*>(token_buffer.data())->User.Sid;
+        const DWORD acl_size = sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + GetLengthSid(sid);
+        acl_buffer.resize(acl_size);
+        auto* acl = reinterpret_cast<PACL>(acl_buffer.data());
+        if (!InitializeAcl(acl, acl_size, ACL_REVISION)) fatal("InitializeAcl failed");
+        if (!AddAccessAllowedAceEx(acl, ACL_REVISION, CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
+                                   FILE_ALL_ACCESS, sid)) {
+            fatal("AddAccessAllowedAceEx failed");
+        }
+        if (!InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION) ||
+            !SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE) ||
+            !SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) {
+            fatal("could not build the owner-only security descriptor");
+        }
+        attributes.nLength = sizeof(attributes);
+        attributes.lpSecurityDescriptor = &descriptor;
+        attributes.bInheritHandle = FALSE;
+    }
+};
+
+// True when the directory's owner is the current user.
+bool owned_by_current_user(const std::filesystem::path& dir, PSID user) {
+    PSID owner = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    const DWORD rc = GetNamedSecurityInfoW(dir.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
+                                           &owner, nullptr, nullptr, nullptr, &sd);
+    const bool same = rc == ERROR_SUCCESS && owner && EqualSid(owner, user);
+    if (sd) LocalFree(sd);
+    return same;
+}
+
+// Creates `dir` with the owner-only DACL. An existing directory is accepted only when the
+// current user owns it; anything else is fatal.
+void make_owner_only_dir(const std::filesystem::path& dir, OwnerOnlyDacl& dacl, bool allow_existing) {
+    if (!CreateDirectoryW(dir.c_str(), &dacl.attributes)) {
+        if (!allow_existing || GetLastError() != ERROR_ALREADY_EXISTS) {
+            fatal("could not create " + dir.string());
+        }
+    }
+    if (!owned_by_current_user(dir, dacl.sid)) fatal("fixture directory is not owned by the current user");
+}
+
+struct PrivateDir {
+    std::filesystem::path path;
+    void verify() const {
+        OwnerOnlyDacl dacl;
+        if (!std::filesystem::is_directory(path) || !owned_by_current_user(path, dacl.sid)) {
+            fatal("fixture directory changed owner or disappeared");
+        }
+    }
+    void release() {}
+};
+
+PrivateDir make_private_dir() {
+    OwnerOnlyDacl dacl;
+    std::error_code ec;
+    // Create the missing ancestors of the root first; the root and child carry the DACL.
+    std::filesystem::create_directories(fixture_root.parent_path(), ec);
+    make_owner_only_dir(fixture_root, dacl, true);
     for (int attempt = 0; attempt < 100; ++attempt) {
-        const auto dir = fixture_root / ("vellum-skia-screenshot-" + std::to_string(rng()));
-        std::error_code create_ec;
-        if (std::filesystem::create_directory(dir, create_ec) && !create_ec) return dir;
+        const auto dir = fixture_root / ("vellum-skia-screenshot-" + random_suffix());
+        if (CreateDirectoryW(dir.c_str(), &dacl.attributes)) {
+            PrivateDir made{dir};
+            made.verify();
+            return made;
+        }
+        if (GetLastError() != ERROR_ALREADY_EXISTS) fatal("could not create the fixture directory");
     }
     fatal("could not create a fixture directory");
-#else
-    struct stat root_st {};
-    // A root made just now follows the umask; tighten it before judging it.
-    if (::stat(fixture_root.c_str(), &root_st) == 0 && root_st.st_uid == ::geteuid()) {
-        ::chmod(fixture_root.c_str(), 0700);
-    }
-    if (::stat(fixture_root.c_str(), &root_st) != 0 || root_st.st_uid != ::geteuid() ||
-        (root_st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
-        fatal("fixture root is not owned by the current user or is writable by others");
-    }
-    std::string templ = (fixture_root / "vellum-skia-screenshot-XXXXXX").string();
-    if (!mkdtemp(templ.data())) fatal("mkdtemp failed");
-    struct stat st {};
-    if (::stat(templ.c_str(), &st) != 0 || (st.st_mode & 07777) != 0700 || st.st_uid != ::geteuid()) {
-        fatal("fixture directory is not mode 0700 and owned by the current user");
-    }
-    return templ;
-#endif
 }
+
+#else
+
+// True when `st` describes a directory the OpenSSH secure_path rules accept as an ancestor:
+// owned by the current user or root, and not writable by group or others unless it is
+// sticky and root-owned.
+bool acceptable_ancestor(const struct stat& st) {
+    if (!S_ISDIR(st.st_mode)) return false;
+    if (st.st_uid != ::geteuid() && st.st_uid != 0) return false;
+    if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        return (st.st_mode & S_ISVTX) != 0 && st.st_uid == 0;
+    }
+    return true;
+}
+
+// Audits every component of the absolute path with lstat, from "/" down to and including the
+// last one: no symlinks, and every directory passes acceptable_ancestor. The last component is
+// created (mode 0700) when missing and must additionally be owned by the current user and not
+// writable by group or others. Any failure is fatal. Returns the lstat of the last component.
+struct stat audit_path(const std::filesystem::path& absolute_path, bool create_last) {
+    if (!absolute_path.is_absolute()) fatal("fixture root is not an absolute path");
+    std::filesystem::path cur = absolute_path.root_path();
+    std::vector<std::filesystem::path> parts;
+    for (const auto& part : absolute_path.relative_path()) {
+        if (part.empty() || part == ".") continue;
+        if (part == "..") fatal("fixture root contains '..'");
+        parts.push_back(part);
+    }
+    struct stat st {};
+    if (::lstat(cur.c_str(), &st) != 0 || !acceptable_ancestor(st)) fatal("'/' failed the path audit");
+    for (size_t i = 0; i < parts.size(); ++i) {
+        cur /= parts[i];
+        const bool last = i + 1 == parts.size();
+        if (::lstat(cur.c_str(), &st) != 0) {
+            if (errno != ENOENT || !last || !create_last) fatal("cannot lstat " + cur.string());
+            if (::mkdir(cur.c_str(), 0700) != 0 && errno != EEXIST) fatal("cannot create " + cur.string());
+            if (::lstat(cur.c_str(), &st) != 0) fatal("cannot lstat " + cur.string());
+        }
+        if (S_ISLNK(st.st_mode)) fatal("symlink in fixture path: " + cur.string());
+        if (!acceptable_ancestor(st)) fatal("unsafe directory in fixture path: " + cur.string());
+        if (last && (st.st_uid != ::geteuid() || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0)) {
+            fatal("fixture root must be owned by the current user and not writable by others");
+        }
+    }
+    return st;
+}
+
+bool same_inode(const struct stat& a, const struct stat& b) {
+    return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
+// A private child directory, held open by descriptor so a swap of the root or the child is
+// detected: verify() re-checks both against the descriptors taken at creation.
+struct PrivateDir {
+    std::filesystem::path path;
+    std::string name;
+    std::filesystem::path root;
+    int root_fd = -1;
+    int child_fd = -1;
+    struct stat root_st {};
+    struct stat child_st {};
+
+    void verify() const {
+        struct stat now {};
+        if (::fstat(root_fd, &now) != 0 || !same_inode(now, root_st) || now.st_uid != ::geteuid() ||
+            (now.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+            fatal("fixture root changed");
+        }
+        struct stat by_path {};
+        if (::lstat(root.c_str(), &by_path) != 0 || S_ISLNK(by_path.st_mode) || !same_inode(by_path, root_st)) {
+            fatal("fixture root path no longer names the audited directory");
+        }
+        if (::fstat(child_fd, &now) != 0 || !same_inode(now, child_st) || now.st_uid != ::geteuid() ||
+            (now.st_mode & 07777) != 0700) {
+            fatal("fixture directory changed");
+        }
+        if (::fstatat(root_fd, name.c_str(), &by_path, AT_SYMLINK_NOFOLLOW) != 0 ||
+            S_ISLNK(by_path.st_mode) || !same_inode(by_path, child_st)) {
+            fatal("fixture directory entry no longer names the created directory");
+        }
+    }
+    void release() {
+        if (child_fd >= 0) ::close(child_fd);
+        if (root_fd >= 0) ::close(root_fd);
+        child_fd = root_fd = -1;
+    }
+};
+
+// Audits the root path, opens it without following links, and creates the child with mkdirat
+// (mode 0700, never reusing a name). Every failure is fatal.
+PrivateDir make_private_dir_in(const std::filesystem::path& root) {
+    PrivateDir dir;
+    dir.root = root;
+    const struct stat audited = audit_path(root, true);
+    dir.root_fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (dir.root_fd < 0) fatal("cannot open the fixture root without following links");
+    if (::fstat(dir.root_fd, &dir.root_st) != 0 || !same_inode(dir.root_st, audited)) {
+        fatal("fixture root changed while it was opened");
+    }
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        dir.name = "vellum-skia-screenshot-" + random_suffix();
+        if (::mkdirat(dir.root_fd, dir.name.c_str(), 0700) == 0) break;
+        if (errno != EEXIST) fatal("mkdirat failed");
+        dir.name.clear();
+    }
+    if (dir.name.empty()) fatal("could not create a fixture directory");
+    dir.child_fd = ::openat(dir.root_fd, dir.name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (dir.child_fd < 0 || ::fstat(dir.child_fd, &dir.child_st) != 0) fatal("cannot open the fixture directory");
+    dir.path = root / dir.name;
+    dir.verify();
+    return dir;
+}
+
+PrivateDir make_private_dir() { return make_private_dir_in(fixture_root); }
+
+#endif
+// ---- END fixture directory ----
 
 void check_file() {
     CornerMark mark;
     const auto expected = view::render_to_png(mark, kSize, kSize, 1.0f);
-    const auto dir = make_private_dir();
+    PrivateDir fixture = make_private_dir();
+    const auto dir = fixture.path;
     const auto path = dir / "frame.png";
+    // The product API writes by path, so the descriptor checks bracket every write: a swap of
+    // the root or the directory is caught before and after the file is opened for writing.
+    fixture.verify();
     const bool wrote = view::render_to_file(mark, kSize, kSize, path.string(), 1.0f);
+    fixture.verify();
     expect(wrote, "file: render_to_file reports success");
     std::vector<uint8_t> on_disk;
     {
@@ -186,6 +370,7 @@ void check_file() {
     const auto missing = dir / "no-such-dir" / "frame.png";
     expect(!view::render_to_file(mark, kSize, kSize, missing.string(), 1.0f),
            "file: an unwritable path reports failure");
+    fixture.verify();
     expect(!std::filesystem::exists(dir / "no-such-dir"),
            "file: a failed write does not create the missing parent");
 #if defined(__linux__)
@@ -196,7 +381,9 @@ void check_file() {
                "file: a write error found when the stream closes reports failure");
     }
 #endif
+    fixture.verify();
     std::filesystem::remove_all(dir, ignored);
+    fixture.release();
 }
 
 std::vector<uint8_t> fixed_provider(view::View&, uint32_t, uint32_t, float, view::ScreenshotBackend) {
@@ -244,7 +431,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s <fixture-root-directory>\n", argv[0]);
         return 2;
     }
-    fixture_root = argv[1];
+    fixture_root = std::filesystem::absolute(argv[1]).lexically_normal();
+    if (!fixture_root.has_filename()) fixture_root = fixture_root.parent_path();
     view::clear_screenshot_provider();
     expect(!view::has_screenshot_provider(), "no host provider is registered");
     expect(view::raw_rgba_render_available(), "the built-in backend offers raw RGBA");
