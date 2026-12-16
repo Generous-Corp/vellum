@@ -114,26 +114,11 @@ def renamed_path(relative: str) -> str:
     return "/".join(parts)
 
 
-# Pulp moved its unported Linux, Windows and web window hosts into
-# integrations/legacy-platform-hosts after the transfer; framework/ keeps them
-# where the transfer put them. A closure exported after the move names the new
-# Pulp path, which maps back here. Each prefix is one directory move in Pulp,
-# applied as a whole, so a path maps only if that whole move did.
-PULP_RELOCATIONS = (
-    ("integrations/legacy-platform-hosts/linux/include", "core/view/include"),
-    ("integrations/legacy-platform-hosts/win/include", "core/view/include"),
-    ("integrations/legacy-platform-hosts/web/include", "core/view/include"),
-    ("integrations/legacy-platform-hosts/linux/src", "core/view/platform/linux"),
-    ("integrations/legacy-platform-hosts/win/src", "core/view/platform/win"),
-)
-
-
-def relocated(relative: str) -> str:
-    """The transfer-time spelling of a Pulp path Pulp has since moved."""
-    for moved, original in PULP_RELOCATIONS:
-        if relative == moved or relative.startswith(moved + "/"):
-            return original + relative[len(moved):]
-    return relative
+# Pulp paths moved since the transfer, mapped back to where framework/ keeps
+# them. The ports-ledger proof (tools/provenance/verify_extraction.py) reads the
+# same table, so a ported row's framework path agrees with the mirror's.
+PULP_RELOCATIONS = framework_ports.PULP_RELOCATIONS
+relocated = framework_ports.relocated
 
 
 def mirrored(repo: Path, relative: str, *, confined: bool = False) -> Path:
