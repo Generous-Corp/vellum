@@ -524,11 +524,11 @@ FRAMEWORK_TEST(model_param_changes_keep_double_precision) {
     view::WidgetBridge bridge(engine, root, model);
     bridge.load_script("globalThis.seen = [];"
                        "onParamChanged('far', function (p) { seen.push(p.value); });");
-    const auto far = model.resolve("far");
+    const auto far_id = model.resolve("far");
     // 1e9 + 0.25 and 1e9 + 0.75 are the same float, but different doubles.
-    model.set_normalized(far, 0.25);
+    model.set_normalized(far_id, 0.25);
     bridge.service_param_subscriptions();
-    model.set_normalized(far, 0.75);
+    model.set_normalized(far_id, 0.75);
     bridge.service_param_subscriptions();
     auto js = [&](const std::string& e) { return engine.evaluate(e); };
     CHECK(js("seen.length").getWithDefault<double>(-1.0) == 2.0);
