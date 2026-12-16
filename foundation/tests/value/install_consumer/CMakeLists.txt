@@ -10,6 +10,7 @@ if(NOT TARGET Vellum::Value)
 endif()
 
 add_executable(vellum-value-consumer main.cpp)
+vellum_use_msvc_runtime(vellum-value-consumer)
 target_compile_features(vellum-value-consumer PRIVATE cxx_std_20)
 target_link_libraries(vellum-value-consumer PRIVATE Vellum::Value)
 
