@@ -555,11 +555,31 @@ class PlatformScopeTest(unittest.TestCase):
 class CheckedInLedgerIsAppendOnlyTest(unittest.TestCase):
     """The judge's append-only rule, run before CI: the ledger parses and keeps the merge base's rows first."""
 
+    @staticmethod
+    def ledger_text(root: Path) -> str:
+        """The ledger text through the helper's guarded reader: a symlink on the path is an error, not followed."""
+        plm_spec = importlib.util.spec_from_file_location("ports_ledger_merge", HERE / "ports_ledger_merge.py")
+        assert plm_spec and plm_spec.loader
+        plm = importlib.util.module_from_spec(plm_spec)
+        plm_spec.loader.exec_module(plm)
+        return plm.read_working(root)
+
+    def test_a_symlinked_ledger_is_refused_even_with_no_comparison_ref(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "checkout"
+            outside = Path(directory) / "outside.json"
+            outside.write_text('{"schema": "x", "rows": []}', encoding="utf-8")
+            (root / fp.LEDGER).parent.mkdir(parents=True)
+            (root / fp.LEDGER).symlink_to(outside)  # no git repo, so no origin/main: the helper never runs
+            with self.assertRaises(Exception) as caught:
+                self.ledger_text(root)
+            self.assertIn("symlink", str(caught.exception))
+
     def test_the_checked_in_ledger_parses_and_is_append_only_against_origin_main(self) -> None:
         import subprocess
         import sys
         root = HERE.parents[1]
-        text = (root / fp.LEDGER).read_text(encoding="utf-8")
+        text = self.ledger_text(root)
         self.assertEqual(fp.parse(text)[1], [], "the ledger must parse; if a merge broke it, run "
                          "tools/mirror/ports_ledger_merge.py --merge --write")
         ref = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "origin/main"],
