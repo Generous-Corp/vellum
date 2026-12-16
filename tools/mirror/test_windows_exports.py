@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -65,6 +71,39 @@ class WindowsExportsTest(unittest.TestCase):
     def test_an_empty_listing_exports_nothing(self) -> None:
         # Control: this is what WINDOWS_EXPORT_ALL_SYMBOLS gave an image with no objects of its own.
         self.assertEqual(we.parse_symbols("COFF SYMBOL TABLE\n"), (set(), set()))
+
+    def _run_generator(self, dumpbin_output: str) -> tuple[subprocess.CompletedProcess, Path]:
+        """Runs the generator against a fake dumpbin that exits 0 printing `dumpbin_output`."""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        fake = tmp / "fake_dumpbin.py"
+        fake.write_text(f"import sys\nsys.stdout.write({dumpbin_output!r})\n")
+        wrapper = tmp / "dumpbin"
+        wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n')
+        wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+        output = tmp / "image.def"
+        result = subprocess.run(
+            [sys.executable, "-I", str(HERE / "windows_exports.py"), "--dumpbin", str(wrapper),
+             "--library", "unit-image", "--output", str(output), "--reserve", "1", str(tmp / "a.lib")],
+            capture_output=True, text=True, check=False)
+        return result, output
+
+    @unittest.skipIf(os.name == "nt", "the fake dumpbin is a shell wrapper")
+    def test_dumpbin_success_with_no_usable_exports_is_refused_and_writes_no_def(self) -> None:
+        for label, text in (("empty", ""), ("header only", "COFF SYMBOL TABLE\n"),
+                            ("unrecognized", "some other tool output\n"),
+                            ("only internal names", "004 00000000 SECT3  notype ()    External     | main\n")):
+            with self.subTest(label):
+                result, output = self._run_generator(text)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("no exportable symbols", result.stderr)
+                self.assertFalse(output.exists(), "no .def may be written")
+
+    @unittest.skipIf(os.name == "nt", "the fake dumpbin is a shell wrapper")
+    def test_dumpbin_success_with_exports_writes_the_def(self) -> None:
+        result, output = self._run_generator(LISTING)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("?run@Child@platform@sample@@QEAAXXZ", output.read_text())
 
 
 if __name__ == "__main__":

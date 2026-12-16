@@ -89,6 +89,13 @@ def main(argv: list[str]) -> int:
         found_functions, found_data = parse_symbols(dump(args.dumpbin, archive))
         functions |= found_functions
         data |= found_data
+    if not (functions | data):
+        # The archives define code, so an empty set means dumpbin printed nothing this
+        # tool recognises. A .def with no exports would still link, through the anchor
+        # alone, and dependents would silently get no symbols.
+        raise RuntimeError(f"{args.library}: no exportable symbols found in {len(args.archives)} archive(s) "
+                           f"({', '.join(args.archives)}); dumpbin succeeded but its output listed no defined "
+                           f"external symbols, so no .def was written")
     text = render_def(args.library, functions, data, args.reserve)
     with args.output.open("w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
