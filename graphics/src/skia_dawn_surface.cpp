@@ -2165,8 +2165,10 @@ public:
         auto oom = std::make_shared<std::atomic<std::uint64_t>>(0);
         // Dawn retires the uncaptured-error callback before releasing the loss closure.
         device_descriptor.SetUncapturedErrorCallback(
-            [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView,
+            [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView message,
                std::atomic<std::uint64_t>* epoch) {
+                std::fprintf(stderr, "DAWNERR type=%d msg=%.*s\n", static_cast<int>(type),
+                             static_cast<int>(message.length), message.data);
                 if (type == wgpu::ErrorType::OutOfMemory)
                     epoch->fetch_add(1, std::memory_order_relaxed);
             }, oom.get());
