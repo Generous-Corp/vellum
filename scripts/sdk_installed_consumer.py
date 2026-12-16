@@ -84,6 +84,22 @@ def check_resolved_from(build: Path, sdk_prefix: Path) -> None:
         raise ValidationError(f"the consumer did not resolve its Vellum packages from the extracted SDK: {resolved}")
 
 
+# The generate-step error CMake gives the provider-conflict consumer when its
+# second provider meets the package's; any other failure is not that proof.
+PROVIDER_CONFLICT = ('property of "alternate-provider" does not agree with the value of '
+                     'VELLUM_SKIA_DAWN_PROVIDER')
+
+
+def provider_conflict_refused(completed: subprocess.CompletedProcess[str], build: Path,
+                              sdk_prefix: Path) -> bool:
+    """Whether the extracted SDK's package refused a second Skia/Dawn provider."""
+
+    if completed.returncode == 0 or PROVIDER_CONFLICT not in " ".join(completed.stderr.split()):
+        return False
+    check_resolved_from(build, sdk_prefix)
+    return True
+
+
 # CTest exits zero when it finds no test; a consumer test run must run one.
 CTEST = ("ctest", "--no-tests=error", "--output-on-failure")
 
@@ -175,12 +191,13 @@ def validate_installed_mirror(
 
     conflict_source = root / "mirror-provider-conflict"
     shutil.copytree(SUPPORT_ROOT / "tools/mirror/provider-conflict", conflict_source)
+    conflict_build = root / "mirror-provider-conflict-build"
     conflict = subprocess.run([
-        "cmake", "-S", str(conflict_source), "-B", str(root / "mirror-provider-conflict-build"),
+        "cmake", "-S", str(conflict_source), "-B", str(conflict_build),
         *cmake_common,
     ], cwd=root, text=True, capture_output=True, check=False)
     two_providers_refused = (
-        conflict.returncode != 0 and "VELLUM_SKIA_DAWN_PROVIDER" in conflict.stderr
+        provider_conflict_refused(conflict, conflict_build, sdk_prefix)
     )
     return {
         "export_id": receipt.get("export_id"),

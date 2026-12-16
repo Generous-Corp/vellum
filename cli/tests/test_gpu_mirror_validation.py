@@ -32,7 +32,13 @@ MIRROR_FILES = {
 class FakeToolchain:
     """Stands in for CMake, the consumer and the inertness tool, and records every command."""
 
-    def __init__(self, package_dir: str | None = None) -> None:
+    # CMake's refusal of the provider-conflict consumer, wrapped as CMake prints it.
+    CONFLICT = ('CMake Error: The INTERFACE_VELLUM_SKIA_DAWN_PROVIDER property of "alternate-provider" does\n'
+                'not agree with the value of VELLUM_SKIA_DAWN_PROVIDER already determined\n'
+                'for "provider-conflict".\n')
+
+    def __init__(self, package_dir: str | None = None, conflict: str = CONFLICT) -> None:
+        self.conflict = conflict
         self.commands: list[list[str]] = []
         self.environments: dict[str, dict[str, str] | None] = {}
         # Where configure "resolves" Vellum: the SDK on the prefix path unless named.
@@ -64,7 +70,8 @@ class FakeToolchain:
         if "--output" in arguments:
             Path(arguments[arguments.index("--output") + 1]).write_text('{"inert": true}', encoding="utf-8")
             return subprocess.CompletedProcess(arguments, 0, "", "")
-        return subprocess.CompletedProcess(arguments, 1, "", "VELLUM_SKIA_DAWN_PROVIDER is already defined")
+        self.run(arguments)  # configure writes the cache, then generation refuses
+        return subprocess.CompletedProcess(arguments, 1, "", self.conflict)
 
     def install(self, namespace: dict) -> None:
         namespace["run"] = self.run
@@ -132,6 +139,29 @@ class GpuMirrorValidation(unittest.TestCase):
             # A run that finds no test fails rather than passing.
             self.assertIn(["ctest", "--no-tests=error", "--output-on-failure", "--test-dir",
                            str(root / "work/consumer-build"), "-C", "Release"], toolchain.commands)
+
+    def test_the_provider_conflict_proof_needs_the_extracted_package_and_its_refusal(self):
+        for name, toolchain, message in (
+                ("another failure naming the property", FakeToolchain(
+                    conflict="CMake Error: VELLUM_SKIA_DAWN_PROVIDER: unknown generator\n"),
+                 "installed_mirror_single_skia_provider"),
+                ("an ambient package", FakeToolchain(package_dir="/opt/ambient/lib/cmake/Vellum"),
+                 "did not resolve its Vellum packages")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "archive").mkdir()
+                (root / "work").mkdir()
+                archive = gpu_archive(root / "archive", "linux-x64", files=MIRROR_FILES)
+                consumer = runpy.run_path(str(CONSUMER))
+                namespace = consumer["validate_installed_mirror"].__globals__
+                toolchain.install(namespace)
+                if toolchain.package_dir is not None:
+                    # Only the conflict configure resolves the ambient package.
+                    namespace["check_resolved_from"] = lambda build, prefix: (
+                        consumer["check_resolved_from"](build, prefix)
+                        if build.name == "mirror-provider-conflict-build" else None)
+                with self.assertRaisesRegex(consumer["ValidationError"], message):
+                    consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
 
     def test_a_consumer_that_resolves_an_ambient_vellum_package_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
