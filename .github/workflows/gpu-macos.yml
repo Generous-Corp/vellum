@@ -2735,6 +2735,25 @@ jobs:
         run: |
           "$RUNNER_TEMP/run-proof-step.sh" "Download and verify the locked Skia and Dawn archive"
 
+      - name: Populate the mirror dependencies for the SDK pair
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The full GPU job fills this directory during its configure. The
+          # off-slot job has no GPU build, so run the same mirror planning
+          # configure explicitly before the extracted SDK reproducibility step.
+          cmake -S . -B "$RUNNER_TEMP/mirror-plan" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DVELLUM_BUILD_TESTS=OFF \
+            -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
+            -DVELLUM_ENABLE_GRAPHICS=OFF \
+            -DVELLUM_ENABLE_AUTHORING=OFF \
+            -DVELLUM_ENABLE_GPU=ON \
+            -DVELLUM_REQUIRE_GPU=ON \
+            -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR" \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE"
+
       - name: Set up the authoring toolchain
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:

@@ -5762,6 +5762,17 @@ class GpuPackageOffslotTests(unittest.TestCase):
         self.assertIn('          CCACHE_DISABLE: "1"\n', step)
         self.assertNotIn("LAUNCHER", step)
 
+    def test_mirror_dependencies_are_populated_before_the_sdk_pair(self) -> None:
+        setup = self.body.split("      - name: Populate the mirror dependencies for the SDK pair\n", 1)[1]
+        setup = setup.split("\n      - name:", 1)[0]
+        sdk = self.body.index("      - name: Prove the installed SDK artifact is reproducible\n")
+        setup_start = self.body.index("      - name: Populate the mirror dependencies for the SDK pair\n")
+        self.assertLess(setup_start, sdk)
+        self.assertIn('cmake -S . -B "$RUNNER_TEMP/mirror-plan"', setup)
+        self.assertIn('-DVELLUM_ENABLE_MIRROR=ON', setup)
+        self.assertIn('-DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR"', setup)
+        self.assertIn('-DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE"', setup)
+
     def test_the_receipt_digest_leaves_only_through_the_job_outputs(self) -> None:
         self.assertIn("      receipt_sha256: ${{ steps.receipt.outputs.sha256 }}\n", self.body)
         self.assertIn('echo "sha256=$sha256" >> "$GITHUB_OUTPUT"', self.body)
