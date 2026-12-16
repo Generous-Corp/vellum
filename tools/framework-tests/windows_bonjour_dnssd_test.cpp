@@ -553,12 +553,11 @@ FRAMEWORK_TEST(an_empty_txt_string_or_an_empty_key_carries_no_attribute) {
     // The one-byte record for "no TXT data", an entry with an empty key, and
     // one real attribute.
     g.txt = {0, 2, '=', 'x', 3, 'k', '=', 'v'};
-    auto browser = ServiceBrowser::with_backend(
-        std::move(backend), "_studio._tcp.",
-        [&](ServiceDiscoveryAction action, const NetworkServiceDiscovery::Service& svc) {
-            std::lock_guard<std::mutex> lock(seen.mutex);
-            seen.events.emplace_back(action, svc);
-        });
+    auto record = [&](ServiceDiscoveryAction action, const NetworkServiceDiscovery::Service& svc) {
+        std::lock_guard<std::mutex> lock(seen.mutex);
+        seen.events.emplace_back(action, svc);
+    };
+    auto browser = ServiceBrowser::with_backend(std::move(backend), "_studio._tcp.", record);
     g.browse_event(true, "Studio");
     REQUIRE(eventually([&] { return seen.size() == 1; }));
     {
