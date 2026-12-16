@@ -9,9 +9,8 @@ wrongly, and a caller treats anything but `not-required` as `required`.
 
 With --early-proof it instead prints `early` or `cheap` for a pull request:
 `early` when any changed path can only be proved on a GPU (GPU_RELEVANT), is
-the source of a framework test the base classes as gpu, or of a new test the
-base does not class yet unless the change's own manifest (--head-classes-file)
-classes it pr-fast, matches a glob the base's ctest_classes.json records under gpu-only-coverage
+the source of a framework test the base classes as gpu or does not class yet,
+matches a glob the base's ctest_classes.json records under gpu-only-coverage
 for a test only the GPU lane runs, or the list is empty or malformed, and
 `cheap` otherwise. A base without this flag exits 2, which the workflow reads as
 `early`. The merge group runs the full proof whatever this says.
@@ -27,13 +26,6 @@ ref's first parent; for a merge-queue entry, main's tip below it, so every
 entry of a batch is judged, not only the last), never the change's own copy,
 so a change cannot widen the allowlist or rewrite the rules that judge it. Any change to this file or to
 a workflow is required by rule, and an empty change list is required too.
-
-The one input --early-proof takes from the change itself is its own
-scripts/ctest_classes.json, and only to place a test the base does not know.
-The cheap lane labels its tests from that same manifest and runs `ctest -L
-pr-fast` on the same Mac with VELLUM_REQUIRE_GPU=ON, so a new test the change
-classes pr-fast still runs before merge. A test the base already classes is
-judged by the base alone, and the merge group runs the full proof regardless.
 """
 
 from __future__ import annotations
@@ -42,7 +34,6 @@ import argparse
 import json
 import re
 import sys
-import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 # Observatory evidence the proof never reads (traced through every script and
@@ -118,62 +109,14 @@ def has_pr_fast_tests(classes_text: str | None) -> bool:
 FRAMEWORK_TEST_SOURCE = re.compile(r"tools/framework-tests/([a-z0-9_]+)_test\.(?:mm|cpp)")
 
 
-# The CTest class contract (cmake/VellumTestClasses.cmake, test_ctest_classes.py).
-TEST_CLASSES = ("pr-fast", "gpu", "slow")
-# Kept equal to scripts/timing_tests.py CLOCK (test_classify_gpu_proof.py checks).
-CLOCK = re.compile(
-    r"\b(?:steady_clock|high_resolution_clock|system_clock|mach_absolute_time|"
-    r"CACurrentMediaTime|CFAbsoluteTimeGetCurrent|clock_gettime|timeIntervalSinceNow|"
-    r"dateWithTimeIntervalSinceNow|maximumFramesPerSecond)\b")
-
-
-def manifest_names(text: str | None, key: str) -> set[str] | None:
-    """The names a valid manifest lists under classes[key] (or `timing`); None
-    unless the manifest meets the class contract: the schema, exactly the
-    known classes, lists of names, and no test in two classes."""
-    try:
-        document = json.loads(text or "")
-    except ValueError:
-        return None
-    if not isinstance(document, dict) or document.get("schema") != "vellum.ctest-classes.v1":
-        return None
-    classes, timing = document.get("classes"), document.get("timing", [])
-    if not isinstance(classes, dict) or set(classes) != set(TEST_CLASSES):
-        return None
-    every = [name for names in classes.values() if isinstance(names, list) for name in names]
-    if (any(not isinstance(names, list) for names in classes.values()) or not isinstance(timing, list)
-            or not all(isinstance(name, str) and name for name in every + timing)
-            or len(every) != len(set(every))):
-        return None
-    return set(timing) if key == "timing" else set(classes[key])
-
-
-def head_admits(name: str, path: str, classes_text: str | None, head_classes_text: str | None,
-                head_root: Path | None) -> bool:
-    """Whether the change's own manifest places a test the base does not class
-    in the cheap lane: the manifest is valid and classes it pr-fast, neither
-    manifest lists it as timing (the stress run is in the full proof only),
-    and its source, read from the change's checkout, reads no clock."""
-    pr_fast = manifest_names(head_classes_text, "pr-fast")
-    if pr_fast is None or name not in pr_fast or name in (manifest_names(head_classes_text, "timing") or ()):
-        return False
-    try:
-        base_timing = json.loads(classes_text or "").get("timing", [])
-        if not isinstance(base_timing, list) or name in base_timing or head_root is None:
-            return False
-        return not CLOCK.search((head_root / path).read_text(encoding="utf-8"))
-    except (ValueError, AttributeError, OSError, UnicodeDecodeError):
-        return False
-
-
-def framework_test_needs_gpu(path: str, classes_text: str | None,
-                             head_classes_text: str | None = None, head_root: Path | None = None) -> bool:
+def framework_test_needs_gpu(path: str, classes_text: str | None) -> bool:
     """Whether `path` is a framework test source whose ctest the base lists in
-    the gpu class, or lists in no class at all (a new test) unless
-    head_admits() places it in the cheap lane, which runs exactly pr-fast."""
-    name = framework_test_name(path)
-    if name is None:
+    the gpu class, or lists in no class at all (a new test: its class is not
+    known from the base, so it is treated as needing the GPU)."""
+    match = FRAMEWORK_TEST_SOURCE.fullmatch(path)
+    if not match:
         return False
+    name = "vellum.framework." + match.group(1).replace("_", "-")
     try:
         classes = json.loads(classes_text or "")["classes"]
         listed = {cls: set(names) for cls, names in classes.items() if isinstance(names, list)}
@@ -181,34 +124,7 @@ def framework_test_needs_gpu(path: str, classes_text: str | None,
         return True
     if name in listed.get("gpu", set()):
         return True
-    if any(name in names for names in listed.values()):
-        return False
-    return not head_admits(name, path, classes_text, head_classes_text, head_root)
-
-
-def framework_test_name(path: str) -> str | None:
-    match = FRAMEWORK_TEST_SOURCE.fullmatch(path)
-    return "vellum.framework." + match.group(1).replace("_", "-") if match else None
-
-
-def admitted_tests(paths: list[str], classes_text: str | None, head_classes_text: str | None,
-                   head_root: Path | None) -> list[str]:
-    """The tests the change's own manifest admits to the cheap lane: the guard
-    requires each to have run and passed there."""
-    return sorted({framework_test_name(path) for path in paths
-                   if framework_test_name(path) and framework_test_needs_gpu(path, classes_text) and
-                   not framework_test_needs_gpu(path, classes_text, head_classes_text, head_root)})
-
-
-def unproven_tests(names: list[str], junit_text: str | None) -> list[str]:
-    """Of `names`, those the cheap lane's `ctest --output-junit` report does not
-    show as registered, enabled, run and passed."""
-    try:
-        cases = {case.get("name"): case for case in ElementTree.fromstring(junit_text or "").iter("testcase")}
-    except ElementTree.ParseError:
-        return list(names)
-    return [name for name in names if name not in cases or cases[name].get("status") != "run"
-            or any(cases[name].find(tag) is not None for tag in ("failure", "error", "skipped"))]
+    return not any(name in names for names in listed.values())
 
 
 def glob_rule(glob: str) -> re.Pattern[str]:
@@ -243,8 +159,7 @@ def gpu_only_coverage(classes_text: str | None) -> list[tuple[str, re.Pattern[st
     return rules
 
 
-def early_proof(paths: list[str], classes_text: str | None, head_classes_text: str | None = None,
-                head_root: Path | None = None) -> tuple[bool, str]:
+def early_proof(paths: list[str], classes_text: str | None) -> tuple[bool, str]:
     """Return (early, reason): whether a pull request should run the full GPU
     proof now instead of the cheap lane, leaving it to the merge group.
 
@@ -252,8 +167,7 @@ def early_proof(paths: list[str], classes_text: str | None, head_classes_text: s
     GPU_RELEVANT or ALWAYS, on any path a gpu-only-coverage glob matches, and
     when the base has no test class manifest with a pr-fast test or a
     malformed gpu-only-coverage map (`classes_text` is the base's
-    scripts/ctest_classes.json). `head_classes_text`, the change's own
-    manifest, is read only for new framework tests the base does not class.
+    scripts/ctest_classes.json).
     """
     if not has_pr_fast_tests(classes_text):
         return True, "the base has no test class manifest with a pr-fast test"
@@ -267,7 +181,7 @@ def early_proof(paths: list[str], classes_text: str | None, head_classes_text: s
             return True, f"unexpected path {path!r}"
         if any(rule.fullmatch(path) for rule in ALWAYS_EARLY + GPU_RELEVANT):
             return True, f"{path} can only be proved on a GPU"
-        if framework_test_needs_gpu(path, classes_text, head_classes_text, head_root):
+        if framework_test_needs_gpu(path, classes_text):
             return True, f"{path} is a gpu-class framework test only the GPU proof runs"
         for test, rule in coverage:
             if rule.fullmatch(path):
@@ -287,15 +201,6 @@ def main(argv: list[str] | None = None) -> int:
         "--classes-file", type=Path,
         help="the base's scripts/ctest_classes.json, read by --early-proof; a missing or empty file means no cheap lane",
     )
-    parser.add_argument(
-        "--head-classes-file", type=Path,
-        help="the change's own scripts/ctest_classes.json, read by --early-proof only to place "
-             "a new framework test the base does not class; missing or unreadable keeps it early",
-    )
-    parser.add_argument("--head-root", type=Path,
-                        help="the change's checkout, where an admitted test's source is read")
-    parser.add_argument("--check-admitted", type=Path, metavar="JUNIT",
-                        help="the cheap lane's ctest JUnit report: `early` unless every admitted test passed in it")
     parser.add_argument("paths", nargs="*")
     args = parser.parse_args(argv)
     paths = list(args.paths)
@@ -308,24 +213,7 @@ def main(argv: list[str] | None = None) -> int:
                 classes_text = args.classes_file.read_text(encoding="utf-8")
             except OSError:
                 classes_text = None
-        head_classes_text = None
-        if args.head_classes_file is not None:
-            try:
-                head_classes_text = args.head_classes_file.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                head_classes_text = None
-        early, reason = early_proof(paths, classes_text, head_classes_text, args.head_root)
-        admitted = [] if early else admitted_tests(paths, classes_text, head_classes_text, args.head_root)
-        if admitted:
-            reason += "; admitted by the change's manifest: " + ", ".join(admitted)
-        if admitted and args.check_admitted is not None:
-            try:
-                junit = args.check_admitted.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                junit = None
-            missing = unproven_tests(admitted, junit)
-            if missing:
-                early, reason = True, "admitted tests did not run and pass: " + ", ".join(missing)
+        early, reason = early_proof(paths, classes_text)
         print(f"classify: {reason}", file=sys.stderr)
         print("early" if early else "cheap")
         return 0

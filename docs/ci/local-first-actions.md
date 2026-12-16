@@ -264,11 +264,7 @@ A pull request runs the full proof now, as it did before, when any of these hold
 - a changed path is a framework test source
   (`tools/framework-tests/<name>_test.mm` or `.cpp`) whose test the base
   classes as `gpu`, or does not class yet, so a pull request runs the GPU
-  test it adds or changes before the merge group does. A new test the pull
-  request's own valid `scripts/ctest_classes.json` classes `pr-fast`, that is
-  not a timing test and reads no clock, stays cheap; the guard then requires
-  it to have run and passed in `ctest -L pr-fast`. Only a pull request reads
-  its own manifest, and only for a test the base does not class;
+  test it adds or changes before the merge group does;
 - the pull request carries the `gpu-proof` label (the labels are read when the
   job starts, so add the label and re-run the job);
 - the base has no `--early-proof` flag, the label list cannot be read, or the
