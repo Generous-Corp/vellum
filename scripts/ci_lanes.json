@@ -56,6 +56,10 @@
         "isolated": true
       },
       {
+        "script": "tools/provenance/test_scratch_dir.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_release_path_review.py",
         "isolated": true
       },
