@@ -1,0 +1,103 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-342d2d72477305d7d100c75bcb074d075b7df017",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/dsl/CMakeLists.txt",
+    "core/format/CMakeLists.txt",
+    "core/runtime/CMakeLists.txt",
+    "core/sequence/CMakeLists.txt",
+    "core/signal/CMakeLists.txt",
+    "core/timebase/CMakeLists.txt",
+    "core/view/include/pulp/view/css_gradient.hpp",
+    "core/view/include/pulp/view/designed_control_painter.hpp",
+    "core/view/include/pulp/view/widgets.hpp",
+    "test/cmake/cmake_smoke_tests.cmake",
+    "test/cmake/consumption_census_tests.cmake",
+    "test/cmake/core_audio_platform_format_tests.cmake",
+    "test/cmake/inspect_runtime_eval_archive_check.cmake",
+    "test/cmake/late_core_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/rack_portmap_tests.cmake",
+    "test/cmake/view_widget_bridge_tests.cmake",
+    "test/fixtures/clean_consumer/exclusion_policy.cmake",
+    "tools/cmake/PulpInstallRules.cmake"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/include/pulp/view/css_gradient.hpp",
+    "core/view/include/pulp/view/designed_control_painter.hpp",
+    "core/view/include/pulp/view/widgets.hpp",
+    "core/view/src/css_gradient.cpp",
+    "core/view/src/design_codegen.cpp",
+    "core/view/src/design_import_native_common.cpp",
+    "core/view/src/designed_control_painter.cpp",
+    "core/view/src/widget_bridge/widget_assets_api.cpp",
+    "core/view/src/widgets.cpp",
+    "test/test_design_import_codegen.cpp",
+    "test/test_design_import_native_materializer.cpp",
+    "tools/import-design/IMPORT_DESIGN_MODULE_MAP.md",
+    "tools/import-design/browser_capture/browser_process.mjs",
+    "tools/import-design/browser_capture/browser_process.test.mjs",
+    "tools/import-design/browser_capture/capture.integration.test.mjs",
+    "tools/import-design/browser_knob_sprites.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [
+    "packages/pulp-react/src/bridge-globals.generated.d.ts"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "342d2d72477305d7d100c75bcb074d075b7df017",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "core/dsl/CMakeLists.txt",
+    "core/format/CMakeLists.txt",
+    "core/runtime/CMakeLists.txt",
+    "core/sequence/CMakeLists.txt",
+    "core/signal/CMakeLists.txt",
+    "core/timebase/CMakeLists.txt",
+    "packages/pulp-react/src/bridge-globals.generated.d.ts",
+    "test/cmake/cmake_smoke_tests.cmake",
+    "test/cmake/consumption_census_tests.cmake",
+    "test/cmake/core_audio_platform_format_tests.cmake",
+    "test/cmake/inspect_runtime_eval_archive_check.cmake",
+    "test/cmake/late_core_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/rack_portmap_tests.cmake",
+    "test/cmake/view_widget_bridge_tests.cmake",
+    "test/fixtures/clean_consumer/exclusion_policy.cmake",
+    "tools/cmake/PulpInstallRules.cmake"
+  ]
+}

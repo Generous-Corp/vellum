@@ -1,0 +1,42 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "canvas-kernel"
+  ],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-5c8e9d647be9e1fde1dddd41b3cf4df9c169c22c",
+  "include_dependency_deltas": [
+    "core/canvas/include/pulp/canvas/canvas.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel"
+  ],
+  "mapped_paths": [
+    "core/canvas/include/pulp/canvas/canvas.hpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "d7da2578ac06d5cc5d3fd4b9cd700b7e28894bdf",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "5c8e9d647be9e1fde1dddd41b3cf4df9c169c22c",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": []
+}

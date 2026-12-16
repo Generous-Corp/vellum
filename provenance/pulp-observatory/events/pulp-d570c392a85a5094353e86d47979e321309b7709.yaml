@@ -1,0 +1,43 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "render-skia-dawn"
+  ],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-d570c392a85a5094353e86d47979e321309b7709",
+  "include_dependency_deltas": [
+    "core/render/include/pulp/render/gpu_compute.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "render-skia-dawn"
+  ],
+  "mapped_paths": [
+    "core/render/include/pulp/render/gpu_compute.hpp",
+    "core/render/src/gpu_compute.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "9591867f8e4eb8a879f8868bedd2047633b13808",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "d570c392a85a5094353e86d47979e321309b7709",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": []
+}

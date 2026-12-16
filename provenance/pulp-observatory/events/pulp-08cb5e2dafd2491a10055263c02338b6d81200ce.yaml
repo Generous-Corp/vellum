@@ -1,0 +1,93 @@
+{
+  "class": "platform",
+  "contract_keys": [
+    "design-schema-compiler",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-08cb5e2dafd2491a10055263c02338b6d81200ce",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/audio/CMakeLists.txt",
+    "core/host/CMakeLists.txt",
+    "core/platform/CMakeLists.txt",
+    "core/view/audio/include/pulp/view/audio_widgets.hpp",
+    "core/view/audio/include/pulp/view/eq_curve_view.hpp",
+    "core/view/include/pulp/view/input_events.hpp",
+    "core/view/include/pulp/view/panic_button.hpp",
+    "core/view/include/pulp/view/platform/win_plugin_input_router.hpp",
+    "core/view/include/pulp/view/pointer_dispatch.hpp",
+    "core/view/include/pulp/view/view.hpp",
+    "core/view/include/pulp/view/web/web_event_translate.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/audio/include/pulp/view/audio_widgets.hpp",
+    "core/view/audio/include/pulp/view/eq_curve_view.hpp",
+    "core/view/audio/src/eq_curve_view.cpp",
+    "core/view/audio/src/widgets/visualizers.cpp",
+    "core/view/include/pulp/view/input_events.hpp",
+    "core/view/include/pulp/view/panic_button.hpp",
+    "core/view/include/pulp/view/platform/win_plugin_input_router.hpp",
+    "core/view/include/pulp/view/pointer_dispatch.hpp",
+    "core/view/include/pulp/view/view.hpp",
+    "core/view/include/pulp/view/web/web_event_translate.hpp",
+    "core/view/js/web-compat-document-selectors.js",
+    "core/view/js/web-compat-document.js",
+    "core/view/js/web-compat-element-events.js",
+    "core/view/platform/mac/plugin_view_host_mac.mm",
+    "core/view/platform/mac/plugin_view_host_mac_text_input.mm",
+    "core/view/platform/mac/window_host_mac.mm",
+    "core/view/platform/mac/window_host_mac_text_input.mm",
+    "core/view/platform/win/plugin_view_host_win.cpp",
+    "core/view/src/context_menu.cpp",
+    "core/view/src/design_fit_view.cpp",
+    "core/view/src/gesture.cpp",
+    "core/view/src/hover_cursor.cpp",
+    "core/view/src/plugin_key_routing.cpp",
+    "core/view/src/pointer_dispatch.cpp",
+    "core/view/src/ui_components.cpp",
+    "core/view/src/view.cpp",
+    "core/view/src/widget_bridge.cpp",
+    "core/view/src/widget_bridge/bridge_dispatch.cpp",
+    "core/view/src/widget_bridge/event_api.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "08cb5e2dafd2491a10055263c02338b6d81200ce",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "core/audio/CMakeLists.txt",
+    "core/host/CMakeLists.txt",
+    "core/platform/CMakeLists.txt"
+  ]
+}

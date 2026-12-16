@@ -1,0 +1,90 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "canvas-kernel",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-69e72b237708da66573dd27e5c76c7856a4bb052",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/canvas/include/pulp/canvas/cg_canvas.hpp",
+    "core/view/include/pulp/view/canvas_widget.hpp",
+    "test/cmake/canvas_text_tests.cmake",
+    "test/cmake/cli_tests.cmake",
+    "test/cmake/cmake_smoke_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/design_import_view_widget_tests.cmake",
+    "test/cmake/test_pulp_install_layout.cmake",
+    "test/cmake/test_pulp_react_runtime_check.cmake",
+    "test/cmake/view_widget_bridge_tests.cmake",
+    "tools/cmake/PulpInstallRules.cmake",
+    "tools/cmake/PulpReactRuntime.cmake",
+    "tools/cmake/PulpUtils.cmake"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/canvas/include/pulp/canvas/cg_canvas.hpp",
+    "core/canvas/platform/mac/cg_canvas.mm",
+    "core/view/include/pulp/view/canvas_widget.hpp",
+    "core/view/src/canvas_widget.cpp",
+    "tools/import-design/check_contracts.py",
+    "tools/import-design/jsx-runtime/jsx-transform.mjs",
+    "tools/import-design/jsx-runtime/materialized-runtime-transform.mjs",
+    "tools/import-design/jsx-runtime/runtime_fingerprint.mjs",
+    "tools/import-design/jsx-runtime/runtime_fingerprint.test.mjs",
+    "tools/import-design/realtime_contract.py",
+    "tools/import-design/test_realtime_contract.py"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "b95aa2bc1da353e061447909fdb9026706284c8d",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [
+    "tools/import-design/check_contracts.py",
+    "tools/import-design/realtime_contract.py",
+    "tools/import-design/test_realtime_contract.py"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "69e72b237708da66573dd27e5c76c7856a4bb052",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "test/cmake/canvas_text_tests.cmake",
+    "test/cmake/cli_tests.cmake",
+    "test/cmake/cmake_smoke_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/design_import_view_widget_tests.cmake",
+    "test/cmake/test_pulp_install_layout.cmake",
+    "test/cmake/test_pulp_react_runtime_check.cmake",
+    "test/cmake/view_widget_bridge_tests.cmake",
+    "tools/cmake/PulpInstallRules.cmake",
+    "tools/cmake/PulpReactRuntime.cmake",
+    "tools/cmake/PulpUtils.cmake"
+  ]
+}

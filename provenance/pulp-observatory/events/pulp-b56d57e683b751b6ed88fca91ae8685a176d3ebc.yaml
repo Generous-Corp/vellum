@@ -1,0 +1,69 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-b56d57e683b751b6ed88fca91ae8685a176d3ebc",
+  "include_dependency_deltas": [
+    "core/view/src/design_import_form_controls.hpp",
+    "core/view/src/design_import_native_common.hpp",
+    "test/cmake/pr_fast_tests.cmake",
+    "tools/import-design/browser_capture_controls.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/src/design_cpp_tree_codegen.cpp",
+    "core/view/src/design_import_form_controls.cpp",
+    "core/view/src/design_import_form_controls.hpp",
+    "core/view/src/design_import_native_common.cpp",
+    "core/view/src/design_import_native_common.hpp",
+    "core/view/src/js_quickjs_engine.cpp",
+    "core/view/src/widget_bridge/bridge_dispatch.cpp",
+    "test/test_design_import_form_controls.cpp",
+    "tools/import-design/browser_capture/browser_process.mjs",
+    "tools/import-design/browser_capture/browser_process.test.mjs",
+    "tools/import-design/browser_capture/capture.mjs",
+    "tools/import-design/browser_capture/motion_freeze.integration.test.mjs",
+    "tools/import-design/browser_capture/settle.mjs",
+    "tools/import-design/browser_capture/settle.test.mjs",
+    "tools/import-design/browser_capture_controls.cpp",
+    "tools/import-design/browser_capture_controls.hpp",
+    "tools/import-design/browser_capture_tree.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "270afd6800da7b3fcd4836cc46a0239c60e59420",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "b56d57e683b751b6ed88fca91ae8685a176d3ebc",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "test/cmake/pr_fast_tests.cmake"
+  ]
+}

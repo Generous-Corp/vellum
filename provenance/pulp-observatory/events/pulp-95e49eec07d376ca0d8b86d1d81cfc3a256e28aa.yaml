@@ -1,0 +1,69 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-95e49eec07d376ca0d8b86d1d81cfc3a256e28aa",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/render/CMakeLists.txt",
+    "core/view/include/pulp/view/design_ir_io.hpp",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/render_gpu_device_closure_tests.cmake",
+    "test/cmake/test_runtime_staging_call_sites.cmake",
+    "tools/cmake/PulpPluginFormats.cmake"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/render/CMakeLists.txt",
+    "core/view/include/pulp/view/design_ir_io.hpp",
+    "core/view/src/design_import.cpp",
+    "test/test_import_design_external_asset.py"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [
+    "core/view/include/pulp/view/design_ir_io.hpp"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "95e49eec07d376ca0d8b86d1d81cfc3a256e28aa",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/render_gpu_device_closure_tests.cmake",
+    "test/cmake/test_runtime_staging_call_sites.cmake",
+    "tools/cmake/PulpPluginFormats.cmake"
+  ]
+}

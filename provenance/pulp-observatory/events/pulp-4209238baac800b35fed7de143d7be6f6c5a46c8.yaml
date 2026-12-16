@@ -1,0 +1,66 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "render-skia-dawn"
+  ],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-4209238baac800b35fed7de143d7be6f6c5a46c8",
+  "include_dependency_deltas": [
+    "core/midi/CMakeLists.txt",
+    "core/render/CMakeLists.txt",
+    "core/render/include/pulp/render/gpu_capabilities.hpp",
+    "core/render/include/pulp/render/gpu_pass.hpp",
+    "core/render/include/pulp/render/wgsl_diagnostics.hpp",
+    "core/render/src/gpu_pass_internal.hpp",
+    "core/render/src/gpu_readback.hpp",
+    "core/render/src/gpu_readback_layout.hpp",
+    "core/render/src/wgsl_compile.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "render-skia-dawn"
+  ],
+  "mapped_paths": [
+    "core/render/CMakeLists.txt",
+    "core/render/include/pulp/render/gpu_capabilities.hpp",
+    "core/render/include/pulp/render/gpu_pass.hpp",
+    "core/render/include/pulp/render/wgsl_diagnostics.hpp",
+    "core/render/shaders/renderer3d_scene.wgsl",
+    "core/render/src/gpu_capabilities.cpp",
+    "core/render/src/gpu_pass.cpp",
+    "core/render/src/gpu_pass_internal.hpp",
+    "core/render/src/gpu_readback.cpp",
+    "core/render/src/gpu_readback.hpp",
+    "core/render/src/gpu_readback_layout.hpp",
+    "core/render/src/renderer3d.cpp",
+    "core/render/src/wgsl_compile.cpp",
+    "core/render/src/wgsl_compile.hpp",
+    "core/render/src/wgsl_diagnostics.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "4209238baac800b35fed7de143d7be6f6c5a46c8",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "core/midi/CMakeLists.txt"
+  ]
+}

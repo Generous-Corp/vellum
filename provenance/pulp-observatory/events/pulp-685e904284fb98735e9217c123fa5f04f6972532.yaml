@@ -1,0 +1,120 @@
+{
+  "class": "build",
+  "contract_keys": [
+    "design-schema-compiler",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-685e904284fb98735e9217c123fa5f04f6972532",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/dataplane/CMakeLists.txt",
+    "core/format/CMakeLists.txt",
+    "core/view/CMakeLists.txt",
+    "core/view/audio/include/pulp/view/audio_bridge.hpp",
+    "core/view/audio/include/pulp/view/visualization_bridge.hpp",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/design_param_binding.hpp",
+    "core/view/include/pulp/view/host_param_surface.hpp",
+    "core/view/include/pulp/view/host_surfaces.hpp",
+    "core/view/include/pulp/view/scripted_ui.hpp",
+    "core/view/include/pulp/view/value_channel_json.hpp",
+    "core/view/include/pulp/view/value_channel_set.hpp",
+    "core/view/include/pulp/view/value_channel_telemetry.hpp",
+    "core/view/include/pulp/view/value_source.hpp",
+    "core/view/include/pulp/view/view.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/CMakeLists.txt",
+    "core/view/audio/include/pulp/view/audio_bridge.hpp",
+    "core/view/audio/include/pulp/view/visualization_bridge.hpp",
+    "core/view/audio/src/visualization_bridge.cpp",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/design_param_binding.hpp",
+    "core/view/include/pulp/view/host_param_surface.hpp",
+    "core/view/include/pulp/view/host_surfaces.hpp",
+    "core/view/include/pulp/view/scripted_ui.hpp",
+    "core/view/include/pulp/view/value_channel_json.hpp",
+    "core/view/include/pulp/view/value_channel_set.hpp",
+    "core/view/include/pulp/view/value_channel_telemetry.hpp",
+    "core/view/include/pulp/view/value_source.hpp",
+    "core/view/include/pulp/view/view.hpp",
+    "core/view/src/host_param_surface.cpp",
+    "core/view/src/host_surfaces.cpp",
+    "core/view/src/value_channel_json.cpp",
+    "core/view/src/value_channel_set.cpp",
+    "core/view/src/value_channel_telemetry.cpp",
+    "core/view/src/value_source.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "5cecaec69bdce222c59c04b962812f5a49526c76",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [
+    {
+      "new_path": "core/dataplane/src/host_param_surface.cpp",
+      "old_path": "core/view/src/host_param_surface.cpp",
+      "similarity_percent": 97
+    },
+    {
+      "new_path": "core/dataplane/src/host_surfaces.cpp",
+      "old_path": "core/view/src/host_surfaces.cpp",
+      "similarity_percent": 78
+    },
+    {
+      "new_path": "core/dataplane/src/value_channel_json.cpp",
+      "old_path": "core/view/src/value_channel_json.cpp",
+      "similarity_percent": 91
+    },
+    {
+      "new_path": "core/dataplane/src/value_channel_set.cpp",
+      "old_path": "core/view/src/value_channel_set.cpp",
+      "similarity_percent": 98
+    },
+    {
+      "new_path": "core/dataplane/src/value_channel_telemetry.cpp",
+      "old_path": "core/view/src/value_channel_telemetry.cpp",
+      "similarity_percent": 98
+    },
+    {
+      "new_path": "core/dataplane/src/value_source.cpp",
+      "old_path": "core/view/src/value_source.cpp",
+      "similarity_percent": 95
+    },
+    {
+      "new_path": "core/dataplane/src/visualization_bridge.cpp",
+      "old_path": "core/view/audio/src/visualization_bridge.cpp",
+      "similarity_percent": 90
+    }
+  ],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "685e904284fb98735e9217c123fa5f04f6972532",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "core/dataplane/CMakeLists.txt",
+    "core/format/CMakeLists.txt"
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "canvas-kernel",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-06fde09223aaf266ba9fe5245833eae45a9cfb97",
+  "include_dependency_deltas": [
+    "core/canvas/include/pulp/canvas/canvas.hpp",
+    "core/canvas/src/sdf_chart_contract.hpp",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/chart_shader_presets.hpp",
+    "core/view/include/pulp/view/custom_shader_host.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/canvas/include/pulp/canvas/canvas.hpp",
+    "core/canvas/src/sdf_chart_contract.hpp",
+    "core/canvas/src/skia_canvas_shaders.cpp",
+    "core/view/audio/src/widget_gallery.cpp",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/chart_shader_presets.hpp",
+    "core/view/include/pulp/view/custom_shader_host.hpp",
+    "core/view/src/chart_shader_presets.cpp",
+    "core/view/src/widget_bridge/shader_api.cpp",
+    "core/view/src/widget_bridge_api_manifest.tsv",
+    "core/view/src/widgets.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [
+    "core/canvas/src/sdf_chart_contract.hpp"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "06fde09223aaf266ba9fe5245833eae45a9cfb97",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": []
+}

@@ -1,0 +1,62 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "macos-shell",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-40ad8dfce4cb89e938c511a05241314e2f027017",
+  "include_dependency_deltas": [
+    "core/render/include/pulp/render/gpu_render_time.hpp",
+    "core/render/include/pulp/render/skia_surface.hpp",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/gpu_acquire_diagnostics.hpp",
+    "core/view/include/pulp/view/plugin_view_host.hpp",
+    "core/view/platform/mac/window_host_mac_internal.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "macos-shell",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/render/include/pulp/render/gpu_render_time.hpp",
+    "core/render/include/pulp/render/skia_surface.hpp",
+    "core/render/src/skia_surface.cpp",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/gpu_acquire_diagnostics.hpp",
+    "core/view/include/pulp/view/plugin_view_host.hpp",
+    "core/view/platform/mac/window_host_mac.mm",
+    "core/view/platform/mac/window_host_mac_internal.hpp",
+    "core/view/src/gpu_acquire_diagnostics.cpp",
+    "core/view/src/plugin_frame_renderer.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "7d93f8e5a3e2ec283adaab55424014c3be3a6488",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "40ad8dfce4cb89e938c511a05241314e2f027017",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": []
+}

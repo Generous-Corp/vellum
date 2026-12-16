@@ -1,0 +1,59 @@
+{
+  "class": "platform",
+  "contract_keys": [
+    "capture-primitives",
+    "macos-shell"
+  ],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-ce28fbeb71b17bca9d6850b0df28eaf542f17599",
+  "include_dependency_deltas": [
+    "apps/app-host/CMakeLists.txt",
+    "apps/app-host/application_host.hpp",
+    "apps/app-host/include/vellum/app_host/application_host.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "capture-primitives",
+    "macos-shell"
+  ],
+  "mapped_paths": [
+    "apps/app-host/CMakeLists.txt",
+    "apps/app-host/application_host.hpp",
+    "apps/app-host/include/vellum/app_host/application_host.hpp",
+    "apps/app-host/main.cpp",
+    "apps/app-host/main.mm",
+    "apps/app-host/test_embedded_view.mm",
+    "apps/app-host/tests/application_host_header_consumer.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "17a9763f347238144cac94f34e6953b3bc9a7e47",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [
+    {
+      "new_path": "apps/app-host/include/vellum/app_host/application_host.hpp",
+      "old_path": "apps/app-host/application_host.hpp",
+      "similarity_percent": 100
+    }
+  ],
+  "scan_cursor": {
+    "from_commit": "8f9844c67c658f77d06529e9b7fffa338bab59ff",
+    "to_commit": "ce28fbeb71b17bca9d6850b0df28eaf542f17599"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "ce28fbeb71b17bca9d6850b0df28eaf542f17599",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}

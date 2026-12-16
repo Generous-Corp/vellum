@@ -1,0 +1,64 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "canvas-kernel",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-6e5929d2eb8e03c5601b32b2b4a875c30390d162",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/canvas/CMakeLists.txt",
+    "core/platform/CMakeLists.txt",
+    "core/runtime/CMakeLists.txt",
+    "core/view/include/pulp/view/plugin_view_host.hpp",
+    "core/view/include/pulp/view/query_service.hpp",
+    "core/view/src/user_data_paths.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/canvas/CMakeLists.txt",
+    "core/canvas/src/font_registry_stubs.cpp",
+    "core/view/include/pulp/view/plugin_view_host.hpp",
+    "core/view/include/pulp/view/query_service.hpp",
+    "core/view/platform/linux/plugin_view_host_linux.cpp",
+    "core/view/platform/win/plugin_view_host_win.cpp",
+    "core/view/src/app_framework.cpp",
+    "core/view/src/query_service.cpp",
+    "core/view/src/user_data_paths.hpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "29a03639fcf75f30c739cf6fb2177bc9fe118932",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "6e5929d2eb8e03c5601b32b2b4a875c30390d162",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "core/platform/CMakeLists.txt",
+    "core/runtime/CMakeLists.txt"
+  ]
+}

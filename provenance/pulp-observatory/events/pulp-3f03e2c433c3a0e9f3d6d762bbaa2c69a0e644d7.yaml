@@ -1,0 +1,41 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "pulp-design-import-tooling"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-3f03e2c433c3a0e9f3d6d762bbaa2c69a0e644d7",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "pulp-design-import-tooling"
+  ],
+  "mapped_paths": [
+    "tools/import-design/browser_capture/capture.mjs",
+    "tools/import-design/browser_capture/capture_paint.integration.test.mjs"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "83b6044b07f4dc688bb3da3535786b4e686dc9fb",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "3f03e2c433c3a0e9f3d6d762bbaa2c69a0e644d7",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": []
+}

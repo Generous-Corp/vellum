@@ -1,0 +1,48 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "canvas-kernel"
+  ],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-8498b55b58543ffe31544d981a4e88d99590893d",
+  "include_dependency_deltas": [
+    "core/canvas/include/pulp/canvas/bundled_fonts.hpp",
+    "core/canvas/src/auto_optical_size.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel"
+  ],
+  "mapped_paths": [
+    "core/canvas/include/pulp/canvas/bundled_fonts.hpp",
+    "core/canvas/src/auto_optical_size.hpp",
+    "core/canvas/src/bundled_fonts.cpp",
+    "core/canvas/src/skia_canvas.cpp",
+    "core/canvas/src/skia_canvas_text.cpp",
+    "core/canvas/src/text_shaper.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "b67832727cb40ae1d38a2d86b3cf3dab9fa03b42",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "8498b55b58543ffe31544d981a4e88d99590893d",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": []
+}

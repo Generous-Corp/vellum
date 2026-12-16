@@ -1,0 +1,45 @@
+{
+  "class": "build",
+  "contract_keys": [
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-9d46ae86523d90303dc64f8469734d3e4dcec128",
+  "include_dependency_deltas": [
+    "core/view/CMakeLists.txt",
+    "core/view/cmake/PulpViewJsEngines.cmake"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/CMakeLists.txt",
+    "core/view/cmake/PulpViewJsEngines.cmake",
+    "core/view/src/js_engine_factory.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "61109a244cd38834119bf4dd12f9874b90154088",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "9d46ae86523d90303dc64f8469734d3e4dcec128",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": []
+}

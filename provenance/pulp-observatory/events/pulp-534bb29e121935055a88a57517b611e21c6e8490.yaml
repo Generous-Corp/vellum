@@ -1,0 +1,53 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-534bb29e121935055a88a57517b611e21c6e8490",
+  "include_dependency_deltas": [
+    "core/view/include/pulp/view/canvas_widget.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/include/pulp/view/canvas_widget.hpp",
+    "core/view/src/canvas_widget.cpp",
+    "core/view/src/design_codegen.cpp",
+    "core/view/src/widget_bridge/metadata_api.cpp",
+    "tools/import-design/browser_capture_ir.cpp",
+    "tools/import-design/jsx-runtime/materialized-runtime-transform.mjs"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "02ad74c81bb4aad4b0bade4581bc3c6946b31c48",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "534bb29e121935055a88a57517b611e21c6e8490",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": []
+}

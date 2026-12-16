@@ -1,0 +1,171 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "macos-shell",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-7787a4303951b47a211c88d66b9a71bd819ffde7",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/format/CMakeLists.txt",
+    "core/timeline_view/CMakeLists.txt",
+    "core/view/audio/include/pulp/view/audio_bridge.hpp",
+    "core/view/audio/include/pulp/view/audio_widgets.hpp",
+    "core/view/audio/include/pulp/view/midi_keyboard.hpp",
+    "core/view/audio/include/pulp/view/musical_typing.hpp",
+    "core/view/audio/include/pulp/view/musical_typing_keyboard.hpp",
+    "core/view/audio/include/pulp/view/step_grid_view.hpp",
+    "core/view/audio/include/pulp/view/waveform_recorder_view.hpp",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/design/design_system.hpp",
+    "core/view/include/pulp/view/audio_bridge.hpp",
+    "core/view/include/pulp/view/midi_keyboard.hpp",
+    "core/view/include/pulp/view/musical_typing.hpp",
+    "core/view/include/pulp/view/musical_typing_keyboard.hpp",
+    "core/view/include/pulp/view/plugin_view_host.hpp",
+    "core/view/include/pulp/view/step_grid_view.hpp",
+    "core/view/include/pulp/view/view_all.hpp",
+    "core/view/include/pulp/view/waveform_recorder_view.hpp",
+    "core/view/include/pulp/view/widgets.hpp",
+    "test/cmake/source_selftest_lane_tests.cmake",
+    "test/cmake/view_host_tests.cmake"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "macos-shell",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/audio/include/pulp/view/audio_bridge.hpp",
+    "core/view/audio/include/pulp/view/audio_widgets.hpp",
+    "core/view/audio/include/pulp/view/midi_keyboard.hpp",
+    "core/view/audio/include/pulp/view/musical_typing.hpp",
+    "core/view/audio/include/pulp/view/musical_typing_keyboard.hpp",
+    "core/view/audio/include/pulp/view/step_grid_view.hpp",
+    "core/view/audio/include/pulp/view/waveform_recorder_view.hpp",
+    "core/view/audio/src/midi_keyboard.cpp",
+    "core/view/audio/src/musical_typing_keyboard.cpp",
+    "core/view/audio/src/musical_typing_keyboard_svg.cpp",
+    "core/view/audio/src/step_grid_view.cpp",
+    "core/view/audio/src/waveform_recorder_view.cpp",
+    "core/view/audio/src/waveform_recorder_view_svg.cpp",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/design/design_system.hpp",
+    "core/view/include/pulp/view/audio_bridge.hpp",
+    "core/view/include/pulp/view/midi_keyboard.hpp",
+    "core/view/include/pulp/view/musical_typing.hpp",
+    "core/view/include/pulp/view/musical_typing_keyboard.hpp",
+    "core/view/include/pulp/view/plugin_view_host.hpp",
+    "core/view/include/pulp/view/step_grid_view.hpp",
+    "core/view/include/pulp/view/view_all.hpp",
+    "core/view/include/pulp/view/waveform_recorder_view.hpp",
+    "core/view/include/pulp/view/widgets.hpp",
+    "core/view/platform/mac/window_host_mac.mm",
+    "core/view/src/midi_keyboard.cpp",
+    "core/view/src/musical_typing_keyboard.cpp",
+    "core/view/src/musical_typing_keyboard_svg.cpp",
+    "core/view/src/step_grid_view.cpp",
+    "core/view/src/waveform_recorder_view.cpp",
+    "core/view/src/waveform_recorder_view_svg.cpp",
+    "tools/import-design/make_catalog_component.py",
+    "tools/import-design/reembed_mtk.py",
+    "tools/import-design/test_make_catalog_component.py"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [
+    {
+      "new_path": "core/view/audio/include/pulp/view/audio_bridge.hpp",
+      "old_path": "core/view/include/pulp/view/audio_bridge.hpp",
+      "similarity_percent": 87
+    },
+    {
+      "new_path": "core/view/audio/include/pulp/view/midi_keyboard.hpp",
+      "old_path": "core/view/include/pulp/view/midi_keyboard.hpp",
+      "similarity_percent": 72
+    },
+    {
+      "new_path": "core/view/audio/include/pulp/view/musical_typing.hpp",
+      "old_path": "core/view/include/pulp/view/musical_typing.hpp",
+      "similarity_percent": 70
+    },
+    {
+      "new_path": "core/view/audio/include/pulp/view/musical_typing_keyboard.hpp",
+      "old_path": "core/view/include/pulp/view/musical_typing_keyboard.hpp",
+      "similarity_percent": 95
+    },
+    {
+      "new_path": "core/view/audio/include/pulp/view/step_grid_view.hpp",
+      "old_path": "core/view/include/pulp/view/step_grid_view.hpp",
+      "similarity_percent": 81
+    },
+    {
+      "new_path": "core/view/audio/include/pulp/view/waveform_recorder_view.hpp",
+      "old_path": "core/view/include/pulp/view/waveform_recorder_view.hpp",
+      "similarity_percent": 92
+    },
+    {
+      "new_path": "core/view/audio/src/midi_keyboard.cpp",
+      "old_path": "core/view/src/midi_keyboard.cpp",
+      "similarity_percent": 76
+    },
+    {
+      "new_path": "core/view/audio/src/musical_typing_keyboard.cpp",
+      "old_path": "core/view/src/musical_typing_keyboard.cpp",
+      "similarity_percent": 70
+    },
+    {
+      "new_path": "core/view/audio/src/musical_typing_keyboard_svg.cpp",
+      "old_path": "core/view/src/musical_typing_keyboard_svg.cpp",
+      "similarity_percent": 99
+    },
+    {
+      "new_path": "core/view/audio/src/step_grid_view.cpp",
+      "old_path": "core/view/src/step_grid_view.cpp",
+      "similarity_percent": 87
+    },
+    {
+      "new_path": "core/view/audio/src/waveform_recorder_view.cpp",
+      "old_path": "core/view/src/waveform_recorder_view.cpp",
+      "similarity_percent": 60
+    },
+    {
+      "new_path": "core/view/audio/src/waveform_recorder_view_svg.cpp",
+      "old_path": "core/view/src/waveform_recorder_view_svg.cpp",
+      "similarity_percent": 100
+    }
+  ],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "7787a4303951b47a211c88d66b9a71bd819ffde7",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "core/format/CMakeLists.txt",
+    "core/timeline_view/CMakeLists.txt",
+    "test/cmake/source_selftest_lane_tests.cmake",
+    "test/cmake/view_host_tests.cmake"
+  ]
+}

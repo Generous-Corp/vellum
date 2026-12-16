@@ -1,0 +1,68 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "macos-shell",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-03d29bf9b18eacf3074b0114dfd592af2639e7ad",
+  "include_dependency_deltas": [
+    "core/view/include/pulp/view/pointer_dispatch.hpp",
+    "core/view/platform/mac/window_host_mac_internal.hpp",
+    "test/cmake/mac_platform_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/rack_portmap_tests.cmake"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "macos-shell",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/include/pulp/view/pointer_dispatch.hpp",
+    "core/view/js/web-compat-style-decl.js",
+    "core/view/platform/mac/plugin_view_host_mac.mm",
+    "core/view/platform/mac/window_host_mac.mm",
+    "core/view/platform/mac/window_host_mac_geometry.mm",
+    "core/view/platform/mac/window_host_mac_internal.hpp",
+    "core/view/src/pointer_dispatch.cpp",
+    "core/view/src/view.cpp",
+    "tools/import-design/browser_capture/browser_process.mjs",
+    "tools/import-design/browser_capture/browser_process.test.mjs",
+    "tools/import-design/jsx-runtime/materialized_runtime_commit_cost.test.mjs",
+    "tools/import-design/jsx-runtime/materialized_runtime_entry.mjs"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "03d29bf9b18eacf3074b0114dfd592af2639e7ad",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "test/cmake/mac_platform_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/rack_portmap_tests.cmake"
+  ]
+}

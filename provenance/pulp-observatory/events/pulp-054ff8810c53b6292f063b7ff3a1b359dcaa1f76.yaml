@@ -1,0 +1,55 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-054ff8810c53b6292f063b7ff3a1b359dcaa1f76",
+  "include_dependency_deltas": [
+    "core/view/src/design_ir_helpers.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/src/design_codegen.cpp",
+    "core/view/src/design_cpp_style_codegen.cpp",
+    "core/view/src/design_import_native_common.cpp",
+    "core/view/src/design_ir_helpers.hpp",
+    "test/test_design_import_fidelity.cpp",
+    "test/test_design_import_native_materializer.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "e4882bd4d90d2bdb6259f4b252bdc72d8e51f2f4",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [
+    "core/view/src/design_ir_helpers.hpp"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "054ff8810c53b6292f063b7ff3a1b359dcaa1f76",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": []
+}

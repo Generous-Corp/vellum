@@ -1,0 +1,60 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "pulp-design-import-tooling"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-2fc176edb7b2c2912dc4632b03ea228eee9c6d9b",
+  "include_dependency_deltas": [
+    "test/cmake/cmake_smoke_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/format_legacy_view_tests.cmake",
+    "test/cmake/test_vellum_ui_in_tree.cmake",
+    "test/format_legacy_view/check_define_conflicts.cmake",
+    "test/format_legacy_view/define_check/CMakeLists.txt",
+    "test/format_legacy_view/legacy_view_define_check.cmake",
+    "tools/import-design/import_detect.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "pulp-design-import-tooling"
+  ],
+  "mapped_paths": [
+    "test/test_cli_import_design.cpp",
+    "tools/import-design/import_detect.cpp",
+    "tools/import-design/import_detect.hpp",
+    "tools/import-design/pulp_import_design.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "2fc176edb7b2c2912dc4632b03ea228eee9c6d9b",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "test/cmake/cmake_smoke_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/format_legacy_view_tests.cmake",
+    "test/cmake/test_vellum_ui_in_tree.cmake",
+    "test/format_legacy_view/check_define_conflicts.cmake",
+    "test/format_legacy_view/define_check/CMakeLists.txt",
+    "test/format_legacy_view/legacy_view_define_check.cmake"
+  ]
+}

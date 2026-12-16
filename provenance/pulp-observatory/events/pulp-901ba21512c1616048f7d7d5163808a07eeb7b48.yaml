@@ -1,0 +1,72 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-901ba21512c1616048f7d7d5163808a07eeb7b48",
+  "include_dependency_deltas": [
+    "core/host/CMakeLists.txt",
+    "test/cmake/design_import_native_codegen_tests.cmake",
+    "test/cmake/dsp_rt_contract_tests.cmake",
+    "test/cmake/mac_platform_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/render_gpu_surface_tests.cmake",
+    "test/cmake/sampler_runtime_tests.cmake",
+    "tools/cmake/PulpConfigureCheckCache.cmake",
+    "tools/cmake/PulpDependencies.cmake",
+    "tools/cmake/PulpTestSuite.cmake"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/src/gap_widgets.cpp",
+    "test/test_design_import_codegen.cpp",
+    "test/test_design_import_codegen_layout_text.cpp",
+    "test/test_design_import_codegen_paint.cpp",
+    "test/test_design_import_codegen_web_controls.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "24e196e2893a532555a99b7e15d65535284f8fe0",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [
+    "test/cmake/dsp_rt_contract_tests.cmake"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "901ba21512c1616048f7d7d5163808a07eeb7b48",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "core/host/CMakeLists.txt",
+    "test/cmake/design_import_native_codegen_tests.cmake",
+    "test/cmake/dsp_rt_contract_tests.cmake",
+    "test/cmake/mac_platform_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/render_gpu_surface_tests.cmake",
+    "test/cmake/sampler_runtime_tests.cmake",
+    "tools/cmake/PulpConfigureCheckCache.cmake",
+    "tools/cmake/PulpDependencies.cmake",
+    "tools/cmake/PulpTestSuite.cmake"
+  ]
+}

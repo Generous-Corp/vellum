@@ -1,0 +1,65 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "canvas-kernel",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-9277bb079e99c6ace73e3da20cfd7dfd65f94e23",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/plugin_view_host.hpp",
+    "core/view/platform/mac/mac_gpu_host_config.h"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/canvas/src/font_resolver.cpp",
+    "core/canvas/src/text_shaper.cpp",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/plugin_view_host.hpp",
+    "core/view/platform/mac/mac_gpu_host_config.h",
+    "core/view/platform/mac/plugin_view_host_mac.mm",
+    "core/view/platform/mac/plugin_view_host_mac_drag.mm",
+    "core/view/platform/mac/plugin_view_host_mac_text_input.mm",
+    "core/view/platform/mac/window_host_mac.mm",
+    "core/view/platform/mac/window_host_mac_metal_view.mm",
+    "core/view/src/asset_manager.cpp",
+    "core/view/src/canvas_widget.cpp",
+    "core/view/src/lite_editor_host.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "d0c531b5f418798c26aa640745dd869312c64e5c",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "9277bb079e99c6ace73e3da20cfd7dfd65f94e23",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt"
+  ]
+}

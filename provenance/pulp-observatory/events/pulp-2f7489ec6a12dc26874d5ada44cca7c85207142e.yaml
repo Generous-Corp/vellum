@@ -1,0 +1,53 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-2f7489ec6a12dc26874d5ada44cca7c85207142e",
+  "include_dependency_deltas": [
+    "core/view/include/pulp/view/js_engine.hpp",
+    "core/view/src/widget_bridge/private_storage.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/include/pulp/view/js_engine.hpp",
+    "core/view/src/js_jsc_engine.mm",
+    "core/view/src/js_quickjs_engine.cpp",
+    "core/view/src/js_v8_engine.cpp",
+    "core/view/src/scripted_ui.cpp",
+    "core/view/src/widget_bridge/event_api.cpp",
+    "core/view/src/widget_bridge/private_storage.hpp",
+    "core/view/src/widget_bridge/storage_assets_api.cpp",
+    "core/view/src/widget_bridge/widget_schema_api.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "245b3a8a987b7cd1723d0ea2b02465348e87d3cd",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [
+    "core/view/src/widget_bridge/widget_schema_api.cpp"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "2f7489ec6a12dc26874d5ada44cca7c85207142e",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": []
+}

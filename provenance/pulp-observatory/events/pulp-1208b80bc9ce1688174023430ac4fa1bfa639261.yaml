@@ -1,0 +1,77 @@
+{
+  "class": "build",
+  "contract_keys": [
+    "design-schema-compiler",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-1208b80bc9ce1688174023430ac4fa1bfa639261",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/format/CMakeLists.txt",
+    "core/view/CMakeLists.txt",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/host_param_surface.hpp",
+    "core/view/include/pulp/view/host_surfaces.hpp",
+    "core/view/include/pulp/view/inspector_facts.hpp",
+    "core/view/include/pulp/view/script_inspector_bridge.hpp",
+    "core/view/include/pulp/view/script_inspector_port.hpp",
+    "core/view/include/pulp/view/scripted_ui.hpp",
+    "core/view/include/pulp/view/view.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/CMakeLists.txt",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/host_param_surface.hpp",
+    "core/view/include/pulp/view/host_surfaces.hpp",
+    "core/view/include/pulp/view/inspector_facts.hpp",
+    "core/view/include/pulp/view/script_inspector_bridge.hpp",
+    "core/view/include/pulp/view/script_inspector_port.hpp",
+    "core/view/include/pulp/view/scripted_ui.hpp",
+    "core/view/include/pulp/view/view.hpp",
+    "core/view/src/appearance_defects.cpp",
+    "core/view/src/design_frame_view.cpp",
+    "core/view/src/design_param_binding.cpp",
+    "core/view/src/host_param_surface.cpp",
+    "core/view/src/host_surfaces.cpp",
+    "core/view/src/inspector.cpp",
+    "core/view/src/inspector_facts.cpp",
+    "core/view/src/layout_snapshot.cpp",
+    "core/view/src/script_inspector_bridge.cpp",
+    "core/view/src/scripted_ui.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "abab8e8d29b0ee97415199d0e4bb3798ccf0ff58",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "1208b80bc9ce1688174023430ac4fa1bfa639261",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "core/format/CMakeLists.txt"
+  ]
+}

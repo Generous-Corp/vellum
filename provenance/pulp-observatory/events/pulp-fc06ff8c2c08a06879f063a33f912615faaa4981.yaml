@@ -1,0 +1,155 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-fc06ff8c2c08a06879f063a33f912615faaa4981",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/dataplane/CMakeLists.txt",
+    "core/format/CMakeLists.txt",
+    "core/host/CMakeLists.txt",
+    "core/view/CMakeLists.txt",
+    "core/view/audio/include/pulp/view/audio_bridge.hpp",
+    "core/view/audio/include/pulp/view/visualization_bridge.hpp",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/design_param_binding.hpp",
+    "core/view/include/pulp/view/host_param_surface.hpp",
+    "core/view/include/pulp/view/host_surfaces.hpp",
+    "core/view/include/pulp/view/scripted_ui.hpp",
+    "core/view/include/pulp/view/value_channel_json.hpp",
+    "core/view/include/pulp/view/value_channel_set.hpp",
+    "core/view/include/pulp/view/value_channel_telemetry.hpp",
+    "core/view/include/pulp/view/value_source.hpp",
+    "core/view/include/pulp/view/view.hpp",
+    "test/cmake/core_audio_platform_format_tests.cmake",
+    "test/cmake/core_runtime_canvas_signal_tests.cmake",
+    "test/cmake/design_import_native_codegen_tests.cmake",
+    "test/cmake/editor_host_slice_tests.cmake",
+    "test/cmake/format_reload_tests.cmake",
+    "test/cmake/sampler_runtime_tests.cmake",
+    "test/cmake/test_pulp_add_plugin_editor_stack.cmake",
+    "test/fixtures/editor_ui_package/CMakeLists.txt",
+    "test/fixtures/editor_ui_package/check_binary_has_no_gpu.cmake",
+    "test/fixtures/editor_ui_package/check_ui_package_links_no_view.cmake",
+    "tools/cmake/PulpAppTargets.cmake",
+    "tools/cmake/PulpEditorPackage.cmake",
+    "tools/cmake/PulpInstallRules.cmake",
+    "tools/cmake/PulpLinkFloor.cmake",
+    "tools/cmake/PulpPlugin.cmake",
+    "tools/cmake/PulpUtils.cmake",
+    "tools/cmake/PulpWebUi.cmake"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/CMakeLists.txt",
+    "core/view/audio/include/pulp/view/audio_bridge.hpp",
+    "core/view/audio/include/pulp/view/visualization_bridge.hpp",
+    "core/view/audio/src/visualization_bridge.cpp",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/design_param_binding.hpp",
+    "core/view/include/pulp/view/host_param_surface.hpp",
+    "core/view/include/pulp/view/host_surfaces.hpp",
+    "core/view/include/pulp/view/scripted_ui.hpp",
+    "core/view/include/pulp/view/value_channel_json.hpp",
+    "core/view/include/pulp/view/value_channel_set.hpp",
+    "core/view/include/pulp/view/value_channel_telemetry.hpp",
+    "core/view/include/pulp/view/value_source.hpp",
+    "core/view/include/pulp/view/view.hpp",
+    "core/view/src/host_param_surface.cpp",
+    "core/view/src/host_surfaces.cpp",
+    "core/view/src/value_channel_json.cpp",
+    "core/view/src/value_channel_set.cpp",
+    "core/view/src/value_channel_telemetry.cpp",
+    "core/view/src/value_source.cpp",
+    "test/test_design_import_cpp_codegen.cpp",
+    "test/test_design_import_native_materializer.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [
+    {
+      "new_path": "core/dataplane/src/host_param_surface.cpp",
+      "old_path": "core/view/src/host_param_surface.cpp",
+      "similarity_percent": 68
+    },
+    {
+      "new_path": "core/dataplane/src/host_surfaces.cpp",
+      "old_path": "core/view/src/host_surfaces.cpp",
+      "similarity_percent": 78
+    },
+    {
+      "new_path": "core/dataplane/src/value_channel_set.cpp",
+      "old_path": "core/view/src/value_channel_set.cpp",
+      "similarity_percent": 77
+    },
+    {
+      "new_path": "core/dataplane/src/value_channel_telemetry.cpp",
+      "old_path": "core/view/src/value_channel_telemetry.cpp",
+      "similarity_percent": 88
+    },
+    {
+      "new_path": "core/dataplane/src/value_source.cpp",
+      "old_path": "core/view/src/value_source.cpp",
+      "similarity_percent": 71
+    },
+    {
+      "new_path": "core/dataplane/src/visualization_bridge.cpp",
+      "old_path": "core/view/audio/src/visualization_bridge.cpp",
+      "similarity_percent": 86
+    }
+  ],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "fc06ff8c2c08a06879f063a33f912615faaa4981",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "core/dataplane/CMakeLists.txt",
+    "core/format/CMakeLists.txt",
+    "core/host/CMakeLists.txt",
+    "test/cmake/core_audio_platform_format_tests.cmake",
+    "test/cmake/core_runtime_canvas_signal_tests.cmake",
+    "test/cmake/design_import_native_codegen_tests.cmake",
+    "test/cmake/editor_host_slice_tests.cmake",
+    "test/cmake/format_reload_tests.cmake",
+    "test/cmake/sampler_runtime_tests.cmake",
+    "test/cmake/test_pulp_add_plugin_editor_stack.cmake",
+    "test/fixtures/editor_ui_package/CMakeLists.txt",
+    "test/fixtures/editor_ui_package/check_binary_has_no_gpu.cmake",
+    "test/fixtures/editor_ui_package/check_ui_package_links_no_view.cmake",
+    "tools/cmake/PulpAppTargets.cmake",
+    "tools/cmake/PulpEditorPackage.cmake",
+    "tools/cmake/PulpInstallRules.cmake",
+    "tools/cmake/PulpLinkFloor.cmake",
+    "tools/cmake/PulpPlugin.cmake",
+    "tools/cmake/PulpUtils.cmake",
+    "tools/cmake/PulpWebUi.cmake"
+  ]
+}

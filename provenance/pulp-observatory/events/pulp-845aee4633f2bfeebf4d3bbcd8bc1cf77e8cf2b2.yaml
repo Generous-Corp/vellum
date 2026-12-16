@@ -1,0 +1,47 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "canvas-kernel",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-845aee4633f2bfeebf4d3bbcd8bc1cf77e8cf2b2",
+  "include_dependency_deltas": [
+    "core/view/CMakeLists.txt"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/canvas/src/skia_chromium_raw_ptr_compat.cpp",
+    "core/view/CMakeLists.txt"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "e2be8e53f96f4607b6fe5190d763a2022f13d225",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "845aee4633f2bfeebf4d3bbcd8bc1cf77e8cf2b2",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": []
+}

@@ -1,0 +1,84 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-2049fb08dd50c273ab618eb11e83ff2dd448578d",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/host/CMakeLists.txt",
+    "core/view/include/pulp/view/script_engine.hpp",
+    "core/view/include/pulp/view/widget_bridge.hpp",
+    "core/view/src/widget_bridge/api_registry.hpp",
+    "test/cmake/app_audio_host_tests.cmake",
+    "test/cmake/cli_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "tools/cmake/PulpPluginFormats.cmake",
+    "tools/import-design/CMakeLists.txt",
+    "tools/import-design/browser_capture_backend.hpp",
+    "tools/import-design/browser_html_import.hpp",
+    "tools/import-design/browser_import_cli.hpp",
+    "tools/import-design/browser_import_session.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/include/pulp/view/script_engine.hpp",
+    "core/view/include/pulp/view/widget_bridge.hpp",
+    "core/view/src/script_engine.cpp",
+    "core/view/src/widget_bridge.cpp",
+    "core/view/src/widget_bridge/api_registry.hpp",
+    "test/test_import_design_tool.cpp",
+    "tools/import-design/CMakeLists.txt",
+    "tools/import-design/browser_capture_backend.cpp",
+    "tools/import-design/browser_capture_backend.hpp",
+    "tools/import-design/browser_html_import.cpp",
+    "tools/import-design/browser_html_import.hpp",
+    "tools/import-design/browser_import_cli.cpp",
+    "tools/import-design/browser_import_cli.hpp",
+    "tools/import-design/browser_import_session.cpp",
+    "tools/import-design/browser_import_session.hpp",
+    "tools/import-design/import_design_cli_help.cpp",
+    "tools/import-design/jsx-runtime/materialized_source_emitter.mjs",
+    "tools/import-design/jsx-runtime/materialized_source_emitter.test.mjs",
+    "tools/import-design/pulp_import_design.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "50c2aa15bff513eb79dfaf2f9fd8912d8a72cfa6",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "2049fb08dd50c273ab618eb11e83ff2dd448578d",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "core/host/CMakeLists.txt",
+    "test/cmake/app_audio_host_tests.cmake",
+    "test/cmake/cli_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "tools/cmake/PulpPluginFormats.cmake"
+  ]
+}

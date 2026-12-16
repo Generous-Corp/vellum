@@ -1,0 +1,42 @@
+{
+  "class": "correctness",
+  "contract_keys": [
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-0aa12013bff287d102ccb3890a01550d4b36bc84",
+  "include_dependency_deltas": [
+    "core/view/src/widget_bridge/api_registry.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/src/widget_bridge/api_registry.hpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "99c041dcb35b726e9e2bf67da8c5737afe82ea16",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "0aa12013bff287d102ccb3890a01550d4b36bc84",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": []
+}

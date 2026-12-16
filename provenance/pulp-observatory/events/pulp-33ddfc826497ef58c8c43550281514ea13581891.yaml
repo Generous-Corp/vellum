@@ -1,0 +1,58 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-33ddfc826497ef58c8c43550281514ea13581891",
+  "include_dependency_deltas": [
+    "core/view/cmake/PulpViewJsPreludes.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/web-compat/CMakeLists.txt"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/cmake/PulpViewJsPreludes.cmake",
+    "core/view/js/web-compat-transient-interaction.js",
+    "core/view/src/widget_bridge.cpp",
+    "tools/import-design/jsx-runtime/jsx-contract-audit.mjs",
+    "tools/import-design/jsx-runtime/jsx-contract-audit.test.mjs"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "8add1bc87ad3b303ec2e3e3132cb60f5ce6420e5",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [
+    "tools/import-design/jsx-runtime/jsx-contract-audit.mjs",
+    "tools/import-design/jsx-runtime/jsx-contract-audit.test.mjs"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "33ddfc826497ef58c8c43550281514ea13581891",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "test/cmake/quality_tests.cmake",
+    "test/web-compat/CMakeLists.txt"
+  ]
+}

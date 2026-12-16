@@ -1,0 +1,72 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-42b835074bc05f910f39cb1e7dd4b3fbbd514d08",
+  "include_dependency_deltas": [
+    "core/view/cmake/PulpDesignUnits.cmake",
+    "core/view/include/pulp/view/view.hpp",
+    "core/view/src/design_import_form_controls.hpp",
+    "core/view/src/design_import_native_common.hpp",
+    "test/cmake/design_import_native_codegen_tests.cmake",
+    "tools/import-design/browser_capture_controls.hpp",
+    "tools/import-design/browser_capture_styles.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/cmake/PulpDesignUnits.cmake",
+    "core/view/include/pulp/view/view.hpp",
+    "core/view/src/design_cpp_tree_codegen.cpp",
+    "core/view/src/design_import_form_controls.cpp",
+    "core/view/src/design_import_form_controls.hpp",
+    "core/view/src/design_import_native_common.cpp",
+    "core/view/src/design_import_native_common.hpp",
+    "core/view/src/view_paint.cpp",
+    "core/view/src/widgets/form_controls.cpp",
+    "test/test_design_import_form_controls.cpp",
+    "tools/import-design/browser_capture/semantics.mjs",
+    "tools/import-design/browser_capture/semantics.test.mjs",
+    "tools/import-design/browser_capture_controls.cpp",
+    "tools/import-design/browser_capture_controls.hpp",
+    "tools/import-design/browser_capture_styles.cpp",
+    "tools/import-design/browser_capture_styles.hpp",
+    "tools/import-design/browser_capture_tree.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "42b835074bc05f910f39cb1e7dd4b3fbbd514d08",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "test/cmake/design_import_native_codegen_tests.cmake"
+  ]
+}

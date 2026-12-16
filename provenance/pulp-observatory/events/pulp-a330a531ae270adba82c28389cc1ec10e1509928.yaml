@@ -1,0 +1,78 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "pulp-design-import-tooling",
+    "pulp-screenshot-harness"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-a330a531ae270adba82c28389cc1ec10e1509928",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "test/cmake/app_audio_host_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/late_core_tests.cmake",
+    "test/cmake/native_component_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/tool_script_selftests.cmake",
+    "test/test_design_import_shared.hpp",
+    "tools/cmake/PulpFloatingPointContraction.cmake",
+    "tools/import-design/browser_capture_backend.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "pulp-design-import-tooling",
+    "pulp-screenshot-harness"
+  ],
+  "mapped_paths": [
+    "test/test_design_import_benchmark.cpp",
+    "test/test_design_import_cpp_codegen.cpp",
+    "test/test_design_import_native_capture.cpp",
+    "test/test_design_import_native_common.cpp",
+    "test/test_design_import_native_materializer.cpp",
+    "test/test_design_import_shared.hpp",
+    "test/test_import_design_tool.cpp",
+    "test/test_screenshot_compare.cpp",
+    "tools/import-design/browser_capture_backend.cpp",
+    "tools/import-design/browser_capture_backend.hpp",
+    "tools/import-design/browser_html_import.cpp",
+    "tools/import-design/jsx-runtime/materialized_state_atlas.test.mjs",
+    "tools/import-design/jsx-runtime/runtime_fingerprint.test.mjs"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "49fbbe7caf221564f8ab72a42eb5de1c49b19092",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [
+    "tools/cmake/PulpFloatingPointContraction.cmake"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "a330a531ae270adba82c28389cc1ec10e1509928",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "test/cmake/app_audio_host_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/late_core_tests.cmake",
+    "test/cmake/native_component_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/tool_script_selftests.cmake",
+    "tools/cmake/PulpFloatingPointContraction.cmake"
+  ]
+}

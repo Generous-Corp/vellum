@@ -1,0 +1,85 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-014796e013babc7456511d3b733997fcc60556d2",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/host/CMakeLists.txt",
+    "core/runtime/CMakeLists.txt",
+    "core/view/include/pulp/view/reload_capabilities.hpp",
+    "test/cmake/app_audio_host_tests.cmake",
+    "test/cmake/core_audio_platform_format_tests.cmake",
+    "test/cmake/host_link_edge_tests.cmake",
+    "test/cmake/process_timing_tests.cmake",
+    "test/cmake/test_icu_beside_executable.cmake",
+    "test/cmake/test_ui_provider_consumer_modules.cmake",
+    "test/fixtures/no_editor_link_floor/CMakeLists.txt",
+    "test/web-compat/CMakeLists.txt",
+    "tools/cli/CMakeLists.txt",
+    "tools/cmake/PulpPlugin.cmake",
+    "tools/cmake/PulpReload.cmake",
+    "tools/cmake/PulpRuntimeStaging.cmake",
+    "tools/cmake/PulpUtils.cmake",
+    "tools/cmake/check_link_closure.cmake",
+    "tools/import-design/CMakeLists.txt",
+    "tools/mcp/CMakeLists.txt"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/include/pulp/view/reload_capabilities.hpp",
+    "tools/import-design/CMakeLists.txt"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "737232eef7556d8ff1db6dc53a6bfc432e36a6ab",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "014796e013babc7456511d3b733997fcc60556d2",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "core/host/CMakeLists.txt",
+    "core/runtime/CMakeLists.txt",
+    "test/cmake/app_audio_host_tests.cmake",
+    "test/cmake/core_audio_platform_format_tests.cmake",
+    "test/cmake/host_link_edge_tests.cmake",
+    "test/cmake/process_timing_tests.cmake",
+    "test/cmake/test_icu_beside_executable.cmake",
+    "test/cmake/test_ui_provider_consumer_modules.cmake",
+    "test/fixtures/no_editor_link_floor/CMakeLists.txt",
+    "test/web-compat/CMakeLists.txt",
+    "tools/cli/CMakeLists.txt",
+    "tools/cmake/PulpPlugin.cmake",
+    "tools/cmake/PulpReload.cmake",
+    "tools/cmake/PulpRuntimeStaging.cmake",
+    "tools/cmake/PulpUtils.cmake",
+    "tools/cmake/check_link_closure.cmake",
+    "tools/mcp/CMakeLists.txt"
+  ]
+}

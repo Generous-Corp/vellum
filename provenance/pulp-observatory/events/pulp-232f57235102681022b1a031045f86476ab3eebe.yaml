@@ -1,0 +1,99 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "canvas-kernel",
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-232f57235102681022b1a031045f86476ab3eebe",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/canvas/include/pulp/canvas/text_shaper.hpp",
+    "core/view/include/pulp/view/design_update.hpp",
+    "core/view/include/pulp/view/plugin_view_host.hpp",
+    "core/view/include/pulp/view/text_line_metrics.hpp",
+    "core/view/include/pulp/view/value_source.hpp",
+    "core/view/include/pulp/view/view.hpp",
+    "core/view/include/pulp/view/widgets.hpp",
+    "test/cmake/cli_tests.cmake",
+    "test/cmake/core_runtime_canvas_signal_tests.cmake",
+    "test/cmake/create_template_tests.cmake",
+    "test/cmake/design_import_native_codegen_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "tools/import-design/browser_capture_tree.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel",
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/canvas/include/pulp/canvas/text_shaper.hpp",
+    "core/canvas/src/text_shaper.cpp",
+    "core/render/src/gpu_compute.cpp",
+    "core/view/include/pulp/view/design_update.hpp",
+    "core/view/include/pulp/view/plugin_view_host.hpp",
+    "core/view/include/pulp/view/text_line_metrics.hpp",
+    "core/view/include/pulp/view/value_source.hpp",
+    "core/view/include/pulp/view/view.hpp",
+    "core/view/include/pulp/view/widgets.hpp",
+    "core/view/src/design_adherence.cpp",
+    "core/view/src/design_import_legacy_registry.cpp",
+    "core/view/src/design_update.cpp",
+    "core/view/src/text_line_metrics.cpp",
+    "core/view/src/value_source.cpp",
+    "core/view/src/view.cpp",
+    "core/view/src/widgets/label.cpp",
+    "test/test_design_import_benchmark_contracts.cpp",
+    "test/test_design_import_codegen_layout_text.cpp",
+    "tools/import-design/browser_capture_ir.cpp",
+    "tools/import-design/browser_capture_tree.cpp",
+    "tools/import-design/browser_capture_tree.hpp",
+    "tools/import-design/design_import_benchmark.cpp",
+    "tools/import-design/design_ir_observe.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "58461daa0524d67b4795bb8d62edd0b57b865995",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [
+    "test/test_design_import_benchmark_contracts.cpp",
+    "tools/import-design/design_ir_observe.cpp"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "232f57235102681022b1a031045f86476ab3eebe",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "test/cmake/cli_tests.cmake",
+    "test/cmake/core_runtime_canvas_signal_tests.cmake",
+    "test/cmake/create_template_tests.cmake",
+    "test/cmake/design_import_native_codegen_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake"
+  ]
+}

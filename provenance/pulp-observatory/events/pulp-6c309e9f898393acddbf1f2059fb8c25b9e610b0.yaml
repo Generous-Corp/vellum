@@ -1,0 +1,52 @@
+{
+  "class": "platform",
+  "contract_keys": [
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-6c309e9f898393acddbf1f2059fb8c25b9e610b0",
+  "include_dependency_deltas": [
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/hover_cursor.hpp",
+    "core/view/platform/mac/window_host_mac_view.h"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/hover_cursor.hpp",
+    "core/view/platform/mac/plugin_view_host_mac.mm",
+    "core/view/platform/mac/window_host_mac.mm",
+    "core/view/platform/mac/window_host_mac_view.h",
+    "core/view/src/hover_cursor.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "64d719e34fd882d9b19af7b5247bde428a80afde",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "6c309e9f898393acddbf1f2059fb8c25b9e610b0",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": []
+}

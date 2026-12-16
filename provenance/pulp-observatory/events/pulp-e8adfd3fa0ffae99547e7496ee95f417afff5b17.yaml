@@ -1,0 +1,60 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-e8adfd3fa0ffae99547e7496ee95f417afff5b17",
+  "include_dependency_deltas": [
+    "core/view/include/pulp/view/design_import.hpp",
+    "test/cmake/design_import_native_codegen_tests.cmake"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/include/pulp/view/design_import.hpp",
+    "core/view/src/anchor_strategy.cpp",
+    "core/view/src/design_import_document_checks.cpp",
+    "core/view/src/design_ir_analysis.cpp",
+    "test/test_design_import_anchors.cpp",
+    "test/test_design_import_native_materializer.cpp",
+    "test/test_import_design_tool.cpp",
+    "tools/import-design/pulp_import_design.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "d8a7074f948a82032843b69da7fe4f699a7d76fd",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [
+    "core/view/src/design_ir_analysis.cpp"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "e8adfd3fa0ffae99547e7496ee95f417afff5b17",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "test/cmake/design_import_native_codegen_tests.cmake"
+  ]
+}

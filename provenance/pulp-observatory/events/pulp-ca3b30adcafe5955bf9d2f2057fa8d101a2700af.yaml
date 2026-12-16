@@ -1,0 +1,69 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T21:35:03Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-ca3b30adcafe5955bf9d2f2057fa8d101a2700af",
+  "include_dependency_deltas": [
+    "core/view/cmake/PulpDesignUnits.cmake",
+    "core/view/include/pulp/view/design_ir.hpp",
+    "core/view/src/design_import_internal.hpp",
+    "test/cmake/design_import_native_codegen_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "tools/import-design/CMakeLists.txt",
+    "tools/import-design/browser_capture_fonts.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/cmake/PulpDesignUnits.cmake",
+    "core/view/include/pulp/view/design_ir.hpp",
+    "core/view/src/design_import_internal.hpp",
+    "core/view/src/design_ir_json.cpp",
+    "core/view/src/design_ir_json_fonts.cpp",
+    "tools/import-design/CMakeLists.txt",
+    "tools/import-design/browser_capture_fonts.cpp",
+    "tools/import-design/browser_capture_fonts.hpp",
+    "tools/import-design/browser_html_import.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "703e2303837d7cc7356b57b614f24338cc880f2a",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "44c5b7e06b02adca6a2d180d5e044d72d59b3725"
+  },
+  "schema_api_deltas": [
+    "core/view/include/pulp/view/design_ir.hpp",
+    "core/view/src/design_ir_json.cpp",
+    "core/view/src/design_ir_json_fonts.cpp"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "ca3b30adcafe5955bf9d2f2057fa8d101a2700af",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "test/cmake/design_import_native_codegen_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake"
+  ]
+}
