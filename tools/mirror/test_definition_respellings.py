@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -80,7 +81,7 @@ def tested_names(repo: Path, files: list[str]) -> dict[str, set[str]]:
     for path in files:
         if not path.startswith("framework/") or Path(path).suffix.lower() not in C_FAMILY:
             continue
-        text = (repo / path).read_text(encoding="utf-8", errors="replace")
+        text = read_confined(repo, path, "tracked file")
         for line in logical_lines(text):
             match = CONDITIONAL.match(line)
             if match:
@@ -157,6 +158,15 @@ def confined(repo: Path, relative: str, what: str) -> Path:
     if not path.is_relative_to(root):
         raise ClosureInputError(f"{what} {relative} resolves outside the repository")
     return path
+
+
+def read_confined(repo: Path, relative: str, what: str) -> str:
+    """Text of a checkout input, read only after confined() proves it stays inside repo."""
+    path = confined(repo, relative, what)
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError as error:
+        raise ClosureInputError(f"{what} {relative} is missing or unreadable: {error}") from error
 
 
 def read_json(repo: Path, relative: str, what: str):
@@ -255,8 +265,9 @@ def closure_definition_names(repo: Path) -> set[str]:
 
 def ledger_targets(repo: Path) -> dict[str, set[str]]:
     """framework path -> the mirrored targets its ledger rows name."""
+    ledger = confined(repo, fp.LEDGER, "ports ledger")
     try:
-        rows = json.loads((repo / fp.LEDGER).read_text()).get("rows") or []
+        rows = json.loads(ledger.read_text()).get("rows") or []
     except (OSError, ValueError, AttributeError):
         return {}
     targets: dict[str, set[str]] = {}
@@ -290,7 +301,7 @@ def source_targets(repo: Path, files: list[str]) -> dict[str, set[str]]:
     for path in files:
         if not (path.endswith(".cmake") or Path(path).name == "CMakeLists.txt"):
             continue
-        text = cmake_source((repo / path).read_text(encoding="utf-8", errors="replace"))
+        text = cmake_source(read_confined(repo, path, "tracked file"))
         for match in call.finditer(text):
             depth, index = 1, match.end()
             while index < len(text) and depth:
@@ -380,12 +391,12 @@ def native_definitions(repo: Path, files: list[str]) -> tuple[dict[str, set[str]
     for path in files:
         suffix = Path(path).suffix.lower()
         if suffix in C_FAMILY:
-            text = (repo / path).read_text(encoding="utf-8", errors="replace")
+            text = read_confined(repo, path, "tracked file")
             lines = logical_lines(text)
             in_file[path] = {m.group(1) for line in lines if (m := DEFINE.match(line))}
             includes[path] = {(m.group(1), m.group(2)) for line in lines if (m := INCLUDE.match(line))}
         elif suffix == ".cmake" or Path(path).name == "CMakeLists.txt":
-            text = (repo / path).read_text(encoding="utf-8", errors="replace")
+            text = read_confined(repo, path, "tracked file")
             for target, names in cmake_target_definitions(text).items():
                 cmake.setdefault(target, set()).update(names)
     # VellumTracing.cmake declares the interface; VellumMirror.cmake links it
@@ -555,8 +566,8 @@ class TestedMacrosAreDefinedTest(unittest.TestCase):
     def test_the_record_scan_sees_the_option(self) -> None:
         # Control: the records really carry PULP_BENCHMARK as an option, so the
         # empty result above is the option being OFF, not an option never read.
-        options = json.loads((REPO / "provenance/framework/platforms/linux-x64/view-core.json")
-                             .read_text())["configure"]["options"]
+        options = json.loads(read_confined(REPO, "provenance/framework/platforms/linux-x64/view-core.json",
+                                           "view-core closure"))["configure"]["options"]
         self.assertIn("PULP_BENCHMARK", options)
 
     def test_each_never_defined_switch_has_a_reason(self) -> None:
@@ -838,6 +849,37 @@ class PlantedTreeTest(unittest.TestCase):
         receipts.write_text(json.dumps({"receipts": [str(outside / "record.json")]}))
         with self.assertRaises(ClosureInputError):
             undefined_tested(repo, self.SKIA)
+
+    def test_a_checkout_input_that_is_a_symlink_outside_the_repository_is_refused(self) -> None:
+        # Every checkout read goes through confined(): a tracked path that is a symlink
+        # leaving the repository must raise, whichever scanner reads it.
+        row = ("framework/core/a.cpp", "pulp-a")
+        base = {"framework/core/a.cpp": self.SKIA_ONLY, fp.LEDGER: self.ledger(*row),
+                "framework/core/CMakeLists.txt": "target_compile_definitions(pulp-a PRIVATE VELLUM_HAS_SKIA)\n",
+                **self.records({"macos-arm64": {"a.json": self.closure("pulp-a", "PULP_HAS_SKIA=1")}})}
+        for victim in ("framework/core/a.cpp", "framework/core/CMakeLists.txt", fp.LEDGER):
+            with self.subTest(victim=victim):
+                repo = self.plant(base)
+                # Positive control: the normal file is read and the scan completes.
+                undefined_tested(repo, self.SKIA)
+                outside = Path(tempfile.mkdtemp(dir=repo.parent))
+                self.addCleanup(shutil.rmtree, outside, True)
+                (outside / "target").write_text((repo / victim).read_text())
+                (repo / victim).unlink()
+                (repo / victim).symlink_to(outside / "target")
+                subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+                with self.assertRaises(ClosureInputError):
+                    undefined_tested(repo, self.SKIA)
+
+    def test_read_confined_reads_a_normal_file_and_refuses_a_symlink_out(self) -> None:
+        repo = self.plant({"a.txt": "hello"})
+        self.assertEqual(read_confined(repo, "a.txt", "input"), "hello")
+        outside = Path(tempfile.mkdtemp(dir=repo.parent))
+        self.addCleanup(shutil.rmtree, outside, True)
+        (outside / "t").write_text("x")
+        (repo / "link").symlink_to(outside / "t")
+        with self.assertRaises(ClosureInputError):
+            read_confined(repo, "link", "input")
 
     NEVER = {"VELLUM_BENCH": "test switch"}
 
