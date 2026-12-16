@@ -154,6 +154,41 @@ bool rounded_border_corner_pixel_regression() {
     return true;
 }
 
+bool explicit_zero_layout() {
+    for (const auto* direction : {"horizontal", "vertical"}) {
+        const auto tree = std::string(R"JSON({
+          "protocol": "vellum.authoring-host.v2",
+          "kind": "render-result",
+          "tree": {
+            "type": "stack", "id": "root",
+            "style": {"width": 100, "height": 60, "direction": ")JSON") + direction + R"JSON("},
+            "children": [
+              {"type": "view", "id": "svg-group",
+               "style": {"width": 0, "height": 0, "transform": "matrix(1, 0, 0, 1, 8, 7)"},
+               "children": [{"type": "path", "id": "pad", "d": "M0 0L12 0L12 12Z", "children": []}]},
+              {"type": "view", "id": "implicit-size", "children": []}
+            ]
+          }
+        })JSON";
+        vellum::authoring::RenderedApplication rendered;
+        std::string error;
+        if (!vellum::authoring::materialize_rendered_tree(tree, rendered, &error)) {
+            std::cerr << error << '\n';
+            return false;
+        }
+        const auto& children = rendered.scene.root.children;
+        const auto& group = children[0].bounds;
+        const auto& implicit = children[1].bounds;
+        const bool horizontal = std::string_view(direction) == "horizontal";
+        if (group.width != 0 || group.height != 0 ||
+            (horizontal ? implicit.width : implicit.height) <= 0) {
+            std::cerr << "Explicit zero or implicit layout was lost in the " << direction << " stack\n";
+            return false;
+        }
+    }
+    return true;
+}
+
 // rotate(90deg) on a 40 by 20 box at (10, 20) inside a parent at (30, 40):
 // the absolute box (40, 60, 40, 20) turns about its own centre (60, 70) once,
 // to (50, 50, 20, 40). A second pivot would move it.
@@ -2628,7 +2663,7 @@ int main() {
 
 
     return box_material() && rounded_border_corner_pixel_regression() && compositing_keys() &&
-           transform_pivots_once() && transform_ignores_locale() &&
+           explicit_zero_layout() && transform_pivots_once() && transform_ignores_locale() &&
            image_nodes() && path_nodes() && plot_nodes() && grouping_keys() &&
            animation_tracks() && blend_mode_key() && token_receipts() && token_slots() &&
            scene_version_protocol() && protocol_numbers() && root_background_receipts() &&
