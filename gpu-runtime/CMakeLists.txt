@@ -267,6 +267,16 @@ if(GPU_RUNTIME_BUILD_TESTS)
                 GPU_RUNTIME_HOST_OWNS_DAWN_PROCS=1)
         endif()
         add_test(NAME gpu-runtime.blob-cache COMMAND gpu-runtime-blob-cache-test)
+        # 77 means the device part found no adapter: Skipped, never Passed.
+        set_tests_properties(gpu-runtime.blob-cache PROPERTIES SKIP_RETURN_CODE 77)
+        # Both outcomes on any machine: with no adapter the test skips, and
+        # with VELLUM_REQUIRE_GPU set the same machine fails instead.
+        add_test(NAME gpu-runtime.blob-cache-no-adapter COMMAND gpu-runtime-blob-cache-test)
+        set_tests_properties(gpu-runtime.blob-cache-no-adapter PROPERTIES
+            ENVIRONMENT "VELLUM_TEST_NO_GPU_ADAPTER=1" SKIP_RETURN_CODE 77)
+        add_test(NAME gpu-runtime.blob-cache-adapter-required COMMAND gpu-runtime-blob-cache-test)
+        set_tests_properties(gpu-runtime.blob-cache-adapter-required PROPERTIES
+            ENVIRONMENT "VELLUM_TEST_NO_GPU_ADAPTER=1;VELLUM_REQUIRE_GPU=1" WILL_FAIL TRUE)
         add_executable(gpu-runtime-device-release-test tests/device_release_test.cpp)
         target_link_libraries(gpu-runtime-device-release-test PRIVATE
             VellumGpuRuntime::Device VellumGpuRuntime::Dawn)

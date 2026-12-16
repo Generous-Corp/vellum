@@ -5,6 +5,7 @@
 
 #include "detail/dawn_blob_cache.hpp"
 
+#include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <gpu_runtime/gpu_surface.hpp>
 
 #include "webgpu/webgpu_cpp.h"
@@ -261,9 +262,14 @@ void the_directory_is_private_and_left_tidy() {
     cache.store(key.data(), key.size(), value.data(), value.size());
     check(!fs::exists(stale), "an old temporary file is removed");
     check(fs::exists(fresh), "a recent one is left for its writer");
+#if !defined(_WIN32)
+    // POSIX permission bits. Windows reports every bit set whatever the ACL
+    // says, so this check cannot tell a private directory from a public one
+    // there.
     const auto perms = fs::status(dir).permissions();
     check((perms & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none,
           "the directory is closed to other users");
+#endif
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
@@ -296,7 +302,34 @@ constexpr const char* kShader = R"(
 @fragment fn fs() -> @location(0) vec4f { return vec4f(0.25, 0.5, 0.75, 1.0); }
 )";
 
+// Set when the device part found no adapter. The rest of the test still runs,
+// and the process then exits with the skip code (CTest SKIP_RETURN_CODE), so a
+// machine with no adapter reports Skipped and never Passed.
+bool device_part_skipped = false;
+constexpr int kSkipExitCode = 77;
+
+bool adapter_required() {
+    return std::getenv("VELLUM_REQUIRE_GPU") != nullptr ||
+           std::getenv("GPU_RUNTIME_REQUIRE_ADAPTER") != nullptr;
+}
+
 std::unique_ptr<gpu_runtime::GpuSurface> offscreen_device() {
+    // Test hook: pretend the machine has no adapter, so both outcomes can be
+    // proven on a machine that has one.
+    if (std::getenv("VELLUM_TEST_NO_GPU_ADAPTER") != nullptr) return nullptr;
+#if defined(GPU_RUNTIME_HOST_OWNS_DAWN_PROCS)
+    // A host-owned build installs no Dawn procs by itself; this test is the host.
+    static const bool bootstrapped = [] {
+        std::string error;
+        const bool ok = gpu_runtime::register_native_dawn_bootstrap("com.example.blob-cache-test", &error);
+        if (!ok) std::fprintf(stderr, "FAIL: the host's Dawn bootstrap failed: %s\n", error.c_str());
+        return ok;
+    }();
+    if (!bootstrapped) {
+        ++failures;
+        return nullptr;
+    }
+#endif
     auto surface = gpu_runtime::GpuSurface::create_dawn();
     gpu_runtime::GpuSurface::Config config{};
     config.width = 64;
@@ -319,7 +352,12 @@ bool compile(gpu_runtime::GpuSurface& surface) {
 void a_second_device_reuses_the_first_devices_work() {
     auto first = offscreen_device();
     if (!first) {
+        if (adapter_required()) {
+            check(false, "no GPU adapter, and VELLUM_REQUIRE_GPU is set");
+            return;
+        }
         std::puts("dawn_blob_cache_test: no GPU adapter; device part skipped");
+        device_part_skipped = true;
         return;
     }
     auto& cache = DawnBlobCache::process();
@@ -357,6 +395,10 @@ int main() {
     refuses_altered_files();
     unwritable_directory_falls_back_to_memory();
     if (failures) return 1;
+    if (device_part_skipped) {
+        std::printf("dawn_blob_cache_test: skipped the device part\n");
+        return kSkipExitCode;
+    }
     std::printf("dawn_blob_cache_test: ok\n");
     return 0;
 }
