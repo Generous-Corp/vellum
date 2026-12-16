@@ -79,7 +79,6 @@ set_tests_properties(vellum.framework.runtime-log-header-consumer PROPERTIES LAB
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     runtime_log_header_consumer_test.cpp)
 
-<<<<<<< HEAD
 # vellum_add_direct_framework_test(<name> SOURCE <test> FRAMEWORK_SOURCES <framework/core/...>...
 #                                  [LIBS <lib>...] [TIMEOUT <seconds>])
 # A test that compiles framework sources itself, for code the mirror closures do
@@ -157,7 +156,7 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES file_drag_test.mm)
 endif()
-=======
+
 # The XML properties file compiles here directly, with the durable file
 # replacement and the vendored parser it reads through.
 add_executable(vellum-framework-xml-properties-file-backup-test
@@ -181,7 +180,6 @@ add_test(NAME vellum.framework.xml-properties-file-backup
 set_tests_properties(vellum.framework.xml-properties-file-backup PROPERTIES LABELS framework)
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     xml_properties_file_backup_test.cpp)
->>>>>>> origin/main
 
 # Exercise the non-macOS stub on every test host without linking the native
 # view library, whose detector would otherwise mask a missing stub symbol.
