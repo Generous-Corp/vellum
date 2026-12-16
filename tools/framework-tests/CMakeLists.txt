@@ -79,6 +79,27 @@ set_tests_properties(vellum.framework.runtime-log-header-consumer PROPERTIES LAB
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     runtime_log_header_consumer_test.cpp)
 
+# The preset metadata store merges edits made by other instances of the same
+# file. It compiles here directly: the macOS unit library does not carry it.
+add_executable(vellum-framework-preset-metadata-store-test
+    preset_metadata_store_test.cpp
+    "${PROJECT_SOURCE_DIR}/framework/core/state/src/preset_metadata_store.cpp")
+target_include_directories(vellum-framework-preset-metadata-store-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/framework/core/state/include"
+    "${VELLUM_MIRROR_CHOC_ROOT}")
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-preset-metadata-store-test PRIVATE vellum-tracing)
+endif()
+set_target_properties(vellum-framework-preset-metadata-store-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.preset-metadata-store
+    COMMAND vellum-framework-preset-metadata-store-test)
+set_tests_properties(vellum.framework.preset-metadata-store PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    preset_metadata_store_test.cpp)
+
 # The XML properties file compiles here directly, with the durable file
 # replacement and the vendored parser it reads through.
 add_executable(vellum-framework-xml-properties-file-backup-test
