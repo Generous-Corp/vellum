@@ -126,16 +126,30 @@ class TemplateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "templates"
             shutil.copytree(ROOT / "templates", root, ignore=FINDER_LITTER)
+            git = ["git", "-C", temporary, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+            subprocess.run([*git, "init", "-q"], check=True)
             (root / "basic/.DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
-            # Not a git checkout: ls-files exits nonzero, so the file cannot be called untracked.
-            with self.assertRaises(vellum_cli.CliFailure) as caught:
-                vellum_cli.template_files(root, "blank")
-            self.assertEqual(caught.exception.status, "invalid_template")
-            # git cannot even start.
+            # git cannot start inside a checkout: the file cannot be called untracked.
             with unittest.mock.patch.object(vellum_cli.subprocess, "run", side_effect=OSError("no git")):
                 with self.assertRaises(vellum_cli.CliFailure) as caught:
                     vellum_cli.template_files(root, "blank")
             self.assertEqual(caught.exception.status, "invalid_template")
+            # ls-files exits nonzero inside a checkout.
+            failed = subprocess.CompletedProcess([], 128, b"", b"fatal")
+            with unittest.mock.patch.object(vellum_cli.subprocess, "run", return_value=failed):
+                with self.assertRaises(vellum_cli.CliFailure) as caught:
+                    vellum_cli.template_files(root, "blank")
+            self.assertEqual(caught.exception.status, "invalid_template")
+
+    def test_an_installed_copy_outside_any_checkout_skips_untracked_litter(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "templates"
+            shutil.copytree(ROOT / "templates", root, ignore=FINDER_LITTER)
+            (root / "basic/.DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+            self.assertEqual(
+                vellum_cli.template_files(root, "blank").keys(),
+                vellum_cli.template_files(ROOT / "templates", "blank").keys(),
+            )
 
     def test_missing_required_file_negative_control(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

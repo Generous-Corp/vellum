@@ -218,8 +218,19 @@ def is_finder_metadata(path: Path) -> bool:
     return path.name == ".DS_Store" or path.name.startswith("._")
 
 
+def inside_git_checkout(path: Path) -> bool:
+    """True when path sits under a .git entry; an installed template copy does not."""
+    return any((parent / ".git").exists() for parent in (path.resolve(), *path.resolve().parents))
+
+
 def tracked_paths(root: Path) -> set[Path] | None:
-    """Absolute paths git tracks under root, or None when git cannot say (fail closed)."""
+    """Absolute paths git tracks under root.
+
+    An installed copy outside any checkout tracks nothing (empty set). Inside a checkout,
+    None means git could not say, and the caller must fail closed.
+    """
+    if not inside_git_checkout(root):
+        return set()
     try:
         done = subprocess.run(
             ["git", "-C", str(root), "ls-files", "-z", "--full-name"],
