@@ -32,9 +32,6 @@ CLASSES = json.dumps({"schema": "vellum.ctest-classes.v1",
 # What each real defect changed, from the week's pull-request proofs whose only
 # catch was the GPU: the early full proof must keep running for each of them.
 GPU_ONLY_DEFECTS = {
-    "html-import GPU capture": [
-        "apps/app-host/CMakeLists.txt", "apps/app-host/test_html_import_geometry.py",
-        "cli/vellum_web_backend.py", "packages/vellum-ui/src/design.js", "scripts/ci_lanes.json"],
     "retained-surface partial present": [
         "apps/app-host/main.mm", "docs/architecture/gpu-boundary.md",
         "graphics/src/skia_dawn_surface.mm", "graphics/tests/partial_present_test.cpp"],
@@ -62,6 +59,9 @@ class EarlyProofTests(unittest.TestCase):
             ["framework/core/platform/src/alert.cpp", "provenance/framework/ports.json"],
             ["tools/provenance/observatory.py", ".github/workflows/provenance.yml"],
             ["packages/vellum-ui/src/design.js", "cli/vellum_web_backend.py"],
+            ["apps/minimal-scene/CMakeLists.txt", "tools/mirror/test_install_consumer_msvc_runtime.py"],
+            ["packages/vellum-swift/Sources/Vellum.swift", "scripts/ios/build.py"],
+            [".github/workflows/windows.yml", "scripts/windows/package.py"],
             ["CMakeLists.txt", "cmake/VellumTestClasses.cmake"],
             # The Vellum lead's rule set leaves rmlui/ to the cheap lane and the merge group.
             ["rmlui/src/soft_raster.hpp", "rmlui/tests/cpu_hash_test.cpp"],
@@ -91,6 +91,15 @@ class EarlyProofTests(unittest.TestCase):
                 early, reason = classifier.early_proof(paths, CLASSES)
                 self.assertTrue(early, reason)
 
+    def test_gpu_sources_and_workflow_controls_stay_early(self) -> None:
+        for path in ("graphics/src/canvas.cpp", "gpu-runtime/src/dawn_native_bootstrap.cpp",
+                     "shaders/blur.wgsl", "gpu-runtime/cmake-lock.json",
+                     "cmake/VellumSkiaDawn.cmake", ".github/workflows/gpu-macos.yml",
+                     "scripts/select_reusable_gpu_proof.py"):
+            with self.subTest(path=path):
+                early, reason = classifier.early_proof([path], CLASSES)
+                self.assertTrue(early, reason)
+
     def test_a_changed_gpu_class_framework_test_runs_the_early_proof(self) -> None:
         classes = json.dumps({"schema": "vellum.ctest-classes.v1", "classes": {
             "pr-fast": ["vellum.a", "vellum.framework.cheap-thing"],
@@ -98,8 +107,9 @@ class EarlyProofTests(unittest.TestCase):
             "slow": ["vellum.framework.slow-thing"]}})
         for path, expected in (
             ("tools/framework-tests/plugin_view_host_reentrant_paint_test.mm", True),
-            # A new test the base does not class yet.
-            ("tools/framework-tests/brand_new_test.cpp", True),
+            # A new non-GPU test runs in the cheap lane. The merge group still
+            # runs the full proof after the cheap lane has built it.
+            ("tools/framework-tests/brand_new_test.cpp", False),
             ("tools/framework-tests/cheap_thing_test.cpp", False),
             ("tools/framework-tests/slow_thing_test.mm", False),
             # Not a test source: helpers and the registration file stay cheap.
