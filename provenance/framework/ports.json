@@ -1460,6 +1460,177 @@
         "windows-arm64"
       ],
       "reason": "Compile the script-visible WebGPU error scopes beside gpu_api.cpp, which calls them, on Linux and Windows as on macOS."
+    },
+    {
+      "framework_path": "framework/core/platform/src/alert.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/alert.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the linux-x64, linux-arm64, windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/file_dialog_async.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/file_dialog_async.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the linux-x64, linux-arm64, windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/popup_menu_async.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/popup_menu_async.cpp",
+      "pulp_commits": [
+        "ce460ea966064f4496c3a35be28f23ac7845c94c"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the linux-x64, linux-arm64, windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/dialog_session.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/dialog_session.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/open_url.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/open_url.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/platform_dialogs_stub.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_capabilities.cpp",
+      "change": "scoped",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/gpu_capabilities.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
+        "31829c27eeafaface56831aa38c9a7b5c62892c9"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-render target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/render/src/wgsl_compile.cpp",
+      "change": "scoped",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/wgsl_compile.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
+        "31829c27eeafaface56831aa38c9a7b5c62892c9"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-render target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/render/src/wgsl_diagnostics.cpp",
+      "change": "scoped",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/wgsl_diagnostics.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-render target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
     }
   ]
 }

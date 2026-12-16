@@ -144,6 +144,7 @@ jobs:
     permissions:
       contents: read
       issues: write
+      actions: read
     concurrency:
       group: offgate-report-linux-x64
       cancel-in-progress: false

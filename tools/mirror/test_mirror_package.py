@@ -1985,6 +1985,28 @@ class PlatformRecordPlanTest(unittest.TestCase):
         plan = self.plan("linux-x64")
         self.assertEqual(plan["source_compile_options"]["core/runtime/src/linux_only.cpp"], ["-O3"])
 
+    def test_a_record_lists_a_dependency_before_the_unit_that_links_it(self) -> None:
+        self.write_record()
+        root = self.fixture.repo / "provenance/framework/platforms/linux-x64"
+        foundation = json.loads((root / "foundation.json").read_text())
+        app = json.loads(json.dumps(foundation))
+        app["generated_inputs"] = []
+        app["targets"] = [{**app["targets"][0], "name": "vellum-app", "sources": [],
+                           "link_targets": [foundation["targets"][0]["name"]]}]
+        (root / "app.json").write_text(json.dumps(app), encoding="utf-8")
+        record = json.loads((root / "record.json").read_text())
+        units = [{"name": "app", "closure_manifest": "provenance/framework/platforms/linux-x64/app.json",
+                  "closure_sha256": mp.sha256_file(root / "app.json")}, *record["units"]]  # dependent first
+        record["units"] = units
+        record["export"]["manifest_sha256"] = mp.platform_closures.manifest_binding_sha256(
+            record["export"]["artifact_sha256"], units)
+        (root / "record.json").write_text(json.dumps(record), encoding="utf-8")
+        plan = self.plan("linux-x64")
+        self.assertEqual([unit["name"] for unit in plan["units"]], ["foundation", "app"])
+        output = Path(self.temporary.name) / "plan.cmake"
+        mp.write_cmake(plan, output)
+        self.assertIn('set(VELLUM_MIRROR_UNITS\n    "foundation"\n    "app"\n)', output.read_text())
+
     def test_the_macos_plan_is_unchanged_by_another_platforms_record(self) -> None:
         before = render_snapshot(mp, "no-ledger")
         mp.BUILD_INFO_INPUTS[EXPORT_ID] = {"version": "1.2.3"}  # render_snapshot clears it
@@ -3502,6 +3524,31 @@ class GeneratedInputRefusalTest(unittest.TestCase):
         self.fixture.write_receipt()
         self.assertRefused("generated input @build/core/runtime/generated/Release/pulp/runtime/build_info.hpp has no recorded digest")
 
+    def conflicting_units(self, **changes) -> list[tuple[str, dict]]:
+        """Two units naming the same generated path; the second row differs by `changes`."""
+        good = json.loads(json.dumps(self.fixture.closure))
+        other = json.loads(json.dumps(good))
+        other["generated_inputs"][0].update(changes)
+        return [("first", good), ("second", other)]
+
+    def prepare(self, units: list[tuple[str, dict]]) -> None:
+        _, receipt = mp.newest_receipt(self.fixture.repo)
+        with tempfile.TemporaryDirectory() as generated:
+            mp.prepare_generated(self.fixture.repo, receipt, units, Path(generated))
+
+    def test_a_repeated_generated_path_whose_rows_disagree_is_refused_in_either_order(self) -> None:
+        for changes in ({"sha256": "e" * 64}, {"normalization": {"build_timestamp": "other"}},
+                        {"producer_paths": ["elsewhere"]}):
+            units = self.conflicting_units(**changes)
+            for ordered in (units, units[::-1]):
+                with self.subTest(changes=changes, first=ordered[0][0]):
+                    with self.assertRaises(mp.PlanError) as caught:
+                        self.prepare(ordered)
+                    self.assertIn("is recorded differently", str(caught.exception))
+
+    def test_a_repeated_generated_path_whose_rows_agree_is_accepted(self) -> None:
+        self.prepare(self.conflicting_units())
+
     def test_a_build_info_header_for_an_export_with_no_recorded_inputs_is_refused(self) -> None:
         del mp.BUILD_INFO_INPUTS[EXPORT_ID]
         self.assertRefused(f"no build-info inputs are recorded for export {EXPORT_ID}")
@@ -3796,6 +3843,20 @@ class IOSAUv3IntegrationLayoutTest(unittest.TestCase):
         self.assertIn("VellumAUv3EditorController", integration_source.read_text())
 
 
+class DependencyOrderTest(unittest.TestCase):
+    def unit(self, name: str, *links: str, targets: tuple[str, ...] = ()) -> tuple[str, dict]:
+        return name, {"targets": [{"name": target, "link_targets": list(links)} for target in (targets or (f"t-{name}",))]}
+
+    def test_a_unit_follows_the_units_it_links_and_order_is_otherwise_kept(self) -> None:
+        rows = [self.unit("canvas", "t-foundation", "t-render"), self.unit("dataplane", "t-foundation"),
+                self.unit("foundation"), self.unit("render", "t-foundation")]
+        order = [name for name, _ in mp.dependency_order(rows)]
+        self.assertEqual(order, ["foundation", "dataplane", "render", "canvas"])
+
+    def test_a_cycle_is_refused(self) -> None:
+        with self.assertRaises(mp.PlanError):
+            mp.dependency_order([self.unit("a", "t-b"), self.unit("b", "t-a")])
+
 class FrameworkOverloadCallTest(unittest.TestCase):
     """gcc rejects a bare `{}` as ambiguous between const path& and const DesignDirectory&; clang accepts it."""
 
@@ -3825,6 +3886,72 @@ class LfWritesOnWindowsTest(unittest.TestCase):
             mp.apply_patch("choc", "json-positive-exponent", root)
             self.assertIn(mp.CHOC_JSON_AFTER.encode(), header.read_bytes())
             self.assertNotIn(b"\r", header.read_bytes())
+
+
+class CmakePathTest(unittest.TestCase):
+    def test_windows_paths_use_forward_slashes_in_any_shape(self) -> None:
+        with mock.patch.object(mp, "HOST_IS_WINDOWS", True):
+            self.assertEqual(mp.cmake_path("D:\\a\\vellum\\x.cpp"), '"D:/a/vellum/x.cpp"')
+            self.assertEqual(mp.cmake_path("\\\\host\\share\\x.cpp"), '"//host/share/x.cpp"')
+            self.assertEqual(mp.cmake_path("framework\\core\\x.cpp"), '"framework/core/x.cpp"')
+
+    def test_a_posix_path_with_a_backslash_is_refused_not_rewritten(self) -> None:
+        with mock.patch.object(mp, "HOST_IS_WINDOWS", False):
+            with self.assertRaises(mp.PlanError):
+                mp.cmake_path("/work/cache\\pinned/x.cpp")
+            self.assertEqual(mp.cmake_path("/work/cache/pinned/x.cpp"), '"/work/cache/pinned/x.cpp"')
+
+    def test_control_quote_stays_generic_and_escapes_a_regular_expression(self) -> None:
+        self.assertEqual(mp.cmake_quote("/gpu_surface\\.hpp$"), '"/gpu_surface\\\\.hpp\\$"')
+
+
+class WriteCmakePathsTest(unittest.TestCase):
+    """The writer, not only the helper, converts every path it emits."""
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.fixture = Fixture(Path(self.temporary.name))
+        mp.BUILD_INFO_INPUTS[EXPORT_ID] = {"version": "1.2.3"}
+
+    def tearDown(self) -> None:
+        mp.BUILD_INFO_INPUTS.pop(EXPORT_ID, None)
+        self.temporary.cleanup()
+
+    def windows_plan(self) -> dict:
+        plan = self.fixture.plan()
+        def win(path: str) -> str:
+            return path.replace("/", "\\")
+        for key in ("receipt", "source_dir", "build_info_dir"):
+            plan[key] = "D:\\a\\vellum\\" + win(plan[key].lstrip("/"))
+        for unit in plan["units"]:
+            for target in unit["targets"]:
+                target["sources"] = [win(s) for s in target["sources"]]
+                target["include_dirs"] = [win(i) for i in target["include_dirs"]]
+        return plan
+
+    def test_sources_and_include_dirs_are_forward_slash_from_a_windows_host(self) -> None:
+        plan = self.windows_plan()
+        output = Path(self.temporary.name) / "win.cmake"
+        with mock.patch.object(mp, "HOST_IS_WINDOWS", True):
+            mp.write_cmake(plan, output)
+        text = output.read_text()
+        self.assertNotIn("\\", text.replace("\\$", "").replace("\\\\.", ""))
+        target = plan["units"][0]["targets"][0]
+        for source in target["sources"]:
+            self.assertIn(f'    "{source.replace(chr(92), "/")}"', text)
+        for include in target["include_dirs"]:
+            if "@VELLUM_MIRROR_BINARY_DATA_DIR@" not in include:
+                self.assertIn(f'    "{include.replace(chr(92), "/")}"', text)
+        self.assertIn(f'set(VELLUM_MIRROR_RECEIPT "{plan["receipt"].replace(chr(92), "/")}")', text)
+
+    def test_a_posix_plan_with_a_backslash_writes_nothing(self) -> None:
+        plan = self.fixture.plan()
+        plan["units"][0]["targets"][0]["sources"][0] += "\\x"
+        output = Path(self.temporary.name) / "posix.cmake"
+        with mock.patch.object(mp, "HOST_IS_WINDOWS", False):
+            with self.assertRaises(mp.PlanError):
+                mp.write_cmake(plan, output)
+        self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":
