@@ -9,8 +9,9 @@ wrongly, and a caller treats anything but `not-required` as `required`.
 
 With --early-proof it instead prints `early` or `cheap` for a pull request:
 `early` when any changed path can only be proved on a GPU (GPU_RELEVANT), is
-the source of a framework test the base classes as gpu or does not class yet,
-matches a glob the base's ctest_classes.json records under gpu-only-coverage
+the source of a framework test the base classes as gpu, or of a new test the
+base does not class yet unless the change's own manifest (--head-classes-file)
+classes it pr-fast, matches a glob the base's ctest_classes.json records under gpu-only-coverage
 for a test only the GPU lane runs, or the list is empty or malformed, and
 `cheap` otherwise. A base without this flag exits 2, which the workflow reads as
 `early`. The merge group runs the full proof whatever this says.
@@ -26,6 +27,13 @@ ref's first parent; for a merge-queue entry, main's tip below it, so every
 entry of a batch is judged, not only the last), never the change's own copy,
 so a change cannot widen the allowlist or rewrite the rules that judge it. Any change to this file or to
 a workflow is required by rule, and an empty change list is required too.
+
+The one input --early-proof takes from the change itself is its own
+scripts/ctest_classes.json, and only to place a test the base does not know.
+The cheap lane labels its tests from that same manifest and runs `ctest -L
+pr-fast` on the same Mac with VELLUM_REQUIRE_GPU=ON, so a new test the change
+classes pr-fast still runs before merge. A test the base already classes is
+judged by the base alone, and the merge group runs the full proof regardless.
 """
 
 from __future__ import annotations
@@ -109,10 +117,13 @@ def has_pr_fast_tests(classes_text: str | None) -> bool:
 FRAMEWORK_TEST_SOURCE = re.compile(r"tools/framework-tests/([a-z0-9_]+)_test\.(?:mm|cpp)")
 
 
-def framework_test_needs_gpu(path: str, classes_text: str | None) -> bool:
+def framework_test_needs_gpu(path: str, classes_text: str | None,
+                             head_classes_text: str | None = None) -> bool:
     """Whether `path` is a framework test source whose ctest the base lists in
-    the gpu class, or lists in no class at all (a new test: its class is not
-    known from the base, so it is treated as needing the GPU)."""
+    the gpu class, or lists in no class at all (a new test) unless the
+    change's own manifest, `head_classes_text`, lists it under pr-fast. The
+    cheap lane runs exactly that class, so such a test still runs before
+    merge. An absent or unreadable head manifest keeps the new test early."""
     match = FRAMEWORK_TEST_SOURCE.fullmatch(path)
     if not match:
         return False
@@ -124,7 +135,13 @@ def framework_test_needs_gpu(path: str, classes_text: str | None) -> bool:
         return True
     if name in listed.get("gpu", set()):
         return True
-    return not any(name in names for names in listed.values())
+    if any(name in names for names in listed.values()):
+        return False
+    try:
+        head_pr_fast = json.loads(head_classes_text or "")["classes"]["pr-fast"]
+    except (ValueError, KeyError, TypeError):
+        return True
+    return not (isinstance(head_pr_fast, list) and name in head_pr_fast)
 
 
 def glob_rule(glob: str) -> re.Pattern[str]:
@@ -159,7 +176,8 @@ def gpu_only_coverage(classes_text: str | None) -> list[tuple[str, re.Pattern[st
     return rules
 
 
-def early_proof(paths: list[str], classes_text: str | None) -> tuple[bool, str]:
+def early_proof(paths: list[str], classes_text: str | None,
+                head_classes_text: str | None = None) -> tuple[bool, str]:
     """Return (early, reason): whether a pull request should run the full GPU
     proof now instead of the cheap lane, leaving it to the merge group.
 
@@ -167,7 +185,8 @@ def early_proof(paths: list[str], classes_text: str | None) -> tuple[bool, str]:
     GPU_RELEVANT or ALWAYS, on any path a gpu-only-coverage glob matches, and
     when the base has no test class manifest with a pr-fast test or a
     malformed gpu-only-coverage map (`classes_text` is the base's
-    scripts/ctest_classes.json).
+    scripts/ctest_classes.json). `head_classes_text`, the change's own
+    manifest, is read only for new framework tests the base does not class.
     """
     if not has_pr_fast_tests(classes_text):
         return True, "the base has no test class manifest with a pr-fast test"
@@ -181,7 +200,7 @@ def early_proof(paths: list[str], classes_text: str | None) -> tuple[bool, str]:
             return True, f"unexpected path {path!r}"
         if any(rule.fullmatch(path) for rule in ALWAYS_EARLY + GPU_RELEVANT):
             return True, f"{path} can only be proved on a GPU"
-        if framework_test_needs_gpu(path, classes_text):
+        if framework_test_needs_gpu(path, classes_text, head_classes_text):
             return True, f"{path} is a gpu-class framework test only the GPU proof runs"
         for test, rule in coverage:
             if rule.fullmatch(path):
@@ -201,6 +220,11 @@ def main(argv: list[str] | None = None) -> int:
         "--classes-file", type=Path,
         help="the base's scripts/ctest_classes.json, read by --early-proof; a missing or empty file means no cheap lane",
     )
+    parser.add_argument(
+        "--head-classes-file", type=Path,
+        help="the change's own scripts/ctest_classes.json, read by --early-proof only to place "
+             "a new framework test the base does not class; missing or unreadable keeps it early",
+    )
     parser.add_argument("paths", nargs="*")
     args = parser.parse_args(argv)
     paths = list(args.paths)
@@ -213,7 +237,13 @@ def main(argv: list[str] | None = None) -> int:
                 classes_text = args.classes_file.read_text(encoding="utf-8")
             except OSError:
                 classes_text = None
-        early, reason = early_proof(paths, classes_text)
+        head_classes_text = None
+        if args.head_classes_file is not None:
+            try:
+                head_classes_text = args.head_classes_file.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                head_classes_text = None
+        early, reason = early_proof(paths, classes_text, head_classes_text)
         print(f"classify: {reason}", file=sys.stderr)
         print("early" if early else "cheap")
         return 0

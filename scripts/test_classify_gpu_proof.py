@@ -112,6 +112,34 @@ class EarlyProofTests(unittest.TestCase):
                 early, reason = classifier.early_proof([path], classes)
                 self.assertEqual(early, expected, reason)
 
+    def test_a_new_test_the_change_classes_pr_fast_stays_cheap(self) -> None:
+        # The base does not know vellum.framework.brand-new; the change's own
+        # manifest places it, and the cheap lane runs exactly its pr-fast class.
+        base = json.dumps({"schema": "vellum.ctest-classes.v1", "classes": {
+            "pr-fast": ["vellum.a"], "gpu": ["vellum.framework.gpu-thing"], "slow": []}})
+        def head(classes: dict) -> str:
+            return json.dumps({"schema": "vellum.ctest-classes.v1", "classes": classes})
+        new = "tools/framework-tests/brand_new_test.cpp"
+        for name, head_text, path, expected in (
+            ("no head manifest", None, new, True),
+            ("head classes it pr-fast", head({"pr-fast": ["vellum.a", "vellum.framework.brand-new"]}), new, False),
+            ("head classes it slow", head({"pr-fast": ["vellum.a"], "slow": ["vellum.framework.brand-new"]}), new, True),
+            ("head classes it gpu", head({"pr-fast": ["vellum.a"], "gpu": ["vellum.framework.brand-new"]}), new, True),
+            ("head does not class it", head({"pr-fast": ["vellum.a"]}), new, True),
+            ("head manifest unreadable", "{not json", new, True),
+            ("head manifest empty", "", new, True),
+            ("head classes is not a map", json.dumps({"classes": ["vellum.framework.brand-new"]}), new, True),
+            # A string is not a list: no substring match.
+            ("head pr-fast is a string", head({"pr-fast": "vellum.framework.brand-new-x"}), new, True),
+            # The base's own classes stay authoritative: a head cannot move a
+            # gpu-class test into the cheap lane.
+            ("head reclasses a base gpu test", head({"pr-fast": ["vellum.framework.gpu-thing"]}),
+             "tools/framework-tests/gpu_thing_test.mm", True),
+        ):
+            with self.subTest(case=name):
+                early, reason = classifier.early_proof([path], base, head_text)
+                self.assertEqual(early, expected, reason)
+
     def test_a_path_only_a_gpu_lane_test_covers_runs_the_early_proof(self) -> None:
         coverage = {"vellum.rmlui.metal-effects": ["rmlui/tests/metal/metal_effects_test.cpp"],
                     "vellum.threejs-native-demo-cube-capture": ["tools/mirror/consumer/threejs-demo/**"]}
@@ -198,6 +226,16 @@ class EarlyProofTests(unittest.TestCase):
             result = subprocess.run(["python3", "-I", str(SCRIPT), "--early-proof", *extra, "docs/a.md"],
                                     capture_output=True, text=True, check=True)
             self.assertEqual(result.stdout, "early\n")
+        # The change's own manifest places a new test; an absent one keeps it early.
+        head = classes.parent / "head.json"
+        head.write_text(json.dumps({"schema": "vellum.ctest-classes.v1",
+                                    "classes": {"pr-fast": ["vellum.a", "vellum.framework.brand-new"]}}))
+        new = "tools/framework-tests/brand_new_test.cpp"
+        for head_file, expected in ((head, "cheap"), (classes.parent / "absent-head.json", "early")):
+            result = subprocess.run(["python3", "-I", str(SCRIPT), "--early-proof", "--classes-file", str(classes),
+                                     "--head-classes-file", str(head_file), new],
+                                    capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout, expected + "\n")
         # The verdict that gates the full proof is unchanged by the new flag.
         result = subprocess.run(["python3", "-I", str(SCRIPT), SDK],
                                 capture_output=True, text=True, check=True)
@@ -614,6 +652,64 @@ class CheapLaneStepTests(StepHarness):
     def test_a_change_to_the_classifier_never_takes_the_cheap_lane(self) -> None:
         sha = self.merge({"scripts/classify_gpu_proof.py": SCRIPT.read_text() + "\n# edit\n"})
         self.assertEqual(self.run_depth(sha)[1], "")
+
+    NEW_TEST = "tools/framework-tests/brand_new_test.cpp"
+
+    def head_manifest(self, cls: str) -> str:
+        classes = json.loads(CLASSES)["classes"]
+        classes[cls] = classes[cls] + ["vellum.framework.brand-new"]
+        return json.dumps({"schema": "vellum.ctest-classes.v1", "classes": classes})
+
+    def test_a_new_test_the_pull_request_classes_pr_fast_takes_the_cheap_lane(self) -> None:
+        sha = self.merge({self.NEW_TEST: "// new\n", "scripts/ctest_classes.json": self.head_manifest("pr-fast")})
+        result, output = self.run_depth(sha)
+        self.assertEqual(output, "cheap=true\n", result.stdout + result.stderr)
+        guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
+        self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
+
+    def test_a_new_test_the_pull_request_does_not_class_pr_fast_runs_the_full_proof(self) -> None:
+        for cls in ("slow", "gpu"):
+            with self.subTest(cls=cls):
+                if cls != "slow":
+                    # Back to the base, which does not class the test either.
+                    self.git("branch", "-q", "-D", "topic")
+                    self.git("reset", "-q", "--hard", "HEAD^")
+                sha = self.merge({self.NEW_TEST: "// new\n", "scripts/ctest_classes.json": self.head_manifest(cls)})
+                result, output = self.run_depth(sha)
+                self.assertEqual(output, "", result.stdout + result.stderr)
+                self.assertIn("the base's classifier says: early", result.stdout)
+                guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
+                self.assertNotEqual(guard.returncode, 0)
+
+    def test_a_new_test_without_its_class_in_the_head_runs_the_full_proof(self) -> None:
+        # The pull request adds the source but no manifest entry: today's rule.
+        sha = self.merge({self.NEW_TEST: "// new\n"})
+        result, output = self.run_depth(sha)
+        self.assertEqual(output, "", result.stdout + result.stderr)
+
+    def test_only_a_pull_request_reads_the_head_manifest(self) -> None:
+        # The same change, which a pull request may take cheap, is never read
+        # for the head's classes on any other event; the merge group's proof
+        # does not depend on what the change says about its own tests.
+        sha = self.merge({self.NEW_TEST: "// new\n", "scripts/ctest_classes.json": self.head_manifest("pr-fast")})
+        for event in ("merge_group", "push"):
+            with self.subTest(event=event):
+                result, output = self.run_depth(sha, event=event)
+                self.assertEqual(output, "", result.stdout + result.stderr)
+                self.assertFalse((Path(self.directory.name) / "depth/head-ctest-classes.json").exists())
+                guard, _ = self.run_step(CHEAP_GUARD_STEP, sha, event=event)
+                self.assertNotEqual(guard.returncode, 0)
+        # Every use of the flag sits behind a pull_request check in the same step,
+        # and no step a queue run uses to skip work reads the head manifest.
+        self.assertEqual(self.text.count("--head-classes-file"), 2)
+        for name in (DEPTH_STEP, CHEAP_GUARD_STEP):
+            script = step_script(self.text, name)
+            with self.subTest(step=name):
+                self.assertIn('--head-classes-file "$head_classes"', script)
+                self.assertIn('if [ "$GITHUB_EVENT_NAME" = pull_request ] &&\n', script)
+                self.assertIn('git show "$GITHUB_SHA:scripts/ctest_classes.json"', script)
+        for name in (CLASSIFY_STEP, GUARD_STEP):
+            self.assertNotIn("head-classes", step_script(self.text, name))
 
     def test_the_guard_refuses_the_cheap_lane_outside_a_pull_request_or_for_a_gpu_change(self) -> None:
         docs = self.merge({"docs/note.md": "x\n"})
