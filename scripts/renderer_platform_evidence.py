@@ -29,6 +29,9 @@ repository, workflow, ref and commit by tools/provenance/verify_renderer_depende
 for the ZIP and for its legal manifest against that platform's own bundle. The
 shared attestation's statement is read as published and its signature is not
 verified here.
+iOS derivation also verifies the complete ZIP and legal inventory before selecting a
+supported archive root. Derive and verify cover every platform; repeat --platform to select some.
+Derivation never changes lock rows.
 
 Usage:
   renderer_platform_evidence.py derive --release chrome/m158-attested.2 --out <file>
@@ -50,6 +53,7 @@ from pathlib import Path
 from typing import Callable, Protocol
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "scripts"))  # Keep sibling imports available under python -I.
 EVIDENCE = "provenance/renderer-platform-evidence.json"
 SCHEMA = "gpu-runtime.renderer-platform-evidence.v1"
 PLATFORM_FILE = "cmake/VellumSkiaDawnPlatform.cmake"
@@ -262,8 +266,12 @@ def statement_of(bundle: bytes) -> dict:
 
 
 def derive(repository: str, release: str, fetcher: Fetcher,
-           keys: dict[str, str] | None = None) -> dict:
-    keys = keys or PLATFORM_ASSETS
+           keys: dict[str, str] | None = None,
+           source_expectations: dict[str, str] | None = None) -> dict:
+    keys = PLATFORM_ASSETS if keys is None else keys
+    for key, asset in keys.items():
+        if key not in PLATFORM_ASSETS or asset != PLATFORM_ASSETS[key]:
+            raise DeriveError(f"unsupported platform or swapped asset: {key}: {asset}")
     published = fetcher.assets(repository, release)
     platforms: dict[str, dict] = {}
     builder_commits: set[str] = set()
@@ -318,6 +326,16 @@ def derive(repository: str, release: str, fetcher: Fetcher,
             arm64_root = "build/ios-gpu/lib/Release/simulator-arm64"
             members = [m for m in members if m["name"].rsplit("/", 1)[0] == arm64_root]
         roots = {m["name"].rsplit("/", 1)[0] for m in members}
+        if key.startswith("ios-"):
+            from ios_renderer_evidence import IosTarget, verify_and_select, verifier
+            try:
+                selected_root, members = verify_and_select(
+                    IosTarget(key), repository, release, asset,
+                    fetcher.get(repository, release, asset), manifest_name,
+                    manifest_bytes, attestation, statement, next(iter(commits)), source_expectations)
+            except verifier.VerificationError as error:
+                raise DeriveError(f"{manifest_name}: {error}") from error
+            roots = {selected_root}
         if not members or len(roots) != 1:
             raise DeriveError(f"{manifest_name}: static libraries are not in one directory: {roots}")
         platforms[key] = {
@@ -330,15 +348,16 @@ def derive(repository: str, release: str, fetcher: Fetcher,
     if len(builder_commits) != 1:
         raise DeriveError(f"the release's statements name different builder commits: {builder_commits}")
     common = {digest for key, digest in attestations.items() if key not in SEPARATE_ATTESTATION_PLATFORMS}
-    if len(common) != 1:
+    if len(common) > 1 or (not common and any(key not in SEPARATE_ATTESTATION_PLATFORMS
+                                               for key in attestations)):
         raise DeriveError("the release must have one shared attestation for its non-iOS platforms")
-    (attestation_digest,) = common
+    attestation_digest = next(iter(common), None)  # None: only iOS platforms were selected
     for key, digest in attestations.items():
         if key in SEPARATE_ATTESTATION_PLATFORMS or digest != attestation_digest:
             platforms[key]["attestation"] = {"sha256": digest}
     return {"schema": SCHEMA, "release": release,
             "builder": {"repository": repository, "commit": next(iter(builder_commits))},
-            "attestation": {"sha256": attestation_digest},
+            **({"attestation": {"sha256": attestation_digest}} if attestation_digest else {}),
             "platforms": platforms}
 
 
@@ -411,12 +430,17 @@ def main(argv: list[str] | None = None, fetcher: Fetcher | None = None,
         p.add_argument("--release", required=True)
         p.add_argument("--repository", default="https://github.com/danielraffel/skia-builder")
         p.add_argument("--root", type=Path, default=ROOT)
+        p.add_argument("--platform", action="append", choices=sorted(PLATFORM_ASSETS),
+                       help="explicit platform selection; iOS evidence remains inactive")
     sub.choices["derive"].add_argument("--out", type=Path, required=True)
     sub.choices["verify"].add_argument("--evidence", type=Path)
     args = parser.parse_args(argv)
     fetcher = fetcher or HttpFetcher()
     try:
-        evidence = derive(args.repository, args.release, fetcher)
+        keys = {key: PLATFORM_ASSETS[key] for key in args.platform} if args.platform else None
+        lock_path = args.root / "gpu-runtime/renderer-lock.json"
+        sources = json.loads(lock_path.read_text())["sources"] if lock_path.exists() else None
+        evidence = derive(args.repository, args.release, fetcher, keys, sources)
     except (DeriveError, OSError, ValueError, KeyError) as error:
         print(f"renderer platform evidence: {error}", file=sys.stderr)
         return 2
