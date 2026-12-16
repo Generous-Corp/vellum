@@ -313,6 +313,52 @@ class TreeGuardTests(unittest.TestCase):
                         self.run_main(root, unrelated, "--before", base, "--live-path", live), 3)
             self.assertEqual(self.run_main(root, unrelated, "--live-path", live), 3)
 
+    def test_removed_new_or_renamed_platform_artifacts_each_force_the_full_run(self) -> None:
+        # 1236-r1-f2: a deleted, added or moved platform file all leave the
+        # push run to re-prove the closure live; only untouched records reuse.
+        live = "provenance/framework/platforms"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.git(root, "init", "-q")
+            self.commit(root, f"{live}/linux-x64/record.json", "{}\n")
+            base = self.commit(root, f"{live}/index.json", "{}\n")
+            untouched = self.commit(root, "docs/notes.md", "n\n")
+            self.assertEqual(self.run_main(root, untouched, "--before", base, "--live-path", live), 0)
+            added = self.commit(root, f"{live}/windows-x64/record.json", "{}\n")
+            self.assertEqual(self.run_main(root, added, "--before", untouched, "--live-path", live), 3)
+            self.git(root, "mv", f"{live}/linux-x64/record.json", f"{live}/linux-x64/moved.json")
+            self.git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                     "commit", "-q", "-m", "move")
+            moved = self.git(root, "rev-parse", "HEAD")
+            self.assertEqual(self.run_main(root, moved, "--before", added, "--live-path", live), 3)
+            self.git(root, "rm", "-q", f"{live}/windows-x64/record.json")
+            self.git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                     "commit", "-q", "-m", "remove")
+            removed = self.git(root, "rev-parse", "HEAD")
+            self.assertEqual(self.run_main(root, removed, "--before", moved, "--live-path", live), 3)
+
+    def test_an_expired_queue_run_declines_even_when_no_record_changed(self) -> None:
+        # The queue run's artifacts expire with it: a stale run is never reused.
+        github = FakeGitHub()
+        self.assertEqual(github.select(), RUN_ID)  # control: fresh run reuses
+        github.runs[0]["run_started_at"] = "2026-12-14T23:59:59Z"
+        with self.assertRaises(selector.Decline):
+            github.select()
+        github.runs.clear()  # a run that is gone is no evidence either
+        with self.assertRaises(selector.Decline):
+            github.select()
+
+    def test_the_live_path_is_the_platform_closure_root(self) -> None:
+        # The workflow's --live-path must be the directory the verifier reads
+        # its records from, or a changed record would slip past the guard.
+        spec = importlib.util.spec_from_file_location(
+            "platform_closures", ROOT / "tools" / "mirror" / "platform_closures.py")
+        assert spec and spec.loader
+        closures = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(closures)
+        text = (ROOT / ".github/workflows/provenance.yml").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"--live-path (\S+)", text), [closures.ROOT])
+
     def test_a_parity_completion_record_forces_the_full_push_run(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
