@@ -3953,7 +3953,7 @@ private:
             frame_surface_.reset();
             return false;
         }
-        if (!submit_graphite(skgpu::graphite::SyncToCpu::kNo, error)) return false;
+        if (!submit_graphite(skgpu::graphite::SyncToCpu::kYes, error)) return false;
         if (take_injection(losing_frames)) core_->force_loss();
 #if SK_MILESTONE >= 160
         if (stale()) {
