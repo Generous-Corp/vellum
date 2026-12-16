@@ -29,7 +29,7 @@ using vellum::value::ParamModel;
 using vellum::value::ParamSpec;
 using vellum::value::Subscription;
 
-bool near(double a, double b) { return std::abs(a - b) < 1e-6; }
+bool approx_equal(double a, double b) { return std::abs(a - b) < 1e-6; }
 
 // A model whose writes are split by origin. Everything a binding calls goes
 // through this object and is counted as an editor edit; the test plays the
@@ -100,7 +100,7 @@ FRAMEWORK_TEST(knob_starts_at_the_model_value) {
     RecordingModel model(host);
     vellum::view::Knob knob;
     auto binding = vellum::view::bind_parameter(knob, model, model.resolve("cutoff"));
-    CHECK(near(knob.value(), 0.25));
+    CHECK(approx_equal(knob.value(), 0.25));
     CHECK(model.editor_values == 0);
     CHECK(model.host_begins == 0);
 }
@@ -121,7 +121,7 @@ FRAMEWORK_TEST(a_drag_is_one_host_gesture) {
     CHECK(model.editor_ends == 1);
     CHECK(model.editor_values >= 2);
     CHECK(knob.value() > 0.25f);
-    CHECK(near(host.normalized(cutoff), knob.value()));
+    CHECK(approx_equal(host.normalized(cutoff), knob.value()));
     CHECK(host.gesture_depth(cutoff) == 0);
 }
 
@@ -133,9 +133,9 @@ FRAMEWORK_TEST(a_host_change_moves_the_knob_without_an_edit) {
     auto binding = vellum::view::bind_parameter(knob, model, cutoff);
 
     host.set_normalized(cutoff, 0.8);
-    CHECK(near(knob.value(), 0.8));
+    CHECK(approx_equal(knob.value(), 0.8));
     host.set_normalized(cutoff, 0.1);
-    CHECK(near(knob.value(), 0.1));
+    CHECK(approx_equal(knob.value(), 0.1));
     CHECK(model.editor_values == 0);
     CHECK(model.editor_begins == 0);
     CHECK(model.host_begins == 0);
@@ -153,13 +153,13 @@ FRAMEWORK_TEST(modulation_is_shown_at_tick_and_cleared_when_gone) {
     CHECK(!knob.has_modulated_value());
     binding.tick();
     CHECK(knob.has_modulated_value());
-    CHECK(near(knob.modulated_display_value(), 0.75));
-    CHECK(near(knob.value(), 0.25));
+    CHECK(approx_equal(knob.modulated_display_value(), 0.75));
+    CHECK(approx_equal(knob.value(), 0.25));
 
     host.set_modulation_offset(cutoff, std::nullopt);
     binding.tick();
     CHECK(!knob.has_modulated_value());
-    CHECK(near(knob.modulated_display_value(), 0.25));
+    CHECK(approx_equal(knob.modulated_display_value(), 0.25));
     CHECK(model.editor_values == 0);
 }
 
@@ -171,10 +171,10 @@ FRAMEWORK_TEST(destroying_the_binding_unbinds) {
     {
         auto binding = vellum::view::bind_parameter(knob, model, cutoff);
         host.set_normalized(cutoff, 0.6);
-        CHECK(near(knob.value(), 0.6));
+        CHECK(approx_equal(knob.value(), 0.6));
     }
     host.set_normalized(cutoff, 0.9);
-    CHECK(near(knob.value(), 0.6));
+    CHECK(approx_equal(knob.value(), 0.6));
 }
 
 FRAMEWORK_TEST(a_moved_binding_keeps_working) {
@@ -187,10 +187,10 @@ FRAMEWORK_TEST(a_moved_binding_keeps_working) {
     bindings.reserve(16);  // forces the binding to move
 
     host.set_normalized(cutoff, 0.4);
-    CHECK(near(knob.value(), 0.4));
+    CHECK(approx_equal(knob.value(), 0.4));
     host.set_modulation_offset(cutoff, 0.2);
     bindings.front().tick();
-    CHECK(near(knob.modulated_display_value(), 0.6));
+    CHECK(approx_equal(knob.modulated_display_value(), 0.6));
 }
 
 FRAMEWORK_TEST(an_unknown_key_binds_to_nothing) {
@@ -205,7 +205,7 @@ FRAMEWORK_TEST(an_unknown_key_binds_to_nothing) {
     knob.simulate_drag({24.0f, 40.0f}, {24.0f, 4.0f}, 4);
     // The model ignores the invalid handle, so nothing reaches the host.
     CHECK(model.host_begins == 0);
-    CHECK(near(host.normalized(model.resolve("cutoff")), 0.25));
+    CHECK(approx_equal(host.normalized(model.resolve("cutoff")), 0.25));
 }
 
 FRAMEWORK_TEST(a_store_binding_keeps_its_behaviour_and_tick_does_nothing) {
@@ -213,13 +213,13 @@ FRAMEWORK_TEST(a_store_binding_keeps_its_behaviour_and_tick_does_nothing) {
     store.add_parameter({.id = 7, .name = "Gain", .range = {0.0f, 10.0f, 2.5f}});
     vellum::view::Knob knob;
     auto binding = vellum::view::bind_parameter(knob, store, 7);
-    CHECK(near(knob.value(), 0.25));
+    CHECK(approx_equal(knob.value(), 0.25));
     binding.tick();
-    CHECK(near(knob.value(), 0.25));
+    CHECK(approx_equal(knob.value(), 0.25));
     CHECK(!knob.has_modulated_value());
     store.set_value(7, 5.0f);
     store.pump_listeners();
-    CHECK(near(knob.value(), 0.5));
+    CHECK(approx_equal(knob.value(), 0.5));
 
     vellum::view::ParameterBinding empty;
     empty.tick();
@@ -232,23 +232,23 @@ FRAMEWORK_TEST(a_fader_drag_is_one_host_gesture_and_follows_the_model) {
     fader.set_bounds({0.0f, 0.0f, 24.0f, 160.0f});
     const auto cutoff = model.resolve("cutoff");
     auto binding = vellum::view::bind_parameter(fader, model, cutoff);
-    CHECK(near(fader.value(), 0.25));
+    CHECK(approx_equal(fader.value(), 0.25));
 
     fader.simulate_drag({12.0f, 120.0f}, {12.0f, 20.0f}, 10);
     CHECK(model.host_begins == 1);
     CHECK(model.host_ends == 1);
     CHECK(model.editor_values >= 2);
-    CHECK(near(host.normalized(cutoff), fader.value()));
+    CHECK(approx_equal(host.normalized(cutoff), fader.value()));
 
     const int edits = model.editor_values;
     host.set_normalized(cutoff, 0.6);
-    CHECK(near(fader.value(), 0.6));
+    CHECK(approx_equal(fader.value(), 0.6));
     CHECK(model.editor_values == edits);
 
     host.set_modulation_offset(cutoff, 0.1);
     binding.tick();
     CHECK(fader.has_modulated_value());
-    CHECK(near(fader.modulated_display_value(), 0.7));
+    CHECK(approx_equal(fader.modulated_display_value(), 0.7));
 }
 
 FRAMEWORK_TEST(a_range_slider_follows_the_model_silently) {
@@ -258,16 +258,16 @@ FRAMEWORK_TEST(a_range_slider_follows_the_model_silently) {
     slider.set_bounds({0.0f, 0.0f, 200.0f, 24.0f});
     const auto depth = model.resolve("depth");
     auto binding = vellum::view::bind_parameter(slider, model, depth);
-    CHECK(near(slider.value(), 0.5));
+    CHECK(approx_equal(slider.value(), 0.5));
 
     host.set_normalized(depth, 0.2);
-    CHECK(near(slider.value(), 0.2));
+    CHECK(approx_equal(slider.value(), 0.2));
     CHECK(model.editor_values == 0);
 
     slider.simulate_drag({40.0f, 12.0f}, {160.0f, 12.0f}, 10);
     CHECK(model.host_begins == 1);
     CHECK(model.host_ends == 1);
-    CHECK(near(host.normalized(depth), slider.value()));
+    CHECK(approx_equal(host.normalized(depth), slider.value()));
 
     host.set_modulation_offset(depth, -0.1);
     binding.tick();
@@ -285,27 +285,27 @@ FRAMEWORK_TEST(an_xy_drag_is_one_gesture_per_axis) {
     const auto x = model.resolve("cutoff");
     const auto y = model.resolve("depth");
     auto binding = vellum::view::bind_parameter(pad, model, x, y);
-    CHECK(near(pad.x_value(), 0.25));
-    CHECK(near(pad.y_value(), 0.5));
+    CHECK(approx_equal(pad.x_value(), 0.25));
+    CHECK(approx_equal(pad.y_value(), 0.5));
 
     pad.simulate_drag({20.0f, 20.0f}, {80.0f, 70.0f}, 8);
     CHECK(model.host_begins == 2);
     CHECK(model.host_ends == 2);
-    CHECK(near(host.normalized(x), pad.x_value()));
-    CHECK(near(host.normalized(y), pad.y_value()));
+    CHECK(approx_equal(host.normalized(x), pad.x_value()));
+    CHECK(approx_equal(host.normalized(y), pad.y_value()));
 
     const int edits = model.editor_values;
     host.set_normalized(x, 0.9);
-    CHECK(near(pad.x_value(), 0.9));
+    CHECK(approx_equal(pad.x_value(), 0.9));
     host.set_normalized(y, 0.1);
-    CHECK(near(pad.y_value(), 0.1));
+    CHECK(approx_equal(pad.y_value(), 0.1));
     CHECK(model.editor_values == edits);
 
     host.set_modulation_offset(x, -0.4);
     binding.tick();
     CHECK(pad.has_modulated_value());
-    CHECK(near(pad.modulated_display_x(), 0.5));
-    CHECK(near(pad.modulated_display_y(), 0.1));
+    CHECK(approx_equal(pad.modulated_display_x(), 0.5));
+    CHECK(approx_equal(pad.modulated_display_y(), 0.1));
 }
 
 FRAMEWORK_TEST(a_combo_selection_is_a_value_index_and_one_gesture) {
@@ -318,7 +318,7 @@ FRAMEWORK_TEST(a_combo_selection_is_a_value_index_and_one_gesture) {
     CHECK(combo.selected() == 1);
 
     combo.set_selected(3);
-    CHECK(near(host.normalized(mode), 0.75));
+    CHECK(approx_equal(host.normalized(mode), 0.75));
     CHECK(model.host_begins == 1);
     CHECK(model.host_ends == 1);
     CHECK(model.editor_values == 1);
@@ -339,7 +339,7 @@ FRAMEWORK_TEST(a_combo_on_a_continuous_parameter_spreads_its_items) {
     CHECK(combo.selected() == 2);  // 0.5 of four items rounds to index 2
 
     combo.set_selected(1);
-    CHECK(near(host.normalized(depth), 1.0 / 3.0));
+    CHECK(approx_equal(host.normalized(depth), 1.0 / 3.0));
 }
 
 FRAMEWORK_TEST(a_stepper_step_is_a_value_index_and_one_gesture) {
@@ -351,7 +351,7 @@ FRAMEWORK_TEST(a_stepper_step_is_a_value_index_and_one_gesture) {
     CHECK(stepper.selected() == 0);
 
     stepper.on_select(2);
-    CHECK(near(host.normalized(voices), 1.0));
+    CHECK(approx_equal(host.normalized(voices), 1.0));
     CHECK(model.host_begins == 1);
     CHECK(model.host_ends == 1);
 
@@ -369,11 +369,11 @@ void check_switch(Control& control, Flip flip, IsOn is_on) {
     CHECK(!is_on());
 
     flip(true);
-    CHECK(near(host.normalized(flag), 1.0));
+    CHECK(approx_equal(host.normalized(flag), 1.0));
     CHECK(model.host_begins == 1);
     CHECK(model.host_ends == 1);
     flip(false);
-    CHECK(near(host.normalized(flag), 0.0));
+    CHECK(approx_equal(host.normalized(flag), 0.0));
     CHECK(model.host_begins == 2);
 
     const int edits = model.editor_values;
@@ -431,9 +431,9 @@ FRAMEWORK_TEST(store_model_maps_through_the_parameter_range) {
     CHECK(!model.resolve("Missing").valid());
     CHECK(!model.handle(99).valid());
     const auto* info = rs.store.info(1);
-    CHECK(near(model.normalized(cutoff), info->range.normalize(1000.0f)));
-    CHECK(near(model.plain(cutoff, 0.5), info->range.denormalize(0.5f)));
-    CHECK(near(model.normalized_from_plain(cutoff, 440.0), info->range.normalize(440.0f)));
+    CHECK(approx_equal(model.normalized(cutoff), info->range.normalize(1000.0f)));
+    CHECK(approx_equal(model.plain(cutoff, 0.5), info->range.denormalize(0.5f)));
+    CHECK(approx_equal(model.normalized_from_plain(cutoff, 440.0), info->range.normalize(440.0f)));
     CHECK(model.value_count(model.resolve("Mode")) == 5);
     CHECK(model.value_count(cutoff) == 0);
     CHECK(model.info(cutoff).name == "Cutoff");
@@ -465,22 +465,22 @@ FRAMEWORK_TEST(store_overloads_keep_the_continuous_contract) {
     auto slider_binding = vellum::view::bind_parameter(slider, store, 2);
     auto pad_binding = vellum::view::bind_parameter(pad, store, 1, 2);
 
-    CHECK(near(knob.value(), store.get_normalized(1)));
-    CHECK(near(fader.value(), 0.5));
-    CHECK(near(slider.value(), 0.5));
-    CHECK(near(pad.x_value(), store.get_normalized(1)));
+    CHECK(approx_equal(knob.value(), store.get_normalized(1)));
+    CHECK(approx_equal(fader.value(), 0.5));
+    CHECK(approx_equal(slider.value(), 0.5));
+    CHECK(approx_equal(pad.x_value(), store.get_normalized(1)));
 
     knob.simulate_drag({24.0f, 40.0f}, {24.0f, 4.0f}, 12);
     CHECK(rs.host_begins == 1);
     CHECK(rs.host_ends == 1);
-    CHECK(near(store.get_normalized(1), knob.value()));
-    CHECK(near(pad.x_value(), knob.value()));  // the pad hears the knob's edit
+    CHECK(approx_equal(store.get_normalized(1), knob.value()));
+    CHECK(approx_equal(pad.x_value(), knob.value()));  // the pad hears the knob's edit
 
     store.set_value(2, 8.0f);
     store.pump_listeners();
-    CHECK(near(fader.value(), 0.8));
-    CHECK(near(slider.value(), 0.8));
-    CHECK(near(pad.y_value(), 0.8));
+    CHECK(approx_equal(fader.value(), 0.8));
+    CHECK(approx_equal(slider.value(), 0.8));
+    CHECK(approx_equal(pad.y_value(), 0.8));
     CHECK(rs.host_begins == 1);  // playback is not an edit
 
     pad.simulate_drag({20.0f, 20.0f}, {80.0f, 70.0f}, 8);
@@ -490,7 +490,7 @@ FRAMEWORK_TEST(store_overloads_keep_the_continuous_contract) {
     // A store binding needs no tick; tick() leaves it alone.
     knob_binding.tick();
     fader_binding.tick();
-    CHECK(near(store.get_normalized(1), knob.value()));
+    CHECK(approx_equal(store.get_normalized(1), knob.value()));
 }
 
 FRAMEWORK_TEST(store_overloads_replay_a_restore_without_an_edit) {
@@ -505,14 +505,14 @@ FRAMEWORK_TEST(store_overloads_replay_a_restore_without_an_edit) {
     auto fader_binding = vellum::view::bind_parameter(fader, store, 2);
     auto knob_binding = vellum::view::bind_parameter(knob, store, 2);
     store.pump_listeners();
-    CHECK(near(fader.value(), 0.1));
+    CHECK(approx_equal(fader.value(), 0.1));
 
     CHECK(store.deserialize(saved));
     store.pump_listeners();
     store.reconcile_restore_listeners();
-    CHECK(near(fader.value(), 0.7));
-    CHECK(near(knob.value(), 0.7));
-    CHECK(near(store.get_value(2), 7.0));
+    CHECK(approx_equal(fader.value(), 0.7));
+    CHECK(approx_equal(knob.value(), 0.7));
+    CHECK(approx_equal(store.get_value(2), 7.0));
     CHECK(rs.host_begins == 0);
 }
 
@@ -573,11 +573,11 @@ FRAMEWORK_TEST(a_store_binding_keeps_its_model_alive) {
     store.set_value(2, 9.0f);
     store.set_value(4, 1.0f);
     store.pump_listeners();
-    CHECK(near(knob.value(), 0.9));
-    CHECK(near(fader.value(), 0.9));
-    CHECK(near(slider.value(), 0.9));
-    CHECK(near(pad.x_value(), 0.9));
-    CHECK(near(pad.y_value(), 0.1));
+    CHECK(approx_equal(knob.value(), 0.9));
+    CHECK(approx_equal(fader.value(), 0.9));
+    CHECK(approx_equal(slider.value(), 0.9));
+    CHECK(approx_equal(pad.x_value(), 0.9));
+    CHECK(approx_equal(pad.y_value(), 0.1));
 }
 
 FRAMEWORK_TEST(store_model_metadata_reports_the_param_info) {
@@ -660,7 +660,7 @@ FRAMEWORK_TEST(a_dropped_store_binding_leaves_its_widgets_writing_the_store) {
     pad.simulate_drag({20.0f, 80.0f}, {80.0f, 20.0f}, 8);
     CHECK(rs.host_begins == 5);
     CHECK(rs.host_ends == 5);
-    CHECK(near(store.get_normalized(2), pad.x_value()));
+    CHECK(approx_equal(store.get_normalized(2), pad.x_value()));
 }
 
 // A browser-captured fader with a declared static track: the panel capture
