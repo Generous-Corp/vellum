@@ -110,6 +110,27 @@ class LiveBrowserGateTests(unittest.TestCase):
         self.assertEqual(gradient["centerX"], 0.25)
         self.assertEqual(gradient["centerY"], 0.75)
 
+    def test_computed_material_retains_repeating_pixel_band(self) -> None:
+        node = {"kind": "view", "properties": {}}
+        lower_computed_material(node, {"background-image":
+            "repeating-linear-gradient(rgb(42, 42, 47) 0px, rgb(42, 42, 47) 3px, "
+            "rgb(26, 26, 29) 3px, rgb(26, 26, 29) 5px)"}, (0, 0, 24, 110))
+        self.assertEqual(node["properties"]["paint"]["backgroundGradients"], [{
+            "kind": "linear", "angle": 180, "repeating": True, "repeatLength": 5,
+            "stops": [
+                {"position": 0, "color": "#2a2a2f"},
+                {"position": 0.6, "color": "#2a2a2f"},
+                {"position": 0.6, "color": "#1a1a1d"},
+                {"position": 1, "color": "#1a1a1d"},
+            ],
+        }])
+
+    def test_computed_material_rejects_repeating_band_with_offset_origin(self) -> None:
+        with self.assertRaisesRegex(BackendFailure, "unsupported CSS gradient layer"):
+            lower_computed_material({"kind": "view", "properties": {}}, {"background-image":
+                "repeating-linear-gradient(rgb(42, 42, 47) 2px, rgb(26, 26, 29) 5px)"},
+                (0, 0, 24, 110))
+
     def test_computed_material_rejects_default_radial_gradient(self) -> None:
         node = {"kind": "view", "properties": {}}
         with self.assertRaisesRegex(BackendFailure, "default radial gradients") as raised:
