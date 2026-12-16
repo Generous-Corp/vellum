@@ -1644,7 +1644,7 @@
         "windows-x64",
         "windows-arm64"
       ],
-      "reason": "Bonjour SDK backend for network service discovery on Windows, which the events unit compiles there, with its local calling-convention macro respelled from PULP_DNSSD_API to VELLUM_DNSSD_API."
+      "reason": "Bonjour SDK backend for network service discovery on Windows, which the events unit compiles there, with its local calling-convention macro respelled from PULP_DNSSD_API to VELLUM_DNSSD_API. Its DNS-SD calls go through the bonjour_dnssd.hpp seam so a fake can drive it in tests; each worker thread co-owns the backend state, so a callback may stop, restart or destroy the backend; each browse has its own session, so a replaced browse delivers nothing more; and dnssd.dll is loaded only from the system directory by absolute path, never by a search by name."
     },
     {
       "framework_path": "framework/core/events/platform/win/bonjour_dnssd.hpp",

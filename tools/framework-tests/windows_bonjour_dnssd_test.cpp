@@ -1,8 +1,10 @@
 // The Windows Bonjour backend driven through its DNS-SD seam (bonjour_dnssd.hpp)
 // by a fake that records every call: browse, resolve, registration, callbacks,
-// TXT limits, teardown while a reply is being processed or while the worker
-// waits, and teardown from inside the backend's own callbacks. The fake marks
-// a deallocated reference dead and counts any later use of it.
+// TXT limits and decoding, teardown while a reply is being processed or while
+// the worker waits, teardown from inside the backend's own callbacks, and a
+// callback that restarts browsing while its old browse still has replies to
+// dispatch. The fake marks a deallocated reference dead and counts any later
+// use of it.
 //
 // timing-stress-exempt: the clocks only bound waits (a 5 s give-up, the fake's
 // wait timeout) and give workers a moment to block; every check holds however
@@ -75,6 +77,9 @@ struct Fake {
     std::string host = "studio.local.";
     std::uint16_t port = 4242;
     std::vector<unsigned char> txt = {3, 'k', '=', 'v'};
+    // How many replies one resolve dispatches in a single process call, each
+    // on the next port (a re-announce the owner reports as found again).
+    int resolve_replies = 1;
 
     void reset() {
         std::lock_guard<std::mutex> lock(mutex);
@@ -82,6 +87,31 @@ struct Fake {
         registrations.clear();
         uses_after_free = 0;
         refuse_browse = hold_processing = holding = false;
+        txt = {3, 'k', '=', 'v'};
+        resolve_replies = 1;
+    }
+    std::vector<FakeRef*> all(const std::string& kind) {
+        std::lock_guard<std::mutex> lock(mutex);
+        std::vector<FakeRef*> out;
+        for (auto& ref : refs)
+            if (ref->kind == kind)
+                out.push_back(ref.get());
+        return out;
+    }
+    bool released(FakeRef* ref) {
+        std::lock_guard<std::mutex> lock(mutex);
+        return !ref->live;
+    }
+    // Queue one process call on `ref` that dispatches a browse reply for each
+    // of `names`, as one read of the daemon's socket can.
+    void browse_batch(FakeRef* ref, bool add, std::vector<std::string> names) {
+        std::lock_guard<std::mutex> lock(mutex);
+        ref->pending.push_back([add, names](FakeRef* r) {
+            for (const std::string& name : names)
+                r->browse(handle(r), add ? kDNSServiceFlagsAdd : 0, 1, kDNSServiceErr_NoError, name.c_str(),
+                          "_studio._tcp.", "local.", r->context);
+        });
+        changed.notify_all();
     }
     FakeRef* make(const std::string& kind, void* context) {
         refs.push_back(std::make_unique<FakeRef>());
@@ -143,13 +173,18 @@ DNSServiceErrorType VELLUM_DNSSD_API fake_resolve(DNSServiceRef* out, DNSService
     ref->resolve = reply;
     *out = handle(ref);
     const std::string host = g.host;
-    const unsigned char be[2] = {static_cast<unsigned char>(g.port >> 8), static_cast<unsigned char>(g.port)};
-    std::uint16_t port = 0;
-    std::memcpy(&port, be, 2);
+    const std::uint16_t first_port = g.port;
+    const int replies = g.resolve_replies;
     const std::vector<unsigned char> txt = g.txt;
-    ref->pending.push_back([host, port, txt](FakeRef* r) {
-        r->resolve(handle(r), 0, 1, kDNSServiceErr_NoError, "studio._studio._tcp.local.", host.c_str(), port,
-                   static_cast<std::uint16_t>(txt.size()), txt.data(), r->context);
+    ref->pending.push_back([host, first_port, replies, txt](FakeRef* r) {
+        for (int i = 0; i < replies; ++i) {
+            const auto p = static_cast<std::uint16_t>(first_port + i);
+            const unsigned char be[2] = {static_cast<unsigned char>(p >> 8), static_cast<unsigned char>(p)};
+            std::uint16_t port = 0;
+            std::memcpy(&port, be, 2);
+            r->resolve(handle(r), 0, 1, kDNSServiceErr_NoError, "studio._studio._tcp.local.", host.c_str(), port,
+                       static_cast<std::uint16_t>(txt.size()), txt.data(), r->context);
+        }
     });
     return kDNSServiceErr_NoError;
 }
@@ -395,15 +430,12 @@ FRAMEWORK_TEST(a_callback_may_stop_or_restart_its_own_browse) {
     nsd->browse("_studio._tcp.");
     REQUIRE(g.count("browse") == 2);
     calls = 0;
-    {
-        std::lock_guard<std::mutex> lock(g.mutex);
-        g.refs.back()->pending.push_back([](FakeRef* r) {
-            r->browse(handle(r), kDNSServiceFlagsAdd, 1, kDNSServiceErr_NoError, "Studio B", "_studio._tcp.", "local.",
-                      r->context);
-        });
-        g.changed.notify_all();
-    }
+    FakeRef* second = g.all("browse").back();
+    g.browse_batch(second, true, {"Studio B"});
     REQUIRE(eventually([&] { return calls == 1; }));
+    // The callback stopped that browse from its own worker, which then ends
+    // detached; wait for it to free its reference before tearing down.
+    REQUIRE(eventually([&] { return g.released(second); }));
     browser.reset();
     CHECK(g.all_released_once());
 }
@@ -440,6 +472,104 @@ FRAMEWORK_TEST(a_lost_callback_may_destroy_the_browser_that_owns_the_backend) {
     g.browse_event(false, "Studio");
     REQUIRE(eventually([&] { return calls == 2; }));
     REQUIRE(eventually([&] { return g.all_released_once(); }));
+}
+
+struct Names {
+    std::mutex mutex;
+    std::vector<std::string> names;
+    void add(const std::string& name) {
+        std::lock_guard<std::mutex> lock(mutex);
+        names.push_back(name);
+    }
+    std::size_t count(const std::string& name) {
+        std::lock_guard<std::mutex> lock(mutex);
+        std::size_t n = 0;
+        for (const auto& seen : names)
+            n += seen == name;
+        return n;
+    }
+};
+
+FRAMEWORK_TEST(a_callback_that_restarts_browsing_gets_no_more_replies_from_the_old_browse) {
+    // One process call on the old browse dispatches two found replies. The
+    // first one's callback restarts browsing on the same owner; the second,
+    // still dispatched by the old worker, belongs to the browse that was
+    // replaced and must not reach the owner, neither as a browse reply nor
+    // through the resolve it would start.
+    Names seen;
+    NetworkServiceDiscovery* nsd = nullptr;
+    auto browser = ServiceBrowser::with_backend(fake_backend(), "_studio._tcp.",
+                                                [&](ServiceDiscoveryAction, const NetworkServiceDiscovery::Service& svc) {
+                                                    seen.add(svc.name);
+                                                    if (svc.name == "Restart")
+                                                        nsd->browse("_studio._tcp."); // from the old worker
+                                                });
+    nsd = &browser->nsd();
+    FakeRef* old_browse = g.find("browse");
+    REQUIRE(old_browse != nullptr);
+    g.browse_batch(old_browse, true, {"Restart", "Stale"});
+    REQUIRE(eventually([&] { return seen.count("Restart") == 1; }));
+    REQUIRE(eventually([&] { return g.released(old_browse); }));
+    // The replacement browse delivers normally.
+    REQUIRE(g.count("browse") == 2);
+    FakeRef* new_browse = g.all("browse").back();
+    g.browse_batch(new_browse, true, {"Fresh"});
+    REQUIRE(eventually([&] { return seen.count("Fresh") == 1; }));
+    CHECK(seen.count("Stale") == 0);
+    CHECK(g.count("resolve") == 2); // "Restart" and "Fresh"; nothing was resolved for "Stale"
+    browser.reset();
+    CHECK(g.all_released_once());
+}
+
+FRAMEWORK_TEST(a_resolve_reply_after_its_callback_restarted_browsing_is_dropped) {
+    // One resolve dispatches two replies (the second a re-announce on a new
+    // port). The first one's callback restarts browsing, so the second belongs
+    // to the replaced browse and must not reach the owner.
+    std::atomic<int> found{0};
+    std::atomic<int> last_port{0};
+    NetworkServiceDiscovery* nsd = nullptr;
+    auto backend = fake_backend();
+    g.resolve_replies = 2;
+    auto browser = ServiceBrowser::with_backend(std::move(backend), "_studio._tcp.",
+                                                [&](ServiceDiscoveryAction, const NetworkServiceDiscovery::Service& svc) {
+                                                    last_port = svc.port;
+                                                    if (++found == 1)
+                                                        nsd->browse("_studio._tcp.");
+                                                });
+    nsd = &browser->nsd();
+    FakeRef* old_browse = g.find("browse");
+    REQUIRE(old_browse != nullptr);
+    g.browse_batch(old_browse, true, {"Studio"});
+    REQUIRE(eventually([&] { return g.released(old_browse); }));
+    CHECK(found == 1);
+    CHECK(last_port == 4242); // the 4243 re-announce was dropped
+    browser.reset();
+    CHECK(g.all_released_once());
+}
+
+FRAMEWORK_TEST(an_empty_txt_string_or_an_empty_key_carries_no_attribute) {
+    Seen seen;
+    auto backend = fake_backend();
+    // The one-byte record for "no TXT data", an entry with an empty key, and
+    // one real attribute.
+    g.txt = {0, 2, '=', 'x', 3, 'k', '=', 'v'};
+    auto browser = ServiceBrowser::with_backend(
+        std::move(backend), "_studio._tcp.",
+        [&](ServiceDiscoveryAction action, const NetworkServiceDiscovery::Service& svc) {
+            std::lock_guard<std::mutex> lock(seen.mutex);
+            seen.events.emplace_back(action, svc);
+        });
+    g.browse_event(true, "Studio");
+    REQUIRE(eventually([&] { return seen.size() == 1; }));
+    {
+        std::lock_guard<std::mutex> lock(seen.mutex);
+        const auto& txt = seen.events[0].second.txt_records;
+        CHECK(txt.size() == 1);
+        CHECK(txt.count("k") == 1 && txt.at("k") == "v");
+        CHECK(txt.count("") == 0);
+    }
+    browser.reset();
+    CHECK(g.all_released_once());
 }
 
 } // namespace
