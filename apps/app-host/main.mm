@@ -931,14 +931,24 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     return YES;
 }
 
-- (BOOL)focusSemanticInput:(const std::string&)nodeId {
-    const TextInputControl* input = find_text_input(_rendered, nodeId);
-    if (input == nullptr) return NO;
+- (BOOL)prepareInputFocus:(const std::string&)nodeId resetSelection:(BOOL)resetSelection {
+    if (!find_text_input(_rendered, nodeId)) return NO;
+    // A key-up action can replace the rendered tree, including this input.
     [self releaseApplicationKeys];
+    const TextInputControl* input = find_text_input(_rendered, nodeId);
+    if (!input) return NO;
+    if (resetSelection || _focusedInputId != nodeId) {
+        _selectedTextRange = NSMakeRange(
+            input->selection_start, input->selection_end - input->selection_start);
+        _markedTextRange = NSMakeRange(NSNotFound, 0);
+        [_markedText setAttributedString:[[NSAttributedString alloc] initWithString:@""]];
+    }
     _focusedInputId = nodeId;
-    _selectedTextRange = NSMakeRange(
-        input->selection_start, input->selection_end - input->selection_start);
-    _markedTextRange = NSMakeRange(NSNotFound, 0);
+    return YES;
+}
+
+- (BOOL)focusSemanticInput:(const std::string&)nodeId {
+    if (![self prepareInputFocus:nodeId resetSelection:YES]) return NO;
     return [self.window makeFirstResponder:self];
 }
 
@@ -1028,17 +1038,11 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
                    point.y <= item.bounds.y + item.bounds.height;
         });
     if (input != _rendered.text_inputs.end()) {
-        [self releaseApplicationKeys];
-        if (_focusedInputId != input->node_id) {
-            _selectedTextRange = NSMakeRange(
-                input->selection_start, input->selection_end - input->selection_start);
-            _markedTextRange = NSMakeRange(NSNotFound, 0);
-            [_markedText setAttributedString:
-                [[NSAttributedString alloc] initWithString:@""]];
+        const std::string nodeId = input->node_id;
+        if ([self prepareInputFocus:nodeId resetSelection:NO]) {
+            [self.window makeFirstResponder:self];
+            NSAccessibilityPostNotification(self, NSAccessibilityFocusedUIElementChangedNotification);
         }
-        _focusedInputId = input->node_id;
-        [self.window makeFirstResponder:self];
-        NSAccessibilityPostNotification(self, NSAccessibilityFocusedUIElementChangedNotification);
         return;
     }
     _focusedInputId.clear();

@@ -17,13 +17,18 @@ int main() {
             let held = false;
             let pressure = 0;
             let keyboard = "paired";
+            let input = false;
             const protocol = "vellum.authoring-host.v1";
             const render = () => JSON.stringify({protocol, tree: {
               type: "view", id: "instrument", style: {width: 100, height: 60},
               events: {press: "begin", drag: "adjust", release: "end",
                 ...(keyboard === "up" ? {} : {keyDown: "down"}),
                 ...(keyboard === "down" ? {} : {keyUp: "up"})
-              }, children: []
+              }, children: input ? [{type: "text-input", id: "field",
+                primitiveVersion: 1, value: "test",
+                events: {change: "change"}, style: {width: 80, height: 30},
+                children: []
+              }] : []
             }});
             globalThis.__vellum = {
               protocol,
@@ -32,11 +37,13 @@ int main() {
                 const state = JSON.parse(raw);
                 pressure = state.pressure;
                 keyboard = state.keyboard ?? "paired";
+                input = state.input ?? false;
                 held = keyboard === "up";
                 return render();
               },
               dispatchJSON(raw) { const {action, payload} = JSON.parse(raw);
                 if (action === "adjust") pressure += payload.deltaY / 100;
+                if (action === "up") input = false;
                 held = action === "down"; return render(); },
               snapshotStateJSON() { return JSON.stringify({pressure, held}); }
             };
@@ -77,6 +84,43 @@ int main() {
                                  {R"({"pressure":0.75,"held":true})", R"({"pressure":0.75,"held":false})"})) {
             [files removeItemAtPath:directory error:nullptr];
             return 1;
+        }
+
+        for (const bool accessibility : {false, true}) {
+            std::vector<std::string> snapshots;
+            std::string failure;
+            NSView* surface = vellum::app_host::create_application_view(
+                NSMakeRect(0, 0, 100, 60), path.fileSystemRepresentation,
+                R"({"pressure":0.75,"input":true})",
+                [&](auto snapshot) { snapshots.emplace_back(snapshot); }, failure);
+            if (!surface) {
+                std::cerr << failure << '\n';
+                return 1;
+            }
+            [surface keyDown:key(NSEventTypeKeyDown, NO)];
+            if (accessibility) {
+                NSAccessibilityCustomAction* focus = nil;
+                for (NSAccessibilityElement* element in surface.accessibilityChildren) {
+                    for (NSAccessibilityCustomAction* action in element.accessibilityCustomActions) {
+                        if ([action.name isEqualToString:@"Focus"]) focus = action;
+                    }
+                }
+                if (!focus || focus.handler()) {
+                    std::cerr << "Accessibility focus did not reject the removed input\n";
+                    return 1;
+                }
+            } else {
+                [surface mouseDown:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+                    location:[surface convertPoint:NSMakePoint(20, 15) toView:nil]
+                    modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0
+                    clickCount:1 pressure:1]];
+            }
+            const auto selection = [(id<NSTextInputClient>)surface selectedRange];
+            if (selection.location != NSNotFound || snapshots.size() != 3 ||
+                snapshots.back() != R"({"pressure":0.75,"held":false})") {
+                std::cerr << "A removed input retained focus after key release\n";
+                return 1;
+            }
         }
 
         std::vector<std::string> observed;
