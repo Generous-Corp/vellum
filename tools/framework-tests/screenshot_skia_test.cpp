@@ -140,24 +140,31 @@ std::string random_suffix() {
 
 #if defined(_WIN32)
 
-// Owner-only, inheritance-protected DACL: full control for the current user's SID alone.
-struct OwnerOnlyDacl {
-    std::vector<unsigned char> token_buffer;
-    std::vector<unsigned char> acl_buffer;
-    SECURITY_DESCRIPTOR descriptor{};
-    SECURITY_ATTRIBUTES attributes{};
+// The current user's SID (TokenUser), used both as the owner we set and the owner we verify.
+struct UserSid {
+    std::vector<unsigned char> buffer;
     PSID sid = nullptr;
-
-    OwnerOnlyDacl() {
+    UserSid() {
         HANDLE token = nullptr;
         if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) fatal("OpenProcessToken failed");
         DWORD size = 0;
         GetTokenInformation(token, TokenUser, nullptr, 0, &size);
-        token_buffer.resize(size);
-        const BOOL got = GetTokenInformation(token, TokenUser, token_buffer.data(), size, &size);
+        buffer.resize(size);
+        const BOOL got = GetTokenInformation(token, TokenUser, buffer.data(), size, &size);
         CloseHandle(token);
         if (!got) fatal("GetTokenInformation failed");
-        sid = reinterpret_cast<TOKEN_USER*>(token_buffer.data())->User.Sid;
+        sid = reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid;
+    }
+};
+
+// Security attributes with the TokenUser SID as explicit owner and an owner-only DACL that is
+// protected from inheritance. Not copyable: the attributes point into this object.
+struct OwnerOnlyDacl {
+    std::vector<unsigned char> acl_buffer;
+    SECURITY_DESCRIPTOR descriptor{};
+    SECURITY_ATTRIBUTES attributes{};
+
+    explicit OwnerOnlyDacl(PSID sid) {
         const DWORD acl_size = sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + GetLengthSid(sid);
         acl_buffer.resize(acl_size);
         auto* acl = reinterpret_cast<PACL>(acl_buffer.data());
@@ -167,6 +174,7 @@ struct OwnerOnlyDacl {
             fatal("AddAccessAllowedAceEx failed");
         }
         if (!InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION) ||
+            !SetSecurityDescriptorOwner(&descriptor, sid, FALSE) ||
             !SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE) ||
             !SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) {
             fatal("could not build the owner-only security descriptor");
@@ -175,53 +183,107 @@ struct OwnerOnlyDacl {
         attributes.lpSecurityDescriptor = &descriptor;
         attributes.bInheritHandle = FALSE;
     }
+    OwnerOnlyDacl(const OwnerOnlyDacl&) = delete;
+    OwnerOnlyDacl& operator=(const OwnerOnlyDacl&) = delete;
 };
 
-// True when the directory's owner is the current user.
-bool owned_by_current_user(const std::filesystem::path& dir, PSID user) {
+struct FileId {
+    DWORD volume = 0, index_high = 0, index_low = 0;
+    bool operator==(const FileId& o) const {
+        return volume == o.volume && index_high == o.index_high && index_low == o.index_low;
+    }
+};
+
+// Opens an existing directory without following a reparse point and without
+// FILE_SHARE_DELETE, so while the handle is open nobody can rename or delete the directory.
+// Returns INVALID_HANDLE_VALUE when it does not exist; a reparse point or non-directory is fatal.
+HANDLE open_pinned(const std::filesystem::path& dir, FileId* id) {
+    HANDLE h = CreateFileW(dir.c_str(), FILE_LIST_DIRECTORY | READ_CONTROL,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return h;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(h, &info)) fatal("GetFileInformationByHandle failed");
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        fatal("reparse point or non-directory in fixture path: " + dir.string());
+    }
+    if (id) *id = {info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow};
+    return h;
+}
+
+// Fatal unless the directory behind the handle is owned by `user`.
+void require_owner(HANDLE h, PSID user) {
     PSID owner = nullptr;
     PSECURITY_DESCRIPTOR sd = nullptr;
-    const DWORD rc = GetNamedSecurityInfoW(dir.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
-                                           &owner, nullptr, nullptr, nullptr, &sd);
+    const DWORD rc = GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr,
+                                     nullptr, nullptr, &sd);
     const bool same = rc == ERROR_SUCCESS && owner && EqualSid(owner, user);
     if (sd) LocalFree(sd);
-    return same;
+    if (!same) fatal("fixture directory is not owned by the current user");
 }
 
-// Creates `dir` with the owner-only DACL. An existing directory is accepted only when the
-// current user owns it; anything else is fatal.
-void make_owner_only_dir(const std::filesystem::path& dir, OwnerOnlyDacl& dacl, bool allow_existing) {
-    if (!CreateDirectoryW(dir.c_str(), &dacl.attributes)) {
-        if (!allow_existing || GetLastError() != ERROR_ALREADY_EXISTS) {
-            fatal("could not create " + dir.string());
-        }
+// Opens `dir` pinned, creating it first (owner-only) when it does not exist.
+HANDLE open_or_create_pinned(const std::filesystem::path& dir, OwnerOnlyDacl& dacl, FileId* id) {
+    HANDLE h = open_pinned(dir, id);
+    if (h != INVALID_HANDLE_VALUE) return h;
+    if (!CreateDirectoryW(dir.c_str(), &dacl.attributes) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        fatal("could not create " + dir.string());
     }
-    if (!owned_by_current_user(dir, dacl.sid)) fatal("fixture directory is not owned by the current user");
+    h = open_pinned(dir, id);
+    if (h == INVALID_HANDLE_VALUE) fatal("could not open " + dir.string());
+    return h;
 }
 
+// Every directory from the drive root to the child stays open (no FILE_SHARE_DELETE) for the
+// whole test; verify() re-opens the child by path and compares volume serial and file index.
 struct PrivateDir {
     std::filesystem::path path;
+    std::vector<HANDLE> held;
+    FileId child_id;
+    UserSid user;
+
     void verify() const {
-        OwnerOnlyDacl dacl;
-        if (!std::filesystem::is_directory(path) || !owned_by_current_user(path, dacl.sid)) {
-            fatal("fixture directory changed owner or disappeared");
-        }
+        FileId now;
+        HANDLE h = open_pinned(path, &now);
+        if (h == INVALID_HANDLE_VALUE) fatal("fixture directory disappeared");
+        require_owner(h, user.sid);
+        CloseHandle(h);
+        if (!(now == child_id)) fatal("fixture directory was replaced");
     }
-    void release() {}
+    void release() {
+        for (HANDLE h : held) CloseHandle(h);
+        held.clear();
+    }
 };
 
 PrivateDir make_private_dir() {
-    OwnerOnlyDacl dacl;
-    std::error_code ec;
-    // Create the missing ancestors of the root first; the root and child carry the DACL.
-    std::filesystem::create_directories(fixture_root.parent_path(), ec);
-    make_owner_only_dir(fixture_root, dacl, true);
+    PrivateDir out;
+    OwnerOnlyDacl dacl(out.user.sid);
+    const std::filesystem::path root = fixture_root;
+    if (!root.is_absolute() || !root.has_root_directory()) fatal("fixture root is not an absolute path");
+    std::filesystem::path cur = root.root_path();
+    HANDLE h = open_pinned(cur, nullptr);
+    if (h == INVALID_HANDLE_VALUE) fatal("cannot open the drive root");
+    out.held.push_back(h);
+    const auto rest = root.relative_path();
+    for (const auto& part : rest) {
+        if (part.empty() || part == ".") continue;
+        if (part == "..") fatal("fixture root contains '..'");
+        cur /= part;
+        out.held.push_back(open_or_create_pinned(cur, dacl, nullptr));
+    }
+    require_owner(out.held.back(), out.user.sid);
     for (int attempt = 0; attempt < 100; ++attempt) {
-        const auto dir = fixture_root / ("vellum-skia-screenshot-" + random_suffix());
+        const auto dir = root / ("vellum-skia-screenshot-" + random_suffix());
         if (CreateDirectoryW(dir.c_str(), &dacl.attributes)) {
-            PrivateDir made{dir};
-            made.verify();
-            return made;
+            HANDLE child = open_pinned(dir, &out.child_id);
+            if (child == INVALID_HANDLE_VALUE) fatal("could not open the fixture directory");
+            out.held.push_back(child);
+            require_owner(child, out.user.sid);
+            out.path = dir;
+            out.verify();
+            return out;
         }
         if (GetLastError() != ERROR_ALREADY_EXISTS) fatal("could not create the fixture directory");
     }
