@@ -3566,6 +3566,12 @@ private:
             return false;
         }
         upload_guard.submitted = true;
+        if (!surface_ && retained_surface_) {
+            std::vector<std::uint8_t> probe_pixels;
+            std::string probe_error;
+            const bool probe_ok = read_target_rgba(*retained_surface_, probe_pixels, &probe_error);
+            std::fprintf(stderr, "RENDERREAD ok=%d err=%s\n", probe_ok ? 1 : 0, probe_error.c_str());
+        }
         if (count_frame) core_->note_frame(generation_);
 #if SK_MILESTONE >= 160
         if (count_frame) pressure_.policy.observe(::vellum::detail::GraphiteEvent::clean_frame);
@@ -4120,20 +4126,6 @@ private:
             state->finished.store(true, std::memory_order_release);
         };
 
-        {
-            {
-                SkPaint blue; blue.setColor(SK_ColorBLUE);
-                target.getCanvas()->drawRect(SkRect::MakeXYWH(0, 0, 64, 32), blue);
-            }
-            auto probe_recording = recorder_->snap();
-            std::fprintf(stderr, "PROBECLEAR recording=%d\n", probe_recording ? 1 : 0);
-            if (probe_recording) {
-                skgpu::graphite::InsertRecordingInfo probe_insertion{};
-                probe_insertion.fRecording = probe_recording.get();
-                std::fprintf(stderr, "PROBECLEAR inserted=%d\n", context_->insertRecording(probe_insertion) ? 1 : 0);
-                context_->submit(skgpu::graphite::SyncToCpu::kYes);
-            }
-        }
         std::fprintf(stderr, "READTARGET w=%d h=%d colorType=%d\n", target.width(), target.height(),
                      static_cast<int>(target.imageInfo().colorType()));
         auto* callback_state = new std::shared_ptr<ReadbackState>(state);
