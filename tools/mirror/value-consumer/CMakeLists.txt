@@ -17,7 +17,10 @@ if(NOT "Vellum::Value" IN_LIST _view_links)
 endif()
 
 add_executable(vellum-mirror-value-consumer main.cpp)
-vellum_use_msvc_runtime(vellum-mirror-value-consumer)
+# Packages from before this helper existed do not define it.
+if(COMMAND vellum_use_msvc_runtime)
+  vellum_use_msvc_runtime(vellum-mirror-value-consumer)
+endif()
 target_compile_features(vellum-mirror-value-consumer PRIVATE cxx_std_20)
 target_link_libraries(vellum-mirror-value-consumer PRIVATE Vellum::MirrorView_core)
 

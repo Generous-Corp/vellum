@@ -5,7 +5,10 @@ include(CTest)
 find_package(Vellum 0.1 REQUIRED CONFIG)
 
 add_executable(vellum-legacy-config-consumer main.cpp)
-vellum_use_msvc_runtime(vellum-legacy-config-consumer)
+# Packages from before this helper existed do not define it.
+if(COMMAND vellum_use_msvc_runtime)
+  vellum_use_msvc_runtime(vellum-legacy-config-consumer)
+endif()
 target_compile_features(vellum-legacy-config-consumer PRIVATE cxx_std_20)
 target_include_directories(vellum-legacy-config-consumer BEFORE PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/legacy_include")

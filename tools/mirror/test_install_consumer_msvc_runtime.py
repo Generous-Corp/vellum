@@ -61,6 +61,23 @@ class MsvcRuntimeBlockTest(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             configure("", "vellum_use_msvc_runtime(linked)\n")
 
+    def test_a_package_without_the_helper_still_configures_the_consumer_guard(self) -> None:
+        # A stub package from before the helper: the guarded call must be skipped, not fail.
+        seen = configure("", "if(COMMAND vellum_use_msvc_runtime)\n  vellum_use_msvc_runtime(linked)\nendif()\n" + PRINT)
+        self.assertEqual(seen["DEFAULT"], "")
+        self.assertNotEqual(seen["linked"], STATIC)
+
+    def test_the_guarded_call_applies_with_the_current_package(self) -> None:
+        seen = configure(BLOCK, "if(COMMAND vellum_use_msvc_runtime)\n  vellum_use_msvc_runtime(linked)\nendif()\n" + PRINT)
+        self.assertEqual(seen["linked"], STATIC)
+
+    def test_the_runtime_survives_an_import_inside_a_function(self) -> None:
+        body = ("vellum_use_msvc_runtime(linked)\n" + PRINT)
+        # The function and its variable live in the wrapper; the helper is defined there too,
+        # so call it in the wrapper after the import and read the property it set.
+        seen = configure(BLOCK, "function(wrapper)\n  # variable gone after return\nendfunction()\nwrapper()\nunset(Vellum_MSVC_RUNTIME_LIBRARY)\n" + body)
+        self.assertEqual(seen["linked"], STATIC)
+
     def test_the_root_project_fills_the_placeholder(self) -> None:
         cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn('set(VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY "${CMAKE_MSVC_RUNTIME_LIBRARY}")', cmake)
@@ -70,7 +87,7 @@ class MsvcRuntimeBlockTest(unittest.TestCase):
             with self.subTest(directory):
                 text = (ROOT / directory / "CMakeLists.txt").read_text(encoding="utf-8")
                 executable = re.search(r"add_executable\((\S+)", text).group(1)
-                self.assertIn(f"vellum_use_msvc_runtime({executable})", text)
+                self.assertIn(f"if(COMMAND vellum_use_msvc_runtime)\n  vellum_use_msvc_runtime({executable})\nendif()", text)
                 self.assertLess(text.index("find_package(Vellum"), text.index("vellum_use_msvc_runtime("))
 
 

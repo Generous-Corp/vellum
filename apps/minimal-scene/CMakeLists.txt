@@ -6,7 +6,10 @@ include(CTest)
 find_package(Vellum 0.1 REQUIRED CONFIG)
 
 add_executable(vellum-minimal-scene main.cpp)
-vellum_use_msvc_runtime(vellum-minimal-scene)
+# Packages from before this helper existed do not define it.
+if(COMMAND vellum_use_msvc_runtime)
+  vellum_use_msvc_runtime(vellum-minimal-scene)
+endif()
 target_compile_features(vellum-minimal-scene PRIVATE cxx_std_20)
 if(TARGET Vellum::Gpu)
     target_link_libraries(vellum-minimal-scene PRIVATE Vellum::Gpu)

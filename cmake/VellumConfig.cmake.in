@@ -61,14 +61,19 @@ endif()
 # a default for targets that do not ask, since that would also reach targets
 # that never link Vellum.
 set(Vellum_MSVC_RUNTIME_LIBRARY "@VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY@")
+# Bound beside the imported targets, so the helper still finds it when the
+# import ran inside a function whose variables are gone by the time it is called.
+set_property(GLOBAL PROPERTY VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY
+    "@VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY@")
 
 # vellum_use_msvc_runtime(<target>...) gives each target the runtime Vellum was
 # built with. It does nothing off MSVC.
 function(vellum_use_msvc_runtime)
-    if(MSVC AND NOT Vellum_MSVC_RUNTIME_LIBRARY STREQUAL "")
+    get_property(_vellum_runtime GLOBAL PROPERTY VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY)
+    if(MSVC AND NOT "${_vellum_runtime}" STREQUAL "")
         foreach(_vellum_target IN LISTS ARGN)
             set_property(TARGET "${_vellum_target}" PROPERTY
-                MSVC_RUNTIME_LIBRARY "${Vellum_MSVC_RUNTIME_LIBRARY}")
+                MSVC_RUNTIME_LIBRARY "${_vellum_runtime}")
         endforeach()
     endif()
 endfunction()
