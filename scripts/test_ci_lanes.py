@@ -103,6 +103,7 @@ REUSE_STEP_RUNS = {
         "    --repository \"$GITHUB_REPOSITORY\" --sha \"$GITHUB_SHA\" \\\n"
         "    --workflow product-quality.yml --job product-quality \\\n"
         "    --step \"Verify CLI, installer, artifact, and agent contracts\" \\\n"
+        "    --step \"Verify DesignIR and UI packages\" \\\n"
         "    --summary \"${GITHUB_STEP_SUMMARY:-/dev/null}\")\" && [[ \"$run_id\" =~ ^[1-9][0-9]*$ ]]; then\n"
         "  echo \"::notice::product-quality passed on this commit in merge-queue run "
         "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id\"\n"

@@ -19,7 +19,7 @@ It prints one workflow run ID, and exits 0, only when every one of these holds:
   this exact commit, from this repository, on a ``gh-readonly-queue/main/``
   ref, started no more than MAX_AGE ago.
 * In that run's latest attempt the named job concluded ``success`` on this
-  commit, and its required step concluded ``success``: the queue job did the
+  commit, and every required step concluded ``success``: the queue job did the
   work, rather than skipping it on a classifier verdict.
 
 Anything else, including any API or parsing error, prints a reason on stderr
@@ -87,7 +87,7 @@ def require_no_push_only_trigger(root: Path, sha: str) -> None:
 
 
 def check_run(run: dict[str, Any], *, repository: str, sha: str, workflow: str, job: str,
-              step: str, api: Api, now: Clock) -> int:
+              steps: tuple[str, ...], api: Api, now: Clock) -> int:
     run_id = run.get("id")
     attempt = run.get("run_attempt")
     if not positive_int(run_id):
@@ -112,27 +112,49 @@ def check_run(run: dict[str, Any], *, repository: str, sha: str, workflow: str, 
     if run.get("status") != "completed" or run.get("conclusion") != "success":
         raise Decline(f"run {run_id} is {run.get('status')}/{run.get('conclusion')}")
 
-    jobs = api(f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100")
-    matches = [row for row in jobs.get("jobs", []) if row.get("name") == job]
+    pages: list[dict[str, Any]] = []
+    for page in range(1, 11):
+        jobs = api(f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}")
+        if not isinstance(jobs, dict) or not isinstance(jobs.get("jobs"), list):
+            raise Decline(f"run {run_id} returned malformed jobs page")
+        pages.append(jobs)
+        if len(jobs["jobs"]) < 100:
+            break
+    else:
+        raise Decline(f"run {run_id} has more than 1000 jobs")
+    rows = [row for page in pages for row in page["jobs"]]
+    if any(not isinstance(row, dict) for row in rows):
+        raise Decline(f"run {run_id} returned a malformed job entry")
+    matches = [row for row in rows if row.get("name") == job]
     if len(matches) != 1:
         raise Decline(f"run {run_id} has {len(matches)} {job} jobs")
     row = matches[0]
-    if (row.get("conclusion") != "success" or not positive_int(row.get("run_attempt"))
+    if (row.get("status") != "completed" or row.get("conclusion") != "success"
+            or not positive_int(row.get("run_attempt"))
             or row["run_attempt"] != attempt or row.get("head_sha") != sha):
-        raise Decline(f"run {run_id} {job} is {row.get('conclusion')} "
+        raise Decline(f"run {run_id} {job} is {row.get('status')}/{row.get('conclusion')} "
                       f"in attempt {row.get('run_attempt')} on {row.get('head_sha')}")
-    conclusions = [entry.get("conclusion") for entry in row.get("steps") or []
-                   if isinstance(entry, dict) and entry.get("name") == step]
-    if conclusions != ["success"]:
-        raise Decline(f"run {run_id} {job} step {step!r} concluded {conclusions}, not one success")
+    entries = row.get("steps")
+    if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
+        raise Decline(f"run {run_id} {job} returned malformed steps")
+    for step in steps:
+        matches = [entry for entry in entries if entry.get("name") == step]
+        if len(matches) != 1:
+            conclusions = [entry.get("conclusion") for entry in matches]
+            raise Decline(f"run {run_id} {job} step {step!r} matched {len(matches)} entries "
+                          f"and concluded {conclusions}")
+        entry = matches[0]
+        if entry.get("status") != "completed" or entry.get("conclusion") != "success":
+            raise Decline(f"run {run_id} {job} step {step!r} is "
+                          f"{entry.get('status')}/{entry.get('conclusion')}")
     return run_id
 
 
-def successful_runs(api: Api, repository: str, sha: str, workflow: str) -> list[dict[str, Any]]:
+def merge_group_runs(api: Api, repository: str, sha: str, workflow: str) -> list[dict[str, Any]]:
     runs: list[dict[str, Any]] = []
     for page in range(1, 11):
         batch = api(f"repos/{repository}/actions/workflows/{workflow}/runs"
-                    f"?event=merge_group&status=success&head_sha={sha}"
+                    f"?event=merge_group&head_sha={sha}"
                     f"&per_page=100&page={page}").get("workflow_runs", [])
         runs.extend(batch)
         if len(batch) < 100:
@@ -140,21 +162,18 @@ def successful_runs(api: Api, repository: str, sha: str, workflow: str) -> list[
     raise Decline(f"more than 1000 runs on {sha}")
 
 
-def select(*, repository: str, sha: str, workflow: str, job: str, step: str, api: Api,
+def select(*, repository: str, sha: str, workflow: str, job: str, steps: tuple[str, ...], api: Api,
            now: Clock = lambda: datetime.now(timezone.utc)) -> int:
     if not WORKFLOW_FILE.fullmatch(workflow):
         raise Decline(f"workflow {workflow!r} is not a bare workflow file name")
-    reasons = []
-    # Newest first: a later run on the same commit is the one that stands.
-    for run in sorted(successful_runs(api, repository, sha, workflow),
-                      key=lambda value: value.get("id") if positive_int(value.get("id")) else 0,
-                      reverse=True):
-        try:
-            return check_run(run, repository=repository, sha=sha, workflow=workflow, job=job,
-                             step=step, api=api, now=now)
-        except Decline as reason:
-            reasons.append(str(reason))
-    raise Decline("; ".join(reasons) or f"no merge_group run on {sha}")
+    runs = merge_group_runs(api, repository, sha, workflow)
+    if not runs:
+        raise Decline(f"no merge_group run on {sha}")
+    # Only the newest exact-commit queue result is authoritative. Falling back
+    # to an older success could hide a later failure or incomplete attempt.
+    run = max(runs, key=lambda value: value.get("id") if positive_int(value.get("id")) else 0)
+    return check_run(run, repository=repository, sha=sha, workflow=workflow, job=job,
+                     steps=steps, api=api, now=now)
 
 
 def gh_api(path: str) -> Any:
@@ -168,7 +187,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sha", required=True)
     parser.add_argument("--workflow", required=True, help="workflow file name, e.g. provenance.yml")
     parser.add_argument("--job", required=True, help="the job's reported name")
-    parser.add_argument("--step", required=True, help="a step the queue job must have run")
+    parser.add_argument("--step", action="append", required=True,
+                        help="a step the queue job must have run; repeat for every skipped step")
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--summary", type=Path, help="append the reused run here")
     args = parser.parse_args(argv)
@@ -176,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         head_commit(args.root, args.sha)
         require_no_push_only_trigger(args.root, args.sha)
         run_id = select(repository=args.repository, sha=args.sha, workflow=args.workflow,
-                        job=args.job, step=args.step, api=gh_api)
+                        job=args.job, steps=tuple(args.step), api=gh_api)
     except Decline as reason:
         print(f"no reusable merge-queue run: {reason}", file=sys.stderr)
         return NO_REUSE

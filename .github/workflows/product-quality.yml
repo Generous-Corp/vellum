@@ -64,6 +64,7 @@ jobs:
               --repository "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" \
               --workflow product-quality.yml --job product-quality \
               --step "Verify CLI, installer, artifact, and agent contracts" \
+              --step "Verify DesignIR and UI packages" \
               --summary "${GITHUB_STEP_SUMMARY:-/dev/null}")" && [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
             echo "::notice::product-quality passed on this commit in merge-queue run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
             echo "run_id=$run_id" >> "$GITHUB_OUTPUT"

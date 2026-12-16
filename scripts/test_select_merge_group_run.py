@@ -25,9 +25,9 @@ SHA = "a" * 40
 RUN_ID = 52000
 ATTEMPT = 2
 NOW = datetime(2026, 12, 15, 12, 0, 0, tzinfo=timezone.utc)
-WORKFLOW = "provenance.yml"
-JOB = "forbidden-deps"
-STEP = "Verify active-source quarantine and forbidden dependencies"
+WORKFLOW = "product-quality.yml"
+JOB = "product-quality"
+STEPS = ("Verify CLI, installer, artifact, and agent contracts", "Verify DesignIR and UI packages")
 
 
 class FakeGitHub:
@@ -41,17 +41,17 @@ class FakeGitHub:
             "run_started_at": "2026-12-15T11:30:00Z",
         }]
         self.jobs = {RUN_ID: [
-            {"name": JOB, "conclusion": "success", "run_attempt": ATTEMPT, "head_sha": SHA,
-             "steps": [{"name": "Classify the change against the base's rules", "conclusion": "success"},
-                       {"name": STEP, "conclusion": "success"},
-                       {"name": "Prove a skipped job was allowed", "conclusion": "skipped"}]},
+            {"name": JOB, "status": "completed", "conclusion": "success", "run_attempt": ATTEMPT, "head_sha": SHA,
+             "steps": [{"name": "Verify CLI, installer, artifact, and agent contracts", "status": "completed", "conclusion": "success"},
+                       {"name": "Verify DesignIR and UI packages", "status": "completed", "conclusion": "success"},
+                       {"name": "Prove a skipped job was allowed", "status": "completed", "conclusion": "skipped"}]},
             {"name": "provenance-verify", "conclusion": "success", "run_attempt": ATTEMPT,
              "head_sha": SHA, "steps": []},
         ]}
 
     def api(self, path: str):
         if f"/actions/workflows/{WORKFLOW}/runs?" in path:
-            assert "event=merge_group" in path and "status=success" in path
+            assert "event=merge_group" in path and "status=success" not in path
             assert f"head_sha={SHA}" in path
             return {"workflow_runs": self.runs}
         match = re.search(r"/actions/runs/(\d+)/jobs\?filter=latest", path)
@@ -60,8 +60,10 @@ class FakeGitHub:
         raise AssertionError(path)
 
     def select(self, **overrides):
-        arguments = dict(repository=REPO, sha=SHA, workflow=WORKFLOW, job=JOB, step=STEP,
+        arguments = dict(repository=REPO, sha=SHA, workflow=WORKFLOW, job=JOB, steps=STEPS,
                          api=self.api, now=lambda: NOW)
+        if "step" in overrides:
+            overrides["steps"] = (overrides.pop("step"),)
         arguments.update(overrides)
         return selector.select(**arguments)
 
@@ -80,7 +82,7 @@ class SelectMergeGroupRunTests(unittest.TestCase):
 
     def test_declines_any_run_that_is_not_this_commit_s_queue_run(self) -> None:
         for field, value in (("event", "push"), ("event", "pull_request"),
-                             ("path", ".github/workflows/product-quality.yml"),
+                             ("path", ".github/workflows/provenance.yml"),
                              ("head_sha", "c" * 40), ("head_branch", "main"),
                              ("head_branch", "v0.3.0"), ("conclusion", "failure"),
                              ("status", "in_progress"),
@@ -105,12 +107,11 @@ class SelectMergeGroupRunTests(unittest.TestCase):
     def test_declines_a_queue_job_that_skipped_its_checks_on_the_classifier(self) -> None:
         steps = self.github.jobs[RUN_ID][0]["steps"]
         steps[1]["conclusion"] = "skipped"
-        steps[2]["conclusion"] = "success"
-        self.assertIn("concluded ['skipped']", self.declines())
+        self.assertIn("is completed/skipped", self.declines())
 
     def test_declines_a_duplicated_or_missing_job_or_step(self) -> None:
         self.github.jobs[RUN_ID].append(copy.deepcopy(self.github.jobs[RUN_ID][0]))
-        self.assertIn("has 2 forbidden-deps jobs", self.declines())
+        self.assertIn("has 2 product-quality jobs", self.declines())
         self.github = FakeGitHub()
         self.assertIn("concluded []", self.declines(step="A step that never ran"))
 
@@ -120,6 +121,13 @@ class SelectMergeGroupRunTests(unittest.TestCase):
         older["head_branch"] = "main"
         self.github.runs.append(older)
         self.assertEqual(self.github.select(), RUN_ID)
+
+    def test_a_newer_failed_run_never_falls_back_to_an_older_success(self) -> None:
+        newer = copy.deepcopy(self.github.runs[0])
+        newer["id"] = RUN_ID + 1
+        newer["conclusion"] = "failure"
+        self.github.runs.insert(0, newer)
+        self.assertIn("is completed/failure", self.declines())
 
     def test_refuses_a_workflow_argument_that_is_not_a_bare_file_name(self) -> None:
         for workflow in ("../provenance.yml", ".github/workflows/provenance.yml", "Provenance.yml"):
@@ -163,9 +171,6 @@ class WorkflowShapeTests(unittest.TestCase):
     """Each reusing job keeps running on every event and reuses only on a push to main."""
 
     CASES = (
-        (".github/workflows/provenance.yml", "forbidden-deps",
-         "--workflow provenance.yml --job forbidden-deps",
-         '--step "Verify active-source quarantine and forbidden dependencies"'),
         (".github/workflows/product-quality.yml", "product-quality",
          "--workflow product-quality.yml --job product-quality",
          '--step "Verify CLI, installer, artifact, and agent contracts"'),
@@ -189,6 +194,7 @@ class WorkflowShapeTests(unittest.TestCase):
                 self.assertIn("python3 -I scripts/select_merge_group_run.py", reuse)
                 self.assertIn(target, reuse)
                 self.assertIn(step, reuse)
+                self.assertIn('--step "Verify DesignIR and UI packages"', reuse)
                 self.assertNotIn("GITHUB_ENV", reuse)
                 # The step the selector requires of the queue job runs whenever
                 # nothing was reused.
