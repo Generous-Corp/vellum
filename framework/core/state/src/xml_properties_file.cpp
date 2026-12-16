@@ -95,7 +95,12 @@ void append_escaped(std::string& out, std::string_view text) {
             out += "&quot;";
             break;
         default:
-            if (cp >= 0x20 && cp < 0x7F) {
+            if (cp == 0) {
+                // A NUL cannot be read back (attribute values are
+                // NUL-terminated), so it is written as U+FFFD like any other
+                // byte the format cannot carry.
+                out += "&#65533;";
+            } else if (cp >= 0x20 && cp < 0x7F) {
                 out += static_cast<char>(cp);
             } else {
                 out += "&#";
@@ -129,8 +134,8 @@ bool create_exclusive(const std::filesystem::path& path, std::string_view bytes,
     HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
-        *already_exists = GetLastError() == ERROR_FILE_EXISTS ||
-                          GetLastError() == ERROR_ALREADY_EXISTS;
+        *already_exists =
+            GetLastError() == ERROR_FILE_EXISTS || GetLastError() == ERROR_ALREADY_EXISTS;
         return false;
     }
     bool ok = true;
