@@ -245,7 +245,12 @@ class HeadlessShellPreferenceTests(unittest.TestCase):
 
     def test_headless_flag_matches_the_browser_kind(self) -> None:
         self.assertEqual(vellum_browser.headless_mode_arguments(self.shell), [])
-        self.assertEqual(vellum_browser.headless_mode_arguments(self.chrome), ["--headless=new"])
+        # The full browser never touches the login keychain: with a fresh HOME
+        # (the in-VM sterile journey) the lookup hangs and Chrome serves nothing.
+        self.assertEqual(
+            vellum_browser.headless_mode_arguments(self.chrome),
+            ["--headless=new", "--use-mock-keychain"],
+        )
 
 
 if __name__ == "__main__":
