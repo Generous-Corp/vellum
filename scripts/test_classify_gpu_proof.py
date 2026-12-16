@@ -576,112 +576,20 @@ class CheapLaneStepTests(StepHarness):
         fallback = self.run_depth(docs, labels=None, payload='["bug"]')[1]
         self.assertEqual(fallback, "cheap=true\n")
 
-    def assert_cheap(self, sha: str) -> None:
-        result, output = self.run_depth(sha)
-        self.assertEqual(output, "cheap=true\n", result.stdout + result.stderr)
-        guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
-        self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
-
-    def test_a_gpu_runtime_change_takes_the_cheap_lane_that_the_old_step_did_not(self) -> None:
-        # Negative control: the base's classifier, which the depth step used to
-        # consult, still routes this path to the early full proof. The step no
-        # longer asks it, so the pull request takes the cheap lane and the merge
-        # group runs the full proof.
-        path = "gpu-runtime/renderer-lock.json"
-        early, reason = classifier.early_proof([path], CLASSES)
-        self.assertTrue(early, reason)
-        self.assertIn("can only be proved on a GPU", reason)
-        self.assert_cheap(self.merge({path: '{"v": 2}\n'}))
-
-    def assert_full(self, sha: str) -> None:
+    def test_a_gpu_relevant_change_runs_the_early_full_proof(self) -> None:
+        sha = self.merge({SDK: "int changed;\n"})
         result, output = self.run_depth(sha)
         self.assertEqual(output, "", result.stdout + result.stderr)
-        self.assertIn("Running the full GPU proof now", result.stdout)
-        guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
-        self.assertNotEqual(guard.returncode, 0)
+        self.assertIn("the base's classifier says: early", result.stdout)
 
-    def fresh_merge(self, files: dict[str, str]) -> str:
-        subprocess.run(["git", "-C", str(self.root), "branch", "-q", "-D", "topic"], capture_output=True)
-        return self.merge(files)
-
-    def test_every_change_off_the_control_path_takes_the_cheap_lane(self) -> None:
-        # Each of these ran the early full proof when the step asked the base's
-        # --early-proof: a GPU source and a new framework test.
-        for label, files in (
-            ("gpu source", {SDK: "int changed;\n"}),
-            ("new framework test", {"tools/framework-tests/brand_new_test.cpp": "int t() { return 0; }\n"}),
-        ):
-            with self.subTest(change=label):
-                self.assert_cheap(self.fresh_merge(files))
-
-    def test_a_control_path_change_takes_the_full_proof_and_the_guard_refuses_cheap(self) -> None:
-        for path in ("scripts/ctest_classes.json", "scripts/select_reusable_gpu_proof.py",
-                     "scripts/ctest_selection.py"):
-            with self.subTest(path=path):
-                self.assert_full(self.fresh_merge({path: "# edit\n"}))
-        sha = self.fresh_merge({".github/workflows/gpu-macos.yml": self.text + "\n# edit\n"})
-        self.assert_full(sha)
-        self.assertIn("the base's classifier says: control", self.run_depth(sha)[0].stdout)
-
-    def test_the_control_path_list_comes_from_the_base(self) -> None:
-        # The change empties its own copy of the list and edits the workflow;
-        # the base's copy still sends it to the full proof.
-        emptied = re.sub(r"CONTROL_PATHS = \((?:.|\n)*?\n\)\n", "CONTROL_PATHS = ()\n", SCRIPT.read_text())
-        self.assertNotEqual(emptied, SCRIPT.read_text())
-        self.assert_full(self.fresh_merge({"scripts/classify_gpu_proof.py": emptied,
-                                           ".github/workflows/gpu-macos.yml": self.text + "\n# edit\n"}))
-
-    def test_a_base_classifier_without_a_verdict_takes_the_full_proof(self) -> None:
-        # A failing base classifier, or one from before --control-path (exit 2),
-        # gives no verdict, so the step runs the full proof.
-        for label, body in (("fails", "import sys\nprint('cheap')\nsys.exit(1)\n"),
-                            ("no flag", "import sys\nsys.exit(2)\n")):
-            with self.subTest(base=label):
-                self.write("scripts/classify_gpu_proof.py", body)
-                self.commit(label)
-                result, output = self.run_depth(self.fresh_merge({"docs/note.md": label + "\n"}))
-                self.assertEqual(output, "", result.stdout + result.stderr)
-                self.assertIn("unavailable", result.stdout)
-
-    def test_a_base_without_a_valid_test_policy_takes_the_full_proof(self) -> None:
-        # The cheap lane runs the base's pr-fast policy, so without one it may not run.
-        for label, manifest in (("none", None), ("no pr-fast", json.dumps(
-                {"schema": "vellum.ctest-classes.v1", "classes": {"pr-fast": [], "gpu": []}})),
-                ("malformed", "{")):
-            with self.subTest(manifest=label):
-                if manifest is None:
-                    self.git("rm", "-q", "--ignore-unmatch", "scripts/ctest_classes.json")
-                else:
-                    self.write("scripts/ctest_classes.json", manifest)
-                self.commit(label)
-                self.assert_full(self.fresh_merge({"docs/note.md": label + "\n"}))
-
-    def test_a_malformed_path_list_never_answers_cheap(self) -> None:
-        listing = Path(self.directory.name) / "paths"
-        for data in (b"docs/a.md", b"docs/a.md\0\0docs/b.md\0", b"docs//a.md\0", b"./docs/a.md\0",
-                     b"docs/./a.md\0", b"docs/a/\0", b"docs/../a.md\0", b"/docs/a.md\0", b"\xff\0"):
-            with self.subTest(data=data):
-                listing.write_bytes(data)
-                result = subprocess.run(
-                    ["python3", "-I", str(SCRIPT), "--control-path", "--classes-file",
-                     str(self.root / "scripts/ctest_classes.json"), "--files0-from", str(listing)],
-                    capture_output=True, text=True)
-                self.assertEqual(result.stdout, "control\n", result.stderr)
-                for mode, answer in (("--early-proof", "early\n"), (None, "required\n")):
-                    args = [a for a in ("python3", "-I", str(SCRIPT), mode, "--files0-from", str(listing)) if a]
-                    self.assertEqual(subprocess.run(args, capture_output=True, text=True).stdout, answer)
-        listing.write_bytes(b"docs/a.md\0")  # control: a well-formed list is cheap
-        result = subprocess.run(["python3", "-I", str(SCRIPT), "--control-path", "--classes-file",
-                                 str(self.root / "scripts/ctest_classes.json"), "--files0-from", str(listing)],
-                                capture_output=True, text=True)
-        self.assertEqual(result.stdout, "cheap\n", result.stderr)
-        for bad in ("a//b", "./a", "a/", "a/./b", "", "/a"):
-            self.assertTrue(classifier.control_path([bad], CLASSES)[0], bad)
-
-    def test_the_proof_inputs_the_workflow_runs_are_on_the_control_path(self) -> None:
-        for path in ("scripts/timing_tests.py", "scripts/run_ci_lane.py", "scripts/background_lane.sh",
-                     "scripts/run_parity_proofs.py", "cmake/VellumTestClasses.cmake"):
-            self.assertTrue(classifier.control_path([path], CLASSES)[0], path)
+    def test_a_base_without_the_flag_runs_the_early_full_proof(self) -> None:
+        # A base from before the flag rejects it with exit 2.
+        self.write("scripts/classify_gpu_proof.py", "import sys\nprint('usage', file=sys.stderr)\nsys.exit(2)\n")
+        self.commit("old classifier")
+        sha = self.merge({"docs/note.md": "x\n"})
+        result, output = self.run_depth(sha)
+        self.assertEqual(output, "", result.stdout + result.stderr)
+        self.assertIn("unavailable", result.stdout)
 
     def test_output_from_a_failed_classifier_never_skips_the_proof(self) -> None:
         # A base classifier that prints the skip verdict and then fails: the
@@ -695,13 +603,97 @@ class CheapLaneStepTests(StepHarness):
         self.assertEqual(output, "", result.stdout + result.stderr)
         self.assertIn("unavailable", result.stdout)
 
-    def test_the_guard_refuses_the_cheap_lane_outside_a_pull_request(self) -> None:
+    def test_output_from_a_failed_classifier_runs_the_early_full_proof(self) -> None:
+        self.write("scripts/classify_gpu_proof.py", "import sys\nprint('cheap')\nsys.exit(1)\n")
+        self.commit("failing classifier")
+        sha = self.merge({"docs/note.md": "x\n"})
+        result, output = self.run_depth(sha)
+        self.assertEqual(output, "", result.stdout + result.stderr)
+        self.assertIn("unavailable", result.stdout)
+
+    def test_a_new_test_the_change_classes_pr_fast_runs_the_early_full_proof(self) -> None:
+        # Only the base's evidence routes a pull request to the cheap lane. A
+        # new test the base does not class runs the full proof whatever the
+        # change's own manifest says: a valid pr-fast entry, or one hidden
+        # behind a duplicate key. PR code runs in the same job as the guard,
+        # so no evidence it produces can admit the test instead.
+        name = "vellum.framework.brand-new"
+        valid = json.dumps({"schema": "vellum.ctest-classes.v1",
+                            "classes": {"pr-fast": ["vellum.a", name], "gpu": [], "slow": []}})
+        duplicate = ('{"schema": "vellum.ctest-classes.v1", "classes": {"pr-fast": ["vellum.a"], '
+                     '"gpu": [], "slow": [], "pr-fast": ["vellum.a", "%s"]}}' % name)
+        base = self.git("rev-parse", "HEAD")
+        for label, manifest in (("valid", valid), ("duplicate keys", duplicate)):
+            with self.subTest(manifest=label):
+                subprocess.run(["git", "-C", str(self.root), "branch", "-q", "-D", "topic"],
+                               capture_output=True)
+                self.git("checkout", "-q", "-B", "main", base)
+                sha = self.merge({"tools/framework-tests/brand_new_test.cpp": "int t() { return 0; }\n",
+                                  "scripts/ctest_classes.json": manifest})
+                result, output = self.run_depth(sha)
+                self.assertEqual(output, "", result.stdout + result.stderr)
+                self.assertIn("the base's classifier says: early", result.stdout)
+                guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
+                self.assertNotEqual(guard.returncode, 0)
+                self.assertIn("the base's classifier says: early", guard.stdout)
+
+    def test_a_base_without_a_class_manifest_runs_the_early_full_proof(self) -> None:
+        # The rule ships before its data: until a manifest exists on the base
+        # every pull request, the one that adds the manifest included, runs the
+        # full proof as before.
+        self.git("rm", "-q", "scripts/ctest_classes.json")
+        self.commit("no manifest")
+        sha = self.merge({"docs/note.md": "x\n"})
+        result, output = self.run_depth(sha)
+        self.assertEqual(output, "", result.stdout + result.stderr)
+        self.assertIn("the base's classifier says: early", result.stdout)
+        guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
+        self.assertNotEqual(guard.returncode, 0)
+
+    def test_the_pull_request_that_adds_the_manifest_runs_the_full_proof(self) -> None:
+        self.git("rm", "-q", "scripts/ctest_classes.json")
+        self.commit("no manifest")
+        sha = self.merge({"scripts/ctest_classes.json": CLASSES})
+        result, output = self.run_depth(sha)
+        self.assertEqual(output, "", result.stdout + result.stderr)
+
+    def test_a_change_to_the_classifier_never_takes_the_cheap_lane(self) -> None:
+        sha = self.merge({"scripts/classify_gpu_proof.py": SCRIPT.read_text() + "\n# edit\n"})
+        self.assertEqual(self.run_depth(sha)[1], "")
+
+    def test_a_malformed_path_list_never_answers_cheap_or_not_required(self) -> None:
+        listing = Path(self.directory.name) / "paths"
+        for data in (b"docs/a.md", b"docs/a.md\0\0docs/b.md\0", b"docs//a.md\0", b"./docs/a.md\0",
+                     b"docs/./a.md\0", b"docs/a/\0", b"docs/../a.md\0", b"/docs/a.md\0", b"\xff\0",
+                     b"provenance/pulp-observatory/cursor.json"):
+            with self.subTest(data=data):
+                listing.write_bytes(data)
+                for mode, answer in (("--early-proof", "early\n"), (None, "required\n")):
+                    args = ["python3", "-I", str(SCRIPT), "--classes-file",
+                            str(self.root / "scripts/ctest_classes.json"), "--files0-from", str(listing)]
+                    if mode:
+                        args.insert(3, mode)
+                    self.assertEqual(subprocess.run(args, capture_output=True, text=True).stdout, answer)
+        # Controls: the same paths, well formed, are cheap and not required.
+        listing.write_bytes(b"docs/a.md\0")
+        early = ["python3", "-I", str(SCRIPT), "--early-proof", "--classes-file",
+                 str(self.root / "scripts/ctest_classes.json"), "--files0-from", str(listing)]
+        self.assertEqual(subprocess.run(early, capture_output=True, text=True).stdout, "cheap\n")
+        listing.write_bytes(CURSOR.encode() + b"\0")
+        plain = ["python3", "-I", str(SCRIPT), "--files0-from", str(listing)]
+        self.assertEqual(subprocess.run(plain, capture_output=True, text=True).stdout, "not-required\n")
+
+    def test_the_guard_refuses_the_cheap_lane_outside_a_pull_request_or_for_a_gpu_change(self) -> None:
         docs = self.merge({"docs/note.md": "x\n"})
         for event in ("merge_group", "push", "workflow_dispatch"):
             with self.subTest(event=event):
                 guard, _ = self.run_step(CHEAP_GUARD_STEP, docs, event=event)
                 self.assertNotEqual(guard.returncode, 0)
                 self.assertIn("may not take the cheap lane", guard.stdout)
+        gpu = self.merge_again({SDK: "int w;\n"})
+        guard, _ = self.run_step(CHEAP_GUARD_STEP, gpu)
+        self.assertNotEqual(guard.returncode, 0)
+        self.assertIn("the base's classifier says: early", guard.stdout)
 
 
 try:

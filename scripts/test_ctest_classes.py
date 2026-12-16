@@ -1199,7 +1199,7 @@ class CtestSelectionTest(unittest.TestCase):
 class CheapLaneConsumersTest(unittest.TestCase):
     """The cheap lane runs the base's cheap-lane-extra tests after pr-fast."""
 
-    def run_step(self, base_manifest, *, built=None, failing=(), base_has_script=True, relabel=False):
+    def run_step(self, base_manifest, *, built=None, failing=(), base_has_script=True):
         step = workflow_step(CHEAP_STEP)
         lines: list[str] = []
         for line in step.split("        run: |\n", 1)[1].splitlines():
@@ -1228,8 +1228,7 @@ class CheapLaneConsumersTest(unittest.TestCase):
         ctest.write_text(
             "#!/bin/sh\n"
             f'printf \'%s\\n\' "$*" >> {shlex_quote(str(calls))}\n'
-            + ('case " $* " in *" -N -L pr-fast "*) echo "Total Tests: 0"; exit 0 ;; esac\n' if relabel else "")
-            + f'case " $* " in *" -N "*) echo "  Test  #1: vellum.a"; echo "Total Tests: {have}"; exit 0 ;; esac\n'
+            f'case " $* " in *" -N "*) echo "Total Tests: {have}"; exit 0 ;; esac\n'
             f'case "$*" in *{"-L pr-fast" if "pr-fast" in fail else "NEVER-MATCHES"}*) exit 1 ;; esac\n'
             f'case "$*" in *{"-R" if "extra" in fail else "NEVER-MATCHES"}*) exit 1 ;; esac\n'
             "exit 0\n")
@@ -1244,7 +1243,7 @@ class CheapLaneConsumersTest(unittest.TestCase):
         recorded = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
         return result.returncode, recorded, result.stdout + result.stderr
 
-    EXTRA = {"schema": "vellum.ctest-classes.v1", "classes": {"pr-fast": ["vellum.a"]},
+    EXTRA = {"schema": "vellum.ctest-classes.v1", "classes": {},
              "cheap-lane-extra": ["vellum.mirror-install-consumer", "vellum.design-emitter-conformance"]}
 
     def test_the_base_list_runs_after_pr_fast(self) -> None:
@@ -1259,31 +1258,14 @@ class CheapLaneConsumersTest(unittest.TestCase):
         self.assertEqual(sorted(set(self.git_refs)),
                          ["deadbeef^1:scripts/ctest_classes.json", "deadbeef^1:scripts/ctest_selection.py"])
 
-    def test_a_base_without_the_list_runs_pr_fast_alone(self) -> None:
-        code, calls, out = self.run_step({"schema": "vellum.ctest-classes.v1",
-                                          "classes": {"pr-fast": ["vellum.a"]}})
-        self.assertEqual(code, 0, out)
-        runs = [c for c in calls if " -N " not in f" {c} "]
-        self.assertEqual(len(runs), 1, calls)
-        self.assertIn("-L pr-fast", runs[0])
-
-    def test_a_base_without_its_test_policy_fails_the_step(self) -> None:
-        # Fails closed: an unreadable base script or a manifest without pr-fast.
-        for kwargs in ({"base_manifest": self.EXTRA, "base_has_script": False},
-                       {"base_manifest": {**self.EXTRA, "classes": {}}}):
+    def test_a_base_without_the_list_or_the_script_runs_pr_fast_alone(self) -> None:
+        for kwargs in ({"base_manifest": {"schema": "vellum.ctest-classes.v1", "classes": {}}},
+                       {"base_manifest": self.EXTRA, "base_has_script": False}):
             with self.subTest(kwargs=kwargs):
-                code, _, out = self.run_step(**kwargs)
-                self.assertNotEqual(code, 0, out)
-
-    def test_a_base_pr_fast_test_the_change_relabels_fails_the_step(self) -> None:
-        # The build still registers vellum.a, but not under -L pr-fast.
-        code, _, out = self.run_step({**self.EXTRA, "classes": {"pr-fast": ["vellum.a", "vellum.b"]}},
-                                     relabel=True)
-        self.assertNotEqual(code, 0, out)
-        self.assertIn("not labelled pr-fast here: vellum.a", out)
-        # A base pr-fast test the build no longer registers (deleted) is allowed.
-        code, _, out = self.run_step({**self.EXTRA, "classes": {"pr-fast": ["vellum.a", "vellum.gone"]}})
-        self.assertEqual(code, 0, out)
+                code, calls, out = self.run_step(**kwargs)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(len(calls), 1, calls)
+                self.assertIn("-L pr-fast", calls[0])
 
     def test_a_failure_in_either_selection_fails_the_step(self) -> None:
         for failing in (("pr-fast",), ("extra",)):
@@ -1374,8 +1356,7 @@ class CheapLaneParallelTest(unittest.TestCase):
             if line.strip() and not line.startswith(" " * 10):
                 break  # a comment or key at step indentation ends the block
             lines.append(line[10:])
-        # Only the pr-fast run; the base-policy checks after it have their own tests.
-        script = "\n".join(lines).split('base="$GITHUB_SHA^1"', 1)[0] + 'exit "$status"\n'
+        script = "\n".join(lines)
         tmp = Path(tempfile.mkdtemp(prefix="vellum-cheap-"))
         self.addCleanup(shutil.rmtree, tmp, True)
         record = tmp / "ctest-args"

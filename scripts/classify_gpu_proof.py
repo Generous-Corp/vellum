@@ -15,14 +15,9 @@ for a test only the GPU lane runs, or the list is empty or malformed, and
 `cheap` otherwise. A base without this flag exits 2, which the workflow reads as
 `early`. The merge group runs the full proof whatever this says.
 
-With --control-path it prints `control` when any changed path is part of the
-GPU proof's own control path (CONTROL_PATHS: the workflow, this classifier,
-the test class manifest and the scripts that select, run or reuse a proof),
-when the base's --classes-file has no pr-fast test, or when the list is empty
-or malformed, and `cheap` otherwise. In every mode a malformed list (an
-unterminated or empty record, a path with an empty, `.` or `..` component)
-gets the conservative answer. The workflow runs the base's
-copy, so a pull request cannot shrink the list that sends it to the full proof.
+In every mode a malformed list (an unterminated or empty record, text that is
+not UTF-8, a path with a leading `/` or an empty, `.` or `..` component) gets
+the conservative answer: `required`, or `early` with --early-proof.
 
 The proof is required unless every changed path is observatory evidence that
 nothing the proof runs reads: the cursor, the generated reports, and event
@@ -67,24 +62,6 @@ ALWAYS_EARLY = (
 )
 
 
-# A pull request that changes what decides or guards the proof depth takes
-# the full proof, judged by the base's copy of this list.
-CONTROL_PATHS = (
-    re.compile(r"\.github/workflows/gpu-macos\.yml"),
-    re.compile(r"scripts/classify_gpu_proof\.py"),
-    re.compile(r"scripts/test_classify_gpu_proof\.py"),
-    re.compile(r"scripts/ctest_classes\.json"),
-    re.compile(r"scripts/ctest_selection\.py"),
-    re.compile(r"scripts/select_reusable_gpu_proof\.py"),
-    re.compile(r"scripts/select_reusable_merge_group_proof\.py"),
-    re.compile(r"scripts/timing_tests\.py"),
-    re.compile(r"scripts/run_ci_lane\.py"),
-    re.compile(r"scripts/background_lane\.sh"),
-    re.compile(r"scripts/run_parity_proofs\.py"),
-    re.compile(r"cmake/VellumTestClasses\.cmake"),
-)
-
-
 def canonical_path(path: str) -> bool:
     """A Git-relative path: no leading slash and no empty, `.` or `..` component."""
     return bool(path) and not path.startswith("/") and all(
@@ -105,22 +82,6 @@ def read_files0(data: bytes) -> list[str] | None:
         return None
     paths = text[:-1].split("\0")
     return paths if all(canonical_path(path) for path in paths) else None
-
-
-def control_path(paths: list[str] | None, classes_text: str | None = None) -> tuple[bool, str]:
-    """Return (control, reason): whether a change touches the proof's control
-    path, or the base has no valid test class manifest with a pr-fast test
-    (`classes_text`), so the cheap lane has no policy to run."""
-    if not has_pr_fast_tests(classes_text):
-        return True, "the base has no test class manifest with a pr-fast test"
-    if not paths:
-        return True, "no changed paths were supplied"
-    for path in paths:
-        if not canonical_path(path):
-            return True, f"unexpected path {path!r}"
-        if any(rule.fullmatch(path) for rule in CONTROL_PATHS):
-            return True, f"{path} is on the GPU proof's control path"
-    return False, f"none of the {len(paths)} changed paths is on the control path"
 
 
 def classify(paths: list[str]) -> tuple[bool, str]:
@@ -263,13 +224,8 @@ def main(argv: list[str] | None = None) -> int:
         help="print `early` or `cheap`: whether a pull request should run the full proof now",
     )
     parser.add_argument(
-        "--control-path",
-        action="store_true",
-        help="print `control` or `cheap`: whether a change touches the proof's control path",
-    )
-    parser.add_argument(
         "--classes-file", type=Path,
-        help="the base's scripts/ctest_classes.json, read by --early-proof and --control-path; a missing or empty file means no cheap lane",
+        help="the base's scripts/ctest_classes.json, read by --early-proof; a missing or empty file means no cheap lane",
     )
     parser.add_argument("paths", nargs="*")
     args = parser.parse_args(argv)
@@ -277,25 +233,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.files0_from is not None:
         listed = read_files0(args.files0_from.read_bytes())
         paths = None if listed is None else paths + listed
-    if paths is not None and not all(canonical_path(path) for path in paths):
-        paths = None
-    if paths is None:
-        # A malformed list is judged by the most conservative answer of each mode.
+    if paths is None or not all(canonical_path(path) for path in paths):
+        # A malformed list gets each mode's conservative answer.
         print("classify: the changed-path list is malformed", file=sys.stderr)
-        print("control" if args.control_path else "early" if args.early_proof else "required")
-        return 0
-    classes_text = None
-    if args.classes_file is not None:
-        try:
-            classes_text = args.classes_file.read_text(encoding="utf-8")
-        except OSError:
-            classes_text = None
-    if args.control_path:
-        control, reason = control_path(paths, classes_text)
-        print(f"classify: {reason}", file=sys.stderr)
-        print("control" if control else "cheap")
+        print("early" if args.early_proof else "required")
         return 0
     if args.early_proof:
+        classes_text = None
+        if args.classes_file is not None:
+            try:
+                classes_text = args.classes_file.read_text(encoding="utf-8")
+            except OSError:
+                classes_text = None
         early, reason = early_proof(paths, classes_text)
         print(f"classify: {reason}", file=sys.stderr)
         print("early" if early else "cheap")

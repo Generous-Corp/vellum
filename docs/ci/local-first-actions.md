@@ -226,12 +226,15 @@ the selector for these two required GPU jobs.
 
 A pull request does not run the full GPU proof by default. `gpu-macos-arm64`
 (the same required context, the same job) runs the cheap lane instead: the
-release-source contract, a configure and build with the same flags as the full
-proof (the pinned Skia/Dawn archive, mirror, RmlUi and the pinned Pulp
-view-audio archive included), and `ctest -L pr-fast`, then the slow-class
+release-source contract, a Release configure and build with
+`VELLUM_REQUIRE_GPU=ON` that shares most of the full proof's flags (the
+pinned Skia/Dawn archive, mirror, Draco, RmlUi with the Vellum renderer and
+the pinned Pulp view-audio archive), and `ctest -L pr-fast`, then the slow-class
 tests the base lists as `cheap-lane-extra` in `scripts/ctest_classes.json`
 (the mirror install consumer and the design emitter conformance test, which
-need that archive). The list and the script that reads it come from the base,
+need that archive). Only the full proof
+configures V8 (`VELLUM_ENABLE_V8`, `VELLUM_V8_ARCHIVE`) and the installed GPU
+runtime prefix (`VELLUM_GPU_RUNTIME_PREFIX`). The list and the script that reads it come from the base,
 so a pull request cannot drop a test from the lane. The full proof runs the
 manifest's `run-first` tests before the rest of ctest, so the tests that most
 often fail end the job early. On a pull request or queue run, the full proof
@@ -254,41 +257,33 @@ on the merged tree, so `main` keeps its guarantee. The cheap lane writes no
 `vellum-gpu-proof-tree` receipt, so the merge group never reuses a cheap run in
 place of a GPU proof.
 
-A pull request whose changes are only observatory evidence skips the proof
-(see above). Any other pull request takes the cheap lane, about 16 minutes on
-a Mac, unless one of the cases below sends it to the 55 to 85 minute full
-proof. Its merge group then runs the full proof on the merged tree in either
-case. A GPU regression that only the full proof catches is found in the merge
-queue, where it ejects that group; `main` stays protected because the
-merge-group proof is unchanged. A pull request runs the full proof when:
+A pull request runs the full proof now, as it did before, when any of these hold:
 
+- the base's classifier (`scripts/classify_gpu_proof.py --early-proof`, read
+  from the base, never from the change) says a changed path can only be proved
+  on a GPU: `graphics/`, `gpu-runtime/`, `apps/`, `packages/vellum-swift/`,
+  shader sources, `provenance/third-party-lock.json`, the proof workflow and
+  the classifier itself;
+- a changed path is a framework test source
+  (`tools/framework-tests/<name>_test.mm` or `.cpp`) whose test the base
+  classes as `gpu`, or does not class yet, so a pull request runs the GPU
+  test it adds or changes before the merge group does;
 - the pull request carries the `gpu-proof` label (the labels are read when the
-  job starts, so add the label and re-run the job), or the label list cannot
-  be read;
-- the repository variable `VELLUM_PR_GPU_PROOF` is `full` (see Roll back);
-- the base's classifier (`classify_gpu_proof.py --control-path`, run from the
-  base with the base's list) says a changed path is on the proof's own control
-  path: `gpu-macos.yml`, the classifier and its test,
-  `scripts/ctest_classes.json`, `ctest_selection.py`, `timing_tests.py`,
-  `run_ci_lane.py`, `background_lane.sh`, `run_parity_proofs.py`,
-  `cmake/VellumTestClasses.cmake` and the proof-reuse selectors;
-- the base has no valid test class manifest with a pr-fast test, the changed
-  path list is malformed, or the classifier gives no verdict.
-
-The cheap-lane guard re-derives the control-path verdict from the base. The
-cheap lane fails if it cannot read the base's test policy, or if a pr-fast test
-the base names is still registered but no longer labelled pr-fast.
+  job starts, so add the label and re-run the job);
+- the base has no `--early-proof` flag, the label list cannot be read, or the
+  verdict is anything but `cheap`: every doubt takes the full proof.
 
 A test whose result depends on how fast the machine runs (a frame rate,
 frames per run-loop turn, a gap between paints) can pass on its pull request
 and still fail often on a loaded gate VM. The manifest lists those tests under
-`timing`. When a pull request that takes the full proof changes one, it runs it 100 times
+`timing`. When a pull request changes one, its full proof runs it 100 times
 beside one busy loop per core (`scripts/stress_test.py`), and a single failure
 fails the proof. The base's list counts too, so a pull request cannot take its
 own test off it. A changed gpu-class framework test that reads a clock must be
 on the list or carry a `timing-stress-exempt: <reason>` comment saying, in at least three
 words, why the clock cannot change its result; `scripts/timing_tests.py check` fails the proof
-otherwise, in the cheap lane and the full proof alike. To stress a test by hand:
+otherwise. The check runs on every pull request, in the cheap lane and the
+full proof alike. To stress a test by hand:
 
 ```sh
 python3 scripts/stress_test.py --build-dir build-gpu \
