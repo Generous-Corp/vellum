@@ -411,15 +411,19 @@ namespace detail::dnssd {
 // executable's directory, the working directory and PATH first, so a planted
 // dnssd.dll there would run inside the process. Its own dependencies are
 // looked up only beside it and in the system directory.
-std::shared_ptr<void> open_trusted_dnssd() {
+std::shared_ptr<void> open_trusted_dnssd(TrustedLoadRecord* record) {
     wchar_t dir[MAX_PATH];
     const UINT n = ::GetSystemDirectoryW(dir, MAX_PATH);
     if (n == 0 || n >= MAX_PATH)
         return nullptr;
     std::wstring path(dir, n);
     path += L"\\dnssd.dll";
-    HMODULE module =
-        ::LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const DWORD flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+    if (record != nullptr) {
+        record->path = path;
+        record->flags = flags;
+    }
+    HMODULE module = ::LoadLibraryExW(path.c_str(), nullptr, flags);
     if (module == nullptr)
         return nullptr;
     return std::shared_ptr<void>(static_cast<void*>(module),

@@ -94,7 +94,13 @@ std::unique_ptr<NetworkServiceDiscovery::Backend> make_backend(Api api,
 // module (an HMODULE), or null when Bonjour is not installed. Never a search
 // by name: a dnssd.dll beside the executable, in the working directory or on
 // PATH is not loaded. The backend and its tests load it only through here.
-std::shared_ptr<void> open_trusted_dnssd();
+// When `record` is given it receives the exact path and LoadLibraryEx flags
+// used, so a test can check the search behavior without loading anything else.
+struct TrustedLoadRecord {
+    std::wstring path;
+    unsigned long flags = 0;
+};
+std::shared_ptr<void> open_trusted_dnssd(TrustedLoadRecord* record = nullptr);
 #endif
 
 } // namespace vellum::events::detail::dnssd
