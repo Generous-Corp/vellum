@@ -474,6 +474,8 @@ jobs:
             # rules read it solely to place a new framework test the base does
             # not class yet, which the cheap lane runs when it is pr-fast.
             # Unreadable, it is not passed, and a new test runs the full proof.
+            # A new test admitted this way must be valid under the class
+            # contract, not a timing test, and read no clock in its source.
             head_classes=""
             if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
                git show "$GITHUB_SHA:scripts/ctest_classes.json" > "$RUNNER_TEMP/head-ctest-classes.json" 2>/dev/null; then
@@ -481,7 +483,7 @@ jobs:
             fi
             if git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
                git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/depth-paths" &&
-               verdict="$(python3 -I "$classifier" --early-proof --classes-file "$classes" ${head_classes:+--head-classes-file "$head_classes"} --files0-from "$RUNNER_TEMP/depth-paths")"; then
+               verdict="$(python3 -I "$classifier" --early-proof --classes-file "$classes" ${head_classes:+--head-classes-file "$head_classes" --head-root .} --files0-from "$RUNNER_TEMP/depth-paths")"; then
               :
             fi
             if [ "$verdict" != cheap ]; then
@@ -897,7 +899,10 @@ jobs:
           parallel=""
           if [ "$CTEST_PARALLEL_SETTING" = on ]; then parallel=yes; fi
           status=0
-          ctest --test-dir build-cheap -L pr-fast --no-tests=error --output-on-failure ${parallel:+-j4} || status=$?
+          # The guard reads the report: each test the change's own manifest
+          # admitted to this lane must be in it, enabled, run and passed.
+          ctest --test-dir build-cheap -L pr-fast --no-tests=error --output-on-failure ${parallel:+-j4} \
+            --output-junit "$RUNNER_TEMP/pr-fast-junit.xml" || status=$?
           # The slow-class tests the base lists in scripts/ctest_classes.json
           # under cheap-lane-extra also run here: the cheap configure passes
           # them the view-audio archive, so they no longer first meet a change
@@ -952,7 +957,7 @@ jobs:
              git show "$GITHUB_SHA:scripts/ctest_classes.json" > "$RUNNER_TEMP/guard-head-ctest-classes.json" 2>/dev/null; then
             head_classes="$RUNNER_TEMP/guard-head-ctest-classes.json"
           fi
-          verdict="$(python3 -I "$guard" --early-proof --classes-file "$RUNNER_TEMP/guard-ctest-classes.json" ${head_classes:+--head-classes-file "$head_classes"} --files0-from "$RUNNER_TEMP/guard-early-paths")"
+          verdict="$(python3 -I "$guard" --early-proof --classes-file "$RUNNER_TEMP/guard-ctest-classes.json" ${head_classes:+--head-classes-file "$head_classes" --head-root . --check-admitted "$RUNNER_TEMP/pr-fast-junit.xml"} --files0-from "$RUNNER_TEMP/guard-early-paths")"
           if [ "$verdict" != cheap ]; then
             echo "::error::the cheap lane ran, but the base's classifier says: $verdict"
             exit 1

@@ -117,28 +117,80 @@ class EarlyProofTests(unittest.TestCase):
         # manifest places it, and the cheap lane runs exactly its pr-fast class.
         base = json.dumps({"schema": "vellum.ctest-classes.v1", "classes": {
             "pr-fast": ["vellum.a"], "gpu": ["vellum.framework.gpu-thing"], "slow": []}})
-        def head(classes: dict) -> str:
-            return json.dumps({"schema": "vellum.ctest-classes.v1", "classes": classes})
+        root = Path(tempfile.mkdtemp())
         new = "tools/framework-tests/brand_new_test.cpp"
+        (root / new).parent.mkdir(parents=True)
+        (root / new).write_text("// no clock here\n")
+        clocked = "tools/framework-tests/clocked_new_test.mm"
+        (root / clocked).write_text("auto t = std::chrono::steady_clock::now();\n")
+        brand = "vellum.framework.brand-new"
+        def head(**changes) -> str:
+            document = {"schema": "vellum.ctest-classes.v1",
+                        "classes": {"pr-fast": ["vellum.a", brand], "gpu": [], "slow": []}}
+            for key, value in changes.items():
+                document["classes" if key in ("classes",) else key.replace("_", "-")] = value
+            return json.dumps(document)
+        def classes(**named) -> dict:
+            return {"pr-fast": ["vellum.a"], "gpu": [], "slow": [], **named}
         for name, head_text, path, expected in (
             ("no head manifest", None, new, True),
-            ("head classes it pr-fast", head({"pr-fast": ["vellum.a", "vellum.framework.brand-new"]}), new, False),
-            ("head classes it slow", head({"pr-fast": ["vellum.a"], "slow": ["vellum.framework.brand-new"]}), new, True),
-            ("head classes it gpu", head({"pr-fast": ["vellum.a"], "gpu": ["vellum.framework.brand-new"]}), new, True),
-            ("head does not class it", head({"pr-fast": ["vellum.a"]}), new, True),
-            ("head manifest unreadable", "{not json", new, True),
-            ("head manifest empty", "", new, True),
-            ("head classes is not a map", json.dumps({"classes": ["vellum.framework.brand-new"]}), new, True),
-            # A string is not a list: no substring match.
-            ("head pr-fast is a string", head({"pr-fast": "vellum.framework.brand-new-x"}), new, True),
-            # The base's own classes stay authoritative: a head cannot move a
-            # gpu-class test into the cheap lane.
-            ("head reclasses a base gpu test", head({"pr-fast": ["vellum.framework.gpu-thing"]}),
+            ("head classes it pr-fast", head(), new, False),
+            ("head classes it slow", head(classes=classes(slow=[brand])), new, True),
+            ("head classes it gpu", head(classes=classes(gpu=[brand])), new, True),
+            ("head does not class it", head(classes=classes()), new, True),
+            # The class contract (f3): anything invalid or ambiguous stays early.
+            ("malformed JSON", "{not json", new, True),
+            ("empty", "", new, True),
+            ("wrong schema", head(schema="vellum.ctest-classes.v2"), new, True),
+            ("unsupported class", head(classes=classes(**{"pr-fast": ["vellum.a", brand], "nightly": []})), new, True),
+            ("missing class", head(classes={"pr-fast": [brand], "gpu": []}), new, True),
+            ("a test in two classes", head(classes=classes(**{"pr-fast": [brand], "slow": [brand]})), new, True),
+            ("a test listed twice", head(classes=classes(**{"pr-fast": [brand, brand]})), new, True),
+            ("classes is a list", head(classes=[brand]), new, True),
+            ("pr-fast is a string", head(classes=classes(**{"pr-fast": brand + "-x"})), new, True),
+            ("a name is not a string", head(classes=classes(**{"pr-fast": [brand, 7]})), new, True),
+            ("timing is not a list", head(timing=brand), new, True),
+            # Timing tests (f2): the stress run and clock policy are full-proof only.
+            ("head lists it as timing", head(timing=[brand]), new, True),
+            ("its source reads a clock", head(classes=classes(**{"pr-fast": ["vellum.framework.clocked-new"]})),
+             clocked, True),
+            # The base's own classes stay authoritative.
+            ("head reclasses a base gpu test", head(classes=classes(**{"pr-fast": ["vellum.framework.gpu-thing"]})),
              "tools/framework-tests/gpu_thing_test.mm", True),
         ):
             with self.subTest(case=name):
-                early, reason = classifier.early_proof([path], base, head_text)
+                early, reason = classifier.early_proof([path], base, head_text, root)
                 self.assertEqual(early, expected, reason)
+        # The base's timing list counts too, and without the checkout no source is read.
+        base_timing = json.dumps({**json.loads(base), "timing": [brand]})
+        self.assertTrue(classifier.early_proof([new], base_timing, head(), root)[0])
+        self.assertTrue(classifier.early_proof([new], base, head(), None)[0])
+        self.assertEqual(classifier.admitted_tests([new, "docs/a.md"], base, head(), root), [brand])
+
+    def test_the_clock_rule_matches_the_timing_policy(self) -> None:
+        spec = importlib.util.spec_from_file_location("timing_tests", SCRIPT.with_name("timing_tests.py"))
+        timing = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(timing)
+        self.assertEqual(classifier.CLOCK.pattern, timing.CLOCK.pattern)
+
+    def test_an_admitted_test_must_have_run_and_passed(self) -> None:
+        def case(name: str, status: str = "run", child: str = "") -> str:
+            return f'<testcase name="{name}" status="{status}">{child}</testcase>'
+        def report(*cases: str) -> str:
+            return "<testsuite>" + "".join(cases) + "</testsuite>"
+        name = "vellum.framework.brand-new"
+        for label, junit, expected in (
+            ("passed", report(case("vellum.a"), case(name)), []),
+            ("absent", report(case("vellum.a")), [name]),
+            ("disabled", report(case(name, "disabled")), [name]),
+            ("failed", report(case(name, "fail", '<failure message="Failed"/>')), [name]),
+            ("skipped", report(case(name, "run", "<skipped/>")), [name]),
+            ("not run", report(case(name, "notrun")), [name]),
+            ("unreadable report", "<testsuite", [name]),
+            ("no report", None, [name]),
+        ):
+            with self.subTest(case=label):
+                self.assertEqual(classifier.unproven_tests([name], junit), expected)
 
     def test_a_path_only_a_gpu_lane_test_covers_runs_the_early_proof(self) -> None:
         coverage = {"vellum.rmlui.metal-effects": ["rmlui/tests/metal/metal_effects_test.cpp"],
@@ -226,16 +278,24 @@ class EarlyProofTests(unittest.TestCase):
             result = subprocess.run(["python3", "-I", str(SCRIPT), "--early-proof", *extra, "docs/a.md"],
                                     capture_output=True, text=True, check=True)
             self.assertEqual(result.stdout, "early\n")
-        # The change's own manifest places a new test; an absent one keeps it early.
+        # The change's own manifest places a new test; an absent one keeps it
+        # early, and with a report the test must have passed in it.
         head = classes.parent / "head.json"
-        head.write_text(json.dumps({"schema": "vellum.ctest-classes.v1",
-                                    "classes": {"pr-fast": ["vellum.a", "vellum.framework.brand-new"]}}))
+        head.write_text(json.dumps({"schema": "vellum.ctest-classes.v1", "classes": {
+            "pr-fast": ["vellum.a", "vellum.framework.brand-new"], "gpu": [], "slow": []}}))
         new = "tools/framework-tests/brand_new_test.cpp"
-        for head_file, expected in ((head, "cheap"), (classes.parent / "absent-head.json", "early")):
+        (classes.parent / new).parent.mkdir(parents=True)
+        (classes.parent / new).write_text("// new\n")
+        passed, missing = classes.parent / "passed.xml", classes.parent / "missing.xml"
+        passed.write_text('<testsuite><testcase name="vellum.framework.brand-new" status="run"/></testsuite>')
+        missing.write_text('<testsuite><testcase name="vellum.a" status="run"/></testsuite>')
+        for head_file, extra, expected in ((head, [], "cheap"), (classes.parent / "absent-head.json", [], "early"),
+                                           (head, ["--check-admitted", str(passed)], "cheap"),
+                                           (head, ["--check-admitted", str(missing)], "early")):
             result = subprocess.run(["python3", "-I", str(SCRIPT), "--early-proof", "--classes-file", str(classes),
-                                     "--head-classes-file", str(head_file), new],
-                                    capture_output=True, text=True, check=True)
-            self.assertEqual(result.stdout, expected + "\n")
+                                     "--head-classes-file", str(head_file), "--head-root", str(classes.parent),
+                                     *extra, new], capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout, expected + "\n", result.stderr)
         # The verdict that gates the full proof is unchanged by the new flag.
         result = subprocess.run(["python3", "-I", str(SCRIPT), SDK],
                                 capture_output=True, text=True, check=True)
@@ -620,6 +680,30 @@ class CheapLaneStepTests(StepHarness):
         self.assertEqual(output, "", result.stdout + result.stderr)
         self.assertIn("the base's classifier says: early", result.stdout)
 
+    def test_a_base_that_knows_only_the_old_arguments_runs_the_full_proof(self) -> None:
+        # The rollout case: a base classifier that accepts every argument it
+        # had before this change and rejects only the new ones (argparse exits 2).
+        old = ("import argparse, sys\n"
+               "parser = argparse.ArgumentParser()\n"
+               "parser.add_argument('--files0-from')\n"
+               "parser.add_argument('--early-proof', action='store_true')\n"
+               "parser.add_argument('--classes-file')\n"
+               "parser.add_argument('paths', nargs='*')\n"
+               "parser.parse_args()\n"
+               "print('cheap')\n")
+        self.write("scripts/classify_gpu_proof.py", old)
+        self.commit("old classifier")
+        fixture = self.root / "scripts/classify_gpu_proof.py"
+        old_call = ["python3", "-I", str(fixture), "--early-proof", "--classes-file", "c.json", "docs/a.md"]
+        self.assertEqual(subprocess.run(old_call, capture_output=True, text=True).stdout, "cheap\n")
+        rejected = subprocess.run(old_call + ["--head-classes-file", "h.json"], capture_output=True, text=True)
+        self.assertEqual(rejected.returncode, 2)
+        sha = self.merge({"tools/framework-tests/brand_new_test.cpp": "// new\n",
+                          "scripts/ctest_classes.json": self.head_manifest("pr-fast")})
+        result, output = self.run_depth(sha)
+        self.assertEqual(output, "", result.stdout + result.stderr)
+        self.assertIn("unavailable", result.stdout)
+
     def test_a_base_without_the_flag_runs_the_early_full_proof(self) -> None:
         # A base from before the flag rejects it with exit 2.
         self.write("scripts/classify_gpu_proof.py", "import sys\nprint('usage', file=sys.stderr)\nsys.exit(2)\n")
@@ -664,8 +748,47 @@ class CheapLaneStepTests(StepHarness):
         sha = self.merge({self.NEW_TEST: "// new\n", "scripts/ctest_classes.json": self.head_manifest("pr-fast")})
         result, output = self.run_depth(sha)
         self.assertEqual(output, "cheap=true\n", result.stdout + result.stderr)
-        guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
-        self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
+        self.assertIn("admitted by the change's manifest: vellum.framework.brand-new", result.stderr)
+        # The guard requires the admitted test in the pr-fast run's report,
+        # enabled, run and passed (f1); the negative controls go red.
+        report = Path(self.directory.name) / f"runner-{CHEAP_GUARD_STEP[:8]}" / "pr-fast-junit.xml"
+        report.parent.mkdir(exist_ok=True)
+        for label, junit, passes in (
+            ("passed", '<testcase name="vellum.framework.brand-new" status="run"/>', True),
+            ("absent", '<testcase name="vellum.a" status="run"/>', False),
+            ("disabled", '<testcase name="vellum.framework.brand-new" status="disabled"/>', False),
+            ("failed", '<testcase name="vellum.framework.brand-new" status="fail"><failure/></testcase>', False),
+            ("no report", None, False),
+        ):
+            with self.subTest(report=label):
+                if junit is None:
+                    report.unlink(missing_ok=True)
+                else:
+                    report.write_text(f"<testsuite>{junit}</testsuite>")
+                guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
+                self.assertEqual(guard.returncode == 0, passes, guard.stdout + guard.stderr)
+                if not passes:
+                    self.assertIn("admitted tests did not run and pass", guard.stderr)
+
+    def test_a_new_timing_test_runs_the_full_proof_with_its_stress_run(self) -> None:
+        # f2: a new pr-fast test the change also lists as timing, or whose
+        # source reads a clock, keeps the full proof, which runs the clock
+        # policy and the stress run for it.
+        manifest = json.loads(self.head_manifest("pr-fast"))
+        for label, changes in (
+            ("listed as timing", {self.NEW_TEST: "// new\n",
+                                  "scripts/ctest_classes.json": json.dumps({**manifest, "timing": ["vellum.framework.brand-new"]})}),
+            ("reads a clock", {self.NEW_TEST: "auto t = CACurrentMediaTime();\n",
+                               "scripts/ctest_classes.json": json.dumps(manifest)}),
+        ):
+            with self.subTest(case=label):
+                self.git("checkout", "-q", "main")
+                self.git("reset", "-q", "--hard", self.git("rev-list", "--max-parents=0", "HEAD"))
+                self.git("branch", "-q", "-D", "topic") if "topic" in self.git("branch") else None
+                sha = self.merge(changes)
+                result, output = self.run_depth(sha)
+                self.assertEqual(output, "", result.stdout + result.stderr)
+                self.assertIn("the base's classifier says: early", result.stdout)
 
     def test_a_new_test_the_pull_request_does_not_class_pr_fast_runs_the_full_proof(self) -> None:
         for cls in ("slow", "gpu"):
