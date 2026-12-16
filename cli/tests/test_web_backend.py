@@ -110,6 +110,15 @@ class LiveBrowserGateTests(unittest.TestCase):
         self.assertEqual(gradient["centerX"], 0.25)
         self.assertEqual(gradient["centerY"], 0.75)
 
+    def test_single_color_gradient_fades_without_interpolating_toward_black(self) -> None:
+        gradient = computed_gradient(
+            "radial-gradient(60% 55% at 50% 34%, rgba(224, 145, 90, 0.133) 0%, "
+            "rgba(0, 0, 0, 0) 70%)")
+        self.assertEqual(gradient["stops"], [
+            {"color": "#e0915a22", "position": 0},
+            {"color": "#e0915a00", "position": 0.7},
+        ])
+
     def test_computed_material_rejects_default_radial_gradient(self) -> None:
         node = {"kind": "view", "properties": {}}
         with self.assertRaisesRegex(BackendFailure, "default radial gradients") as raised:
