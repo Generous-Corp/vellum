@@ -193,6 +193,11 @@ DECIDE_STEPS = (
     "Classify the change against the base's rules",
     "Reuse an identical-tree proof",
 )
+# decide's one step of its own, after the copies: a merge group's wait for the
+# entry ahead to queue its proof (scripts/order_queue_proofs.py).
+ORDER_STEP = "Queue behind the entry ahead"
+ORDER_IF = ("        if: github.event_name == 'merge_group' && "
+            "steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''\n")
 AGREE_STEP = "Agree with the early decision"
 OFF_MAC_STEP = "Refuse to build off a Mac"
 
@@ -2775,7 +2780,7 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertNotIn("write", decide)
         decide_steps = job_step_blocks(decide)
         proof_steps = job_step_blocks(jobs["gpu-macos-arm64"])
-        self.assertEqual(list(decide_steps), list(DECIDE_STEPS))
+        self.assertEqual(list(decide_steps), [*DECIDE_STEPS, ORDER_STEP])
         for name in DECIDE_STEPS:
             with self.subTest(step=name):
                 self.assertEqual(decide_steps[name], proof_steps[name])
@@ -2786,6 +2791,26 @@ class RunnerPolicyTests(unittest.TestCase):
         drifted = gpu.replace("verdict=\"\"\n", "verdict=\"x\"\n", 1)
         self.assertNotEqual(job_step_blocks(workflow_jobs(drifted)["decide"])[DECIDE_STEPS[1]],
                             proof_steps[DECIDE_STEPS[1]])
+
+    def test_the_queue_order_wait_runs_only_in_merge_groups_and_never_holds_the_proof(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        jobs = workflow_jobs(gpu)
+        step = job_step_blocks(jobs["decide"])[ORDER_STEP]
+        guards = [line for line in step.splitlines(keepends=True) if line.startswith("        if:")]
+        # Merge groups only, and only for a proof that still needs a Mac.
+        self.assertEqual(guards, [ORDER_IF])
+        # It may fail or time out without touching decide's answer, inside
+        # decide's own 15 minutes, and it reads only the workflow token.
+        self.assertIn("        continue-on-error: true\n", step)
+        self.assertIn("        timeout-minutes: 11\n", step)
+        self.assertIn("python3 -I scripts/order_queue_proofs.py", step)
+        self.assertIn("--max-wait 600\n", step)
+        self.assertNotIn(ORDER_STEP, jobs["gpu-macos-arm64"])
+        # Control: an event-wide guard is caught.
+        widened = gpu.replace(ORDER_IF, "        if: steps.reuse.outputs.run_id == ''\n", 1)
+        self.assertNotEqual(
+            [line for line in job_step_blocks(workflow_jobs(widened)["decide"])[ORDER_STEP]
+             .splitlines(keepends=True) if line.startswith("        if:")], [ORDER_IF])
 
     def test_no_skippable_ancestor_can_skip_a_required_context(self) -> None:
         # GitHub skips every job below a skipped or failed one, through the
