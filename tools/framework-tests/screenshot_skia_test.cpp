@@ -115,28 +115,53 @@ void check_png() {
            "png: scale 2 doubles the dimensions");
 }
 
-// Creates a fresh private directory and returns its path, or an empty path on failure.
-// POSIX: mkdtemp creates the directory with mode 0700 in one step, so there is no window in
-// which it exists with wider permissions and a pre-existing name is never reused.
-// Windows: the directory is made under %LOCALAPPDATA%, which only the current user (and
-// administrators) can access and which child directories inherit, with a random name;
-// create_directory only returns true when this call created it.
+// Root directory the fixtures are created under. CTest passes the test's own build-tree
+// directory as argv[1]; the system temp directory is never used, so no other user can plant
+// or replace entries next to the fixtures.
+std::filesystem::path fixture_root;
+
+// Stops the run at once: a fixture that cannot be made private must not be written to.
+[[noreturn]] void fatal(const std::string& what) {
+    std::fprintf(stderr, "FATAL: %s\n", what.c_str());
+    std::fflush(stderr);
+    std::exit(2);
+}
+
+// Creates a fresh private child of fixture_root and returns its path; any failure is fatal.
+// POSIX: the root must be a directory owned by the current user and not writable by group or
+// others, and mkdtemp creates the child with mode 0700 in one step, so a pre-existing name is
+// never reused. Windows: the root lives in the build tree, which only the current user (and
+// administrators) can normally write to; the child gets a random name and create_directory
+// only returns true when this call created it.
 std::filesystem::path make_private_dir() {
+    std::error_code ec;
+    std::filesystem::create_directories(fixture_root, ec);
+    if (!std::filesystem::is_directory(fixture_root, ec)) fatal("fixture root is not a directory");
 #if defined(_WIN32)
     std::random_device device;
     std::mt19937_64 rng((static_cast<uint64_t>(device()) << 32) ^ device());
-    std::filesystem::path base;
-    if (const char* local = std::getenv("LOCALAPPDATA")) base = local;
-    if (base.empty() || !std::filesystem::is_directory(base)) base = std::filesystem::temp_directory_path();
     for (int attempt = 0; attempt < 100; ++attempt) {
-        const auto dir = base / ("vellum-skia-screenshot-" + std::to_string(rng()));
-        std::error_code ec;
-        if (std::filesystem::create_directory(dir, ec) && !ec) return dir;
+        const auto dir = fixture_root / ("vellum-skia-screenshot-" + std::to_string(rng()));
+        std::error_code create_ec;
+        if (std::filesystem::create_directory(dir, create_ec) && !create_ec) return dir;
     }
-    return {};
+    fatal("could not create a fixture directory");
 #else
-    std::string templ = (std::filesystem::temp_directory_path() / "vellum-skia-screenshot-XXXXXX").string();
-    if (!mkdtemp(templ.data())) return {};
+    struct stat root_st {};
+    // A root made just now follows the umask; tighten it before judging it.
+    if (::stat(fixture_root.c_str(), &root_st) == 0 && root_st.st_uid == ::geteuid()) {
+        ::chmod(fixture_root.c_str(), 0700);
+    }
+    if (::stat(fixture_root.c_str(), &root_st) != 0 || root_st.st_uid != ::geteuid() ||
+        (root_st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        fatal("fixture root is not owned by the current user or is writable by others");
+    }
+    std::string templ = (fixture_root / "vellum-skia-screenshot-XXXXXX").string();
+    if (!mkdtemp(templ.data())) fatal("mkdtemp failed");
+    struct stat st {};
+    if (::stat(templ.c_str(), &st) != 0 || (st.st_mode & 07777) != 0700 || st.st_uid != ::geteuid()) {
+        fatal("fixture directory is not mode 0700 and owned by the current user");
+    }
     return templ;
 #endif
 }
@@ -145,13 +170,6 @@ void check_file() {
     CornerMark mark;
     const auto expected = view::render_to_png(mark, kSize, kSize, 1.0f);
     const auto dir = make_private_dir();
-    expect(!dir.empty(), "file: a private temp directory was created");
-    if (dir.empty()) return;
-#if !defined(_WIN32)
-    struct stat st {};
-    expect(::stat(dir.c_str(), &st) == 0 && (st.st_mode & 07777) == 0700 && st.st_uid == ::geteuid(),
-           "file: the private directory is mode 0700 and owned by the current user");
-#endif
     const auto path = dir / "frame.png";
     const bool wrote = view::render_to_file(mark, kSize, kSize, path.string(), 1.0f);
     expect(wrote, "file: render_to_file reports success");
@@ -221,7 +239,12 @@ void check_degenerate_sizes() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc != 2 || argv[1][0] == '\0') {
+        std::fprintf(stderr, "usage: %s <fixture-root-directory>\n", argv[0]);
+        return 2;
+    }
+    fixture_root = argv[1];
     view::clear_screenshot_provider();
     expect(!view::has_screenshot_provider(), "no host provider is registered");
     expect(view::raw_rgba_render_available(), "the built-in backend offers raw RGBA");

@@ -209,7 +209,8 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
     vellum_add_framework_test(screenshot-skia
         SOURCES screenshot_skia_test.cpp
-        UNITS Vellum::MirrorView_core)
+        UNITS Vellum::MirrorView_core
+        ARGS "${CMAKE_CURRENT_BINARY_DIR}/screenshot-skia-fixtures")
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES screenshot_skia_test.cpp)
 endif()
