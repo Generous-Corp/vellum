@@ -6,6 +6,8 @@
 
 #include <X11/Xlib.h>
 
+#include "x11_resize_echo.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <memory>
@@ -109,7 +111,10 @@ public:
 
     void set_size(uint32_t width, uint32_t height) override {
         size_ = {width, height};
-        if (display_ && window_) XResizeWindow(display_, window_, width, height);
+        if (display_ && window_) {
+            resize_echo_.note_self_resize(XNextRequest(display_));
+            XResizeWindow(display_, window_, width, height);
+        }
         resize_surfaces();
         repaint();
     }
@@ -168,6 +173,8 @@ public:
             if (event.type == Expose && event.xexpose.count == 0) {
                 paint();
             } else if (event.type == ConfigureNotify) {
+                // An echo of an earlier set_size() must not undo a later one.
+                if (resize_echo_.is_stale(event.xconfigure.serial)) continue;
                 const auto width = static_cast<uint32_t>(std::max(0, event.xconfigure.width));
                 const auto height = static_cast<uint32_t>(std::max(0, event.xconfigure.height));
                 if (width != size_.width || height != size_.height) {
@@ -258,6 +265,7 @@ private:
 #endif
     View& root_;
     Display* display_ = nullptr;
+    X11ResizeEcho resize_echo_;
     Window window_ = 0;
     Size size_{};
     uint32_t background_rgb_ = kEditorHostClearRgb;

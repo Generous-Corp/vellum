@@ -697,7 +697,9 @@ class StateStore {
     // above it (a four-char code, an adapter's synthesized Bypass) are looked
     // up in the map, so one such ID does not slow every other lookup.
     static constexpr ParamID kDenseIndexLimit = 1u << 14;
-    static constexpr std::uint32_t kNoDenseIndex = 0xFFFF'FFFFu;
+    // Defined once in store.cpp: an inline (constexpr) static member is a weak
+    // definition that every image odr-using it would export and coalesce.
+    static const std::uint32_t kNoDenseIndex = 0xFFFF'FFFFu;
     std::vector<std::uint32_t> dense_index_;
     bool has_sparse_ids_ = false;
     static constexpr std::size_t kNoIndex = static_cast<std::size_t>(-1);

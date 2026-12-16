@@ -406,7 +406,13 @@ elseif(WIN32)
 elseif(ANDROID)
     target_link_libraries(vellum-skia-dawn-provider PRIVATE vulkan log android)
 else()
-    target_link_libraries(vellum-skia-dawn-provider PRIVATE vulkan dl pthread m)
+    # The locked Skia archive's fontconfig font manager and its GLX context
+    # lookups are undefined in the archive; the provider supplies them.
+    target_link_libraries(vellum-skia-dawn-provider PRIVATE vulkan fontconfig GL dl pthread m)
+    # An ELF shared library links with undefined symbols by default, so a
+    # source left out of the plan only failed later, in the first executable
+    # that linked the provider. Fail at the provider instead.
+    target_link_options(vellum-skia-dawn-provider PRIVATE LINKER:--no-undefined)
 endif()
 
 # The provider must link to the same bytes every time: the SDK artifact is
