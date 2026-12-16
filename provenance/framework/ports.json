@@ -1673,6 +1673,47 @@
       "reason": "XML properties file the state unit compiles on Linux and Windows."
     },
     {
+      "change": "added",
+      "framework_blob": "1d3e97dc662cffd28d42654cf8992fb4a968100a",
+      "framework_path": "framework/core/state/include/vellum/state/preset_metadata_store.hpp",
+      "origin": "pulp",
+      "pulp_commits": [
+        "ba9856bccfa1668f669f16bb86b036e9fe3c6346",
+        "824e2c42167a1661b0f25dd96d16d95089eda682",
+        "7df027494039247fcab4c1fd75f003f1b742a288",
+        "e31d2472403eb1f7a8d01bb28674562770e87b06",
+        "65e6e85c244250fd0163cafe81707fb12c7792dd"
+      ],
+      "pulp_path": "core/state/include/pulp/state/preset_metadata_store.hpp",
+      "reason": "Declares the preset metadata store preset_metadata_store.cpp defines.",
+      "target": null
+    },
+    {
+      "change": "added",
+      "framework_blob": "a99e069aaffc6ab521a6df62f5809f85d68c6a40",
+      "framework_path": "framework/core/state/src/preset_metadata_store.cpp",
+      "origin": "pulp",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "pulp_commits": [
+        "ba9856bccfa1668f669f16bb86b036e9fe3c6346",
+        "824e2c42167a1661b0f25dd96d16d95089eda682",
+        "7df027494039247fcab4c1fd75f003f1b742a288",
+        "e31d2472403eb1f7a8d01bb28674562770e87b06",
+        "65e6e85c244250fd0163cafe81707fb12c7792dd",
+        "e355bf76441998e9dc33189eb8d5c845bd33d706",
+        "8c71276c0fd55a50421579bda1d73c1e6da6f886",
+        "36eaec7ac9b356793018c2a60d5c002d12ad8e39"
+      ],
+      "pulp_path": "core/state/src/preset_metadata_store.cpp",
+      "reason": "Preset metadata store the state unit compiles on Linux and Windows.",
+      "target": "pulp-state"
+    },
+    {
       "framework_path": "framework/core/events/platform/win/bonjour_backend.cpp",
       "change": "added",
       "target": "pulp-events",
