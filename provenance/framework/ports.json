@@ -1714,20 +1714,18 @@
     },
     {
       "change": "added",
-      "framework_blob": "9ab075dc77cb94f6e8cf05562acd32b38c503704",
+      "framework_blob": null,
       "framework_path": "framework/core/platform/src/file_drag.cpp",
-      "origin": "pulp",
+      "origin": "native",
       "platforms": [
         "linux-x64",
         "linux-arm64",
         "windows-x64",
         "windows-arm64"
       ],
-      "pulp_commits": [
-        "d565c09e0444b9c97398792ce0e16ad8420c8834"
-      ],
-      "pulp_path": "core/platform/src/file_drag.cpp",
-      "reason": "Platform-neutral file drag entry the platform unit compiles on Linux and Windows.",
+      "pulp_commits": [],
+      "pulp_path": null,
+      "reason": "Platform-neutral file drag entry the platform unit compiles on Linux and Windows. Differs from Pulp in the recorder seam: the recorder is held as a shared_ptr so the mutex covers only a pointer swap or copy, and the previous callable is released after unlocking, which keeps a recorder that re-enters set_file_drag_recorder from deadlocking.",
       "target": "pulp-platform"
     },
     {
