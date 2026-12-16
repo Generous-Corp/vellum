@@ -476,6 +476,13 @@ bool parse_box_shadow(
         return false;
     }
     vellum::graphics::BoxShadow shadow{.color = *color};
+    if (id inset = source[@"inset"]) {
+        if (CFGetTypeID((__bridge CFTypeRef)inset) != CFBooleanGetTypeID()) {
+            set_error(error, "boxShadow.inset must be a boolean");
+            return false;
+        }
+        shadow.inset = [inset boolValue];
+    }
     if (!number_field(source, @"offsetX", 0.0F, shadow.offset_x,
             "boxShadow.offsetX", error) ||
         !number_field(source, @"offsetY", 0.0F, shadow.offset_y,

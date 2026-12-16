@@ -156,6 +156,7 @@ export interface LinearGradientStyle {
     stops: Array<{ position: number; color: string }>;
 }
 export interface BoxShadowStyle {
+    inset?: boolean;
     offsetX?: number;
     offsetY?: number;
     blurRadius?: number;
