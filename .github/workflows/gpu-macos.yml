@@ -127,8 +127,10 @@ jobs:
              git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
              git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
                > "$RUNNER_TEMP/changed-paths" &&
-             verdict="$(python3 -I "$classifier" --files0-from "$RUNNER_TEMP/changed-paths")"; then
-            :
+             answer="$(python3 -I "$classifier" --files0-from "$RUNNER_TEMP/changed-paths")"; then
+            # Only a classifier that exited 0 gives a verdict: what a failed
+            # run printed is ignored, and the proof runs.
+            verdict="$answer"
           fi
           if [ "$verdict" = not-required ]; then
             echo "::notice::The base's classifier proves this change cannot affect the proof"
@@ -418,8 +420,10 @@ jobs:
              git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
              git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
                > "$RUNNER_TEMP/changed-paths" &&
-             verdict="$(python3 -I "$classifier" --files0-from "$RUNNER_TEMP/changed-paths")"; then
-            :
+             answer="$(python3 -I "$classifier" --files0-from "$RUNNER_TEMP/changed-paths")"; then
+            # Only a classifier that exited 0 gives a verdict: what a failed
+            # run printed is ignored, and the proof runs.
+            verdict="$answer"
           fi
           if [ "$verdict" = not-required ]; then
             echo "::notice::The base's classifier proves this change cannot affect the proof"
@@ -472,8 +476,9 @@ jobs:
             git show "$base:scripts/ctest_classes.json" > "$classes" 2>/dev/null || : > "$classes"
             if git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
                git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/depth-paths" &&
-               verdict="$(python3 -I "$classifier" --early-proof --classes-file "$classes" --files0-from "$RUNNER_TEMP/depth-paths")"; then
-              :
+               answer="$(python3 -I "$classifier" --early-proof --classes-file "$classes" --files0-from "$RUNNER_TEMP/depth-paths")"; then
+              # Only a classifier that exited 0 gives a verdict.
+              verdict="$answer"
             fi
             if [ "$verdict" != cheap ]; then
               reason="the base's classifier says: ${verdict:-unavailable}"
