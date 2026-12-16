@@ -487,10 +487,10 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(scopes.get(path), expected)
 
-    def test_shared_linux_sources_keep_macos_scope(self) -> None:
+    def test_shared_linux_sources_keep_macos_and_gain_windows_scope(self) -> None:
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64"})
+        expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"})
         for directory, sources in (
             ("platform", ("dialog_session", "open_url", "platform_dialogs_stub")),
             ("render", ("gpu_capabilities", "wgsl_compile", "wgsl_diagnostics")),
@@ -500,13 +500,21 @@ class PlatformScopeTest(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(scopes.get(path), expected)
 
-    def test_linux_run_loop_sources_keep_macos_only_scope(self) -> None:
+    def test_dialog_sources_are_scoped_to_every_platform(self) -> None:
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        for source in ("alert", "file_dialog_async", "popup_menu_async", "main_thread"):
+        expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"})
+        for source in ("alert", "file_dialog_async", "popup_menu_async"):
             path = f"framework/core/platform/src/{source}.cpp"
             with self.subTest(path=path):
-                self.assertEqual(scopes.get(path), frozenset({"macos-arm64"}))
+                self.assertEqual(scopes.get(path), expected)
+
+    def test_main_thread_keeps_macos_only_scope(self) -> None:
+        # The Windows main thread needs a newer main_thread.hpp than
+        # framework/ has, so the source stays out of the other platforms.
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"), frozenset({"macos-arm64"}))
 
     def test_plugin_instance_hooks_are_compiled_where_pulp_compiles_them(self) -> None:
         # Pulp's core/runtime/CMakeLists.txt adds plugin_instance_hooks.cpp to

@@ -65,9 +65,15 @@ public:
         (void)size;
         ::operator delete(block);
 #else
+#if defined(_MSC_VER)
+        // MSVC has no inline assembly on x64; a volatile fill is never dropped.
+        auto* bytes = static_cast<volatile unsigned char*>(block);
+        for (std::size_t index = 0; index < size; ++index) bytes[index] = 0xA5;
+#else
         std::memset(block, 0xA5, size);
         // Keep the optimizer from dropping the fill as a store to dead storage.
         asm volatile("" : : "r"(block) : "memory");
+#endif
 #endif
     }
     static int& deletions() {

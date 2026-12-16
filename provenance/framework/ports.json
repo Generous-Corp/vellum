@@ -1462,70 +1462,15 @@
       "reason": "Compile the script-visible WebGPU error scopes beside gpu_api.cpp, which calls them, on Linux and Windows as on macOS."
     },
     {
-      "framework_path": "framework/core/platform/include/vellum/platform/test_visibility.hpp",
-      "change": "added",
-      "target": null,
-      "origin": "native",
-      "pulp_path": null,
-      "pulp_commits": [],
-      "framework_blob": null,
-      "reason": "Pulp's test-visibility header, which the Linux and Windows foundation and view-core closures list, with the two environment variables it reads respelled PULP_TEST_OFFSCREEN -> VELLUM_TEST_OFFSCREEN and PULP_TEST_SHOW_WINDOWS -> VELLUM_TEST_SHOW_WINDOWS. The bytes are Pulp main f93601aef1 put through the transfer rename plus that respelling."
-    },
-    {
-      "framework_path": "framework/core/runtime/include/vellum/runtime/reload_capabilities.hpp",
-      "change": "added",
-      "target": null,
-      "origin": "native",
-      "pulp_path": null,
-      "pulp_commits": [],
-      "framework_blob": null,
-      "reason": "Pulp's reload capability flags, which the Linux and Windows foundation and view-script closures list, with one comment that named Pulp's dev-bridge exec CMake option reworded to name the build option generically. The bytes are Pulp main f93601aef1 put through the transfer rename plus that comment."
-    },
-    {
-      "framework_path": "framework/core/runtime/include/vellum/runtime/reload_autocaps.hpp",
-      "change": "added",
-      "target": null,
+      "framework_path": "framework/core/platform/src/alert.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
       "origin": "pulp",
-      "pulp_path": "core/runtime/include/pulp/runtime/reload_autocaps.hpp",
+      "pulp_path": "core/platform/src/alert.cpp",
       "pulp_commits": [
-        "9d22f24c1b82ec8c710912f9ed9c4d916e4cb684"
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
       ],
-      "framework_blob": "dacec488bc3550798f79d1c41e17264aa066e8ba",
-      "reason": "Reload capability defaults the Linux and Windows foundation closures list."
-    },
-    {
-      "framework_path": "framework/core/runtime/include/vellum/runtime/plugin_instance_hooks.hpp",
-      "change": "added",
-      "target": null,
-      "origin": "native",
-      "pulp_path": null,
-      "pulp_commits": [],
       "framework_blob": null,
-      "reason": "Pulp's plug-in instance hook declarations, with two comments that listed plug-in format names reworded to say format adapter. The bytes are Pulp main f93601aef1 put through the transfer rename plus those comments."
-    },
-    {
-      "framework_path": "framework/core/runtime/src/plugin_instance_hook_table.hpp",
-      "change": "added",
-      "target": null,
-      "origin": "pulp",
-      "pulp_path": "core/runtime/src/plugin_instance_hook_table.hpp",
-      "pulp_commits": [
-        "236f6b2bc7ef341092b68fa76da8026f047c9e62"
-      ],
-      "framework_blob": "5feb885fb484fb28c883726a91c7274d1f24f4e8",
-      "reason": "Hook table plugin_instance_hooks.cpp includes."
-    },
-    {
-      "framework_path": "framework/core/runtime/src/plugin_instance_hooks.cpp",
-      "change": "added",
-      "target": "pulp-runtime",
-      "origin": "pulp",
-      "pulp_path": "core/runtime/src/plugin_instance_hooks.cpp",
-      "pulp_commits": [
-        "2d04e54d652d59a5193b13f66139aef349a493ac",
-        "236f6b2bc7ef341092b68fa76da8026f047c9e62"
-      ],
-      "framework_blob": "6568cc1c4c6b5de418c250ab46a4fe327df51f32",
       "platforms": [
         "macos-arm64",
         "linux-x64",
@@ -1533,7 +1478,233 @@
         "windows-x64",
         "windows-arm64"
       ],
-      "reason": "Instance hook registry the runtime unit compiles on every platform, as Pulp's core/runtime/CMakeLists.txt does."
+      "reason": "Compile this source for the linux-x64, linux-arm64, windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/file_dialog_async.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/file_dialog_async.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the linux-x64, linux-arm64, windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/popup_menu_async.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/popup_menu_async.cpp",
+      "pulp_commits": [
+        "ce460ea966064f4496c3a35be28f23ac7845c94c"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the linux-x64, linux-arm64, windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/dialog_session.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/dialog_session.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/open_url.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/open_url.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/platform_dialogs_stub.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_capabilities.cpp",
+      "change": "scoped",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/gpu_capabilities.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
+        "31829c27eeafaface56831aa38c9a7b5c62892c9"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-render target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/render/src/wgsl_compile.cpp",
+      "change": "scoped",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/wgsl_compile.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
+        "31829c27eeafaface56831aa38c9a7b5c62892c9"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-render target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/render/src/wgsl_diagnostics.cpp",
+      "change": "scoped",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/wgsl_diagnostics.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-render target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "change": "added",
+      "framework_blob": null,
+      "framework_path": "framework/core/platform/include/vellum/platform/test_visibility.hpp",
+      "origin": "native",
+      "pulp_commits": [],
+      "pulp_path": null,
+      "reason": "Pulp's test-visibility header, which the Linux and Windows foundation and view-core closures list, with the two environment variables it reads respelled PULP_TEST_OFFSCREEN -> VELLUM_TEST_OFFSCREEN and PULP_TEST_SHOW_WINDOWS -> VELLUM_TEST_SHOW_WINDOWS. The bytes are Pulp main f93601aef1 put through the transfer rename plus that respelling.",
+      "target": null
+    },
+    {
+      "change": "added",
+      "framework_blob": null,
+      "framework_path": "framework/core/runtime/include/vellum/runtime/reload_capabilities.hpp",
+      "origin": "native",
+      "pulp_commits": [],
+      "pulp_path": null,
+      "reason": "Pulp's reload capability flags, which the Linux and Windows foundation and view-script closures list, with one comment that named Pulp's dev-bridge exec CMake option reworded to name the build option generically. The bytes are Pulp main f93601aef1 put through the transfer rename plus that comment.",
+      "target": null
+    },
+    {
+      "change": "added",
+      "framework_blob": "dacec488bc3550798f79d1c41e17264aa066e8ba",
+      "framework_path": "framework/core/runtime/include/vellum/runtime/reload_autocaps.hpp",
+      "origin": "pulp",
+      "pulp_commits": [
+        "9d22f24c1b82ec8c710912f9ed9c4d916e4cb684"
+      ],
+      "pulp_path": "core/runtime/include/pulp/runtime/reload_autocaps.hpp",
+      "reason": "Reload capability defaults the Linux and Windows foundation closures list.",
+      "target": null
+    },
+    {
+      "change": "added",
+      "framework_blob": null,
+      "framework_path": "framework/core/runtime/include/vellum/runtime/plugin_instance_hooks.hpp",
+      "origin": "native",
+      "pulp_commits": [],
+      "pulp_path": null,
+      "reason": "Pulp's plug-in instance hook declarations, with two comments that listed plug-in format names reworded to say format adapter. The bytes are Pulp main f93601aef1 put through the transfer rename plus those comments.",
+      "target": null
+    },
+    {
+      "change": "added",
+      "framework_blob": "5feb885fb484fb28c883726a91c7274d1f24f4e8",
+      "framework_path": "framework/core/runtime/src/plugin_instance_hook_table.hpp",
+      "origin": "pulp",
+      "pulp_commits": [
+        "236f6b2bc7ef341092b68fa76da8026f047c9e62"
+      ],
+      "pulp_path": "core/runtime/src/plugin_instance_hook_table.hpp",
+      "reason": "Hook table plugin_instance_hooks.cpp includes.",
+      "target": null
+    },
+    {
+      "change": "added",
+      "framework_blob": "6568cc1c4c6b5de418c250ab46a4fe327df51f32",
+      "framework_path": "framework/core/runtime/src/plugin_instance_hooks.cpp",
+      "origin": "pulp",
+      "platforms": [
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "pulp_commits": [
+        "2d04e54d652d59a5193b13f66139aef349a493ac",
+        "236f6b2bc7ef341092b68fa76da8026f047c9e62"
+      ],
+      "pulp_path": "core/runtime/src/plugin_instance_hooks.cpp",
+      "reason": "Instance hook registry the runtime unit compiles on every platform, as Pulp's core/runtime/CMakeLists.txt does.",
+      "target": "pulp-runtime"
     }
   ]
 }

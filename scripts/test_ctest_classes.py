@@ -564,7 +564,40 @@ class PullRequestHeadCoverageTest(unittest.TestCase):
         step = workflow.split(PR_HEAD_STEP, 1)[1].split("\n      - name: ", 1)[0]
         self.assertIn("if: github.event_name == 'pull_request'", step)
         self.assertIn("git fetch --no-tags origin main", step)
-        self.assertIn("git merge --no-commit --no-ff origin/main", step)
+        self.assertIn("git -c user.name=vellum-ci -c user.email=vellum-ci@users.noreply.github.com merge --no-commit --no-ff origin/main", step)
+
+    def test_merge_main_step_runs_on_a_runner_with_no_git_identity(self) -> None:
+        # A real (non-fast-forward) merge needs a committer identity even with --no-commit; a runner has none, so
+        # the step died with exit 128 "empty ident name" on a PR whose base was not main.
+        step = PRODUCT_WORKFLOW.read_text(encoding="utf-8").split(PR_HEAD_STEP, 1)[1].split("\n      - name: ", 1)[0]
+        command = step.split("run: |\n", 1)[1]
+        command = "\n".join(line.strip() for line in command.splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            clean = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_AUTHOR", "GIT_COMMITTER", "EMAIL"))}
+            clean.update(HOME=str(home), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+            def git(cwd: Path, *args: str, ident: bool = False) -> None:
+                prefix = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"] if ident else []
+                subprocess.run(["git", *prefix, *args], cwd=cwd, env=clean, check=True, capture_output=True)
+
+            origin = Path(tmp) / "origin"
+            git(Path(tmp), "init", "-q", "-b", "main", str(origin))
+            git(origin, "commit", "-q", "--allow-empty", "-m", "base", ident=True)
+            clone = Path(tmp) / "clone"
+            git(Path(tmp), "clone", "-q", str(origin), str(clone))
+            git(clone, "checkout", "-q", "-b", "feature")
+            (clone / "f.txt").write_text("f\n", encoding="utf-8")
+            git(clone, "add", "f.txt")
+            git(clone, "commit", "-q", "-m", "f", ident=True)
+            (origin / "m.txt").write_text("m\n", encoding="utf-8")
+            git(origin, "add", "m.txt")
+            git(origin, "commit", "-q", "-m", "m", ident=True)
+            done = subprocess.run(["bash", "-ec", command], cwd=clone, env=clean, capture_output=True, text=True,
+                                  encoding="utf-8", check=False)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue((clone / "m.txt").exists())
 
     def test_fixture_pr_head_requires_coverage_and_revert_restores_failure(self) -> None:
         document = {
