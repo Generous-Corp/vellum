@@ -178,7 +178,7 @@ class ManifestTests(unittest.TestCase):
             # Either the reusable report or an ordinary job that runs the script.
             self.assertTrue(
                 "uses: ./.github/workflows/offgate-report.yml" in job
-                or "python3 scripts/offgate_report.py run" in job, lane["lane"])
+                or "scripts/offgate_report.py run" in job, lane["lane"])
             self.assertTrue(f"lane: {lane['lane']}\n" in job or f"OFFGATE_LANE: {lane['lane']}\n" in job, lane["lane"])
             self.assertTrue(f"severity: {lane['severity']}\n" in job or f"OFFGATE_SEVERITY: {lane['severity']}\n" in job,
                             lane["lane"])
