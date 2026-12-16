@@ -894,7 +894,7 @@ def validate(
         # A GPU + mirror SDK has no native application to install and drive.
         with tempfile.TemporaryDirectory(prefix="vellum-sterile-consumer-") as temporary_text:
             return validate_gpu_mirror_sdk(verification, archive, Path(temporary_text), view_audio_archive,
-                                           forbid_path)
+                                           forbid_path, require_gpu_claims)
     if require_gpu_claims:
         missing = missing_release_claims(verification.get("claims"))
         if missing:

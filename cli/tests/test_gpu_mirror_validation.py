@@ -11,6 +11,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 VALIDATOR = REPO / "scripts/validate_installed_sdk.py"
@@ -163,6 +164,61 @@ class GpuMirrorValidation(unittest.TestCase):
             self.assertEqual(probe[3:], [str(sdk / "lib/libvellum-gpu.dylib"),
                                          str(sdk / "lib/libvellum-skia-dawn-provider.dylib"),
                                          str(sdk / "mirror/lib/libvellum-mirror-canvas.dylib")])
+
+
+class GpuMirrorReleaseReceipt(unittest.TestCase):
+    """The receipt a GPU + mirror SDK's release validation writes is the one the release verifier accepts."""
+
+    def produce(self, root: Path, target: str):
+        (root / "archive").mkdir()
+        archive = gpu_archive(root / "archive", target, files=MIRROR_FILES)
+        verification = verification_of(archive)
+        consumer = runpy.run_path(str(CONSUMER))
+        FakeToolchain().install(consumer["validate_installed_mirror"].__globals__)
+        matrix = consumer["assess_sdk"].__globals__
+        mirrors = []
+        # The fixture archive keeps its own name and the fake toolchain proves no
+        # inertness; the darwin release tests cover both. The schema, fields,
+        # check set and profile claims here are the producer's and verifier's own.
+        with mock.patch.dict(matrix, archives=lambda version, platform: (verification["artifact"],),
+                             check_mirror=mirrors.append):
+            (root / "work").mkdir()
+            receipt = consumer["validate_gpu_mirror_sdk"](verification, archive, root / "work",
+                                                          require_release_claims=True)
+            mirrors.clear()
+
+            def verify(record: dict, platform: str = target, artifact: bool = True) -> None:
+                # As verify_sdk_receipts does: the schema comes from the platform's profile.
+                if artifact:
+                    matrix["assess_sdk"](verification, matrix["RECEIPTS"][0][1], verification["sha256"],
+                                         verification["framework_version"], platform,
+                                         verification["source_commit"])
+                matrix["assess_sdk"](record, matrix["installed_receipt_schema"](platform), verification["sha256"],
+                                     verification["framework_version"], platform, verification["source_commit"],
+                                     verification)
+            yield receipt, verify, mirrors
+
+    def test_the_release_verifier_accepts_the_gpu_mirror_receipt(self):
+        for target in ("linux-x64", "windows-x64"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
+                for receipt, verify, mirrors in self.produce(Path(temporary), target):
+                    verify(receipt)
+                    self.assertEqual(mirrors, [receipt["mirror"]])
+
+    def test_the_release_verifier_refuses_a_receipt_outside_the_gpu_mirror_contract(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            for receipt, verify, _ in self.produce(Path(temporary), "linux-x64"):
+                checks = dict(receipt["checks"])
+                checks.pop("installed_mirror_consumer")
+                for record, platform, message in (
+                        ({**receipt, "checks": checks}, "linux-x64", "incomplete installed checks"),
+                        ({**receipt, "rmlui": {"consumer_ran": True}}, "linux-x64", "fields differ"),
+                        ({**receipt, "schema": "vellum.installed-sdk-validation.v1"}, "linux-x64", "differs"),
+                        # The native application SDK's verifier never takes the GPU + mirror receipt.
+                        (receipt, "darwin-arm64", "fields differ from the producer")):
+                    with self.subTest(message=message, platform=platform), \
+                            self.assertRaisesRegex(ValueError, message):
+                        verify(record, platform, artifact=platform == "linux-x64")
 
 
 class ValidatorDispatch(unittest.TestCase):

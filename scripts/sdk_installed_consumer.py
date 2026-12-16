@@ -25,7 +25,9 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from install_core import RUNTIME_IMAGES_MANIFEST, extract_archive, runtime_images  # noqa: E402
-from sdk_release_matrix import read_json  # noqa: E402
+from sdk_release_matrix import (  # noqa: E402
+    GPU_MIRROR_SCHEMA, RECEIPTS, assess_sdk, claimed_application_commands, read_json,
+)
 
 REPO = SCRIPT_DIR.parents[0]
 SUPPORT_ROOT = (
@@ -33,7 +35,6 @@ SUPPORT_ROOT = (
     if (SCRIPT_DIR / "sterile-support").is_dir()
     else REPO
 )
-GPU_MIRROR_SCHEMA = "vellum.installed-gpu-mirror-sdk-validation.v1"
 # The GPU frontend image the provider topology probe compares with the
 # provider, by operating system. The probe reads Mach-O symbol tables and
 # dyld fixups (nm -m, dyld_info), so it runs only where those exist.
@@ -173,7 +174,8 @@ def validate_installed_mirror(
 
 def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
                             view_audio_archive: Path | None = None,
-                            forbid_path: Path | None = None) -> dict[str, object]:
+                            forbid_path: Path | None = None,
+                            require_release_claims: bool = False) -> dict[str, object]:
     """Validate a verified GPU + mirror SDK through its installed CMake consumers.
 
     The installer core extracts the archive it verified (and re-verifies it
@@ -181,16 +183,19 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     needed. The SDK must claim the GPU renderer and nothing of the native or
     web application, and its relocatable CMake package must export
     Vellum::Gpu. The minimal scene consumer and the mirror's consumer build
-    and run against it.
+    and run against it. A release run also holds the artifact and this
+    receipt to the release verifier's contract for the GPU + mirror profile.
     """
 
     claims = verification["claims"]
     if claims["gpu_renderer"] is not True:
         raise ValidationError("a GPU + mirror SDK must claim the GPU renderer")
-    if claimed := sorted(f"targets.{name}.commands.{command}"
-                         for name in ("macos", "web")
-                         for command, value in claims["targets"][name]["commands"].items() if value):
+    if claimed := claimed_application_commands(claims):
         raise ValidationError(f"a GPU + mirror SDK claims application commands it does not carry: {claimed}")
+    coordinates = (verification.get("sha256"), verification.get("framework_version"), verification.get("target"),
+                   verification.get("source_commit"))
+    if require_release_claims:
+        assess_sdk(verification, RECEIPTS[0][1], *coordinates)
     extracted = root / "extracted"
     extracted.mkdir()
     extract_archive(archive, extracted, verification["sha256"])
@@ -229,7 +234,7 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     if not all(passed is True for passed in checks.values()):
         failed = sorted(name for name, passed in checks.items() if passed is not True)
         raise ValidationError(f"installed GPU + mirror SDK validation checks failed: {failed}")
-    return {
+    receipt = {
         "schema": GPU_MIRROR_SCHEMA,
         "ok": True,
         **{key: verification[key] for key in ("artifact", "framework_version", "cli_version",
@@ -238,3 +243,6 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
         "checks": checks,
         "mirror": mirror,
     }
+    if require_release_claims:
+        assess_sdk(receipt, GPU_MIRROR_SCHEMA, *coordinates, verification)
+    return receipt

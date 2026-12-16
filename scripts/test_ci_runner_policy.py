@@ -4174,9 +4174,9 @@ class ReleaseShapeTests(unittest.TestCase):
             "schema": "vellum.trusted-release-source.v1", "source_run_id": 1,
             "release_tag": self.tag, "source_commit": self.commit, "tag_object_sha": "c" * 40,
         }))
-        shutil.copyfile(ROOT / "scripts/sdk_release_matrix.py", self.repo / "scripts/sdk_release_matrix.py")
-        mirror_dir = self.repo / "tools/mirror"
-        mirror_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("sdk_release_matrix.py", "sdk_target_profile.py"):
+            shutil.copyfile(ROOT / "scripts" / name, self.repo / "scripts" / name)
+        (mirror_dir := self.repo / "tools/mirror").mkdir(parents=True, exist_ok=True)
         for name in ("verify_mirror_inertness.py", "nm_symbols.py", "rtti_ownership.py",
                      "fetch_view_audio_archive.py", "retrying_download.py"):
             shutil.copyfile(ROOT / "tools/mirror" / name, mirror_dir / name)
