@@ -3493,7 +3493,7 @@ private:
                 ++recorded;
             }
             canvas->restoreToCount(saved);
-            std::fprintf(stderr, "FULLDRAW commands=%zu recorded=%zu full=%d bg=%08x\n", commands.size(), recorded, full ? 1 : 0, static_cast<unsigned>(sk_color(scene.background)));
+            std::fprintf(stderr, "FULLDRAW commands=%zu recorded=%zu full=%d bg=%08x\n", commands.size(), recorded, full ? 1 : 0, static_cast<unsigned>(static_cast<SkColor>(sk_color(scene.background).toSkColor())));
             stats.paint_commands_recorded = recorded + layer_commands_recorded;
             stats.paint_command_draws = recorded;
         } else if (!rects.empty()) {
