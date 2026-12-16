@@ -144,12 +144,14 @@ jobs:
               || { echo "::error::$option must be $WINDOWS_MIRROR_GPU"; exit 1; }
           done
 
-      - name: Diagnose runtime library
+      - name: Diagnose Skia headers
         shell: bash
         run: |
-          grep -n "MSVC_RUNTIME\|CMAKE_CXX_FLAGS" build-windows/CMakeCache.txt || true
-          grep -rho "<RuntimeLibrary>[A-Za-z]*" build-windows --include=vellum-foundation.vcxproj | sort | uniq -c || true
-          grep -rn "MSVC_RUNTIME_LIBRARY" --include=CMakeLists.txt --include=*.cmake . 2>/dev/null | grep -v "^./build-windows/CMakeFiles" | head -20 || true
+          root=build-windows/_deps/vellum-skia
+          echo "== ports headers"; ls "$root"/include/ports 2>/dev/null | grep -i "win\|direct" || true
+          echo "== DirectWrite symbol"; grep -rn "SkFontMgr_New_DirectWrite" "$root"/include | head -5 || true
+          echo "== SkFontMgr_directwrite.h anywhere"; find "$root" -iname "SkFontMgr_directwrite.h" | head -3
+          echo "== SkTypeface_win.h"; grep -n "SkFontMgr\|SK_API" "$root"/include/ports/SkTypeface_win.h | head -10 || true
 
       - name: Build
         shell: bash
