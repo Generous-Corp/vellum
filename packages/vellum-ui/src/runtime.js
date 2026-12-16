@@ -392,7 +392,10 @@ function validateBoxShadow(value, path) {
 
 function validateBoxShadowEntry(value, path) {
     const shadow = paintStyleObject(
-        value, path, ['offsetX', 'offsetY', 'blurRadius', 'spreadRadius', 'color']);
+        value, path, ['offsetX', 'offsetY', 'blurRadius', 'spreadRadius', 'color', 'inset']);
+    if (shadow.inset !== undefined && typeof shadow.inset !== 'boolean') {
+        throw new TypeError(`${path}.inset must be a boolean`);
+    }
     for (const name of ['offsetX', 'offsetY']) {
         finitePaintNumber(shadow[name], `${path}.${name}`, { optional: true });
     }
