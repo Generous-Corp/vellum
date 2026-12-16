@@ -569,23 +569,6 @@ class PlatformScopeTest(unittest.TestCase):
         v1 = json.dumps({"schema": fp.UNITS_SCHEMA_V1, "targets": [target]})
         self.assertTrue(any("needs schema" in e for e in fp.parse_units(v1)[1]))
 
-class RawPtrShimDeclaredOnceTest(unittest.TestCase):
-    """A type the shim defines and its test uses must be declared in exactly one place (ODR)."""
-
-    def test_shim_types_are_declared_only_in_the_shared_header(self) -> None:
-        import re
-        import subprocess
-        root = HERE.parent.parent
-        names = subprocess.run(["git", "ls-files", "framework", "tools/framework-tests"], cwd=root,
-                               capture_output=True, text=True, check=True).stdout.split()
-        pattern = re.compile(r"^\s*(?:class|struct)\s+(?:PartitionAddressSpace|RawPtrBackupRefImpl)\b[^;]*$",
-                             re.MULTILINE)
-        header = "framework/core/canvas/src/skia_chromium_raw_ptr_compat.hpp"
-        declaring = [n for n in names if n.endswith((".cpp", ".hpp", ".h"))
-                     and (root / n).is_file() and pattern.search((root / n).read_text(errors="replace"))]
-        self.assertEqual(declaring, [header], declaring)
-
-
 class ShippedLedgerScopeTest(unittest.TestCase):
     """The committed ledger compiles each view-script source on every platform that builds the target."""
 
@@ -661,17 +644,6 @@ class CheckedInLedgerTargetsTest(unittest.TestCase):
                          [f"windows-x64: {self.SRC} -> only-on-linux"])
         declared[0]["platforms"] = ["windows-x64"]
         self.assertEqual(unplannable_rows(rows, scope, closures, declared), [])
-
-    def test_shared_header_declares_the_specializations_the_shim_defines(self) -> None:
-        import re
-        root = HERE.parent.parent / "framework/core/canvas/src"
-        header = (root / "skia_chromium_raw_ptr_compat.hpp").read_text()
-        shim = (root / "skia_chromium_raw_ptr_compat.cpp").read_text()
-        spec = re.compile(r"template\s*<\s*>\s*void\s+RawPtrBackupRefImpl<false>::(\w+)\s*\(")
-        defined = set(spec.findall(shim))
-        self.assertEqual(defined, {"AcquireInternal", "ReleaseInternal"})
-        # Declared before any use: every translation unit that includes the header sees them.
-        self.assertEqual(set(spec.findall(header)), defined)
 
 
 if __name__ == "__main__":

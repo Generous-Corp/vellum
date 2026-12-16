@@ -1787,30 +1787,6 @@
       "pulp_path": "core/platform/src/popup_window_stub.cpp",
       "reason": "Popup window fallback the platform unit compiles on macOS. Scoped to macOS, the only platform with a MainThreadScope backend; Linux and Windows follow when their main-thread backend lands.",
       "target": "pulp-platform"
-    },
-    {
-      "change": "added",
-      "framework_blob": null,
-      "framework_path": "framework/core/canvas/src/skia_chromium_raw_ptr_compat.hpp",
-      "origin": "native",
-      "pulp_commits": [],
-      "pulp_path": null,
-      "reason": "The single declaration of the raw_ptr shim types, included by the shim and by its test so both see one layout.",
-      "target": null
-    },
-    {
-      "change": "added",
-      "framework_blob": null,
-      "framework_path": "framework/core/canvas/src/skia_chromium_raw_ptr_compat.cpp",
-      "origin": "native",
-      "platforms": [
-        "windows-x64",
-        "windows-arm64"
-      ],
-      "pulp_commits": [],
-      "pulp_path": null,
-      "reason": "Chromium raw_ptr compatibility shim the Windows GPU device closure compiles; it defines the members of the types declared once in skia_chromium_raw_ptr_compat.hpp.",
-      "target": "vellum-skia-chromium-raw-ptr-compat"
     }
   ]
 }

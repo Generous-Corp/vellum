@@ -129,16 +129,6 @@ vellum_add_direct_framework_test(event-stubs-contract
     FRAMEWORK_SOURCES framework/core/events/src/message_loop_pump_stub.cpp
                       framework/core/events/src/plugin_main_thread_stub.cpp)
 
-# The Skia raw_ptr shim defines its symbols only on 64-bit Linux, Android and
-# Windows; the test references each one, so a removed symbol fails the link.
-if(NOT APPLE)
-    vellum_add_direct_framework_test(skia-raw-ptr-compat
-        SOURCE skia_raw_ptr_compat_test.cpp
-        FRAMEWORK_SOURCES framework/core/canvas/src/skia_chromium_raw_ptr_compat.cpp)
-else()
-    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES skia_raw_ptr_compat_test.cpp)
-endif()
-
 # The no-popup stub needs a main-thread scope, which only the Apple backend
 # provides in this tree.
 if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
