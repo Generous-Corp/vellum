@@ -35,12 +35,19 @@ QUEUE_REF = re.compile(r"^refs/heads/gh-readonly-queue/main/pr-[1-9][0-9]*-([0-9
 QUEUE_BRANCH = re.compile(r"^gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}$")
 PROOF_JOB = "gpu-macos-arm64"
 DECIDE_JOB = "decide"
+ORDER_STEP = "Queue behind the entry ahead"
+# How far past entries that only report (they need no Mac) a wait looks.
+MAX_HOPS = 4
 
 Api = Callable[[str], Any]
 
 
 class Ambiguous(Exception):
     """An answer this script does not expect; the proof proceeds at once."""
+
+
+class OutOfTime(Exception):
+    """The wait's budget ran out before the next read."""
 
 
 def queue_base(ref: str) -> str | None:
@@ -51,43 +58,71 @@ def queue_base(ref: str) -> str | None:
 
 def predecessor_run(api: Api, *, repository: str, base: str) -> dict[str, Any] | None:
     """The merge_group run of this workflow whose head is `base`, None when
-    there is none yet. More than one is unexpected and raises Ambiguous."""
+    there is none yet. A malformed record or more than one match raises
+    Ambiguous."""
     answer = api(f"repos/{repository}/actions/workflows/gpu-macos.yml/runs"
                  f"?event=merge_group&head_sha={base}&per_page=20")
     runs = answer.get("workflow_runs") if isinstance(answer, dict) else None
     if not isinstance(runs, list):
         raise Ambiguous("the run list has an unexpected form")
-    found = {run["id"]: run for run in runs
-             if isinstance(run, dict) and type(run.get("id")) is int
-             and run.get("head_sha") == base
-             and run.get("event") == "merge_group"
-             and run.get("path") == WORKFLOW_PATH
-             and (run.get("repository") or {}).get("full_name") == repository
-             and isinstance(run.get("head_branch"), str)
-             and QUEUE_BRANCH.fullmatch(run["head_branch"])}
+    found = {}
+    for run in runs:
+        if not (isinstance(run, dict) and type(run.get("id")) is int
+                and all(isinstance(run.get(key), str)
+                        for key in ("head_sha", "head_branch", "event", "path", "status"))
+                and isinstance(run.get("repository"), dict)):
+            raise Ambiguous("a run record has an unexpected form")
+        if (run["head_sha"] == base and run["event"] == "merge_group"
+                and run["path"] == WORKFLOW_PATH
+                and run["repository"].get("full_name") == repository
+                and QUEUE_BRANCH.fullmatch(run["head_branch"])):
+            found[run["id"]] = run
     if len(found) > 1:
         raise Ambiguous(f"{len(found)} merge-group runs name {base}")
     return next(iter(found.values()), None)
 
 
-def predecessor_queued(api: Api, *, repository: str, run: dict[str, Any]) -> bool:
-    """True once the run ahead has queued its proof, or can no longer queue it."""
-    if run.get("status") == "completed":
-        return True
+def run_jobs(api: Api, *, repository: str, run: dict[str, Any]) -> dict[str, dict[str, Any]]:
     answer = api(f"repos/{repository}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100")
     jobs = answer.get("jobs") if isinstance(answer, dict) else None
-    if not isinstance(jobs, list):
+    if not isinstance(jobs, list) or not all(
+            isinstance(job, dict) and isinstance(job.get("name"), str) for job in jobs):
         raise Ambiguous("the job list has an unexpected form")
-    for job in jobs:
-        if not isinstance(job, dict):
-            raise Ambiguous("a job has an unexpected form")
-        # The proof job is created when decide completes; either one present
-        # and settled means the proof ahead is already in the runner queue.
-        if job.get("name") == PROOF_JOB:
-            return True
-        if job.get("name") == DECIDE_JOB and job.get("status") == "completed":
-            return True
-    return False
+    return {job["name"]: job for job in jobs}
+
+
+def only_reports(decide: dict[str, Any]) -> bool:
+    """True when the run ahead's decide succeeded with its wait skipped: that
+    entry reports a reused or unaffected proof and needs no Mac."""
+    steps = decide.get("steps")
+    if decide.get("conclusion") != "success" or not isinstance(steps, list):
+        return False
+    return any(isinstance(step, dict) and step.get("name") == ORDER_STEP
+               and step.get("conclusion") == "skipped" for step in steps)
+
+
+def ahead_queued(api: Api, *, repository: str, base: str, landed: Callable[[str], bool],
+                 known: dict[str, dict[str, Any]]) -> tuple[bool, str]:
+    """Whether the nearest entry ahead that needs a Mac has queued its proof.
+    An entry that only reports is passed over for the one ahead of it."""
+    for _hop in range(MAX_HOPS + 1):
+        # A run once found is not looked up again; its jobs are read each time.
+        run = known.get(base) or predecessor_run(api, repository=repository, base=base)
+        if run is None:
+            return False, f"a run for {base}"
+        known[base] = run
+        jobs = run_jobs(api, repository=repository, run=run)
+        decide = jobs.get(DECIDE_JOB)
+        if decide is None or decide.get("status") != "completed":
+            # The proof job is created when decide completes; either one
+            # settled means the proof ahead is already in the runner queue.
+            return PROOF_JOB in jobs or run["status"] == "completed", f"run {run['id']}"
+        if not only_reports(decide):
+            return True, f"run {run['id']}"
+        base = queue_base(f"refs/heads/{run['head_branch']}") or ""
+        if landed(base):
+            return True, f"run {run['id']}"
+    return True, f"run {run['id']}"
 
 
 def wait_for_predecessor(api: Api, *, repository: str, ref: str, event_base: str,
@@ -103,23 +138,32 @@ def wait_for_predecessor(api: Api, *, repository: str, ref: str, event_base: str
     if event_base and event_base != base:
         print(f"::warning::the event names base {event_base}, the ref {base}; the proof queues now")
         return "ambiguous"
+    ahead = f"a run for {base}"
     try:
         if landed(base):
             print(f"base {base} is in main: this entry is the head; the proof queues now")
             return "head"
         deadline = clock() + max_wait
-        run = None
+
+        def budgeted(path: str) -> Any:
+            # Every read first checks the budget, which reads themselves spend.
+            if clock() >= deadline:
+                raise OutOfTime
+            return api(path)
+
+        known: dict[str, dict[str, Any]] = {}
         while True:
-            if run is None:
-                run = predecessor_run(api, repository=repository, base=base)
-            if run is not None and predecessor_queued(api, repository=repository, run=run):
-                print(f"the entry ahead (run {run['id']}) has queued its proof; this proof queues now")
+            ready, ahead = ahead_queued(budgeted, repository=repository, base=base,
+                                        landed=landed, known=known)
+            if ready:
+                print(f"the entry ahead ({ahead}) has queued its proof; this proof queues now")
                 return "ready"
             if clock() + interval > deadline:
-                ahead = f"run {run['id']}" if run else f"a run for {base}"
-                print(f"::notice::waited {max_wait:.0f}s for {ahead} to queue its proof; this proof queues now")
-                return "timeout"
+                raise OutOfTime
             sleep(interval)
+    except OutOfTime:
+        print(f"::notice::waited {max_wait:.0f}s for {ahead} to queue its proof; this proof queues now")
+        return "timeout"
     except Ambiguous as error:
         print(f"::warning::{error}; the proof queues now")
         return "ambiguous"
