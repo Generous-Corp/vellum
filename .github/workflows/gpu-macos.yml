@@ -438,8 +438,9 @@ jobs:
       # merged tree before main moves. A GPU defect only the full proof catches
       # ejects its queue group instead of failing the pull request. The pull
       # request runs the full proof now only when the repository variable
-      # VELLUM_PR_GPU_PROOF is `full` (the rollback) or it carries the
-      # `gpu-proof` label; an unreadable label list also runs it.
+      # VELLUM_PR_GPU_PROOF is `full` (the rollback), it carries the
+      # `gpu-proof` label (an unreadable label list counts), or the base's
+      # classifier says it changes the proof's control path.
       - name: Choose the pull-request proof depth
         id: depth
         if: github.event_name == 'pull_request' && steps.classify.outputs.unaffected != 'true'
@@ -463,6 +464,22 @@ jobs:
               labels="gpu-proof"
             if printf '%s\n' "$labels" | grep -qx 'gpu-proof'; then
               reason="the pull request asks for the early full proof (gpu-proof label)"
+            fi
+          fi
+          if [ -z "$reason" ]; then
+            # A change to the proof's own control path takes the full proof,
+            # judged by the base's classifier and its list, never the change's.
+            base="$GITHUB_SHA^1"
+            classifier="$RUNNER_TEMP/base-control-classify-gpu-proof.py"
+            verdict=""
+            if git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
+               git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/depth-paths" &&
+               answer="$(python3 -I "$classifier" --control-path --files0-from "$RUNNER_TEMP/depth-paths")"; then
+              # Only a classifier that exited 0 gives a verdict.
+              verdict="$answer"
+            fi
+            if [ "$verdict" != cheap ]; then
+              reason="the base's classifier says: ${verdict:-unavailable}"
             fi
           fi
           if [ -n "$reason" ]; then
@@ -907,7 +924,8 @@ jobs:
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
         run: bash scripts/background_lane.sh join release-source
 
-      # The cheap lane may stand in for the full proof only on a pull request.
+      # The cheap lane may stand in for the full proof only on a pull request
+      # that leaves the proof's control path alone, re-derived from the base.
       # The merge group still proves the full GPU proof on the merged tree.
       - name: Prove the cheap lane was allowed
         if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
@@ -916,6 +934,14 @@ jobs:
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             echo "::error::a $GITHUB_EVENT_NAME run may not take the cheap lane"; exit 1
+          fi
+          guard="$RUNNER_TEMP/guard-control-classify-gpu-proof.py"
+          git show "$GITHUB_SHA^1:scripts/classify_gpu_proof.py" > "$guard"
+          git diff --name-only -z --no-renames "$GITHUB_SHA^1" "$GITHUB_SHA" > "$RUNNER_TEMP/guard-control-paths"
+          verdict="$(python3 -I "$guard" --control-path --files0-from "$RUNNER_TEMP/guard-control-paths")"
+          if [ "$verdict" != cheap ]; then
+            echo "::error::the cheap lane ran, but the base's classifier says: $verdict"
+            exit 1
           fi
 
       - name: Build the release GPU slice

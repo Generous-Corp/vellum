@@ -593,30 +593,60 @@ class CheapLaneStepTests(StepHarness):
         self.assertIn("can only be proved on a GPU", reason)
         self.assert_cheap(self.merge({path: '{"v": 2}\n'}))
 
-    def test_every_change_takes_the_cheap_lane(self) -> None:
+    def assert_full(self, sha: str) -> None:
+        result, output = self.run_depth(sha)
+        self.assertEqual(output, "", result.stdout + result.stderr)
+        self.assertIn("Running the full GPU proof now", result.stdout)
+        guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
+        self.assertNotEqual(guard.returncode, 0)
+
+    def fresh_merge(self, files: dict[str, str]) -> str:
+        subprocess.run(["git", "-C", str(self.root), "branch", "-q", "-D", "topic"], capture_output=True)
+        return self.merge(files)
+
+    def test_every_change_off_the_control_path_takes_the_cheap_lane(self) -> None:
         # Each of these ran the early full proof when the step asked the base's
-        # classifier: a GPU source, the classifier itself, a new framework test,
-        # and the workflow.
+        # --early-proof: a GPU source and a new framework test.
         for label, files in (
             ("gpu source", {SDK: "int changed;\n"}),
-            ("classifier", {"scripts/classify_gpu_proof.py": SCRIPT.read_text() + "\n# edit\n"}),
             ("new framework test", {"tools/framework-tests/brand_new_test.cpp": "int t() { return 0; }\n"}),
-            ("workflow", {".github/workflows/gpu-macos.yml": self.text + "\n# edit\n"}),
         ):
             with self.subTest(change=label):
-                subprocess.run(["git", "-C", str(self.root), "branch", "-q", "-D", "topic"],
-                               capture_output=True)
-                self.assert_cheap(self.merge(files))
+                self.assert_cheap(self.fresh_merge(files))
 
-    def test_the_depth_step_no_longer_runs_the_base_classifier(self) -> None:
-        # A base classifier that fails, or a base without a class manifest,
-        # used to force the full proof; the step reads neither now.
-        self.write("scripts/classify_gpu_proof.py", "import sys\nprint('early')\nsys.exit(1)\n")
+    def test_a_control_path_change_takes_the_full_proof_and_the_guard_refuses_cheap(self) -> None:
+        for path in ("scripts/ctest_classes.json", "scripts/select_reusable_gpu_proof.py",
+                     "scripts/ctest_selection.py"):
+            with self.subTest(path=path):
+                self.assert_full(self.fresh_merge({path: "# edit\n"}))
+        sha = self.fresh_merge({".github/workflows/gpu-macos.yml": self.text + "\n# edit\n"})
+        self.assert_full(sha)
+        self.assertIn("the base's classifier says: control", self.run_depth(sha)[0].stdout)
+
+    def test_the_control_path_list_comes_from_the_base(self) -> None:
+        # The change empties its own copy of the list and edits the workflow;
+        # the base's copy still sends it to the full proof.
+        emptied = re.sub(r"CONTROL_PATHS = \((?:.|\n)*?\n\)\n", "CONTROL_PATHS = ()\n", SCRIPT.read_text())
+        self.assertNotEqual(emptied, SCRIPT.read_text())
+        self.assert_full(self.fresh_merge({"scripts/classify_gpu_proof.py": emptied,
+                                           ".github/workflows/gpu-macos.yml": self.text + "\n# edit\n"}))
+
+    def test_a_base_classifier_without_a_verdict_takes_the_full_proof(self) -> None:
+        # A failing base classifier, or one from before --control-path (exit 2),
+        # gives no verdict, so the step runs the full proof.
+        for label, body in (("fails", "import sys\nprint('cheap')\nsys.exit(1)\n"),
+                            ("no flag", "import sys\nsys.exit(2)\n")):
+            with self.subTest(base=label):
+                self.write("scripts/classify_gpu_proof.py", body)
+                self.commit(label)
+                result, output = self.run_depth(self.fresh_merge({"docs/note.md": label + "\n"}))
+                self.assertEqual(output, "", result.stdout + result.stderr)
+                self.assertIn("unavailable", result.stdout)
+
+    def test_a_base_without_a_class_manifest_still_takes_the_cheap_lane(self) -> None:
         self.git("rm", "-q", "scripts/ctest_classes.json")
-        self.commit("failing classifier, no manifest")
+        self.commit("no manifest")
         self.assert_cheap(self.merge({"docs/note.md": "x\n"}))
-        self.assertNotIn("classify_gpu_proof", step_script(self.text, DEPTH_STEP))
-        self.assertNotIn("classify_gpu_proof", step_script(self.text, CHEAP_GUARD_STEP))
 
     def test_output_from_a_failed_classifier_never_skips_the_proof(self) -> None:
         # A base classifier that prints the skip verdict and then fails: the

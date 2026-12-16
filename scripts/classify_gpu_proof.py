@@ -15,6 +15,12 @@ for a test only the GPU lane runs, or the list is empty or malformed, and
 `cheap` otherwise. A base without this flag exits 2, which the workflow reads as
 `early`. The merge group runs the full proof whatever this says.
 
+With --control-path it prints `control` when any changed path is part of the
+GPU proof's own control path (CONTROL_PATHS: the workflow, this classifier,
+the test class manifest and the scripts that select or reuse a proof), or the
+list is empty or malformed, and `cheap` otherwise. The workflow runs the base's
+copy, so a pull request cannot shrink the list that sends it to the full proof.
+
 The proof is required unless every changed path is observatory evidence that
 nothing the proof runs reads: the cursor, the generated reports, and event
 records under provenance/pulp-observatory/. The receiver's coalesced evidence
@@ -56,6 +62,31 @@ ALWAYS_EARLY = (
     re.compile(r"scripts/classify_gpu_proof\.py"),
     re.compile(r"scripts/test_classify_gpu_proof\.py"),
 )
+
+
+# A pull request that changes what decides or guards the proof depth takes
+# the full proof, judged by the base's copy of this list.
+CONTROL_PATHS = (
+    re.compile(r"\.github/workflows/gpu-macos\.yml"),
+    re.compile(r"scripts/classify_gpu_proof\.py"),
+    re.compile(r"scripts/test_classify_gpu_proof\.py"),
+    re.compile(r"scripts/ctest_classes\.json"),
+    re.compile(r"scripts/ctest_selection\.py"),
+    re.compile(r"scripts/select_reusable_gpu_proof\.py"),
+    re.compile(r"scripts/select_reusable_merge_group_proof\.py"),
+)
+
+
+def control_path(paths: list[str]) -> tuple[bool, str]:
+    """Return (control, reason): whether a change touches the proof's control path."""
+    if not paths:
+        return True, "no changed paths were supplied"
+    for path in paths:
+        if not path or path.startswith("/") or ".." in path.split("/"):
+            return True, f"unexpected path {path!r}"
+        if any(rule.fullmatch(path) for rule in CONTROL_PATHS):
+            return True, f"{path} is on the GPU proof's control path"
+    return False, f"none of the {len(paths)} changed paths is on the control path"
 
 
 def classify(paths: list[str]) -> tuple[bool, str]:
@@ -198,6 +229,11 @@ def main(argv: list[str] | None = None) -> int:
         help="print `early` or `cheap`: whether a pull request should run the full proof now",
     )
     parser.add_argument(
+        "--control-path",
+        action="store_true",
+        help="print `control` or `cheap`: whether a change touches the proof's control path",
+    )
+    parser.add_argument(
         "--classes-file", type=Path,
         help="the base's scripts/ctest_classes.json, read by --early-proof; a missing or empty file means no cheap lane",
     )
@@ -206,6 +242,11 @@ def main(argv: list[str] | None = None) -> int:
     paths = list(args.paths)
     if args.files0_from is not None:
         paths += [item for item in args.files0_from.read_bytes().decode("utf-8").split("\0") if item]
+    if args.control_path:
+        control, reason = control_path(paths)
+        print(f"classify: {reason}", file=sys.stderr)
+        print("control" if control else "cheap")
+        return 0
     if args.early_proof:
         classes_text = None
         if args.classes_file is not None:

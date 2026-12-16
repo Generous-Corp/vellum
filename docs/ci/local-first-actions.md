@@ -265,6 +265,11 @@ full proof now only when:
   job starts, so add the label and re-run the job), or the label list cannot
   be read;
 - the repository variable `VELLUM_PR_GPU_PROOF` is `full` (see Roll back).
+- a changed path is on the proof's own control path: `gpu-macos.yml`, the
+  classifier and its test, `scripts/ctest_classes.json`, `ctest_selection.py`
+  and the proof-reuse selectors. The base's classifier
+  (`classify_gpu_proof.py --control-path`) judges this from its own list, so a
+  change cannot shrink the list, and the cheap-lane guard re-derives it.
 
 A test whose result depends on how fast the machine runs (a frame rate,
 frames per run-loop turn, a gap between paints) can pass on its pull request
