@@ -25,6 +25,24 @@ import {
 
 const protocol = 'vellum.authoring-host.v1';
 
+test('native dispatch serializes the same tree and rejects the same invalid output', () => {
+    const create = () => mount(createApp({
+        initialState: { color: '#123456' },
+        actions: { set: (model, color) => ({ ...model, color }) },
+        render: (model) => View({ id: 'panel', style: { width: 120, height: 80,
+            backgroundColor: model.color }, children: Text({ text: 'Panel' }) }),
+    }));
+    const request = JSON.stringify({ protocol, action: 'named:set', payload: '#654321' });
+    const canonical = create().dispatchJSON(request);
+    const native = create().dispatchJSON(request, true);
+    assert.notEqual(native, canonical);
+    assert.deepEqual(JSON.parse(native), JSON.parse(canonical));
+    const invalid = JSON.stringify({ protocol, action: 'named:set', payload: null });
+    for (const nativeTransport of [false, true]) {
+        assert.throws(() => create().dispatchJSON(invalid, nativeTransport), /not serializable/);
+    }
+});
+
 test('exposes the v2 invalidation pump for browser async settlement', async () => {
     const invalidations = [];
     globalThis.__vellumHostV2 = {
