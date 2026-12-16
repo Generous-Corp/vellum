@@ -251,11 +251,11 @@ export function requireBrowserButtonBindings(applied) {
     while (pending.length) {
         const node = pending.pop();
         for (const child of node.children ?? []) pending.push(child);
-        const { attributes, computedStyles, tagName } = node.properties ?? {};
+        const { attributes, computedStyles, layout, tagName } = node.properties ?? {};
         const role = attributes?.role?.trim().split(/\s+/)[0];
         if ((tagName !== 'button' && role !== 'button') || bound.has(node.id) ||
             ['hidden', 'collapse'].includes(computedStyles?.visibility) ||
-            computedStyles?.display === 'none') continue;
+            computedStyles?.display === 'none' || layout?.display === 'none') continue;
         missing.push(node.id);
     }
     if (missing.length) {

@@ -1142,8 +1142,10 @@ def lower_dom_snapshot(
                 _snapshot_node_value(snapshot, nodes, "nodeName", index).lower() == row[0].lower()
                 for index, row in zip(indices, authored_events)):
             authored_event_status = "captured"
+            # Keep gestures on every element, including ones with no layout
+            # row (display: contents), so strict binding cannot lose them.
             event_by_index = {index: row[1] for index, row in zip(indices, authored_events)
-                              if index in laid_out_nodes and row[1]}
+                              if row[1]}
         else:
             authored_event_status = "unmatched-dom"
     source_nodes: list[dict[str, Any] | None] = [None] * len(node_types)
