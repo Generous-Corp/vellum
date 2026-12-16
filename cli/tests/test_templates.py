@@ -101,6 +101,19 @@ class TemplateTests(unittest.TestCase):
             with self.assertRaisesRegex(vellum_cli.CliFailure, r"lacks the \.template suffix"):
                 vellum_cli.template_files(root, "blank")
 
+    def test_tracked_appledouble_template_file_is_invalid(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "templates"
+            shutil.copytree(ROOT / "templates", root)
+            (root / "blank/._README.md.template").write_bytes(b"\x00\x05\x16\x07")
+            git = ["git", "-C", temporary, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "add", "-f", "templates"], check=True)
+            with self.assertRaises(vellum_cli.CliFailure) as caught:
+                vellum_cli.template_files(root, "blank")
+            self.assertEqual(caught.exception.status, "invalid_template")
+            self.assertIn("Finder metadata", str(caught.exception))
+
     def test_missing_required_file_negative_control(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "templates"

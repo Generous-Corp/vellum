@@ -273,6 +273,11 @@ def template_files(root: Path, template_name: str) -> dict[str, Path]:
                     tracked = tracked_paths(root)
                 if path.resolve() not in tracked:
                     continue
+                raise CliFailure(
+                    f"Template contains tracked Finder metadata: {layer}/{path.relative_to(source).as_posix()}",
+                    status="invalid_template",
+                    exit_code=EXIT_PROJECT,
+                )
             relative = path.relative_to(source).as_posix()
             if not relative.endswith(".template"):
                 raise CliFailure(
