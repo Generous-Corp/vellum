@@ -1110,6 +1110,7 @@ def lower_dom_snapshot(
     snapshot: dict[str, Any], *, settled_snapshot: dict[str, Any], screenshot: dict[str, Any],
     interaction_evidence: list[dict[str, Any]] | None = None,
     canvas_captures: dict[int, dict[str, Any]] | None = None,
+    authored_events: list[list[Any]] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
     """Lower Chrome's bounded DOMSnapshot into the browser capture source model."""
     documents = snapshot.get("documents")
@@ -1133,6 +1134,18 @@ def lower_dom_snapshot(
         {index for index in layout_indices if isinstance(index, int)}
         if isinstance(layout_indices, list) else set()
     )
+    event_by_index: dict[int, list[str]] = {}
+    authored_event_status = "not-captured"
+    if authored_events is not None:
+        indices = [index for index, kind in enumerate(node_types) if kind == 1]
+        if len(indices) == len(authored_events) and all(
+                _snapshot_node_value(snapshot, nodes, "nodeName", index).lower() == row[0].lower()
+                for index, row in zip(indices, authored_events)):
+            authored_event_status = "captured"
+            event_by_index = {index: row[1] for index, row in zip(indices, authored_events)
+                              if index in laid_out_nodes and row[1]}
+        else:
+            authored_event_status = "unmatched-dom"
     source_nodes: list[dict[str, Any] | None] = [None] * len(node_types)
     included: set[int] = set()
     for index, node_type in enumerate(node_types):
@@ -1168,6 +1181,8 @@ def lower_dom_snapshot(
                 attr_map[key] = replaced
                 refs.extend(found)
             properties["attributes"] = attr_map
+            if index in event_by_index:
+                properties["authoredEvents"] = event_by_index[index]
             if refs:
                 properties["assetRefs"] = sorted(set(refs))
         elif node_type == 3 and value:
@@ -1259,6 +1274,10 @@ def lower_dom_snapshot(
     evidence = {
         "schema": "vellum.browser-capture-evidence.v1",
         "interactionEvidence": interaction_evidence or [],
+        "authoredEventStatus": authored_event_status,
+        "authoredEventCandidates": [
+            {"domNodeIndex": index, "events": events} for index, events in event_by_index.items()
+        ],
         "domNodeCount": len(included),
         "observedDataUrls": observed_urls,
         "localizedAssets": [
@@ -1392,6 +1411,7 @@ def run_chrome_interaction_capture(
                         client.wait_for_dom()
                         evidence = client.execute_interaction_plan(plan)
                         settled_snapshot = client.settle_idle()
+                        authored_events = client.capture_authored_events()
                         screenshot = client.capture_screenshot()
                         viewport = client.viewport()
                         canvas_captures = {}
@@ -1431,6 +1451,7 @@ def run_chrome_interaction_capture(
                         screenshot=screenshot,
                         interaction_evidence=evidence,
                         canvas_captures=canvas_captures,
+                        authored_events=authored_events,
                     )
                     browser = discovery.get("Browser")
                     if not isinstance(browser, str) or not browser:

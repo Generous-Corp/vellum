@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     BROWSER_CAPTURE_ENVELOPE_SCHEMA,
+    collectBrowserInteractionCoverage,
     lowerBrowserCaptureToDesignIR,
     validateBrowserCaptureEnvelope,
 } from '../src/index.js';
@@ -107,4 +108,25 @@ test('browser capture lowering retains localized asset metadata and evidence', (
         document.root.properties.captureEvidence.localizedAssets[0].data,
         'iVBORw0KGgo=',
     );
+});
+
+test('strict browser coverage requires one resolved native owner per authored gesture', () => {
+    const owner = { id: 'main/control', properties: { domNodeIndex: 1, authoredEvents: ['click', 'pointerdown', 'pointermove'] } };
+    const evidence = {
+        authoredEventStatus: 'captured',
+        authoredEventCandidates: [{ domNodeIndex: 1, events: owner.properties.authoredEvents }],
+    };
+    const document = { root: { children: [owner], properties: { captureEvidence: evidence } } };
+    const press = { resolvedNodeId: owner.id, event: 'press' };
+    const drag = { resolvedNodeId: owner.id, event: 'drag' };
+    assert.deepEqual(collectBrowserInteractionCoverage(document, [press]), {
+        status: 'unbound', required: 2, missing: [{ domNodeIndex: 1, type: 'drag', owners: [owner.id] }],
+    });
+    assert.deepEqual(collectBrowserInteractionCoverage(document, [press, drag]), {
+        status: 'bound', required: 2, missing: [],
+    });
+    document.root.children.push({ ...owner, id: 'main/duplicate' });
+    assert.equal(collectBrowserInteractionCoverage(document, [press, drag]).missing.length, 2);
+    evidence.authoredEventStatus = 'unmatched-dom';
+    assert.equal(collectBrowserInteractionCoverage(document, []).status, 'missing-evidence');
 });
