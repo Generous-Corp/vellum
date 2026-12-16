@@ -17,15 +17,23 @@
 
 namespace framework_test {
 
+// Fewest completed stall-and-recovery samples spacing is judged on. With ten
+// stalls the allowance of two short gaps equals what one stall length in five
+// leaves without the skip, so a smaller run cannot tell the two apart.
+inline constexpr int kMinFrameSpacingStalls = 20;
+
 struct FrameSpacing {
     double closest_ms = 1e9;  // the smallest gap, for the log
     int short_gaps = 0;       // gaps under the floor
     int allowed = 0;          // short gaps one stall may account for, in all
+    bool enough = false;      // enough stalls completed to judge at all
     bool ok = true;
 };
 
 // `floor_ms` is the shortest acceptable gap. `stalls` is how many paints the
-// editor stalled; each can leave one short gap if the host fails to skip.
+// editor stalled and recovered from; each can leave one short gap if the host
+// fails to skip. A run under kMinFrameSpacingStalls is not judged: it is
+// reported not ok, with `enough` false.
 inline FrameSpacing judge_frame_spacing(
     const std::vector<std::chrono::steady_clock::time_point>& paints, double floor_ms,
     int stalls) {
@@ -39,7 +47,8 @@ inline FrameSpacing judge_frame_spacing(
     // One short gap, and one more for every ten stalls, is scheduling jitter:
     // ten stalls with the skip removed leave about ten.
     result.allowed = 1 + stalls / 10;
-    result.ok = result.short_gaps <= result.allowed;
+    result.enough = stalls >= kMinFrameSpacingStalls;
+    result.ok = result.enough && result.short_gaps <= result.allowed;
     return result;
 }
 
