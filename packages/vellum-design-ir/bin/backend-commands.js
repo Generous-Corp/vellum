@@ -242,7 +242,7 @@ function validateRegeneratedSource(loaded, lockedSource, provenance) {
     }
 }
 
-function requireBrowserButtonBindings(applied) {
+export function requireBrowserButtonBindings(applied) {
     const bound = new Set(applied.resolvedBindings
         .filter(({ event }) => event === 'press')
         .map(({ resolvedNodeId }) => resolvedNodeId));
