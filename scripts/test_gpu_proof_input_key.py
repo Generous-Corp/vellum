@@ -293,17 +293,17 @@ class ShadowStepTests(unittest.TestCase):
         # Each failure ends the step cleanly, and an incomplete search says so.
         self.assertNotIn("exit 1", self.lookup)
         self.assertIn("--paginate", self.lookup)
-        self.assertEqual(self.lookup.count("complete=0"), 5)
+        self.assertEqual(self.lookup.count("complete=0"), 6)
         self.assertIn('incomplete=(--incomplete)', self.lookup)
         self.assertIn(".run_started_at", self.lookup)
         # Each candidate carries the producer's own start, which the age window uses.
         self.assertIn("created_at, run_started_at, updated_at", self.lookup)
         # ... and when main first carried the producer's commit, from the push runs on main.
-        self.assertIn("event=push&branch=main", self.lookup)
-        self.assertIn("landed_at: $landed_at", self.lookup)
+        self.assertIn("workflows/gpu-macos.yml/runs?event=push&branch=main", self.lookup)
+        self.assertIn("--main-pushes", self.lookup)
 
     def tiers(self, candidates: list[dict], pr_head: str = "", as_of: str | None = None,
-              incomplete: bool = False) -> dict:
+              incomplete: bool = False, pushes: list[dict] | None = None) -> dict:
         """Run the tier rules against a repository whose main has one landed
         commit, beside one commit main never received."""
         from datetime import datetime, timezone
@@ -317,12 +317,21 @@ class ShadowStepTests(unittest.TestCase):
             subprocess.run(git + ["update-ref", "refs/remotes/origin/main", landed], check=True)
             subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "ejected"], check=True)
             ejected = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
-            shas = {"landed": landed, "ejected": ejected}
+            subprocess.run(git + ["checkout", "-q", landed], check=True)
+            subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "queue tip"], check=True)
+            tip = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            shas = {"landed": landed, "ejected": ejected, "tip": tip}
+            if pushes is None:
+                # By default main moved to the landed commit well before this run started.
+                pushes = [{"created_at": "2000-01-01T00:00:00Z", "head_sha": "landed"}]
+            (repo / "pushes.jsonl").write_text("".join(
+                json.dumps(dict(x, head_sha=shas.get(x["head_sha"], x["head_sha"]))) + "\n" for x in pushes))
             rows = repo / "candidates.jsonl"
             rows.write_text("".join(json.dumps(dict(c, head_sha=shas.get(c["head_sha"], c["head_sha"]))) + "\n"
                                     for c in candidates))
             out = subprocess.run(["python3", "-I", str(SCRIPT), "tiers", "--candidates", str(rows),
                                   "--repository", "o/r", "--as-of", as_of, "--pr-head", pr_head,
+                                  "--main-pushes", str(repo / "pushes.jsonl"),
                                   "--git-dir", str(repo)] + (["--incomplete"] if incomplete else []),
                                  check=True, capture_output=True, text=True).stdout
         result = json.loads(out)
@@ -338,7 +347,6 @@ class ShadowStepTests(unittest.TestCase):
                "head_branch": "gh-readonly-queue/main/pr-1-x", "repo": "o/r", "head_repo": "o/r",
                "created_at": (now - timedelta(minutes=40)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                "run_started_at": (now - timedelta(minutes=40)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-               "landed_at": (now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                "updated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
         row.update(overrides)
         return row
@@ -383,21 +391,39 @@ class ShadowStepTests(unittest.TestCase):
     def test_a_producer_that_landed_after_this_run_started_is_not_trusted_at_startup(self):
         # 1192-r2-f1: the queue fast-forwards main to a commit created before its
         # proof ran, so a producer can finish before this run starts, land during
-        # it, and carry an old commit date. Only when main first carried the
-        # commit (landed_at) says whether it was landed at startup.
+        # it, and carry an old commit date. Only the push to main says when.
         from datetime import datetime, timedelta, timezone
         as_of = datetime.now(timezone.utc).replace(microsecond=0)
         stamp = lambda delta: (as_of + delta).strftime("%Y-%m-%dT%H:%M:%SZ")
         row = dict(self.candidate(14), updated_at=stamp(-timedelta(minutes=5)))
-        late = self.tiers([dict(row, landed_at=stamp(timedelta(minutes=3)))], as_of=stamp(timedelta(0)))
+        late = self.tiers([row], as_of=stamp(timedelta(0)),
+                          pushes=[{"created_at": stamp(timedelta(minutes=3)), "head_sha": "landed"}])
         self.assertEqual((late["trusted"], late["unlanded"]), ("", "14"))
         # Control: the same producer landed before this run started.
-        early = self.tiers([dict(row, landed_at=stamp(-timedelta(minutes=3)))], as_of=stamp(timedelta(0)))
+        early = self.tiers([row], as_of=stamp(timedelta(0)),
+                           pushes=[{"created_at": stamp(-timedelta(minutes=3)), "head_sha": "landed"}])
         self.assertEqual((early["trusted"], early["unlanded"]), ("14", ""))
-        # No landing record fails closed.
-        gone = {k: v for k, v in row.items() if k != "landed_at"}
-        self.assertEqual(self.tiers([gone], as_of=stamp(timedelta(0)))["trusted"], "")
-        self.assertEqual(self.tiers([dict(row, landed_at="")], as_of=stamp(timedelta(0)))["trusted"], "")
+        # No push to main at all fails closed.
+        self.assertEqual(self.tiers([row], as_of=stamp(timedelta(0)), pushes=[])["trusted"], "")
+
+    def test_a_producer_that_landed_as_an_ancestor_in_a_batch_is_trusted(self):
+        # 1192-r2-f1, round 3: a later queue group can advance main over earlier
+        # groups in one push, so the push names only the tip, not the producer.
+        from datetime import datetime, timedelta, timezone
+        as_of = datetime.now(timezone.utc).replace(microsecond=0)
+        stamp = lambda delta: (as_of + delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+        row = dict(self.candidate(18), updated_at=stamp(-timedelta(minutes=5)))
+        batch = self.tiers([row], as_of=stamp(timedelta(0)),
+                           pushes=[{"created_at": stamp(-timedelta(minutes=3)), "head_sha": "tip"}])
+        self.assertEqual((batch["trusted"], batch["unlanded"]), ("18", ""))
+        # Control: the same batch push that started after this run is not startup landing.
+        after = self.tiers([row], as_of=stamp(timedelta(0)),
+                           pushes=[{"created_at": stamp(timedelta(minutes=3)), "head_sha": "tip"}])
+        self.assertEqual((after["trusted"], after["unlanded"]), ("", "18"))
+        # An ejected commit is on no push's history.
+        ejected = self.tiers([dict(row, id=19, head_sha="ejected")], as_of=stamp(timedelta(0)),
+                             pushes=[{"created_at": stamp(-timedelta(minutes=3)), "head_sha": "tip"}])
+        self.assertEqual((ejected["trusted"], ejected["unlanded"]), ("", "19"))
 
     def test_queue_time_does_not_use_up_the_producers_24_hour_window(self):
         # 1192-r2-f1: the window runs from the producer's run_started_at. A run

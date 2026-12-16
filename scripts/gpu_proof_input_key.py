@@ -5,7 +5,7 @@
         --archive SDK.tar.gz --archive RUNTIME.tar.gz --ctest-json GPU.json \
         [--repo-file PATH]... [--tree DIR]... [--environment K=V]... --output KEY.json
     gpu_proof_input_key.py tiers --candidates RUNS.jsonl --repository OWNER/NAME \
-        --as-of TIME [--pr-head SHA] [--main-ref REF] [--incomplete]
+        --as-of TIME --main-pushes FILE [--pr-head SHA] [--incomplete]
 
 The key names what the gpu-labelled tests consume: the installed SDK and
 gpu-runtime archives, each gpu test's command, working directory and
@@ -254,9 +254,10 @@ def receipt_tiers(candidates: list[dict], repository: str, pr_head: str, as_of: 
     up its window) at most 24 h before `as_of` (this run's start) and no more
     than the clock skew after it, and had finished by `as_of`, so a receipt that only
     appeared while this run was proving is never counted. Of those, a
-    merge-queue or main run is `trusted` when `is_landed` says main contains its
-    commit and its `landed_at` (when a push to main first carried that commit,
-    from the Actions API) is no later than `as_of` and `unlanded` otherwise (an ejected group); a pull-request run
+    merge-queue or main run is `trusted` when `is_landed` says a push to main that
+    started no later than `as_of` carried its commit (directly, or as an ancestor:
+    a later queue group can advance main over earlier groups in one push) and
+    `unlanded` otherwise (an ejected group, or one that landed after the start); a pull-request run
     is `same_pr` when it proved this queue entry's own head and `other_pr`
     otherwise. When the search was incomplete every tier is unknown."""
     if not complete:
@@ -273,12 +274,10 @@ def receipt_tiers(candidates: list[dict], repository: str, pr_head: str, as_of: 
         queue = r["event"] == "merge_group" and str(r["head_branch"]).startswith("gh-readonly-queue/main/")
         main = r["event"] == "push" and r["head_branch"] == "main"
         if queue or main:
-            # The queue fast-forwards main to a commit created before its proof
-            # ran, so a commit date says nothing about when it landed: only the
-            # push to main that first carried it does. No `landed_at` fails closed.
-            landed_at = r.get("landed_at")
-            landed_by_start = bool(landed_at) and _when(landed_at) <= as_of
-            tier = "trusted" if landed_by_start and is_landed(r["head_sha"]) else "unlanded"
+            # Commit dates say nothing about when a commit landed (the queue
+            # fast-forwards main to one made before its proof ran), so landing is
+            # read from the push-to-main runs themselves.
+            tier = "trusted" if is_landed(r["head_sha"]) else "unlanded"
         elif r["event"] == "pull_request":
             tier = "same_pr" if pr_head and r["head_sha"] == pr_head else "other_pr"
         else:
@@ -293,7 +292,8 @@ def tiers_main(argv: list[str]) -> int:
     parser.add_argument("--repository", required=True)
     parser.add_argument("--as-of", required=True, help="this run's start, from the Actions API")
     parser.add_argument("--pr-head", default="")
-    parser.add_argument("--main-ref", default="refs/remotes/origin/main")
+    parser.add_argument("--main-pushes", required=True,
+                        help="one {created_at, head_sha} per push-to-main run, newest 26 h or more")
     parser.add_argument("--git-dir", default=".")
     parser.add_argument("--incomplete", action="store_true", help="the search for candidates did not finish")
     args = parser.parse_args(argv)
@@ -304,11 +304,15 @@ def tiers_main(argv: list[str]) -> int:
         # A commit the clone lacks (exit 128) is not landed: fail closed.
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
             return False
-        return subprocess.run(["git", "-C", args.git_dir, "merge-base", "--is-ancestor", sha, args.main_ref],
-                              capture_output=True).returncode == 0
+        return any(
+            _when(push["created_at"]) <= as_of and subprocess.run(
+                ["git", "-C", args.git_dir, "merge-base", "--is-ancestor", sha, push["head_sha"]],
+                capture_output=True).returncode == 0
+            for push in pushes if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(push.get("head_sha", ""))))
 
     try:
         as_of = _when(args.as_of)
+        pushes = [json.loads(line) for line in Path(args.main_pushes).read_text().splitlines() if line.strip()]
         candidates = [json.loads(line) for line in Path(args.candidates).read_text().splitlines() if line.strip()]
         result = receipt_tiers(candidates, args.repository, args.pr_head, as_of,
                                is_landed, complete=not args.incomplete)
