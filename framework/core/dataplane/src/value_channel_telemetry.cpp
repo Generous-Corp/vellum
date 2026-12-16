@@ -148,14 +148,25 @@ class ContinuousTelemetryState : public ValueChannelTelemetryState {
 };
 
 class ScalarTelemetryState final
-    : public ContinuousTelemetryState<float, ValueChannelShape::scalar> {};
+    : public ContinuousTelemetryState<float, ValueChannelShape::scalar> {
+  public:
+    ~ScalarTelemetryState() override;
+};
 class MeterTelemetryState final
-    : public ContinuousTelemetryState<MeterFrame, ValueChannelShape::meter> {};
+    : public ContinuousTelemetryState<MeterFrame, ValueChannelShape::meter> {
+  public:
+    ~MeterTelemetryState() override;
+};
 class VectorTelemetryState final
-    : public ContinuousTelemetryState<VectorFrame, ValueChannelShape::vector> {};
+    : public ContinuousTelemetryState<VectorFrame, ValueChannelShape::vector> {
+  public:
+    ~VectorTelemetryState() override;
+};
 
 class EventTelemetryState final : public ValueChannelTelemetryState {
   public:
+    ~EventTelemetryState() override;
+
     ValueChannelShape shape() const noexcept override {
         return ValueChannelShape::events;
     }
@@ -310,6 +321,12 @@ void mark_event_source_dead(EventTelemetryState* state) noexcept {
     if (state)
         state->mark_source_dead();
 }
+
+// Out of line so each state's vtable and typeinfo are defined once, here.
+ScalarTelemetryState::~ScalarTelemetryState() = default;
+MeterTelemetryState::~MeterTelemetryState() = default;
+VectorTelemetryState::~VectorTelemetryState() = default;
+EventTelemetryState::~EventTelemetryState() = default;
 
 } // namespace vellum::dataplane::detail
 
