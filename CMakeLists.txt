@@ -17,6 +17,9 @@ endif()
 # that adds Vellum with add_subdirectory().
 include(cmake/VellumMsvcRuntime.cmake)
 
+# Executables and DLLs share one directory on Windows (no rpath there).
+include(cmake/VellumWindowsRuntimeLayout.cmake)
+
 include(CTest)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
