@@ -48,10 +48,10 @@ jobs:
 
       # A push to main carries the commit its merge_group run already checked,
       # with the same environment, so it reports that run instead of repeating
-      # it when scripts/select_merge_group_run.py proves the queue job ran the
-      # lane on this exact commit. The job still runs and concludes success,
-      # which release_request.py and verify_authority_expansion.py require of
-      # the push check run; a tree with a parity completion record never
+      # it when scripts/select_merge_group_run.py proves the newest queue run
+      # of this exact commit ran every step skipped below. The job still runs
+      # and concludes success, which release_request.py and
+      # verify_authority_expansion.py require of the push check run; a tree with a parity completion record never
       # reuses. Pull requests, the queue and tag pushes always run in full.
       - name: Reuse the merge-queue run of this exact commit
         id: reuse
@@ -63,7 +63,10 @@ jobs:
           if run_id="$(python3 -I scripts/select_merge_group_run.py \
               --repository "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" \
               --workflow product-quality.yml --job product-quality \
+              --step "Set up Node.js" \
               --step "Verify CLI, installer, artifact, and agent contracts" \
+              --step "Verify DesignIR and UI packages" \
+              --step "Upload product-contract evidence" \
               --summary "${GITHUB_STEP_SUMMARY:-/dev/null}")" && [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
             echo "::notice::product-quality passed on this commit in merge-queue run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
             echo "run_id=$run_id" >> "$GITHUB_OUTPUT"

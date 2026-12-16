@@ -739,9 +739,49 @@ class SkippingJobsStillReportTests(unittest.TestCase):
     """A skipped job must finish green, so no job is skipped as a whole and every step is gated."""
 
     GATE = "steps.classify.outputs.unaffected != 'true'"
+    # The one ungated step allowed besides the classifier and its guard:
+    # forbidden-deps' merge-queue reuse, which runs only on a push to main and
+    # whose only effect is the run ID it writes to GITHUB_OUTPUT. Bound to its
+    # job, name, id, condition and command, so an ordinary step made push-only
+    # (and so dropped from pull requests and the queue) is still refused.
+    REUSE_JOB = ("provenance.yml", "forbidden-deps")
+    REUSE_STEP = ("Reuse the merge-queue run of this exact commit", "reuse",
+                  "github.event_name == 'push' && github.ref == 'refs/heads/main'")
 
-    def job_steps(self, workflow: str, job: str) -> tuple[str, list[str]]:
-        text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+    def is_reuse_step(self, workflow: str, job: str, step: str) -> bool:
+        name, step_id, condition = self.REUSE_STEP
+        run = step.split("        run: |\n", 1)[1] if "        run: |\n" in step else ""
+        return ((workflow, job) == self.REUSE_JOB
+                and step.startswith(f"      - name: {name}\n        id: {step_id}\n"
+                                    f"        if: {condition}\n")
+                and "python3 -I scripts/select_merge_group_run.py" in run
+                and "--workflow provenance.yml --job forbidden-deps" in run
+                and "GITHUB_ENV" not in step
+                and re.findall(r">> \"\$(\w+)\"", run) == ["GITHUB_OUTPUT"])
+
+    def ungated_steps(self, workflow: str, job: str, text: str | None = None) -> list[str]:
+        """The labels of every step that neither waits for the verdict nor is an allowed exception."""
+        _, steps = self.job_steps(workflow, job, text)
+        problems = []
+        for step in steps:
+            name = re.search(r"- name: (.*)", step)
+            label = name.group(1) if name else step.splitlines()[0]
+            if label in (CLASSIFY_STEP, SKIP_GUARD_STEP) or "uses: actions/checkout" in step:
+                continue
+            condition = re.search(r"(?m)^        if: (.*)$", step)
+            if condition is None:
+                problems.append(label)
+                continue
+            gated = self.GATE in condition.group(1)
+            # clean-release's other steps only run outside pull requests and queue builds.
+            outside = "github.event_name != 'pull_request'" in condition.group(1)
+            if not (gated or outside or self.is_reuse_step(workflow, job, step)):
+                problems.append(label)
+        return problems
+
+    def job_steps(self, workflow: str, job: str, text: str | None = None) -> tuple[str, list[str]]:
+        if text is None:
+            text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
         block = text.split(f"\n  {job}:\n", 1)[1]
         header, steps = block.split("    steps:\n", 1)
         steps = steps.split("\n  provenance-verify:\n", 1)[0] if job == "forbidden-deps" else steps
@@ -755,22 +795,41 @@ class SkippingJobsStillReportTests(unittest.TestCase):
 
     def test_every_step_but_the_classifier_and_its_guard_is_gated_on_the_verdict(self) -> None:
         for workflow, job in (("provenance.yml", "forbidden-deps"), ("readme-quick-start.yml", "clean-release")):
-            _, steps = self.job_steps(workflow, job)
-            for step in steps:
-                name = re.search(r"- name: (.*)", step)
-                label = name.group(1) if name else step.splitlines()[0]
-                if label in (CLASSIFY_STEP, SKIP_GUARD_STEP) or "uses: actions/checkout" in step:
-                    continue
-                with self.subTest(job=job, step=label):
-                    condition = re.search(r"(?m)^        if: (.*)$", step)
-                    self.assertIsNotNone(condition)
-                    gated = self.GATE in condition.group(1)
-                    # clean-release's other steps only run outside pull requests and queue builds.
-                    outside = "github.event_name != 'pull_request'" in condition.group(1)
-                    # forbidden-deps' merge-queue reuse runs only on a push to main.
-                    push_only = (condition.group(1)
-                                 == "github.event_name == 'push' && github.ref == 'refs/heads/main'")
-                    self.assertTrue(gated or outside or push_only, condition.group(1))
+            with self.subTest(job=job):
+                self.assertEqual(self.ungated_steps(workflow, job), [])
+
+    def test_only_the_exact_reuse_step_may_run_on_pushes_alone(self) -> None:
+        # 1236-r1-f4: the push-only exception is the reuse step itself, nothing that looks like it.
+        path = ROOT / ".github" / "workflows" / "provenance.yml"
+        original = path.read_text(encoding="utf-8")
+        push_only = "        if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n"
+        verify = "      - name: Verify active-source quarantine and forbidden dependencies\n"
+        verify_if = ("        if: steps.classify.outputs.unaffected != 'true' "
+                     "&& steps.reuse.outputs.run_id == ''\n")
+        self.assertIn(verify + verify_if, original)
+        reuse = "      - name: Reuse the merge-queue run of this exact commit\n"
+        self.assertIn(reuse, original)
+        for label, mutated in (
+                ("a proof step made push-only", original.replace(verify + verify_if, verify + push_only, 1)),
+                ("the reuse step renamed", original.replace(reuse, "      - name: Reuse something\n", 1)),
+                ("the reuse step exporting to GITHUB_ENV",
+                 original.replace('echo "run_id=$run_id" >> "$GITHUB_OUTPUT"',
+                                  'echo "run_id=$run_id" >> "$GITHUB_ENV"', 1)),
+                ("the reuse step running another command",
+                 original.replace("python3 -I scripts/select_merge_group_run.py",
+                                  "python3 -I scripts/run_ci_lane.py", 1))):
+            with self.subTest(label):
+                self.assertNotEqual(mutated, original)
+                self.assertNotEqual(self.ungated_steps("provenance.yml", "forbidden-deps", mutated), [])
+        # The same step in another job is not the exception.
+        readme = (ROOT / ".github" / "workflows" / "readme-quick-start.yml").read_text(encoding="utf-8")
+        block = original.split(reuse, 1)[1].split("\n      - name:", 1)[0]
+        _, steps = self.job_steps("readme-quick-start.yml", "clean-release", readme)
+        anchor = steps[-1]
+        planted = readme.replace(anchor, anchor + reuse + block + "\n", 1)
+        self.assertNotEqual(planted, readme)
+        self.assertIn("Reuse the merge-queue run of this exact commit",
+                      self.ungated_steps("readme-quick-start.yml", "clean-release", planted))
 
     def test_the_skip_never_applies_to_pushes_tags_or_dispatches(self) -> None:
         for workflow in ("provenance.yml", "readme-quick-start.yml"):

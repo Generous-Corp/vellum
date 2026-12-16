@@ -41,22 +41,31 @@ jobs:
       # and this job does the same work on both events (its Pulp reads are
       # pinned to committed evidence either way). So that push reports the
       # queue run instead of repeating it, when scripts/select_merge_group_run.py
-      # proves the queue job ran its checks on this exact commit. The job still
-      # runs and concludes success, so release_request.py's newest-run rule
-      # and verify_authority_expansion.py's push-run binding still see a
-      # successful push check run; a tree with a parity completion record
-      # never reuses. Any doubt runs the full job. Tag pushes never reuse.
+      # proves the newest queue run of this exact commit ran every step skipped
+      # below. The job still runs and concludes success, so release_request.py's
+      # newest-run rule and verify_authority_expansion.py's push-run binding
+      # still see a successful push check run; a tree with a parity completion
+      # record never reuses, and neither does a push that changes a platform
+      # closure record, whose Pulp export artifact must be proved live. Any
+      # doubt runs the full job. Tag pushes never reuse.
       - name: Reuse the merge-queue run of this exact commit
         id: reuse
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
           set -uo pipefail
           if run_id="$(python3 -I scripts/select_merge_group_run.py \
               --repository "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" \
               --workflow provenance.yml --job forbidden-deps \
+              --before "$PUSH_BEFORE" --live-path provenance/framework/platforms \
+              --step "Resolve landed mirror export receipts" \
+              --step "Check out Pulp main with full history for mirror identity" \
+              --step "Pin mirror Pulp reads to committed Decision 0010 evidence" \
+              --step "Test active-source quarantine and forbidden dependencies" \
               --step "Verify active-source quarantine and forbidden dependencies" \
+              --step "Retain forbidden-dependency evidence" \
               --summary "${GITHUB_STEP_SUMMARY:-/dev/null}")" && [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
             echo "::notice::forbidden-deps passed on this commit in merge-queue run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
             echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
