@@ -58,9 +58,11 @@ jobs:
           - arch: x64
             runs_on: '["windows-2022"]'
             mirror_gpu: 'ON'
+            platform: windows-x64
           - arch: ARM64
             runs_on: '["windows-11-arm"]'
             mirror_gpu: 'OFF'
+            platform: windows-arm64
     runs-on: ${{ fromJSON(matrix.runs_on) }}
     timeout-minutes: 60
     env:
@@ -68,6 +70,7 @@ jobs:
       PYTHONIOENCODING: utf-8
       WINDOWS_ARCH: ${{ matrix.arch }}
       WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}
+      VELLUM_CI_SDK_PLATFORM: ${{ matrix.platform }}
     steps:
       - name: Keep line endings as committed
         shell: bash
@@ -184,6 +187,32 @@ jobs:
           )"
           ctest --test-dir build-windows -C Release --output-on-failure \
             --no-tests=error -R "$regex" --output-junit "$RUNNER_TEMP/windows-ctest.xml"
+
+      - name: Install the CI SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --install build-windows --config Release --prefix "$RUNNER_TEMP/vellum-ci-sdk"
+          python3 -I scripts/write_ci_sdk_artifact_manifest.py \
+            --install-tree "$RUNNER_TEMP/vellum-ci-sdk" \
+            --platform "$VELLUM_CI_SDK_PLATFORM" \
+            --vellum-sha "$GITHUB_SHA"
+
+      - name: Build an installed consumer against the CI SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S scripts/ci_sdk_consumer -B "$RUNNER_TEMP/vellum-ci-sdk-consumer" \
+            -A "$WINDOWS_ARCH" -DVELLUM_SDK_PREFIX="$RUNNER_TEMP/vellum-ci-sdk"
+          cmake --build "$RUNNER_TEMP/vellum-ci-sdk-consumer" --config Release
+
+      - name: Upload the CI SDK
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-ci-sdk-${{ matrix.platform }}
+          path: ${{ runner.temp }}/vellum-ci-sdk
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Upload test results
         if: always()
