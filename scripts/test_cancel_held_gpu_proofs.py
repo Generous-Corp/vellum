@@ -125,70 +125,34 @@ class CancelHeldTests(unittest.TestCase):
             cancel.gh_api = original
 
 
-class PullRequestStateTests(unittest.TestCase):
-    """Runs on heads that cannot land for a reason other than a HOLD."""
+class DescopeTests(unittest.TestCase):
+    """Only an exact-head HOLD cancels; pull requests are never read."""
 
-    def test_cancels_a_proof_of_a_head_that_is_no_longer_the_pull_requests_head(self):
-        cancelled, out = run([pr_run(1, sha=OPEN)], {}, pulls={1: pull(1, NEWER)})
-        self.assertEqual(cancelled, [1])
-        self.assertIn("stale head", out)
-
-    def test_cancels_a_proof_of_a_merged_pull_request(self):
-        cancelled, out = run([pr_run(1, sha=OPEN)], {},
-                             pulls={1: pull(1, OPEN, state="closed", merged=True)})
-        self.assertEqual(cancelled, [1])
-        self.assertIn("merged pull request", out)
-
-    def test_keeps_the_proof_of_every_reversible_state(self):
-        # 1257-r1-f1: closed (unmerged), owner-decision, superseded and PARKED/*
-        # can be undone with the same head, so no cancel call is made.
-        states = {
-            "closed": pull(1, OPEN, state="closed"),
-            "owner-decision": pull(1, OPEN, labels=("owner-decision",)),
-            "superseded": pull(1, OPEN, labels=("superseded",)),
-            "parked": pull(1, OPEN, labels=("ci", "PARKED/upstream")),
-        }
-        for name, state in states.items():
-            with self.subTest(state=name):
-                cancelled, _ = run([pr_run(1, sha=OPEN)], {}, pulls={1: state})
-                self.assertEqual(cancelled, [])
-
-    def test_a_reopened_or_relabelled_head_still_has_its_proof(self):
-        # Reactivation without a push: the proof was never cancelled.
-        calls: list[int] = []
-        item = pr_run(1, sha=OPEN)
-        for state in (pull(1, OPEN, state="closed"), pull(1, OPEN, labels=("superseded",)), pull(1, OPEN)):
-            with contextlib.redirect_stdout(io.StringIO()):
-                cancel.run(repository=REPO, mode="enforce", api=FakeApi([item], {}, {1: state}),
-                           cancel=calls.append)
-        self.assertEqual(calls, [])
-
-    def test_a_run_naming_no_pull_request_is_kept_whatever_its_branch_holds(self):
-        # 1257-r1-f2: an unrelated merged PR shares the run's branch and SHA.
-        # The branch lookup is gone, so the run is kept, omitted key or [].
-        branches = {"Generous-Corp:reused": [{"number": 7}]}
-        pulls = {7: pull(7, OPEN, state="closed", merged=True)}
-        omitted = pr_run(1, sha=OPEN, head_branch="reused")
-        del omitted["pull_requests"]
-        explicit = pr_run(2, sha=OPEN, pull_requests=[], head_branch="reused")
-        for item in (omitted, explicit):
-            with self.subTest(id=item["id"]):
-                self.assertEqual(run([item], {}, pulls=pulls, branches=branches)[0], [])
-
-    def test_the_branch_lookup_is_never_called(self):
-        api = FakeApi([pr_run(1, sha=OPEN, pull_requests=[])], {})
+    def test_pull_request_state_never_cancels_and_is_never_read(self):
+        # Stale head, merged, closed and labelled pull requests: kept, and no
+        # pulls/ read is made (GitHub's concurrency cancels a moved head).
+        runs = [pr_run(1, sha=OPEN), pr_run(2, sha=OPEN), pr_run(3, sha=OPEN), pr_run(4, sha=OPEN)]
+        pulls = {1: pull(1, NEWER), 2: pull(2, OPEN, state="closed", merged=True),
+                 3: pull(3, OPEN, state="closed"), 4: pull(4, OPEN, labels=("owner-decision",))}
+        api = FakeApi(runs, {}, pulls)
         seen: list[str] = []
-        cancel.doomed_runs(lambda path: (seen.append(path), api(path))[1], repository=REPO)
-        self.assertFalse([path for path in seen if "/pulls?" in path])
+        cancelled, out = [], io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cancel.run(repository=REPO, mode="enforce",
+                       api=lambda path: (seen.append(path), api(path))[1], cancel=cancelled.append)
+        self.assertEqual(cancelled, [])
+        self.assertFalse([path for path in seen if "/pulls" in path])
+        self.assertIn("no unfinished GPU proof is on a held head", out.getvalue())
 
-    def test_run_named_pull_request_still_cancels_on_a_stale_head(self):
-        self.assertEqual(run([pr_run(1, sha=OPEN)], {}, pulls={1: pull(1, NEWER)})[0], [1])
+    def test_a_held_head_cancels_whatever_its_pull_request_association(self):
+        omitted = pr_run(1)
+        del omitted["pull_requests"]
+        runs = [omitted, pr_run(2, pull_requests=[]), pr_run(3, pull_requests=[{"number": 8}, {"number": 9}])]
+        self.assertEqual(run(runs, {HELD: [hold(HELD)]})[0], [1, 2, 3])
 
     def test_malformed_pull_request_list_aborts_the_pass(self):
-        # 1257-r1-f3: a valid entry next to an invalid one, and falsy or
-        # non-list values, cancel nothing. A held run in the same pass is not
-        # cancelled either, and a malformed list on a held run (the HOLD fast
-        # path) is itself enough to abort.
+        # A valid entry next to an invalid one, and falsy or non-list values,
+        # cancel nothing: not a held run beside it, nor the held run itself.
         statuses = {HELD: [hold(HELD)]}
         bad_lists = {
             "no number": [{"number": 1}, {}],
@@ -209,62 +173,31 @@ class PullRequestStateTests(unittest.TestCase):
                     cancelled: list[int] = []
                     with self.assertRaises(ValueError), contextlib.redirect_stdout(io.StringIO()):
                         cancel.run(repository=REPO, mode="enforce",
-                                   api=FakeApi(runs, statuses, {1: pull(1, NEWER)}),
-                                   cancel=cancelled.append)
+                                   api=FakeApi(runs, statuses), cancel=cancelled.append)
                     self.assertEqual(cancelled, [])
 
-    def test_pull_request_detail_must_be_consistent(self):
-        # 1257-r1-f3: the detail must be the requested PR and not contradict itself.
-        bad = {
-            "other number": pull(2, NEWER),
-            "no number": {k: v for k, v in pull(1, NEWER).items() if k != "number"},
-            "merged but open": pull(1, OPEN, state="open", merged=True),
-            "no state": {k: v for k, v in pull(1, OPEN, merged=True).items() if k != "state"},
-            "no merged": {k: v for k, v in pull(1, OPEN).items() if k != "merged"},
-            "not a dict": [],
-        }
-        for name, detail in bad.items():
-            with self.subTest(case=name):
-                cancelled: list[int] = []
-                with self.assertRaises(ValueError), contextlib.redirect_stdout(io.StringIO()):
-                    cancel.run(repository=REPO, mode="enforce",
-                               api=FakeApi([pr_run(1, sha=OPEN)], {}, {1: detail}),
-                               cancel=cancelled.append)
-                self.assertEqual(cancelled, [])
+    def test_malformed_run_list_and_status_answers_abort_the_pass(self):
+        # Late follow-up: a missing workflow_runs list or a non-list status
+        # answer must not read as "nothing to do".
+        def aborts(api):
+            cancelled: list[int] = []
+            with self.assertRaises(ValueError), contextlib.redirect_stdout(io.StringIO()):
+                cancel.run(repository=REPO, mode="enforce", api=api, cancel=cancelled.append)
+            self.assertEqual(cancelled, [])
 
-    def test_keeps_a_run_without_exactly_one_pull_request(self):
-        none = pr_run(1, sha=OPEN, pull_requests=[], head_branch="orphan")
-        two = pr_run(2, sha=OPEN, pull_requests=[{"number": 8}, {"number": 9}])
-        pulls = {8: pull(8, NEWER, state="closed", merged=True), 9: pull(9, NEWER, state="closed", merged=True)}
-        self.assertEqual(run([none, two], {}, pulls=pulls)[0], [])
+        good = FakeApi([pr_run(1)], {HELD: [hold(HELD)]})
+        for name, answer in {"missing key": {}, "null": {"workflow_runs": None},
+                             "dict": {"workflow_runs": {}}, "not an object": []}.items():
+            with self.subTest(runs=name):
+                aborts(lambda path, answer=answer: answer if "/runs?" in path else good(path))
+        for name, answer in {"empty object": {}, "null": None, "string": "x"}.items():
+            with self.subTest(statuses=name):
+                aborts(lambda path, answer=answer: answer if "/commits/" in path else good(path))
 
-    def test_never_touches_merge_queue_runs_even_on_a_stale_or_labelled_head(self):
-        runs = [pr_run(1, sha=OPEN, event="merge_group"), pr_run(2, sha=OPEN, event="merge_group")]
-        pulls = {1: pull(1, NEWER), 2: pull(2, OPEN, state="closed", merged=True)}
-        self.assertEqual(run(runs, {}, pulls=pulls)[0], [])
-
-    def test_a_failed_pull_request_read_cancels_nothing_already_chosen(self):
-        # Run 1 is stale and would be cancelled; reading run 2's pull request
-        # then fails. The list is decided before any cancel, so none is made.
-        runs = [pr_run(1, sha=OPEN), pr_run(2, sha=OPEN)]
-        pulls = {1: pull(1, NEWER), 2: RuntimeError("HTTP 502")}
-        with self.assertRaises(RuntimeError):
-            run(runs, {}, pulls=pulls)
-
-    def test_a_malformed_pull_request_cancels_nothing(self):
-        runs = [pr_run(1, sha=OPEN), pr_run(2, sha=OPEN)]
-        for broken in ({"state": "open", "merged": False}, {"state": "open", "head": {"sha": OPEN}},
-                       {"head": {"sha": OPEN}, "merged": False},
-                       {"state": "open", "head": {"sha": OPEN}, "merged": "false"}):
-            with self.subTest(broken=broken), self.assertRaises(ValueError):
-                run(runs, {}, pulls={1: pull(1, NEWER), 2: broken})
-
-    def test_main_reports_a_mid_list_error_and_cancels_nothing(self):
-        runs = [pr_run(1, sha=OPEN), pr_run(2, sha=OPEN)]
-        fake = FakeApi(runs, {}, pulls={1: pull(1, NEWER), 2: RuntimeError("HTTP 502")})
+    def test_main_reports_a_malformed_answer_and_cancels_nothing(self):
         posts: list[list[str]] = []
         original_api, original_run = cancel.gh_api, cancel.subprocess.run
-        cancel.gh_api = fake
+        cancel.gh_api = lambda path: {}
         cancel.subprocess.run = lambda args, **_: posts.append(args)
         out = io.StringIO()
         try:
@@ -274,16 +207,6 @@ class PullRequestStateTests(unittest.TestCase):
             cancel.gh_api, cancel.subprocess.run = original_api, original_run
         self.assertEqual(posts, [])
         self.assertIn("::warning::", out.getvalue())
-
-    def test_negative_control_the_hold_rule_alone_misses_stale_and_merged_heads(self):
-        # held_runs is the selection before pull-request state was read: with
-        # no HOLD on either head it keeps both runs that cannot land.
-        runs = [pr_run(1, sha=OPEN), pr_run(2, sha=OPEN), pr_run(3, sha=OPEN)]
-        pulls = {1: pull(1, NEWER), 2: pull(2, OPEN, state="closed", merged=True), 3: pull(3, OPEN)}
-        api = FakeApi(runs, {}, pulls)
-        self.assertEqual(cancel.held_runs(api, repository=REPO), [])
-        doomed = cancel.doomed_runs(api, repository=REPO)
-        self.assertEqual([item["id"] for item, _ in doomed], [1, 2])
 
 
 class BatchTests(unittest.TestCase):
@@ -351,7 +274,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("\npermissions:\n  contents: read\n\n", top)
         self.assertNotIn("write", top)
         self.assertIn("    permissions:\n      actions: write\n      contents: read\n"
-                      "      pull-requests: read\n      statuses: read\n", job)
+                      "      statuses: read\n", job)
         self.assertEqual(code.count("write"), 1)
 
     def test_enforce_is_opt_in_through_a_repository_variable(self):

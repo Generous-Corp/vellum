@@ -1,29 +1,19 @@
 #!/usr/bin/env python3
-"""Cancel the unfinished GPU proofs of pull-request heads that cannot land.
+"""Cancel the unfinished GPU proofs of pull-request heads that hold a HOLD verdict.
 
-A proof queued on such a head keeps its place in the Mac queue and builds for
-up to an hour, yet its result can never matter. A run is cancelled when:
+A proof queued on a held head keeps its place in the Mac queue and builds for
+up to an hour, yet its result can never matter: a HOLD naming a head makes it
+un-approvable, and only a new push, which gets its own proof, can land. A run
+is cancelled only when its exact head carries a HOLD.
 
-- its head carries a HOLD: a HOLD naming a head makes it un-approvable, and
-  only a new push, which gets its own proof, can land;
-- its head is no longer its pull request's head. gpu-macos.yml's concurrency
-  group usually cancels the older proof, but not always;
-- its pull request is merged.
+Nothing else cancels. A closed, labelled, stale or merged pull request is not
+read: those states are reversible or already handled by gpu-macos.yml's
+concurrency group, which cancels the proof of a head that moved.
 
-Only irreversible evidence cancels. A pull request that is closed without a
-merge, or labelled `owner-decision`, `superseded` or `PARKED/*`, can be
-reopened or relabelled with the same head, and nothing would restart its
-proof, so such a run is kept.
-
-A run's pull request comes only from the run's own `pull_requests` entry. A
-run that names none (omitted or `[]`) is kept: a branch-name lookup does not
-prove which pull request launched a run. A run with more than one is kept. The
-`pull_requests` of every run is validated before anything is selected, the
-HOLD rule included: a malformed value aborts the whole pass with no cancel. Head and state are read from the
-pull request itself, after the runs are listed, so a run started by a newer
-push is never mistaken for a stale one. Mergeability (DIRTY) is not read: it
-is computed lazily and is often unknown, and a merge push that repairs a
-DIRTY pull request makes the old head stale anyway.
+The `pull_requests` of every run is still validated before anything is
+selected: a malformed value (not a list, or an entry without a valid number)
+aborts the whole pass with no cancel. A missing `workflow_runs` list in a
+run-list answer, or a status answer that is not a list, aborts it too.
 
 It reads every unfinished pull_request run of gpu-macos.yml in this
 repository (never a fork's), and the `review-verdict` commit status of each
@@ -66,10 +56,13 @@ def unfinished_pr_runs(api: Api, *, repository: str) -> list[dict[str, Any]]:
     found: dict[int, dict[str, Any]] = {}
     for status in UNFINISHED:
         for page in range(1, 11):
-            batch = api(
+            answer = api(
                 f"repos/{repository}/actions/workflows/gpu-macos.yml/runs"
                 f"?event=pull_request&status={status}&per_page=100&page={page}"
-            ).get("workflow_runs", [])
+            )
+            batch = answer.get("workflow_runs") if isinstance(answer, dict) else None
+            if not isinstance(batch, list):
+                raise ValueError(f"run list for status {status} page {page} had no workflow_runs list")
             for item in batch:
                 run_id = item.get("id")
                 if (type(run_id) is int and run_id > 0
@@ -89,6 +82,8 @@ def unfinished_pr_runs(api: Api, *, repository: str) -> list[dict[str, Any]]:
 def is_held(api: Api, *, repository: str, sha: str) -> bool:
     """True only when the head's newest review-verdict status is a HOLD on it."""
     statuses = api(f"repos/{repository}/commits/{sha}/statuses?per_page=100")
+    if not isinstance(statuses, list):
+        raise ValueError(f"statuses of {sha[:12]} did not answer a list")
     for status in statuses:  # newest first
         if status.get("context") != CONTEXT:
             continue
@@ -108,23 +103,6 @@ def held_runs(api: Api, *, repository: str) -> list[dict[str, Any]]:
         if verdicts[sha]:
             held.append(item)
     return held
-
-
-def read_pull(api: Api, *, repository: str, number: int) -> dict[str, Any]:
-    """The pull request's state, head and merge flag; a malformed or contradictory answer raises."""
-    pull = api(f"repos/{repository}/pulls/{number}")
-    if not isinstance(pull, dict) or pull.get("number") != number:
-        raise ValueError(f"pull request {number} answered as a different pull request")
-    state = pull.get("state")
-    head = pull.get("head")
-    sha = head.get("sha") if isinstance(head, dict) else None
-    merged = pull.get("merged")
-    if (state not in ("open", "closed") or not isinstance(sha, str) or not SHA.fullmatch(sha)
-            or not isinstance(merged, bool)):
-        raise ValueError(f"pull request {number} answered without a state, head or merge flag")
-    if merged and state != "closed":
-        raise ValueError(f"pull request {number} answered merged but not closed")
-    return {"number": number, "state": state, "head_sha": sha, "merged": merged}
 
 
 def run_pull_numbers(items: list[dict[str, Any]]) -> dict[int, list[int]]:
@@ -149,42 +127,18 @@ def run_pull_numbers(items: list[dict[str, Any]]) -> dict[int, list[int]]:
     return named
 
 
-def pull_reason(pull: dict[str, Any], sha: str) -> str | None:
-    """Why the proof is moot, from irreversible evidence only.
-
-    A closed (unmerged) pull request or a skip label is reversible, so it is
-    not a reason: reopening or relabelling would find no proof for the head.
-    """
-    if pull["merged"]:
-        return "merged pull request"
-    if pull["head_sha"] != sha:
-        return f"stale head (pull request head is {pull['head_sha'][:12]})"
-    return None
-
-
 def doomed_runs(api: Api, *, repository: str) -> list[tuple[dict[str, Any], str]]:
     """Every run to cancel, with the reason, decided before anything is cancelled."""
     verdicts: dict[str, bool] = {}
-    pulls: dict[int, dict[str, Any]] = {}
-    doomed = []
     items = unfinished_pr_runs(api, repository=repository)
-    named = run_pull_numbers(items)  # before any selection, the HOLD path included
+    run_pull_numbers(items)  # before any selection: a malformed list aborts the pass
+    doomed = []
     for item in items:
         sha = item["head_sha"]
         if sha not in verdicts:
             verdicts[sha] = is_held(api, repository=repository, sha=sha)
         if verdicts[sha]:
             doomed.append((item, f"held head {sha[:12]}"))
-            continue
-        numbers = named[item["id"]]
-        if len(numbers) != 1:
-            continue  # no single named pull request to judge by: keep the run
-        number = numbers[0]
-        if number not in pulls:
-            pulls[number] = read_pull(api, repository=repository, number=number)
-        reason = pull_reason(pulls[number], sha)
-        if reason:
-            doomed.append((item, f"head {sha[:12]} of #{number}: {reason}"))
     return doomed
 
 
@@ -207,7 +161,7 @@ def run(*, repository: str, mode: str, api: Api, cancel: Cancel) -> list[int]:
         else:
             print(f"::notice title=gpu-hold-cancel::would cancel {line}")
     if not doomed:
-        print("no unfinished GPU proof is on a head that cannot land")
+        print("no unfinished GPU proof is on a held head")
     return done
 
 
