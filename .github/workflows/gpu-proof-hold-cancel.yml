@@ -1,10 +1,12 @@
-# Cancels the unfinished GPU proofs of pull-request heads that carry a HOLD:
-# a held head can never be approved, so its proof only holds a Mac. A newer
-# push already cancels the older proof through gpu-macos.yml's concurrency
-# group. Both triggers run only the default branch's definition: there is no
-# manual dispatch, which would run any branch's copy with this token. The
-# job also refuses any ref but main and checks out main's script, and it can
-# only cancel runs; it is not a required check.
+# Cancels the unfinished GPU proofs of pull-request heads that cannot land:
+# a head that carries a HOLD or is no longer its pull request's head, or whose
+# pull request is closed or labelled owner-decision, superseded or PARKED/*.
+# Such a proof only holds a Mac. Merge-queue runs are never touched; see
+# scripts/cancel_held_gpu_proofs.py for the rules. Both triggers run only
+# the default branch's definition: there is no manual dispatch, which would
+# run any branch's copy with this token. The job also refuses any ref but
+# main and checks out main's script, and it can only cancel runs; it is not
+# a required check. Only the job holds actions: write.
 # VELLUM_GPU_HOLD_CANCEL=enforce cancels; anything else only reports.
 name: GPU proof HOLD cancel
 
@@ -16,9 +18,7 @@ on:
     - cron: '*/20 * * * *'
 
 permissions:
-  actions: write
   contents: read
-  statuses: read
 
 concurrency:
   group: gpu-proof-hold-cancel
@@ -30,6 +30,11 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+      statuses: read
     steps:
       - name: Check out the cancellation script without credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

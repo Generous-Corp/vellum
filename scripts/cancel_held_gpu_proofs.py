@@ -1,11 +1,24 @@
 #!/usr/bin/env python3
-"""Cancel the unfinished GPU proofs of pull-request heads that carry a HOLD.
+"""Cancel the unfinished GPU proofs of pull-request heads that cannot land.
 
-A HOLD naming a head makes it un-approvable: only a new push can land, and
-that push gets its own proof. Yet a proof queued on the held head keeps its
-place in the Mac queue and builds for up to an hour. A newer push already
-cancels the older proof through gpu-macos.yml's concurrency group, so this
-only handles the HOLD.
+A proof queued on such a head keeps its place in the Mac queue and builds for
+up to an hour, yet its result can never matter. A run is cancelled when:
+
+- its head carries a HOLD: a HOLD naming a head makes it un-approvable, and
+  only a new push, which gets its own proof, can land;
+- its head is no longer its pull request's head. gpu-macos.yml's concurrency
+  group usually cancels the older proof, but not always;
+- its pull request is closed;
+- its pull request carries `owner-decision`, `superseded` or a `PARKED/*`
+  label, which the merge pipeline skips.
+
+A run's pull request comes from the run's `pull_requests` entry, or, when that
+is empty, the pull requests whose head is the run's branch. A run with no
+single such pull request is kept. Its head, state and labels are read from the
+pull request itself, after the runs are listed, so a run started by a newer
+push is never mistaken for a stale one. Mergeability (DIRTY) is not read: it
+is computed lazily and is often unknown, and a merge push that repairs a
+DIRTY pull request makes the old head stale anyway.
 
 It reads every unfinished pull_request run of gpu-macos.yml in this
 repository (never a fork's), and the `review-verdict` commit status of each
@@ -26,12 +39,15 @@ import json
 import re
 import subprocess
 import sys
+import urllib.parse
 from typing import Any, Callable
 
 WORKFLOW_PATH = ".github/workflows/gpu-macos.yml"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 UNFINISHED = ("queued", "in_progress", "waiting", "pending", "requested")
 CONTEXT = "review-verdict"
+SKIP_LABELS = ("owner-decision", "superseded")
+SKIP_LABEL_PREFIX = "PARKED/"
 
 Api = Callable[[str], Any]
 Cancel = Callable[[int], None]
@@ -85,19 +101,85 @@ def held_runs(api: Api, *, repository: str) -> list[dict[str, Any]]:
     return held
 
 
+def read_pull(api: Api, *, repository: str, number: int) -> dict[str, Any]:
+    """The pull request's state, head and labels; a malformed answer raises."""
+    pull = api(f"repos/{repository}/pulls/{number}")
+    state = pull.get("state")
+    sha = (pull.get("head") or {}).get("sha")
+    labels = pull.get("labels")
+    if (state not in ("open", "closed") or not isinstance(sha, str) or not SHA.fullmatch(sha)
+            or not isinstance(labels, list)
+            or not all(isinstance(label, dict) and isinstance(label.get("name"), str)
+                       for label in labels)):
+        raise ValueError(f"pull request {number} answered without a state, head or labels")
+    return {"number": number, "state": state, "head_sha": sha,
+            "labels": [label["name"] for label in labels]}
+
+
+def pull_numbers(api: Api, *, repository: str, item: dict[str, Any]) -> list[int]:
+    numbers = [entry.get("number") for entry in item.get("pull_requests") or []]
+    if numbers:
+        return [n for n in numbers if type(n) is int and n > 0]
+    branch = item.get("head_branch")
+    if not isinstance(branch, str) or not branch:
+        return []
+    owner = repository.split("/", 1)[0]
+    head = urllib.parse.quote(f"{owner}:{branch}", safe="")
+    found = api(f"repos/{repository}/pulls?state=all&head={head}&per_page=100")
+    if not isinstance(found, list):
+        raise ValueError(f"pull request lookup for {branch} did not answer a list")
+    return [p["number"] for p in found
+            if isinstance(p, dict) and type(p.get("number")) is int and p["number"] > 0]
+
+
+def pull_reason(pull: dict[str, Any], sha: str) -> str | None:
+    if pull["state"] != "open":
+        return "closed pull request"
+    if pull["head_sha"] != sha:
+        return f"stale head (pull request head is {pull['head_sha'][:12]})"
+    for name in pull["labels"]:
+        if name in SKIP_LABELS or name.startswith(SKIP_LABEL_PREFIX):
+            return f"label {name}"
+    return None
+
+
+def doomed_runs(api: Api, *, repository: str) -> list[tuple[dict[str, Any], str]]:
+    """Every run to cancel, with the reason, decided before anything is cancelled."""
+    verdicts: dict[str, bool] = {}
+    pulls: dict[int, dict[str, Any]] = {}
+    doomed = []
+    for item in unfinished_pr_runs(api, repository=repository):
+        sha = item["head_sha"]
+        if sha not in verdicts:
+            verdicts[sha] = is_held(api, repository=repository, sha=sha)
+        if verdicts[sha]:
+            doomed.append((item, f"held head {sha[:12]}"))
+            continue
+        numbers = pull_numbers(api, repository=repository, item=item)
+        if len(numbers) != 1:
+            continue  # no single pull request to judge by: keep the run
+        number = numbers[0]
+        if number not in pulls:
+            pulls[number] = read_pull(api, repository=repository, number=number)
+        reason = pull_reason(pulls[number], sha)
+        if reason:
+            doomed.append((item, f"head {sha[:12]} of #{number}: {reason}"))
+    return doomed
+
+
 def run(*, repository: str, mode: str, api: Api, cancel: Cancel) -> list[int]:
-    held = held_runs(api, repository=repository)
+    doomed = doomed_runs(api, repository=repository)
     done = []
-    for item in held:
-        line = f"run {item['id']} ({item['status']}) on held head {item['head_sha'][:12]}"
+    for item, reason in doomed:
+        line = f"run {item['id']} ({item['status']}) on {reason}"
         if mode == "enforce":
             cancel(item["id"])
             print(f"cancelled {line}")
             done.append(item["id"])
         else:
             print(f"::notice title=gpu-hold-cancel::would cancel {line}")
-    if not held:
-        print("no unfinished GPU proof is on a held head")
+    if not doomed:
+        print("no unfinished GPU proof is on a head that cannot land")
     return done
 
 
@@ -125,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         run(repository=args.repository, mode=mode, api=gh_api, cancel=gh_cancel)
     except Exception as error:  # noqa: BLE001 - cleanup never fails a run.
-        print(f"::warning::could not check held GPU proofs: {type(error).__name__}: {error}")
+        print(f"::warning::could not check GPU proofs, cancelled nothing more: {type(error).__name__}: {error}")
     return 0
 
 
