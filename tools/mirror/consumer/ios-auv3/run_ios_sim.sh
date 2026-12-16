@@ -26,18 +26,32 @@ xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1 || { echo "skip: simulator fa
 # app: installd refuses an unsigned bundle built by the Xcode generator with
 # "Missing bundle ID" even though its Info.plist names one (hosted runs
 # 49510567281, 49505951528 and 49616326878 all failed that way). The test needs
-# no app lifecycle. The spawned process runs inside the simulator, so the whole
-# bundle (executable, metallib and fonts beside it) is copied into the
-# device's own data directory first and launched from there.
+# no app lifecycle, so `simctl install` is deliberately not used.
+#
+# Host-side staging is valid because on macOS a device's data directory is an
+# ordinary host directory (<device set>/Devices/<udid>/data) that the simulator
+# process sees as its own HOME. `simctl getenv <udid> HOME` returns that same
+# directory, so files copied there from the host are visible to `simctl spawn`.
+# That mapping is verified below instead of assumed: HOME must exist on the
+# host and resolve to .../Devices/<udid>/data, and the staged executable must
+# exist on the host before it is spawned.
 exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist" 2>/dev/null) \
     && [ -n "$exe" ] && [ -x "$app/$exe" ] \
     || { echo "error: no executable named by $app/Info.plist"; exit 1; }
 home=$(xcrun simctl getenv "$udid" HOME 2>/dev/null)
 [ -n "$home" ] || home="$HOME/Library/Developer/CoreSimulator/Devices/$udid/data"
-mkdir -p "$home/tmp" || { echo "error: cannot create $home/tmp"; exit 1; }
-stage=$(mktemp -d "$home/tmp/vellum-run.XXXXXX") || { echo "error: cannot stage the bundle in $home/tmp"; exit 1; }
+real_home=$(cd "$home" 2>/dev/null && pwd -P) \
+    || { echo "error: simulator HOME '$home' is not a host-visible directory; cannot stage the bundle"; exit 1; }
+case "$real_home" in
+    */Devices/"$udid"/data) ;;
+    *) echo "error: simulator HOME '$home' (resolved '$real_home') is not the device data directory .../Devices/$udid/data; refusing to stage"; exit 1 ;;
+esac
+mkdir -p "$real_home/tmp" || { echo "error: cannot create $real_home/tmp"; exit 1; }
+stage=$(mktemp -d "$real_home/tmp/vellum-run.XXXXXX") || { echo "error: cannot stage the bundle in $real_home/tmp"; exit 1; }
 trap 'rm -rf "$stage"' EXIT
 cp -R "$app" "$stage/" || { echo "error: cannot copy $app into the simulator"; exit 1; }
-xcrun simctl spawn "$udid" "$stage/$(basename "$app")/$exe" "$@"
+staged="$stage/$(basename "$app")/$exe"
+[ -x "$staged" ] || { echo "error: staged executable $staged is missing after copy"; exit 1; }
+xcrun simctl spawn "$udid" "$staged" "$@"
 status=$?
 exit "$status"

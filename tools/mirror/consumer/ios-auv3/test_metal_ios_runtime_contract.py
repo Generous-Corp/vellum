@@ -65,8 +65,9 @@ exit 0
 """
 
 
-def wrapper_installs(app_argument: str, app_directory: str, work: Path) -> str:
-    """The executable the wrapper hands to simctl spawn, run against a stub xcrun."""
+def run_wrapper(app_argument: str, app_directory: str, work: Path,
+                sim_home: Path | None, check: bool = True) -> subprocess.CompletedProcess:
+    """Run the wrapper against a stub xcrun whose getenv returns sim_home."""
     stub = work / "bin"
     stub.mkdir(exist_ok=True)
     (stub / "xcrun").write_text(STUB_XCRUN)
@@ -78,13 +79,22 @@ def wrapper_installs(app_argument: str, app_directory: str, work: Path) -> str:
     (bundle / "exe").chmod(0o755)
     installed = work / "installed"
     (bundle / "metallib").write_text("lib")
-    sim_home = work / "sim-data"
-    sim_home.mkdir(exist_ok=True)
     env = dict(os.environ, PATH=f"{stub}:{os.environ['PATH']}", INSTALLED=str(installed),
-               LISTING=str(work / "listing"), SIM_HOME=str(sim_home))
-    subprocess.run(["/bin/sh", str(CMAKE.parent / "run_ios_sim.sh"), app_argument],
-                   env=env, check=True, capture_output=True)
-    return installed.read_text().strip()
+               LISTING=str(work / "listing"), SIM_HOME=str(sim_home or ""))
+    return subprocess.run(["/bin/sh", str(CMAKE.parent / "run_ios_sim.sh"), app_argument],
+                          env=env, check=check, capture_output=True, text=True)
+
+
+def device_data_dir(work: Path, udid: str = "U") -> Path:
+    data = work / "custom-set" / "Devices" / udid / "data"
+    data.mkdir(parents=True)
+    return data
+
+
+def wrapper_installs(app_argument: str, app_directory: str, work: Path) -> str:
+    """The executable the wrapper hands to simctl spawn, run against a stub xcrun."""
+    run_wrapper(app_argument, app_directory, work, device_data_dir(work))
+    return (work / "installed").read_text().strip()
 
 
 def test_wrapper_resolves_the_xcode_platform_name() -> None:
@@ -97,14 +107,47 @@ def test_wrapper_resolves_the_xcode_platform_name() -> None:
         spawned = wrapper_installs(placeholder, "Release-iphonesimulator", work)
         # The executable runs from a copy inside the simulator's data directory,
         # beside its resources, and the staged copy is removed afterwards.
-        assert spawned.startswith(f"{work}/sim-data/tmp/vellum-run."), spawned
+        assert spawned.startswith(f"{os.path.realpath(work)}/custom-set/Devices/U/data/tmp/vellum-run."), spawned
         assert spawned.endswith("/App.app/exe"), spawned
         assert "Info.plist" in (work / "listing").read_text()
         assert "metallib" in (work / "listing").read_text()
-        assert not list((work / "sim-data/tmp").iterdir())
+        assert not list((work / "custom-set/Devices/U/data/tmp").iterdir())
         assert (work / "Release-iphonesimulator/App.app/exe").is_file()
+
+
+def test_wrapper_rejects_an_unverified_guest_home() -> None:
+    if not Path("/usr/libexec/PlistBuddy").exists():
+        return
+    with tempfile.TemporaryDirectory() as scratch:
+        work = Path(scratch)
+        wrong = work / "elsewhere" / "data"
+        wrong.mkdir(parents=True)
+        for index, home in enumerate((work / "missing" / "Devices" / "U" / "data", wrong,
+                                      work / "Devices" / "OTHER" / "data")):
+            if home.name == "data" and home.parent.name == "OTHER":
+                home.mkdir(parents=True)
+            sub = work / f"case{index}"
+            sub.mkdir()
+            result = run_wrapper(str(sub / "App.app"), "a", sub, home, check=False)
+            assert result.returncode == 1, (home, result.stdout, result.stderr)
+            assert "simulator HOME" in result.stdout, result.stdout
+            assert not (sub / "installed").exists(), "spawn must not run for an unverified HOME"
+            assert not (home / "tmp").exists(), "nothing may be staged under an unverified HOME"
+
+
+def test_wrapper_spawns_the_staged_copy_under_the_data_directory() -> None:
+    if not Path("/usr/libexec/PlistBuddy").exists():
+        return
+    with tempfile.TemporaryDirectory() as scratch:
+        work = Path(scratch)
+        data = device_data_dir(work)
+        run_wrapper(str(work / "a" / "App.app"), "a", work, data)
+        spawned = (work / "installed").read_text().strip()
+        assert os.path.realpath(spawned).startswith(os.path.realpath(data) + "/tmp/vellum-run."), spawned
 
 
 if __name__ == "__main__":
     main()
     test_wrapper_resolves_the_xcode_platform_name()
+    test_wrapper_rejects_an_unverified_guest_home()
+    test_wrapper_spawns_the_staged_copy_under_the_data_directory()
