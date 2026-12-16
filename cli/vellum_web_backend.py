@@ -1004,6 +1004,47 @@ def _computed_gradient(layer: str) -> dict[str, Any] | None:
     return gradient
 
 
+def _computed_repeating_linear_gradient(layer: str) -> dict[str, Any] | None:
+    """Preserve an explicit pixel-length band using the native repeat shader."""
+    match = re.fullmatch(r"repeating-linear-gradient\((.*)\)", layer)
+    if not match:
+        return None
+    parts = _css_components(match[1])
+    if not parts:
+        return None
+    directions = {"to top": 0, "to right": 90, "to bottom": 180, "to left": 270}
+    angle = directions.get(parts[0], _computed_length(parts[0], "deg"))
+    if angle is not None:
+        parts.pop(0)
+    if not 2 <= len(parts) <= 64:
+        return None
+    positions = []
+    colors = []
+    for part in parts:
+        color_match = _CSS_RGB.match(part)
+        if not color_match:
+            return None
+        color = _computed_color(color_match[0])
+        position = _computed_length(part[color_match.end():].strip())
+        if color is None or position is None or position < 0:
+            return None
+        if positions and position < positions[-1]:
+            return None
+        positions.append(position)
+        colors.append(color)
+    period = positions[-1]
+    if positions[0] != 0 or period <= 0:
+        return None
+    return {
+        "kind": "linear",
+        "angle": 180 if angle is None else angle % 360,
+        "repeating": True,
+        "repeatLength": period,
+        "stops": [{"position": position / period, "color": color}
+                  for position, color in zip(positions, colors)],
+    }
+
+
 def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
                              box: tuple[float, ...] | None) -> None:
     properties = node["properties"]
@@ -1030,7 +1071,7 @@ def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
         layers = _css_components(computed.get("background-image", "none"))
         gradients = []
         for layer in reversed(layers):
-            gradient = _computed_gradient(layer)
+            gradient = _computed_gradient(layer) or _computed_repeating_linear_gradient(layer)
             if gradient is None:
                 if re.match(r"(?:repeating-)?(?:linear|radial|conic)-gradient\(", layer):
                     raise BackendFailure(
