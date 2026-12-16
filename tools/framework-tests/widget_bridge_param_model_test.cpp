@@ -87,26 +87,26 @@ struct ModelHarness {
     }
 };
 
-bool near(double a, double b) { return std::abs(a - b) < 1e-6; }
+bool approx_equal(double a, double b) { return std::abs(a - b) < 1e-6; }
 
 FRAMEWORK_TEST(get_and_set_param_go_through_the_model) {
     ModelHarness h;
     const auto cutoff = h.model.resolve("cutoff");
-    CHECK(near(h.number("getParam('cutoff')"), 0.5));
+    CHECK(approx_equal(h.number("getParam('cutoff')"), 0.5));
     h.bridge.load_script("setParam('cutoff', 0.75);");
-    CHECK(near(h.model.normalized(cutoff), 0.75));
+    CHECK(approx_equal(h.model.normalized(cutoff), 0.75));
     h.model.set_normalized(cutoff, 0.2);
-    CHECK(near(h.number("getParam('cutoff')"), 0.2));
-    CHECK(near(h.number("getParam('missing')"), 0.0));
+    CHECK(approx_equal(h.number("getParam('cutoff')"), 0.2));
+    CHECK(approx_equal(h.number("getParam('missing')"), 0.0));
     h.bridge.load_script("setParam('missing', 0.9);");
-    CHECK(near(h.model.normalized(cutoff), 0.2));
+    CHECK(approx_equal(h.model.normalized(cutoff), 0.2));
 }
 
 FRAMEWORK_TEST(format_and_parse_use_the_model_text) {
     ModelHarness h;
     CHECK(h.js("formatParamValue('mode', 0.5, true)") == "c");
     CHECK(h.js("parseParamValue('mode', 'd').ok") == "true");
-    CHECK(near(h.number("parseParamValue('mode', 'd').normalized"), 0.75));
+    CHECK(approx_equal(h.number("parseParamValue('mode', 'd').normalized"), 0.75));
     CHECK(h.js("parseParamValue('mode', 'banana').ok") == "false");
     CHECK(h.js("formatParamValue('missing', 1)") == "undefined");
     CHECK(h.js("parseParamValue('missing', '1')") == "undefined");
@@ -125,8 +125,8 @@ FRAMEWORK_TEST(metadata_crosses_into_the_bridge_image) {
     // ParamMetadata, which is a dynamic_cast in the framework's image on an
     // object built in this one.
     CHECK(h.js("getParamMetadata('cutoff').skew") == "3");
-    CHECK(near(h.number("getParamMetadata('cutoff').min"), 20.0));
-    CHECK(near(h.number("getParamMetadata('cutoff').max"), 20000.0));
+    CHECK(approx_equal(h.number("getParamMetadata('cutoff').min"), 20.0));
+    CHECK(approx_equal(h.number("getParamMetadata('cutoff').max"), 20000.0));
     CHECK(h.js("getParamMetadata('cutoff').unit") == "Hz");
     CHECK(h.js("getParamMetadata('mode').labels.join(',')") == "a,b,c,d,e");
     CHECK(h.js("getParamMetadata('mode').valueCount") == "5");
@@ -158,7 +158,7 @@ FRAMEWORK_TEST(sync_from_store_shows_model_values_on_named_widgets) {
     h.bridge.sync_from_store();
     auto* knob = dynamic_cast<view::Knob*>(h.bridge.widget("cutoff"));
     auto* toggle = dynamic_cast<view::Toggle*>(h.bridge.widget("mode"));
-    CHECK(knob != nullptr && near(knob->value(), 0.6));
+    CHECK(knob != nullptr && approx_equal(knob->value(), 0.6));
     CHECK(toggle != nullptr && toggle->is_on());
 }
 
@@ -194,12 +194,12 @@ FRAMEWORK_TEST(a_bound_knob_follows_the_model_and_drags_as_one_gesture) {
     const auto cutoff = h.model.resolve("cutoff");
     h.model.set_normalized(cutoff, 0.3);
     h.bridge.service_param_bindings();
-    CHECK(near(knob->value(), 0.3));
+    CHECK(approx_equal(knob->value(), 0.3));
 
     h.model.set_modulation_offset(cutoff, 0.2);
     h.bridge.service_param_bindings();
     CHECK(knob->has_modulated_value());
-    CHECK(near(knob->modulated_display_value(), 0.5));
+    CHECK(approx_equal(knob->modulated_display_value(), 0.5));
 
     knob->simulate_drag({24.0f, 40.0f}, {24.0f, 4.0f}, 8);
     CHECK(begins == 1);
@@ -220,15 +220,15 @@ FRAMEWORK_TEST(a_model_param_change_reports_no_host_modulation) {
     CHECK(h.js("seen[0].hasModulated") == "false");
     CHECK(h.js("seen[0].modulated") == "undefined");
     CHECK(h.js("seen[0].id") == "undefined");
-    CHECK(near(h.number("seen[0].normalized"), 0.25));
-    CHECK(near(h.number("seen[0].value"), h.model.plain(cutoff, 0.25)));
-    CHECK(near(h.number("seen[0].max"), 20000.0));
+    CHECK(approx_equal(h.number("seen[0].normalized"), 0.25));
+    CHECK(approx_equal(h.number("seen[0].value"), h.model.plain(cutoff, 0.25)));
+    CHECK(approx_equal(h.number("seen[0].max"), 20000.0));
     CHECK(h.js("seen[0].playing") == "null");
 
     h.model.set_modulation_offset(cutoff, 0.1);
     h.bridge.service_param_subscriptions();
     CHECK(h.js("seen.length") == "2");
-    CHECK(near(h.number("seen[1].playing"), 0.35));
+    CHECK(approx_equal(h.number("seen[1].playing"), 0.35));
 }
 
 FRAMEWORK_TEST(a_model_plain_value_comes_from_metadata_when_it_has_it) {
@@ -314,7 +314,7 @@ FRAMEWORK_TEST(a_bare_scripted_drag_reaches_the_model_as_one_gesture) {
 FRAMEWORK_TEST(a_set_param_with_no_pointer_down_opens_no_gesture) {
     ScriptedDrag d;
     d.h.bridge.load_script("setParam('cutoff', 0.3); setParam('cutoff', 0.4);");
-    CHECK(near(d.h.model.normalized(d.h.model.resolve("cutoff")), 0.4));
+    CHECK(approx_equal(d.h.model.normalized(d.h.model.resolve("cutoff")), 0.4));
     CHECK(d.begins == 0);
     // After a drag ends, a later bare edit is bare again.
     d.press();
