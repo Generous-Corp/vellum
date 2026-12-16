@@ -1863,83 +1863,147 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertRegex("vellum.skia-dawn-platform-selection", pattern)
             self.assertNotRegex("fixture.python", pattern)
 
-    def test_windows_ci_sdk_artifacts_follow_each_platform_matrix_leg(self) -> None:
-        workflow = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
-        job = workflow_jobs(workflow)["windows"]
-        self.assertIn("platform: windows-x64", job)
-        self.assertIn("platform: windows-arm64", job)
-        self.assertIn("VELLUM_CI_SDK_PLATFORM: ${{ matrix.platform }}", job)
-        self.assertIn("--platform \"$VELLUM_CI_SDK_PLATFORM\"", job)
-        self.assertIn("--vellum-sha \"$GITHUB_SHA\"", job)
-        self.assertIn("name: vellum-ci-sdk-${{ matrix.platform }}", job)
-        install = job.index("- name: Install the CI SDK")
-        tests = job.index("- name: Test the C++")
-        upload = job.index("- name: Upload the CI SDK")
-        self.assertGreater(install, tests)
-        self.assertGreater(upload, install)
-        upload_block = job[upload:].split("\n      - name:", 1)[0]
-        self.assertNotIn("if:", upload_block)
+    @staticmethod
+    def ci_sdk_violations(workflow: str, job_name: str) -> list[str]:
+        """Every way a workflow could publish a mislabeled, untested or empty CI SDK artifact."""
+        job = workflow_jobs(workflow)[job_name]
+        names = re.findall(r"^      - name: (.+)$", job, flags=re.M)
+        found: list[str] = []
 
-    def test_linux_ci_sdk_artifact_follows_both_test_steps(self) -> None:
-        workflow = (WORKFLOWS / "linux.yml").read_text(encoding="utf-8")
-        job = workflow_jobs(workflow)["linux"]
-        self.assertIn("VELLUM_CI_SDK_PLATFORM: linux-x64", job)
-        self.assertIn("--platform \"$VELLUM_CI_SDK_PLATFORM\"", job)
-        self.assertIn("--vellum-sha \"$GITHUB_SHA\"", job)
-        self.assertIn("name: vellum-ci-sdk-${{ env.VELLUM_CI_SDK_PLATFORM }}", job)
-        install = job.index("- name: Install the CI SDK")
-        upload = job.index("- name: Upload the CI SDK")
-        self.assertGreater(install, job.index("- name: Test Linux hosts"))
-        self.assertGreater(upload, install)
-        upload_block = job[upload:].split("\n      - name:", 1)[0]
-        self.assertNotIn("if:", upload_block)
+        def block(name: str) -> str:
+            if name not in names:
+                found.append(f"missing step: {name}")
+                return ""
+            start = job.index(f"      - name: {name}\n")
+            return job[start:].split("\n      - name:", 1)[0]
 
-    def test_ci_sdk_manifest_script_accepts_tree_and_rejects_bad_inputs(self) -> None:
+        install = block("Install the CI SDK")
+        consumer = block("Build an installed consumer against the CI SDK")
+        upload = block("Upload the CI SDK")
+        tests = ("Test the C++",) if job_name == "windows" else ("Test", "Test Linux hosts")
+        for test in tests:
+            if test not in names:
+                found.append(f"missing test step: {test}")
+        order = [*tests, "Install the CI SDK", "Build an installed consumer against the CI SDK", "Upload the CI SDK"]
+        if all(step in names for step in order):
+            positions = [names.index(step) for step in order]
+            if positions != sorted(positions):
+                found.append("the SDK is installed, checked or uploaded before the tests finish")
+        prefix = '"$RUNNER_TEMP/vellum-ci-sdk"'
+        if f"--install-tree {prefix}" not in install or "cmake --install" not in install:
+            found.append("the SDK is not installed to the staged prefix")
+        if '--platform "$VELLUM_CI_SDK_PLATFORM"' not in install or '--vellum-sha "$GITHUB_SHA"' not in install:
+            found.append("the manifest does not take its platform and SHA from the job")
+        if f"CMAKE_PREFIX_PATH={prefix}" not in consumer or "cmake --build" not in consumer \
+                or "scripts/ci_sdk_consumer" not in consumer:
+            found.append("no installed consumer is built against the staged prefix")
+        if "path: ${{ runner.temp }}/vellum-ci-sdk\n" not in upload or "windows-ctest" in upload:
+            found.append("the SDK artifact does not upload the staged prefix")
+        if "if-no-files-found: error" not in upload:
+            found.append("an empty upload would not fail")
+        if re.search(r"^\s+if:", upload, flags=re.M):
+            found.append("the SDK upload is conditional")
+        if job_name == "windows":
+            pairs = dict(re.findall(r"- arch: (\S+)\n(?:\s+(?:runs_on|mirror_gpu):.*\n)*\s+platform: (\S+)", job))
+            if pairs != {"x64": "windows-x64", "ARM64": "windows-arm64"}:
+                found.append(f"architecture to platform pairs are wrong: {pairs}")
+            if "VELLUM_CI_SDK_PLATFORM: ${{ matrix.platform }}" not in job:
+                found.append("the platform env is not the matrix platform")
+            if "name: vellum-ci-sdk-${{ matrix.platform }}\n" not in upload:
+                found.append("the artifact name is not the matrix platform")
+        else:
+            if "VELLUM_CI_SDK_PLATFORM: linux-x64\n" not in job:
+                found.append("the Linux platform label is not linux-x64")
+            if "name: vellum-ci-sdk-${{ env.VELLUM_CI_SDK_PLATFORM }}\n" not in upload:
+                found.append("the artifact name is not the platform label")
+        return found
+
+    def test_ci_sdk_workflows_pass_the_artifact_policy(self) -> None:
+        for filename, job in (("windows.yml", "windows"), ("linux.yml", "linux")):
+            with self.subTest(filename):
+                text = (WORKFLOWS / filename).read_text(encoding="utf-8")
+                self.assertEqual(self.ci_sdk_violations(text, job), [])
+
+    def test_ci_sdk_policy_rejects_each_regression_it_names(self) -> None:
+        windows = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
+        linux = (WORKFLOWS / "linux.yml").read_text(encoding="utf-8")
+
+        def moved_before(text: str, step: str, before: str) -> str:
+            pattern = r"      - name: " + re.escape(step) + r"\n.*?(?=\n      - name:|\Z)"
+            body = re.search(pattern, text, flags=re.S).group(0)
+            return text.replace(body + "\n", "", 1).replace("      - name: " + before + "\n", body + "\n      - name: " + before + "\n", 1)
+
+        mutations = {
+            "windows uploads the test results under the SDK name": (
+                "windows", windows, ("path: ${{ runner.temp }}/vellum-ci-sdk\n", "path: ${{ runner.temp }}/windows-ctest.xml\n")),
+            "x64 and ARM64 labels swapped": (
+                "windows", windows, ("arch: x64\n            runs_on: '[\"windows-2022\"]'\n            mirror_gpu: 'ON'\n            platform: windows-x64",
+                                     "arch: x64\n            runs_on: '[\"windows-2022\"]'\n            mirror_gpu: 'ON'\n            platform: windows-arm64")),
+            "an empty windows upload does not fail": (
+                "windows", windows, ("if-no-files-found: error\n          retention-days: 30\n\n      - name: Upload test results",
+                                     "if-no-files-found: warn\n          retention-days: 30\n\n      - name: Upload test results")),
+            "the linux label changes": ("linux", linux, ("VELLUM_CI_SDK_PLATFORM: linux-x64\n", "VELLUM_CI_SDK_PLATFORM: linux-arm64\n")),
+            "the consumer build is dropped": (
+                "linux", linux, ("cmake --build \"$RUNNER_TEMP/vellum-ci-sdk-consumer\"\n", "true\n")),
+            "the upload is conditional": (
+                "linux", linux, ("      - name: Upload the CI SDK\n", "      - name: Upload the CI SDK\n        if: always()\n")),
+        }
+        for label, (job, text, (old, new)) in mutations.items():
+            with self.subTest(label):
+                self.assertIn(old, text)
+                self.assertTrue(self.ci_sdk_violations(text.replace(old, new, 1), job), label)
+        # Ordering: the first Linux test step, and the Windows test step, after the upload.
+        self.assertTrue(self.ci_sdk_violations(moved_before(linux, "Test", "Install the CI SDK"), "linux"))
+        self.assertTrue(self.ci_sdk_violations(moved_before(linux, "Test Linux hosts", "Upload the CI SDK"), "linux"))
+        self.assertTrue(self.ci_sdk_violations(moved_before(windows, "Test the C++", "Upload the CI SDK"), "windows"))
+
+    def test_ci_sdk_manifest_rejects_trees_without_an_sdk_payload(self) -> None:
         script = ROOT / "scripts" / "write_ci_sdk_artifact_manifest.py"
-        with tempfile.TemporaryDirectory() as temp:
-            tree = Path(temp) / "install"
+
+        def run(tree: Path, **overrides: str) -> subprocess.CompletedProcess:
+            command = [sys.executable, "-I", str(script), "--install-tree", str(tree),
+                       "--platform", overrides.get("platform", "linux-x64"), "--vellum-sha", overrides.get("sha", "a" * 40)]
+            return subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
+
+        def stage(root: Path, *, package=True, header=True, library=True, targets="add_library(Vellum::Runtime STATIC IMPORTED)\n") -> Path:
+            tree = root / "install"
             cmake = tree / "lib" / "cmake" / "Vellum"
             cmake.mkdir(parents=True)
-            for name in ("VellumConfig.cmake", "VellumTargets.cmake"):
-                (cmake / name).write_text("# test\n", encoding="utf-8")
-            command = [sys.executable, "-I", str(script), "--install-tree", str(tree),
-                       "--platform", "linux-x64", "--vellum-sha", "a" * 40]
-            done = subprocess.run(command, capture_output=True, text=True)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertEqual(json.loads((tree / "vellum-artifact.json").read_text()), {
-                "schema": "vellum.ci-sdk-artifact.v1",
-                "platform": "linux-x64",
-                "vellum_sha": "a" * 40,
-            })
-            for args, message in (
-                (("--platform", "unknown"), "unknown platform"),
-                (("--install-tree", str(Path(temp) / "missing")), "install tree does not exist"),
-            ):
-                mutated = command.copy()
-                if args[0] == "--platform":
-                    mutated[mutated.index("--platform") + 1] = args[1]
-                else:
-                    mutated[mutated.index("--install-tree") + 1] = args[1]
-                failed = subprocess.run(mutated, capture_output=True, text=True)
-                self.assertNotEqual(failed.returncode, 0)
-                self.assertIn(message, failed.stderr)
+            if package:
+                (cmake / "VellumConfig.cmake").write_text("# config\n", encoding="utf-8")
+                (cmake / "VellumTargets.cmake").write_text(targets, encoding="utf-8")
+            if header:
+                (tree / "include" / "vellum").mkdir(parents=True)
+                (tree / "include" / "vellum" / "kernel.hpp").write_text("// h\n", encoding="utf-8")
+            if library:
+                (tree / "lib" / "libvellum_runtime.a").write_bytes(b"!<arch>\n")
+            return tree
 
-    def test_ci_sdk_upload_revert_control(self) -> None:
-        for filename, job_name, marker in (
-            ("windows.yml", "windows", "- name: Upload the CI SDK"),
-            ("linux.yml", "linux", "- name: Upload the CI SDK"),
-        ):
-            workflow = (WORKFLOWS / filename).read_text(encoding="utf-8")
-            job = workflow_jobs(workflow)[job_name]
-            self.assertIn(marker, job)
-            reverted = re.sub(
-                r"\n      - name: Upload the CI SDK\n.*?(?=\n      - name:|\Z)",
-                "",
-                job,
-                flags=re.S,
-            )
-            self.assertNotIn(marker, reverted)
-            self.assertNotIn("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a\n        with:\n          name: vellum-ci-sdk-", reverted)
+        with tempfile.TemporaryDirectory() as temp:
+            tree = stage(Path(temp) / "ok")
+            done = run(tree)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads((tree / "vellum-artifact.json").read_text(encoding="utf-8")), {
+                "schema": "vellum.ci-sdk-artifact.v1", "platform": "linux-x64", "vellum_sha": "a" * 40})
+            cases = {
+                "comment-only CMake files and nothing else": dict(header=False, library=False, targets="# test\n"),
+                "no header": dict(header=False),
+                "no library": dict(library=False),
+                "targets file with no imported target": dict(targets="# nothing\n"),
+                "no package files": dict(package=False),
+            }
+            for label, options in cases.items():
+                with self.subTest(label):
+                    failed = run(stage(Path(temp) / label.replace(" ", "-"), **options))
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertTrue("no SDK payload" in failed.stderr or "missing Vellum CMake files" in failed.stderr, failed.stderr)
+                    self.assertFalse((Path(temp) / label.replace(" ", "-") / "install" / "vellum-artifact.json").exists())
+            for args in (dict(platform="unknown"), dict(sha="short")):
+                with self.subTest(args):
+                    self.assertNotEqual(run(stage(Path(temp) / ("bad-" + next(iter(args)))), **args).returncode, 0)
+            missing = run(Path(temp) / "missing")
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("install tree does not exist", missing.stderr)
 
     def test_windows_checks_out_with_committed_line_endings(self) -> None:
         # The runner image sets core.autocrlf=true. A checkout or mirror fetch

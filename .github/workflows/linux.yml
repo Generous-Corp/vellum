@@ -144,6 +144,13 @@ jobs:
             --platform "$VELLUM_CI_SDK_PLATFORM" \
             --vellum-sha "$GITHUB_SHA"
 
+      - name: Build an installed consumer against the CI SDK
+        run: |
+          set -euo pipefail
+          cmake -S scripts/ci_sdk_consumer -B "$RUNNER_TEMP/vellum-ci-sdk-consumer" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/vellum-ci-sdk"
+          cmake --build "$RUNNER_TEMP/vellum-ci-sdk-consumer"
+
       - name: Upload the CI SDK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
