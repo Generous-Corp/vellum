@@ -125,6 +125,7 @@
       "vellum.framework.pointer-input",
       "vellum.framework.popup-placement",
       "vellum.framework.popup-window-stub",
+      "vellum.framework.preset-metadata-store",
       "vellum.framework.react-materialization",
       "vellum.framework.render-pass",
       "vellum.framework.render-surface-logic",
