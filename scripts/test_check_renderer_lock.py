@@ -423,6 +423,53 @@ class RendererLockDriftTest(unittest.TestCase):
         relative = self.write_platform_record()
         self.assertEqual(self.copies(relative), [])
 
+    def lock_real_archives(self) -> None:
+        """Lock the copied record's row with the real archive digests its manifests link."""
+        real = json.loads((ROOT / drift.LOCK).read_text(encoding="utf-8"))["platforms"][self.KEY]
+        self.edit_json(drift.LOCK, lambda lock: lock["platforms"][self.KEY]
+                       .update(archives=dict(real["archives"])))
+        self.lock = json.loads((self.root / drift.LOCK).read_text(encoding="utf-8"))
+
+    def manifest_copies(self) -> list[str]:
+        prefix = f"provenance/framework/platforms/{self.KEY}/"
+        return [problem for problem in drift.check(self.root)
+                if problem.startswith(prefix) and "record.json" not in problem
+                and "holds locked digest" in problem]
+
+    def test_a_verified_closure_manifest_may_hold_its_own_row_digests(self) -> None:
+        self.write_platform_record()
+        self.lock_real_archives()
+        manifest = (self.root / f"provenance/framework/platforms/{self.KEY}/canvas.json").read_text(
+            encoding="utf-8")
+        row = self.lock["platforms"][self.KEY]
+        self.assertIn(row["sha256"], manifest, "the manifest links no renderer asset, so the case tests nothing")
+        self.assertIn(row["archives"]["libskia.a"], manifest)
+        self.assertEqual(self.manifest_copies(), [])
+
+    def test_an_unindexed_closure_manifest_cannot_hold_row_digests(self) -> None:
+        self.write_platform_record(indexed=False)
+        self.lock_real_archives()
+        self.assertTrue(any("canvas.json: holds locked digest" in p for p in self.manifest_copies()))
+
+    def test_a_closure_manifest_cannot_hold_another_rows_digest(self) -> None:
+        self.write_platform_record()
+        self.lock_real_archives()
+        other = self.lock["platforms"][drift.PLATFORM]["sha256"]
+        path = self.root / f"provenance/framework/platforms/{self.KEY}/canvas.json"
+        path.write_text(path.read_text(encoding="utf-8").replace("}", f', "x": "{other}"}}', 1),
+                        encoding="utf-8")
+        # The edited manifest no longer matches its record, so nothing in it is exempt.
+        problems = self.manifest_copies()
+        self.assertTrue(any(other in p for p in problems), problems)
+
+    def test_a_manifest_of_a_record_on_another_asset_cannot_hold_row_digests(self) -> None:
+        self.write_platform_record()
+        self.lock_real_archives()
+        self.edit_json(drift.LOCK, lambda lock: lock["platforms"][self.KEY].update(sha256="9" * 64))
+        problems = self.manifest_copies()
+        archive = self.lock["platforms"][self.KEY]["archives"]["libskia.a"]
+        self.assertTrue(any(archive in p for p in problems), problems)
+
     def test_an_unindexed_closure_cannot_copy_its_renderer_asset_digest(self) -> None:
         relative = self.write_platform_record(indexed=False)
         self.assertEqual(len(self.copies(relative)), 1)

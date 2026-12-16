@@ -417,6 +417,33 @@ def json_value_span(text: str, path: tuple[str, ...]) -> tuple[int, int] | None:
         return None
 
 
+def bound_manifest_digests(root: Path, records: dict[str, str], lock: dict) -> dict[str, set[str]]:
+    """Closure manifest path -> the locked digests it may hold.
+
+    Pulp's exporter writes the renderer asset digest and its archive digests
+    into each manifest that links Skia (`asset_sha256`, `external_link_inputs`).
+    Those manifests are recorded evidence: a manifest is exempt only when its
+    platform's record is indexed, passes the full platform-closure validator
+    (which binds each manifest's bytes to the record) and links the lock row's
+    asset. It may then hold that row's own digests and no other row's.
+    """
+    bound: dict[str, set[str]] = {}
+    for key in sorted(set(records.values())):
+        row = lock["platforms"].get(key)
+        if not row:
+            continue
+        try:
+            record, _ = platform_closures.load_record(root, key)
+        except platform_closures.RecordError:
+            continue  # without_bound_renderer_digest reports the error
+        if record.get("renderer_asset") != {"name": row["asset"], "sha256": row["sha256"]}:
+            continue
+        own = {row["sha256"], *row["archives"].values()}
+        for unit in record["units"]:
+            bound[unit["closure_manifest"]] = own
+    return bound
+
+
 def check_no_other_copies(root: Path, lock: dict, problems: list[str]) -> None:
     allowed = {LOCK, evidence.EVIDENCE, PRIOR_PIN_HOLDER, *READERS, *RECORDS, *DOCUMENTS}
     digests = locked_digests(lock)
@@ -427,6 +454,7 @@ def check_no_other_copies(root: Path, lock: dict, problems: list[str]) -> None:
             records = {path: key for key, path in platform_closures.index(root).items()}
         except platform_closures.RecordError as error:
             problems.append(str(error))
+    manifests = bound_manifest_digests(root, records, lock)
     for relative in tracked:
         if relative in allowed or any(fnmatch.fnmatch(relative, pattern) for pattern in EVIDENCE):
             continue
@@ -442,7 +470,10 @@ def check_no_other_copies(root: Path, lock: dict, problems: list[str]) -> None:
             continue
         if relative in records and not path.is_symlink():
             text = without_bound_renderer_digest(root, text, records[relative], lock, problems)
-        for digest in sorted(digests_in(text) & digests):
+        held = digests_in(text) & digests
+        if relative in manifests and not path.is_symlink():
+            held -= manifests[relative]
+        for digest in sorted(held):
             problems.append(f"{relative}: holds locked digest {digest}; read it from {LOCK}")
 
 

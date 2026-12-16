@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +16,8 @@ spec = importlib.util.spec_from_file_location("framework_ports", HERE / "framewo
 assert spec and spec.loader
 fp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fp)
+sys.path.insert(0, str(HERE))
+import platform_closures  # noqa: E402
 
 COMMIT = "a" * 40
 
@@ -484,10 +487,10 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(scopes.get(path), expected)
 
-    def test_shared_linux_sources_keep_macos_scope(self) -> None:
+    def test_shared_linux_sources_keep_macos_and_gain_windows_scope(self) -> None:
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64"})
+        expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"})
         for directory, sources in (
             ("platform", ("dialog_session", "open_url", "platform_dialogs_stub")),
             ("render", ("gpu_capabilities", "wgsl_compile", "wgsl_diagnostics")),
@@ -497,13 +500,21 @@ class PlatformScopeTest(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(scopes.get(path), expected)
 
-    def test_linux_run_loop_sources_keep_macos_only_scope(self) -> None:
+    def test_dialog_sources_are_scoped_to_every_platform(self) -> None:
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        for source in ("alert", "file_dialog_async", "popup_menu_async", "main_thread"):
+        expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"})
+        for source in ("alert", "file_dialog_async", "popup_menu_async"):
             path = f"framework/core/platform/src/{source}.cpp"
             with self.subTest(path=path):
-                self.assertEqual(scopes.get(path), frozenset({"macos-arm64"}))
+                self.assertEqual(scopes.get(path), expected)
+
+    def test_main_thread_keeps_macos_only_scope(self) -> None:
+        # The Windows main thread needs a newer main_thread.hpp than
+        # framework/ has, so the source stays out of the other platforms.
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"), frozenset({"macos-arm64"}))
 
     def test_scopes_reads_the_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -547,6 +558,126 @@ class PlatformScopeTest(unittest.TestCase):
                                                                                     [target, lib_b], added)))
         v1 = json.dumps({"schema": fp.UNITS_SCHEMA_V1, "targets": [target]})
         self.assertTrue(any("needs schema" in e for e in fp.parse_units(v1)[1]))
+
+
+class CheckedInLedgerIsAppendOnlyTest(unittest.TestCase):
+    """The judge's append-only rule, run before CI: the ledger parses and keeps the merge base's rows first."""
+
+    @staticmethod
+    def ledger_text(root: Path) -> str:
+        """The ledger text through the helper's guarded reader: a symlink on the path is an error, not followed."""
+        plm_spec = importlib.util.spec_from_file_location("ports_ledger_merge", HERE / "ports_ledger_merge.py")
+        assert plm_spec and plm_spec.loader
+        plm = importlib.util.module_from_spec(plm_spec)
+        plm_spec.loader.exec_module(plm)
+        return plm.read_working(root)
+
+    def test_a_symlinked_ledger_is_refused_even_with_no_comparison_ref(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "checkout"
+            outside = Path(directory) / "outside.json"
+            outside.write_text('{"schema": "x", "rows": []}', encoding="utf-8")
+            (root / fp.LEDGER).parent.mkdir(parents=True)
+            (root / fp.LEDGER).symlink_to(outside)  # no git repo, so no origin/main: the helper never runs
+            with self.assertRaises(Exception) as caught:
+                self.ledger_text(root)
+            self.assertIn("symlink", str(caught.exception))
+
+    def test_the_checked_in_ledger_parses_and_is_append_only_against_origin_main(self) -> None:
+        import subprocess
+        import sys
+        root = HERE.parents[1]
+        text = self.ledger_text(root)
+        self.assertEqual(fp.parse(text)[1], [], "the ledger must parse; if a merge broke it, run "
+                         "tools/mirror/ports_ledger_merge.py --merge --write")
+        ref = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "origin/main"],
+                             capture_output=True, text=True, check=False)
+        if ref.returncode == 1:  # rev-parse --verify --quiet: 1 means the ref is absent
+            self.skipTest("no origin/main to compare against")
+        self.assertEqual(ref.returncode, 0, f"git rev-parse origin/main failed: {ref.stderr.strip()}")
+        probe = subprocess.run(["git", "-C", str(root), "merge-base", "HEAD", "origin/main"],
+                               capture_output=True, text=True, check=False)
+        self.assertEqual(probe.returncode, 0, f"origin/main exists but git merge-base failed: {probe.stderr.strip()}")
+        done = subprocess.run([sys.executable, str(HERE / "ports_ledger_merge.py"), "--root", str(root), "--check"],
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class ShippedLedgerScopeTest(unittest.TestCase):
+    """The committed ledger compiles each view-script source on every platform that builds the target."""
+
+    def test_error_scopes_are_compiled_beside_the_binding_that_calls_them(self) -> None:
+        repo = HERE.parent.parent
+        rows, errors = fp.load(repo)
+        self.assertEqual(errors, [])
+        _, _, scoped, errors = fp.replay_scoped(rows, set())
+        self.assertEqual(errors, [])
+        path = "framework/core/view/src/widget_bridge/gpu_error_scopes.cpp"
+        for platform in ("macos-arm64", "linux-x64", "windows-x64"):
+            self.assertIn(platform, scoped[path], platform)
+
+    def test_the_linux_provider_links_what_the_skia_archive_leaves_undefined(self) -> None:
+        text = (HERE.parent.parent / "cmake/VellumSkiaDawn.cmake").read_text(encoding="utf-8")
+        self.assertRegex(text, r"PRIVATE vulkan fontconfig GL dl pthread m\)")
+        self.assertIn("LINKER:--no-undefined", text)
+
+
+def unplannable_rows(rows: list, scope: dict, closure_targets: dict, declared: list) -> list[str]:
+    """Rows that name a target the platform they are compiled on cannot plan.
+
+    A platform plans the targets its own closures build plus the declared
+    targets scoped to it; a target another platform builds does not count.
+    """
+    missing = []
+    for platform, built in sorted(closure_targets.items()):
+        known = set(built) | {t["name"] for t in declared if platform in fp.platforms_of(t)}
+        missing.extend(f"{platform}: {r['framework_path']} -> {r['target']}" for r in rows
+                       if r["change"] == "added" and fp.compiled_on(scope, r["framework_path"], platform)
+                       and r["target"] is not None and r["target"] not in known)
+    return missing
+
+
+class CheckedInLedgerTargetsTest(unittest.TestCase):
+    """Every compiled row names a target its own platform's closures or declared units build."""
+
+    REPO = HERE.parents[1]
+    SRC = "framework/core/a/src/new.cpp"
+
+    def test_every_compiled_row_names_a_target_each_of_its_platforms_can_plan(self) -> None:
+        rows, errors = fp.load(self.REPO)
+        self.assertEqual(errors, [])
+        scope, errors = fp.scopes(self.REPO, set())
+        self.assertEqual(errors, [])
+        declared, errors = fp.load_units(self.REPO)
+        self.assertEqual(errors, [])
+        built = {}
+        for platform in sorted(platform_closures.index(self.REPO)):
+            _, units = platform_closures.load_record(self.REPO, platform)
+            built[platform] = {t["name"] for _, closure in units for t in closure.get("targets", [])}
+        self.assertEqual(unplannable_rows(rows, scope, built, declared), [])
+
+    def scoped_row(self, platforms: list, target: str = "only-on-linux") -> tuple[list, dict]:
+        added = row(self.SRC, target=target, platforms=platforms)
+        return [added], {self.SRC: frozenset(platforms)}
+
+    def test_a_target_the_platform_builds_passes(self) -> None:
+        rows, scope = self.scoped_row(["linux-x64"])
+        self.assertEqual(unplannable_rows(rows, scope, {"linux-x64": {"only-on-linux"}}, []), [])
+
+    def test_a_target_only_the_wrong_platform_builds_is_refused(self) -> None:
+        rows, scope = self.scoped_row(["windows-x64"])
+        closures = {"linux-x64": {"only-on-linux"}, "windows-x64": {"other"}}
+        self.assertEqual(unplannable_rows(rows, scope, closures, []),
+                         [f"windows-x64: {self.SRC} -> only-on-linux"])
+
+    def test_a_declared_target_scoped_to_another_platform_does_not_count(self) -> None:
+        rows, scope = self.scoped_row(["windows-x64"])
+        declared = [{"name": "only-on-linux", "platforms": ["linux-x64"]}]
+        closures = {"windows-x64": set()}
+        self.assertEqual(unplannable_rows(rows, scope, closures, declared),
+                         [f"windows-x64: {self.SRC} -> only-on-linux"])
+        declared[0]["platforms"] = ["windows-x64"]
+        self.assertEqual(unplannable_rows(rows, scope, closures, declared), [])
 
 
 if __name__ == "__main__":

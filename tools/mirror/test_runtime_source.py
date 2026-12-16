@@ -22,14 +22,15 @@ def git(repo: Path, *args: str) -> str:
 
 
 def run_script(repo: Path, expected: str = "", stamp: Path | None = None,
-               print_source: bool = False) -> subprocess.CompletedProcess[str]:
+               print_source: bool = False,
+               env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     args = ["cmake", f"-DVELLUM_SOURCE_DIR={repo}", f"-DVELLUM_PYTHON={sys.executable}",
             f"-DVELLUM_EXPECTED_SOURCE={expected}"]
     if stamp is not None:
         args.append(f"-DVELLUM_RECONFIGURE_STAMP={stamp}")
     if print_source:
         args.append("-DVELLUM_PRINT_SOURCE=1")
-    return subprocess.run([*args, "-P", str(SCRIPT)], capture_output=True, text=True)
+    return subprocess.run([*args, "-P", str(SCRIPT)], capture_output=True, text=True, env=env)
 
 
 def source(repo: Path) -> str:
@@ -47,7 +48,7 @@ class RuntimeSourceTests(unittest.TestCase):
         git(self.repo, "init", "-q")
         git(self.repo, "config", "user.email", "test@example.invalid")
         git(self.repo, "config", "user.name", "test")
-        (self.repo / ".gitignore").write_text("/build*/\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text("/build*/\n.DS_Store\n._*\n", encoding="utf-8")
         (self.repo / "view.mm").write_text("int a = 1;\n", encoding="utf-8")
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-q", "-m", "base")
@@ -92,6 +93,20 @@ class RuntimeSourceTests(unittest.TestCase):
         (self.repo / "extra.cpp").write_text("int b = 2;\n", encoding="utf-8")
         self.assertNotEqual(source(self.repo), first)
 
+    def test_finder_metadata_after_configure_does_not_change_identity(self) -> None:
+        configured = source(self.repo)
+        (self.repo / ".DS_Store").write_bytes(b"finder\n")
+        (self.repo / "._view.mm").write_bytes(b"appledouble\n")
+        self.assertEqual(source(self.repo), configured)
+        stamp = Path(self._tmp.name) / "reconfigure.stamp"
+        self.assertEqual(run_script(self.repo, configured, stamp).returncode, 0)
+        self.assertFalse(stamp.exists())
+
+    def test_repository_ignores_finder_metadata(self) -> None:
+        ignore = (HERE.parents[1] / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn(".DS_Store", ignore)
+        self.assertIn("._*", ignore)
+
     def test_an_untracked_name_with_a_list_separator_is_hashed_whole(self) -> None:
         clean = source(self.repo)
         (self.repo / "a;b.cpp").write_text("int c = 1;\n", encoding="utf-8")
@@ -117,6 +132,32 @@ class RuntimeSourceTests(unittest.TestCase):
         self.assertIn("changed since configure", result.stderr)
         # The stamp is a configure dependency: the next build reconfigures.
         self.assertTrue(stamp.exists())
+
+    def test_a_git_config_count_without_its_value_does_not_stop_the_check(self) -> None:
+        # Windows hands a build command GIT_CONFIG_COUNT=1 with the empty
+        # GIT_CONFIG_VALUE_0 dropped; git then fails with "missing config value".
+        configured = source(self.repo)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="credential.helper")
+        control = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"],
+                                 capture_output=True, text=True, env=env)
+        self.assertNotEqual(control.returncode, 0)
+        self.assertIn("GIT_CONFIG_VALUE_0", control.stderr)
+        self.assertEqual(run_script(self.repo, configured, env=env).returncode, 0)
+
+    def test_a_complete_git_config_from_the_environment_is_kept(self) -> None:
+        # A runner can hand git a valid count with every entry, such as a
+        # safe.directory. Only an unusable count is dropped, so the config still
+        # reaches git: diff.noprefix changes the tracked diff the identity hashes.
+        (self.repo / "view.mm").write_text("int a = 2;\n", encoding="utf-8")
+        base = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
+        plain = run_script(self.repo, print_source=True, env=base)
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        env = dict(base, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="diff.noprefix",
+                   GIT_CONFIG_VALUE_0="true")
+        kept = run_script(self.repo, print_source=True, env=env)
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.assertNotEqual(kept.stderr.strip(), plain.stderr.strip())
 
     def test_the_build_check_stops_on_a_new_commit(self) -> None:
         configured = source(self.repo)

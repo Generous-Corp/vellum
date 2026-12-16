@@ -56,6 +56,10 @@
         "isolated": true
       },
       {
+        "script": "tools/provenance/test_scratch_dir.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_release_path_review.py",
         "isolated": true
       },
@@ -679,6 +683,10 @@
       },
       {
         "script": "scripts/test_cancel_merged_queue_proofs.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_cancel_held_gpu_proofs.py",
         "isolated": true
       },
       {

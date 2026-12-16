@@ -1435,6 +1435,244 @@
       "reason": "Source scope for pulp-render on Linux x64 and arm64."
     },
     {
+      "framework_path": "framework/core/view/platform/linux/x11_resize_echo.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "Serial arithmetic that drops a stale ConfigureNotify echo of an earlier set_size(), so the X11 editor host keeps the latest size. Behaviour taken from Pulp's legacy Linux host."
+    },
+    {
+      "framework_path": "framework/core/view/src/widget_bridge/gpu_error_scopes.cpp",
+      "change": "scoped",
+      "target": "pulp-view-script",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile the script-visible WebGPU error scopes beside gpu_api.cpp, which calls them, on Linux and Windows as on macOS."
+    },
+    {
+      "framework_path": "framework/core/platform/src/alert.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/alert.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the linux-x64, linux-arm64, windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/file_dialog_async.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/file_dialog_async.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the linux-x64, linux-arm64, windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/popup_menu_async.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/popup_menu_async.cpp",
+      "pulp_commits": [
+        "ce460ea966064f4496c3a35be28f23ac7845c94c"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the linux-x64, linux-arm64, windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/dialog_session.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/dialog_session.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/open_url.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "pulp",
+      "pulp_path": "core/platform/src/open_url.cpp",
+      "pulp_commits": [
+        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/platform/src/platform_dialogs_stub.cpp",
+      "change": "scoped",
+      "target": "pulp-platform",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-platform target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_capabilities.cpp",
+      "change": "scoped",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/gpu_capabilities.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
+        "31829c27eeafaface56831aa38c9a7b5c62892c9"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-render target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/render/src/wgsl_compile.cpp",
+      "change": "scoped",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/wgsl_compile.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
+        "31829c27eeafaface56831aa38c9a7b5c62892c9"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-render target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/render/src/wgsl_diagnostics.cpp",
+      "change": "scoped",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/wgsl_diagnostics.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c"
+      ],
+      "framework_blob": null,
+      "platforms": [
+        "macos-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Compile this source for the windows-x64, windows-arm64 pulp-render target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/xml_properties_file.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/xml_properties_file.hpp",
+      "pulp_commits": [
+        "43ffef0604e750d619189a011b6bd52d8c6d0bff",
+        "488c267125b4ec94f03fa291311123be94da217d",
+        "4b6500dc7584f5d1f243591b06a8e8f53ecf6959",
+        "11de046e0168461576ac1383c91c80e2c2c1f593",
+        "651beee8e355ba0ad13d6ff788823efe7e74a2a0",
+        "2b1330cf8255112e0921e8a22e7d1cfcb13dd3e7"
+      ],
+      "framework_blob": "3fd8d6750021bde3369dbc7ff52988a5b94774a1",
+      "reason": "Declares the XML properties file xml_properties_file.cpp defines."
+    },
+    {
+      "framework_path": "framework/core/state/src/xml_properties_file.cpp",
+      "change": "added",
+      "target": "pulp-state",
+      "origin": "pulp",
+      "pulp_path": "core/state/src/xml_properties_file.cpp",
+      "pulp_commits": [
+        "43ffef0604e750d619189a011b6bd52d8c6d0bff",
+        "488c267125b4ec94f03fa291311123be94da217d",
+        "11de046e0168461576ac1383c91c80e2c2c1f593",
+        "651beee8e355ba0ad13d6ff788823efe7e74a2a0",
+        "2b1330cf8255112e0921e8a22e7d1cfcb13dd3e7",
+        "ba2e8fc0dbed54502671337df87f70656eb04a58"
+      ],
+      "framework_blob": "a68dcb76e5df0196b8af2159be4b7a6af38e02fd",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "XML properties file the state unit compiles on Linux and Windows."
+    },
+    {
       "framework_path": "framework/core/state/include/vellum/state/midi_decode.hpp",
       "change": "added",
       "target": null,
@@ -1444,9 +1682,11 @@
         "6a3d6949fde212e2670a9f0dbb46dd7ad122f5ae",
         "83f25cf6c292253c45d725a1282fa6acd42a48de",
         "c3dbfd3e9bd95a4332d7692998c7194f044ec67f",
-        "0d574143d529af77fd2c11491dab4a105b68cd9b"
+        "0d574143d529af77fd2c11491dab4a105b68cd9b",
+        "38786eb3eb8f0cd716179dc1ee26ed2d4fde9cfc",
+        "6d5196ca7bb89801bd062b6b4745c5efcba93dff"
       ],
-      "framework_blob": "5e49d98fe47d334f2a41946c2180687761637377",
+      "framework_blob": "c71ea23220a1a85f2a7656fbc1a41ea7f629a246",
       "reason": "Header the Linux and Windows state-core closures list."
     },
     {
@@ -1457,9 +1697,13 @@
       "pulp_path": "core/state/include/pulp/state/midi_learn.hpp",
       "pulp_commits": [
         "6a3d6949fde212e2670a9f0dbb46dd7ad122f5ae",
-        "83f25cf6c292253c45d725a1282fa6acd42a48de"
+        "83f25cf6c292253c45d725a1282fa6acd42a48de",
+        "38786eb3eb8f0cd716179dc1ee26ed2d4fde9cfc",
+        "ede13b94f7ae2edd922b0896a2969588611a900b",
+        "dd6e2b05681900d2f50500a623f61789c81eac66",
+        "6d5196ca7bb89801bd062b6b4745c5efcba93dff"
       ],
-      "framework_blob": "d6703324ca99f538559c10e91e6536018cb44f9c",
+      "framework_blob": "cae55bf9cf13d09efc4d9a8e79abf7a925c4d744",
       "reason": "Header the Linux and Windows state-core closures list."
     },
     {
@@ -1470,9 +1714,10 @@
       "pulp_path": "core/state/include/pulp/state/midi_map_scale.hpp",
       "pulp_commits": [
         "8a457b38799e6d0fa526c0520df930752ddcf01a",
-        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f"
+        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f",
+        "bd06b09d78e48da10e73f4abde4e7859a6b9f73e"
       ],
-      "framework_blob": "c12d76f3ede31ee5d69124a0c9694e71f83f55d5",
+      "framework_blob": "4ceea3fb1cb8eaee699cd71200324d9d58f2a176",
       "reason": "Header the Linux and Windows state-core closures list."
     },
     {
@@ -1496,9 +1741,10 @@
       "pulp_commits": [
         "6a3d6949fde212e2670a9f0dbb46dd7ad122f5ae",
         "83f25cf6c292253c45d725a1282fa6acd42a48de",
-        "0d574143d529af77fd2c11491dab4a105b68cd9b"
+        "0d574143d529af77fd2c11491dab4a105b68cd9b",
+        "38786eb3eb8f0cd716179dc1ee26ed2d4fde9cfc"
       ],
-      "framework_blob": "a0ad01017257518a6e309024903601911c760995",
+      "framework_blob": "246a10ebccde8354f3503714058326b68829f869",
       "reason": "Header the Linux and Windows state-core closures list."
     }
   ]
