@@ -1,6 +1,6 @@
 // Faithful port of the ProgramMap cases of Pulp's test/test_preset_program_map.cpp
 // (the pure-data cases; the PresetLibrary/PresetManager cases are not part of
-// this port). The cases added with the upstream fix for pulp#13742 (renumber to
+// this port). The cases added with the upstream fix for renumbering a bank to its own number (renumber to
 // its own number, aliased arguments, bank:program text bounds, bank exhaustion,
 // a cleared key across a JSON reload) follow, with Catch2 SECTIONs written as
 // plain blocks because the shim has none.
