@@ -3443,17 +3443,6 @@ private:
             return false;
         };
         if (full) {
-            {
-                canvas->clear(SK_ColorGREEN);
-                auto warm = recorder_->snap();
-                if (warm) {
-                    skgpu::graphite::InsertRecordingInfo warm_info{};
-                    warm_info.fRecording = warm.get();
-                    const bool inserted = context_->insertRecording(warm_info);
-                    context_->submit(skgpu::graphite::SyncToCpu::kYes);
-                    std::fprintf(stderr, "WARM inserted=%d\n", inserted ? 1 : 0);
-                }
-            }
             const int saved = canvas->save();
             canvas->resetMatrix();
             canvas->clear(sk_color(scene.background));
@@ -3955,7 +3944,7 @@ private:
         }
         skgpu::graphite::InsertRecordingInfo insertion{};
         insertion.fRecording = recording.get();
-        if (gpu_stats_supported_ && stats != nullptr) {
+        if (false && gpu_stats_supported_ && stats != nullptr) {
             if (!gpu_timer_) gpu_timer_ = std::make_shared<GpuTimer>();
             insertion.fGpuStatsFlags = skgpu::GpuStatsFlags::kElapsedTime;
             insertion.fFinishedContext = new GpuTimerContext{gpu_timer_, stats->frame};
