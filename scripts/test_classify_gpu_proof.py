@@ -767,7 +767,10 @@ class SkippingJobsStillReportTests(unittest.TestCase):
                     gated = self.GATE in condition.group(1)
                     # clean-release's other steps only run outside pull requests and queue builds.
                     outside = "github.event_name != 'pull_request'" in condition.group(1)
-                    self.assertTrue(gated or outside, condition.group(1))
+                    # forbidden-deps' merge-queue reuse runs only on a push to main.
+                    push_only = (condition.group(1)
+                                 == "github.event_name == 'push' && github.ref == 'refs/heads/main'")
+                    self.assertTrue(gated or outside or push_only, condition.group(1))
 
     def test_the_skip_never_applies_to_pushes_tags_or_dispatches(self) -> None:
         for workflow in ("provenance.yml", "readme-quick-start.yml"):
