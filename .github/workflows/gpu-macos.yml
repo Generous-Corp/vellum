@@ -441,6 +441,11 @@ jobs:
       # the `gpu-proof` label, or the base's classifier says a changed path can
       # only be proved on a GPU. Every doubt runs the full proof: a base
       # without the flag, an unreadable label list, an unexpected answer.
+      # The owner's repository variable VELLUM_GPU_PR_GATING, when exactly
+      # `merge-queue`, sends every pull request to the cheap lane whatever the
+      # label or the classifier says (VELLUM_PR_GPU_PROOF=full still wins).
+      # A pull request cannot set it, and the merge group always runs the
+      # full proof. Any other value, or none, changes nothing.
       - name: Choose the pull-request proof depth
         id: depth
         if: github.event_name == 'pull_request' && steps.classify.outputs.unaffected != 'true'
@@ -450,11 +455,17 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PAYLOAD_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           PROOF_MODE: ${{ vars.VELLUM_PR_GPU_PROOF }}
+          PR_GATING: ${{ vars.VELLUM_GPU_PR_GATING }}
         run: |
           set -uo pipefail
           reason=""
           if [ "$PROOF_MODE" = full ]; then
             reason="VELLUM_PR_GPU_PROOF=full restores the pull-request GPU proof"
+          fi
+          if [ -z "$reason" ] && [ "$PR_GATING" = merge-queue ]; then
+            echo "::notice::VELLUM_GPU_PR_GATING=merge-queue: the cheap lane now; the merge group runs the full GPU proof"
+            printf 'cheap=true\nqueue_mode=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           if [ -z "$reason" ]; then
             # Read the labels now, so a re-run after adding `gpu-proof` sees it;
@@ -625,8 +636,10 @@ jobs:
       # own test from it. See scripts/timing_tests.py. A pull request that
       # changes a gpu-class framework test takes this full proof
       # (scripts/classify_gpu_proof.py).
+      # In the owner's merge-queue mode (VELLUM_GPU_PR_GATING) this check also
+      # runs in the cheap lane: it reads only the tree.
       - name: Check changed tests that read a clock
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
+        if: steps.classify.outputs.unaffected != 'true' && (steps.depth.outputs.cheap != 'true' || steps.depth.outputs.queue_mode == 'true') && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
         timeout-minutes: 5
         run: |
           set -uo pipefail
@@ -933,10 +946,15 @@ jobs:
       - name: Prove the cheap lane was allowed
         if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
         shell: bash
+        env:
+          PR_GATING: ${{ vars.VELLUM_GPU_PR_GATING }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             echo "::error::a $GITHUB_EVENT_NAME run may not take the cheap lane"; exit 1
+          fi
+          if [ "${PR_GATING:-}" = merge-queue ]; then
+            echo "VELLUM_GPU_PR_GATING=merge-queue: every pull request takes the cheap lane"; exit 0
           fi
           guard="$RUNNER_TEMP/guard-early-classify-gpu-proof.py"
           git show "$GITHUB_SHA^1:scripts/classify_gpu_proof.py" > "$guard"
