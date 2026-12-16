@@ -266,6 +266,10 @@ export interface ElementProps {
     onChange?: EventHandler | undefined;
     onSubmit?: EventHandler | undefined;
     onKeyDown?: EventHandler | undefined;
+    onKeyUp?: EventHandler | undefined;
+    onDrag?: EventHandler | undefined;
+    onRelease?: EventHandler | undefined;
+    onCancel?: EventHandler | undefined;
     onSelectionChange?: EventHandler | undefined;
     onCompositionStart?: EventHandler | undefined;
     onCompositionUpdate?: EventHandler | undefined;
