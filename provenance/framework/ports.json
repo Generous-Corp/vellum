@@ -1718,14 +1718,11 @@
       "framework_path": "framework/core/platform/src/file_drag.cpp",
       "origin": "native",
       "platforms": [
-        "linux-x64",
-        "linux-arm64",
-        "windows-x64",
-        "windows-arm64"
+        "macos-arm64"
       ],
       "pulp_commits": [],
       "pulp_path": null,
-      "reason": "Platform-neutral file drag entry the platform unit compiles on Linux and Windows. Differs from Pulp in the recorder seam: the recorder is held as a shared_ptr so the mutex covers only a pointer swap or copy, and the previous callable is released after unlocking, which keeps a recorder that re-enters set_file_drag_recorder from deadlocking.",
+      "reason": "Platform-neutral file drag entry the platform unit compiles on macOS. Differs from Pulp in the recorder seam: the recorder is held as a shared_ptr so the mutex covers only a pointer swap or copy, and the previous callable is released after unlocking, which keeps a recorder that re-enters set_file_drag_recorder from deadlocking. Scoped to macOS, the only platform with a MainThreadScope backend; Linux and Windows follow when their main-thread backend lands.",
       "target": "pulp-platform"
     },
     {
@@ -1734,16 +1731,13 @@
       "framework_path": "framework/core/platform/src/file_drag_stub.cpp",
       "origin": "pulp",
       "platforms": [
-        "linux-x64",
-        "linux-arm64",
-        "windows-x64",
-        "windows-arm64"
+        "macos-arm64"
       ],
       "pulp_commits": [
         "d565c09e0444b9c97398792ce0e16ad8420c8834"
       ],
       "pulp_path": "core/platform/src/file_drag_stub.cpp",
-      "reason": "File drag fallback the platform unit compiles on Linux and Windows.",
+      "reason": "File drag fallback the platform unit compiles on macOS. Scoped to macOS, the only platform with a MainThreadScope backend; Linux and Windows follow when their main-thread backend lands.",
       "target": "pulp-platform"
     },
     {
@@ -1785,16 +1779,13 @@
       "framework_path": "framework/core/platform/src/popup_window_stub.cpp",
       "origin": "pulp",
       "platforms": [
-        "linux-x64",
-        "linux-arm64",
-        "windows-x64",
-        "windows-arm64"
+        "macos-arm64"
       ],
       "pulp_commits": [
         "21980d8ef04fb47384cd2b284f08c5cb52a83f83"
       ],
       "pulp_path": "core/platform/src/popup_window_stub.cpp",
-      "reason": "Popup window fallback the platform unit compiles on Linux and Windows.",
+      "reason": "Popup window fallback the platform unit compiles on macOS. Scoped to macOS, the only platform with a MainThreadScope backend; Linux and Windows follow when their main-thread backend lands.",
       "target": "pulp-platform"
     },
     {

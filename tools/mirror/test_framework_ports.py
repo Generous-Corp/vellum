@@ -516,6 +516,16 @@ class PlatformScopeTest(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"), frozenset({"macos-arm64"}))
 
+    def test_main_thread_dependent_sources_stay_on_macos(self) -> None:
+        # file_drag.cpp posts through MainThreadScope and the popup stub takes
+        # one; only macOS has a backend for it, so they are not compiled on
+        # Linux or Windows until that backend lands.
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        for name in ("file_drag.cpp", "file_drag_stub.cpp", "popup_window_stub.cpp"):
+            with self.subTest(name=name):
+                self.assertEqual(scopes.get(f"framework/core/platform/src/{name}"), frozenset({"macos-arm64"}))
+
     def test_scopes_reads_the_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)

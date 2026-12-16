@@ -14,13 +14,22 @@
 
 namespace {
 
-// The layout the pinned Skia prebuilt (chrome/m158, gpu-runtime/renderer-lock.json)
-// reads PartitionAddressSpace::setup_ through. These are literals, not values
-// taken from the shim's declaration: if a field moves, is added or is removed
-// there, this stops compiling even though every by-name check would still pass.
+// Layout of the shim's PoolSetup storage, as literals rather than values taken
+// from the shim's declaration: if a field moves, is added or is removed there,
+// this stops compiling even though every by-name check would still pass.
 // Linux and Windows 64-bit, one 8-byte slot per field in declaration order.
-// Linking the shim into the packaged Windows consumer is verified by the
-// Windows CI lane; this test pins the layout the shim must keep.
+//
+// Provenance of the pin: the packaged Skia/Dawn assets locked in
+// gpu-runtime/renderer-lock.json (chrome/m158-attested.2, windows-x64 sha256
+// 6ce4bc02..., windows-arm64 sha256 b66098dd...) ship no Chromium
+// partition_alloc header, and none of their .lib files reference
+// PartitionAddressSpace, PoolSetup or RawPtrBackupRefImpl (checked by scanning
+// every archive in both assets). Dawn's raw_ptr in them is the non-BRP
+// flavor. So no packaged layout exists to compare against: these constants
+// pin the shim's own storage contract, and the shim is only needed if a future
+// pin starts referencing these symbols, at which point the layout must be
+// re-derived from that asset. Packaged-Windows-consumer linkage is verified by
+// the Windows CI lane.
 constexpr std::size_t kPinnedPoolSetupSize = 64;
 constexpr std::size_t kPinnedPoolSetupAlign = 64;
 constexpr std::size_t kPinnedRegularPoolBaseOffset = 0;
