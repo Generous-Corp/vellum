@@ -79,6 +79,27 @@ set_tests_properties(vellum.framework.runtime-log-header-consumer PROPERTIES LAB
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     runtime_log_header_consumer_test.cpp)
 
+# The preset metadata store merges edits made by other instances of the same
+# file. It compiles here directly: the macOS unit library does not carry it.
+add_executable(vellum-framework-preset-metadata-store-test
+    preset_metadata_store_test.cpp
+    "${PROJECT_SOURCE_DIR}/framework/core/state/src/preset_metadata_store.cpp")
+target_include_directories(vellum-framework-preset-metadata-store-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/framework/core/state/include"
+    "${VELLUM_MIRROR_CHOC_ROOT}")
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-preset-metadata-store-test PRIVATE vellum-tracing)
+endif()
+set_target_properties(vellum-framework-preset-metadata-store-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.preset-metadata-store
+    COMMAND vellum-framework-preset-metadata-store-test)
+set_tests_properties(vellum.framework.preset-metadata-store PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    preset_metadata_store_test.cpp)
+
 # The XML properties file compiles here directly, with the durable file
 # replacement and the vendored parser it reads through.
 add_executable(vellum-framework-xml-properties-file-backup-test
@@ -360,16 +381,25 @@ vellum_add_framework_test(design-import-designmd
 # The race cases that need an atomic exchange run as their own entry, which
 # exits 77 (skipped) where the filesystem has none, so a skip there never
 # reports the deterministic cases as skipped.
-set(_design_ir_assets_exchange_cases
-    "a_directory_swapped_for_an_outward_symlink_is_never_read_through,renaming_the_design_directory_during_a_read_never_reads_outside,a_directory_moved_out_of_the_design_mid_read_is_never_read_through")
-vellum_add_framework_test(design-ir-assets
-    SOURCES design_ir_assets_test.cpp
-    UNITS Vellum::MirrorDesign_import
-    ARGS --except "${_design_ir_assets_exchange_cases}")
-add_test(NAME vellum.framework.design-ir-assets-exchange
-    COMMAND vellum-framework-design-ir-assets-test --cases "${_design_ir_assets_exchange_cases}")
-set_tests_properties(vellum.framework.design-ir-assets-exchange PROPERTIES
-    LABELS framework SKIP_RETURN_CODE 77)
+# The test reads designs through openat-style descriptors and names POSIX
+# headers (sys/stat.h, unistd.h), so it builds where the contained reader does.
+if(NOT WIN32)
+    set(_design_ir_assets_exchange_cases
+        "a_directory_swapped_for_an_outward_symlink_is_never_read_through,renaming_the_design_directory_during_a_read_never_reads_outside,a_directory_moved_out_of_the_design_mid_read_is_never_read_through")
+    vellum_add_framework_test(design-ir-assets
+        SOURCES design_ir_assets_test.cpp
+        UNITS Vellum::MirrorDesign_import
+        ARGS --except "${_design_ir_assets_exchange_cases}")
+    add_test(NAME vellum.framework.design-ir-assets-exchange
+        COMMAND vellum-framework-design-ir-assets-test --cases "${_design_ir_assets_exchange_cases}")
+    set_tests_properties(vellum.framework.design-ir-assets-exchange PROPERTIES
+        LABELS framework SKIP_RETURN_CODE 77)
+else()
+    # Where it does not build (Windows), its source still counts as registered
+    # for the check at the end of this file.
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        design_ir_assets_test.cpp)
+endif()
 
 # The contained asset reader compiled a second time, with its test seam, so a
 # test can change the tree at an exact point inside one read. Only this test
@@ -442,6 +472,11 @@ if(TARGET pulp-design-import AND (APPLE OR UNIX))
             -P "${PROJECT_SOURCE_DIR}/cmake/CheckContainmentSeamAbsent.cmake")
     set_tests_properties(vellum.framework.design-asset-containment-seam-absent
         PROPERTIES LABELS framework)
+else()
+    # Where the seam test does not build (Windows), its source still counts as
+    # registered for the check at the end of this file.
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        design_asset_containment_seam_test.cpp)
 endif()
 
 vellum_add_framework_test(native-materializer-part3
@@ -1268,7 +1303,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         main_thread_timer_test.mm native_dialog_delivery_test.cpp
-        durable_file_replacement_test.cpp
+        durable_file_replacement_test.cpp child_process_input_session_test.cpp
+        macos_view_accessibility_install_test.mm
         macos_accessibility_roles_test.mm macos_text_accessibility_test.mm
         macos_window_host_accessibility_test.mm
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
