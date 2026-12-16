@@ -1864,57 +1864,67 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertNotRegex("fixture.python", pattern)
 
     @staticmethod
-    def ci_sdk_violations(workflow: str, job_name: str) -> list[str]:
-        """Every way a workflow could publish a mislabeled, untested or empty CI SDK artifact."""
-        job = workflow_jobs(workflow)[job_name]
-        names = re.findall(r"^      - name: (.+)$", job, flags=re.M)
+    def ci_sdk_violations(workflow_text: str, job_name: str) -> list[str]:
+        """Every way a workflow could publish a mislabeled, untested or empty CI SDK artifact.
+
+        Reads the parsed workflow (the strict loader), so conditions, continue-on-error, the
+        matrix rows and the exact install destination are checked as fields, not as text."""
         found: list[str] = []
-
-        def block(name: str) -> str:
-            if name not in names:
-                found.append(f"missing step: {name}")
-                return ""
-            start = job.index(f"      - name: {name}\n")
-            return job[start:].split("\n      - name:", 1)[0]
-
-        install = block("Install the CI SDK")
-        consumer = block("Build an installed consumer against the CI SDK")
-        upload = block("Upload the CI SDK")
-        tests = ("Test the C++",) if job_name == "windows" else ("Test", "Test Linux hosts")
-        for test in tests:
-            if test not in names:
-                found.append(f"missing test step: {test}")
-        order = [*tests, "Install the CI SDK", "Build an installed consumer against the CI SDK", "Upload the CI SDK"]
-        if all(step in names for step in order):
-            positions = [names.index(step) for step in order]
-            if positions != sorted(positions):
-                found.append("the SDK is installed, checked or uploaded before the tests finish")
+        job = load_workflow_strict(workflow_text)["jobs"][job_name]
+        steps = job["steps"]
+        names = [step.get("name") for step in steps]
+        by_name = {step.get("name"): step for step in steps}
+        install_name, consumer_name, upload_name = ("Install the CI SDK", "Build an installed consumer against the CI SDK",
+                                                    "Upload the CI SDK")
+        tests = ["Test the C++"] if job_name == "windows" else ["Test", "Test Linux hosts"]
+        required = [*tests, install_name, consumer_name, upload_name]
+        for name in required:
+            if names.count(name) != 1:
+                found.append(f"step {name!r} appears {names.count(name)} times, not once")
+        if found:
+            return found
+        positions = [names.index(name) for name in required]
+        if positions != sorted(positions):
+            found.append("the SDK is installed, checked or uploaded before the tests finish")
+        for name in required:
+            step = by_name[name]
+            if "if" in step:
+                found.append(f"step {name!r} is conditional: {step['if']!r}")
+            if "continue-on-error" in step:
+                found.append(f"step {name!r} sets continue-on-error")
         prefix = '"$RUNNER_TEMP/vellum-ci-sdk"'
-        if f"--install-tree {prefix}" not in install or "cmake --install" not in install:
-            found.append("the SDK is not installed to the staged prefix")
+        install = by_name[install_name].get("run", "")
+        install_cmd = next((line for line in install.splitlines() if "cmake --install" in line), "")
+        if not re.search(r"--prefix " + re.escape(prefix) + r"\s*$", install_cmd.strip()):
+            found.append(f"cmake --install does not use --prefix {prefix}: {install_cmd.strip()!r}")
+        if f"--install-tree {prefix}" not in install:
+            found.append("the manifest is not written for the staged prefix")
         if '--platform "$VELLUM_CI_SDK_PLATFORM"' not in install or '--vellum-sha "$GITHUB_SHA"' not in install:
             found.append("the manifest does not take its platform and SHA from the job")
-        if f"CMAKE_PREFIX_PATH={prefix}" not in consumer or "cmake --build" not in consumer \
-                or "scripts/ci_sdk_consumer" not in consumer:
-            found.append("no installed consumer is built against the staged prefix")
-        if "path: ${{ runner.temp }}/vellum-ci-sdk\n" not in upload or "windows-ctest" in upload:
-            found.append("the SDK artifact does not upload the staged prefix")
-        if "if-no-files-found: error" not in upload:
+        consumer = by_name[consumer_name].get("run", "")
+        if f"-DVELLUM_SDK_PREFIX={prefix}" not in consumer or "cmake --build" not in consumer \
+                or "scripts/ci_sdk_consumer" not in consumer or "CMAKE_PREFIX_PATH" in consumer:
+            found.append("the consumer is not bound to the staged prefix by VELLUM_SDK_PREFIX")
+        upload = by_name[upload_name]
+        if not str(upload.get("uses", "")).startswith("actions/upload-artifact@"):
+            found.append("the SDK step does not upload an artifact")
+        with_ = upload.get("with", {})
+        if with_.get("path") != "${{ runner.temp }}/vellum-ci-sdk":
+            found.append(f"the SDK artifact path is {with_.get('path')!r}, not the staged prefix")
+        if with_.get("if-no-files-found") != "error":
             found.append("an empty upload would not fail")
-        if re.search(r"^\s+if:", upload, flags=re.M):
-            found.append("the SDK upload is conditional")
         if job_name == "windows":
-            pairs = dict(re.findall(r"- arch: (\S+)\n(?:\s+(?:runs_on|mirror_gpu):.*\n)*\s+platform: (\S+)", job))
-            if pairs != {"x64": "windows-x64", "ARM64": "windows-arm64"}:
-                found.append(f"architecture to platform pairs are wrong: {pairs}")
-            if "VELLUM_CI_SDK_PLATFORM: ${{ matrix.platform }}" not in job:
+            rows = {row.get("arch"): row.get("platform") for row in job["strategy"]["matrix"]["include"]}
+            if rows != {"x64": "windows-x64", "ARM64": "windows-arm64"}:
+                found.append(f"architecture to platform pairs are wrong: {rows}")
+            if job.get("env", {}).get("VELLUM_CI_SDK_PLATFORM") != "${{ matrix.platform }}":
                 found.append("the platform env is not the matrix platform")
-            if "name: vellum-ci-sdk-${{ matrix.platform }}\n" not in upload:
+            if with_.get("name") != "vellum-ci-sdk-${{ matrix.platform }}":
                 found.append("the artifact name is not the matrix platform")
         else:
-            if "VELLUM_CI_SDK_PLATFORM: linux-x64\n" not in job:
+            if job.get("env", {}).get("VELLUM_CI_SDK_PLATFORM") != "linux-x64":
                 found.append("the Linux platform label is not linux-x64")
-            if "name: vellum-ci-sdk-${{ env.VELLUM_CI_SDK_PLATFORM }}\n" not in upload:
+            if with_.get("name") != "vellum-ci-sdk-${{ env.VELLUM_CI_SDK_PLATFORM }}":
                 found.append("the artifact name is not the platform label")
         return found
 
@@ -1945,6 +1955,24 @@ class RunnerPolicyTests(unittest.TestCase):
             "the linux label changes": ("linux", linux, ("VELLUM_CI_SDK_PLATFORM: linux-x64\n", "VELLUM_CI_SDK_PLATFORM: linux-arm64\n")),
             "the consumer build is dropped": (
                 "linux", linux, ("cmake --build \"$RUNNER_TEMP/vellum-ci-sdk-consumer\"\n", "true\n")),
+            "the consumer searches ambient prefixes": (
+                "linux", linux, ("-DVELLUM_SDK_PREFIX=\"$RUNNER_TEMP/vellum-ci-sdk\"", "-DCMAKE_PREFIX_PATH=\"$RUNNER_TEMP/vellum-ci-sdk\"")),
+            "linux installs to the wrong prefix": (
+                "linux", linux, ("--prefix \"$RUNNER_TEMP/vellum-ci-sdk\"", "--prefix \"$RUNNER_TEMP/elsewhere\"")),
+            "windows installs to the wrong prefix": (
+                "windows", windows, ("--prefix \"$RUNNER_TEMP/vellum-ci-sdk\"", "--prefix \"$RUNNER_TEMP/elsewhere\"")),
+            "a condition skips the linux host tests": (
+                "linux", linux, ("      - name: Test Linux hosts\n", "      - name: Test Linux hosts\n        if: github.event_name == 'push'\n")),
+            "a condition skips the windows tests": (
+                "windows", windows, ("      - name: Test the C++\n", "      - name: Test the C++\n        if: matrix.arch == 'x64'\n")),
+            "a condition skips the linux consumer": (
+                "linux", linux, ("      - name: Build an installed consumer against the CI SDK\n",
+                                 "      - name: Build an installed consumer against the CI SDK\n        if: false\n")),
+            "continue-on-error on the windows consumer": (
+                "windows", windows, ("      - name: Build an installed consumer against the CI SDK\n",
+                                     "      - name: Build an installed consumer against the CI SDK\n        continue-on-error: true\n")),
+            "continue-on-error on the linux first test": (
+                "linux", linux, ("      - name: Test\n", "      - name: Test\n        continue-on-error: true\n")),
             "the upload is conditional": (
                 "linux", linux, ("      - name: Upload the CI SDK\n", "      - name: Upload the CI SDK\n        if: always()\n")),
         }
@@ -1956,6 +1984,46 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertTrue(self.ci_sdk_violations(moved_before(linux, "Test", "Install the CI SDK"), "linux"))
         self.assertTrue(self.ci_sdk_violations(moved_before(linux, "Test Linux hosts", "Upload the CI SDK"), "linux"))
         self.assertTrue(self.ci_sdk_violations(moved_before(windows, "Test the C++", "Upload the CI SDK"), "windows"))
+
+    def test_ci_sdk_consumer_resolves_only_the_staged_prefix(self) -> None:
+        cmake = shutil.which("cmake")
+        if cmake is None:
+            self.skipTest("cmake is not installed")
+        consumer = ROOT / "scripts" / "ci_sdk_consumer"
+
+        def fake_package(prefix: Path) -> Path:
+            package = prefix / "lib" / "cmake" / "Vellum"
+            package.mkdir(parents=True)
+            (package / "VellumConfig.cmake").write_text(
+                "add_library(Vellum::Runtime INTERFACE IMPORTED)\n", encoding="utf-8")
+            return package
+
+        def configure(root: Path, prefix: Path, *extra: str, env: dict | None = None) -> subprocess.CompletedProcess:
+            build = root / f"build-{len(list(root.glob('build-*')))}"
+            return subprocess.run([cmake, "-S", str(consumer), "-B", str(build), f"-DVELLUM_SDK_PREFIX={prefix}", *extra],
+                                  capture_output=True, text=True, encoding="utf-8", env={**os.environ, **(env or {})})
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            staged, ambient = root / "staged", root / "ambient"
+            ambient_package = fake_package(ambient)
+            staged_package = fake_package(staged)
+            ok = configure(root, staged)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            # A different Vellum offered through each ambient route must not be picked up.
+            empty = root / "empty"
+            (empty / "lib" / "cmake" / "Vellum").mkdir(parents=True)
+            for label, extra, env in (
+                ("cached Vellum_DIR", (f"-DVellum_DIR={ambient_package}",), None),
+                ("CMAKE_PREFIX_PATH", (f"-DCMAKE_PREFIX_PATH={ambient}",), None),
+                ("Vellum_ROOT variable", (f"-DVellum_ROOT={ambient}",), None),
+                ("Vellum_ROOT environment", (), {"Vellum_ROOT": str(ambient)}),
+            ):
+                with self.subTest(label):
+                    failed = configure(root, empty, *extra, env=env)
+                    self.assertNotEqual(failed.returncode, 0, "an ambient Vellum satisfied the staged prefix")
+            self.assertEqual(configure(root, staged, f"-DVellum_DIR={ambient_package}").returncode, 0)
+            self.assertNotEqual(configure(root, root / "does-not-exist").returncode, 0)
 
     def test_ci_sdk_manifest_rejects_trees_without_an_sdk_payload(self) -> None:
         script = ROOT / "scripts" / "write_ci_sdk_artifact_manifest.py"

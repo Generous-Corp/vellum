@@ -148,7 +148,7 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S scripts/ci_sdk_consumer -B "$RUNNER_TEMP/vellum-ci-sdk-consumer" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/vellum-ci-sdk"
+            -DCMAKE_BUILD_TYPE=Release -DVELLUM_SDK_PREFIX="$RUNNER_TEMP/vellum-ci-sdk"
           cmake --build "$RUNNER_TEMP/vellum-ci-sdk-consumer"
 
       - name: Upload the CI SDK

@@ -203,7 +203,7 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S scripts/ci_sdk_consumer -B "$RUNNER_TEMP/vellum-ci-sdk-consumer" \
-            -A "$WINDOWS_ARCH" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/vellum-ci-sdk"
+            -A "$WINDOWS_ARCH" -DVELLUM_SDK_PREFIX="$RUNNER_TEMP/vellum-ci-sdk"
           cmake --build "$RUNNER_TEMP/vellum-ci-sdk-consumer" --config Release
 
       - name: Upload the CI SDK
