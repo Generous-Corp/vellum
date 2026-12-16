@@ -32,14 +32,14 @@ def is_finder_metadata(rel: str) -> bool:
     return name == ".DS_Store" or name.startswith("._")
 
 
-def tracked_files(payload: Path) -> set[str]:
-    """Paths git tracks under payload, relative to it; empty when payload is not in a git checkout."""
+def tracked_files(payload: Path) -> set[str] | None:
+    """Paths git tracks under payload, relative to it, or None when git cannot say (fail closed)."""
     try:
         done = subprocess.run(["git", "-C", str(payload), "ls-files", "-z"], capture_output=True, check=False)
     except OSError:
-        return set()
+        return None
     if done.returncode:
-        return set()
+        return None
     return set(done.stdout.decode("utf-8", errors="surrogateescape").split("\0"))
 
 
@@ -60,7 +60,9 @@ def check_payload(payload: Path, manifest: dict) -> list[str]:
     extras = present - set(files) - SIDE_FILES
     junk = {rel for rel in extras if is_finder_metadata(rel)}
     if junk:
-        extras -= junk - tracked_files(payload)
+        tracked = tracked_files(payload)
+        if tracked is not None:
+            extras -= junk - tracked
     for extra in sorted(extras):
         errors.append(f"unlisted file {extra}")
     return errors

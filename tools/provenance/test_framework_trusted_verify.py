@@ -36,8 +36,12 @@ verifier = trusted.load_verifier()
 def copy_ignore(source_root: Path = ROOT):
     """shutil.copytree ignore for fixture copies of this checkout: skip __pycache__ and
     UNTRACKED Finder metadata (.DS_Store, ._*); a tracked one is still copied."""
-    done = subprocess.run(["git", "-C", str(source_root), "ls-files", "-z"], capture_output=True, check=False)
-    tracked = set(done.stdout.decode("utf-8", errors="surrogateescape").split("\0")) if not done.returncode else set()
+    try:
+        done = subprocess.run(["git", "-C", str(source_root), "ls-files", "-z"], capture_output=True, check=False)
+    except OSError:
+        done = subprocess.CompletedProcess([], 1, b"", b"")
+    # None means git could not say: fail closed and keep every Finder-named file.
+    tracked = set(done.stdout.decode("utf-8", errors="surrogateescape").split("\0")) if not done.returncode else None
 
     def ignore(directory: str, names: list[str]) -> set[str]:
         relative = Path(directory).relative_to(source_root).as_posix()
@@ -45,9 +49,9 @@ def copy_ignore(source_root: Path = ROOT):
         for name in names:
             if name == "__pycache__":
                 skip.add(name)
-            elif name == ".DS_Store" or name.startswith("._"):
+            elif (name == ".DS_Store" or name.startswith("._")) and os.path.isfile(os.path.join(directory, name)):
                 path = name if relative == "." else f"{relative}/{name}"
-                if path not in tracked:
+                if tracked is not None and path not in tracked:
                     skip.add(name)
         return skip
 
@@ -81,6 +85,29 @@ class FixtureCopyIgnoreTests(unittest.TestCase):
             shutil.copytree(source / "tools", copied, ignore=copy_ignore(source))
             # copytree passes directories under tools/, so check against the tracked set of the source root.
             self.assertEqual(sorted(p.name for p in copied.iterdir()), ["._tracked", "a.py"])
+
+    def test_the_filter_fails_closed_when_the_git_lookup_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source"  # not a git checkout: ls-files exits nonzero
+            source.mkdir()
+            (source / ".DS_Store").write_bytes(b"x")
+            (source / "a.py").write_text("a\n", encoding="utf-8")
+            copied = Path(temporary) / "copy"
+            shutil.copytree(source, copied, ignore=copy_ignore(source))
+            self.assertEqual(sorted(p.name for p in copied.iterdir()), [".DS_Store", "a.py"])
+            with mock.patch.object(subprocess, "run", side_effect=OSError("no git")):
+                ignore = copy_ignore(source)
+            self.assertEqual(ignore(str(source), [".DS_Store", "a.py"]), set())
+
+    def test_the_filter_descends_into_directories_named_like_finder_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source"
+            (source / "._x").mkdir(parents=True)
+            (source / "._x/keep.py").write_text("k\n", encoding="utf-8")
+            git(source, "init", "-q")
+            copied = Path(temporary) / "copy"
+            shutil.copytree(source, copied, ignore=copy_ignore(source))
+            self.assertTrue((copied / "._x/keep.py").exists())
 
     def test_the_checkout_copy_works_with_a_planted_ds_store(self):
         planted = ROOT / "tools/provenance/.DS_Store"

@@ -218,8 +218,8 @@ def is_finder_metadata(path: Path) -> bool:
     return path.name == ".DS_Store" or path.name.startswith("._")
 
 
-def tracked_paths(root: Path) -> set[Path]:
-    """Absolute paths git tracks under root; empty when root is not a git checkout."""
+def tracked_paths(root: Path) -> set[Path] | None:
+    """Absolute paths git tracks under root, or None when git cannot say (fail closed)."""
     try:
         done = subprocess.run(
             ["git", "-C", str(root), "ls-files", "-z", "--full-name"],
@@ -232,9 +232,9 @@ def tracked_paths(root: Path) -> set[Path]:
             check=False,
         )
     except OSError:
-        return set()
+        return None
     if done.returncode or top.returncode:
-        return set()
+        return None
     toplevel = Path(top.stdout.decode("utf-8", errors="surrogateescape").strip())
     names = done.stdout.decode("utf-8", errors="surrogateescape").split("\0")
     return {(toplevel / name).resolve() for name in names if name}
@@ -250,6 +250,7 @@ def template_files(root: Path, template_name: str) -> dict[str, Path]:
         )
     files: dict[str, Path] = {}
     tracked: set[Path] | None = None
+    looked_up = False
     for layer in layers:
         source = root / layer
         if not source.is_dir():
@@ -269,12 +270,13 @@ def template_files(root: Path, template_name: str) -> dict[str, Path]:
                 continue
             if is_finder_metadata(path):
                 # Finder litter is not template content; a tracked one still fails below.
-                if tracked is None:
-                    tracked = tracked_paths(root)
-                if path.resolve() not in tracked:
+                if not looked_up:
+                    tracked, looked_up = tracked_paths(root), True
+                if tracked is not None and path.resolve() not in tracked:
                     continue
+                # Tracked, or git could not say: fail closed.
                 raise CliFailure(
-                    f"Template contains tracked Finder metadata: {layer}/{path.relative_to(source).as_posix()}",
+                    f"Template contains tracked or unverifiable Finder metadata: {layer}/{path.relative_to(source).as_posix()}",
                     status="invalid_template",
                     exit_code=EXIT_PROJECT,
                 )

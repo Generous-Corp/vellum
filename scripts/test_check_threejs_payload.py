@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,7 +16,8 @@ class ThreeJsPayloadTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        shutil.copytree(ROOT / "assets/threejs", self.root / "assets/threejs")
+        shutil.copytree(ROOT / "assets/threejs", self.root / "assets/threejs",
+                        ignore=shutil.ignore_patterns(".DS_Store", "._*"))
         (self.root / "provenance").mkdir()
         shutil.copy(ROOT / "provenance/third-party-lock.json", self.root / "provenance")
         self.addCleanup(self.tmp.cleanup)
@@ -46,9 +48,19 @@ class ThreeJsPayloadTest(unittest.TestCase):
 
     def test_untracked_finder_metadata_is_not_payload(self):
         payload = self.root / "assets/threejs"
+        subprocess.run(["git", "-C", str(self.root), "init", "-q"], check=True)
         (payload / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
         (payload / "build/._three.core.js").write_bytes(b"\x00\x05\x16\x07")
         self.assertEqual(checker.check(self.root), [])
+
+    def test_finder_metadata_fails_closed_when_the_git_lookup_fails(self):
+        payload = self.root / "assets/threejs"
+        (payload / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+        # Not a git checkout: ls-files exits nonzero.
+        self.assertIn("unlisted file .DS_Store", checker.check(self.root))
+        # git cannot start.
+        with mock.patch.object(checker.subprocess, "run", side_effect=OSError("no git")):
+            self.assertIn("unlisted file .DS_Store", checker.check(self.root))
 
     def test_tracked_finder_metadata_is_still_unlisted(self):
         payload = self.root / "assets/threejs"
