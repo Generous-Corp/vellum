@@ -254,22 +254,30 @@ on the merged tree, so `main` keeps its guarantee. The cheap lane writes no
 `vellum-gpu-proof-tree` receipt, so the merge group never reuses a cheap run in
 place of a GPU proof.
 
-Every pull request takes the cheap lane, whatever it changes, so each one
-uses a Mac once (about 16 minutes) instead of running the 55 to 85 minute full
-proof and then the merge group's. A GPU regression that only the full proof
-catches is found in the merge queue, where it ejects that group; `main` stays
-protected because the merge-group proof is unchanged. A pull request runs the
-full proof now only when:
+A pull request whose changes are only observatory evidence skips the proof
+(see above). Any other pull request takes the cheap lane, about 16 minutes on
+a Mac, unless one of the cases below sends it to the 55 to 85 minute full
+proof. Its merge group then runs the full proof on the merged tree in either
+case. A GPU regression that only the full proof catches is found in the merge
+queue, where it ejects that group; `main` stays protected because the
+merge-group proof is unchanged. A pull request runs the full proof when:
 
 - the pull request carries the `gpu-proof` label (the labels are read when the
   job starts, so add the label and re-run the job), or the label list cannot
   be read;
-- the repository variable `VELLUM_PR_GPU_PROOF` is `full` (see Roll back).
-- a changed path is on the proof's own control path: `gpu-macos.yml`, the
-  classifier and its test, `scripts/ctest_classes.json`, `ctest_selection.py`
-  and the proof-reuse selectors. The base's classifier
-  (`classify_gpu_proof.py --control-path`) judges this from its own list, so a
-  change cannot shrink the list, and the cheap-lane guard re-derives it.
+- the repository variable `VELLUM_PR_GPU_PROOF` is `full` (see Roll back);
+- the base's classifier (`classify_gpu_proof.py --control-path`, run from the
+  base with the base's list) says a changed path is on the proof's own control
+  path: `gpu-macos.yml`, the classifier and its test,
+  `scripts/ctest_classes.json`, `ctest_selection.py`, `timing_tests.py`,
+  `run_ci_lane.py`, `background_lane.sh`, `run_parity_proofs.py`,
+  `cmake/VellumTestClasses.cmake` and the proof-reuse selectors;
+- the base has no valid test class manifest with a pr-fast test, the changed
+  path list is malformed, or the classifier gives no verdict.
+
+The cheap-lane guard re-derives the control-path verdict from the base. The
+cheap lane fails if it cannot read the base's test policy, or if a pr-fast test
+the base names is still registered but no longer labelled pr-fast.
 
 A test whose result depends on how fast the machine runs (a frame rate,
 frames per run-loop turn, a gap between paints) can pass on its pull request
@@ -280,7 +288,7 @@ fails the proof. The base's list counts too, so a pull request cannot take its
 own test off it. A changed gpu-class framework test that reads a clock must be
 on the list or carry a `timing-stress-exempt: <reason>` comment saying, in at least three
 words, why the clock cannot change its result; `scripts/timing_tests.py check` fails the proof
-otherwise. To stress a test by hand:
+otherwise, in the cheap lane and the full proof alike. To stress a test by hand:
 
 ```sh
 python3 scripts/stress_test.py --build-dir build-gpu \

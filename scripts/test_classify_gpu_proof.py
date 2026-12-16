@@ -643,10 +643,45 @@ class CheapLaneStepTests(StepHarness):
                 self.assertEqual(output, "", result.stdout + result.stderr)
                 self.assertIn("unavailable", result.stdout)
 
-    def test_a_base_without_a_class_manifest_still_takes_the_cheap_lane(self) -> None:
-        self.git("rm", "-q", "scripts/ctest_classes.json")
-        self.commit("no manifest")
-        self.assert_cheap(self.merge({"docs/note.md": "x\n"}))
+    def test_a_base_without_a_valid_test_policy_takes_the_full_proof(self) -> None:
+        # The cheap lane runs the base's pr-fast policy, so without one it may not run.
+        for label, manifest in (("none", None), ("no pr-fast", json.dumps(
+                {"schema": "vellum.ctest-classes.v1", "classes": {"pr-fast": [], "gpu": []}})),
+                ("malformed", "{")):
+            with self.subTest(manifest=label):
+                if manifest is None:
+                    self.git("rm", "-q", "--ignore-unmatch", "scripts/ctest_classes.json")
+                else:
+                    self.write("scripts/ctest_classes.json", manifest)
+                self.commit(label)
+                self.assert_full(self.fresh_merge({"docs/note.md": label + "\n"}))
+
+    def test_a_malformed_path_list_never_answers_cheap(self) -> None:
+        listing = Path(self.directory.name) / "paths"
+        for data in (b"docs/a.md", b"docs/a.md\0\0docs/b.md\0", b"docs//a.md\0", b"./docs/a.md\0",
+                     b"docs/./a.md\0", b"docs/a/\0", b"docs/../a.md\0", b"/docs/a.md\0", b"\xff\0"):
+            with self.subTest(data=data):
+                listing.write_bytes(data)
+                result = subprocess.run(
+                    ["python3", "-I", str(SCRIPT), "--control-path", "--classes-file",
+                     str(self.root / "scripts/ctest_classes.json"), "--files0-from", str(listing)],
+                    capture_output=True, text=True)
+                self.assertEqual(result.stdout, "control\n", result.stderr)
+                for mode, answer in (("--early-proof", "early\n"), (None, "required\n")):
+                    args = [a for a in ("python3", "-I", str(SCRIPT), mode, "--files0-from", str(listing)) if a]
+                    self.assertEqual(subprocess.run(args, capture_output=True, text=True).stdout, answer)
+        listing.write_bytes(b"docs/a.md\0")  # control: a well-formed list is cheap
+        result = subprocess.run(["python3", "-I", str(SCRIPT), "--control-path", "--classes-file",
+                                 str(self.root / "scripts/ctest_classes.json"), "--files0-from", str(listing)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.stdout, "cheap\n", result.stderr)
+        for bad in ("a//b", "./a", "a/", "a/./b", "", "/a"):
+            self.assertTrue(classifier.control_path([bad], CLASSES)[0], bad)
+
+    def test_the_proof_inputs_the_workflow_runs_are_on_the_control_path(self) -> None:
+        for path in ("scripts/timing_tests.py", "scripts/run_ci_lane.py", "scripts/background_lane.sh",
+                     "scripts/run_parity_proofs.py", "cmake/VellumTestClasses.cmake"):
+            self.assertTrue(classifier.control_path([path], CLASSES)[0], path)
 
     def test_output_from_a_failed_classifier_never_skips_the_proof(self) -> None:
         # A base classifier that prints the skip verdict and then fails: the
@@ -698,6 +733,7 @@ class CheapLaneWorkflowTests(unittest.TestCase):
     # The steps the cheap lane runs; every other proof step must skip when it is chosen.
     CHEAP_KEEPS = {
         CLASSIFY_STEP, DEPTH_STEP, "Derive the release identity from CMakeLists.txt",
+        "Check changed tests that read a clock",
         "Check out full preserved Vellum history without credentials",
         "Reuse an identical-tree proof", "Re-check the external state a reused proof read",
         "Agree with the early decision", "Refuse to build off a Mac",

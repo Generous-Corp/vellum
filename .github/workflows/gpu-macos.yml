@@ -471,10 +471,13 @@ jobs:
             # judged by the base's classifier and its list, never the change's.
             base="$GITHUB_SHA^1"
             classifier="$RUNNER_TEMP/base-control-classify-gpu-proof.py"
+            classes="$RUNNER_TEMP/base-control-ctest-classes.json"
             verdict=""
+            # Without the base's test policy the cheap lane has nothing to run.
+            git show "$base:scripts/ctest_classes.json" > "$classes" 2>/dev/null || : > "$classes"
             if git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
                git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/depth-paths" &&
-               answer="$(python3 -I "$classifier" --control-path --files0-from "$RUNNER_TEMP/depth-paths")"; then
+               answer="$(python3 -I "$classifier" --control-path --classes-file "$classes" --files0-from "$RUNNER_TEMP/depth-paths")"; then
               # Only a classifier that exited 0 gives a verdict.
               verdict="$answer"
             fi
@@ -620,11 +623,10 @@ jobs:
       # the manifest's `timing` list, so the stress step below runs it, or
       # say in its source why the clock it reads cannot change its result.
       # The base's timing list counts too, so a pull request cannot drop its
-      # own test from it. See scripts/timing_tests.py. A pull request that
-      # changes a gpu-class framework test takes this full proof
-      # (scripts/classify_gpu_proof.py).
+      # own test from it. See scripts/timing_tests.py. The check runs in the
+      # cheap lane too, so every pull request meets it.
       - name: Check changed tests that read a clock
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
         timeout-minutes: 5
         run: |
           set -uo pipefail
@@ -897,7 +899,7 @@ jobs:
           # them the view-audio archive, so they no longer first meet a change
           # in the merge group. The list and the script that reads it come from
           # the base, so a pull request cannot drop a test from this lane. A
-          # base without them (or without a git history to read) adds none.
+          # base without them fails the lane.
           base="$GITHUB_SHA^1"
           selector="$RUNNER_TEMP/base-ctest-selection.py"
           classes="$RUNNER_TEMP/base-ctest-classes.json"
@@ -905,7 +907,22 @@ jobs:
           if git show "$base:scripts/ctest_selection.py" > "$selector" 2>/dev/null &&
              git show "$base:scripts/ctest_classes.json" > "$classes" 2>/dev/null; then
             extra="$(python3 -I "$selector" cheap-lane-extra "$classes" --regex)" || { echo "::error::the base's cheap-lane-extra list is malformed"; status=1; extra=""; }
+          else
+            echo "::error::the cheap lane cannot read the base's test policy"; status=1
           fi
+          # Every pr-fast test the base names that this build still registers
+          # must carry the pr-fast label here, so the change's own labels
+          # cannot drop one from the lane. A test the change deletes is allowed.
+          ctest --test-dir build-cheap -N > "$RUNNER_TEMP/cheap-all.txt" &&
+            ctest --test-dir build-cheap -N -L pr-fast > "$RUNNER_TEMP/cheap-pr-fast.txt" &&
+            python3 -I -c '
+          import json, re, sys
+          names = lambda p: set(re.findall(r"Test +#[0-9]+: (\S+)", open(p).read()))
+          base = json.load(open(sys.argv[1]))["classes"]["pr-fast"]
+          missing = sorted((set(base) & names(sys.argv[2])) - names(sys.argv[3]))
+          if missing:
+              sys.exit("::error::base pr-fast tests not labelled pr-fast here: " + " ".join(missing))
+          ' "$classes" "$RUNNER_TEMP/cheap-all.txt" "$RUNNER_TEMP/cheap-pr-fast.txt" || status=1
           if [ -n "$extra" ]; then
             # Every listed test must exist in this build: a regex that matches
             # fewer tests than the list names would silently run less.
@@ -938,7 +955,9 @@ jobs:
           guard="$RUNNER_TEMP/guard-control-classify-gpu-proof.py"
           git show "$GITHUB_SHA^1:scripts/classify_gpu_proof.py" > "$guard"
           git diff --name-only -z --no-renames "$GITHUB_SHA^1" "$GITHUB_SHA" > "$RUNNER_TEMP/guard-control-paths"
-          verdict="$(python3 -I "$guard" --control-path --files0-from "$RUNNER_TEMP/guard-control-paths")"
+          git show "$GITHUB_SHA^1:scripts/ctest_classes.json" > "$RUNNER_TEMP/guard-control-classes.json" 2>/dev/null ||
+            : > "$RUNNER_TEMP/guard-control-classes.json"
+          verdict="$(python3 -I "$guard" --control-path --classes-file "$RUNNER_TEMP/guard-control-classes.json" --files0-from "$RUNNER_TEMP/guard-control-paths")"
           if [ "$verdict" != cheap ]; then
             echo "::error::the cheap lane ran, but the base's classifier says: $verdict"
             exit 1
