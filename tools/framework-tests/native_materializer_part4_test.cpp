@@ -526,6 +526,7 @@ FRAMEWORK_TEST(captured_knob_art_inside_the_design_loads_as_bytes_read_once) {
     }
 }
 
+#ifndef _WIN32  // drives the cache location through HOME via setenv
 FRAMEWORK_TEST(captured_knob_art_in_the_host_cache_loads_only_under_its_digest) {
     ContainmentFixture fixture;
     // The default cache lives under HOME, so a temporary HOME keeps the test
@@ -558,6 +559,7 @@ FRAMEWORK_TEST(captured_knob_art_in_the_host_cache_loads_only_under_its_digest) 
     CHECK(!undeclared);
     CHECK(!wrong);
 }
+#endif  // _WIN32
 
 namespace {
 
@@ -799,6 +801,7 @@ FRAMEWORK_TEST(captured_knob_art_through_an_in_design_symlink_still_loads) {
     CHECK(knob_holds_bytes(knob, "linked-disc"));
 }
 
+#ifndef _WIN32  // mkfifo and setenv have no Windows equivalent
 FRAMEWORK_TEST(captured_knob_art_at_a_fifo_or_directory_leaf_loads_nothing) {
     ContainmentFixture fixture;
     fs::create_directories(fixture.design / "folder.png");
@@ -847,6 +850,7 @@ FRAMEWORK_TEST(cleaned_knob_art_with_no_recorded_digest_is_reported) {
     CHECK(diagnostics_contain(undeclared, "captured-art-digest-missing"));
     CHECK(!diagnostics_contain(declared, "captured-art-digest-missing"));
 }
+#endif  // _WIN32
 
 FRAMEWORK_TEST(a_shipped_font_over_the_size_limit_is_refused_as_too_large) {
     ContainmentFixture fixture;
