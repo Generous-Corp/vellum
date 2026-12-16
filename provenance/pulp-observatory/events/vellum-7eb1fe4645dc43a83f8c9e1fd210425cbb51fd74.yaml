@@ -1,0 +1,64 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "capture-primitives",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-16T07:56:42Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-7eb1fe4645dc43a83f8c9e1fd210425cbb51fd74",
+  "include_dependency_deltas": [
+    "apps/app-host/CMakeLists.txt",
+    "apps/app-host/application_host.hpp",
+    "apps/app-host/options.hpp",
+    "authoring/include/vellum/authoring/js_application.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "capture-primitives",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "apps/app-host/CMakeLists.txt",
+    "apps/app-host/application_host.hpp",
+    "apps/app-host/main.cpp",
+    "apps/app-host/main.mm",
+    "apps/app-host/options.cpp",
+    "apps/app-host/options.hpp",
+    "apps/app-host/test_embedded_view.mm",
+    "authoring/include/vellum/authoring/js_application.hpp",
+    "authoring/schema/events-v2.schema.json",
+    "authoring/src/js_application.mm",
+    "packages/vellum-ui/src/runtime.js",
+    "packages/vellum-ui/test/runtime.test.js"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "a46599465c2fc0683050d4bee78a98a283565e27",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "8f9844c67c658f77d06529e9b7fffa338bab59ff",
+    "to_commit": "7eb1fe4645dc43a83f8c9e1fd210425cbb51fd74"
+  },
+  "schema_api_deltas": [
+    "authoring/schema/events-v2.schema.json"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "7eb1fe4645dc43a83f8c9e1fd210425cbb51fd74",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
