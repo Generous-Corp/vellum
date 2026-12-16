@@ -107,7 +107,7 @@ def test_wrapper_resolves_the_xcode_platform_name() -> None:
         spawned = wrapper_installs(placeholder, "Release-iphonesimulator", work)
         # The executable runs from a copy inside the simulator's data directory,
         # beside its resources, and the staged copy is removed afterwards.
-        assert spawned.startswith(f"{os.path.realpath(work)}/custom-set/Devices/U/data/tmp/vellum-run."), spawned
+        assert os.path.realpath(spawned).startswith(f"{os.path.realpath(work)}/custom-set/Devices/U/data/tmp/vellum-run."), spawned
         assert spawned.endswith("/App.app/exe"), spawned
         assert "Info.plist" in (work / "listing").read_text()
         assert "metallib" in (work / "listing").read_text()
@@ -128,7 +128,7 @@ def test_wrapper_rejects_an_unverified_guest_home() -> None:
                 home.mkdir(parents=True)
             sub = work / f"case{index}"
             sub.mkdir()
-            result = run_wrapper(str(sub / "App.app"), "a", sub, home, check=False)
+            result = run_wrapper(str(sub / "a" / "App.app"), "a", sub, home, check=False)
             assert result.returncode == 1, (home, result.stdout, result.stderr)
             assert "simulator HOME" in result.stdout, result.stdout
             assert not (sub / "installed").exists(), "spawn must not run for an unverified HOME"
