@@ -1,0 +1,58 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "macos-shell",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T15:51:57Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-051b091cb03d6b2f29d24754da526fe672f0fd82",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/render/include/pulp/render/gpu_render_time.hpp",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/plugin_key_routing.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "macos-shell",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/render/include/pulp/render/gpu_render_time.hpp",
+    "core/render/src/gpu_surface_dawn.cpp",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/plugin_key_routing.hpp",
+    "core/view/platform/mac/plugin_view_host_mac.mm",
+    "core/view/src/plugin_key_routing.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "ccc172fe81a1f708f67448b19c0cf3e32b0d2efd",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "a4b7763fa3951a6e6a58742a743d0b964c599183"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "051b091cb03d6b2f29d24754da526fe672f0fd82",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt"
+  ]
+}

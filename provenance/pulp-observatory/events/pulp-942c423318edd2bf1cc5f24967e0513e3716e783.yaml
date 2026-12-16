@@ -1,0 +1,57 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "pulp-design-import-tooling",
+    "pulp-screenshot-harness"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T15:51:57Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-942c423318edd2bf1cc5f24967e0513e3716e783",
+  "include_dependency_deltas": [
+    "test/cmake/quality_tests.cmake"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "pulp-design-import-tooling",
+    "pulp-screenshot-harness"
+  ],
+  "mapped_paths": [
+    "test/test_cli_import_design.cpp",
+    "test/test_design_import_claude_bundle.cpp",
+    "test/test_design_import_claude_runtime.cpp",
+    "test/test_design_import_inline_babel.cpp",
+    "test/test_design_import_jsx_runtime.cpp",
+    "test/test_design_import_react_runtime.cpp",
+    "test/test_import_design_tool.cpp",
+    "test/test_screenshot_cli_contracts.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "a4b7763fa3951a6e6a58742a743d0b964c599183"
+  },
+  "schema_api_deltas": [
+    "test/test_screenshot_cli_contracts.cpp"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "942c423318edd2bf1cc5f24967e0513e3716e783",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "test/cmake/quality_tests.cmake"
+  ]
+}

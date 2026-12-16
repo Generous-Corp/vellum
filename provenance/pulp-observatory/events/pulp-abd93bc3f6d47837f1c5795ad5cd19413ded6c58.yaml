@@ -1,0 +1,104 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T15:51:57Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-abd93bc3f6d47837f1c5795ad5cd19413ded6c58",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/editor_bridge/CMakeLists.txt",
+    "core/format/CMakeLists.txt",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/editor_bridge.hpp",
+    "core/view/include/pulp/view/editor_bridge_attach.hpp",
+    "core/view/include/pulp/view/editor_bridge_scaffold.hpp",
+    "test/cmake/cmake_smoke_tests.cmake",
+    "test/cmake/core_runtime_canvas_signal_tests.cmake",
+    "test/cmake/test_editor_bridge_forwarders.cmake",
+    "test/cmake/test_standalone_panel_registrar.cmake",
+    "test/cmake/test_vellum_ui_compat_package.cmake",
+    "test/cmake/tool_script_selftests.cmake",
+    "test/cmake/view_widget_bridge_tests.cmake",
+    "test/fixtures/ui_script_plugin/CMakeLists.txt",
+    "tools/cmake/PulpAppTargets.cmake",
+    "tools/cmake/PulpInstallRules.cmake",
+    "tools/cmake/PulpLinkFloor.cmake",
+    "tools/import-design/jsx-runtime/package-lock.json",
+    "tools/local-ci/package-lock.json",
+    "tools/validation/sdk-smoke/vellum-installed/CMakeLists.txt"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/editor_bridge.hpp",
+    "core/view/include/pulp/view/editor_bridge_attach.hpp",
+    "core/view/include/pulp/view/editor_bridge_scaffold.hpp",
+    "core/view/src/editor_bridge.cpp",
+    "core/view/src/editor_bridge_native_runtime.cpp",
+    "core/view/src/editor_bridge_scaffold.cpp",
+    "core/view/src/editor_bridge_webview.cpp",
+    "test/test_design_import_codegen.cpp",
+    "tools/import-design/jsx-runtime/package-lock.json",
+    "tools/import-design/pulp_import_design.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "a2a39ca7bfa8d15f9d6d35329cba931a45ecb002",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [
+    {
+      "new_path": "core/editor_bridge/include/pulp/view/editor_bridge.hpp",
+      "old_path": "core/view/include/pulp/view/editor_bridge.hpp",
+      "similarity_percent": 66
+    },
+    {
+      "new_path": "core/editor_bridge/src/editor_bridge.cpp",
+      "old_path": "core/view/src/editor_bridge.cpp",
+      "similarity_percent": 100
+    }
+  ],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "a4b7763fa3951a6e6a58742a743d0b964c599183"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "abd93bc3f6d47837f1c5795ad5cd19413ded6c58",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "core/editor_bridge/CMakeLists.txt",
+    "core/format/CMakeLists.txt",
+    "test/cmake/cmake_smoke_tests.cmake",
+    "test/cmake/core_runtime_canvas_signal_tests.cmake",
+    "test/cmake/test_editor_bridge_forwarders.cmake",
+    "test/cmake/test_standalone_panel_registrar.cmake",
+    "test/cmake/test_vellum_ui_compat_package.cmake",
+    "test/cmake/tool_script_selftests.cmake",
+    "test/cmake/view_widget_bridge_tests.cmake",
+    "test/fixtures/ui_script_plugin/CMakeLists.txt",
+    "tools/cmake/PulpAppTargets.cmake",
+    "tools/cmake/PulpInstallRules.cmake",
+    "tools/cmake/PulpLinkFloor.cmake",
+    "tools/local-ci/package-lock.json",
+    "tools/validation/sdk-smoke/vellum-installed/CMakeLists.txt"
+  ]
+}

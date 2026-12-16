@@ -1,0 +1,86 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "pulp-design-import-tooling",
+    "render-skia-dawn"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T15:51:57Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-f547b81ffe0de363281c916e71663fa88e671ca0",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/render/CMakeLists.txt",
+    "test/cmake/benchmark_tests.cmake",
+    "test/cmake/check_link_closure_graph_writer.cmake",
+    "test/cmake/cli_tests.cmake",
+    "test/cmake/link_closure_graph.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/render_gpu_compute_pool_tests.cmake",
+    "test/cmake/render_gpu_device_closure_tests.cmake",
+    "test/cmake/render_gpu_diagnostics_tests.cmake",
+    "test/cmake/render_gpu_proc_installer_tests.cmake",
+    "test/cmake/render_gpu_surface_tests.cmake",
+    "test/cmake/render_gpu_tests.cmake",
+    "test/cmake/source_selftest_lane_tests.cmake",
+    "test/fixtures/link_closure_graph_project/CMakeLists.txt",
+    "test/support/PulpHeaderWeight.cmake",
+    "test/support/check_header_weight.cmake",
+    "tools/cli/CMakeLists.txt",
+    "tools/cmake/PulpInstallRules.cmake",
+    "tools/cmake/PulpWgslShaders.cmake"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "pulp-design-import-tooling",
+    "render-skia-dawn"
+  ],
+  "mapped_paths": [
+    "core/render/CMakeLists.txt",
+    "test/test_cli_import_design_moved.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "a2a39ca7bfa8d15f9d6d35329cba931a45ecb002",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "a4b7763fa3951a6e6a58742a743d0b964c599183"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "f547b81ffe0de363281c916e71663fa88e671ca0",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "test/cmake/benchmark_tests.cmake",
+    "test/cmake/check_link_closure_graph_writer.cmake",
+    "test/cmake/cli_tests.cmake",
+    "test/cmake/link_closure_graph.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/render_gpu_compute_pool_tests.cmake",
+    "test/cmake/render_gpu_device_closure_tests.cmake",
+    "test/cmake/render_gpu_diagnostics_tests.cmake",
+    "test/cmake/render_gpu_proc_installer_tests.cmake",
+    "test/cmake/render_gpu_surface_tests.cmake",
+    "test/cmake/render_gpu_tests.cmake",
+    "test/cmake/source_selftest_lane_tests.cmake",
+    "test/fixtures/link_closure_graph_project/CMakeLists.txt",
+    "test/support/PulpHeaderWeight.cmake",
+    "test/support/check_header_weight.cmake",
+    "tools/cli/CMakeLists.txt",
+    "tools/cmake/PulpInstallRules.cmake",
+    "tools/cmake/PulpWgslShaders.cmake"
+  ]
+}

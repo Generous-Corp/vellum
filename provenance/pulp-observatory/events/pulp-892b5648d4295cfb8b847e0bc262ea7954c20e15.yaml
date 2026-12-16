@@ -1,0 +1,59 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "canvas-kernel"
+  ],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T15:51:57Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-892b5648d4295cfb8b847e0bc262ea7954c20e15",
+  "include_dependency_deltas": [
+    "core/canvas/CMakeLists.txt",
+    "core/canvas/include/pulp/canvas/bundled_fonts.hpp",
+    "core/canvas/include/pulp/canvas/cg_canvas.hpp",
+    "core/canvas/src/bundled_font_blobs.hpp",
+    "core/canvas/src/coretext_text.hpp",
+    "core/gpu_audio/CMakeLists.txt"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel"
+  ],
+  "mapped_paths": [
+    "core/canvas/CMakeLists.txt",
+    "core/canvas/include/pulp/canvas/bundled_fonts.hpp",
+    "core/canvas/include/pulp/canvas/cg_canvas.hpp",
+    "core/canvas/platform/mac/cg_canvas.mm",
+    "core/canvas/platform/mac/coretext_text.mm",
+    "core/canvas/src/bundled_font_blobs.cpp",
+    "core/canvas/src/bundled_font_blobs.hpp",
+    "core/canvas/src/bundled_fonts.cpp",
+    "core/canvas/src/coretext_text.hpp",
+    "core/canvas/src/font_registry_stubs.cpp",
+    "core/canvas/src/text_shaper.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "25bd6ecb9d66488d1680cd1c48f14b5501219448",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "a4b7763fa3951a6e6a58742a743d0b964c599183"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "892b5648d4295cfb8b847e0bc262ea7954c20e15",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "core/gpu_audio/CMakeLists.txt"
+  ]
+}

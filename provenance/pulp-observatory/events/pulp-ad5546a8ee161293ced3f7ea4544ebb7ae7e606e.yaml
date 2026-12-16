@@ -1,0 +1,63 @@
+{
+  "class": "platform",
+  "contract_keys": [
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T15:51:57Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-ad5546a8ee161293ced3f7ea4544ebb7ae7e606e",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/format/CMakeLists.txt",
+    "core/host/CMakeLists.txt",
+    "core/platform/CMakeLists.txt",
+    "core/view/CMakeLists.txt",
+    "core/view/platform/linux/atspi_property_policy.hpp",
+    "core/view/platform/mac/window_host_mac_internal.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/CMakeLists.txt",
+    "core/view/platform/linux/accessibility_linux.cpp",
+    "core/view/platform/linux/atspi_property_policy.hpp",
+    "core/view/platform/mac/window_host_mac.mm",
+    "core/view/platform/mac/window_host_mac_geometry.mm",
+    "core/view/platform/mac/window_host_mac_internal.hpp",
+    "core/view/platform/win/drag_drop_win.cpp",
+    "core/view/src/sdl_window_host.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "a4b7763fa3951a6e6a58742a743d0b964c599183"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "ad5546a8ee161293ced3f7ea4544ebb7ae7e606e",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "core/format/CMakeLists.txt",
+    "core/host/CMakeLists.txt",
+    "core/platform/CMakeLists.txt"
+  ]
+}

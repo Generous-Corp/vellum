@@ -1,0 +1,45 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "pulp-figma-exporter"
+  ],
+  "contract_tests": [
+    "vellum-design-ir"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T15:51:57Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-d33e8b01e2d14cf2317230f090e5a5212b51d725",
+  "include_dependency_deltas": [
+    "tools/figma-plugin/package.json"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "pulp-figma-exporter"
+  ],
+  "mapped_paths": [
+    "tools/figma-plugin/package.json",
+    "tools/figma-plugin/scripts/headless-payload.mjs",
+    "tools/figma-plugin/scripts/headless-payload.test.mjs",
+    "tools/figma-plugin/scripts/run-headless.mjs",
+    "tools/figma-plugin/src/headless.ts"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "a0eabdf692b4e01ff24be67445a5d382a1f4a3b1",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "a4b7763fa3951a6e6a58742a743d0b964c599183"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "d33e8b01e2d14cf2317230f090e5a5212b51d725",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": []
+}

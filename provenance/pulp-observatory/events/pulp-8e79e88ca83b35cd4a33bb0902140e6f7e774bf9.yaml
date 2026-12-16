@@ -1,0 +1,87 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T15:51:57Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-8e79e88ca83b35cd4a33bb0902140e6f7e774bf9",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/gpu_audio/CMakeLists.txt",
+    "core/view/cmake/PulpDesignUnits.cmake",
+    "core/view/include/pulp/view/design_ir.hpp",
+    "core/view/src/design_import_internal.hpp",
+    "test/cmake/cmake_smoke_tests.cmake",
+    "test/cmake/core_runtime_canvas_signal_tests.cmake",
+    "test/cmake/design_import_native_codegen_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/test_sdl3_linux_x11_defaults.cmake",
+    "tools/cmake/PulpDependencies.cmake",
+    "tools/cmake/PulpSdl3Linux.cmake",
+    "tools/import-design/CMakeLists.txt",
+    "tools/import-design/browser_capture_fonts.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/cmake/PulpDesignUnits.cmake",
+    "core/view/include/pulp/view/design_ir.hpp",
+    "core/view/src/design_import_internal.hpp",
+    "core/view/src/design_ir_json.cpp",
+    "core/view/src/design_ir_json_fonts.cpp",
+    "core/view/src/design_ir_normalize.cpp",
+    "tools/import-design/CMakeLists.txt",
+    "tools/import-design/browser_capture_fonts.cpp",
+    "tools/import-design/browser_capture_fonts.hpp",
+    "tools/import-design/browser_html_import.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "a4b7763fa3951a6e6a58742a743d0b964c599183"
+  },
+  "schema_api_deltas": [
+    "core/view/include/pulp/view/design_ir.hpp",
+    "core/view/src/design_ir_json.cpp",
+    "core/view/src/design_ir_json_fonts.cpp",
+    "core/view/src/design_ir_normalize.cpp"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "8e79e88ca83b35cd4a33bb0902140e6f7e774bf9",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "core/gpu_audio/CMakeLists.txt",
+    "test/cmake/cmake_smoke_tests.cmake",
+    "test/cmake/core_runtime_canvas_signal_tests.cmake",
+    "test/cmake/design_import_native_codegen_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/test_sdl3_linux_x11_defaults.cmake",
+    "tools/cmake/PulpDependencies.cmake",
+    "tools/cmake/PulpSdl3Linux.cmake"
+  ]
+}

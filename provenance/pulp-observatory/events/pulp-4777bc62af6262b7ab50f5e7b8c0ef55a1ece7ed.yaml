@@ -1,0 +1,70 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "canvas-kernel",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T15:51:57Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-4777bc62af6262b7ab50f5e7b8c0ef55a1ece7ed",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/canvas/include/pulp/canvas/font_resolver.hpp",
+    "core/canvas/src/coretext_text.hpp",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/plugin_view_host.hpp",
+    "core/view/platform/mac/mac_gpu_host_config.h"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/canvas/include/pulp/canvas/font_resolver.hpp",
+    "core/canvas/platform/mac/coretext_text.mm",
+    "core/canvas/src/coretext_text.hpp",
+    "core/canvas/src/font_resolver.cpp",
+    "core/canvas/src/text_shaper.cpp",
+    "core/view/cmake/PulpViewSources.cmake",
+    "core/view/include/pulp/view/plugin_view_host.hpp",
+    "core/view/platform/mac/mac_gpu_host_config.h",
+    "core/view/platform/mac/plugin_view_host_mac.mm",
+    "core/view/platform/mac/plugin_view_host_mac_drag.mm",
+    "core/view/platform/mac/plugin_view_host_mac_text_input.mm",
+    "core/view/platform/mac/window_host_mac.mm",
+    "core/view/platform/mac/window_host_mac_metal_view.mm",
+    "core/view/src/asset_manager.cpp",
+    "core/view/src/canvas_widget.cpp",
+    "core/view/src/lite_editor_host.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "a4b7763fa3951a6e6a58742a743d0b964c599183"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "4777bc62af6262b7ab50f5e7b8c0ef55a1ece7ed",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt"
+  ]
+}

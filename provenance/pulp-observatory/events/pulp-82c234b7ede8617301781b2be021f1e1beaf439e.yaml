@@ -1,0 +1,65 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T15:51:57Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-82c234b7ede8617301781b2be021f1e1beaf439e",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/view/include/pulp/view/continuous_frames.hpp",
+    "core/view/include/pulp/view/view_all.hpp",
+    "core/view/include/pulp/view/widgets.hpp",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/source_selftest_lane_tests.cmake"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/include/pulp/view/continuous_frames.hpp",
+    "core/view/include/pulp/view/view_all.hpp",
+    "core/view/include/pulp/view/widgets.hpp",
+    "core/view/src/continuous_frames.cpp",
+    "core/view/src/eq_curve_view.cpp",
+    "core/view/src/widgets/visualizers.cpp",
+    "tools/import-design/design_ir_observe.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "a4b7763fa3951a6e6a58742a743d0b964c599183"
+  },
+  "schema_api_deltas": [
+    "tools/import-design/design_ir_observe.cpp"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "82c234b7ede8617301781b2be021f1e1beaf439e",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/source_selftest_lane_tests.cmake"
+  ]
+}

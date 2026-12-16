@@ -1,0 +1,78 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T15:51:57Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-196e34b5da29b9a6e67f734422e66c984b085d67",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/render/include/pulp/render/gpu_compute.hpp",
+    "core/view/include/pulp/view/design_update.hpp",
+    "core/view/include/pulp/view/value_source.hpp",
+    "test/cmake/cli_tests.cmake",
+    "test/cmake/core_runtime_canvas_signal_tests.cmake",
+    "test/cmake/create_template_tests.cmake",
+    "test/cmake/design_import_native_codegen_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/render_gpu_surface_tests.cmake",
+    "tools/import-design/browser_capture_tree.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/render/include/pulp/render/gpu_compute.hpp",
+    "core/render/src/gpu_compute.cpp",
+    "core/view/include/pulp/view/design_update.hpp",
+    "core/view/include/pulp/view/value_source.hpp",
+    "core/view/src/design_update.cpp",
+    "core/view/src/value_source.cpp",
+    "tools/import-design/browser_capture_ir.cpp",
+    "tools/import-design/browser_capture_tree.cpp",
+    "tools/import-design/browser_capture_tree.hpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "a4b7763fa3951a6e6a58742a743d0b964c599183"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "196e34b5da29b9a6e67f734422e66c984b085d67",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "test/cmake/cli_tests.cmake",
+    "test/cmake/core_runtime_canvas_signal_tests.cmake",
+    "test/cmake/create_template_tests.cmake",
+    "test/cmake/design_import_native_codegen_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/render_gpu_surface_tests.cmake"
+  ]
+}

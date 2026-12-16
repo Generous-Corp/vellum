@@ -1,0 +1,89 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "pulp-design-import-tooling",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T15:51:57Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-e880fe78473e8e3ee555704f19f28e98d9eae50f",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/render/platform/android/gpu_surface_android_internal.hpp",
+    "core/view/include/pulp/view/context_menu.hpp",
+    "core/view/include/pulp/view/hot_reload.hpp",
+    "test/cmake/app_audio_host_tests.cmake",
+    "test/cmake/core_audio_platform_format_tests.cmake",
+    "test/cmake/design_import_runtime_bridge_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/sampler_runtime_tests.cmake",
+    "test/cmake/view_widget_bridge_tests.cmake",
+    "tools/cmake/PulpControlShipping.cmake",
+    "tools/cmake/PulpTestTimeout.cmake",
+    "tools/cmake/check_control_shipping_artifact.cmake",
+    "tools/cmake/test_pulp_test_timeout.cmake"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "pulp-design-import-tooling",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/render/platform/android/gpu_surface_android.cpp",
+    "core/render/platform/android/gpu_surface_android_internal.hpp",
+    "core/render/platform/android/gpu_surface_android_jni.cpp",
+    "core/view/include/pulp/view/context_menu.hpp",
+    "core/view/include/pulp/view/hot_reload.hpp",
+    "core/view/src/context_menu.cpp",
+    "core/view/src/hot_reload.cpp",
+    "core/view/src/pointer_dispatch.cpp",
+    "core/view/src/widget_bridge.cpp",
+    "test/test_import_design_tool.cpp",
+    "tools/import-design/import_design_cli_help.cpp",
+    "tools/import-design/jsx-runtime/materialized_runtime_canvas_owner.test.mjs",
+    "tools/import-design/pulp_import_design.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "a4b7763fa3951a6e6a58742a743d0b964c599183"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "e880fe78473e8e3ee555704f19f28e98d9eae50f",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "test/cmake/app_audio_host_tests.cmake",
+    "test/cmake/core_audio_platform_format_tests.cmake",
+    "test/cmake/design_import_runtime_bridge_tests.cmake",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "test/cmake/quality_tests.cmake",
+    "test/cmake/sampler_runtime_tests.cmake",
+    "test/cmake/view_widget_bridge_tests.cmake",
+    "tools/cmake/PulpControlShipping.cmake",
+    "tools/cmake/PulpTestTimeout.cmake",
+    "tools/cmake/check_control_shipping_artifact.cmake",
+    "tools/cmake/test_pulp_test_timeout.cmake"
+  ]
+}

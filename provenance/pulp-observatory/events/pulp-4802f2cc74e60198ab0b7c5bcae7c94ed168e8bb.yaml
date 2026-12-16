@@ -1,0 +1,69 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T15:51:57Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-4802f2cc74e60198ab0b7c5bcae7c94ed168e8bb",
+  "include_dependency_deltas": [
+    "CMakeLists.txt",
+    "core/view/include/pulp/view/design_ir_io.hpp",
+    "core/view/src/design_ir_helpers.hpp",
+    "test/cmake/design_import_tool_cli_tests.cmake",
+    "tools/import-design/browser_import_cli_internal.hpp",
+    "tools/import-design/sprite_skins.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/include/pulp/view/design_ir_io.hpp",
+    "core/view/src/design_import.cpp",
+    "core/view/src/design_ir_helpers.hpp",
+    "test/test_design_import_ir.cpp",
+    "test/test_design_import_native_common.cpp",
+    "test/test_import_design_external_asset.py",
+    "tools/import-design/browser_import_cli.cpp",
+    "tools/import-design/browser_import_cli_internal.hpp",
+    "tools/import-design/pulp_import_design.cpp",
+    "tools/import-design/sprite_skins.cpp",
+    "tools/import-design/sprite_skins.hpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "a4b7763fa3951a6e6a58742a743d0b964c599183"
+  },
+  "schema_api_deltas": [
+    "core/view/include/pulp/view/design_ir_io.hpp",
+    "core/view/src/design_ir_helpers.hpp"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "4802f2cc74e60198ab0b7c5bcae7c94ed168e8bb",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": [
+    "CMakeLists.txt",
+    "test/cmake/design_import_tool_cli_tests.cmake"
+  ]
+}

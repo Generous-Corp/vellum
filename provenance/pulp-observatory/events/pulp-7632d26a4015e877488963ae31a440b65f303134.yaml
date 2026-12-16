@@ -1,0 +1,56 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "Pulp-to-framework",
+  "discovered_at": "2026-12-16T15:51:57Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "pulp-7632d26a4015e877488963ae31a440b65f303134",
+  "include_dependency_deltas": [
+    "core/view/include/pulp/view/widgets.hpp",
+    "core/view/src/knob_sprite_paint.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "pulp-design-import-tooling",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "core/view/include/pulp/view/widgets.hpp",
+    "core/view/src/design_codegen.cpp",
+    "core/view/src/design_import_native_common.cpp",
+    "core/view/src/knob_sprite_paint.cpp",
+    "core/view/src/knob_sprite_paint.hpp",
+    "core/view/src/widget_bridge/widget_assets_api.cpp",
+    "core/view/src/widgets.cpp",
+    "tools/import-design/browser_capture_ir.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "976b4e5a2e53a980af8a7a2d331b3c852606894d",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "aa630815630ca259b743651dacdc335f3d94a39a",
+    "to_commit": "a4b7763fa3951a6e6a58742a743d0b964c599183"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "7632d26a4015e877488963ae31a440b65f303134",
+  "source_repository": "Generous-Corp/pulp",
+  "transitive_paths": []
+}
