@@ -284,6 +284,7 @@
       "vellum.app-host-canvas-asset",
       "vellum.app-host-claude-design-import",
       "vellum.app-host-design-anchor-dump",
+      "vellum.app-host-embedded-view",
       "vellum.app-host-html-import-geometry",
       "vellum.app-host-html-import-pixels",
       "vellum.app-host-manual-clock-capture",
@@ -492,6 +493,7 @@
     "vellum.app-host": [
       "apps/app-host/component_registry.cpp",
       "apps/app-host/macos_accessibility.mm",
+      "apps/app-host/main.cpp",
       "apps/app-host/main.mm",
       "apps/app-host/options.cpp",
       "apps/app-host/text_semantics.mm"
@@ -508,6 +510,11 @@
     ],
     "vellum.app-host-design-anchor-dump": [
       "apps/app-host/test_design_anchor_dump.py"
+    ],
+    "vellum.app-host-embedded-view": [
+      "apps/app-host/application_host.hpp",
+      "apps/app-host/main.mm",
+      "apps/app-host/test_embedded_view.mm"
     ],
     "vellum.app-host-html-import-geometry": [
       "apps/app-host/test_html_import_geometry.py"

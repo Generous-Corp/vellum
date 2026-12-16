@@ -1,5 +1,7 @@
 @PACKAGE_INIT@
 
+set(Vellum_FONT_DIR "@PACKAGE_CMAKE_INSTALL_DATADIR@/vellum/fonts")
+
 # The installed binaries are built for one system and a fixed set of
 # architectures (the GPU artifact is macOS arm64 only). A consumer that targets
 # anything else (a universal or x86_64 macOS build, iOS, another OS) would

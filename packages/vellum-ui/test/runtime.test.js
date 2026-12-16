@@ -25,6 +25,19 @@ import {
 
 const protocol = 'vellum.authoring-host.v1';
 
+test('observes the application model without serializing persisted frames', () => {
+    const bridge = mount(createApp({
+        id: 'embedded-observer', initialState: { active: false },
+        render: () => jsx(View, { id: 'embedded' }),
+    }));
+    bridge.renderJSON();
+    const persisted = bridge.snapshotStateJSON();
+    assert.deepEqual(JSON.parse(bridge.snapshotStateJSON(true)), {
+        protocol, state: { model: { active: false } },
+    });
+    assert.equal(bridge.snapshotStateJSON(), persisted);
+});
+
 test('exposes the v2 invalidation pump for browser async settlement', async () => {
     const invalidations = [];
     globalThis.__vellumHostV2 = {

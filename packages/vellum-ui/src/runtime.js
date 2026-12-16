@@ -992,8 +992,9 @@ function materialize(value, runtime, path) {
     state.nodeIds.add(id);
     const events = {};
     for (const [property, eventName] of [
-        ['onPress', 'press'], ['onChange', 'change'],
-        ['onSubmit', 'submit'], ['onKeyDown', 'keyDown'],
+        ['onPress', 'press'], ['onDrag', 'drag'], ['onRelease', 'release'],
+        ['onCancel', 'cancel'], ['onChange', 'change'],
+        ['onSubmit', 'submit'], ['onKeyDown', 'keyDown'], ['onKeyUp', 'keyUp'],
         ['onSelectionChange', 'selectionChange'],
         ['onCompositionStart', 'compositionStart'],
         ['onCompositionUpdate', 'compositionUpdate'],
@@ -1484,8 +1485,9 @@ export function mount(application) {
                 tree: runtime.dispatch(request.action, request.payload ?? null),
             });
         },
-        snapshotStateJSON() {
-            return stableStringify({ protocol: PROTOCOL, state: runtime.snapshot() });
+        snapshotStateJSON(modelOnly = false) {
+            const state = modelOnly === true ? { model: runtime.model } : runtime.snapshot();
+            return stableStringify({ protocol: PROTOCOL, state });
         },
         restoreStateJSON(snapshotJSON) {
             const envelope = JSON.parse(snapshotJSON);

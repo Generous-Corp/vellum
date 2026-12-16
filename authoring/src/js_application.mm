@@ -300,8 +300,9 @@ public:
         return true;
     }
 
-    bool snapshot(std::string& output, std::string* error) {
-        NSString* result = call_string(@"snapshotStateJSON", @[], error);
+    bool snapshot(std::string& output, std::string* error, bool model_only = false) {
+        NSArray* arguments = model_only ? @[@YES] : @[];
+        NSString* result = call_string(@"snapshotStateJSON", arguments, error);
         if (result == nil) return false;
         if ([result lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > kMaximumJsonBytes) {
             set_error(error, "state snapshot exceeds 16 MiB");
@@ -632,6 +633,10 @@ bool JsApplication::invoke_command(
 
 bool JsApplication::snapshot_state(std::string& output_json, std::string* error) {
     @autoreleasepool { return impl_->snapshot(output_json, error); }
+}
+
+bool JsApplication::snapshot_model(std::string& output_json, std::string* error) {
+    @autoreleasepool { return impl_->snapshot(output_json, error, true); }
 }
 
 bool JsApplication::restore_state(

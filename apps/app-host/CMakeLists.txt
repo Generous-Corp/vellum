@@ -1,13 +1,13 @@
-add_executable(vellum-app-host
+add_library(vellum-application-host STATIC
     main.mm
     macos_accessibility.mm
     options.cpp
     text_semantics.mm
     component_registry.cpp)
 
-target_compile_features(vellum-app-host PRIVATE cxx_std_20)
-target_compile_options(vellum-app-host PRIVATE -fobjc-arc)
-target_link_libraries(vellum-app-host PRIVATE
+target_compile_features(vellum-application-host PUBLIC cxx_std_20)
+target_compile_options(vellum-application-host PRIVATE -fobjc-arc)
+target_link_libraries(vellum-application-host PRIVATE
     Vellum::Authoring
     Vellum::ComponentAbi
     Vellum::Gpu
@@ -16,6 +16,16 @@ target_link_libraries(vellum-app-host PRIVATE
     "-framework Metal"
     "-framework QuartzCore")
 
+
+add_library(Vellum::ApplicationHost ALIAS vellum-application-host)
+set_target_properties(vellum-application-host PROPERTIES EXPORT_NAME ApplicationHost)
+target_include_directories(vellum-application-host PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>"
+    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+install(FILES application_host.hpp
+    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/vellum/app_host")
+add_executable(vellum-app-host main.cpp)
+target_link_libraries(vellum-app-host PRIVATE vellum-application-host)
 
 set_target_properties(vellum-app-host PROPERTIES
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
@@ -26,6 +36,10 @@ install(TARGETS vellum-app-host
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 
 if(VELLUM_BUILD_TESTS)
+    add_executable(vellum-embedded-view-test test_embedded_view.mm)
+    target_compile_options(vellum-embedded-view-test PRIVATE -fobjc-arc)
+    target_link_libraries(vellum-embedded-view-test PRIVATE Vellum::ApplicationHost)
+    add_test(NAME vellum.app-host-embedded-view COMMAND vellum-embedded-view-test)
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
     add_test(NAME vellum.app-host-manual-clock-capture
         COMMAND "${Python3_EXECUTABLE}"

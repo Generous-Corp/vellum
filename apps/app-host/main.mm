@@ -13,12 +13,14 @@
 
 #include <vellum/graphics/dawn_native_bootstrap.hpp>
 
+#include "application_host.hpp"
 #include "component_registry.hpp"
 #include "macos_accessibility.hpp"
 #include "options.hpp"
 #include "text_semantics.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -29,6 +31,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -255,26 +258,25 @@ struct FrameInfo final {
     std::size_t png_bytes = 0;
 };
 
-// Renders the scene on the GPU, checks it has content, and writes a PNG when
-// `png_path` is non-empty.
-bool capture_frame(const RenderedApplication& rendered,
-                   const std::filesystem::path& png_path,
-                   std::uint32_t scale, FrameInfo& frame,
-                   std::string* error) {
-    static bool bootstrapped = false;
-    if (!bootstrapped) {
-        if (!vellum::app_host::register_native_dawn_bootstrap(error)) return false;
-        bootstrapped = true;
-    }
+std::unique_ptr<SkiaDawnSurface> render_offscreen(
+    const RenderedApplication& rendered, std::uint32_t scale, std::string* error) {
+    if (!vellum::app_host::register_native_dawn_bootstrap(error)) return {};
     auto surface = SkiaDawnSurface::create(
         {.width = static_cast<std::uint32_t>(rendered.scene.width),
          .height = static_cast<std::uint32_t>(rendered.scene.height),
          .scale = static_cast<float>(scale)},
         error);
     if (!surface || !validate_gpu(*surface, false, error) ||
-        !surface->render(rendered.scene, error)) {
-        return false;
-    }
+        !surface->render(rendered.scene, error)) return {};
+    return surface;
+}
+
+bool capture_frame(const RenderedApplication& rendered,
+                   const std::filesystem::path& png_path,
+                   std::uint32_t scale, FrameInfo& frame,
+                   std::string* error) {
+    auto surface = render_offscreen(rendered, scale, error);
+    if (!surface) return false;
     std::vector<std::uint8_t> rgba;
     if (!surface->capture_rgba(rgba, frame.pixel_width, frame.pixel_height, error)) {
         return false;
@@ -317,6 +319,29 @@ bool advance_clock(JsApplication& application, std::uint64_t milliseconds,
     }
     return true;
 }
+
+std::string key_action(const RenderedApplication& rendered, std::string_view node,
+                       std::string_view event) {
+    const auto interaction = std::find_if(rendered.interactions.begin(), rendered.interactions.end(),
+        [&](const Interaction& item) { return item.node_id == node && item.event == event; });
+    return interaction == rendered.interactions.end() ? std::string{} : interaction->action;
+}
+
+bool keyboard_step(JsApplication& application, RenderedApplication& rendered,
+                   const AutomationStep& step, std::string* error) {
+    const auto event = step.kind == AutomationStep::Kind::key_down ? "keyDown" : "keyUp";
+    const auto action = key_action(rendered, step.node_id, event);
+    if (action.empty()) {
+        *error = "scenario target has no " + std::string(event) + " binding: " + step.node_id;
+        return false;
+    }
+    return dispatch_payload(application, rendered, action,
+        @{@"key": [NSString stringWithUTF8String:step.value.c_str()],
+          @"source": @"scenario", @"repeat": @NO}, error);
+}
+
+bool drag_node(JsApplication& application, RenderedApplication& rendered,
+               const AutomationStep& step, std::string* error);
 
 int run_headless(const Options& options, std::string_view bundle,
                  const vellum::authoring::JsApplicationOptions& application_options) {
@@ -368,6 +393,10 @@ int run_headless(const Options& options, std::string_view bundle,
                         *application, rendered, step.node_id, step.value,
                         @"scenario", &error);
                     break;
+                case AutomationStep::Kind::key_down:
+                case AutomationStep::Kind::key_up:
+                    succeeded = keyboard_step(*application, rendered, step, &error);
+                    break;
                 case AutomationStep::Kind::focus:
                     succeeded = focus_node(rendered, step.node_id, &error);
                     break;
@@ -382,6 +411,9 @@ int run_headless(const Options& options, std::string_view bundle,
                 case AutomationStep::Kind::assert_text:
                     succeeded = assert_node_text(
                         rendered, step.node_id, step.value, &error);
+                    break;
+                case AutomationStep::Kind::drag:
+                    succeeded = drag_node(*application, rendered, step, &error);
                     break;
                 case AutomationStep::Kind::touch:
                     succeeded = touch_node(
@@ -586,6 +618,73 @@ std::unordered_set<std::string> interactive_nodes(
     return ids;
 }
 
+NSDictionary* pointer_payload(const PointerEvent& event) {
+    return @{
+        @"pointerType": @"mouse",
+        @"x": @(event.position.x),
+        @"y": @(event.position.y),
+        @"startX": @(event.start.x),
+        @"startY": @(event.start.y),
+        @"deltaX": @(event.delta.x),
+        @"deltaY": @(event.delta.y),
+        @"over": @(event.over),
+        @"shift": @(event.modifiers.shift),
+        @"control": @(event.modifiers.control),
+        @"alt": @(event.modifiers.alt),
+        @"meta": @(event.modifiers.meta),
+    };
+}
+
+std::optional<std::string> pick_pointer_target(
+    const RenderedApplication& rendered, vellum::graphics::Point point, PointerTarget target) {
+    const auto ids = interactive_nodes(rendered, target);
+    if (ids.empty()) return std::nullopt;
+    return vellum::graphics::pick(rendered.scene, point, {.interactive = &ids});
+}
+
+bool drag_node(JsApplication& application, RenderedApplication& rendered,
+               const AutomationStep& step, std::string* error) {
+    const auto binding = std::find_if(
+        rendered.interactions.begin(), rendered.interactions.end(),
+        [&](const Interaction& item) { return item.node_id == step.node_id && item.event == "drag"; });
+    if (binding == rendered.interactions.end()) {
+        *error = "scenario drag target has no drag binding: " + step.node_id;
+        return false;
+    }
+    const auto bounds = binding->bounds;
+    const vellum::graphics::Point start{bounds.x + bounds.width / 2, bounds.y + bounds.height / 2};
+    const vellum::graphics::Point end{start.x + step.dx, start.y + step.dy};
+    vellum::graphics::PointerRouter router([&](auto point, auto target) {
+        return pick_pointer_target(rendered, point, target);
+    });
+    constexpr auto primary = vellum::graphics::PointerButton::primary;
+    auto down = router.down(start, primary);
+    if (router.captured() != step.node_id) {
+        *error = "scenario drag hit a different target or missed: " + step.node_id;
+        return false;
+    }
+    bool delivered_drag = false;
+    const auto deliver = [&](const std::vector<PointerEvent>& events) {
+        for (const auto& event : events) {
+            const auto action = std::find_if(
+                rendered.interactions.begin(), rendered.interactions.end(),
+                [&](const Interaction& item) {
+                    return item.node_id == event.node_id && item.event == pointer_event_name(event.kind);
+                });
+            if (action == rendered.interactions.end()) continue;
+            const auto name = action->action;
+            const bool dispatched =
+                dispatch_payload(application, rendered, name, pointer_payload(event), error);
+            if (!dispatched) return false;
+            delivered_drag |= event.kind == PointerEvent::Kind::drag && event.node_id == step.node_id;
+        }
+        return true;
+    };
+    if (!deliver(down) || !deliver(router.move(end)) || !deliver(router.up(end, primary))) return false;
+    if (!delivered_drag) *error = "scenario drag produced no bound drag event: " + step.node_id;
+    return delivered_drag;
+}
+
 }  // namespace
 
 @interface VellumApplicationView : NSView <NSTextInputClient> {
@@ -607,28 +706,41 @@ std::unordered_set<std::string> interactive_nodes(
     NSTimer* _asyncTimer;
     std::unique_ptr<vellum::graphics::PointerRouter> _pointer;
     NSTrackingArea* _trackingArea;
+    std::unordered_map<unsigned short, std::pair<std::string, std::string>> _heldKeys;
+    vellum::app_host::StateObserver _stateObserver;
+    std::string _publishedState;
 }
 - (instancetype)initWithFrame:(NSRect)frame
                        bundle:(const std::string&)bundle
                    components:(const std::vector<ComponentModuleSpec>&)components
-              persistencePath:(const std::filesystem::path&)persistencePath;
+                       options:(const vellum::authoring::JsApplicationOptions&)options
+              persistencePath:(const std::filesystem::path&)persistencePath
+                 initialState:(std::string_view)initialState
+                     observer:(vellum::app_host::StateObserver)observer;
+- (BOOL)capturePng:(std::vector<std::uint8_t>&)png error:(std::string&)error;
+- (BOOL)dispatchPointer:(vellum::app_host::PointerPhase)phase
+                     at:(vellum::graphics::Point)point error:(std::string&)error;
 @end
 
 @implementation VellumApplicationView
 - (instancetype)initWithFrame:(NSRect)frame
                        bundle:(const std::string&)bundle
                    components:(const std::vector<ComponentModuleSpec>&)components
-              persistencePath:(const std::filesystem::path&)persistencePath {
+                       options:(const vellum::authoring::JsApplicationOptions&)options
+              persistencePath:(const std::filesystem::path&)persistencePath
+                 initialState:(std::string_view)initialState
+                     observer:(vellum::app_host::StateObserver)observer {
     self = [super initWithFrame:frame];
     if (self) {
         std::string error;
         _components = std::make_unique<ComponentRegistry>();
-        _application = JsApplication::create(bundle, interactive_application_options, &error);
+        _application = JsApplication::create(bundle, options, &error);
         if (!load_components(components, *_components, &error) || !_application ||
             !_application->render(_rendered, &error)) {
             NSLog(@"Vellum application initialization failed: %s", error.c_str());
             return nil;
         }
+        _stateObserver = std::move(observer);
         _persistencePath = persistencePath;
         _selectedTextRange = NSMakeRange(NSNotFound, 0);
         _markedTextRange = NSMakeRange(NSNotFound, 0);
@@ -652,12 +764,20 @@ std::unordered_set<std::string> interactive_nodes(
                 return [owner setSemanticInput:std::string(nodeId)
                                          value:std::string(value)] == YES;
             });
+        if (!initialState.empty() && !_application->restore_state(initialState, _rendered, &error)) {
+            NSLog(@"Vellum initial state restore failed: %s", error.c_str());
+            return nil;
+        }
         if (!restore_persisted_state(*_application, _rendered, _persistencePath, &error)) {
             NSLog(@"Vellum persisted state restore failed: %s", error.c_str());
             return nil;
         }
         if (!_components->expand(_rendered.scene, &error)) {
             NSLog(@"Vellum custom component expansion failed: %s", error.c_str());
+            return nil;
+        }
+        if (![self publishApplicationState:&error]) {
+            NSLog(@"Vellum application state initialization failed: %s", error.c_str());
             return nil;
         }
         self.wantsLayer = YES;
@@ -681,6 +801,11 @@ std::unordered_set<std::string> interactive_nodes(
     return self;
 }
 
+- (BOOL)capturePng:(std::vector<std::uint8_t>&)png error:(std::string&)error {
+    auto surface = render_offscreen(_rendered, 1, &error);
+    return surface && surface->capture_png(png, &error);
+}
+
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)isAccessibilityElement { return NO; }
@@ -689,6 +814,7 @@ std::unordered_set<std::string> interactive_nodes(
 }
 
 - (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
     [_asyncTimer invalidate];
     [self stopFrames];
     if (_motionObserver != nil) {
@@ -771,9 +897,25 @@ std::unordered_set<std::string> interactive_nodes(
     }
 }
 
+- (BOOL)publishApplicationState:(std::string*)error {
+    if (!_stateObserver) return YES;
+    std::string next;
+    if (!_application->snapshot_model(next, error)) return NO;
+    if (_publishedState == next) return YES;
+    try {
+        _stateObserver(next);
+    } catch (const std::exception& exception) {
+        *error = exception.what();
+        return NO;
+    }
+    _publishedState = std::move(next);
+    return YES;
+}
+
 - (BOOL)finishMutation:(std::string*)error {
     if (!_components->expand(_rendered.scene, error)) return NO;
     if (!persist_state(*_application, _persistencePath, error)) return NO;
+    if (![self publishApplicationState:error]) return NO;
     [self requestFrame];
     _accessibility->sync(_rendered.accessibility_nodes);
     return YES;
@@ -792,6 +934,7 @@ std::unordered_set<std::string> interactive_nodes(
 - (BOOL)focusSemanticInput:(const std::string&)nodeId {
     const TextInputControl* input = find_text_input(_rendered, nodeId);
     if (input == nullptr) return NO;
+    [self releaseApplicationKeys];
     _focusedInputId = nodeId;
     _selectedTextRange = NSMakeRange(
         input->selection_start, input->selection_end - input->selection_start);
@@ -813,11 +956,16 @@ std::unordered_set<std::string> interactive_nodes(
 
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
+    [NSNotificationCenter.defaultCenter removeObserver:self
+        name:NSWindowDidResignKeyNotification object:nil];
     if (self.window == nil) {
+        [self releaseApplicationKeys];
         if (_pointer != nullptr) [self deliverPointerEvents:_pointer->leave()];
         [self stopFrames];
         return;
     }
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(windowResignedKey:)
+        name:NSWindowDidResignKeyNotification object:self.window];
     self.window.acceptsMouseMovedEvents = YES;
     if (_surface) {
         [self requestFrame];
@@ -880,6 +1028,7 @@ std::unordered_set<std::string> interactive_nodes(
                    point.y <= item.bounds.y + item.bounds.height;
         });
     if (input != _rendered.text_inputs.end()) {
+        [self releaseApplicationKeys];
         if (_focusedInputId != input->node_id) {
             _selectedTextRange = NSMakeRange(
                 input->selection_start, input->selection_end - input->selection_start);
@@ -910,6 +1059,9 @@ std::unordered_set<std::string> interactive_nodes(
 }
 
 - (void)mouseMoved:(NSEvent*)event {
+    // AppKit delivers held-button motion through mouseDragged:. A queued
+    // hover event must not advance the captured pointer's delta origin.
+    if (_pointer->captured()) return;
     [self deliverPointerEvents:_pointer->move(
         [self pointerLocation:event], pointer_modifiers(event))];
 }
@@ -952,57 +1104,111 @@ std::unordered_set<std::string> interactive_nodes(
 
 - (std::optional<std::string>)pickAt:(vellum::graphics::Point)point
                               target:(PointerTarget)target {
-    const auto ids = interactive_nodes(_rendered, target);
-    if (ids.empty()) return std::nullopt;
-    return vellum::graphics::pick(_rendered.scene, point, {.interactive = &ids});
+    return pick_pointer_target(_rendered, point, target);
 }
 
-- (NSDictionary*)pointerPayload:(const PointerEvent&)event {
-    return @{
-        @"pointerType": @"mouse",
-        @"x": @(event.position.x),
-        @"y": @(event.position.y),
-        @"startX": @(event.start.x),
-        @"startY": @(event.start.y),
-        @"deltaX": @(event.delta.x),
-        @"deltaY": @(event.delta.y),
-        @"over": @(event.over),
-        @"shift": @(event.modifiers.shift),
-        @"control": @(event.modifiers.control),
-        @"alt": @(event.modifiers.alt),
-        @"meta": @(event.modifiers.meta),
-    };
+- (BOOL)applyPointerEvents:(const std::vector<PointerEvent>&)events
+                      error:(std::string*)error {
+    for (const auto& event : events) {
+        const std::string name = pointer_event_name(event.kind);
+        const auto action = std::find_if(_rendered.interactions.begin(), _rendered.interactions.end(),
+            [&](const auto& item) { return item.node_id == event.node_id && item.event == name; });
+        if (action == _rendered.interactions.end()) continue;
+        const std::string binding = action->action;
+        if (!dispatch_payload(*_application, _rendered, binding, pointer_payload(event), error) ||
+            ![self finishMutation:error]) return NO;
+    }
+    return YES;
 }
 
 - (void)deliverPointerEvents:(const std::vector<PointerEvent>&)events {
-    for (const auto& event : events) {
-        const std::string name = pointer_event_name(event.kind);
-        std::vector<std::string> actions;
-        for (const auto& item : _rendered.interactions) {
-            if (item.node_id == event.node_id && item.event == name) {
-                actions.push_back(item.action);
-            }
+    std::string error;
+    if (![self applyPointerEvents:events error:&error])
+        NSLog(@"Vellum interaction failed: %s", error.c_str());
+}
+
+- (BOOL)dispatchPointer:(vellum::app_host::PointerPhase)phase
+                     at:(vellum::graphics::Point)point error:(std::string&)error {
+    using vellum::app_host::PointerPhase;
+    constexpr auto button = vellum::graphics::PointerButton::primary;
+    switch (phase) {
+    case PointerPhase::down: {
+        auto events = _pointer->down(point, button);
+        if (!_pointer->captured()) {
+            (void)_pointer->up(point, button);
+            error = "pointer did not hit a bound control";
+            return NO;
         }
-        for (const auto& action : actions) {
-            std::string error;
-            const bool dispatched = event.kind == PointerEvent::Kind::press
-                ? _application->dispatch(
-                      action, R"({"pointerType":"mouse"})", _rendered, &error)
-                : dispatch_payload(
-                      *_application, _rendered, action, [self pointerPayload:event], &error);
-            if (!dispatched || ![self finishMutation:&error]) {
-                NSLog(@"Vellum interaction failed: %s", error.c_str());
-            }
-        }
+        return [self applyPointerEvents:events error:&error];
+    }
+    case PointerPhase::move: return [self applyPointerEvents:_pointer->move(point) error:&error];
+    case PointerPhase::up: return [self applyPointerEvents:_pointer->up(point, button) error:&error];
+    case PointerPhase::cancel: return [self applyPointerEvents:_pointer->cancel() error:&error];
+    }
+    return NO;
+}
+
+- (void)releaseApplicationKeys {
+    auto keys = std::move(_heldKeys);
+    _heldKeys.clear();
+    for (const auto& [code, binding] : keys) {
+        (void)code;
+        const auto& [key, action] = binding;
+        [self dispatchTextAction:action payload:@{
+            @"key": [NSString stringWithUTF8String:key.c_str()],
+            @"source": @"keyboard", @"repeat": @NO,
+        }];
     }
 }
 
+- (void)windowResignedKey:(NSNotification*)notification {
+    (void)notification;
+    [self releaseApplicationKeys];
+}
+
+- (BOOL)resignFirstResponder {
+    if (![super resignFirstResponder]) return NO;
+    [self releaseApplicationKeys];
+    return YES;
+}
+
 - (void)keyDown:(NSEvent*)event {
-    if (_focusedInputId.empty()) {
+    if (!_focusedInputId.empty()) {
+        [self interpretKeyEvents:@[event]];
+        return;
+    }
+    if (_heldKeys.contains(event.keyCode)) return;
+    const auto key = cpp_string(event.charactersIgnoringModifiers);
+    const auto& root = _rendered.scene.root.id;
+    const auto down = key_action(_rendered, root, "keyDown");
+    const auto up = key_action(_rendered, root, "keyUp");
+    constexpr NSEventModifierFlags shortcuts =
+        NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption;
+    if (down.empty() || up.empty() || key.size() != 1 ||
+        key.front() < ' ' || key.front() > '~' || (event.modifierFlags & shortcuts) != 0) {
         [super keyDown:event];
         return;
     }
-    [self interpretKeyEvents:@[event]];
+    if (event.isARepeat) return;
+    _heldKeys.emplace(event.keyCode, std::make_pair(key, up));
+    [self dispatchTextAction:down payload:@{
+        @"key": [NSString stringWithUTF8String:key.c_str()],
+        @"source": @"keyboard", @"repeat": @NO,
+    }];
+}
+
+- (void)keyUp:(NSEvent*)event {
+    const auto found = _heldKeys.find(event.keyCode);
+    if (found == _heldKeys.end()) {
+        [super keyUp:event];
+        return;
+    }
+    auto [key, action] = found->second;
+    _heldKeys.erase(found);
+    [self dispatchTextAction:action payload:@{
+        @"key": [NSString stringWithUTF8String:key.c_str()],
+        @"source": @"keyboard", @"repeat": @NO,
+    }];
 }
 
 - (const TextInputControl*)focusedTextInput {
@@ -1267,7 +1473,9 @@ std::unordered_set<std::string> interactive_nodes(
         initWithFrame:frame
                bundle:bundle
            components:interactive_component_specs
-      persistencePath:persistence_path];
+               options:interactive_application_options
+      persistencePath:persistence_path
+         initialState:{} observer:{}];
     if (self.window.contentView == nil) {
         [NSApp terminate:nil];
         return;
@@ -1283,7 +1491,43 @@ std::unordered_set<std::string> interactive_nodes(
 }
 @end
 
-int main(int argc, const char* argv[]) {
+NSView* vellum::app_host::create_application_view(
+    NSRect frame, const std::filesystem::path& bundle_path,
+    std::string_view initial_state, StateObserver observer, std::string& error) {
+    std::string bundle;
+    if (!read_file(bundle_path, bundle)) {
+        error = "could not read embedded application bundle";
+        return nil;
+    }
+    vellum::authoring::JsApplicationOptions options;
+    if (!load_bundle_images(bundle_path, options, error)) return nil;
+    NSView* view = [[VellumApplicationView alloc]
+        initWithFrame:frame bundle:bundle components:{} options:options
+        persistencePath:{} initialState:initial_state observer:std::move(observer)];
+    if (view == nil) error = "could not initialize embedded Vellum application view";
+    return view;
+}
+
+bool vellum::app_host::capture_application_view(
+    NSView* view, std::vector<std::uint8_t>& png, std::string& error) {
+    if (![view isKindOfClass:VellumApplicationView.class]) {
+        error = "capture requires a Vellum application view";
+        return false;
+    }
+    return [static_cast<VellumApplicationView*>(view) capturePng:png error:error];
+}
+
+bool vellum::app_host::dispatch_application_pointer(
+    NSView* view, PointerPhase phase, float x, float y, std::string& error) {
+    if (![view isKindOfClass:VellumApplicationView.class] ||
+        !std::isfinite(x) || !std::isfinite(y)) {
+        error = "pointer automation requires a Vellum application view and finite coordinates";
+        return false;
+    }
+    return [static_cast<VellumApplicationView*>(view) dispatchPointer:phase at:{x, y} error:error];
+}
+
+int vellum::app_host::run_host(int argc, const char* argv[]) {
     const auto parsed = parse_options(argc, argv);
     if (!parsed) {
         vellum::app_host::print_usage();
