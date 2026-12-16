@@ -21,7 +21,6 @@ if not SUPPORT_ROOT.is_dir():
 sys.path.insert(0, str(SUPPORT_ROOT / "tools/mirror"))
 sys.path.insert(0, str(SCRIPT_DIR))
 from install_core import InstallError, RUNTIME_IMAGES_MANIFEST, runtime_images  # noqa: E402
-from sdk_target_profile import ArtifactError, sdk_profile  # noqa: E402
 from verify_mirror_inertness import (  # noqa: E402
     DEBTS, DEBT_SPELLINGS, LIBRARY_GLOBS, NAME_DEBTS, REFERENCE_DEBTS,
     SCHEMA as INERTNESS_SCHEMA, has_complete_plugin_view_host_exports,
@@ -305,12 +304,17 @@ def check_mirror(mirror: object) -> None:
     check_mirror_debts(mirror, proof)
 
 
+# Whether each target's SDK is the native application SDK (True) or the GPU +
+# mirror SDK (False): sdk_target_profile.PROFILES, which a policy file may not
+# import; cli/tests/test_gpu_mirror_validation.py holds the two equal.
+APPLICATION_PROFILES = {"darwin-arm64": True, "linux-x64": False, "windows-x64": False}
+
+
 def application_profile(platform: str) -> bool:
     """Whether the platform's SDK is the native application SDK rather than the GPU + mirror SDK."""
-    try:
-        return sdk_profile(platform).application
-    except ArtifactError as error:
-        raise ValueError(str(error)) from error
+    if platform not in APPLICATION_PROFILES:
+        raise ValueError(f"no pinned-Skia SDK profile for target {platform!r}")
+    return APPLICATION_PROFILES[platform]
 
 
 def installed_receipt_schema(platform: str) -> str:

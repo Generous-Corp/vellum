@@ -16,6 +16,7 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[2]
 VALIDATOR = REPO / "scripts/validate_installed_sdk.py"
 CONSUMER = REPO / "scripts/sdk_installed_consumer.py"
+MATRIX = REPO / "scripts/sdk_release_matrix.py"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_install_core_archive_rules import LAYOUTS, gpu_archive, sums  # noqa: E402
 sys.path.pop(0)
@@ -204,6 +205,19 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
                 for receipt, verify, mirrors in self.produce(Path(temporary), target):
                     verify(receipt)
                     self.assertEqual(mirrors, [receipt["mirror"]])
+                    # The real mirror check passes the receipt's consumer evidence and
+                    # stops only at the inertness proof the fake toolchain cannot make.
+                    check_mirror = runpy.run_path(str(MATRIX))["check_mirror"]
+                    with self.assertRaisesRegex(ValueError, "SDK mirror inertness proof fields differ"):
+                        check_mirror(receipt["mirror"])
+
+    def test_the_verifier_reads_each_target_with_its_sdk_profile(self):
+        matrix = runpy.run_path(str(MATRIX))
+        profiles = runpy.run_path(str(REPO / "scripts/sdk_target_profile.py"))["PROFILES"]
+        self.assertEqual(matrix["APPLICATION_PROFILES"],
+                         {target: profile.application for target, profile in profiles.items()})
+        with self.assertRaisesRegex(ValueError, "no pinned-Skia SDK profile"):
+            matrix["installed_receipt_schema"]("freebsd-x64")
 
     def test_the_release_verifier_refuses_a_receipt_outside_the_gpu_mirror_contract(self):
         with tempfile.TemporaryDirectory() as temporary:
