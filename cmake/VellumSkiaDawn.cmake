@@ -346,6 +346,10 @@ if(APPLE)
     set_target_properties(vellum-skia-dawn-provider PROPERTIES
         MACOSX_RPATH ON)
 endif()
+if(WIN32)
+    include("${CMAKE_CURRENT_LIST_DIR}/VellumWindowsIcuData.cmake")
+    vellum_windows_icu_data_stage("${VELLUM_SKIA_DIR}" vellum-skia-icu-data vellum-skia-dawn-provider)
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set_target_properties(vellum-skia-dawn-provider PROPERTIES
         OSX_ARCHITECTURES arm64)
