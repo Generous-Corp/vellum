@@ -2791,7 +2791,7 @@ jobs:
               continue
             fi
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" \
-              --jq '{id, event, path, conclusion, run_attempt, head_sha, head_branch, created_at, updated_at, repo: .repository.full_name, head_repo: .head_repository.full_name}' \
+              --jq '{id, event, path, conclusion, run_attempt, head_sha, head_branch, created_at, run_started_at, updated_at, repo: .repository.full_name, head_repo: .head_repository.full_name}' \
               >> "$out/candidates.jsonl" || complete=0
           done
           incomplete=()

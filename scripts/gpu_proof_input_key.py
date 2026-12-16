@@ -250,18 +250,19 @@ def receipt_tiers(candidates: list[dict], repository: str, pr_head: str, as_of: 
 
     A run counts in any tier only if it is this repository's gpu-macos.yml,
     concluded success on its first attempt, from this repository's own head,
-    started at most 24 h before `as_of` (this run's start) and no more than the
-    clock skew after it, and had finished by `as_of`, so a receipt that only
+    started (its `run_started_at`, not its creation, so queue time does not use
+    up its window) at most 24 h before `as_of` (this run's start) and no more
+    than the clock skew after it, and had finished by `as_of`, so a receipt that only
     appeared while this run was proving is never counted. Of those, a
-    merge-queue or main run is `trusted` when `is_landed` says main contains
-    its commit and `unlanded` otherwise (an ejected group); a pull-request run
+    merge-queue or main run is `trusted` when `is_landed` says main, as it stood
+    at `as_of`, contains its commit and `unlanded` otherwise (an ejected group); a pull-request run
     is `same_pr` when it proved this queue entry's own head and `other_pr`
     otherwise. When the search was incomplete every tier is unknown."""
     if not complete:
         return {"complete": False, "tiers": {t: {"would_reuse": None, "run": ""} for t in TIERS}}
     found = dict.fromkeys(TIERS, "")
     for r in candidates:
-        age = as_of - _when(r["created_at"])
+        age = as_of - _when(r["run_started_at"])
         finished = _when(r["updated_at"])
         if not (-RECEIPT_CLOCK_SKEW <= age <= RECEIPT_MAX_AGE) or finished > as_of:
             continue
@@ -293,17 +294,33 @@ def tiers_main(argv: list[str]) -> int:
     if args.pr_head and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.pr_head):
         parser.error("--pr-head must be a full commit id")
 
-    def is_landed(sha: str) -> bool:
+    def main_at_start(as_of: datetime) -> str:
+        """The newest first-parent commit of main committed at or before this
+        run's start. The clone is made after the proof, so the live tip would
+        count a producer that landed while this run was proving as landed at
+        startup. Empty when none is found: the search is then incomplete."""
+        done = subprocess.run(
+            ["git", "-C", args.git_dir, "rev-list", "-n", "1", "--first-parent",
+             f"--before={as_of.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}", args.main_ref],
+            capture_output=True, text=True)
+        revision = done.stdout.strip()
+        ok = done.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision)
+        return revision if ok else ""
+
+    def is_landed(sha: str, start_main: str) -> bool:
         # A commit the clone lacks (exit 128) is not landed: fail closed.
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
             return False
-        return subprocess.run(["git", "-C", args.git_dir, "merge-base", "--is-ancestor", sha, args.main_ref],
+        return subprocess.run(["git", "-C", args.git_dir, "merge-base", "--is-ancestor", sha, start_main],
                               capture_output=True).returncode == 0
 
     try:
+        as_of = _when(args.as_of)
+        start_main = main_at_start(as_of)
+        incomplete = args.incomplete or not start_main
         candidates = [json.loads(line) for line in Path(args.candidates).read_text().splitlines() if line.strip()]
-        result = receipt_tiers(candidates, args.repository, args.pr_head, _when(args.as_of), is_landed,
-                               complete=not args.incomplete)
+        result = receipt_tiers(candidates, args.repository, args.pr_head, as_of,
+                               lambda sha: is_landed(sha, start_main), complete=not incomplete)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"gpu_proof_input_key tiers: {error}", file=sys.stderr)
         return 1
