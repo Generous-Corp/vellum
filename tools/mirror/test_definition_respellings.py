@@ -148,9 +148,21 @@ class ClosureInputError(Exception):
     """A closure input the build selects is missing or unreadable; the scan must not guess."""
 
 
+def confined(repo: Path, relative: str, what: str) -> Path:
+    """repo/relative, refused unless it is a relative path that stays inside repo once resolved."""
+    if Path(relative).is_absolute() or ".." in Path(relative).parts:
+        raise ClosureInputError(f"{what} {relative} is not a relative path inside the repository")
+    root = repo.resolve()
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root):
+        raise ClosureInputError(f"{what} {relative} resolves outside the repository")
+    return path
+
+
 def read_json(repo: Path, relative: str, what: str):
+    path = confined(repo, relative, what)
     try:
-        return json.loads((repo / relative).read_text())
+        return json.loads(path.read_text())
     except (OSError, ValueError) as error:
         raise ClosureInputError(f"{what} {relative} is missing or unreadable: {error}") from error
 
@@ -791,6 +803,39 @@ class PlantedTreeTest(unittest.TestCase):
                            **self.records({"linux-x64": {"a.json": self.closure("pulp-a", "PULP_HAS_SKIA=1")}})})
         self.assertEqual(recorded_platforms(repo), {"linux-x64"})
         (repo / "provenance/framework/platforms/linux-x64/a.json").unlink()
+        with self.assertRaises(ClosureInputError):
+            undefined_tested(repo, self.SKIA)
+
+    def test_an_indexed_path_outside_the_repository_is_refused(self) -> None:
+        files = {"framework/core/a.cpp": self.SKIA_ONLY, fp.LEDGER: self.ledger(*self.A_ROW, ["linux-x64"]),
+                 **self.records({"linux-x64": {"a.json": self.closure("pulp-a", "PULP_HAS_SKIA=1")}})}
+        repo = self.plant(files)
+        # Control: a good relative path is read and credited.
+        self.assertEqual(undefined_tested(repo, self.SKIA), {})
+        scratch = tempfile.TemporaryDirectory(dir=repo.parent)
+        self.addCleanup(scratch.cleanup)
+        outside = Path(scratch.name)
+        (outside / "a.json").write_text(self.closure("pulp-a", "PULP_HAS_SKIA=1"))
+        (outside / "record.json").write_text(json.dumps({"units": [
+            {"name": "a.json", "closure_manifest": "provenance/framework/platforms/linux-x64/a.json"}]}))
+        platform_dir = "provenance/framework/platforms/linux-x64"
+        record = repo / platform_dir / "record.json"
+        (repo / platform_dir / "link.json").symlink_to(outside / "a.json")
+        for manifest in (str(outside / "a.json"), f"../{outside.name}/a.json",
+                         f"{platform_dir}/../../../../../{outside.name}/a.json", f"{platform_dir}/link.json"):
+            record.write_text(json.dumps({"units": [{"name": "a.json", "closure_manifest": manifest}]}))
+            with self.subTest(manifest=manifest), self.assertRaises(ClosureInputError):
+                undefined_tested(repo, self.SKIA)
+        # The platform record and receipt paths an index names are confined the same way.
+        index = repo / PLATFORM_INDEX
+        for record_path in (str(outside / "record.json"), f"../{outside.name}/record.json"):
+            index.write_text(json.dumps({"platforms": {"linux-x64": record_path}}))
+            with self.subTest(record=record_path), self.assertRaises(ClosureInputError):
+                undefined_tested(repo, self.SKIA)
+        index.write_text(json.dumps({"platforms": {}}))
+        receipts = repo / RECEIPT_INDEX
+        receipts.parent.mkdir(parents=True, exist_ok=True)
+        receipts.write_text(json.dumps({"receipts": [str(outside / "record.json")]}))
         with self.assertRaises(ClosureInputError):
             undefined_tested(repo, self.SKIA)
 
