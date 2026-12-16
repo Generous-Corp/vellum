@@ -576,20 +576,47 @@ class CheapLaneStepTests(StepHarness):
         fallback = self.run_depth(docs, labels=None, payload='["bug"]')[1]
         self.assertEqual(fallback, "cheap=true\n")
 
-    def test_a_gpu_relevant_change_runs_the_early_full_proof(self) -> None:
-        sha = self.merge({SDK: "int changed;\n"})
+    def assert_cheap(self, sha: str) -> None:
         result, output = self.run_depth(sha)
-        self.assertEqual(output, "", result.stdout + result.stderr)
-        self.assertIn("the base's classifier says: early", result.stdout)
+        self.assertEqual(output, "cheap=true\n", result.stdout + result.stderr)
+        guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
+        self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
 
-    def test_a_base_without_the_flag_runs_the_early_full_proof(self) -> None:
-        # A base from before the flag rejects it with exit 2.
-        self.write("scripts/classify_gpu_proof.py", "import sys\nprint('usage', file=sys.stderr)\nsys.exit(2)\n")
-        self.commit("old classifier")
-        sha = self.merge({"docs/note.md": "x\n"})
-        result, output = self.run_depth(sha)
-        self.assertEqual(output, "", result.stdout + result.stderr)
-        self.assertIn("unavailable", result.stdout)
+    def test_a_gpu_runtime_change_takes_the_cheap_lane_that_the_old_step_did_not(self) -> None:
+        # Negative control: the base's classifier, which the depth step used to
+        # consult, still routes this path to the early full proof. The step no
+        # longer asks it, so the pull request takes the cheap lane and the merge
+        # group runs the full proof.
+        path = "gpu-runtime/renderer-lock.json"
+        early, reason = classifier.early_proof([path], CLASSES)
+        self.assertTrue(early, reason)
+        self.assertIn("can only be proved on a GPU", reason)
+        self.assert_cheap(self.merge({path: '{"v": 2}\n'}))
+
+    def test_every_change_takes_the_cheap_lane(self) -> None:
+        # Each of these ran the early full proof when the step asked the base's
+        # classifier: a GPU source, the classifier itself, a new framework test,
+        # and the workflow.
+        for label, files in (
+            ("gpu source", {SDK: "int changed;\n"}),
+            ("classifier", {"scripts/classify_gpu_proof.py": SCRIPT.read_text() + "\n# edit\n"}),
+            ("new framework test", {"tools/framework-tests/brand_new_test.cpp": "int t() { return 0; }\n"}),
+            ("workflow", {".github/workflows/gpu-macos.yml": self.text + "\n# edit\n"}),
+        ):
+            with self.subTest(change=label):
+                subprocess.run(["git", "-C", str(self.root), "branch", "-q", "-D", "topic"],
+                               capture_output=True)
+                self.assert_cheap(self.merge(files))
+
+    def test_the_depth_step_no_longer_runs_the_base_classifier(self) -> None:
+        # A base classifier that fails, or a base without a class manifest,
+        # used to force the full proof; the step reads neither now.
+        self.write("scripts/classify_gpu_proof.py", "import sys\nprint('early')\nsys.exit(1)\n")
+        self.git("rm", "-q", "scripts/ctest_classes.json")
+        self.commit("failing classifier, no manifest")
+        self.assert_cheap(self.merge({"docs/note.md": "x\n"}))
+        self.assertNotIn("classify_gpu_proof", step_script(self.text, DEPTH_STEP))
+        self.assertNotIn("classify_gpu_proof", step_script(self.text, CHEAP_GUARD_STEP))
 
     def test_output_from_a_failed_classifier_never_skips_the_proof(self) -> None:
         # A base classifier that prints the skip verdict and then fails: the
@@ -603,75 +630,13 @@ class CheapLaneStepTests(StepHarness):
         self.assertEqual(output, "", result.stdout + result.stderr)
         self.assertIn("unavailable", result.stdout)
 
-    def test_output_from_a_failed_classifier_runs_the_early_full_proof(self) -> None:
-        self.write("scripts/classify_gpu_proof.py", "import sys\nprint('cheap')\nsys.exit(1)\n")
-        self.commit("failing classifier")
-        sha = self.merge({"docs/note.md": "x\n"})
-        result, output = self.run_depth(sha)
-        self.assertEqual(output, "", result.stdout + result.stderr)
-        self.assertIn("unavailable", result.stdout)
-
-    def test_a_new_test_the_change_classes_pr_fast_runs_the_early_full_proof(self) -> None:
-        # Only the base's evidence routes a pull request to the cheap lane. A
-        # new test the base does not class runs the full proof whatever the
-        # change's own manifest says: a valid pr-fast entry, or one hidden
-        # behind a duplicate key. PR code runs in the same job as the guard,
-        # so no evidence it produces can admit the test instead.
-        name = "vellum.framework.brand-new"
-        valid = json.dumps({"schema": "vellum.ctest-classes.v1",
-                            "classes": {"pr-fast": ["vellum.a", name], "gpu": [], "slow": []}})
-        duplicate = ('{"schema": "vellum.ctest-classes.v1", "classes": {"pr-fast": ["vellum.a"], '
-                     '"gpu": [], "slow": [], "pr-fast": ["vellum.a", "%s"]}}' % name)
-        base = self.git("rev-parse", "HEAD")
-        for label, manifest in (("valid", valid), ("duplicate keys", duplicate)):
-            with self.subTest(manifest=label):
-                subprocess.run(["git", "-C", str(self.root), "branch", "-q", "-D", "topic"],
-                               capture_output=True)
-                self.git("checkout", "-q", "-B", "main", base)
-                sha = self.merge({"tools/framework-tests/brand_new_test.cpp": "int t() { return 0; }\n",
-                                  "scripts/ctest_classes.json": manifest})
-                result, output = self.run_depth(sha)
-                self.assertEqual(output, "", result.stdout + result.stderr)
-                self.assertIn("the base's classifier says: early", result.stdout)
-                guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
-                self.assertNotEqual(guard.returncode, 0)
-                self.assertIn("the base's classifier says: early", guard.stdout)
-
-    def test_a_base_without_a_class_manifest_runs_the_early_full_proof(self) -> None:
-        # The rule ships before its data: until a manifest exists on the base
-        # every pull request, the one that adds the manifest included, runs the
-        # full proof as before.
-        self.git("rm", "-q", "scripts/ctest_classes.json")
-        self.commit("no manifest")
-        sha = self.merge({"docs/note.md": "x\n"})
-        result, output = self.run_depth(sha)
-        self.assertEqual(output, "", result.stdout + result.stderr)
-        self.assertIn("the base's classifier says: early", result.stdout)
-        guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
-        self.assertNotEqual(guard.returncode, 0)
-
-    def test_the_pull_request_that_adds_the_manifest_runs_the_full_proof(self) -> None:
-        self.git("rm", "-q", "scripts/ctest_classes.json")
-        self.commit("no manifest")
-        sha = self.merge({"scripts/ctest_classes.json": CLASSES})
-        result, output = self.run_depth(sha)
-        self.assertEqual(output, "", result.stdout + result.stderr)
-
-    def test_a_change_to_the_classifier_never_takes_the_cheap_lane(self) -> None:
-        sha = self.merge({"scripts/classify_gpu_proof.py": SCRIPT.read_text() + "\n# edit\n"})
-        self.assertEqual(self.run_depth(sha)[1], "")
-
-    def test_the_guard_refuses_the_cheap_lane_outside_a_pull_request_or_for_a_gpu_change(self) -> None:
+    def test_the_guard_refuses_the_cheap_lane_outside_a_pull_request(self) -> None:
         docs = self.merge({"docs/note.md": "x\n"})
         for event in ("merge_group", "push", "workflow_dispatch"):
             with self.subTest(event=event):
                 guard, _ = self.run_step(CHEAP_GUARD_STEP, docs, event=event)
                 self.assertNotEqual(guard.returncode, 0)
                 self.assertIn("may not take the cheap lane", guard.stdout)
-        gpu = self.merge_again({SDK: "int w;\n"})
-        guard, _ = self.run_step(CHEAP_GUARD_STEP, gpu)
-        self.assertNotEqual(guard.returncode, 0)
-        self.assertIn("the base's classifier says: early", guard.stdout)
 
 
 try:

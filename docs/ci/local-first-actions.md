@@ -254,26 +254,22 @@ on the merged tree, so `main` keeps its guarantee. The cheap lane writes no
 `vellum-gpu-proof-tree` receipt, so the merge group never reuses a cheap run in
 place of a GPU proof.
 
-A pull request runs the full proof now, as it did before, when any of these hold:
+Every pull request takes the cheap lane, whatever it changes, so each one
+uses a Mac once (about 16 minutes) instead of running the 55 to 85 minute full
+proof and then the merge group's. A GPU regression that only the full proof
+catches is found in the merge queue, where it ejects that group; `main` stays
+protected because the merge-group proof is unchanged. A pull request runs the
+full proof now only when:
 
-- the base's classifier (`scripts/classify_gpu_proof.py --early-proof`, read
-  from the base, never from the change) says a changed path can only be proved
-  on a GPU: `graphics/`, `gpu-runtime/`, `apps/`, `packages/vellum-swift/`,
-  shader sources, `provenance/third-party-lock.json`, the proof workflow and
-  the classifier itself;
-- a changed path is a framework test source
-  (`tools/framework-tests/<name>_test.mm` or `.cpp`) whose test the base
-  classes as `gpu`, or does not class yet, so a pull request runs the GPU
-  test it adds or changes before the merge group does;
 - the pull request carries the `gpu-proof` label (the labels are read when the
-  job starts, so add the label and re-run the job);
-- the base has no `--early-proof` flag, the label list cannot be read, or the
-  verdict is anything but `cheap`: every doubt takes the full proof.
+  job starts, so add the label and re-run the job), or the label list cannot
+  be read;
+- the repository variable `VELLUM_PR_GPU_PROOF` is `full` (see Roll back).
 
 A test whose result depends on how fast the machine runs (a frame rate,
 frames per run-loop turn, a gap between paints) can pass on its pull request
 and still fail often on a loaded gate VM. The manifest lists those tests under
-`timing`. When a pull request changes one, its full proof runs it 100 times
+`timing`. When a pull request that takes the full proof changes one, it runs it 100 times
 beside one busy loop per core (`scripts/stress_test.py`), and a single failure
 fails the proof. The base's list counts too, so a pull request cannot take its
 own test off it. A changed gpu-class framework test that reads a clock must be
