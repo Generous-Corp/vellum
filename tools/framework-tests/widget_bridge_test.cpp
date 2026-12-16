@@ -31,7 +31,22 @@
 #include <system_error>
 #include <vector>
 
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
+
+namespace {
+int current_process_id() {
+#ifdef _WIN32
+    return _getpid();
+#else
+    return static_cast<int>(::getpid());
+#endif
+}
+}  // namespace
+
 
 namespace {
 
@@ -76,13 +91,13 @@ FRAMEWORK_TEST(sealed_font_api_is_available_without_filesystem) {
 // so each probe registers under a family name nothing else uses.
 std::string probe_family(const std::string& label) {
     static int counter = 0;
-    return "SealedProbe-" + label + "-" + std::to_string(::getpid()) + "-" +
+    return "SealedProbe-" + label + "-" + std::to_string(current_process_id()) + "-" +
            std::to_string(++counter);
 }
 
 std::filesystem::path fresh_temp_dir(const std::string& label) {
     const auto dir = std::filesystem::temp_directory_path() /
-                     ("vellum-sealed-fonts-" + label + "-" + std::to_string(::getpid()));
+                     ("vellum-sealed-fonts-" + label + "-" + std::to_string(current_process_id()));
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::filesystem::create_directories(dir);
@@ -286,7 +301,7 @@ FRAMEWORK_TEST(a_panel_cannot_rebind_a_family_another_owner_registered) {
 }
 
 FRAMEWORK_TEST(declared_font_weights_match_family_case_insensitively) {
-    const auto scope = "widget-bridge-case-weight-" + std::to_string(::getpid());
+    const auto scope = "widget-bridge-case-weight-" + std::to_string(current_process_id());
     vellum::canvas::declare_font_face_weight_range("MiXeD Family", 400, 400, scope);
     CHECK(vellum::canvas::declared_face_synthesizes_bold("mixed family", 700).value_or(false));
     CHECK(vellum::canvas::declared_face_synthesizes_bold("MIXED FAMILY", 700).value_or(false));

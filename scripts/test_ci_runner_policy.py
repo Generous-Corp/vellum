@@ -1930,6 +1930,94 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertRegex("vellum.skia-dawn-platform-selection", pattern)
             self.assertNotRegex("fixture.python", pattern)
 
+    def test_ci_sdk_consumer_resolves_only_the_staged_prefix(self) -> None:
+        cmake = shutil.which("cmake")
+        if cmake is None:
+            self.skipTest("cmake is not installed")
+        consumer = ROOT / "scripts" / "ci_sdk_consumer"
+
+        def fake_package(prefix: Path) -> Path:
+            package = prefix / "lib" / "cmake" / "Vellum"
+            package.mkdir(parents=True)
+            (package / "VellumConfig.cmake").write_text(
+                "add_library(Vellum::Runtime INTERFACE IMPORTED)\n", encoding="utf-8")
+            return package
+
+        def configure(root: Path, prefix: Path, *extra: str, env: dict | None = None) -> subprocess.CompletedProcess:
+            build = root / f"build-{len(list(root.glob('build-*')))}"
+            return subprocess.run([cmake, "-S", str(consumer), "-B", str(build), f"-DVELLUM_SDK_PREFIX={prefix}", *extra],
+                                  capture_output=True, text=True, encoding="utf-8", env={**os.environ, **(env or {})})
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            staged, ambient = root / "staged", root / "ambient"
+            ambient_package = fake_package(ambient)
+            staged_package = fake_package(staged)
+            ok = configure(root, staged)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            # A different Vellum offered through each ambient route must not be picked up.
+            empty = root / "empty"
+            (empty / "lib" / "cmake" / "Vellum").mkdir(parents=True)
+            for label, extra, env in (
+                ("cached Vellum_DIR", (f"-DVellum_DIR={ambient_package}",), None),
+                ("CMAKE_PREFIX_PATH", (f"-DCMAKE_PREFIX_PATH={ambient}",), None),
+                ("Vellum_ROOT variable", (f"-DVellum_ROOT={ambient}",), None),
+                ("Vellum_ROOT environment", (), {"Vellum_ROOT": str(ambient)}),
+            ):
+                with self.subTest(label):
+                    failed = configure(root, empty, *extra, env=env)
+                    self.assertNotEqual(failed.returncode, 0, "an ambient Vellum satisfied the staged prefix")
+            self.assertEqual(configure(root, staged, f"-DVellum_DIR={ambient_package}").returncode, 0)
+            self.assertNotEqual(configure(root, root / "does-not-exist").returncode, 0)
+
+    def test_ci_sdk_manifest_rejects_trees_without_an_sdk_payload(self) -> None:
+        script = ROOT / "scripts" / "write_ci_sdk_artifact_manifest.py"
+
+        def run(tree: Path, **overrides: str) -> subprocess.CompletedProcess:
+            command = [sys.executable, "-I", str(script), "--install-tree", str(tree),
+                       "--platform", overrides.get("platform", "linux-x64"), "--vellum-sha", overrides.get("sha", "a" * 40)]
+            return subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
+
+        def stage(root: Path, *, package=True, header=True, library=True, targets="add_library(Vellum::Runtime STATIC IMPORTED)\n") -> Path:
+            tree = root / "install"
+            cmake = tree / "lib" / "cmake" / "Vellum"
+            cmake.mkdir(parents=True)
+            if package:
+                (cmake / "VellumConfig.cmake").write_text("# config\n", encoding="utf-8")
+                (cmake / "VellumTargets.cmake").write_text(targets, encoding="utf-8")
+            if header:
+                (tree / "include" / "vellum").mkdir(parents=True)
+                (tree / "include" / "vellum" / "kernel.hpp").write_text("// h\n", encoding="utf-8")
+            if library:
+                (tree / "lib" / "libvellum_runtime.a").write_bytes(b"!<arch>\n")
+            return tree
+
+        with tempfile.TemporaryDirectory() as temp:
+            tree = stage(Path(temp) / "ok")
+            done = run(tree)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads((tree / "vellum-artifact.json").read_text(encoding="utf-8")), {
+                "schema": "vellum.ci-sdk-artifact.v1", "platform": "linux-x64", "vellum_sha": "a" * 40})
+            cases = {
+                "comment-only CMake files and nothing else": dict(header=False, library=False, targets="# test\n"),
+                "no header": dict(header=False),
+                "no library": dict(library=False),
+                "targets file with no imported target": dict(targets="# nothing\n"),
+                "no package files": dict(package=False),
+            }
+            for label, options in cases.items():
+                with self.subTest(label):
+                    failed = run(stage(Path(temp) / label.replace(" ", "-"), **options))
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertTrue("no SDK payload" in failed.stderr or "missing Vellum CMake files" in failed.stderr, failed.stderr)
+                    self.assertFalse((Path(temp) / label.replace(" ", "-") / "install" / "vellum-artifact.json").exists())
+            for args in (dict(platform="unknown"), dict(sha="short")):
+                with self.subTest(args):
+                    self.assertNotEqual(run(stage(Path(temp) / ("bad-" + next(iter(args)))), **args).returncode, 0)
+            missing = run(Path(temp) / "missing")
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("install tree does not exist", missing.stderr)
+
     def test_windows_checks_out_with_committed_line_endings(self) -> None:
         # The runner image sets core.autocrlf=true. A checkout or mirror fetch
         # under it holds CRLF bytes and misses every digest the windows-x64
