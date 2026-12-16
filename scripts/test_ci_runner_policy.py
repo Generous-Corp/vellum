@@ -200,15 +200,28 @@ ORDER_IF = ("        if: github.event_name == 'merge_group' && "
             "steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''\n")
 
 
-def trusted_order_script_problems(step: str) -> list[str]:
-    """Why the queue-order step could run the candidate's own script."""
-    problems = []
-    if not re.search(r'(?m)^ +git show "\$tip:scripts/order_queue_proofs\.py" > "\$trusted"', step):
-        problems.append("source")
-    runs = re.findall(r"python3 -I (\S+)", step)
-    if runs != ['"$trusted"']:
-        problems.append("workspace")
-    return problems
+# The queue-order step's whole run text, byte for byte. The script holds the
+# token, so it must be main's copy: tip is main's tip from the checkout, the
+# same ref the classifier and selector come from, strictly below this commit;
+# a failed extraction ends the step before anything runs; and only the
+# extracted copy runs.
+ORDER_RUN = """\
+          set -uo pipefail
+          trusted="$RUNNER_TEMP/trusted-order-queue-proofs.py"
+          if ! { tip="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$tip" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$tip" "$GITHUB_SHA" &&
+              git show "$tip:scripts/order_queue_proofs.py" > "$trusted" 2>/dev/null; }; then
+            echo "::notice::no trusted order_queue_proofs.py on main's tip; the proof queues now"
+            exit 0
+          fi
+          python3 -I "$trusted" --repository "$GITHUB_REPOSITORY" \\
+            --ref "$GITHUB_REF" --event-base "${EVENT_BASE:-}" --max-wait 600
+"""
+
+
+def step_run(step: str) -> str:
+    return step.split("        run: |\n", 1)[1]
 
 
 AGREE_STEP = "Agree with the early decision"
@@ -2817,11 +2830,24 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("        continue-on-error: true\n", step)
         self.assertIn("        timeout-minutes: 11\n", step)
         # The token reaches only main's copy of the script, never the candidate's.
-        self.assertEqual(trusted_order_script_problems(step), [])
-        self.assertEqual(trusted_order_script_problems(step.replace(
-            'python3 -I "$trusted"', "python3 -I scripts/order_queue_proofs.py")), ["workspace"])
-        self.assertEqual(trusted_order_script_problems(step.replace('"$tip:scripts/', '"HEAD:scripts/')),
-                         ["source"])
+        self.assertEqual(step_run(step), ORDER_RUN)
+        tip = "tip=\"$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')\""
+        show = 'git show "$tip:scripts/order_queue_proofs.py" > "$trusted" 2>/dev/null; }; then'
+        drifts = {
+            "tip from the group's parent": (tip, 'tip="$(git rev-parse "$GITHUB_SHA^1")"'),
+            "tip from the event's base": (tip, 'tip="$EVENT_BASE"'),
+            "no ancestry check": ('git merge-base --is-ancestor "$tip" "$GITHUB_SHA" &&', "true &&"),
+            "extraction unchecked": (show, "true; }; then\n          " + show[:-12]),
+            "run before extraction": ("          set -uo pipefail\n",
+                                      '          set -uo pipefail\n          python3 -I "$trusted"\n'),
+            "workspace copy": ('python3 -I "$trusted"', "python3 -I scripts/order_queue_proofs.py"),
+        }
+        for name, (old, new) in drifts.items():
+            with self.subTest(drift=name):
+                self.assertIn(old, ORDER_RUN)
+                drifted = gpu.replace(step, step.replace(old, new, 1), 1)
+                self.assertNotEqual(step_run(job_step_blocks(workflow_jobs(drifted)["decide"])[ORDER_STEP]),
+                                    ORDER_RUN)
         self.assertIn("--max-wait 600\n", step)
         self.assertNotIn(ORDER_STEP, jobs["gpu-macos-arm64"])
         # Control: an event-wide guard is caught.

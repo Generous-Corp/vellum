@@ -141,9 +141,12 @@ def github_api(path: str) -> Any:
 
 
 def in_main(base: str) -> bool:
-    return subprocess.run(
+    code = subprocess.run(
         ["git", "merge-base", "--is-ancestor", base, "refs/remotes/origin/main"],
-        capture_output=True, check=False).returncode == 0
+        capture_output=True, check=False).returncode
+    if code not in (0, 1):  # 1 is "not an ancestor"; anything else is an error.
+        raise RuntimeError(f"git merge-base exited {code}")
+    return code == 0
 
 
 def main(argv: list[str] | None = None) -> int:

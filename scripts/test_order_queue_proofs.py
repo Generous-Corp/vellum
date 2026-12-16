@@ -177,6 +177,10 @@ class FailOpenTest(unittest.TestCase):
                 self.assertEqual(reason, expected)
                 self.assertLessEqual(len(clock.sleeps), 1)
 
+    def test_a_git_error_is_not_a_negative_ancestry_answer(self) -> None:
+        with self.assertRaises(RuntimeError):
+            order.in_main("0" * 40)  # an unknown commit: git exits 128, not 1
+
     def test_main_always_exits_zero(self) -> None:
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(order.main(["--repository", REPO, "--ref", "refs/heads/main"]), 0)
