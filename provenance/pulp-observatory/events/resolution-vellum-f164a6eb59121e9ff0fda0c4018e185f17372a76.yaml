@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-f164a6eb59121e9ff0fda0c4018e185f17372a76",
+  "kind": "resolution",
+  "created_at": "2026-12-15T19:01:41Z",
+  "resolves": "vellum-f164a6eb59121e9ff0fda0c4018e185f17372a76",
+  "disposition": "superseded",
+  "rationale": "Integration merge of origin/main into the Claude Design live-proof branch; its mapped paths are carried by the side commits' own observations, which are classified separately. No independent contract. Owner confirmed 2026-12-15.",
+  "owner": "@danielraffel",
+  "linked_commits": [
+    "f164a6eb59121e9ff0fda0c4018e185f17372a76"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
