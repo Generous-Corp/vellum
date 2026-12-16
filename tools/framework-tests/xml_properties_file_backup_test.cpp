@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -75,6 +76,23 @@ FRAMEWORK_TEST(an_existing_backup_is_kept) {
     CHECK(!XmlPropertiesFile::load(file, &error).has_value());
     CHECK(slurp(XmlPropertiesFile::backup_path_for(file)) == "first backup");
     CHECK(partial_files(dir.path) == 0);
+}
+
+FRAMEWORK_TEST(a_nul_byte_in_a_name_or_value_is_written_as_a_replacement_character) {
+    using Entries = std::vector<XmlPropertiesFile::Entry>;
+    const Entries entries = {{std::string("a\0b", 3), std::string("x\0y", 3)}};
+    const auto bytes = XmlPropertiesFile::serialize(entries);
+    CHECK(bytes.find("name=\"a&#65533;b\"") != std::string::npos);
+    CHECK(bytes.find("val=\"x&#65533;y\"") != std::string::npos);
+    CHECK(bytes.find("&#0;") == std::string::npos);
+    // Reloading keeps the text after the replacement character, in the name and the value.
+    const auto back = XmlPropertiesFile::parse(bytes);
+    CHECK(back.has_value());
+    if (!back)
+        return;
+    CHECK(back->size() == 1);
+    CHECK(back->at(0).first == "a\xEF\xBF\xBD" "b");
+    CHECK(back->at(0).second == "x\xEF\xBF\xBD" "y");
 }
 
 #ifndef _WIN32
