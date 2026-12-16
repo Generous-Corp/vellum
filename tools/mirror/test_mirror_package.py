@@ -1985,6 +1985,28 @@ class PlatformRecordPlanTest(unittest.TestCase):
         plan = self.plan("linux-x64")
         self.assertEqual(plan["source_compile_options"]["core/runtime/src/linux_only.cpp"], ["-O3"])
 
+    def test_a_record_lists_a_dependency_before_the_unit_that_links_it(self) -> None:
+        self.write_record()
+        root = self.fixture.repo / "provenance/framework/platforms/linux-x64"
+        foundation = json.loads((root / "foundation.json").read_text())
+        app = json.loads(json.dumps(foundation))
+        app["generated_inputs"] = []
+        app["targets"] = [{**app["targets"][0], "name": "vellum-app", "sources": [],
+                           "link_targets": [foundation["targets"][0]["name"]]}]
+        (root / "app.json").write_text(json.dumps(app), encoding="utf-8")
+        record = json.loads((root / "record.json").read_text())
+        units = [{"name": "app", "closure_manifest": "provenance/framework/platforms/linux-x64/app.json",
+                  "closure_sha256": mp.sha256_file(root / "app.json")}, *record["units"]]  # dependent first
+        record["units"] = units
+        record["export"]["manifest_sha256"] = mp.platform_closures.manifest_binding_sha256(
+            record["export"]["artifact_sha256"], units)
+        (root / "record.json").write_text(json.dumps(record), encoding="utf-8")
+        plan = self.plan("linux-x64")
+        self.assertEqual([unit["name"] for unit in plan["units"]], ["foundation", "app"])
+        output = Path(self.temporary.name) / "plan.cmake"
+        mp.write_cmake(plan, output)
+        self.assertIn('set(VELLUM_MIRROR_UNITS\n    "foundation"\n    "app"\n)', output.read_text())
+
     def test_the_macos_plan_is_unchanged_by_another_platforms_record(self) -> None:
         before = render_snapshot(mp, "no-ledger")
         mp.BUILD_INFO_INPUTS[EXPORT_ID] = {"version": "1.2.3"}  # render_snapshot clears it
@@ -3502,6 +3524,31 @@ class GeneratedInputRefusalTest(unittest.TestCase):
         self.fixture.write_receipt()
         self.assertRefused("generated input @build/core/runtime/generated/Release/pulp/runtime/build_info.hpp has no recorded digest")
 
+    def conflicting_units(self, **changes) -> list[tuple[str, dict]]:
+        """Two units naming the same generated path; the second row differs by `changes`."""
+        good = json.loads(json.dumps(self.fixture.closure))
+        other = json.loads(json.dumps(good))
+        other["generated_inputs"][0].update(changes)
+        return [("first", good), ("second", other)]
+
+    def prepare(self, units: list[tuple[str, dict]]) -> None:
+        _, receipt = mp.newest_receipt(self.fixture.repo)
+        with tempfile.TemporaryDirectory() as generated:
+            mp.prepare_generated(self.fixture.repo, receipt, units, Path(generated))
+
+    def test_a_repeated_generated_path_whose_rows_disagree_is_refused_in_either_order(self) -> None:
+        for changes in ({"sha256": "e" * 64}, {"normalization": {"build_timestamp": "other"}},
+                        {"producer_paths": ["elsewhere"]}):
+            units = self.conflicting_units(**changes)
+            for ordered in (units, units[::-1]):
+                with self.subTest(changes=changes, first=ordered[0][0]):
+                    with self.assertRaises(mp.PlanError) as caught:
+                        self.prepare(ordered)
+                    self.assertIn("is recorded differently", str(caught.exception))
+
+    def test_a_repeated_generated_path_whose_rows_agree_is_accepted(self) -> None:
+        self.prepare(self.conflicting_units())
+
     def test_a_build_info_header_for_an_export_with_no_recorded_inputs_is_refused(self) -> None:
         del mp.BUILD_INFO_INPUTS[EXPORT_ID]
         self.assertRefused(f"no build-info inputs are recorded for export {EXPORT_ID}")
@@ -3795,6 +3842,20 @@ class IOSAUv3IntegrationLayoutTest(unittest.TestCase):
         self.assertIn("CoreAudioKit/CoreAudioKit.h", integration_header.read_text())
         self.assertIn("VellumAUv3EditorController", integration_source.read_text())
 
+
+class DependencyOrderTest(unittest.TestCase):
+    def unit(self, name: str, *links: str, targets: tuple[str, ...] = ()) -> tuple[str, dict]:
+        return name, {"targets": [{"name": target, "link_targets": list(links)} for target in (targets or (f"t-{name}",))]}
+
+    def test_a_unit_follows_the_units_it_links_and_order_is_otherwise_kept(self) -> None:
+        rows = [self.unit("canvas", "t-foundation", "t-render"), self.unit("dataplane", "t-foundation"),
+                self.unit("foundation"), self.unit("render", "t-foundation")]
+        order = [name for name, _ in mp.dependency_order(rows)]
+        self.assertEqual(order, ["foundation", "dataplane", "render", "canvas"])
+
+    def test_a_cycle_is_refused(self) -> None:
+        with self.assertRaises(mp.PlanError):
+            mp.dependency_order([self.unit("a", "t-b"), self.unit("b", "t-a")])
 
 class FrameworkOverloadCallTest(unittest.TestCase):
     """gcc rejects a bare `{}` as ambiguous between const path& and const DesignDirectory&; clang accepts it."""
