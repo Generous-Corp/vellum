@@ -68,7 +68,7 @@ ORIGINS = ("pulp", "native")
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".m", ".mm"}
 SAFE_PATH = re.compile(r"(?:[A-Za-z0-9_.+@-]+/)*[A-Za-z0-9_.+@-]+\Z")
 TARGET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]*\Z")
-COMMIT = re.compile(r"[0-9a-f]{40}\Z")
+COMMIT = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})\Z")
 
 
 def safe_relative(path: Any) -> bool:

@@ -188,7 +188,7 @@ EXPECTED_PROPOSED_AT = "2026-08-10T21:55:54Z"
 EXPECTED_ADDENDUM_PROPOSED_AT = "2026-08-11T02:52:16Z"
 EXPECTED_ACKNOWLEDGED_AT = "2026-08-11T20:54:33Z"
 EXPECTED_BOUNDARY_PROPOSED_AT = "2026-08-12T02:08:00Z"
-SHA40 = re.compile(r"^[0-9a-f]{40}$")
+SHA40 = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 OWNER = re.compile(r"^@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 # The CI release pipeline (.github/workflows/release-tag.yml) attests routine
 # releases itself (owner decision 2026-10-31): it builds the promotion

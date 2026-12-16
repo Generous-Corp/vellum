@@ -14,7 +14,7 @@ import sys
 from typing import Any
 
 
-SHA_RE = re.compile(r"[0-9a-f]{40}")
+SHA_RE = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})")
 EVENT_PATH_RE = re.compile(
     r"\.github/vellum-change-events/[A-Za-z0-9][A-Za-z0-9._-]{1,160}\.json"
 )

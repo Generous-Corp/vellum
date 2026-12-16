@@ -140,7 +140,7 @@ def read_json(path: Path) -> dict:
 def materialize_release_pin(source: str, pin_root: Path) -> None:
     from fetch_view_audio_archive import DESCRIPTOR_PATH, INDEX_PATH, newest_receipt_path
 
-    if not re.fullmatch(r"[0-9a-f]{40}", source):
+    if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
         raise ValueError("SOURCE_COMMIT is not a full commit")
 
     def copy(relative: str) -> None:
@@ -271,7 +271,7 @@ def check_mirror(mirror: object) -> None:
             or not isinstance(mirror["consumer_output"], str)
             or not mirror["consumer_output"].startswith("mirror consumer: ok")
             or not isinstance(mirror["export_id"], str) or not mirror["export_id"].strip()
-            or any(not isinstance(mirror[key], str) or not re.fullmatch(r"[0-9a-f]{40}", mirror[key])
+            or any(not isinstance(mirror[key], str) or not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", mirror[key])
                    for key in ("origin_commit", "mirror_sha"))):
         raise ValueError("SDK mirror receipt has incomplete consumer evidence")
     proof = mirror["inertness"]

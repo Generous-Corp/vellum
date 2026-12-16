@@ -168,7 +168,7 @@ def generated_matches(repo: Path, data: bytes, digest: str) -> bool:
         data = inverse_renamed(data)
     return sha256_bytes(data) == digest
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".m", ".mm"}
-SHA40 = re.compile(r"[0-9a-f]{40}\Z")
+SHA40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 # A Visual Studio generator adds this utility target as a dependency of every
 # target it builds, so a platform record exported on Windows names it in each

@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 
-SHA40 = re.compile(r"^[0-9a-f]{40}$")
+SHA40 = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 WORKFLOW_PATH = ".github/workflows/gpu-macos.yml"
 PROOF_JOBS = ("gpu-macos-arm64", "sterile-consumer")
 QUEUE_REF_PREFIX = "gh-readonly-queue/main/"
