@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -65,6 +66,26 @@ def built_executable(build: Path, name: str) -> Path:
         if candidate.is_file():
             return candidate
     raise ValidationError(f"the consumer build produced no {name} executable")
+
+
+def check_resolved_from(build: Path, sdk_prefix: Path) -> None:
+    """Fail unless CMake resolved every Vellum package the consumer found from the extracted SDK.
+
+    A search hint does not stop CMake from finding an ambient package, so the
+    configured cache, not the hint, is the evidence. VellumMirror is included
+    by the Vellum package from its own prefix.
+    """
+
+    cache = (build / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
+    resolved = dict(re.findall(r"^(Vellum[A-Za-z]*)_DIR:PATH=(.*)$", cache, re.MULTILINE))
+    prefix = sdk_prefix.resolve()
+    if "Vellum" not in resolved or any(not Path(path).resolve().is_relative_to(prefix)
+                                       for path in resolved.values()):
+        raise ValidationError(f"the consumer did not resolve its Vellum packages from the extracted SDK: {resolved}")
+
+
+# CTest exits zero when it finds no test; a consumer test run must run one.
+CTEST = ("ctest", "--no-tests=error", "--output-on-failure")
 
 
 def runtime_search_environment(sdk_prefix: Path, images: Iterable[str]) -> dict[str, str]:
@@ -123,6 +144,7 @@ def validate_installed_mirror(
     build = root / "mirror-consumer-build"
     run(["cmake", "-S", str(source), "-B", str(build), *cmake_common,
          f"-DVELLUM_MIRROR_DEBT_PROBE={debt_probe}"], cwd=root)
+    check_resolved_from(build, sdk_prefix)
     run(["cmake", "--build", str(build), "--config", "Release"], cwd=root)
     consumer = built_executable(build, "vellum-mirror-consumer")
     consumer_output = run([str(consumer), origin], cwd=root,
@@ -214,8 +236,9 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     run(["cmake", "-S", str(consumer_source), "-B", str(consumer_build), f"-DCMAKE_PREFIX_PATH={sdk_prefix}",
          "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE", "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
          "-DCMAKE_BUILD_TYPE=Release"], cwd=root)
+    check_resolved_from(consumer_build, sdk_prefix)
     run(["cmake", "--build", str(consumer_build), "--config", "Release", "--parallel"], cwd=root)
-    run(["ctest", "--test-dir", str(consumer_build), "-C", "Release", "--output-on-failure"], cwd=root,
+    run([*CTEST, "--test-dir", str(consumer_build), "-C", "Release"], cwd=root,
         env=runtime_search_environment(sdk_prefix, images.values()))
     mirror = validate_installed_mirror(sdk_prefix, root, verification["target"], view_audio_archive)
     checks = {

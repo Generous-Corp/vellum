@@ -21,7 +21,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from install_core import InstallError
 from sdk_installed_consumer import (
-    ValidationError, run, validate_gpu_mirror_sdk, validate_installed_mirror,
+    CTEST, ValidationError, check_resolved_from, run, validate_gpu_mirror_sdk, validate_installed_mirror,
 )
 from sdk_release_matrix import assess_sdk, reject_duplicates, RECEIPTS
 from sdk_target_profile import PROFILES
@@ -968,10 +968,7 @@ def validate(
             )
 
         consumer_source = root / "consumer-source"
-        shutil.copytree(
-            SUPPORT_ROOT / "apps/minimal-scene",
-            consumer_source,
-        )
+        shutil.copytree(SUPPORT_ROOT / "apps/minimal-scene", consumer_source)
         consumer_build = root / "consumer-build"
         sdk_prefix = prefix / "lib/vellum/sdk"
         run([
@@ -981,8 +978,9 @@ def validate(
             "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
             "-DCMAKE_BUILD_TYPE=Release",
         ], cwd=root)
+        check_resolved_from(consumer_build, sdk_prefix)
         run(["cmake", "--build", str(consumer_build), "--parallel"], cwd=root)
-        run(["ctest", "--test-dir", str(consumer_build), "--output-on-failure"], cwd=root)
+        run([*CTEST, "--test-dir", str(consumer_build)], cwd=root)
 
         package_dir = sdk_prefix / "lib/cmake/Vellum"
         package_files = sorted(package_dir.glob("*.cmake"))
@@ -1470,8 +1468,8 @@ def main(argv: Iterable[str] | None = None) -> int:
     )
     parser.add_argument(
         "--require-gpu-claims", action="store_true",
-        help="fail unless the artifact claims the GPU renderer and every native "
-        "macOS command, so the checks those claims gate cannot be skipped",
+        help="fail unless the artifact claims its profile's release capabilities (macOS: GPU renderer and "
+        "every native command; GPU + mirror: GPU renderer, no application command) and passes its receipt",
     )
     parser.add_argument("--forbid-path", type=Path, default=REPO)
     parser.add_argument(

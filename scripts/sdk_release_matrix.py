@@ -322,10 +322,21 @@ def installed_receipt_schema(platform: str) -> str:
     return RECEIPTS[1][1] if application_profile(platform) else GPU_MIRROR_SCHEMA
 
 
-def claimed_application_commands(claims: dict) -> list[str]:
-    """The native and web application commands the claims name, which a GPU + mirror SDK must not."""
+def claimed_application_commands(claims: object) -> list[str]:
+    """The native and web application commands the claims name, which a GPU + mirror SDK must not.
+
+    The claims must have the producer's exact shape first: the macOS and web
+    targets, each naming every release command as an explicit boolean.
+    """
+    targets = claims.get("targets") if isinstance(claims, dict) else None
+    if not isinstance(targets, dict) or set(targets) != {"macos", "web"} or any(
+            not isinstance(target, dict) or set(target) != {"commands"}
+            or not isinstance(target["commands"], dict) or set(target["commands"]) != set(NATIVE_RELEASE_COMMANDS)
+            or any(type(value) is not bool for value in target["commands"].values())
+            for target in targets.values()):
+        raise ValueError("SDK claims do not name every target command as a boolean")
     return sorted(f"targets.{name}.commands.{command}" for name in ("macos", "web")
-                  for command, value in claims["targets"][name]["commands"].items() if value)
+                  for command, value in targets[name]["commands"].items() if value)
 
 
 def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: str, commit: str,

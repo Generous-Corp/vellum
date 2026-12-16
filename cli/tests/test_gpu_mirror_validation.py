@@ -32,9 +32,11 @@ MIRROR_FILES = {
 class FakeToolchain:
     """Stands in for CMake, the consumer and the inertness tool, and records every command."""
 
-    def __init__(self) -> None:
+    def __init__(self, package_dir: str | None = None) -> None:
         self.commands: list[list[str]] = []
         self.environments: dict[str, dict[str, str] | None] = {}
+        # Where configure "resolves" Vellum: the SDK on the prefix path unless named.
+        self.package_dir = package_dir
 
     def run(self, arguments, *, cwd=None, env=None):
         arguments = [str(item) for item in arguments]
@@ -44,6 +46,11 @@ class FakeToolchain:
         if arguments[:2] == ["cmake", "-S"]:
             build = Path(arguments[arguments.index("-B") + 1])
             build.mkdir(parents=True, exist_ok=True)
+            prefix = next(item.partition("=")[2] for item in arguments if item.startswith("-DCMAKE_PREFIX_PATH="))
+            (build / "CMakeCache.txt").write_text(
+                f"Vellum_DIR:PATH={self.package_dir or prefix + '/lib/cmake/Vellum'}\n"
+                # A project's own directories are not packages it resolved.
+                "VellumMinimalScene_BINARY_DIR:STATIC=/elsewhere/build\n", encoding="utf-8")
             (build / "vellum-mirror-consumer.exe").write_bytes(b"")
             return SimpleNamespace(stdout="")
         if Path(arguments[0]).name.startswith("vellum-mirror-consumer"):
@@ -122,8 +129,21 @@ class GpuMirrorValidation(unittest.TestCase):
             consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
             self.assertIn(["cmake", "--build", str(root / "work/consumer-build"), "--config", "Release",
                            "--parallel"], toolchain.commands)
-            self.assertIn(["ctest", "--test-dir", str(root / "work/consumer-build"), "-C", "Release",
-                           "--output-on-failure"], toolchain.commands)
+            # A run that finds no test fails rather than passing.
+            self.assertIn(["ctest", "--no-tests=error", "--output-on-failure", "--test-dir",
+                           str(root / "work/consumer-build"), "-C", "Release"], toolchain.commands)
+
+    def test_a_consumer_that_resolves_an_ambient_vellum_package_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "archive").mkdir()
+            archive = gpu_archive(root / "archive", "linux-x64", files=MIRROR_FILES)
+            consumer = runpy.run_path(str(CONSUMER))
+            FakeToolchain(package_dir="/opt/ambient/lib/cmake/Vellum").install(
+                consumer["validate_installed_mirror"].__globals__)
+            (root / "work").mkdir()
+            with self.assertRaisesRegex(consumer["ValidationError"], "did not resolve its Vellum packages"):
+                consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
 
     def test_a_package_that_names_the_source_checkout_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -143,8 +163,9 @@ class GpuMirrorValidation(unittest.TestCase):
 
     def test_a_gpu_mirror_sdk_claiming_application_commands_is_refused(self):
         consumer = runpy.run_path(str(CONSUMER))
+        commands = dict.fromkeys(("build", "run", "test", "capture", "package"), False)
         claims = {"gpu_renderer": True, "targets": {
-            "macos": {"commands": {"build": True}}, "web": {"commands": {"build": False}}}}
+            "macos": {"commands": {**commands, "build": True}}, "web": {"commands": commands}}}
         with self.assertRaisesRegex(consumer["ValidationError"], "targets.macos.commands.build"):
             consumer["validate_gpu_mirror_sdk"]({"claims": claims}, Path("unused"), Path("unused"))
 
@@ -188,15 +209,17 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
                                                           require_release_claims=True)
             mirrors.clear()
 
-            def verify(record: dict, platform: str = target, artifact: bool = True) -> None:
+            def verify(record: dict, platform: str = target, artifact: bool = True,
+                       claims: dict | None = None) -> None:
                 # As verify_sdk_receipts does: the schema comes from the platform's profile.
+                verified = verification if claims is None else {**verification, "claims": claims}
                 if artifact:
-                    matrix["assess_sdk"](verification, matrix["RECEIPTS"][0][1], verification["sha256"],
+                    matrix["assess_sdk"](verified, matrix["RECEIPTS"][0][1], verification["sha256"],
                                          verification["framework_version"], platform,
                                          verification["source_commit"])
                 matrix["assess_sdk"](record, matrix["installed_receipt_schema"](platform), verification["sha256"],
                                      verification["framework_version"], platform, verification["source_commit"],
-                                     verification)
+                                     verified)
             yield receipt, verify, mirrors
 
     def test_the_release_verifier_accepts_the_gpu_mirror_receipt(self):
@@ -233,6 +256,20 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
                     with self.subTest(message=message, platform=platform), \
                             self.assertRaisesRegex(ValueError, message):
                         verify(record, platform, artifact=platform == "linux-x64")
+
+    def test_the_release_verifier_refuses_malformed_command_claims(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            for receipt, verify, _ in self.produce(Path(temporary), "linux-x64"):
+                commands = receipt["claims"]["targets"]["web"]["commands"]
+                for name, targets in (
+                        ("empty commands", {"macos": {"commands": {}}, "web": {"commands": commands}}),
+                        ("false-like value", {"macos": {"commands": {**commands, "build": 0}},
+                                              "web": {"commands": commands}}),
+                        ("missing target", {"macos": {"commands": commands}})):
+                    # The artifact and installed receipts carry the same malformed claims.
+                    claims = {**receipt["claims"], "targets": targets}
+                    with self.subTest(name), self.assertRaisesRegex(ValueError, "every target command"):
+                        verify({**receipt, "claims": claims}, claims=claims)
 
 
 class ValidatorDispatch(unittest.TestCase):
