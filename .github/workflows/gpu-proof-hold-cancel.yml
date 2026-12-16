@@ -1,7 +1,7 @@
 # Cancels the unfinished GPU proofs of pull-request heads that cannot land:
-# a head that carries a HOLD or is no longer its pull request's head, or whose
-# pull request is closed or labelled owner-decision, superseded or PARKED/*.
-# Such a proof only holds a Mac. Merge-queue runs are never touched; see
+# a head that carries a HOLD, is no longer its pull request's head, or whose
+# pull request is merged. Closed, owner-decision, superseded and PARKED/* are
+# reversible states and keep their proof. Such a proof only holds a Mac. Merge-queue runs are never touched; see
 # scripts/cancel_held_gpu_proofs.py for the rules. Both triggers run only
 # the default branch's definition: there is no manual dispatch, which would
 # run any branch's copy with this token. The job also refuses any ref but
