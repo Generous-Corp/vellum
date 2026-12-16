@@ -1485,9 +1485,11 @@ export function mount(application) {
                 tree: runtime.dispatch(request.action, request.payload ?? null),
             });
         },
-        snapshotStateJSON(modelOnly = false) {
-            const state = modelOnly === true ? { model: runtime.model } : runtime.snapshot();
-            return stableStringify({ protocol: PROTOCOL, state });
+        snapshotStateJSON() {
+            return stableStringify({ protocol: PROTOCOL, state: runtime.snapshot() });
+        },
+        snapshotModelJSON() {
+            return stableStringify({ protocol: PROTOCOL, state: { model: runtime.model } });
         },
         restoreStateJSON(snapshotJSON) {
             const envelope = JSON.parse(snapshotJSON);

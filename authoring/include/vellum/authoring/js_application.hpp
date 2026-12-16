@@ -172,7 +172,7 @@ public:
         std::string* error = nullptr);
     [[nodiscard]] bool snapshot_state(
         std::string& output_json, std::string* error = nullptr);
-    /// Observe the model without serializing component frames for persistence.
+    /// Observe the model without carrying persistence frames in the result.
     [[nodiscard]] bool snapshot_model(
         std::string& output_json, std::string* error = nullptr);
     [[nodiscard]] bool restore_state(

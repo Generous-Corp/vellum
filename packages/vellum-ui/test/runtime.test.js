@@ -32,7 +32,7 @@ test('observes the application model without serializing persisted frames', () =
     }));
     bridge.renderJSON();
     const persisted = bridge.snapshotStateJSON();
-    assert.deepEqual(JSON.parse(bridge.snapshotStateJSON(true)), {
+    assert.deepEqual(JSON.parse(bridge.snapshotModelJSON()), {
         protocol, state: { model: { active: false } },
     });
     assert.equal(bridge.snapshotStateJSON(), persisted);

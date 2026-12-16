@@ -477,6 +477,7 @@ export interface VellumBridge {
     renderJSON(): string;
     dispatchJSON(requestJSON: string): string;
     snapshotStateJSON(): string;
+    snapshotModelJSON(): string;
     restoreStateJSON(snapshotJSON: string): string;
     pumpJSON(): string;
     isDirty(): boolean;
