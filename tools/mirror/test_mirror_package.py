@@ -1845,7 +1845,7 @@ class WindowsAccessibilityPortTest(unittest.TestCase):
                          if target["name"] == "pulp-view-core")
         _, added, _, scopes = mp.framework_file_set_scoped(repo)
         for name in ("accessibility_win.cpp", "text_accessibility_windows.cpp"):
-            source = f"core/view/platform/win/{name}"
+            source = f"integrations/legacy-platform-hosts/win/src/{name}"
             with self.subTest(source=source):
                 self.assertIn(source, view_core["sources"])
                 path = mp.mirrored(repo, source, confined=True)
