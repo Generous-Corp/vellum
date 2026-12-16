@@ -25,5 +25,5 @@ When you merge `origin/main` into a PR (merge, never rebase) and `provenance/fra
     python3 tools/mirror/ports_ledger_merge.py --merge --write
     python3 tools/mirror/ports_ledger_merge.py --check
 
-- Main's rows stay first, in order and unchanged; your rows follow. Never hand-edit the file or put your rows first: `framework_ports_history_errors` in `tools/provenance/verify_extraction.py` fails unless the ledger's rows at the merge base are an unchanged prefix of yours (`rows[:len(landed)] != landed`).
+- Keep the rows that landed on main in order and unchanged, then append your new rows after them. Never hand-edit the file or put your rows first.
 - For a conflict in `tools/framework-tests/CMakeLists.txt`, keep both blocks.
