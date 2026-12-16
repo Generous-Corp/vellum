@@ -369,15 +369,15 @@ public:
             const double stall = refresh_ms * (1.55 + 0.1 * static_cast<double>(stalls % 5));
             ++stalls;
             std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(stall));
-            stalled_last = true;
+            paints_after_stall = 0;
             return;
         }
-        stalled_last = false;
+        ++paints_after_stall;
     }
     std::vector<std::chrono::steady_clock::time_point> paints;
     double refresh_ms = 0;
     int stalls = 0;
-    bool stalled_last = false;  // the latest paint was a stall, not yet followed by another
+    int paints_after_stall = 0;  // paints since the latest stall's own paint
 };
 
 FRAMEWORK_TEST(a_late_refresh_and_the_next_stay_half_a_refresh_apart) {
@@ -397,7 +397,9 @@ FRAMEWORK_TEST(a_late_refresh_and_the_next_stay_half_a_refresh_apart) {
     root.request_repaint();
     // Run until enough stalls have been followed by a paint, within a deadline.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
-    const auto completed = [&root] { return root.stalls - (root.stalled_last ? 1 : 0); };
+    const auto completed = [&root] {
+        return framework_test::completed_stalls(root.stalls, root.paints_after_stall);
+    };
     while (completed() < framework_test::kMinFrameSpacingStalls &&
            std::chrono::steady_clock::now() < deadline)
         run_main_loop_for(0.25);
@@ -438,14 +440,14 @@ FRAMEWORK_TEST(frame_spacing_tolerates_one_hiccup_and_fails_a_missing_skip) {
     constexpr double kRefresh = 1000.0 / 60.0;
     constexpr double kFloor = kRefresh / 2 - 2.0;
     // A correct host follows each late frame a refresh later.
-    const auto build = [&](int short_every, int stalls = 20) {
+    const auto build = [&](int short_every, int stalls = 20, int phase = 0) {
         std::vector<clock::time_point> paints;
         double now = 0;
         for (int i = 0; i < stalls; ++i) {
             paints.push_back(at(now));
             now += 1.75 * kRefresh;  // the late frame
             paints.push_back(at(now));
-            const bool follows_closely = short_every > 0 && i % short_every == 0;
+            const bool follows_closely = short_every > 0 && i % short_every == phase;
             now += follows_closely ? 2.6 : kRefresh;
         }
         paints.push_back(at(now));  // the frame after the last late one
@@ -469,6 +471,25 @@ FRAMEWORK_TEST(frame_spacing_tolerates_one_hiccup_and_fails_a_missing_skip) {
     CHECK(at_min.enough);
     CHECK(at_min.short_gaps > at_min.allowed);
     CHECK(!at_min.ok);
+    // A stall completes only once two paints follow it: the late frame, then
+    // the paint whose gap to it is the one measured. With one paint after the
+    // last stall its gap does not exist yet, so it must not count.
+    CHECK(framework_test::completed_stalls(kMin, 2) == kMin);
+    CHECK(framework_test::completed_stalls(kMin, 1) == kMin - 1);
+    CHECK(framework_test::completed_stalls(kMin, 0) == kMin - 1);
+    CHECK(framework_test::completed_stalls(0, 0) == 0);
+    // The last stall length of the five, one-in-five regression, 20 stalls:
+    // the final stall's gap is the 4th short gap. Judged on 19 completed
+    // stalls (one paint after the last) it would be absent and seen as 3.
+    const auto full = build(5, kMin, 4);  // the fifth stall length, ending on the 20th stall
+    CHECK(framework_test::judge_frame_spacing(full, kFloor, kMin).short_gaps == 4);
+    auto without_second = full;
+    without_second.pop_back();  // the paint after the last late frame
+    CHECK(framework_test::judge_frame_spacing(without_second, kFloor, kMin).short_gaps == 3);
+    CHECK(!framework_test::judge_frame_spacing(
+               full, kFloor, framework_test::completed_stalls(kMin, 2)).ok);
+    CHECK(!framework_test::judge_frame_spacing(
+               full, kFloor, framework_test::completed_stalls(kMin, 1)).enough);
     // Ten stalls leave two short gaps, within the allowance of two, so such a
     // run is refused rather than passed.
     const auto ten = framework_test::judge_frame_spacing(build(5, 10), kFloor, 10);

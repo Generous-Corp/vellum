@@ -22,6 +22,15 @@ namespace framework_test {
 // leaves without the skip, so a smaller run cannot tell the two apart.
 inline constexpr int kMinFrameSpacingStalls = 20;
 
+// How many stalls are complete. A stall leaves its short gap between the late
+// frame (the first paint after the stall) and the paint after that, so the
+// gap exists only once two paints have followed. Earlier stalls always have
+// them; only the latest can be short of one. `paints_after_last_stall` counts
+// the paints made since the latest stall's own paint.
+inline int completed_stalls(int stalls, int paints_after_last_stall) {
+    return (stalls > 0 && paints_after_last_stall < 2) ? stalls - 1 : stalls;
+}
+
 struct FrameSpacing {
     double closest_ms = 1e9;  // the smallest gap, for the log
     int short_gaps = 0;       // gaps under the floor
