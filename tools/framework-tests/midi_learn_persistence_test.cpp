@@ -295,3 +295,5 @@ TEST_CASE("chunk and json: corrupt input never yields partial or invalid records
     }
 }
 
+
+int main() { return framework_test::run_all(); }

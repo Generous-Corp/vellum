@@ -100,6 +100,30 @@ set_tests_properties(vellum.framework.web-view-backend-stub PROPERTIES LABELS fr
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     web_view_backend_stub_test.cpp)
 
+# MIDI-learn persistence is pure data. Its source is mirrored only for the Linux
+# and Windows state closures, so this test compiles it directly and runs on
+# every host.
+add_executable(vellum-framework-midi-learn-persistence-test
+    midi_learn_persistence_test.cpp
+    "${PROJECT_SOURCE_DIR}/framework/core/state/src/midi_learn_persistence.cpp")
+target_include_directories(vellum-framework-midi-learn-persistence-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/framework/core/state/include"
+    "${VELLUM_MIRROR_CHOC_ROOT}")
+# It compiles a framework source, so a tracing build compiles it with the trace
+# switch like every other framework object.
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-midi-learn-persistence-test PRIVATE vellum-tracing)
+endif()
+set_target_properties(vellum-framework-midi-learn-persistence-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.midi-learn-persistence
+    COMMAND vellum-framework-midi-learn-persistence-test)
+set_tests_properties(vellum.framework.midi-learn-persistence PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    midi_learn_persistence_test.cpp)
+
 # The routing policy test supplies parser operations without linking a canvas library.
 add_executable(vellum-framework-font-container-route-test font_container_route_test.cpp)
 target_include_directories(vellum-framework-font-container-route-test PRIVATE
