@@ -1778,20 +1778,16 @@ def dpkg_owner(path: str, query=run_dpkg_query) -> tuple[str, str] | None:
     return (packages[0].split(":", 1)[0], version) if version else None
 
 
-def upstream_version(version: str) -> str:
-    """A Debian version without its packaging revision (the part after the last '-')."""
-    return version.rpartition("-")[0] or version
-
-
 def system_include(path: str, *, system: str | None = None, query=run_dpkg_query,
                    is_dir=os.path.isdir, resolve=os.path.realpath) -> str:
     """The host directory a @system include names, after proving the host installed it.
 
     The directory must exist under /usr/include (or /usr/local/include), and
     the dpkg database must name the recorded package as its one owner at the
-    recorded upstream version. A different packaging revision of that version
-    (a distribution security rebuild) is accepted; a different upstream
-    version, another owner, or a host with no dpkg database is refused.
+    recorded version, compared whole (epoch, upstream version and Debian
+    revision, as dpkg reports it). Native packages may contain hyphens in
+    their upstream version, so no part of the version is stripped. Any
+    other version, another owner, or a host with no dpkg database is refused.
     Every approved root is searched before a mismatch is reported. A
     candidate is resolved through its symlinks first: the resolved directory
     must stay inside one of the fixed approved roots (never a resolved
@@ -1828,7 +1824,7 @@ def system_include(path: str, *, system: str | None = None, query=run_dpkg_query
         if owner[0] != package:
             mismatch = mismatch or f"include directory {path}: {candidate} belongs to {owner[0]}, not {package}"
             continue
-        if upstream_version(installed) != upstream_version(version):
+        if installed != version:
             mismatch = mismatch or (f"include directory {path}: the host has {package} {owner[1]}, not {version}; "
                                     "install that version or re-export the platform record")
             continue

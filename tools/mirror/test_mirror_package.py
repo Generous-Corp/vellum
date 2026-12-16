@@ -861,8 +861,24 @@ class SystemIncludeTest(unittest.TestCase):
             self.assertEqual(mp.map_include(self.PATH, Path("/repo"), {}, {}, "B", {}), "/usr/include/freetype2")
         resolve.assert_called_once_with(self.PATH)
 
-    def test_a_security_rebuild_of_the_same_upstream_version_is_accepted(self) -> None:
-        self.assertEqual(self.resolve(version="2.14.2+dfsg-1ubuntu0.3"), self.DIR)
+    def test_a_different_debian_revision_is_refused(self) -> None:
+        with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 2.14.2\\+dfsg-1ubuntu0.3"):
+            self.resolve(version="2.14.2+dfsg-1ubuntu0.3")
+
+    def test_a_native_package_hyphenated_upstream_version_must_match_exactly(self) -> None:
+        path = "@system/libfreetype-dev/1.2-rc1/freetype2"
+        self.assertEqual(self.resolve(path, version="1.2-rc1"), self.DIR)
+        with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 1.2-rc2, not 1.2-rc1"):
+            self.resolve(path, version="1.2-rc2")
+
+    def test_an_epoch_mismatch_is_refused_and_an_epoch_match_accepted(self) -> None:
+        # The recorded spelling replaces ':' with '_'.
+        path = "@system/libfreetype-dev/1_2.14.2-1/freetype2"
+        self.assertEqual(self.resolve(path, version="1:2.14.2-1"), self.DIR)
+        with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 2:2.14.2-1"):
+            self.resolve(path, version="2:2.14.2-1")
+        with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 2.14.2-1"):
+            self.resolve(path, version="2.14.2-1")
 
     def test_another_upstream_version_is_refused(self) -> None:
         with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 2.15.0-1, not 2.14.2"):
